@@ -79,6 +79,7 @@ pub(super) fn docs_in(root: &Path) -> villa::Result<Vec<DocId>> {
 
 /// One document's journal into the store.
 fn intake_doc(
+    b2: &saman::Blocking,
     st: &mut Store,
     root: &Path,
     branch: &str,
@@ -132,8 +133,8 @@ fn intake_doc(
     let mut waiting: BTreeSet<EventId> = BTreeSet::new();
     let mut seen = saman::lock(&waits.seen);
     for (task, evs) in groups {
-        let s = st.stream_for(task, branch)?;
-        let split = st.split_ready(s, &evs)?;
+        let s = st.stream_for(b2, task, branch)?;
+        let split = st.split_ready(b2, s, &evs)?;
         for (ev, parent) in split.held {
             let first = *seen.entry((root.to_path_buf(), doc, ev.id)).or_insert(now);
             let over = waiting.len() >= max;
@@ -169,6 +170,7 @@ fn intake_doc(
     let last = ready.len() - 1;
     for (i, (s, evs)) in ready.into_iter().enumerate() {
         let t = st.take(
+            b2,
             s,
             &evs,
             cause,
@@ -240,7 +242,7 @@ impl Service {
     pub async fn intake_once(&self) -> villa::Result<Taken> {
         let (projects, noted) = (self.projects(), self.noted.clone());
         let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
-        self.call(move |st| intake_all(st, &projects, &noted, &waits, &*told))
+        self.call(move |b, st| intake_all(st, &projects, &noted, &waits, &*told))
             .await
     }
 }

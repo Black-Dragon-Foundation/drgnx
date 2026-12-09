@@ -26,6 +26,7 @@ impl Checkout {
     /// answer; lines an agent wrote (AGENTS) ride along. A file git does not hold is all uncommitted.
     pub fn git_blame(
         &self,
+        b: &saman::Blocking,
         rel: &str,
         text: Option<&str>,
         agents: Vec<w::AgentLines>,
@@ -43,7 +44,7 @@ impl Checkout {
                 {
                     let n = match text {
                         Some(t) => t.lines().count(),
-                        None => eitri::fs::read_to_string(self.root.join(rel))
+                        None => eitri::fs::read_to_string(b, self.root.join(rel))
                             .map_or(0, |t| t.lines().count()),
                     };
                     (
@@ -222,7 +223,7 @@ mod tests {
     use super::Checkout;
     use std::path::Path;
 
-    fn git(dir: &Path, args: &[&str]) -> String {
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = crate::proc::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(["-c", "commit.gpgsign=false"])
@@ -230,15 +231,15 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
+            .output(b)
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
-    fn repo(text: &str) -> (tempfile::TempDir, Checkout) {
+    fn repo(b: &saman::Blocking, text: &str) -> (tempfile::TempDir, Checkout) {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q", "-b", "main"]);
-        eitri::fs::write(dir.path().join("a.txt"), text).unwrap();
+        eitri::fs::write(b, dir.path().join("a.txt"), text).unwrap();
         git(dir.path(), &["add", "."]);
         git(dir.path(), &["commit", "-q", "-m", "base"]);
         let head = git(dir.path(), &["rev-parse", "HEAD"]);
@@ -249,38 +250,41 @@ mod tests {
     /// One row each for blame and stage hunk, carried from the edit history's views: the same answers.
     #[test]
     fn the_git_methods_answer_as_before_after_the_move() {
-        // blame: a line of the second commit, the commits listed once each, the unsaved line uncommitted
-        let (dir, co) = repo("one\ntwo\nthree\n");
-        eitri::fs::write(dir.path().join("a.txt"), "one\nTWO\nthree\n").unwrap();
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "-q", "-m", "second"]);
-        let b = co.git_blame("a.txt", None, Vec::new()).unwrap();
-        assert_eq!(b.lines.len(), 3);
-        let say = |i: usize| b.commits[b.lines[i] as usize].summary.as_str();
-        assert_eq!((say(0), say(1), say(2)), ("base", "second", "base"));
-        let c = &b.commits[b.lines[1] as usize];
-        assert_eq!(c.author, "t");
-        assert!(c.time.is_some());
-        assert_eq!(c.sha.len(), 40);
-        assert_eq!(b.commits.len(), 2);
-        let typed = co
-            .git_blame("a.txt", Some("one\ntyped\nTWO\nthree\n"), Vec::new())
-            .unwrap();
-        assert_eq!(typed.lines.len(), 4, "the buffer's lines, not the file's");
-        let u = &typed.commits[typed.lines[1] as usize];
-        assert_eq!(u.summary, "Uncommitted changes");
-        assert_eq!((u.author.as_str(), u.time), ("You", None));
-        // stage hunk: only the append goes in the index, then the first hunk on top; the work tree is not touched
-        let (dir, co) = repo("a\nb\nc\nd\n");
-        let now = "a\nB\nc\nd\ne\n";
-        assert!(co.stage_hunk("a.txt", now, 5).unwrap());
-        assert_eq!(git(dir.path(), &["show", ":a.txt"]), "a\nb\nc\nd\ne");
-        assert!(co.stage_hunk("a.txt", now, 2).unwrap());
-        assert_eq!(git(dir.path(), &["show", ":a.txt"]), "a\nB\nc\nd\ne");
-        assert_eq!(
-            eitri::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
-            "a\nb\nc\nd\n"
-        );
-        assert!(!co.stage_hunk("a.txt", now, 3).unwrap());
+        saman::entry(|b2| {
+            // blame: a line of the second commit, the commits listed once each, the unsaved line uncommitted
+            let (dir, co) = repo("one\ntwo\nthree\n");
+            eitri::fs::write(b2, dir.path().join("a.txt"), "one\nTWO\nthree\n").unwrap();
+            git(dir.path(), &["add", "."]);
+            git(dir.path(), &["commit", "-q", "-m", "second"]);
+            let b = co.git_blame("a.txt", None, Vec::new()).unwrap();
+            assert_eq!(b.lines.len(), 3);
+            let say = |i: usize| b.commits[b.lines[i] as usize].summary.as_str();
+            assert_eq!((say(0), say(1), say(2)), ("base", "second", "base"));
+            let c = &b.commits[b.lines[1] as usize];
+            assert_eq!(c.author, "t");
+            assert!(c.time.is_some());
+            assert_eq!(c.sha.len(), 40);
+            assert_eq!(b.commits.len(), 2);
+            let typed = co
+                .git_blame("a.txt", Some("one\ntyped\nTWO\nthree\n"), Vec::new())
+                .unwrap();
+            assert_eq!(typed.lines.len(), 4, "the buffer's lines, not the file's");
+            let u = &typed.commits[typed.lines[1] as usize];
+            assert_eq!(u.summary, "Uncommitted changes");
+            assert_eq!((u.author.as_str(), u.time), ("You", None));
+            // stage hunk: only the append goes in the index, then the first hunk on top; the work tree is not touched
+            let (dir, co) = repo("a\nb\nc\nd\n");
+            let now = "a\nB\nc\nd\ne\n";
+            assert!(co.stage_hunk("a.txt", now, 5).unwrap());
+            assert_eq!(git(dir.path(), &["show", ":a.txt"]), "a\nb\nc\nd\ne");
+            assert!(co.stage_hunk("a.txt", now, 2).unwrap());
+            assert_eq!(git(dir.path(), &["show", ":a.txt"]), "a\nB\nc\nd\ne");
+            assert_eq!(
+                eitri::fs::read_to_string(b2, dir.path().join("a.txt")).unwrap(),
+                "a\nb\nc\nd\n"
+            );
+            assert!(!co.stage_hunk("a.txt", now, 3).unwrap());
+        })
+        .unwrap();
     }
 }

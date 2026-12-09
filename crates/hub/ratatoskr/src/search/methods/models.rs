@@ -213,7 +213,7 @@ impl Hub {
         };
         let resolved = {
             let (cache, st) = (cache.clone(), settings.clone());
-            clock::blocking(move || {
+            clock::blocking(move |_b| {
                 super::super::engine_setup::resolve(
                     &cache,
                     &machine,
@@ -366,7 +366,7 @@ impl Hub {
             );
             let machine = search.machine().await;
             let c = cache.clone();
-            let resolved = clock::blocking(move || {
+            let resolved = clock::blocking(move |_b| {
                 super::super::engine_setup::resolve(
                     &c,
                     &machine,
@@ -406,7 +406,7 @@ impl Hub {
         let placed: Result<(String, Vec<String>), ImportError> = match spec {
             Some(spec) => {
                 let (from, dir) = (from.clone(), model_dir(&models, spec));
-                clock::blocking(move || {
+                clock::blocking(move |_b| {
                     for f in spec.files {
                         super::super::install::place(&from, &dir, f)?;
                     }
@@ -417,7 +417,7 @@ impl Hub {
             }
             None => {
                 let (f, dir) = (from.clone(), models.join(gguf.id));
-                let mut got = clock::blocking(move || {
+                let mut got = clock::blocking(move |_b| {
                     super::super::install::place(&f, &dir, &gguf.model_file()).map(|_| ())
                 })
                 .await

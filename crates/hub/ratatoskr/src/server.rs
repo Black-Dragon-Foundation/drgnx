@@ -122,7 +122,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
     let true_hub_dir = hub_dir.clone();
-    let hub_dir = match crate::clock::blocking(move || std::fs::canonicalize(true_hub_dir)).await {
+    let hub_dir = match crate::clock::blocking(move |_b| std::fs::canonicalize(true_hub_dir)).await
+    {
         Ok(Ok(real)) => real,
         _ => hub_dir,
     };
@@ -529,7 +530,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                     };
                     // the runners' tasks, their links and the local runner's process end first; then the queue's threads
                     f.core.exec.stop_tasks().await;
-                    match saman::spawn_blocking("tree:queue", move || f.core.exec.shutdown_queue())
+                    match saman::spawn_blocking("tree:queue", move |_b| f.core.exec.shutdown_queue())
                         .await
                     {
                         Ok(_) => End::Stopped,
@@ -1245,7 +1246,7 @@ async fn open_store(
     let data = paths::data_dir(env);
     // made 0700 when missing; one that is there (perhaps a link the user made) is used as it is
     let made = data.clone();
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -1294,7 +1295,7 @@ async fn open_store(
         pool: urdr::graph::ReadPool::open(&path, 4),
         deny,
     };
-    let db = crate::clock::blocking(move || norn::store::CoordDb::with_graph(handle))
+    let db = crate::clock::blocking(move |_b| norn::store::CoordDb::with_graph(handle))
         .await
         .map_err(|e| e.to_string())?;
     Ok((writer, graph, db, home))
@@ -1330,7 +1331,7 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         note_store_marks(&front).await;
         let db = front.writer.db.clone();
         annall::done(
-            crate::clock::blocking(move || db.tick()).await,
+            crate::clock::blocking(move |_b| db.tick()).await,
             "crate::clock::blocking",
         );
         // the personal-notes opt-ins: applied when their file changed (norn::privacy, Task 9b)
@@ -1572,7 +1573,7 @@ fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
 }
 
 /// FILE replaced by TEXT atomically: a temporary file beside it (0600 from the start, never a link), then a rename.
-fn write_private(file: &Path, text: &[u8]) -> std::io::Result<()> {
+fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Result<()> {
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
@@ -1581,7 +1582,7 @@ fn write_private(file: &Path, text: &[u8]) -> std::io::Result<()> {
         let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text)?;
         f.sync_all()?;
-        eitri::fs::rename(&tmp, file)
+        eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {
         annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
@@ -1606,8 +1607,8 @@ mod tests {
 
     /// Whether this process has `CAP_SYS_PTRACE` (bit 19 of `CapEff`), which reads a non-dumpable process anyway.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn has_cap_sys_ptrace() -> bool {
-        eitri::fs::read_to_string("/proc/self/status")
+    fn has_cap_sys_ptrace(b: &saman::Blocking) -> bool {
+        eitri::fs::read_to_string(b, "/proc/self/status")
             .ok()
             .and_then(|s| {
                 s.lines()

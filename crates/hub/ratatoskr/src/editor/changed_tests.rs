@@ -5,7 +5,7 @@ use super::*;
 use crate::runner::effects::tests::front_in;
 use saman::blocking::GIT;
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let out = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -19,7 +19,7 @@ fn git(dir: &Path, args: &[&str]) {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
@@ -30,46 +30,49 @@ fn git(dir: &Path, args: &[&str]) {
 /// is free again.
 #[test]
 fn buffers_changed_never_joins_a_thread_on_a_worker() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let repo = root.join("repo");
-    std::fs::create_dir_all(repo.join("src")).unwrap();
-    eitri::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "one"]);
-    let file = repo.join("src/a.rs").to_string_lossy().into_owned();
+    saman::entry(|b2| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        eitri::fs::write(b2, repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let file = repo.join("src/a.rs").to_string_lossy().into_owned();
 
-    let rt = saman::Executor::new(1).unwrap();
-    let f = Arc::new(rt.block_on(async { front_in(&root) }));
-    f.core
-        .presence
-        .bind_projects(norn::project::Door::in_dir(&root));
-    let b = f.core.buffers.clone();
-    b.bind(&f);
-    lock(&b.views).step(ViewEv::Watch {
-        conn: 1,
-        view: "v".into(),
-        file: file.clone(),
-        keys: vec![],
-        doc_version: None,
-    });
+        let rt = saman::Executor::new(1).unwrap();
+        let f = Arc::new(rt.block_on(async { front_in(&root) }));
+        f.core
+            .presence
+            .bind_projects(norn::project::Door::in_dir(b2, &root));
+        let b = f.core.buffers.clone();
+        b.bind(&f);
+        lock(&b.views).step(ViewEv::Watch {
+            conn: 1,
+            view: "v".into(),
+            file: file.clone(),
+            keys: vec![],
+            doc_version: None,
+        });
 
-    let held = raun::hold(&rt.handle(), &GIT);
-    let changed = {
-        let (b, files) = (b.clone(), vec![file]);
-        rt.spawn("test:changed", async move { b.changed(&files) })
-    };
-    let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1);
-    assert!(waits, "the lookup waits for a git thread: {:?}", GIT.now());
-    let probe = rt.spawn("test:probe", async { 1 });
-    let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished());
-    assert!(free, "another task ran on the pool's only worker");
-    assert!(changed.is_finished(), "the call itself never waits for git");
-    held.release();
-    let ended = raun::wait_for(Duration::from_secs(10), || {
-        GIT.now().waiting == 0 && GIT.now().running == 0
-    });
-    assert!(ended, "the lookup ended: {:?}", GIT.now());
-    rt.block_on(f.end_now());
+        let held = raun::hold(&rt.handle(), &GIT);
+        let changed = {
+            let (b, files) = (b.clone(), vec![file]);
+            rt.spawn("test:changed", async move { b.changed(&files) })
+        };
+        let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1);
+        assert!(waits, "the lookup waits for a git thread: {:?}", GIT.now());
+        let probe = rt.spawn("test:probe", async { 1 });
+        let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished());
+        assert!(free, "another task ran on the pool's only worker");
+        assert!(changed.is_finished(), "the call itself never waits for git");
+        held.release();
+        let ended = raun::wait_for(Duration::from_secs(10), || {
+            GIT.now().waiting == 0 && GIT.now().running == 0
+        });
+        assert!(ended, "the lookup ended: {:?}", GIT.now());
+        rt.block_on(f.end_now());
+    })
+    .unwrap();
 }

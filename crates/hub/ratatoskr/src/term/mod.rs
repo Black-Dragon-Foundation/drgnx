@@ -267,7 +267,7 @@ impl Terms {
             .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
         let pid = child.id() as i32;
         // reaped by a thread of its own while this hub lives; after a restart, by init
-        saman::spawn_thread("ratatoskr:mod", move || {
+        saman::spawn_thread("ratatoskr:mod", move |_b| {
             annall::done(child.wait(), "mod");
         })
         .unwrap();
@@ -525,7 +525,7 @@ impl Terms {
                 Record::remove(&dir, &rec.id);
                 let socket = rec.socket.clone();
                 annall::done(
-                    crate::clock::blocking(move || std::fs::remove_file(socket)).await,
+                    crate::clock::blocking(move |_b| std::fs::remove_file(socket)).await,
                     "a gone terminal's socket removed",
                 );
                 continue;

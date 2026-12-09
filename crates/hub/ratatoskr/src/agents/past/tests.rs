@@ -28,10 +28,11 @@ async fn resume_through_the_mock(route: PastRoute) {
         .join(&folder)
         .join(format!("{id}.jsonl"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    eitri::fs::write(
+    eitri::fs::write_async(
         &file,
         claude_lines(id, cwd.to_str().unwrap(), "count the apples"),
     )
+    .await
     .unwrap();
     fx.front.refresh_settings().await;
     assert_eq!(scan_now(&fx.front).await.unwrap(), 1);

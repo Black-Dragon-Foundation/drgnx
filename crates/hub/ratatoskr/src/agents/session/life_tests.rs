@@ -27,7 +27,7 @@ async fn start(fx: &Fx) -> String {
 /// Until session SID's status is STATUS.
 async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
     let s = fx.front.core.agents.find_process(sid).unwrap();
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         skuld::wait_until("the session's status", 60, || {
             (s.status() == status).then_some(())
         })
@@ -39,7 +39,7 @@ async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
 /// Until the mock's LOG has N lines with KEY.
 async fn until_logged(fx: &Fx, key: &'static str, n: usize) -> usize {
     let path = fx.dir.path().join("a.log");
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         skuld::wait_until("the mock's log", 60, || {
             let got = eitri::fs::read_to_string(&path)
                 .unwrap_or_default()
@@ -208,7 +208,7 @@ fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
         .await;
         assert!(resumed.is_ok(), "the resume lands");
         let path = fx.dir.path().join("a.log");
-        let got = crate::clock::blocking(move || {
+        let got = crate::clock::blocking(move |_b| {
             skuld::wait_until("the late send prompted", 30, || {
                 eitri::fs::read_to_string(&path)
                     .unwrap_or_default()
@@ -274,7 +274,7 @@ fn a_kill_during_a_resume_leaves_no_process() {
         );
         // the group is ended at once; its reaping is the kernel's
         let dir = fx.dir.path().to_path_buf();
-        let gone = crate::clock::blocking(move || {
+        let gone = crate::clock::blocking(move |_b| {
             skuld::wait_until("the agent's process gone", 30, || {
                 (!mock_runs_in(&dir)).then_some(())
             })
@@ -293,7 +293,7 @@ fn resumes(fx: &Fx) -> usize {
 /// Until the mock's log says TEXT (a prompt it was given).
 async fn until_said(fx: &Fx, text: &'static str) {
     let path = fx.dir.path().join("a.log");
-    let got = crate::clock::blocking(move || {
+    let got = crate::clock::blocking(move |_b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 30, || {
             eitri::fs::read_to_string(&path)
                 .unwrap_or_default()
@@ -383,10 +383,10 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
         let sid = start(&fx).await;
         // the next hub's agent cannot start: its command is not there
         let file = fx.dir.path().join("config/settings.toml");
-        eitri::fs::write(
+        eitri::fs::write_async(
             &file,
             "agents.profiles.mock-claude = { provider = \"claude\", command = [\"/nonexistent/agent\"] }\n",
-        )
+        ).await
         .unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let fx = fx.restart().await;

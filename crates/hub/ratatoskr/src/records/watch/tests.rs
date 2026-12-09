@@ -26,7 +26,7 @@ fn a_mirror_edit_is_seen_without_a_poll() {
         let f = fix();
         let p = f.root.join("docs/plans/x/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(&p, PLAN).unwrap();
+        eitri::fs::write_async(&p, PLAN).await.unwrap();
         let r = stjorn::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,
@@ -48,7 +48,9 @@ fn a_mirror_edit_is_seen_without_a_poll() {
         );
         let mut watch = Watch::start().unwrap();
         watch.set(std::slice::from_ref(&p));
-        eitri::fs::write(&p, PLAN.replace("Task 1: a", "Task 1: renamed")).unwrap();
+        eitri::fs::write_async(&p, PLAN.replace("Task 1: a", "Task 1: renamed"))
+            .await
+            .unwrap();
         // each word of the OS is taken as it comes, until the edit's
         while !title(&f.db).await.contains("renamed") {
             let seen = watch.next().await.expect("the watch is open");
@@ -71,7 +73,7 @@ fn the_hooks_list_follows_the_mirror_rows() {
         let f = fix();
         let p = f.root.join("docs/plans/x/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(&p, PLAN).unwrap();
+        eitri::fs::write_async(&p, PLAN).await.unwrap();
         let worker = Worker::start(
             f.mirrors.clone(),
             f.db.clone(),

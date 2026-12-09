@@ -39,7 +39,7 @@ async fn fx(files: &[(&str, &str)]) -> Fx {
     for (p, t) in files {
         let f = root.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        eitri::fs::write(f, t).unwrap();
+        eitri::fs::write_async(f, t).await.unwrap();
     }
     let svc = Arc::new(
         Service::open(
@@ -62,7 +62,7 @@ async fn fx(files: &[(&str, &str)]) -> Fx {
 
 impl Fx {
     /// The agent `s1` writes `rel` at step `step`: the file on disk and the take, as the handler serves it.
-    fn write(&self, rel: &str, text: &str, step: &str) {
+    fn write(&self, b: &saman::Blocking, rel: &str, text: &str, step: &str) {
         let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
             .of_tree(&self.root)
             .expect("a checkout the editor opened");
@@ -70,7 +70,7 @@ impl Fx {
             .unwrap();
         let p = self.root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(p, text).unwrap();
+        eitri::fs::write(b, p, text).unwrap();
     }
 
     async fn on<T: Send + 'static>(
@@ -79,7 +79,7 @@ impl Fx {
     ) -> T {
         let base = self.base.clone();
         self.svc
-            .call(move |st| f(st, &base))
+            .call(move |b, st| f(st, &base))
             .await
             .unwrap()
             .unwrap()
@@ -149,7 +149,7 @@ fn a_shared_tree_lists_only_the_sessions_own_lines() {
         f.write("a.txt", "one\ntwo\nmine\nagent\n", "1");
         let (edits, diff, notes) = f
             .svc
-            .call(move |st| -> villa::Result<_> {
+            .call(move |b, st| -> villa::Result<_> {
                 let in_base = |p: &str| b2.contains_key(p);
                 Ok((
                     own_edits(st, "main", "s1", &in_base)?,
@@ -194,7 +194,7 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
         f.write("a.txt", "one\ntwo\nagent\n", "1");
         // the user types a line below it, as the hub writes for the user
         f.svc
-            .call(|st| -> villa::Result<()> {
+            .call(|b, st| -> villa::Result<()> {
                 let user = user_writer(st)?;
                 let s = st.trunk("main")?;
                 let evs = whole_text_events(
@@ -231,7 +231,7 @@ fn shared_means_text_that_is_not_the_sessions() {
         let own = f.on(|st, _| shared(st, "main", "s1")).await;
         assert!(!own, "the agent alone wrote there");
         f.svc
-            .call(|st| -> villa::Result<()> {
+            .call(|b, st| -> villa::Result<()> {
                 let user = user_writer(st)?;
                 let s = st.trunk("main")?;
                 let evs = whole_text_events(
@@ -273,7 +273,7 @@ fn a_buffer_is_the_trunks_text_and_authors() {
         );
         // the user types on line 1 (the editor's journal is taken into the trunk)
         f.svc
-            .call(|st| -> villa::Result<()> {
+            .call(|b, st| -> villa::Result<()> {
                 let user = user_writer(st)?;
                 let s = st.trunk("main")?;
                 let evs = whole_text_events(

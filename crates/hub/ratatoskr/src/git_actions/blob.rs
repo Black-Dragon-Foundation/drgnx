@@ -169,13 +169,13 @@ pub fn dirty_paths(git_dir: &Path, work_tree: &Path) -> villa::Result<Vec<String
 }
 
 /// Whether git ignores REL (`.gitignore` and the like).
-pub fn is_ignored(git_dir: &Path, work_tree: &Path, rel: &str) -> bool {
+pub fn is_ignored(b: &saman::Blocking, git_dir: &Path, work_tree: &Path, rel: &str) -> bool {
     let mut c = base(git_dir, work_tree);
     c.args(["check-ignore", "-q", "--no-index", "--", rel]);
     c.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    c.status().is_ok_and(|s| s.success())
+    c.status(b).is_ok_and(|s| s.success())
 }
 
 /// Whether REL is generated code by `.gitattributes` (`linguist-generated`).

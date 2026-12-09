@@ -90,7 +90,7 @@ async fn source_repo(f: &Front, sid: &str) -> Option<PathBuf> {
 async fn remove_tree(repo: Option<PathBuf>, path: &Path) {
     let p = path.to_path_buf();
     annall::done(
-        crate::clock::blocking(move || {
+        crate::clock::blocking(move |_b| {
             let git = |args: &[&std::ffi::OsStr]| {
                 if let Some(r) = &repo {
                     annall::done(
@@ -141,7 +141,7 @@ async fn branch_fork(
         .await
         .map_err(|e| internal(e.to_string()))?;
     let (s2, sid, seq, nb) = (source.clone(), t.sid.clone(), t.seq, new_branch.to_owned());
-    svc.call(move |st| crate::streams::branches::seed_fork(st, &s2, &sid, seq, &nb))
+    svc.call(move |b, st| crate::streams::branches::seed_fork(st, &s2, &sid, seq, &nb))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
@@ -263,7 +263,7 @@ pub async fn compare(f: &Front, c: &Caller, p: w::CompareParams) -> Result<w::Co
     let svc = streams(f)?;
     let (a, b) = (p.a.clone(), p.b.clone());
     let found = svc
-        .call(move |st| crate::streams::branches::compare(st, &a, &b))
+        .call(move |b, st| crate::streams::branches::compare(st, &a, &b))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
@@ -321,11 +321,11 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
         format!("take:{}", p.from),
     );
     let taken = svc
-        .call(move |st| crate::streams::branches::take(st, &r2, &from, &to, &hunks, &key))
+        .call(move |b, st| crate::streams::branches::take(st, &r2, &from, &to, &hunks, &key))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    let (written, skipped) = blocking(move || {
+    let (written, skipped) = blocking(move |_b| {
         let dir =
             std::fs::File::open(&root).map_err(|e| internal(format!("{}: {e}", root.display())))?;
         let (mut written, mut skipped) = (Vec::new(), Vec::new());
@@ -360,11 +360,17 @@ type RedoPlan = (Vec<PathBuf>, Vec<Merge>, Vec<(PathBuf, String)>);
 /// the revert changed goes back to UNDONE's version when the user has not touched it since (it is the checkpoint's
 /// still), is merged with the user's later edit where they do not meet (`merge3`: base the checkpoint's, ours the
 /// user's, theirs the undone), and is left, `edited-later`, where they meet.
-fn redo_plan(root: &Path, cwd: &Path, checkpoint: &str, undone: &str) -> villa::Result<RedoPlan> {
-    let now = snapshot::tree_now(root, cwd, cwd, &[])?;
+fn redo_plan(
+    b2: &saman::Blocking,
+    root: &Path,
+    cwd: &Path,
+    checkpoint: &str,
+    undone: &str,
+) -> villa::Result<RedoPlan> {
+    let now = snapshot::tree_now(b2, root, cwd, cwd, &[])?;
     let (mut back, mut merges, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     let regular = |m: u32| m == 0o100644 || m == 0o100755;
-    for c in snapshot::changed(root, cwd, checkpoint, undone)? {
+    for c in snapshot::changed(b2, root, cwd, checkpoint, undone)? {
         let rel = c.path.to_string_lossy().into_owned();
         if !super::tree::restorable(&c.path, &[]) {
             skipped.push((c.path, "protected".into()));
@@ -374,7 +380,7 @@ fn redo_plan(root: &Path, cwd: &Path, checkpoint: &str, undone: &str) -> villa::
             skipped.push((c.path, "gitlink".into()));
             continue;
         }
-        let id = |t: &str| snapshot::blob_id(root, cwd, t, &rel);
+        let id = |t: &str| snapshot::blob_id(b2, root, cwd, t, &rel);
         let (n, k, u) = (id(&now), id(checkpoint), id(undone));
         if n == u {
             continue;
@@ -384,7 +390,7 @@ fn redo_plan(root: &Path, cwd: &Path, checkpoint: &str, undone: &str) -> villa::
             continue;
         }
         let text = |t: &str| {
-            snapshot::blob(root, cwd, t, &rel)
+            snapshot::blob(b2, root, cwd, t, &rel)
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok())
         };
@@ -438,7 +444,7 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
         Some(cp) => cp,
         None => {
             let (r, w2, s3) = (root.clone(), cwd.clone(), sid.clone());
-            crate::clock::blocking(move || snapshot::tree_at(&r, &w2, &s3, seq))
+            crate::clock::blocking(move |_b| snapshot::tree_at(&r, &w2, &s3, seq))
                 .await
                 .map_err(|e| internal(e.to_string()))?
                 .ok_or_else(|| refused(revert::NOT_REVERTIBLE, "the step has no checkpoint"))?
@@ -452,14 +458,14 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
         undone.clone(),
     );
     let (back, merges, left) =
-        blocking(move || redo_plan(&r, &w2, &cp, &ud).map_err(internal)).await?;
+        blocking(move |_b| redo_plan(&r, &w2, &cp, &ud).map_err(internal)).await?;
     let (r, w2, ud, cp) = (
         root.clone(),
         cwd.clone(),
         undone.clone(),
         checkpoint.clone(),
     );
-    let (written, mut skipped, finals) = blocking(move || {
+    let (written, mut skipped, finals) = blocking(move |_b| {
         let dir =
             std::fs::File::open(&w2).map_err(|e| internal(format!("{}: {e}", w2.display())))?;
         // what the redo leaves at each path: the streams get it as the user's takes, so they hold the files as the redo

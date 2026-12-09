@@ -20,9 +20,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// PATH's bytes in TREE.
-pub fn file_blob(root: &Path, worktree: &Path, tree: &str, path: &str) -> villa::Result<Vec<u8>> {
+pub fn file_blob(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    tree: &str,
+    path: &str,
+) -> villa::Result<Vec<u8>> {
     check_path(path).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    snapshot::blob(root, worktree, tree, path)
+    snapshot::blob(b, root, worktree, tree, path)
 }
 
 /// A path inside the worktree: relative, no `..`, no NUL.
@@ -153,7 +159,7 @@ async fn where_of(f: &Front, session: &str) -> Result<Where, Error> {
         Some(b) => Some(b),
         None => {
             let r = root.clone();
-            crate::clock::blocking(move || snapshot::head_of(&r))
+            crate::clock::blocking(move |_b| snapshot::head_of(&r))
                 .await
                 .ok()
                 .flatten()
@@ -168,9 +174,9 @@ async fn where_of(f: &Front, session: &str) -> Result<Where, Error> {
 }
 
 /// The git folder of the checkout at ROOT: its `.git`, or the folder a linked worktree's `.git` file names.
-fn git_dir_of(root: &Path) -> PathBuf {
+fn git_dir_of(b: &saman::Blocking, root: &Path) -> PathBuf {
     let dot = root.join(".git");
-    match eitri::fs::read_to_string(&dot) {
+    match eitri::fs::read_to_string(b, &dot) {
         Ok(text) => text
             .trim()
             .strip_prefix("gitdir: ")
@@ -182,7 +188,7 @@ fn git_dir_of(root: &Path) -> PathBuf {
 /// The base commit's text of each of PATHS (none where the base lacks the file or holds no text).
 async fn base_texts(w: &Where, paths: Vec<String>) -> BTreeMap<String, Option<String>> {
     let (root, base) = (w.root.clone(), w.base.clone());
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         let gd = git_dir_of(&root);
         paths
             .into_iter()
@@ -221,14 +227,14 @@ pub async fn changed(f: &Front, session: &str) -> Result<Option<Changed>, Error>
     let b2 = branch.clone();
     let paths = w
         .svc
-        .call(move |st| sw::paths_of(st, &b2))
+        .call(move |b, st| sw::paths_of(st, &b2))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)?;
     let texts = base_texts(&w, paths).await;
     let files = w
         .svc
-        .call(move |st| sw::branch_edits(st, &branch, &|p| texts.get(p).cloned().flatten()))
+        .call(move |b, st| sw::branch_edits(st, &branch, &|p| texts.get(p).cloned().flatten()))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)?;
@@ -248,7 +254,7 @@ pub async fn edited(f: &Front, session: &str) -> Result<Option<Changed>, Error> 
     let sid = session.to_owned();
     let mut files = w
         .svc
-        .call(move |st| sw::own_edits(st, &branch, &sid, &|_| true))
+        .call(move |b, st| sw::own_edits(st, &branch, &sid, &|_| true))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)?;
@@ -270,7 +276,7 @@ pub async fn shared(f: &Front, session: &str) -> Result<bool, Error> {
     };
     let sid = session.to_owned();
     w.svc
-        .call(move |st| sw::shared(st, &branch, &sid))
+        .call(move |b, st| sw::shared(st, &branch, &sid))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)
@@ -316,7 +322,7 @@ pub async fn record_hunks(f: &Front, session: &str) -> Result<Vec<RecordHunk>, E
     let sid = session.to_owned();
     let listed = w
         .svc
-        .call(move |st| crate::streams::views::hunks_of(st, &branch, None, Some(&sid)))
+        .call(move |b, st| crate::streams::views::hunks_of(st, &branch, None, Some(&sid)))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(|e| fail(e.to_string()))?;
@@ -351,7 +357,7 @@ pub async fn diff_of(f: &Front, session: &str, path: &str) -> Result<String, Err
     };
     let sid = session.to_owned();
     w.svc
-        .call(move |st| sw::own_diff(st, &branch, &sid, &path))
+        .call(move |b, st| sw::own_diff(st, &branch, &sid, &path))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(|e| fail(e.to_string()))
@@ -388,7 +394,7 @@ pub async fn changed_lines(
         return Ok(None);
     };
     let (at, path) = (g.last_at, path.to_string());
-    let diff = crate::clock::blocking(move || {
+    let diff = crate::clock::blocking(move |_b| {
         snapshot::patch(&g.root, &g.worktree, &g.base, &tree, &path)
     })
     .await
@@ -412,7 +418,7 @@ pub async fn file_at(f: &Front, _: &Caller, p: FileAtParams) -> Result<FileAt, E
     let found = match w.branch.clone() {
         Some(branch) => w
             .svc
-            .call(move |st| sw::file_at(st, &branch, &session, &path, seq, &|| base.clone()))
+            .call(move |b, st| sw::file_at(st, &branch, &session, &path, seq, &|| base.clone()))
             .await
             .map_err(|e| fail(e.to_string()))?
             .map_err(|e| fail(e.to_string()))?,
@@ -440,17 +446,20 @@ mod tests {
     /// Pattern D: the diff of one file is its hunk against the base, and the worktree is not asked.
     #[test]
     fn hunks_of_one_file_against_the_base() {
-        let (_d, root, wt) = dirs();
-        eitri::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
-        eitri::fs::write(wt.join("b.txt"), "x\n").unwrap();
-        let base = take_base(&root, &wt, "k").unwrap();
-        eitri::fs::write(wt.join("a.txt"), "one\n2\n").unwrap();
-        eitri::fs::write(wt.join("b.txt"), "y\n").unwrap();
-        let t = take(&root, &wt, "s1", 1, &[]).unwrap();
-        std::fs::remove_dir_all(&wt).unwrap();
-        let d = snapshot::patch(&root, &wt, &base, &t, "a.txt").unwrap();
-        assert!(d.contains("-two\n+2\n"), "{d}");
-        assert!(!d.contains("b.txt"), "{d}");
+        saman::entry(|b| {
+            let (_d, root, wt) = dirs();
+            eitri::fs::write(b, wt.join("a.txt"), "one\ntwo\n").unwrap();
+            eitri::fs::write(b, wt.join("b.txt"), "x\n").unwrap();
+            let base = take_base(b, &root, &wt, "k").unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "one\n2\n").unwrap();
+            eitri::fs::write(b, wt.join("b.txt"), "y\n").unwrap();
+            let t = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            std::fs::remove_dir_all(&wt).unwrap();
+            let d = snapshot::patch(b, &root, &wt, &base, &t, "a.txt").unwrap();
+            assert!(d.contains("-two\n+2\n"), "{d}");
+            assert!(!d.contains("b.txt"), "{d}");
+        })
+        .unwrap();
     }
 
     /// Pattern D: the encoder pads as the standard does, and the path check refuses what leaves the worktree.
@@ -471,16 +480,19 @@ mod tests {
     /// is an error.
     #[test]
     fn file_at_a_step_is_the_snapshot_blob() {
-        let (_d, root, wt) = dirs();
-        eitri::fs::write(wt.join("a.bin"), [0u8, 159, 146, 150, 10]).unwrap();
-        let t1 = take(&root, &wt, "s1", 1, &[]).unwrap();
-        eitri::fs::write(wt.join("a.bin"), "later\n").unwrap();
-        let t2 = take(&root, &wt, "s1", 2, &[]).unwrap();
-        assert_eq!(
-            file_blob(&root, &wt, &t1, "a.bin").unwrap(),
-            [0u8, 159, 146, 150, 10]
-        );
-        assert_eq!(file_blob(&root, &wt, &t2, "a.bin").unwrap(), b"later\n");
-        assert!(file_blob(&root, &wt, &t1, "missing.txt").is_err());
+        saman::entry(|b| {
+            let (_d, root, wt) = dirs();
+            eitri::fs::write(b, wt.join("a.bin"), [0u8, 159, 146, 150, 10]).unwrap();
+            let t1 = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            eitri::fs::write(b, wt.join("a.bin"), "later\n").unwrap();
+            let t2 = take(b, &root, &wt, "s1", 2, &[]).unwrap();
+            assert_eq!(
+                file_blob(&root, &wt, &t1, "a.bin").unwrap(),
+                [0u8, 159, 146, 150, 10]
+            );
+            assert_eq!(file_blob(&root, &wt, &t2, "a.bin").unwrap(), b"later\n");
+            assert!(file_blob(&root, &wt, &t1, "missing.txt").is_err());
+        })
+        .unwrap();
     }
 }

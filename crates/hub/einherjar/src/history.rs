@@ -38,6 +38,7 @@ pub trait TreeHistory: Send + Sync {
     /// PLAIN_GIT, every path that differs from the head; one record of session SID caused by CAUSE at END.
     fn claim(
         &self,
+        b: &saman::Blocking,
         named: &[String],
         plain_git: bool,
         sid: &str,
@@ -55,6 +56,7 @@ pub trait TreeHistory: Send + Sync {
     /// The agent's write of BYTES to REL, recorded before it lands: one record of session SID caused by CAUSE.
     fn on_agent_write(
         &self,
+        b: &saman::Blocking,
         rel: &str,
         bytes: &[u8],
         sid: &str,

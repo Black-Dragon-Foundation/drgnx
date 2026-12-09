@@ -52,7 +52,7 @@ pub fn touched(ev: &WatchEvent) -> Option<Touched> {
 pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     use stjorn::host::Host as _;
     let r = root.to_path_buf();
-    let dirs = crate::clock::blocking(move || stofn::gitdirs::git_dirs(&r))
+    let dirs = crate::clock::blocking(move |_b| stofn::gitdirs::git_dirs(&r))
         .await
         .ok()
         .flatten();
@@ -66,7 +66,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
         tokio::runtime::Handle::current(),
         root.to_path_buf(),
     );
-    let sandboxed = crate::clock::blocking(move || {
+    let sandboxed = crate::clock::blocking(move |_b| {
         handle.block_on(async move { git.is_touched(&r).await.unwrap_or(true) })
     })
     .await
@@ -84,7 +84,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     };
     // the tree's key among the project's watcher: main is `MAIN_TREE`, a worktree joins the one watcher under its key
     let (t, p, g) = (root.to_path_buf(), project.clone(), git_dir);
-    let added = crate::clock::blocking(move || {
+    let added = crate::clock::blocking(move |_b| {
         if std::fs::canonicalize(&t).is_ok_and(|r| r == p.base_root()) {
             return true;
         }
@@ -128,7 +128,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
         project.own_task(feed);
     }
     let tap = project.tap();
-    match saman::spawn_thread("search:tap", move || {
+    match saman::spawn_thread("search:tap", move |_b| {
         while let Ok(ev) = tap.recv() {
             if let Some(t) = touched(&ev)
                 && tx.send(t).is_err()

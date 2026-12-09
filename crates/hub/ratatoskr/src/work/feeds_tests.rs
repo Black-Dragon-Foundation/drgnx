@@ -15,7 +15,7 @@ use vordr::evidence::Evidence;
 use vordr::facts::Facts;
 use vordr::pack::{Check, Pack, Rule};
 
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -27,18 +27,18 @@ fn git(dir: &Path, args: &[&str]) -> String {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
 /// A repository with one commit on `main` and a branch `task/a` from it: its path.
-fn repo(dir: &Path) -> PathBuf {
+fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let r = dir.join("repo");
     std::fs::create_dir_all(&r).unwrap();
     git(&r, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(r.join("README"), "r").unwrap();
+    eitri::fs::write(b, r.join("README"), "r").unwrap();
     git(&r, &["add", "."]);
     git(&r, &["commit", "-q", "-m", "first"]);
     git(&r, &["branch", "task/a"]);
@@ -46,11 +46,11 @@ fn repo(dir: &Path) -> PathBuf {
 }
 
 /// A commit on `task/a` that changes FILE: its sha (`main` stays checked out).
-fn on_branch(r: &Path, file: &str) -> String {
+fn on_branch(b: &saman::Blocking, r: &Path, file: &str) -> String {
     git(r, &["switch", "-q", "task/a"]);
     let p = r.join(file);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(&p, "changed").unwrap();
+    eitri::fs::write(b, &p, "changed").unwrap();
     git(r, &["add", "."]);
     git(r, &["commit", "-q", "-m", "a change"]);
     let sha = git(r, &["rev-parse", "HEAD"]);
@@ -65,14 +65,14 @@ struct World {
     repo: PathBuf,
 }
 
-fn world() -> World {
+fn world(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
     std::fs::create_dir_all(&hub).unwrap();
     let f = Arc::new(front_in(&hub));
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
-    let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
+    let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
     f.settings.open(config, runtime);
     let repo = repo(dir.path());
     World {
@@ -143,10 +143,10 @@ impl World {
     }
 }
 
-fn facts(tree: &str, selector: &str) -> Facts {
+fn facts(b: &saman::Blocking, tree: &str, selector: &str) -> Facts {
     Facts {
         tree_key: tree.into(),
-        env_stamp: leidangr::exec::env_stamp(),
+        env_stamp: leidangr::exec::env_stamp(b),
         platform: leidangr::exec::local_platform(),
         selector: selector.into(),
     }
@@ -249,10 +249,11 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
         std::fs::create_dir_all(org.join("docs/plans/drgnx")).unwrap();
         let org = std::fs::canonicalize(org).unwrap();
         let plan = org.join("docs/plans/drgnx/w.md");
-        eitri::fs::write(
+        eitri::fs::write_async(
             &plan,
             "# W\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n",
         )
+        .await
         .unwrap();
         let db = &w.f.writer.db;
         let lane = w.f.core.records.lane();
@@ -300,7 +301,7 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
         .await
         .unwrap();
         stjorn::records::pass(&*w.f).await;
-        let text = eitri::fs::read_to_string(&plan).unwrap();
+        let text = eitri::fs::read_to_string_async(&plan).await.unwrap();
         assert!(text.contains("**Status:** blocked"), "{text}");
         let decision = org.join("docs/decisions/org/0001-warm-targets.md");
         assert!(decision.is_file(), "{}", decision.display());
@@ -321,7 +322,7 @@ fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
             at: 1.0,
         }];
         let (r, b) = (w.repo.clone(), batch.clone());
-        let (_, _, tree) = crate::clock::blocking(move || stjorn::orch::groups::combined(&r, &b))
+        let (_, _, tree) = crate::clock::blocking(move |_b| stjorn::orch::groups::combined(&r, &b))
             .await
             .unwrap()
             .unwrap();

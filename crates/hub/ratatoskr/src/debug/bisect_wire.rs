@@ -54,14 +54,19 @@ pub enum Make {
 }
 
 /// The bisect's shadow repository for the staging folder SOURCE under ROOT, made with alternates OBJECTS.  Blocking.
-pub fn stage_repo(root: &Path, source: &Path, objects: &[PathBuf]) -> villa::Result<PathBuf> {
+pub fn stage_repo(
+    b: &saman::Blocking,
+    root: &Path,
+    source: &Path,
+    objects: &[PathBuf],
+) -> villa::Result<PathBuf> {
     let repo = repo_of(root, source);
     std::fs::create_dir_all(source)
         .map_err(|e| villa::Error::io(format!("{}: {e}", source.display())))?;
     std::fs::create_dir_all(&repo)
         .map_err(|e| villa::Error::io(format!("{}: {e}", repo.display())))?;
     if !repo.join("HEAD").exists() {
-        run_git(&repo, None, None, &["init", "--bare", "-q"])?;
+        run_git(b, &repo, None, None, &["init", "--bare", "-q"])?;
     }
     let info = repo.join("objects").join("info");
     std::fs::create_dir_all(&info).map_err(|e| villa::Error::io(e.to_string()))?;
@@ -70,15 +75,20 @@ pub fn stage_repo(root: &Path, source: &Path, objects: &[PathBuf]) -> villa::Res
         text.push_str(&o.to_string_lossy());
         text.push('\n');
     }
-    eitri::fs::write(info.join("alternates"), text).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::write(b, info.join("alternates"), text)
+        .map_err(|e| villa::Error::io(e.to_string()))?;
     Ok(repo)
 }
 
 /// Each pending state's tree written into REPO: the candidates, a state whose tree equals the one before it dropped
 /// (nothing to run).  Blocking.
-pub fn materialise(repo: &Path, pending: Vec<Pending>) -> villa::Result<Vec<Candidate>> {
+pub fn materialise(
+    b2: &saman::Blocking,
+    repo: &Path,
+    pending: Vec<Pending>,
+) -> villa::Result<Vec<Candidate>> {
     let index = repo.join("bisect-index");
-    let git = |args: &[&str]| run_git(repo, None, Some(&index), args);
+    let git = |args: &[&str]| run_git(b2, repo, None, Some(&index), args);
     let mut out: Vec<Candidate> = Vec::new();
     let mut base_modes: HashMap<String, HashMap<String, String>> = HashMap::new();
     for p in pending {
@@ -119,8 +129,9 @@ pub fn materialise(repo: &Path, pending: Vec<Pending>) -> villa::Result<Vec<Cand
 }
 
 /// Each regular file's mode in tree-ish BASE of REPO, by path.
-fn modes_of(repo: &Path, base: &str) -> HashMap<String, String> {
+fn modes_of(b: &saman::Blocking, repo: &Path, base: &str) -> HashMap<String, String> {
     run_git(
+        b,
         repo,
         None,
         None,
@@ -168,7 +179,12 @@ fn hash_text(repo: &Path, text: &str) -> villa::Result<String> {
 
 /// The commits of GIT_DIR after GOOD (a commit) up to HEAD on the first-parent line, oldest first; with no GOOD, the
 /// ones made after the time SINCE (the newest [`bisect::STATES_MAX`]).  Blocking.
-pub fn commits(git_dir: &Path, good: Option<&str>, since: f64) -> villa::Result<Vec<Pending>> {
+pub fn commits(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    good: Option<&str>,
+    since: f64,
+) -> villa::Result<Vec<Pending>> {
     let range = good.map(|g| format!("{g}..HEAD"));
     let max = format!("-n{}", bisect::STATES_MAX);
     let mut args = vec![
@@ -178,7 +194,7 @@ pub fn commits(git_dir: &Path, good: Option<&str>, since: f64) -> villa::Result<
         "--format=%H%x09%T%x09%ct%x09%an%x09%s",
     ];
     args.push(range.as_deref().unwrap_or("HEAD"));
-    let text = run_git(git_dir, None, None, &args)?;
+    let text = run_git(b, git_dir, None, None, &args)?;
     let mut v: Vec<Pending> = text
         .lines()
         .filter_map(|l| {
@@ -218,7 +234,7 @@ fn records(
     since: f64,
 ) -> villa::Result<Vec<Pending>> {
     let branch = branch.to_owned();
-    svc.call_sync(move |st| {
+    svc.call_sync(move |b, st| {
         let s = st.trunk(&branch)?;
         let events = st.events(s, None, &skra::Version::default())?;
         let mut v = Vec::new();
@@ -554,7 +570,7 @@ async fn gather(
     let good = good.cloned();
     let now = now.map(str::to_owned);
     let root = root.to_owned();
-    let r = crate::clock::blocking(move || -> Result<Gathered, Error> {
+    let r = crate::clock::blocking(move |_b| -> Result<Gathered, Error> {
         let mut objects = vec![common.join("objects"), repo_of(&cp, &rootp).join("objects")];
         // the agent steps of the branch's trunk after a record (its take's list index), a state each
         let records_of = |after: Option<i64>, since: f64| -> villa::Result<Vec<Pending>> {
@@ -742,7 +758,7 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
     for (_, l) in old {
         let (work, cp, root) = (l.stage.work.clone(), cp.clone(), PathBuf::from(&p.root));
         annall::done(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 if let Some(r) = l.now_ref {
                     annall::done(
                         crate::timeline::snapshot::drop_kept(&cp, &root, &r),
@@ -761,7 +777,7 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
     let source = work.join("stage");
     let (objects, pending) = (g.objects, g.states);
     let (w2, s2) = (work.clone(), source.clone());
-    let made = crate::clock::blocking(move || {
+    let made = crate::clock::blocking(move |_b| {
         let repo = stage_repo(&w2, &s2, &objects)?;
         materialise(&repo, pending)
     })
@@ -817,7 +833,7 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
         };
         // the slots go; the stage's repository stays for narrowing
         annall::done(
-            crate::clock::blocking(move || stage.drop_slots()).await,
+            crate::clock::blocking(move |_b| stage.drop_slots()).await,
             "crate::clock::blocking",
         );
     });
@@ -866,7 +882,7 @@ async fn narrow(front: &Front, p: DebugBisectId) -> Result<bool, Error> {
             found.last_good.tree.clone(),
             found.first_bad.tree.clone(),
         );
-        let hunks = match crate::clock::blocking(move || s2.hunks(&good, &bad)).await {
+        let hunks = match crate::clock::blocking(move |_b| s2.hunks(&good, &bad)).await {
             Ok(Ok(h)) => h,
             Ok(Err(e)) => {
                 return sink

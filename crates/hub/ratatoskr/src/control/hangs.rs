@@ -53,7 +53,7 @@ impl Hangs {
     /// A count that starts as TIMES, whose changes go to SINK on the record thread (a test holds it).
     pub fn with_sink(times: Vec<u64>, mut sink: impl FnMut(Out) + Send + 'static) -> Hangs {
         let (out, rx) = sync_channel(WAITING);
-        let spawned = saman::spawn_thread("hub-control-record", move || serve(rx, &mut sink));
+        let spawned = saman::spawn_thread("hub-control-record", move |_b| serve(rx, &mut sink));
         if let Err(e) = spawned {
             tracing::warn!("the hang record thread did not start: {e}");
         }
@@ -125,7 +125,7 @@ fn read(path: &Path) -> Vec<u64> {
         .collect()
 }
 
-fn write_out(dir: &Path, out: Out) {
+fn write_out(b: &saman::Blocking, dir: &Path, out: Out) {
     let (path, text): (PathBuf, String) = match out {
         Out::Times(times) => (
             dir.join("hang-restarts"),
@@ -133,7 +133,7 @@ fn write_out(dir: &Path, out: Out) {
         ),
         Out::Stall(text) => (dir.join("last-stall.txt"), text),
     };
-    if let Err(e) = eitri::fs::write(&path, text.as_bytes()) {
+    if let Err(e) = eitri::fs::write(b, &path, text.as_bytes()) {
         tracing::warn!("{} was not written: {e}", path.display());
     }
 }
@@ -170,7 +170,7 @@ mod tests {
             saman::delivered(hold_rx.recv(), "test: the hold");
         });
         let (done_tx, done) = std::sync::mpsc::channel::<usize>();
-        let calls = saman::spawn_thread("hangs-test-calls", move || {
+        let calls = saman::spawn_thread("hangs-test-calls", move |_b| {
             for at in 0..(WAITING as u64 * 4) {
                 hangs.add(at);
             }

@@ -518,10 +518,13 @@ mod tests {
             std::fs::create_dir(root.join("co")).unwrap();
             let co = root.join("co");
             let f = co.join("x/y/new.txt");
-            assert_eq!(write(&co, &f, None, &whole("hi\n"), None).unwrap(), "hi\n");
+            assert_eq!(
+                write(b, &co, &f, None, &whole("hi\n"), None).unwrap(),
+                "hi\n"
+            );
             assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "hi\n");
             let out = root.join("out/new.txt");
-            assert!(write(&co, &out, None, &whole("hi\n"), None).is_err());
+            assert!(write(b, &co, &out, None, &whole("hi\n"), None).is_err());
             assert!(
                 !root.join("out").exists(),
                 "nothing made outside the checkout"
@@ -534,19 +537,22 @@ mod tests {
     /// refused write (an edit of a file that does not exist) makes none.
     #[test]
     fn a_failed_write_removes_the_folders_it_made() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        let long = "n".repeat(300);
-        let f = root.join("a/b").join(&long);
-        assert!(write(&root, &f, None, &whole("x\n"), None).is_err());
-        assert!(!root.join("a").exists(), "the folders it made are gone");
-        let edit = WriteKind::Edit {
-            old: "a".into(),
-            new: "b".into(),
-        };
-        assert!(write(&root, &root.join("c/d.txt"), None, &edit, None).is_err());
-        assert!(!root.join("c").exists());
-        let names: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
-        assert!(names.is_empty(), "nothing left behind: {names:?}");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().canonicalize().unwrap();
+            let long = "n".repeat(300);
+            let f = root.join("a/b").join(&long);
+            assert!(write(b, &root, &f, None, &whole("x\n"), None).is_err());
+            assert!(!root.join("a").exists(), "the folders it made are gone");
+            let edit = WriteKind::Edit {
+                old: "a".into(),
+                new: "b".into(),
+            };
+            assert!(write(b, &root, &root.join("c/d.txt"), None, &edit, None).is_err());
+            assert!(!root.join("c").exists());
+            let names: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
+            assert!(names.is_empty(), "nothing left behind: {names:?}");
+        })
+        .unwrap();
     }
 }

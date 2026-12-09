@@ -183,7 +183,7 @@ impl Log {
     fn start() -> Log {
         let (tx, rx) = sync_channel::<(u8, String)>(256);
         let dropped = Arc::new(AtomicU64::new(0));
-        let spawned = saman::spawn_thread("hub-control-log", move || {
+        let spawned = saman::spawn_thread("hub-control-log", move |_b| {
             while let Ok((level, line)) = rx.recv() {
                 match level {
                     0 => tracing::debug!("control: {line}"),

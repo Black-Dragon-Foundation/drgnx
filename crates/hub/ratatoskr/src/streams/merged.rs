@@ -16,7 +16,7 @@ pub(crate) async fn record(f: &crate::front::Front, target: &std::path::Path, ol
         return;
     };
     let t = target.to_path_buf();
-    let paths = crate::clock::blocking(move || {
+    let paths = crate::clock::blocking(move |_b| {
         let new = crate::timeline::snapshot::head_of(&t).filter(|n| *n != old)?;
         let (git_dir, _) = stofn::gitdirs::git_dirs(&t)?;
         crate::git_actions::blob::changed_paths(&git_dir, &t, &old, &new).ok()
@@ -36,7 +36,7 @@ pub(crate) async fn record(f: &crate::front::Front, target: &std::path::Path, ol
         paths.into_iter().map(PathBuf::from).collect(),
     );
     match svc
-        .call(move |st| record_merge(st, &branch, &root, &paths))
+        .call(move |b, st| record_merge(st, &branch, &root, &paths))
         .await
     {
         Ok(Ok(_)) => {}
@@ -49,6 +49,7 @@ pub(crate) async fn record(f: &crate::front::Front, target: &std::path::Path, ol
 /// The files `paths` of the checkout `root`, as the trunk of `branch` takes them after git merged there: the events the
 /// trunk took.
 pub(crate) fn record_merge(
+    b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     root: &std::path::Path,
@@ -66,7 +67,7 @@ pub(crate) fn record_merge(
         .collect();
     let s = st.trunk(branch)?;
     let writer = bru::outside_writer(st, "git")?;
-    let seen = st.stream_version(s)?;
+    let seen = st.stream_version(b, s)?;
     let cause = Cause {
         step: Some(STEP.to_owned()),
         ..Cause::default()
@@ -76,7 +77,7 @@ pub(crate) fn record_merge(
         seen: &seen,
         cause: &cause,
     };
-    Ok(bru::ingest_dir(st, s, root, &paths, by)?.events)
+    Ok(bru::ingest_dir(b, st, s, root, &paths, by)?.events)
 }
 
 #[cfg(test)]
@@ -103,7 +104,7 @@ mod tests {
         saman::Executor::new(2).unwrap().block_on(async {
             svc.open_project(&root, "main").await.unwrap();
             let seeded = svc
-                .call(|st| -> villa::Result<()> {
+                .call(|b, st| -> villa::Result<()> {
                     let (s, user) = (st.trunk("main")?, user_writer(st)?);
                     let evs =
                         whole_text_events(st, s, user, None, Path::new("a.txt"), Some("one\n"))?;
@@ -113,12 +114,16 @@ mod tests {
                 .await;
             seeded.unwrap().unwrap();
             // git merged a branch that added a line to a.txt and a file b.txt
-            eitri::fs::write(root.join("a.txt"), "one\nmerged\n").unwrap();
-            eitri::fs::write(root.join("b.txt"), "new\n").unwrap();
+            eitri::fs::write_async(root.join("a.txt"), "one\nmerged\n")
+                .await
+                .unwrap();
+            eitri::fs::write_async(root.join("b.txt"), "new\n")
+                .await
+                .unwrap();
             let r = root.clone();
             let paths = vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")];
             let (events, texts, who) = svc
-                .call(move |st| -> villa::Result<_> {
+                .call(move |b, st| -> villa::Result<_> {
                     let events = record_merge(st, "main", &r, &paths)?;
                     let s = st.trunk("main")?;
                     let text = |st: &mut Store, p: &str| {

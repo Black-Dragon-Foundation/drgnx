@@ -46,24 +46,24 @@ fn plain(rel: &Path) -> bool {
 }
 
 /// The files of stream `s`'s text written under `dir`, which is made again from nothing.
-fn materialise(st: &mut Store, s: StreamId, dir: &Path) -> villa::Result<()> {
+fn materialise(b: &saman::Blocking, st: &mut Store, s: StreamId, dir: &Path) -> villa::Result<()> {
     if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) {
         std::fs::create_dir_all(parent)?;
         remove_tree(parent, name)?;
     }
     std::fs::create_dir_all(dir)?;
-    for path in st.paths(s)?.into_keys() {
+    for path in st.paths(b, s)?.into_keys() {
         if !plain(&path) {
             continue;
         }
-        let Some(bytes) = st.text(s, &path)? else {
+        let Some(bytes) = st.text(b, s, &path)? else {
             continue;
         };
         let abs = dir.join(&path);
         if let Some(p) = abs.parent() {
             std::fs::create_dir_all(p)?;
         }
-        eitri::fs::write(&abs, bytes)?;
+        eitri::fs::write(b, &abs, bytes)?;
     }
     Ok(())
 }
@@ -82,6 +82,7 @@ pub(super) fn agent_of(st: &mut Store, s: StreamId) -> Option<Agent> {
 
 /// The files `changed` in stream `s`'s worktree `dir`, as `check_worktree` takes them, on the store's thread.
 pub(super) fn check_inner(
+    b2: &saman::Blocking,
     st: &mut Store,
     hooks: &Hooks,
     who: &Agent,
@@ -101,7 +102,7 @@ pub(super) fn check_inner(
             continue;
         }
         let abs = dir.join(rel);
-        let disk = match eitri::fs::read(&abs) {
+        let disk = match eitri::fs::read(b2, &abs) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
@@ -109,7 +110,7 @@ pub(super) fn check_inner(
                 continue;
             }
         };
-        let current = st.text(s, rel)?;
+        let current = st.text(b2, s, rel)?;
         if disk == current {
             continue;
         }
@@ -119,7 +120,7 @@ pub(super) fn check_inner(
                     if let Some(p) = abs.parent() {
                         std::fs::create_dir_all(p)?;
                     }
-                    eitri::fs::write(&abs, bytes)?;
+                    eitri::fs::write(b2, &abs, bytes)?;
                 }
                 None => remove_file_in(dir, rel)?,
             }
@@ -153,7 +154,7 @@ pub(super) fn check_inner(
                 task: task.map(|t| t.0.to_string()),
                 ..Cause::default()
             };
-            st.take(s, &evs, &cause, TakeFrom::Tool)?;
+            st.take(b2, s, &evs, &cause, TakeFrom::Tool)?;
         }
     }
     Ok(out)
@@ -170,7 +171,7 @@ impl Service {
     pub async fn worktree(&self, s: StreamId, why: Need) -> villa::Result<PathBuf> {
         let dir = self.worktree_path(s);
         let at = dir.clone();
-        self.call(move |st| -> villa::Result<()> {
+        self.call(move |b, st| -> villa::Result<()> {
             let w = st.writer(WriterSpec {
                 kind: WriterKind::Hub,
                 name: why.word().into(),
@@ -201,7 +202,7 @@ impl Service {
 
     /// Writer `w` leaves the worktree; it is idle from now.
     pub async fn release(&self, s: StreamId, w: WriterId) -> villa::Result<()> {
-        self.call(move |st| -> villa::Result<()> {
+        self.call(move |b, st| -> villa::Result<()> {
             if matches!(st.worktree_state(s)?, WorktreeState::Materialised { .. }) {
                 st.worktree_event(s, &WtEvent::Release(w))?;
             }
@@ -227,7 +228,7 @@ impl Service {
         );
         let h = hooks.clone();
         let found = self
-            .call(move |st| check_inner(st, &h, &who, &dir, s, &changed))
+            .call(move |b, st| check_inner(st, &h, &who, &dir, s, &changed))
             .await??;
         for v in &found {
             (hooks.note)(v);

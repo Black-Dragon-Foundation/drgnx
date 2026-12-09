@@ -89,6 +89,7 @@ impl Maker {
 /// The events that make the text of the file at `path` of stream `s` be `text`: a new document, or the old text replaced.
 /// None when the file has that text already, or when `text` is none (the file is to go).
 pub(super) fn whole_text_events(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     w: WriterId,
@@ -98,17 +99,17 @@ pub(super) fn whole_text_events(
 ) -> villa::Result<Vec<Event>> {
     let mut mk = Maker {
         w,
-        seq: st.next_seq(s, w)?,
+        seq: st.next_seq(b, s, w)?,
         task,
     };
-    let doc = st.paths(s)?.get(path).copied();
+    let doc = st.paths(b, s)?.get(path).copied();
     let mut evs = Vec::new();
     match (doc, text) {
         (None, None) => {}
         (None, Some(text)) => {
             let doc = doc_for(s, path);
             let create = mk.make(
-                st.path_parents(s)?,
+                st.path_parents(b, s)?,
                 Op::Create {
                     doc,
                     path: path.to_path_buf(),
@@ -129,17 +130,17 @@ pub(super) fn whole_text_events(
             }
         }
         (Some(doc), None) => {
-            evs.push(mk.make(st.path_parents(s)?, Op::Remove { doc }));
+            evs.push(mk.make(st.path_parents(b, s)?, Op::Remove { doc }));
         }
         (Some(doc), Some(text)) => {
-            if st.doc_is_bytes(s, doc)? {
+            if st.doc_is_bytes(b, s, doc)? {
                 return Err(villa::Error::refused(format!(
                     "{} is not text: a tool does not change it",
                     path.display()
                 )));
             }
-            let v = st.stream_version(s)?;
-            let at = st.doc_at(s, doc, &v)?;
+            let v = st.stream_version(b, s)?;
+            let at = st.doc_at(b, s, doc, &v)?;
             let old: String = at.text.iter().collect();
             if old == text {
                 return Ok(evs);
@@ -223,6 +224,7 @@ pub(super) fn whole_text_events(
 /// The events of `edits` (positions in the text of the document at `seen`): the last one first, so an earlier position is not
 /// moved by a later change.
 fn edit_events(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     w: WriterId,
@@ -231,10 +233,10 @@ fn edit_events(
     seen: &Version,
     edits: &[Edit],
 ) -> villa::Result<Vec<Event>> {
-    let at = st.doc_at(s, doc, seen)?;
+    let at = st.doc_at(b, s, doc, seen)?;
     let mut mk = Maker {
         w,
-        seq: st.next_seq(s, w)?,
+        seq: st.next_seq(b, s, w)?,
         task,
     };
     let mut sorted: Vec<&Edit> = edits.iter().collect();
@@ -280,7 +282,13 @@ fn edit_events(
 }
 
 /// `p`'s edit as `who`, on the store's thread.
-fn edit_inner(st: &mut Store, hooks: &Hooks, who: &Agent, p: EditParams) -> villa::Result<Edited> {
+fn edit_inner(
+    b: &saman::Blocking,
+    st: &mut Store,
+    hooks: &Hooks,
+    who: &Agent,
+    p: EditParams,
+) -> villa::Result<Edited> {
     let s = StreamId(p.stream);
     let Some(task) = st.stream(s)?.task else {
         return Err(villa::Error::refused(format!(
@@ -306,14 +314,14 @@ fn edit_inner(st: &mut Store, hooks: &Hooks, who: &Agent, p: EditParams) -> vill
             ));
         }
         (None, false) => {
-            let doc = st.paths(s)?.get(&path).copied().ok_or_else(|| {
+            let doc = st.paths(b, s)?.get(&path).copied().ok_or_else(|| {
                 villa::Error::not_found(format!(
                     "stream {} has no file {}: write it whole first",
                     s.0, p.path
                 ))
             })?;
             let seen = if p.seen.is_empty() {
-                st.stream_version(s)?
+                st.stream_version(b, s)?
             } else {
                 version_of(&p.seen)?
             };
@@ -325,10 +333,10 @@ fn edit_inner(st: &mut Store, hooks: &Hooks, who: &Agent, p: EditParams) -> vill
         task: Some(task.0.to_string()),
         ..Cause::default()
     };
-    let taken = st.take(s, &evs, &cause, TakeFrom::Tool)?;
+    let taken = st.take(b, s, &evs, &cause, TakeFrom::Tool)?;
     Ok(Edited {
         added: taken.added,
-        version: ids_of(&st.stream_version(s)?),
+        version: ids_of(&st.stream_version(b, s)?),
     })
 }
 
@@ -336,6 +344,7 @@ impl Service {
     /// `p`'s edit as `who`. A path outside the task's declared ones is `Kind::Refused` and writes no event.
     pub async fn edit_as(&self, who: &Agent, p: EditParams) -> villa::Result<Edited> {
         let (hooks, who) = (self.hooks(), who.clone());
-        self.call(move |st| edit_inner(st, &hooks, &who, p)).await?
+        self.call(move |b, st| edit_inner(st, &hooks, &who, p))
+            .await?
     }
 }

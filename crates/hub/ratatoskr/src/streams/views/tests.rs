@@ -122,7 +122,9 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             usize::try_from(hunks[1].index).unwrap(),
         );
         // the disk does not hold what the history holds: stale, nothing written
-        eitri::fs::write(root.join("b.txt"), "other\n").unwrap();
+        eitri::fs::write_async(root.join("b.txt"), "other\n")
+            .await
+            .unwrap();
         let stale = on(&f.svc, move |st| {
             revert_in(
                 st,
@@ -140,7 +142,9 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             stale.unwrap_err().message.contains("stale"),
             "a file the history does not hold is refused"
         );
-        eitri::fs::write(root.join("b.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write_async(root.join("b.txt"), "one\ntwo\n")
+            .await
+            .unwrap();
         let r3 = root.clone();
         let done = on(&f.svc, move |st| {
             revert_in(
@@ -157,7 +161,9 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
         .unwrap();
         assert!(matches!(done, Outcome::Applied(_)));
         assert_eq!(
-            eitri::fs::read_to_string(root.join("b.txt")).unwrap(),
+            eitri::fs::read_to_string_async(root.join("b.txt"))
+                .await
+                .unwrap(),
             "one\n"
         );
         let r4 = root.clone();
@@ -200,7 +206,9 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
         .unwrap()
         .expect("the document of b.txt");
         std::fs::create_dir_all(journals.join(format!("{:016x}", doc.0))).unwrap();
-        eitri::fs::write(f.root.join("b.txt"), "other\n").unwrap();
+        eitri::fs::write_async(f.root.join("b.txt"), "other\n")
+            .await
+            .unwrap();
         let (r, j) = (f.root.clone(), journals.clone());
         let out = on(&f.svc, move |st| {
             revert_in(st, &r, &j, "main", op, Path::new("b.txt"), index)
@@ -209,7 +217,9 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
         .unwrap();
         assert!(matches!(out, Outcome::InBuffer(_)), "in the stream only");
         assert_eq!(
-            eitri::fs::read_to_string(f.root.join("b.txt")).unwrap(),
+            eitri::fs::read_to_string_async(f.root.join("b.txt"))
+                .await
+                .unwrap(),
             "other\n",
             "the disk is the editor's to save"
         );

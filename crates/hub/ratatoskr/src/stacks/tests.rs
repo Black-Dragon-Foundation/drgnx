@@ -30,37 +30,40 @@ fn a_part_that_does_not_answer_is_named_and_the_others_are_written() {
 // the file is whole, and a secret the process holds is nowhere in it
 #[test]
 fn the_dump_is_one_file_with_every_part_and_no_secret() {
-    let held = hulda::Secret::new("sk-held-in-the-hub-0123456789".to_string());
-    let dir = tempfile::tempdir().unwrap();
-    let _serving = accepted();
-    let path = dump_to(dir.path(), &parts(), Duration::from_secs(5)).unwrap();
-    let name = path.file_name().unwrap().to_string_lossy().into_owned();
-    assert!(name.starts_with(PREFIX) && name.ends_with(SUFFIX), "{name}");
-    let text = eitri::fs::read_to_string(&path).unwrap();
-    for title in [
-        "threads",
-        "accept loop",
-        "runners queue: owner thread",
-        "runners queue: last frames",
-        "runtime workers",
-        "runtime tasks",
-    ] {
-        assert!(text.contains(&format!("== {title} ==")), "{title}: {text}");
-    }
-    assert!(text.contains("connections being served now: 1"), "{text}");
-    if cfg!(target_os = "linux") {
-        // the thread this test runs on is in the list, by its kernel id
-        assert!(text.contains(" threads\n"), "{text}");
-    }
-    assert!(
-        !text.contains(held.expose().as_str()),
-        "a secret in the dump: {text}"
-    );
-    assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        1,
-        "the file is made whole (no temporary file left)"
-    );
+    saman::entry(|b| {
+        let held = hulda::Secret::new("sk-held-in-the-hub-0123456789".to_string());
+        let dir = tempfile::tempdir().unwrap();
+        let _serving = accepted();
+        let path = dump_to(dir.path(), &parts(), Duration::from_secs(5)).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with(PREFIX) && name.ends_with(SUFFIX), "{name}");
+        let text = eitri::fs::read_to_string(b, &path).unwrap();
+        for title in [
+            "threads",
+            "accept loop",
+            "runners queue: owner thread",
+            "runners queue: last frames",
+            "runtime workers",
+            "runtime tasks",
+        ] {
+            assert!(text.contains(&format!("== {title} ==")), "{title}: {text}");
+        }
+        assert!(text.contains("connections being served now: 1"), "{text}");
+        if cfg!(target_os = "linux") {
+            // the thread this test runs on is in the list, by its kernel id
+            assert!(text.contains(" threads\n"), "{text}");
+        }
+        assert!(
+            !text.contains(held.expose().as_str()),
+            "a secret in the dump: {text}"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "the file is made whole (no temporary file left)"
+        );
+    })
+    .unwrap();
 }
 
 // [D] the queue owner's part names what the thread does and for how long, and the mailbox's depth and waits

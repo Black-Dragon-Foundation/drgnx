@@ -25,9 +25,9 @@ fn who(r: Role) -> Who {
     }
 }
 
-fn db() -> (tempfile::TempDir, CoordDb) {
+fn db(b: &saman::Blocking) -> (tempfile::TempDir, CoordDb) {
     let dir = tempfile::tempdir().unwrap();
-    let db = CoordDb::spawn(dir.path().join("work.db"));
+    let db = CoordDb::spawn(b, dir.path().join("work.db"));
     (dir, db)
 }
 
@@ -456,12 +456,12 @@ fn an_override_counts_by_the_writer_of_its_own_field() {
 // The gate's seams the tests above reach only through the hub: the session's scope, the front's settings, the
 // editors' event, the written card's time, the reasons and titles a card or a refusal shows.
 
-fn front(dir: &std::path::Path) -> Front {
+fn front(b: &saman::Blocking, dir: &std::path::Path) -> Front {
     Front::new(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
         crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        CoordDb::spawn(dir.join("work.db")),
+        CoordDb::spawn(b, dir.join("work.db")),
     )
 }
 

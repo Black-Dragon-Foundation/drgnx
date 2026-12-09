@@ -57,7 +57,7 @@ pub async fn scan_now(f: &Front) -> Result<u64, Error> {
         return Ok(0);
     }
     let me = f.core.past.clone();
-    let (n, _changed) = crate::clock::blocking(move || me.scan_changed())
+    let (n, _changed) = crate::clock::blocking(move |_b| me.scan_changed())
         .await
         .map_err(|e| internal(format!("the scan: {e}")))?
         .map_err(internal)?;
@@ -70,7 +70,7 @@ async fn scan_named(f: &Front, paths: Vec<PathBuf>) -> Result<u64, Error> {
         return Ok(0);
     }
     let me = f.core.past.clone();
-    let (n, _changed) = crate::clock::blocking(move || me.scan_touched(&paths))
+    let (n, _changed) = crate::clock::blocking(move |_b| me.scan_touched(&paths))
         .await
         .map_err(|e| internal(format!("the scan: {e}")))?
         .map_err(internal)?;
@@ -250,7 +250,7 @@ pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Er
     }
     let me = f.core.past.clone();
     let query = p.query.0;
-    let hits = crate::clock::blocking(move || me.search(&query))
+    let hits = crate::clock::blocking(move |_b| me.search(&query))
         .await
         .map_err(|e| internal(format!("the search: {e}")))?
         .map_err(internal)?;
@@ -260,7 +260,7 @@ pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Er
 /// The session of REF and its file, read from the index on a blocking thread.
 async fn found(f: &Front, p: PastProvider, id: String) -> Result<(PastSession, PathBuf), Error> {
     let me = f.core.past.clone();
-    crate::clock::blocking(move || me.find(p, &id))
+    crate::clock::blocking(move |_b| me.find(p, &id))
         .await
         .map_err(|e| internal(format!("the session: {e}")))?
         .map_err(err)
@@ -324,7 +324,7 @@ pub async fn status(
         });
     }
     let me = f.core.past.clone();
-    let drift = crate::clock::blocking(move || me.drift())
+    let drift = crate::clock::blocking(move |_b| me.drift())
         .await
         .map_err(|e| internal(format!("the status: {e}")))?
         .map_err(internal)?;

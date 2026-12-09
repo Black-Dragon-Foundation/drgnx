@@ -56,10 +56,14 @@ pub(crate) fn streams_of(st: &mut Store, branch: &str) -> villa::Result<Vec<Stre
 }
 
 /// The paths of every file the streams of `branch` hold.
-pub(crate) fn paths_of(st: &mut Store, branch: &str) -> villa::Result<Vec<String>> {
+pub(crate) fn paths_of(
+    b: &saman::Blocking,
+    st: &mut Store,
+    branch: &str,
+) -> villa::Result<Vec<String>> {
     let mut out = std::collections::BTreeSet::new();
     for s in streams_of(st, branch)? {
-        for p in st.paths(s)?.into_keys() {
+        for p in st.paths(b, s)?.into_keys() {
             out.insert(p.to_string_lossy().into_owned());
         }
     }
@@ -68,6 +72,7 @@ pub(crate) fn paths_of(st: &mut Store, branch: &str) -> villa::Result<Vec<String
 
 /// Session `sid`'s own changes in `branch`, per file: (path, the text with them taken back, the text now).
 fn own_texts(
+    b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     sid: &str,
@@ -76,9 +81,9 @@ fn own_texts(
     let mut out = BTreeMap::new();
     for s in streams_of(st, branch)? {
         let mut evs: Vec<EventId> = Vec::new();
-        for t in st.takes(s)? {
+        for t in st.takes(b, s)? {
             if is_write(&t.cause, sid) {
-                for h in st.take_hunks(s, t.index)? {
+                for h in st.take_hunks(b, s, t.index)? {
                     if h.live {
                         evs.extend(h.events);
                     }
@@ -90,7 +95,7 @@ fn own_texts(
         if evs.is_empty() {
             continue;
         }
-        for f in st.undo_preview(s, user, &evs)? {
+        for f in st.undo_preview(b, s, user, &evs)? {
             if f.after != f.now {
                 out.insert(f.path.to_string_lossy().into_owned(), (f.after, f.now));
             }
@@ -146,6 +151,7 @@ pub(crate) fn own_diff(
 
 /// The files of `branch` against the base commit's text (`base_text`), whoever wrote them.
 pub(crate) fn branch_edits(
+    b2: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     base_text: &dyn Fn(&str) -> Option<String>,
@@ -153,8 +159,8 @@ pub(crate) fn branch_edits(
     // a fork of a task that holds the file has the newer text: the later stream wins
     let mut now: BTreeMap<String, String> = BTreeMap::new();
     for s in streams_of(st, branch)? {
-        for path in st.paths(s)?.into_keys() {
-            if let Some(b) = st.text(s, &path)? {
+        for path in st.paths(b2, s)?.into_keys() {
+            if let Some(b) = st.text(b2, s, &path)? {
                 now.insert(
                     path.to_string_lossy().into_owned(),
                     String::from_utf8_lossy(&b).into_owned(),
@@ -184,6 +190,7 @@ pub(crate) fn branch_edits(
 /// `rel` as session `sid` had it after its newest take at or before step `seq`, with that step (0: before its first take,
 /// the base commit's file `base`). None when neither the streams nor the base hold it.
 pub(crate) fn file_at(
+    b2: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     sid: &str,
@@ -194,7 +201,7 @@ pub(crate) fn file_at(
     // the newest take of the session at or before the step: (step, stream, end of the take in the list)
     let mut at: Option<(u64, StreamId, usize)> = None;
     for s in streams_of(st, branch)? {
-        for t in st.takes(s)? {
+        for t in st.takes(b2, s)? {
             if !is_write(&t.cause, sid) {
                 continue;
             }
@@ -209,9 +216,9 @@ pub(crate) fn file_at(
     let Some((step, s, end)) = at else {
         return Ok(base().map(|b| (b, 0)));
     };
-    if let Some(doc) = st.paths(s)?.get(Path::new(rel)).copied() {
-        let version = st.version_at(s, end)?;
-        let text: String = st.doc_at(s, doc, &version)?.text.into_iter().collect();
+    if let Some(doc) = st.paths(b2, s)?.get(Path::new(rel)).copied() {
+        let version = st.version_at(b2, s, end)?;
+        let text: String = st.doc_at(b2, s, doc, &version)?.text.into_iter().collect();
         // a path the base lacks and the agent had not yet made (or removed): nothing there
         let there = !text.is_empty() || base().is_some();
         return Ok(there.then(|| (text.into_bytes(), step)));
@@ -221,14 +228,19 @@ pub(crate) fn file_at(
 
 /// Whether `branch`'s streams hold text that is not session `sid`'s: the user's typing, another session's writes, never the
 /// disk's text before the session's first write.
-pub(crate) fn shared(st: &mut Store, branch: &str, sid: &str) -> villa::Result<bool> {
+pub(crate) fn shared(
+    b: &saman::Blocking,
+    st: &mut Store,
+    branch: &str,
+    sid: &str,
+) -> villa::Result<bool> {
     for s in streams_of(st, branch)? {
-        for t in st.takes(s)? {
+        for t in st.takes(b, s)? {
             if t.cause.session.as_deref() == Some(sid) {
                 continue;
             }
             let disk = st
-                .writer_at(s, t.index)?
+                .writer_at(b, s, t.index)?
                 .and_then(|w| st.writer_of(w))
                 .is_some_and(|spec| is_disk_base(&spec));
             if !disk {
@@ -242,6 +254,7 @@ pub(crate) fn shared(st: &mut Store, branch: &str, sid: &str) -> villa::Result<b
 /// The newest take (its list index) of session `sid` among the chars of `rel` in `branch`'s streams: the record that wrote
 /// the file last, for the comment steer. None when the session wrote none of its text.
 pub(crate) fn newest_write(
+    b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     rel: &str,
@@ -249,7 +262,7 @@ pub(crate) fn newest_write(
 ) -> villa::Result<Option<i64>> {
     let mut newest: Option<i64> = None;
     for s in streams_of(st, branch)? {
-        let Some(text) = st.text(s, Path::new(rel))? else {
+        let Some(text) = st.text(b, s, Path::new(rel))? else {
             continue;
         };
         let len = String::from_utf8_lossy(&text).chars().count();
@@ -282,10 +295,15 @@ fn author_key(author: Option<&serde_json::Value>) -> String {
 }
 
 /// The trunk of `branch`'s `rel` as an editor's buffer; none when the trunk has no such file.
-pub(crate) fn buffer_of(st: &mut Store, branch: &str, rel: &str) -> villa::Result<Option<Buffer>> {
+pub(crate) fn buffer_of(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    branch: &str,
+    rel: &str,
+) -> villa::Result<Option<Buffer>> {
     let s = st.trunk(branch)?;
     let path = Path::new(rel);
-    let Some(text) = st.text(s, path)? else {
+    let Some(text) = st.text(b2, s, path)? else {
         return Ok(None);
     };
     let text = String::from_utf8_lossy(&text).into_owned();
@@ -311,7 +329,7 @@ pub(crate) fn buffer_of(st: &mut Store, branch: &str, rel: &str) -> villa::Resul
         .collect();
     Ok(Some(Buffer {
         text,
-        version: st.list_len(s)? as u64,
+        version: st.list_len(b2, s)? as u64,
         by,
     }))
 }

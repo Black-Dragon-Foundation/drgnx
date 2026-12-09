@@ -261,12 +261,12 @@ mod price_tests {
         }
     }
 
-    fn front(dir: &Path) -> Front {
+    fn front(b: &saman::Blocking, dir: &Path) -> Front {
         Front::new(
             runstav::proof::Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
+            norn::store::CoordDb::spawn(b, dir.join("work.db")),
         )
     }
 
@@ -346,12 +346,12 @@ pub(crate) mod graph_plan_tests {
     use serde_json::{Map, Value, json};
     use std::path::Path;
 
-    pub(crate) fn front(dir: &Path) -> Front {
+    pub(crate) fn front(b: &saman::Blocking, dir: &Path) -> Front {
         Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
+            norn::store::CoordDb::spawn(b, dir.join("work.db")),
         )
     }
 
@@ -436,18 +436,18 @@ pub(crate) mod graph_plan_tests {
         )
         .await;
         std::fs::create_dir(dir.path().join("procedures")).unwrap();
-        eitri::fs::write(
+        eitri::fs::write_async(
             dir.path().join("procedures/red-first.md"),
             "Write the failing test first.\n",
-        )
+        ).await
         .unwrap();
-        eitri::fs::write(
+        eitri::fs::write_async(
             dir.path().join("pack.eld"),
             "(:name \"t\" :version 1 :rules ((:id \"red-first\" :kind \"enforced\" :doc \"d\"))
               :models ((:role \"implement\" :profiles (\"sonnet\" \"opus\"))
                        (:role \"implement\" :paths (\"runtime/*\") :profiles (\"opus\")))
               :procedures ((:name \"red-first\" :path \"procedures/red-first.md\" :roles (\"implement\"))))\n",
-        )
+        ).await
         .unwrap();
         let plan = |profile: &str| {
             format!(
@@ -460,7 +460,7 @@ pub(crate) mod graph_plan_tests {
             let dir = dir.path().to_owned();
             async move {
                 let file = dir.join("plan.md");
-                eitri::fs::write(&file, text).unwrap();
+                eitri::fs::write_async(&file, text).await.unwrap();
                 let p: ProposeParams = serde_json::from_value(
                     json!({"plan": file.to_string_lossy(), "repo": dir.to_string_lossy()}),
                 )
@@ -817,12 +817,12 @@ mod resume_tests {
 
     const JOB: &str = "job-20261103-100000";
 
-    fn front(dir: &Path) -> Front {
+    fn front(b: &saman::Blocking, dir: &Path) -> Front {
         Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
+            norn::store::CoordDb::spawn(b, dir.join("work.db")),
         )
     }
 

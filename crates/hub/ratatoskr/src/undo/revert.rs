@@ -301,7 +301,7 @@ async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>)
             rewind::tells_a_summary(&p)
         });
     let (sid, seq) = (t.sid.clone(), t.seq);
-    let (mut plan, cards) = crate::clock::blocking(move || {
+    let (mut plan, cards) = crate::clock::blocking(move |_b| {
         classify(
             root,
             cwd,
@@ -335,6 +335,7 @@ struct FromStreams {
 /// conversation a summary, so a live session's revert needs the user's message.
 #[allow(clippy::too_many_arguments)]
 fn classify(
+    b2: &saman::Blocking,
     root: PathBuf,
     cwd: PathBuf,
     sid: String,
@@ -348,19 +349,19 @@ fn classify(
     let checkpoint = step
         .snapshot
         .clone()
-        .or_else(|| snapshot::tree_at(&root, &cwd, &sid, seq))
+        .or_else(|| snapshot::tree_at(b2, &root, &cwd, &sid, seq))
         .ok_or_else(|| {
             refused(
                 NOT_REVERTIBLE,
                 format!("step {seq} is older than the history: it has no checkpoint"),
             )
         })?;
-    let agent_last = newest.or_else(|| snapshot::tree_at(&root, &cwd, &sid, i64::MAX));
-    let now = snapshot::tree_now(&root, &cwd, &cwd, &[])
+    let agent_last = newest.or_else(|| snapshot::tree_at(b2, &root, &cwd, &sid, i64::MAX));
+    let now = snapshot::tree_now(b2, &root, &cwd, &cwd, &[])
         .map_err(|e| refused(NOT_REVERTIBLE, format!("the tree cannot be read: {e}")))?;
-    let changes = snapshot::changed(&root, &cwd, &now, &checkpoint).map_err(internal)?;
+    let changes = snapshot::changed(b2, &root, &cwd, &now, &checkpoint).map_err(internal)?;
     let users: BTreeSet<PathBuf> = match &agent_last {
-        Some(al) => snapshot::changed(&root, &cwd, al, &now)
+        Some(al) => snapshot::changed(b2, &root, &cwd, al, &now)
             .map_err(internal)?
             .into_iter()
             .map(|c| c.path)
@@ -368,7 +369,7 @@ fn classify(
         None => BTreeSet::new(),
     };
     let text = |tree: Option<&str>, p: &str| {
-        tree.and_then(|t| snapshot::blob(&root, &cwd, t, p).ok())
+        tree.and_then(|t| snapshot::blob(b2, &root, &cwd, t, p).ok())
             .and_then(|b| String::from_utf8(b).ok())
     };
     let regular = |m: u32| m == 0o100644 || m == 0o100755;
@@ -614,7 +615,7 @@ type Wrote = (Vec<PathBuf>, Vec<(PathBuf, String)>);
 
 /// The files written by S's mode and choices, by content (a second run writes the same): the written paths and the
 /// skipped ones.
-fn write_files(s: &Saved) -> villa::Result<Wrote> {
+fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
     use std::os::fd::AsFd;
     let p = &s.plan;
     let mut skipped = p.skipped.clone();
@@ -653,7 +654,7 @@ fn write_files(s: &Saved) -> villa::Result<Wrote> {
             }
         }
     }
-    let r = snapshot::restore_into(&p.root, &p.cwd, &p.cwd, &p.checkpoint, Some(&take), &[])?;
+    let r = snapshot::restore_into(b, &p.root, &p.cwd, &p.cwd, &p.checkpoint, Some(&take), &[])?;
     written.extend(r.written);
     skipped.extend(r.skipped);
     Ok((written, skipped))
@@ -662,10 +663,10 @@ fn write_files(s: &Saved) -> villa::Result<Wrote> {
 /// What S leaves at each path it writes: the merged or edited text, or the checkpoint's entry by its mode (a file's
 /// bytes, a link's target, nothing where the checkpoint has none).  A gitlink, or a checkpoint the shadow repository
 /// cannot read, is left out.
-fn written_by(s: &Saved) -> Vec<(String, Left)> {
+fn written_by(b2: &saman::Blocking, s: &Saved) -> Vec<(String, Left)> {
     let p = &s.plan;
     let entries: HashMap<PathBuf, snapshot::TreeChange> =
-        snapshot::changed(&p.root, &p.cwd, &p.now, &p.checkpoint)
+        snapshot::changed(b2, &p.root, &p.cwd, &p.now, &p.checkpoint)
             .unwrap_or_default()
             .into_iter()
             .map(|c| (c.path.clone(), c))
@@ -680,7 +681,7 @@ fn written_by(s: &Saved) -> Vec<(String, Left)> {
                 let Some(c) = entries.get(&path) else {
                     continue;
                 };
-                let bytes = || snapshot::blob(&p.root, &p.cwd, &p.checkpoint, &rel).ok();
+                let bytes = || snapshot::blob(b2, &p.root, &p.cwd, &p.checkpoint, &rel).ok();
                 match c.to_mode {
                     0 => Left::Gone,
                     0o100644 | 0o100755 => match bytes() {
@@ -729,7 +730,7 @@ async fn record_takes(f: &Front, s: &Saved) -> villa::Result<i64> {
     let p = s.plan.clone();
     let (s2, key) = (s.clone(), format!("refs/drgnx/undone/{}", s.id));
     let finals =
-        crate::clock::blocking(move || -> villa::Result<Vec<(PathBuf, Option<String>)>> {
+        crate::clock::blocking(move |_b| -> villa::Result<Vec<(PathBuf, Option<String>)>> {
             snapshot::keep(&p.root, &p.cwd, &key, &p.now)?;
             Ok(finals_of(written_by(&s2)))
         })
@@ -920,7 +921,7 @@ async fn steps(
             E::Rescan => {
                 let (root, cwd) = (p.root.clone(), p.cwd.clone());
                 let now =
-                    crate::clock::blocking(move || snapshot::tree_now(&root, &cwd, &cwd, &[]))
+                    crate::clock::blocking(move |_b| snapshot::tree_now(&root, &cwd, &cwd, &[]))
                         .await
                         .map_err(|e| internal(e.to_string()))?;
                 let key = format!("session:{}", p.sid);
@@ -945,7 +946,7 @@ async fn steps(
             E::ExpectWrite(_) => continue,
             E::WriteFiles => {
                 let s2 = s.clone();
-                let wrote = crate::clock::blocking(move || write_files(&s2))
+                let wrote = crate::clock::blocking(move |_b| write_files(&s2))
                     .await
                     .map_err(|e| villa::Error::internal(e.to_string()))
                     .and_then(|r| r);

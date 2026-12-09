@@ -260,7 +260,7 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
             })
             .await
         });
-        saman::spawn_blocking("control-test", move || holding.recv().unwrap())
+        saman::spawn_blocking("control-test", move |_b| holding.recv().unwrap())
             .await
             .unwrap();
         let now = beat.now();
@@ -273,7 +273,7 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
         assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
         release.send(()).unwrap();
         job.await.unwrap().unwrap();
-        saman::spawn_blocking("control-test", move || store.shutdown())
+        saman::spawn_blocking("control-test", move |_b| store.shutdown())
             .await
             .unwrap();
     })

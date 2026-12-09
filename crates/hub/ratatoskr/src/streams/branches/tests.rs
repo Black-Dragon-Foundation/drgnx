@@ -53,13 +53,21 @@ async fn fx() -> Fx {
 
 impl Fx {
     /// Session `sid` writes `rel` in the checkout `root`: the take, then the file.
-    fn write(&self, root: &Path, sid: &str, rel: &str, text: &str, step: &str) {
+    fn write(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        sid: &str,
+        rel: &str,
+        text: &str,
+        step: &str,
+    ) {
         let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
             .of_tree(root)
             .expect("a checkout the editor opened");
         tree.on_agent_write(rel, text.as_bytes(), sid, cause(sid, step), 1.0)
             .unwrap();
-        eitri::fs::write(root.join(rel), text).unwrap();
+        eitri::fs::write(b, root.join(rel), text).unwrap();
     }
 
     async fn on<T: Send + 'static>(
@@ -76,7 +84,9 @@ impl Fx {
         self.write(&self.main, "s1", "b.txt", "one\ntwo\n", "2");
         let seeded = self.on(|st| seed_fork(st, "main", "s1", 1, "fork")).await;
         assert_eq!(seeded, 1, "the cut holds b.txt");
-        eitri::fs::write(self.fork.join("b.txt"), "one\n").unwrap();
+        eitri::fs::write_async(self.fork.join("b.txt"), "one\n")
+            .await
+            .unwrap();
         self.write(&self.fork, "f1", "b.txt", "one\nthree\n", "1");
     }
 }
@@ -188,17 +198,19 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         let r = root.clone();
         let part = f
             .svc
-            .call(move |st| take(st, &r, "fork", "main", &[hunk(4, 9)], "take:fork"))
+            .call(move |b, st| take(st, &r, "fork", "main", &[hunk(4, 9)], "take:fork"))
             .await
             .unwrap();
         let part = part.err().expect("part of a hunk is refused");
         assert!(!part.to_string().contains("stale"), "{part}");
         // the disk does not hold what the stream holds: stale, nothing taken
-        eitri::fs::write(root.join("b.txt"), "mine\n").unwrap();
+        eitri::fs::write_async(root.join("b.txt"), "mine\n")
+            .await
+            .unwrap();
         let r = root.clone();
         let stale = f
             .svc
-            .call(move |st| take(st, &r, "fork", "main", &[hunk(4, 10)], "take:fork"))
+            .call(move |b, st| take(st, &r, "fork", "main", &[hunk(4, 10)], "take:fork"))
             .await
             .unwrap();
         let stale = stale.err().expect("a changed disk is refused");
@@ -210,7 +222,9 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
             })
             .await;
         assert_eq!(same, before, "a refused take wrote nothing");
-        eitri::fs::write(root.join("b.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write_async(root.join("b.txt"), "one\ntwo\n")
+            .await
+            .unwrap();
         let r = root.clone();
         let taken = f
             .on(move |st| take(st, &r, "fork", "main", &[hunk(4, 10)], "take:fork"))

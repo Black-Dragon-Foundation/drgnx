@@ -52,7 +52,7 @@ impl Fx {
     }
 
     /// A hub on DIR (made as `new` makes it, or kept from a hub before it).
-    fn at(dir: tempfile::TempDir) -> Fx {
+    fn at(b: &saman::Blocking, dir: tempfile::TempDir) -> Fx {
         // the graph writer makes work.db at the current schema
         let db = dir.path().join("work.db");
         let p = |s: &str| dir.path().join(s);
@@ -63,10 +63,10 @@ impl Fx {
             runstav::proof::Cap::generate().unwrap(),
             dir.path().join("hub-x.sock"),
             crate::store::WorkDb::spawn(db.clone()).unwrap(),
-            norn::store::CoordDb::spawn(db),
+            norn::store::CoordDb::spawn(b, db),
         ));
         front.tool_hub.bind(&front);
-        let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
+        let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
         front.settings.open(p("config"), runtime.clone());
         annall::done(
             front.dirs.set(crate::graph::StoreDirs {
@@ -86,7 +86,7 @@ impl Fx {
     }
 
     /// The settings file with every mock profile but WITHOUT.
-    pub fn write_settings(&self, without: Option<&str>) {
+    pub fn write_settings(&self, b: &saman::Blocking, without: Option<&str>) {
         let p = |s: &str| self.dir.path().join(s);
         let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
@@ -125,7 +125,7 @@ impl Fx {
             })
             .collect();
         let file = p("config").join("settings.toml");
-        eitri::fs::write(&file, format!("{}\n", list.join("\n"))).unwrap();
+        eitri::fs::write(b, &file, format!("{}\n", list.join("\n"))).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
@@ -159,8 +159,8 @@ impl Fx {
     }
 
     /// The values of KEY in the mock's LOG, in order.
-    pub fn logged(&self, log: &str, key: &str) -> Vec<Value> {
-        eitri::fs::read_to_string(self.dir.path().join(log))
+    pub fn logged(&self, b: &saman::Blocking, log: &str, key: &str) -> Vec<Value> {
+        eitri::fs::read_to_string(b, self.dir.path().join(log))
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -275,7 +275,7 @@ fn the_queue_is_kept_in_the_sessions_row() {
         let s = agents.find_process(&sid).unwrap();
         // the turn takes "silent 30" on a task of its own: the row holds "later" alone once it has
         let (db, id) = (fx.runtime.clone(), sid.clone());
-        let row = crate::clock::blocking(move || {
+        let row = crate::clock::blocking(move |_b| {
             skuld::wait_until("the queue in the row", 60, || {
                 saman::block_on_current(async {
                     s.commit().await;

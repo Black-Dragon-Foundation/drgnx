@@ -103,9 +103,9 @@ impl Hub {
     }
 
     /// The roots that debug (a live session's or a recorded run's), for the agents' tool lists.
-    pub fn debugged_roots(&self, front: &Front) -> Vec<String> {
+    pub fn debugged_roots(&self, b: &saman::Blocking, front: &Front) -> Vec<String> {
         self.debug(front)
-            .map(|d| d.debugged_roots())
+            .map(|d| d.debugged_roots(b))
             .unwrap_or_default()
     }
 
@@ -143,7 +143,7 @@ fn bad(path: &str, message: impl ToString) -> Error {
 }
 
 /// ROOT's `.vscode/launch.json`: none when there is none; a syntax error with its place.
-fn read_launch(root: &str) -> (Option<LaunchFile>, Option<DebugFileError>) {
+fn read_launch(b: &saman::Blocking, root: &str) -> (Option<LaunchFile>, Option<DebugFileError>) {
     let path = Path::new(root).join(".vscode/launch.json");
     let shown = path.display().to_string();
     let text = match std::fs::metadata(&path) {
@@ -159,7 +159,7 @@ fn read_launch(root: &str) -> (Option<LaunchFile>, Option<DebugFileError>) {
                 }),
             );
         }
-        Ok(_) => match eitri::fs::read_to_string(&path) {
+        Ok(_) => match eitri::fs::read_to_string(b, &path) {
             Ok(t) => t,
             Err(e) => {
                 return (
@@ -373,7 +373,7 @@ pub(super) fn need_json(n: &Need) -> Value {
     }
 }
 
-pub(super) fn vars(front: &Front, p: &DebugStart) -> Vars {
+pub(super) fn vars(b: &saman::Blocking, front: &Front, p: &DebugStart) -> Vars {
     let root = PathBuf::from(&p.root);
     let name = root
         .file_name()
@@ -407,6 +407,7 @@ pub(super) fn vars(front: &Front, p: &DebugStart) -> Vars {
         home,
         exec_path: std::env::current_exe().unwrap_or_default(),
         default_build_task: eitri::fs::read_to_string(
+            b,
             Path::new(&p.root).join(".vscode/tasks.json"),
         )
         .ok()
@@ -973,7 +974,7 @@ async fn disassemble(front: &Front, p: DebugDisassemble) -> Result<DebugDisassem
 
 /// Line LINE (1-based) of file PATH, read off the hub's workers; none when it cannot be read.
 async fn line_text(path: String, line: u32) -> Option<String> {
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         let text = eitri::fs::read_to_string(&path).ok()?;
         text.lines()
             .nth(line.saturating_sub(1) as usize)

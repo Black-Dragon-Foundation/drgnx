@@ -48,8 +48,8 @@ async fn turn(fx: &Fx, sid: &str, text: &str) -> i64 {
     turn_end(&mut steps, sid).await
 }
 
-fn lines(path: &PathBuf, key: &str) -> Vec<Value> {
-    eitri::fs::read_to_string(path)
+fn lines(b: &saman::Blocking, path: &PathBuf, key: &str) -> Vec<Value> {
+    eitri::fs::read_to_string(b, path)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -60,7 +60,7 @@ fn lines(path: &PathBuf, key: &str) -> Vec<Value> {
 /// The mock's prompts in LOG once one says TEXT (the mock logs a prompt as its turn begins).
 async fn prompted(fx: &Fx, log: &str, text: &'static str) -> Vec<Value> {
     let path = fx.dir.path().join(log);
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 60, || {
             let all = lines(&path, "prompt");
             all.iter()
@@ -156,7 +156,7 @@ fn rewind_after_agent_cancelled_answer_keeps_no_hold() {
             .unwrap();
         prompted(&fx, "a.log", "linger").await;
         hub(&fx).send(&sid, "later".into()).unwrap();
-        eitri::fs::write(&gate, "go").unwrap();
+        eitri::fs::write_async(&gate, "go").await.unwrap();
         rewind_conversation(hub(&fx), &fx.front, &target(&sid, seq), None)
             .await
             .expect("the rewind");

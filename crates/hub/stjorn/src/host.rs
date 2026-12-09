@@ -313,8 +313,14 @@ pub trait History: Send + Sync {
         state: PathBuf,
         trees: Vec<PathBuf>,
     ) -> Boxed<'static, Vec<(String, String)>>;
-    /// The newest history record session SID made of the text of REL in the tree at TREE (the comments' writer).
-    fn newest_write(&self, tree: &Path, rel: &str, sid: &str) -> Option<i64>;
+    /// The newest history record session SID made of the text of REL in the tree at TREE (the comments' writer),
+    /// asked of the history's own thread.
+    fn newest_write<'a>(
+        &'a self,
+        tree: &'a Path,
+        rel: &'a str,
+        sid: &'a str,
+    ) -> Boxed<'a, Option<i64>>;
     /// The files session SID edited (its worktree's changes since its base; none: no record).
     fn edited_files<'a>(&'a self, sid: &'a str) -> Boxed<'a, Vec<String>>;
 }

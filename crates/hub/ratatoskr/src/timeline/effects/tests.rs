@@ -17,7 +17,7 @@ fn front_in(dir: &Path) -> Front {
     crate::runner::graph_plan_tests::front(dir)
 }
 
-fn sh(dir: &Path, args: &[&str]) -> String {
+fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -33,7 +33,7 @@ fn sh(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
@@ -46,8 +46,8 @@ fn repo() -> tempfile::TempDir {
 }
 
 /// Commit TEXT as FILE in DIR; its sha.
-fn commit(dir: &Path, file: &str, text: &str, subject: &str) -> String {
-    eitri::fs::write(dir.join(file), text).unwrap();
+fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str, subject: &str) -> String {
+    eitri::fs::write(b, dir.join(file), text).unwrap();
     sh(dir, &["add", file]);
     sh(dir, &["commit", "-q", "-m", subject]);
     sh(dir, &["rev-parse", "HEAD"])

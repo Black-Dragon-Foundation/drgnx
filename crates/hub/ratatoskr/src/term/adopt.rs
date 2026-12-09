@@ -28,7 +28,7 @@ impl Hello {
 
 /// Whether the worker REC names still runs: its scope is active (with a user systemd), else its pid is the process
 /// that started at its start time (a reused pid is not).
-pub fn alive(rec: &Record) -> bool {
+pub fn alive(b: &saman::Blocking, rec: &Record) -> bool {
     if let Some(unit) = &rec.unit
         && crate::exec::unit::systemd_user()
         && let Ok(s) = crate::proc::Command::new("systemctl")
@@ -36,7 +36,7 @@ pub fn alive(rec: &Record) -> bool {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
+            .status(b)
         && !s.success()
     {
         return false;
@@ -70,7 +70,7 @@ pub async fn connect_started(
     within: Duration,
 ) -> io::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello)> {
     let path = socket.to_owned();
-    let s = crate::clock::blocking(move || {
+    let s = crate::clock::blocking(move |_b| {
         let deadline = crate::clock::real_now() + bind_within;
         loop {
             match std::os::unix::net::UnixStream::connect(&path) {

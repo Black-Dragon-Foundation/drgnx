@@ -673,9 +673,9 @@ mod tests {
         (find(method).unwrap().decode)(&v).unwrap().0
     }
 
-    fn writer(dir: &std::path::Path) -> Writer {
+    fn writer(b: &saman::Blocking, dir: &std::path::Path) -> Writer {
         Writer {
-            db: CoordDb::spawn(dir.join("work.db")),
+            db: CoordDb::spawn(b, dir.join("work.db")),
             signals: Arc::new(Signals::default()),
         }
     }
@@ -902,12 +902,12 @@ mod tests {
             std::fs::create_dir_all(&work).unwrap();
             let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
             let file = config.join("settings.toml");
-            eitri::fs::write(
+            eitri::fs::write_async(
             &file,
             format!(
                 "agents.profiles.mock-claude.command = [{mock:?}, \"acp\", \"--as\", \"claude\"]\n"
             ),
-        )
+        ).await
         .unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
             let front = Arc::new(Front::new(

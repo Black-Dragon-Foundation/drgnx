@@ -34,10 +34,14 @@ fn trunk_of(st: &mut Store, branch: &str) -> villa::Result<Option<StreamId>> {
 }
 
 /// The text of every file of stream `s`.
-fn texts_of(st: &mut Store, s: StreamId) -> villa::Result<BTreeMap<PathBuf, String>> {
+fn texts_of(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+) -> villa::Result<BTreeMap<PathBuf, String>> {
     let mut out = BTreeMap::new();
-    for path in st.paths(s)?.into_keys() {
-        if let Some(b) = st.text(s, &path)? {
+    for path in st.paths(b2, s)?.into_keys() {
+        if let Some(b) = st.text(b2, s, &path)? {
             out.insert(path, String::from_utf8_lossy(&b).into_owned());
         }
     }
@@ -149,6 +153,7 @@ pub(crate) fn compare(st: &mut Store, a: &str, b: &str) -> villa::Result<Option<
 /// The trunk of `new_branch` started from the texts of `source_branch`'s stream as they were at the cut of session `sid`'s
 /// step `seq`: the files seeded.
 pub(crate) fn seed_fork(
+    b: &saman::Blocking,
     st: &mut Store,
     source_branch: &str,
     sid: &str,
@@ -158,7 +163,7 @@ pub(crate) fn seed_fork(
     let s = view_stream(st, source_branch, Some(sid))?;
     // the cut: after the session's newest write at or before the step
     let mut cut: Option<usize> = None;
-    for t in st.takes(s)? {
+    for t in st.takes(b, s)? {
         let own = t.cause.session.as_deref() == Some(sid)
             && t.cause.step.as_deref() != Some("undo")
             && !t
@@ -174,18 +179,18 @@ pub(crate) fn seed_fork(
     let Some(cut) = cut else {
         return Ok(0);
     };
-    let version = st.version_at(s, cut)?;
+    let version = st.version_at(b, s, cut)?;
     let dst = st.trunk(new_branch)?;
     let disk = bru::outside_writer(st, DISK_BASE)?;
     let mut seeded = 0;
-    for (path, doc) in st.paths(s)? {
-        let text: String = st.doc_at(s, doc, &version)?.text.into_iter().collect();
-        if text.is_empty() || st.paths(dst)?.contains_key(&path) {
+    for (path, doc) in st.paths(b, s)? {
+        let text: String = st.doc_at(b, s, doc, &version)?.text.into_iter().collect();
+        if text.is_empty() || st.paths(b, dst)?.contains_key(&path) {
             continue;
         }
         let evs = whole_text_events(st, dst, disk, None, &path, Some(&text))?;
         if !evs.is_empty() {
-            st.take(dst, &evs, &Cause::default(), TakeFrom::Tool)?;
+            st.take(b, dst, &evs, &Cause::default(), TakeFrom::Tool)?;
             seeded += 1;
         }
     }
@@ -200,9 +205,9 @@ pub(crate) struct Taken {
 }
 
 /// The file `rel` under `root` as text; none where it is gone.
-fn on_disk(root: &Path, rel: &Path) -> villa::Result<Option<String>> {
+fn on_disk(b2: &saman::Blocking, root: &Path, rel: &Path) -> villa::Result<Option<String>> {
     let dir = std::fs::File::open(root)?;
-    match eitri::read_regular(dir.as_fd(), rel, 64 << 20) {
+    match eitri::read_regular(b2, dir.as_fd(), rel, 64 << 20) {
         Ok(b) => String::from_utf8(b)
             .map(Some)
             .map_err(|_| villa::Error::refused(format!("{} is no text file here", rel.display()))),
@@ -215,6 +220,7 @@ fn on_disk(root: &Path, rel: &Path) -> villa::Result<Option<String>> {
 /// of `to`, with the cause step `key`. A refused hunk (not whole, no such file) is invalid; a file of `root` that differs
 /// from the text of the trunk is refused as stale.
 pub(crate) fn take(
+    b2: &saman::Blocking,
     st: &mut Store,
     root: &Path,
     from: &str,
@@ -269,7 +275,7 @@ pub(crate) fn take(
         step: Some(key.to_owned()),
         ..Cause::default()
     };
-    let first = st.list_len(st_to)?;
+    let first = st.list_len(b2, st_to)?;
     let mut files = Vec::new();
     for (path, mut reps) in by {
         let mut chars: Vec<char> = ours
@@ -286,7 +292,7 @@ pub(crate) fn take(
         let text: String = chars.into_iter().collect();
         let evs = whole_text_events(st, st_to, user, None, &path, Some(&text))?;
         if !evs.is_empty() {
-            st.take(st_to, &evs, &cause, TakeFrom::Tool)?;
+            st.take(b2, st_to, &evs, &cause, TakeFrom::Tool)?;
         }
         files.push((path.to_string_lossy().into_owned(), text));
     }

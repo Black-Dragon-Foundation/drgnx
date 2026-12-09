@@ -656,7 +656,7 @@ mod real_wait {
             match ms {
                 Some(ms) => {
                     annall::done(
-                        clock::blocking(move || {
+                        clock::blocking(move |_b| {
                             stund::real::sleep_blocking(Duration::from_millis(ms))
                         })
                         .await,

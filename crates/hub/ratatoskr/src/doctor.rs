@@ -77,14 +77,17 @@ fn socket_dir(socket: &Path, uid: u32) -> Value {
 /// `installed` false when none is installed), and for the pool the vendor builds (`assets`, each with its own check and
 /// the bytes its download costs), the plan (the pinned devices, or why none runs and the user's options), the limits
 /// and any setting that is refused.
-fn engine_section(env: &Env) -> Value {
+fn engine_section(b: &saman::Blocking, env: &Env) -> Value {
     use crate::search::{engine_doctor, engine_pick, engine_setup};
-    let values =
-        crate::settings::Settings::load(&paths::config_dir(env), &crate::settings::Kv::default())
-            .values;
+    let values = crate::settings::Settings::load(
+        b,
+        &paths::config_dir(env),
+        &crate::settings::Kv::default(),
+    )
+    .values;
     let st = engine_setup::EngineSettings::from_values(&values);
-    let machine = engine_pick::Machine::read();
-    let on_battery = crate::search::power::on_battery(Path::new(crate::search::power::SYS));
+    let machine = engine_pick::Machine::read(b);
+    let on_battery = crate::search::power::on_battery(b, Path::new(crate::search::power::SYS));
     let cache = paths::cache_dir(env);
     // the doctor runs without the hub, so it checks what is unpacked on disk (the hub runs only what its install row
     // names)
@@ -92,6 +95,7 @@ fn engine_section(env: &Env) -> Value {
         .iter()
         .filter(|a| {
             crate::search::engine_install::installed(
+                b,
                 a,
                 &crate::search::engine_install::dir_for(&cache, a),
             )
@@ -100,6 +104,7 @@ fn engine_section(env: &Env) -> Value {
         .map(|a| a.id())
         .collect();
     let r = engine_setup::resolve(
+        b,
         &cache,
         &machine,
         &engine_pick::Visible::from_env(),
@@ -107,7 +112,7 @@ fn engine_section(env: &Env) -> Value {
         on_battery,
         &on_disk,
     );
-    let host = engine_doctor::Host::read();
+    let host = engine_doctor::Host::read(b);
     let mut assets = Vec::new();
     let mut first: Option<Value> = None;
     for s in &r.assets {
@@ -118,7 +123,8 @@ fn engine_section(env: &Env) -> Value {
             "bytes": s.asset.total_bytes(),
         });
         if let Some(exe) = &s.exe {
-            let mut c = engine_doctor::check(exe, s.asset.backend, Path::new("ldd"), &host).json();
+            let mut c =
+                engine_doctor::check(b, exe, s.asset.backend, Path::new("ldd"), &host).json();
             c["asset"] = json!(s.asset.id());
             for (k, v) in c.as_object().cloned().unwrap_or_default() {
                 a[k.as_str()] = v;
@@ -200,7 +206,13 @@ fn sandbox_state(c: &Check) -> String {
 }
 
 /// The doctor's report for ENV, with RUNNING when a hub answered.
-pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Check) -> Value {
+pub fn report(
+    b: &saman::Blocking,
+    env: &Env,
+    binary: &Path,
+    running: Option<Running>,
+    sandbox: &Check,
+) -> Value {
     let socket = paths::socket_path(env);
     let mut v = json!({
         "binary": {
@@ -271,6 +283,7 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
         sleipnir::linux::confined::refusal(),
         crate::exec::unit::find_on_path("podman").map(|podman| {
             sleipnir::linux::podman::check_limits(
+                b,
                 &podman,
                 &crate::exec::container::podman_env(&crate::shell_env::ShellEnv::default()),
                 std::time::Duration::from_secs(10),
@@ -278,11 +291,14 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
             .map_err(|e| e.to_string())
         })
     ));
-    let values =
-        crate::settings::Settings::load(&paths::config_dir(env), &crate::settings::Kv::default())
-            .values;
+    let values = crate::settings::Settings::load(
+        b,
+        &paths::config_dir(env),
+        &crate::settings::Kv::default(),
+    )
+    .values;
     v["browser"] = browser_section(
-        &crate::browser::resolve::resolve(&values, &paths::data_dir(env)),
+        &crate::browser::resolve::resolve(b, &values, &paths::data_dir(env)),
         sandbox,
         v["gateway"]["port"]
             .as_u64()
@@ -772,7 +788,7 @@ fn bounded(limit: Duration, f: impl FnOnce() -> Check + Send + 'static) -> Bound
     let (tx, rx) = std::sync::mpsc::channel();
     let started = crate::clock::real_now();
     annall::done(
-        saman::spawn_thread("ratatoskr:doctor", move || {
+        saman::spawn_thread("ratatoskr:doctor", move |_b| {
             annall::done(tx.send(f()), "tx send");
         }),
         "thread",
@@ -855,12 +871,12 @@ fn exe_mode_line(mode: &Value) -> String {
 /// The packs whose grammar the hub parses with and whether each library is built and loads: `[{pack, built, why?,
 /// removed?}]`. A pack that is not built reads as text until `drgnx packs sync` has built it; one you removed stays
 /// removed (`removed: true`).
-fn packs_section(env: &Env) -> Value {
+fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
     let removed = std::fs::read(paths::config_dir(env).join("drgnx.lock.eld"))
         .map(|b| skald::registry::removed_from_lock(&b))
         .unwrap_or_default();
     // the doctor loads the set itself, as the hub's next start would (the hub's own is its `search.packs`)
-    let set = crate::parse_worker::load(env);
+    let set = crate::parse_worker::load(b2, env);
     let mut rows: Vec<Value> = set
         .packs()
         .into_iter()
@@ -890,7 +906,7 @@ fn packs_section(env: &Env) -> Value {
 
 /// The adapters that live inside a language server, each with the downloads it needs: what the table pins and what is
 /// installed (`[{adapter, parts: [{part, pinned, installed}]}]`; `installed: null` is a part that is not there).
-fn debug_adapters_section(env: &Env) -> Value {
+fn debug_adapters_section(b: &saman::Blocking, env: &Env) -> Value {
     let tools = paths::data_dir(env).join("debug-adapters");
     Value::Array(
         crate::debug::adapters::Table::builtin()
@@ -898,7 +914,7 @@ fn debug_adapters_section(env: &Env) -> Value {
             .iter()
             .filter(|a| a.start.as_ref().is_some_and(|s| s.lsp_command.is_some()))
             .map(|a| {
-                let parts: Vec<Value> = crate::debug::adapters::parts(a, &tools)
+                let parts: Vec<Value> = crate::debug::adapters::parts(b, a, &tools)
                     .into_iter()
                     .map(|p| json!({"part": p.part, "pinned": p.pinned, "installed": p.installed}))
                     .collect();
@@ -1254,53 +1270,56 @@ mod tests {
     /// The store section from files alone: a big WAL, a stale backup and a bad opt-in file.
     #[test]
     fn the_store_section_warns_from_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let (data, home, config) = (
-            dir.path().join("d"),
-            dir.path().join("h"),
-            dir.path().join("c"),
-        );
-        std::fs::create_dir_all(data.join("backup")).unwrap();
-        std::fs::create_dir_all(home.join("org")).unwrap();
-        std::fs::create_dir_all(&config).unwrap();
-        eitri::fs::write(data.join("work.db"), b"x").unwrap();
-        let wal = eitri::create_exclusive(&data.join("work.db-wal"), 0o666)
-            .map_err(std::io::Error::from)
-            .unwrap();
-        wal.set_len(WAL_WARN + (1 << 20)).unwrap();
-        eitri::fs::write(data.join("backup/work-20200101.db"), b"x").unwrap();
-        // an opt-in file anyone can write is refused with a warning
-        let allow = config.join("personal-notes-allow.json");
-        eitri::fs::write(&allow, "[]").unwrap();
-        std::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o666)).unwrap();
-        let path = |p: &Path| p.to_string_lossy().into_owned();
-        let env = Env::new(
-            &[
-                ("DRGNX_DATA_DIR", &path(&data)),
-                ("DRGNX_CONFIG_DIR", &path(&config)),
-                (stig::HOME_VAR, &path(&home)),
-            ],
-            1000,
-        );
-        let mut v = json!({});
-        let long_after = now_secs() + 3 * 86_400;
-        store_files(&env, &mut v, long_after);
-        let s = &v["store"];
-        let w = s["warnings"].to_string();
-        assert!(w.contains("close idle editors"), "{w}");
-        assert!(w.contains("hours old"), "{w}");
-        assert!(
-            w.contains("writable") || w.contains("personal-notes-allow"),
-            "{w}"
-        );
-        assert!(s.get("copies").is_none());
-        assert_eq!(s["deny_list"]["opted_in"], 0);
-        assert!(s["backup_age_s"].as_u64().unwrap() > BACKUP_STALE);
-        // no work.db and no hub: no section
-        let mut none = json!({});
-        let empty = Env::new(&[("DRGNX_DATA_DIR", &path(&dir.path().join("none")))], 1000);
-        store_files(&empty, &mut none, 0);
-        assert!(none.get("store").is_none());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (data, home, config) = (
+                dir.path().join("d"),
+                dir.path().join("h"),
+                dir.path().join("c"),
+            );
+            std::fs::create_dir_all(data.join("backup")).unwrap();
+            std::fs::create_dir_all(home.join("org")).unwrap();
+            std::fs::create_dir_all(&config).unwrap();
+            eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
+            let wal = eitri::create_exclusive(&data.join("work.db-wal"), 0o666)
+                .map_err(std::io::Error::from)
+                .unwrap();
+            wal.set_len(WAL_WARN + (1 << 20)).unwrap();
+            eitri::fs::write(b, data.join("backup/work-20200101.db"), b"x").unwrap();
+            // an opt-in file anyone can write is refused with a warning
+            let allow = config.join("personal-notes-allow.json");
+            eitri::fs::write(b, &allow, "[]").unwrap();
+            std::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o666)).unwrap();
+            let path = |p: &Path| p.to_string_lossy().into_owned();
+            let env = Env::new(
+                &[
+                    ("DRGNX_DATA_DIR", &path(&data)),
+                    ("DRGNX_CONFIG_DIR", &path(&config)),
+                    (stig::HOME_VAR, &path(&home)),
+                ],
+                1000,
+            );
+            let mut v = json!({});
+            let long_after = now_secs() + 3 * 86_400;
+            store_files(&env, &mut v, long_after);
+            let s = &v["store"];
+            let w = s["warnings"].to_string();
+            assert!(w.contains("close idle editors"), "{w}");
+            assert!(w.contains("hours old"), "{w}");
+            assert!(
+                w.contains("writable") || w.contains("personal-notes-allow"),
+                "{w}"
+            );
+            assert!(s.get("copies").is_none());
+            assert_eq!(s["deny_list"]["opted_in"], 0);
+            assert!(s["backup_age_s"].as_u64().unwrap() > BACKUP_STALE);
+            // no work.db and no hub: no section
+            let mut none = json!({});
+            let empty = Env::new(&[("DRGNX_DATA_DIR", &path(&dir.path().join("none")))], 1000);
+            store_files(&empty, &mut none, 0);
+            assert!(none.get("store").is_none());
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1670,63 +1689,68 @@ mod tests {
     /// outcome and the reason.
     #[test]
     fn a_start_with_a_rebuilt_and_a_refused_store_sends_each_notice_once() {
-        use urdr::schema::{By, Cfg, Install, Log, Schema, open_with};
-        static DERIVED: Schema = Schema::once("n.db", || "create table t(x);".into());
-        let dir = tempfile::tempdir().unwrap();
-        let log = Log::default();
-        let install = Install {
-            commit: "test",
-            backup_root: dir.path().join("backup"),
-            by: By::HubStart,
-            log: log.clone(),
-        };
-        let derived = dir.path().join("n.db");
-        urdr::Connection::open(&derived)
-            .unwrap()
-            .execute_batch(
-                "create table meta(key text primary key, value text not null); \
+        saman::entry(|b| {
+            use urdr::schema::{By, Cfg, Install, Log, Schema, open_with};
+            static DERIVED: Schema = Schema::once("n.db", || "create table t(x);".into());
+            let dir = tempfile::tempdir().unwrap();
+            let log = Log::default();
+            let install = Install {
+                commit: "test",
+                backup_root: dir.path().join("backup"),
+                by: By::HubStart,
+                log: log.clone(),
+            };
+            let derived = dir.path().join("n.db");
+            urdr::Connection::open(&derived)
+                .unwrap()
+                .execute_batch(
+                    "create table meta(key text primary key, value text not null); \
                  insert into meta values ('schema', '9'); create table t(x);",
-            )
-            .unwrap();
-        let (_c, opened) = open_with(&DERIVED, &derived, &install, Cfg::default()).unwrap();
-        assert_eq!(opened.word(), "rebuilt", "{opened:?}");
-        let work = dir.path().join("work.db");
-        norn::schema::make_file(&work).unwrap();
-        urdr::Connection::open(&work)
-            .unwrap()
-            .execute("update kv set value = '99' where key = 'schema'", [])
-            .unwrap();
-        let (none, opened) =
-            open_with(&norn::schema::CHAIN, &work, &install, Cfg::default()).unwrap();
-        assert!(none.is_none(), "{opened:?}");
+                )
+                .unwrap();
+            let (_c, opened) = open_with(b, &DERIVED, &derived, &install, Cfg::default()).unwrap();
+            assert_eq!(opened.word(), "rebuilt", "{opened:?}");
+            let work = dir.path().join("work.db");
+            norn::schema::make_file(&work).unwrap();
+            urdr::Connection::open(&work)
+                .unwrap()
+                .execute("update kv set value = '99' where key = 'schema'", [])
+                .unwrap();
+            let (none, opened) =
+                open_with(b, &norn::schema::CHAIN, &work, &install, Cfg::default()).unwrap();
+            assert!(none.is_none(), "{opened:?}");
 
-        let notices = store_notices(&store_outcomes_of(log.outcomes()));
-        assert_eq!(notices.len(), 2, "{notices:?}");
-        let by_key =
-            |key: &str| -> Vec<&Value> { notices.iter().filter(|n| n["key"] == key).collect() };
-        let (rebuilt, refused) = (by_key("store-rebuilt"), by_key("store-refused"));
-        assert_eq!((rebuilt.len(), refused.len()), (1, 1), "{notices:?}");
-        let (r, f) = (rebuilt[0], refused[0]);
-        assert_eq!(
-            (r["file"].as_str(), r["outcome"].as_str()),
-            (Some("n.db"), Some("rebuilt"))
-        );
-        let text = r["text"].as_str().unwrap();
-        assert!(
-            text.contains("n.db") && text.contains("rebuilt") && text.contains("Newer"),
-            "{text}"
-        );
-        assert_eq!(
-            (f["file"].as_str(), f["outcome"].as_str()),
-            (Some("work.db"), Some("refused"))
-        );
-        let text = f["text"].as_str().unwrap();
-        assert!(
-            text.contains("work.db") && text.contains("refused") && text.contains("NewerSource"),
-            "{text}"
-        );
-        // a store that was only migrated or kept says nothing
-        assert!(store_notices(&[]).is_empty());
+            let notices = store_notices(&store_outcomes_of(log.outcomes()));
+            assert_eq!(notices.len(), 2, "{notices:?}");
+            let by_key =
+                |key: &str| -> Vec<&Value> { notices.iter().filter(|n| n["key"] == key).collect() };
+            let (rebuilt, refused) = (by_key("store-rebuilt"), by_key("store-refused"));
+            assert_eq!((rebuilt.len(), refused.len()), (1, 1), "{notices:?}");
+            let (r, f) = (rebuilt[0], refused[0]);
+            assert_eq!(
+                (r["file"].as_str(), r["outcome"].as_str()),
+                (Some("n.db"), Some("rebuilt"))
+            );
+            let text = r["text"].as_str().unwrap();
+            assert!(
+                text.contains("n.db") && text.contains("rebuilt") && text.contains("Newer"),
+                "{text}"
+            );
+            assert_eq!(
+                (f["file"].as_str(), f["outcome"].as_str()),
+                (Some("work.db"), Some("refused"))
+            );
+            let text = f["text"].as_str().unwrap();
+            assert!(
+                text.contains("work.db")
+                    && text.contains("refused")
+                    && text.contains("NewerSource"),
+                "{text}"
+            );
+            // a store that was only migrated or kept says nothing
+            assert!(store_notices(&[]).is_empty());
+        })
+        .unwrap();
     }
 
     #[test]

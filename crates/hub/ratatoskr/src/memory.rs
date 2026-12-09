@@ -207,7 +207,7 @@ pub async fn op(
         "recall-set" => {
             let file =
                 text("jsonl").ok_or_else(|| villa::Error::invalid("recall-set needs a file"))?;
-            let lines = eitri::fs::read_to_string(&file)?;
+            let lines = eitri::fs::read_to_string_async(&file).await?;
             let r = stjorn::health::recall_at_5(&db, &search, &root, &lines).await?;
             Ok(json!({"recall_at_5": r}).to_string())
         }

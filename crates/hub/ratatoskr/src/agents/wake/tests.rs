@@ -45,17 +45,17 @@ fn the_wake_key_and_the_clock() {
 }
 
 /// A front whose `runtime.db` (the wake rows) is open, and no jobs.
-fn front(dir: &std::path::Path, db: bool) -> (Front, Option<urdr::Store>) {
+fn front(b: &saman::Blocking, dir: &std::path::Path, db: bool) -> (Front, Option<urdr::Store>) {
     let f = Front::new(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
         crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        norn::store::CoordDb::spawn(dir.join("work.db")),
+        norn::store::CoordDb::spawn(b, dir.join("work.db")),
     );
     if !db {
         return (f, None);
     }
-    let (store, handle) = crate::runtime_db::open(dir).unwrap();
+    let (store, handle) = crate::runtime_db::open(b, dir).unwrap();
     f.core.agents.open_store(handle);
     (f, Some(store))
 }

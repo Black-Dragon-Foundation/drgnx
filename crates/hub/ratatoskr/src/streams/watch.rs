@@ -151,7 +151,7 @@ impl Service {
         })
         .map_err(|e| villa::Error::internal(format!("the streams' OS watch: {e}")))?;
         let weak = Arc::downgrade(self);
-        let thread = saman::spawn_thread("streams-watch", move || {
+        let thread = saman::spawn_thread("streams-watch", move |_b| {
             // the watcher is dropped by the service's stop (or with it), which closes the channel and ends this loop
             while let Some(paths) = rx.next() {
                 let Some(svc) = weak.upgrade() else {
@@ -165,7 +165,7 @@ impl Service {
     }
 
     /// One pass for the paths the OS named (none: a lost word, so every journal is read).
-    fn on_seen(&self, paths: &[PathBuf]) {
+    fn on_seen(&self, b: &saman::Blocking, paths: &[PathBuf]) {
         let journals = self.dir.join("journals");
         let worktrees = self.dir.join("worktrees");
         let mut intake = paths.is_empty();
@@ -190,9 +190,9 @@ impl Service {
         if intake {
             let (projects, noted) = (self.projects(), self.noted.clone());
             let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
-            if let Err(e) =
-                self.call_sync(move |st| intake_all(st, &projects, &noted, &waits, &*told))
-            {
+            if let Err(e) = self.call_sync(b, move |b, st| {
+                intake_all(st, &projects, &noted, &waits, &*told)
+            }) {
                 tracing::warn!("streams: a pass over the journals failed: {}", e.message());
             }
         }
@@ -201,7 +201,7 @@ impl Service {
             let s = StreamId(id);
             let (dir, h) = (self.worktree_path(s), hooks.clone());
             let rels: Vec<PathBuf> = rels.into_iter().collect();
-            let found = self.call_sync(move |st| {
+            let found = self.call_sync(b, move |b, st| {
                 let Some(who) = agent_of(st, s) else {
                     return Ok(Vec::new());
                 };

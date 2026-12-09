@@ -57,13 +57,13 @@ impl EditHistory for Sessions {
 
 /// The text of the `HEAD` file of the checkout `root`: its `.git/HEAD`, or, in a linked worktree (its `.git` is a file that
 /// names the git folder, one of the repository's `worktrees/` folders), that folder's `HEAD`.
-fn head_file(root: &Path) -> Option<Vec<u8>> {
+fn head_file(b: &saman::Blocking, root: &Path) -> Option<Vec<u8>> {
     use std::os::fd::AsFd;
     let dir = std::fs::File::open(root).ok()?;
-    if let Ok(head) = eitri::read_regular(dir.as_fd(), Path::new(".git/HEAD"), 4096) {
+    if let Ok(head) = eitri::read_regular(b, dir.as_fd(), Path::new(".git/HEAD"), 4096) {
         return Some(head);
     }
-    let link = eitri::read_regular(dir.as_fd(), Path::new(".git"), 4096).ok()?;
+    let link = eitri::read_regular(b, dir.as_fd(), Path::new(".git"), 4096).ok()?;
     let link = String::from_utf8(link).ok()?;
     let target = Path::new(link.trim().strip_prefix("gitdir: ")?);
     let target = root.join(target);
@@ -73,7 +73,7 @@ fn head_file(root: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let git = std::fs::File::open(&target).ok()?;
-    eitri::read_regular(git.as_fd(), Path::new("HEAD"), 4096).ok()
+    eitri::read_regular(b, git.as_fd(), Path::new("HEAD"), 4096).ok()
 }
 
 /// The branch the folder's `HEAD` names (read through `eitri`: no link followed, no git run there); none for a detached
@@ -108,8 +108,9 @@ fn task_of(cause: &Cause) -> Option<TaskId> {
 
 /// The paths git says differ from the head in the checkout `root`, as it would write `status`: changed, added, removed,
 /// renamed (both names) and untracked.
-fn differing_from_head(root: &Path) -> villa::Result<Vec<PathBuf>> {
+fn differing_from_head(b2: &saman::Blocking, root: &Path) -> villa::Result<Vec<PathBuf>> {
     let out = git(
+        b2,
         root,
         As::Reader,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -156,8 +157,9 @@ impl InTree {
     }
 
     /// `rel`'s text in the head commit, when git is asked at all (the tree is plain git) and the head holds it.
-    fn head_text(&self, rel: &Path) -> Option<String> {
+    fn head_text(&self, b: &saman::Blocking, rel: &Path) -> Option<String> {
         let out = git(
+            b,
             &self.root,
             As::Reader,
             &["show", &format!("HEAD:{}", rel.display())],
@@ -187,6 +189,7 @@ impl TreeHistory for InTree {
 
     fn claim(
         &self,
+        b2: &saman::Blocking,
         named: &[String],
         plain_git: bool,
         sid: &str,
@@ -224,7 +227,7 @@ impl TreeHistory for InTree {
             },
         );
         let task = task_of(&cause);
-        self.svc.call_sync(move |st| -> villa::Result<()> {
+        self.svc.call_sync(move |b, st| -> villa::Result<()> {
             let s = st.stream_for(task, &branch)?;
             let w = agent_writer(st, &who)?;
             let mut rest = Vec::new();
@@ -232,7 +235,7 @@ impl TreeHistory for InTree {
                 if !st.paths(s)?.contains_key(&p) {
                     let base = if before {
                         std::fs::File::open(&root).ok().and_then(|dir| {
-                            eitri::read_regular(dir.as_fd(), &p, 64 << 20)
+                            eitri::read_regular(b2, dir.as_fd(), &p, 64 << 20)
                                 .ok()
                                 .and_then(|b| String::from_utf8(b).ok())
                         })
@@ -258,7 +261,7 @@ impl TreeHistory for InTree {
                 seen: &seen,
                 cause: &cause,
             };
-            bru::ingest_dir(st, s, &root, &rest, by)?;
+            bru::ingest_dir(b2, st, s, &root, &rest, by)?;
             Ok(())
         })?
     }
@@ -266,7 +269,7 @@ impl TreeHistory for InTree {
     fn newest_caused(&self, sid: &str, _end: f64, step: Option<i64>) -> Option<i64> {
         let (sid, step) = (sid.to_owned(), step.map(|n| n.to_string()));
         self.svc
-            .call_sync(move |st| -> villa::Result<Option<i64>> {
+            .call_sync(move |b, st| -> villa::Result<Option<i64>> {
                 let mut newest: Option<(u64, usize)> = None;
                 for stream in st.streams()? {
                     for t in st.takes(stream.id)? {
@@ -288,7 +291,7 @@ impl TreeHistory for InTree {
 
     fn boundary(&self, _now: f64) -> villa::Result<i64> {
         let branch = self.branch.clone();
-        let len = self.svc.call_sync(move |st| -> villa::Result<usize> {
+        let len = self.svc.call_sync(move |b, st| -> villa::Result<usize> {
             let s = st.trunk(&branch)?;
             st.list_len(s)
         })??;
@@ -297,7 +300,7 @@ impl TreeHistory for InTree {
 
     fn changes_since(&self, since: i64) -> villa::Result<(String, Vec<String>)> {
         let (branch, len) = (self.branch.clone(), usize::try_from(since).unwrap_or(0));
-        self.svc.call_sync(move |st| -> villa::Result<_> {
+        self.svc.call_sync(move |b, st| -> villa::Result<_> {
             let s = st.trunk(&branch)?;
             let (then, now) = (st.version_at(s, len)?, st.stream_version(s)?);
             let (mut diff, mut tracked) = (String::new(), Vec::new());
@@ -328,6 +331,7 @@ impl TreeHistory for InTree {
 
     fn on_agent_write(
         &self,
+        b2: &saman::Blocking,
         rel: &str,
         bytes: &[u8],
         sid: &str,
@@ -345,13 +349,13 @@ impl TreeHistory for InTree {
         };
         let task = task_of(&cause);
         let root = self.root.clone();
-        let done = self.svc.call_sync(move |st| -> villa::Result<()> {
+        let done = self.svc.call_sync(move |b, st| -> villa::Result<()> {
             let s = st.stream_for(task, &branch)?;
             // a file the stream does not have yet but the disk has: its text is the base the agent's write changes, so
             // the unchanged lines are no one's and the change is a change
             if !st.paths(s)?.contains_key(&rel) {
                 let base = std::fs::File::open(&root).ok().and_then(|dir| {
-                    eitri::read_regular(dir.as_fd(), &rel, 64 << 20)
+                    eitri::read_regular(b2, dir.as_fd(), &rel, 64 << 20)
                         .ok()
                         .and_then(|b| String::from_utf8(b).ok())
                 });

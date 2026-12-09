@@ -105,7 +105,7 @@ async fn close_all(projects: &Projects) -> Vec<PathBuf> {
         project.close().await;
         // the watcher's last handle: its thread is joined on the blocking pool, never on a worker
         annall::done(
-            crate::clock::blocking(move || drop(_watch)).await,
+            crate::clock::blocking(move |_b| drop(_watch)).await,
             "search: a project's watcher",
         );
     }
@@ -427,8 +427,8 @@ fn scope_of(s: Option<w::Scope>) -> Scope {
 
 /// `.drgnx/search.toml` of ROOT as a layer ([`hrafn::files::read_repo`], at most 64 KiB, read as data). No file is an
 /// empty layer; a file that does not read is an `Err`.
-pub fn config_file(root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
-    hrafn::files::read_repo(root).map_err(|e| villa::Error::invalid(e.to_string()))
+pub fn config_file(b: &saman::Blocking, root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
+    hrafn::files::read_repo(b, root).map_err(|e| villa::Error::invalid(e.to_string()))
 }
 
 impl Hub {
@@ -620,7 +620,7 @@ impl Hub {
     }
 
     /// `status.watch`: the inotify budget and each open project's watches.
-    pub fn watch_status(&self) -> runstav::methods::hub::WatchStatus {
+    pub fn watch_status(&self, b: &saman::Blocking) -> runstav::methods::hub::WatchStatus {
         use runstav::methods::hub::{ProjectWatch, WatchStatus};
         let mut projects = Vec::new();
         {
@@ -637,7 +637,7 @@ impl Hub {
             }
         }
         WatchStatus {
-            max_user_watches: eitri::fs::read_to_string(MAX_USER_WATCHES)
+            max_user_watches: eitri::fs::read_to_string(b, MAX_USER_WATCHES)
                 .ok()
                 .and_then(|t| t.trim().parse().ok()),
             projects,
@@ -653,7 +653,7 @@ impl Hub {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
             self.shots.spawn("search-recent", async move {
                 annall::done(
-                    clock::blocking(move || annall::done(s.flush(&root), "methods")).await,
+                    clock::blocking(move |_b| annall::done(s.flush(&root), "methods")).await,
                     "search-recent",
                 );
             });
@@ -673,24 +673,32 @@ impl Hub {
     }
 
     /// `search/recent`: ROOT's recent searches, newest first.
-    pub(crate) fn recent(&self, r: &w::RootParams) -> Result<w::RecentAnswer, Error> {
+    pub(crate) fn recent(
+        &self,
+        b: &saman::Blocking,
+        r: &w::RootParams,
+    ) -> Result<w::RecentAnswer, Error> {
         Ok(w::RecentAnswer {
             recent: self
                 .saved()?
-                .recent(Path::new(r.root.as_str()), crate::clock::now()),
+                .recent(b, Path::new(r.root.as_str()), crate::clock::now()),
         })
     }
 
     /// `search/saved/list`: ROOT's saved searches, then the project's.
-    pub(crate) fn saved_list(&self, r: &w::RootParams) -> Result<w::SavedList, Error> {
-        let (saved, problems) = self.saved()?.list(Path::new(r.root.as_str()));
+    pub(crate) fn saved_list(
+        &self,
+        b: &saman::Blocking,
+        r: &w::RootParams,
+    ) -> Result<w::SavedList, Error> {
+        let (saved, problems) = self.saved()?.list(b, Path::new(r.root.as_str()));
         Ok(w::SavedList { saved, problems })
     }
 
     /// `search/scope-bases`: the Branch scope's menu of ROOT.
     pub(crate) async fn scope_bases(&self, r: &w::RootParams) -> Result<w::ScopeBases, Error> {
         let root = PathBuf::from(r.root.as_str());
-        crate::clock::blocking(move || scope::bases(&root))
+        crate::clock::blocking(move |_b| scope::bases(&root))
             .await
             .map_err(internal)?
             .map_err(|e| error(ErrorCode::InvalidParams, e.to_string(), Some("root")))
@@ -989,7 +997,7 @@ impl Hub {
         let base_root = project.base_root().to_path_buf();
         let at = real.clone();
         // reads the git files: on the blocking pool, not on a runtime worker
-        let main = clock::blocking(move || match stofn::gitdirs::git_dirs(&base_root) {
+        let main = clock::blocking(move |_b| match stofn::gitdirs::git_dirs(&base_root) {
             Some((gitdir, _)) if base_root != at => hrafn::TreeSpec {
                 key: hrafn::MAIN_TREE.into(),
                 root: base_root,
@@ -1000,7 +1008,7 @@ impl Hub {
         .await
         .map_err(internal)?;
         let w2 = watch.clone();
-        let added = crate::clock::blocking(move || w2.add_tree(main))
+        let added = crate::clock::blocking(move |_b| w2.add_tree(main))
             .await
             .map_err(internal)?;
         if watch.is_up() {
@@ -1612,7 +1620,7 @@ impl Hub {
         let config = self.config_for(front, &base).await.map_err(unread)?;
         let deny = norn::deny::DenyList::load(&dirs.home, &dirs.config);
         let (root, path) = (base.clone(), a.path.clone());
-        let d = crate::clock::blocking(move || {
+        let d = crate::clock::blocking(move |_b| {
             let allow = |p: &str| deny.check(&root.join(p)) == norn::deny::Verdict::Allowed;
             hrafn::files::why(&root, &hrafn::GitCli, &config, &allow, &path)
         })
@@ -2092,7 +2100,8 @@ impl Hub {
             .find(|(r, _)| r == p.root())
             .and_then(|(_, w)| w.upgrade())
             .map_or(0, |s| saman::lock(&s).watched as u64);
-        let limit: Option<u64> = eitri::fs::read_to_string(MAX_USER_WATCHES)
+        let limit: Option<u64> = eitri::fs::read_to_string_async(MAX_USER_WATCHES)
+            .await
             .ok()
             .and_then(|t| t.trim().parse().ok());
         let watch = w::SearchWatch {
@@ -2153,7 +2162,7 @@ impl Hub {
             return Ok(hrafn::View::Tree(t.id));
         }
         let base = p.base_root().to_path_buf();
-        let current = clock::blocking(move || scope::bases(&base))
+        let current = clock::blocking(move |_b| scope::bases(&base))
             .await
             .map_err(internal)?
             .ok()
@@ -2209,7 +2218,7 @@ impl Hub {
             .map(|m| m.len())
             .sum();
         let p2 = path.clone();
-        let (root, user, files, chunks) = crate::clock::blocking(move || {
+        let (root, user, files, chunks) = crate::clock::blocking(move |_b| {
             let c = urdr::open_readonly(&p2).ok()?;
             let root = urdr::meta(&c, super::project::META_BASE_ROOT).ok()??;
             let user = urdr::meta(&c, super::manage::META_STATE).ok().flatten();
@@ -2375,7 +2384,7 @@ impl Hub {
     async fn packs_reload(&self) -> Result<bool, Error> {
         let dirs = self.dirs()?;
         let env = dirs.env.clone();
-        let next = crate::clock::blocking(move || crate::parse_worker::load(&env))
+        let next = crate::clock::blocking(move |_b| crate::parse_worker::load(&env))
             .await
             .map_err(internal)?;
         let replaced = dirs.parsers.replace(next);
@@ -2467,7 +2476,7 @@ async fn symbol_at(
     }
     let path = Path::new(a.root.as_str()).join(rel);
     let set = set.clone();
-    let name = crate::clock::blocking(move || {
+    let name = crate::clock::blocking(move |_b| {
         let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
             std::fs::read(&path).ok()?
@@ -2518,7 +2527,7 @@ pub(crate) async fn files(p: w::FilesParams) -> Result<w::FilesAnswer, Error> {
         ));
     }
     let (query, by_name) = (p.query, p.name.unwrap_or(false));
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         let exclude = config_file(&root).map(|c| c.ignore).unwrap_or_default();
         let list = hrafn::rank::names(&root, false, hrafn::files::Caller::Agent, &exclude)
             .map_err(internal)?;
@@ -2590,7 +2599,7 @@ async fn narrow_of(q: &w::QueryParams) -> Result<hrafn::files::PathGlobs, Error>
         w::GitScopeKind::Branch => w::ScopeKind::Branch,
     };
     let (at, base) = (root.clone(), q.git_base.clone());
-    let list = crate::clock::blocking(move || scope::files(&at, scope_kind, base.as_deref()))
+    let list = crate::clock::blocking(move |_b| scope::files(&at, scope_kind, base.as_deref()))
         .await
         .map_err(internal)?
         .map_err(|e| {

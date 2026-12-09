@@ -189,9 +189,9 @@ fn records(front: &Front) -> Result<Arc<super::record::Records>, Error> {
         .ok_or_else(|| err("runs are not recorded"))
 }
 
-fn list(front: &Front, p: DebugRunsList) -> Result<DebugRuns, Error> {
+fn list(b: &saman::Blocking, front: &Front, p: DebugRunsList) -> Result<DebugRuns, Error> {
     let runs = records(front)?
-        .list(&p.root)
+        .list(b, &p.root)
         .into_iter()
         .map(|mut m| {
             // the list is the summary: the start parameters stay with the run
@@ -202,23 +202,23 @@ fn list(front: &Front, p: DebugRunsList) -> Result<DebugRuns, Error> {
     Ok(DebugRuns { runs })
 }
 
-fn get(front: &Front, p: DebugRunGet) -> Result<DebugRunView, Error> {
+fn get(b: &saman::Blocking, front: &Front, p: DebugRunGet) -> Result<DebugRunView, Error> {
     let mut v = records(front)?
-        .get(&p.run, p.from as usize, p.count as usize)
+        .get(b, &p.run, p.from as usize, p.count as usize)
         .map_err(err)?;
     v["strip"] = json!(super::strip::rows(&v, p.from as usize, p.current));
     serde_json::from_value(v).map_err(|e| err(e.to_string()))
 }
 
-fn past(front: &Front, p: DebugRunStop) -> Result<DebugPastStop, Error> {
+fn past(b: &saman::Blocking, front: &Front, p: DebugRunStop) -> Result<DebugPastStop, Error> {
     let v = records(front)?
-        .past_stop(&p.run, p.stop, p.file.as_deref())
+        .past_stop(b, &p.run, p.stop, p.file.as_deref())
         .map_err(err)?;
     serde_json::from_value(v).map_err(|e| err(e.to_string()))
 }
 
-fn pin(front: &Front, p: DebugRunPin) -> Result<bool, Error> {
-    records(front)?.pin(&p.run, p.pinned).map_err(err)?;
+fn pin(b: &saman::Blocking, front: &Front, p: DebugRunPin) -> Result<bool, Error> {
+    records(front)?.pin(b, &p.run, p.pinned).map_err(err)?;
     Ok(true)
 }
 

@@ -44,8 +44,9 @@ fn spec(cwd: &Path, script: &str) -> ExecSpec {
     }
 }
 
-fn open(r: &Runner, root: &Path) {
+fn open(b: &saman::Blocking, r: &Runner, root: &Path) {
     r.open(
+        b,
         root.join("exec"),
         Hooks {
             systemd: false,
@@ -93,7 +94,7 @@ fn a_plain_local_jobs_chunk_arrives_before_the_job_ends() {
         // the job waits for the file: it has not ended, and no end was sent
         assert!(!go.exists());
         assert!(rx.try_recv().is_err());
-        eitri::fs::write(&go, "go").unwrap();
+        eitri::fs::write_async(&go, "go").await.unwrap();
         let end = loop {
             match next(&mut rx).await {
                 Some(FeedEvent::Chunk(c)) => text.push_str(&c.text),
@@ -142,7 +143,7 @@ fn a_subscription_ends_when_its_connection_closes() {
         // connection 7's sink is dropped: its channel ends (after what it was sent before)
         while next(&mut rx).await.is_some() {}
         // connection 8 still follows: the job's end reaches it
-        eitri::fs::write(&go, "go").unwrap();
+        eitri::fs::write_async(&go, "go").await.unwrap();
         loop {
             match next(&mut other_rx).await {
                 Some(FeedEvent::End(_)) => break,

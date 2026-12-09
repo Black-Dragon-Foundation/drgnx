@@ -400,7 +400,7 @@ impl Buffers {
         // the names are the set's: kept under its version, so a new set misses
         let set = front.search.parsers().current();
         let (mut a, mut g) = (agents.to_vec(), gutter.to_vec());
-        let placed = crate::clock::blocking(move || {
+        let placed = crate::clock::blocking(move |_b| {
             let lines = marks::Lines::of(&text)?;
             let key = {
                 use std::hash::{Hash, Hasher};
@@ -461,7 +461,7 @@ impl Buffers {
         // the checkouts, from their `.git` entries: the user's, and each session's when it is another of the repository
         let user_file = file.to_string();
         let Ok((user_top, tops)) = saman::blocking::FS
-            .run("editor:checkouts", move || {
+            .run("editor:checkouts", move |_b| {
                 let user_top = presence::checkout_top(Path::new(&user_file));
                 let tops: Vec<(String, std::path::PathBuf)> = sessions
                     .into_iter()
@@ -504,7 +504,7 @@ impl Buffers {
                 None => {
                     let (t, p) = (tree.clone(), rel.clone());
                     // not in the base: a new file
-                    let text = crate::clock::blocking(move || {
+                    let text = crate::clock::blocking(move |_b| {
                         crate::work::edits::file_blob(&root, &wt, &t, &p)
                             .map(|b| String::from_utf8_lossy(&b).into_owned())
                             .unwrap_or_default()
@@ -518,7 +518,7 @@ impl Buffers {
             };
             if user.is_none() {
                 let (path, m) = (file.to_string(), mirror.take());
-                user = crate::clock::blocking(move || {
+                user = crate::clock::blocking(move |_b| {
                     project::user_text(m, || read_capped(Path::new(&path)))
                 })
                 .await
@@ -534,7 +534,7 @@ impl Buffers {
                 .and_then(|e| e.line)
                 .map(|line| project::Pos { line });
             let has_entry = entry.is_some();
-            let Ok(Some(p)) = crate::clock::blocking(move || {
+            let Ok(Some(p)) = crate::clock::blocking(move |_b| {
                 let agent = read_capped(Path::new(&theirs))?;
                 if !has_entry && agent == *base {
                     return None;
@@ -623,8 +623,12 @@ impl Buffers {
 }
 
 /// The streams and the trunk's branch FILE (an absolute path) is in, when its project is open there, and its path in it.
-fn stream_of(front: &Front, file: &str) -> Option<(Arc<crate::streams::Service>, String, String)> {
-    let top = presence::checkout_top(Path::new(file))?;
+fn stream_of(
+    b: &saman::Blocking,
+    front: &Front,
+    file: &str,
+) -> Option<(Arc<crate::streams::Service>, String, String)> {
+    let top = presence::checkout_top(b, Path::new(file))?;
     let rel = Path::new(file)
         .strip_prefix(&top)
         .ok()?
@@ -645,7 +649,7 @@ async fn history_of(
         return (None, None, None);
     };
     match svc
-        .call(move |st| crate::streams::work::buffer_of(st, &branch, &rel))
+        .call(move |b, st| crate::streams::work::buffer_of(st, &branch, &rel))
         .await
     {
         Ok(Ok(Some(b))) => (Some(b.by), Some(b.text), Some(b.version)),
@@ -655,10 +659,16 @@ async fn history_of(
 
 /// The lines of FILE (an absolute path) as the buffer positions of the editor's buffer of it (the trunk's text); none when
 /// the streams hold no such file or its text is over the marks' limit (`marks::Lines::of`).
-pub(crate) fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
+pub(crate) fn mirror_lines(
+    b2: &saman::Blocking,
+    front: &Front,
+    file: &str,
+) -> Option<marks::Lines> {
     let (svc, branch, rel) = stream_of(front, file)?;
     let b = svc
-        .call_sync(move |st| crate::streams::work::buffer_of(st, &branch, &rel))
+        .call_sync(b2, move |b, st| {
+            crate::streams::work::buffer_of(st, &branch, &rel)
+        })
         .ok()?
         .ok()??;
     marks::Lines::of(&b.text)

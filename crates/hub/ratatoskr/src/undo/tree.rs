@@ -72,12 +72,12 @@ fn commit_runs(paths: &[PathBuf], subject: &str) -> [Run; 5] {
 }
 
 /// The worktree's git folder: `.git`, or the folder its `.git` file names (a linked worktree).
-fn git_dir(cwd: &Path) -> PathBuf {
+fn git_dir(b: &saman::Blocking, cwd: &Path) -> PathBuf {
     let dot = cwd.join(".git");
     if dot.is_dir() {
         return dot;
     }
-    eitri::fs::read_to_string(&dot)
+    eitri::fs::read_to_string(b, &dot)
         .ok()
         .and_then(|s| s.trim_end().strip_prefix("gitdir: ").map(|g| cwd.join(g)))
         .unwrap_or(dot)
@@ -87,7 +87,12 @@ fn git_dir(cwd: &Path) -> PathBuf {
 type Ran = (Option<i32>, String);
 
 /// ARGV in CWD with the hub's own rights (a folder no sandboxed agent worked in), with ENV.
-fn plain(cwd: &Path, argv: &[OsString], env: &[(String, String)]) -> Result<Ran, String> {
+fn plain(
+    b: &saman::Blocking,
+    cwd: &Path,
+    argv: &[OsString],
+    env: &[(String, String)],
+) -> Result<Ran, String> {
     let out = crate::proc::Command::new(&argv[0])
         .args(&argv[1..])
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -95,7 +100,7 @@ fn plain(cwd: &Path, argv: &[OsString], env: &[(String, String)]) -> Result<Ran,
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
-        .output()
+        .output(b)
         .map_err(|e| format!("git: {e}"))?;
     Ok((
         out.status.code(),
@@ -220,7 +225,7 @@ pub(crate) async fn commit_with(
                 Some((sb, env)) => sandboxed_in(sb, env, sid, cwd, run.argv, vars).await?,
                 None => {
                     let dir = cwd.to_path_buf();
-                    crate::clock::blocking(move || plain(&dir, &run.argv, &vars))
+                    crate::clock::blocking(move |_b| plain(&dir, &run.argv, &vars))
                         .await
                         .map_err(|e| e.to_string())??
                 }
@@ -249,7 +254,7 @@ pub(crate) async fn commit_with(
     // the commit's own index goes (never through a link: `eitri`); a linked worktree's lies outside, and stays
     let top = cwd.to_path_buf();
     annall::done(
-        crate::clock::blocking(move || {
+        crate::clock::blocking(move |_b| {
             if let Ok(dir) = std::fs::File::open(top) {
                 use std::os::fd::AsFd;
                 annall::done(
@@ -266,10 +271,10 @@ pub(crate) async fn commit_with(
 
 /// The branch WORKTREE's HEAD names (`.git/HEAD` read through `eitri`: no link followed, no git run there); none for a
 /// detached head, a linked worktree or a name that is not a plain branch name.  An agent writes the file: a hint.
-fn branch_of(worktree: &Path) -> Option<String> {
+fn branch_of(b: &saman::Blocking, worktree: &Path) -> Option<String> {
     use std::os::fd::AsFd;
     let dir = std::fs::File::open(worktree).ok()?;
-    let head = eitri::read_regular(dir.as_fd(), Path::new(".git/HEAD"), 4096).ok()?;
+    let head = eitri::read_regular(b, dir.as_fd(), Path::new(".git/HEAD"), 4096).ok()?;
     let name = String::from_utf8(head)
         .ok()?
         .trim_end()
@@ -287,8 +292,13 @@ fn branch_of(worktree: &Path) -> Option<String> {
 }
 
 /// Whether COMMIT is a commit REPO has (`cat-file -e`, in the trusted repository).
-fn verifies(repo: &Path, commit: &str) -> bool {
-    crate::runner::effects::git(repo, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok()
+fn verifies(b: &saman::Blocking, repo: &Path, commit: &str) -> bool {
+    crate::runner::effects::git(
+        b,
+        repo,
+        &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+    )
+    .is_ok()
 }
 
 /// A new tree for session NEW_SID at SOURCE's checkpoint: a task tree of the source's repository (`fork-<sid8>`,
@@ -354,7 +364,7 @@ pub(crate) async fn fork_tree(
         && let Some(branch) = branch_of(&cwd)
     {
         let (r, h2) = (repo.clone(), h);
-        let known = crate::clock::blocking(move || verifies(&r, &h2))
+        let known = crate::clock::blocking(move |_b| verifies(&r, &h2))
             .await
             .unwrap_or(false);
         if !known {
@@ -380,7 +390,7 @@ pub(crate) async fn fork_tree(
         base_row.and_then(|b| b.base_commit),
     );
     stages.at("the repository and its import");
-    let base = crate::clock::blocking(move || {
+    let base = crate::clock::blocking(move |_b| {
         head.filter(|h| verifies(&r, h))
             .or_else(|| recorded.filter(|b| verifies(&r, b)))
     })
@@ -395,7 +405,7 @@ pub(crate) async fn fork_tree(
     let (root2, cwd2, sid, seq) = (root.clone(), cwd.clone(), source.sid.clone(), source.seq);
     let checkpoint = match step.snapshot.clone() {
         Some(t) => Some(t),
-        None => crate::clock::blocking(move || snapshot::tree_at(&root2, &cwd2, &sid, seq))
+        None => crate::clock::blocking(move |_b| snapshot::tree_at(&root2, &cwd2, &sid, seq))
             .await
             .map_err(|e| internal(e.to_string()))?,
     }
@@ -408,7 +418,7 @@ pub(crate) async fn fork_tree(
         .map_err(|e| internal(format!("the fork's tree: {}: {}", e.what, e.stderr)))?;
     stages.at("the worktree added");
     let (path, src) = (tree.path.clone(), cwd.clone());
-    let restored = crate::clock::blocking(move || {
+    let restored = crate::clock::blocking(move |_b| {
         snapshot::restore_into(&root, &src, &path, &checkpoint, None, &[])
     })
     .await

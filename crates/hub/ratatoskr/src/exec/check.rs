@@ -89,11 +89,11 @@ async fn setting(f: &Front, cwd: &Path, name: &str) -> Option<serde_json::Value>
 
 /// The commit a gate's pack is read at: where the worktree's history meets the remote's default branch, else the
 /// frozen commit itself.
-fn base_commit(top: &Path, commit: &str) -> String {
+fn base_commit(b: &saman::Blocking, top: &Path, commit: &str) -> String {
     let out = crate::proc::Command::new("git")
         .current_dir(top)
         .args(["merge-base", "HEAD", "origin/HEAD"])
-        .output()
+        .output(b)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -184,7 +184,7 @@ pub(crate) async fn green(
         .filter(|d| !d.as_os_str().is_empty());
     let (frozen, overlay_text) = {
         let (top, store) = (top.clone(), store);
-        crate::clock::blocking(move || -> villa::Result<(sync::Frozen, Option<String>)> {
+        crate::clock::blocking(move |_b| -> villa::Result<(sync::Frozen, Option<String>)> {
             let mut fz = sync::freeze(&top, &[], Default::default(), false, &store)?;
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
@@ -216,7 +216,7 @@ pub(crate) async fn green(
             frozen.commit.clone(),
             preset_names(files.listing()),
         );
-        crate::clock::blocking(move || -> villa::Result<_> {
+        crate::clock::blocking(move |_b| -> villa::Result<_> {
             let at = base_commit(&top, &commit);
             let base = sync::show_file(&top, &at, vordr::jobs::FILE)?;
             let mut presets_base = Vec::new();
@@ -407,7 +407,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let store = inner.root.with_file_name("runner-store");
     let freeze = {
         let (top, store) = (top.clone(), store.clone());
-        crate::clock::blocking(move || -> villa::Result<(sync::Frozen, Option<String>)> {
+        crate::clock::blocking(move |_b| -> villa::Result<(sync::Frozen, Option<String>)> {
             let mut fz = sync::freeze(&top, &[], visibility, shared_overlay, &store)?;
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
@@ -447,7 +447,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     // from the base commit, so a gate lists its tree too)
     let (at, base, presets_base, base_listing) = {
         let (top, commit, names) = (top.clone(), frozen.commit.clone(), names);
-        crate::clock::blocking(move || -> villa::Result<_> {
+        crate::clock::blocking(move |_b| -> villa::Result<_> {
             let at = base_commit(&top, &commit);
             let base = sync::show_file(&top, &at, vordr::jobs::FILE)?;
             let mut presets_base = Vec::new();
@@ -761,7 +761,7 @@ async fn keep_fetches_of(
     saman::blocking::GIT
         .run(
             "check-keep-fetches",
-            move || -> villa::Result<sync::Frozen> {
+            move |_b| -> villa::Result<sync::Frozen> {
                 let config = |p: &str| sync::base_file_entry(&top, &at, &blobs, p);
                 let base = base_listing.as_deref().map(|listing| sync::Base {
                     listing,

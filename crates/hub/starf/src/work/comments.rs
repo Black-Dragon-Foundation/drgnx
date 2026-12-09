@@ -476,7 +476,7 @@ fn checkout_of(file: &Path) -> Option<PathBuf> {
 /// For each live session, its newest write in FILE (a records file): FILE as the same path in its tree (its own
 /// worktree of the same repository, or the checkout it shares), the newest history record of its text there that the
 /// session made.
-fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
+async fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
     let file = true_path(file);
     let rel_in_repo = checkout_of(&file).and_then(|top| {
         file.strip_prefix(&top)
@@ -501,7 +501,7 @@ fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
                 _ => continue,
             },
         };
-        if let Some(op) = f.history().newest_write(&tree_root, &rel, sid) {
+        if let Some(op) = f.history().newest_write(&tree_root, &rel, sid).await {
             out.push((op, sid.clone()));
         }
     }
@@ -569,7 +569,7 @@ async fn send(
 ) -> Option<String> {
     let r = record_of(&f.writer().db, record).await.ok()?;
     let file = r.file.clone()?;
-    let edits = newest_writes(f, &file);
+    let edits = newest_writes(f, &file).await;
     let planned = planned(f, &file).await;
     let sid = writer(&edits, &planned)?;
     let s = f.agents().find(&sid).ok()?;

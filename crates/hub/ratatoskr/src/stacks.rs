@@ -198,7 +198,7 @@ pub fn workers_lines(rows: &[(String, i64, String, u128)]) -> String {
         .join("\n")
 }
 
-fn threads_text() -> String {
+fn threads_text(b: &saman::Blocking) -> String {
     if !cfg!(target_os = "linux") {
         return "the thread list is read from /proc: Linux only".into();
     }
@@ -211,10 +211,10 @@ fn threads_text() -> String {
     tids.sort_unstable();
     let mut out = format!("{} threads\n", tids.len());
     for tid in tids {
-        let name = eitri::fs::read_to_string(format!("/proc/self/task/{tid}/comm"))
+        let name = eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/comm"))
             .map(|s| s.trim().to_owned())
             .unwrap_or_default();
-        out.push_str(&format!("{tid} {name}: {}\n", eykt::stall::kernel(tid)));
+        out.push_str(&format!("{tid} {name}: {}\n", eykt::stall::kernel(b, tid)));
     }
     out
 }
@@ -268,7 +268,7 @@ pub fn render(header: &str, parts: &[Part], wait: Duration) -> String {
             };
             let (tx, rx) = std::sync::mpsc::channel();
             let text = p.text.clone();
-            let spawned = saman::spawn_thread("hub-stacks-part", move || {
+            let spawned = saman::spawn_thread("hub-stacks-part", move |_b| {
                 let _running = running;
                 // a dump that gave up on this part no longer listens
                 saman::delivered(tx.send(text()), "a stacks part");
@@ -307,7 +307,13 @@ fn dump_path(dir: &Path, now: u64) -> PathBuf {
 }
 
 /// [`dump_to`], named by the time NOW (ms) it was asked for.
-fn dump_at(dir: &Path, now: u64, parts: &[Part], wait: Duration) -> villa::Result<PathBuf> {
+fn dump_at(
+    b: &saman::Blocking,
+    dir: &Path,
+    now: u64,
+    parts: &[Part],
+    wait: Duration,
+) -> villa::Result<PathBuf> {
     let header = format!(
         "ratatoskr stacks dump: pid {}, build {}, unix ms {now}",
         std::process::id(),
@@ -315,7 +321,7 @@ fn dump_at(dir: &Path, now: u64, parts: &[Part], wait: Duration) -> villa::Resul
     );
     let text = render(&header, parts, wait);
     let path = dump_path(dir, now);
-    eitri::fs::write(&path, text.as_bytes())
+    eitri::fs::write(b, &path, text.as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     Ok(path)
 }
@@ -434,7 +440,7 @@ pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
             std::io::Error::last_os_error()
         )));
     }
-    saman::spawn_thread("hub-stacks", move || {
+    saman::spawn_thread("hub-stacks", move |_b| {
         let mut byte = 0u8;
         loop {
             // SAFETY: read(2) of one byte into a live byte; the descriptor is this thread's for the process's life.

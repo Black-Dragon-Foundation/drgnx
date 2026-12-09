@@ -384,7 +384,7 @@ impl History for Front {
         trees: Vec<PathBuf>,
     ) -> Boxed<'static, Vec<(String, String)>> {
         Box::pin(async move {
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 trees
                     .into_iter()
                     .filter_map(|t| {
@@ -397,15 +397,23 @@ impl History for Front {
             .unwrap_or_default()
         })
     }
-    fn newest_write(&self, tree: &Path, rel: &str, sid: &str) -> Option<i64> {
-        let svc = crate::streams::service_of(self)?;
-        let branch = svc
-            .opened_branch(tree)
-            .or_else(|| crate::streams::sessions::head_branch(tree))?;
-        let (rel, sid) = (rel.to_owned(), sid.to_owned());
-        svc.call_sync(move |st| crate::streams::work::newest_write(st, &branch, &rel, &sid))
-            .ok()?
-            .ok()?
+    fn newest_write<'a>(
+        &'a self,
+        tree: &'a Path,
+        rel: &'a str,
+        sid: &'a str,
+    ) -> Boxed<'a, Option<i64>> {
+        Box::pin(async move {
+            let svc = crate::streams::service_of(self)?;
+            let branch = svc
+                .opened_branch(tree)
+                .or_else(|| crate::streams::sessions::head_branch(tree))?;
+            let (rel, sid) = (rel.to_owned(), sid.to_owned());
+            svc.call(move |b, st| crate::streams::work::newest_write(st, &branch, &rel, &sid))
+                .await
+                .ok()?
+                .ok()?
+        })
     }
     fn edited_files<'a>(&'a self, sid: &'a str) -> Boxed<'a, Vec<String>> {
         Box::pin(async move {

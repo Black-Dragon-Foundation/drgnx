@@ -1,7 +1,7 @@
 use super::*;
 
 /// Run the shell SCRIPT in DIR (a fresh repository's git config names its author), panicking on failure.
-fn sh(dir: &Path, script: &str) {
+fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
     let out = crate::proc::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
@@ -9,7 +9,7 @@ fn sh(dir: &Path, script: &str) {
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -35,9 +35,10 @@ fn repo(tmp: &Path, name: &str) -> PathBuf {
 /// repository's own pre-commit hook runs (the user's commit, unlike draugr's reads, keeps the hooks).
 #[test]
 fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
+    saman::entry(|b| {
     let tmp = tempfile::tempdir().unwrap();
     let r = repo(tmp.path(), "app");
-    let none = run::git(
+    let none = run::git(b,
         &r,
         As::User,
         &["commit", "-q", "-F", "-"],
@@ -51,7 +52,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
         "printf '#!/bin/sh\\necho ran > .git/hook-ran\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit \
          && printf 'x\\n' >> a.txt && git add a.txt",
     );
-    run::git(
+    run::git(b,
         &r,
         As::User,
         &["commit", "-q", "-F", "-"],
@@ -61,7 +62,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
     )
     .unwrap();
     assert!(r.join(".git/hook-ran").exists(), "the pre-commit hook ran");
-    let log = run::git(
+    let log = run::git(b,
         &r,
         As::Reader,
         &["log", "-1", "--format=%B"],
@@ -71,6 +72,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
     )
     .unwrap();
     assert_eq!(String::from_utf8_lossy(&log).trim(), "subject\n\nbody");
+}).unwrap();
 }
 
 /// [D] A git that outlives its deadline is stopped with its group and says so; a cancelled one says `stopped`.

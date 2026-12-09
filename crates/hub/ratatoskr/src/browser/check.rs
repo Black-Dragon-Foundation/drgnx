@@ -43,16 +43,16 @@ pub fn result_path(env: &Env) -> PathBuf {
 }
 
 /// Keep RESULT where the doctor reads it (a private file, written whole or not at all).
-pub fn write(env: &Env, result: &CheckResult) -> std::io::Result<()> {
+pub fn write(b: &saman::Blocking, env: &Env, result: &CheckResult) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let path = result_path(env);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    eitri::fs::write(&tmp, serde_json::to_vec(result)?)?;
+    eitri::fs::write(b, &tmp, serde_json::to_vec(result)?)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    eitri::fs::rename(&tmp, &path)
+    eitri::fs::rename(b, &tmp, &path)
 }
 
 /// The last result, when there is one and it reads.
@@ -128,10 +128,11 @@ async fn attempt(
     let cur = front.settings.current();
     let v = cur.loaded.values.clone();
     let data = paths::data_dir(&Env::process());
-    let found =
-        crate::clock::blocking(move || crate::browser::resolve::resolve(&cur.loaded.values, &data))
-            .await
-            .map_err(|e| format!("the browser lookup failed: {e}"))?;
+    let found = crate::clock::blocking(move |_b| {
+        crate::browser::resolve::resolve(&cur.loaded.values, &data)
+    })
+    .await
+    .map_err(|e| format!("the browser lookup failed: {e}"))?;
     *browser = found.as_ref().ok().map(|f| json!(f));
     let backend = launch::detect().await.ok().map(|s| s.kind());
     let secret = crate::browser::Secret::new().map_err(|e| format!("no random bytes: {e}"))?;
@@ -154,7 +155,7 @@ async fn attempt(
     let result = session(front, &env, &sid, &dir, shape, secret, pid).await;
     let scratch = launch::scratch_dir(&env, &sid).ok();
     annall::done(
-        crate::clock::blocking(move || {
+        crate::clock::blocking(move |_b| {
             annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
             if let Some(scratch) = scratch {
                 annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
@@ -250,7 +251,7 @@ async fn session(
     *pid = Some(child.id());
     if let Some(fd) = launched.status {
         let stderr = child.stderr();
-        let read = crate::clock::blocking(move || {
+        let read = crate::clock::blocking(move |_b| {
             gleipnir::inner::read_status_for(fd, &|| stderr.get(), Duration::from_secs(20), true)
         })
         .await
@@ -429,27 +430,30 @@ mod tests {
 
     #[test]
     fn result_is_cached_and_read_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let env = env(dir.path());
-        assert!(read(&env).is_none());
-        let r = CheckResult {
-            ok: true,
-            browser: Some(json!({"path": "/usr/bin/x", "kind": "headless-shell"})),
-            start_ms: 812,
-            peak_bytes: Some(123_456_789),
-            sys_missed: false,
-            screenshot_bytes: 2048,
-            why: None,
-            at: "2026-11-04T10:00:00Z".into(),
-        };
-        write(&env, &r).unwrap();
-        assert_eq!(read(&env), Some(r.clone()));
-        // a newer result replaces it; a file that does not parse is no result
-        let failed = failed(None, "no browser".into());
-        write(&env, &failed).unwrap();
-        assert_eq!(read(&env).unwrap().why.as_deref(), Some("no browser"));
-        eitri::fs::write(result_path(&env), b"{").unwrap();
-        assert!(read(&env).is_none());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let env = env(dir.path());
+            assert!(read(&env).is_none());
+            let r = CheckResult {
+                ok: true,
+                browser: Some(json!({"path": "/usr/bin/x", "kind": "headless-shell"})),
+                start_ms: 812,
+                peak_bytes: Some(123_456_789),
+                sys_missed: false,
+                screenshot_bytes: 2048,
+                why: None,
+                at: "2026-11-04T10:00:00Z".into(),
+            };
+            write(&env, &r).unwrap();
+            assert_eq!(read(&env), Some(r.clone()));
+            // a newer result replaces it; a file that does not parse is no result
+            let failed = failed(None, "no browser".into());
+            write(&env, &failed).unwrap();
+            assert_eq!(read(&env).unwrap().why.as_deref(), Some("no browser"));
+            eitri::fs::write(b, result_path(&env), b"{").unwrap();
+            assert!(read(&env).is_none());
+        })
+        .unwrap();
     }
 
     #[test]

@@ -130,14 +130,14 @@ pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Re
 
 /// Where the built bundles are: `DRGNX_RUNNER_BUNDLES`, else `bundle/` beside the hub's own build folder
 /// (`runtime/target/bundle`, where `drgnx build runner-bundle` puts them).
-pub(crate) fn bundles() -> std::path::PathBuf {
+pub(crate) fn bundles(b: &saman::Blocking) -> std::path::PathBuf {
     if let Some(p) = std::env::var_os("DRGNX_RUNNER_BUNDLES") {
         return p.into();
     }
     // the link is followed: the install's stable path leads into `versions/<id>/bin/`, so the bundle is the version's
     std::env::current_exe().map_or_else(
         |_| std::path::PathBuf::from("bundle"),
-        |e| crate::update::manifest::own_bundle_set(&e).dir,
+        |e| crate::update::manifest::own_bundle_set(b, &e).dir,
     )
 }
 
@@ -153,7 +153,7 @@ mod on {
     /// Linux's `/proc/sys/kernel/random/boot_id`; a Mac's `kern.bootsessionuuid`. Empty when unreadable (no refusal).
     /// A test-hooks build takes `DRGNX_TEST_HUB_BOOT_ID` first: a fleet's hub and runners are containers on one kernel,
     /// so they share its boot id, and the real-path row's hub stands for another machine.
-    pub(crate) fn hub_boot_id() -> String {
+    pub(crate) fn hub_boot_id(b: &saman::Blocking) -> String {
         #[cfg(feature = "test-hooks")]
         if let Ok(id) = std::env::var("DRGNX_TEST_HUB_BOOT_ID") {
             return id;
@@ -182,7 +182,7 @@ mod on {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            eitri::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            eitri::fs::read_to_string(b, "/proc/sys/kernel/random/boot_id")
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default()
         }
@@ -202,7 +202,7 @@ mod on {
     }
 
     impl Hub {
-        pub(super) fn get(&self, f: &Front) -> Result<Arc<Registry>, Error> {
+        pub(super) fn get(&self, b: &saman::Blocking, f: &Front) -> Result<Arc<Registry>, Error> {
             if let Some(r) = self.reg.get() {
                 return Ok(r.clone());
             }
@@ -220,7 +220,7 @@ mod on {
                 hub_boot_id: boot_id,
                 runtime_dir,
                 bundles: bundles(),
-                bundle_foreign: crate::update::manifest::own_bundle_reason(),
+                bundle_foreign: crate::update::manifest::own_bundle_reason(b),
                 images: Arc::new(move || {
                     settings
                         .effective("runners.image", None)
@@ -303,7 +303,7 @@ mod on {
             // the registry's first making reads the disk (the link folder made and checked, the boot id, the
             // executable's path): off the hub's workers, before any method asks for it
             let g = f.clone();
-            let Ok(Ok(reg)) = crate::clock::blocking(move || g.core.runners.get(&g)).await else {
+            let Ok(Ok(reg)) = crate::clock::blocking(move |_b| g.core.runners.get(&g)).await else {
                 return;
             };
             reg.connect_all().await;

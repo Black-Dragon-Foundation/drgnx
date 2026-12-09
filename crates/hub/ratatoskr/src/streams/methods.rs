@@ -108,7 +108,7 @@ impl Service {
     /// A fork of stream `parent` for `task`; a repeat of `(actor, req)` gives the first fork.
     pub async fn fork(&self, actor: &str, p: ForkParams) -> villa::Result<StreamView> {
         let actor = actor.to_owned();
-        self.call(move |st| {
+        self.call(move |b, st| {
             keyed(
                 st,
                 &actor,
@@ -127,7 +127,7 @@ impl Service {
 
     pub async fn merge(&self, actor: &str, p: MergeParams) -> villa::Result<Merged> {
         let actor = actor.to_owned();
-        self.call(move |st| {
+        self.call(move |b, st| {
             keyed(
                 st,
                 &actor,
@@ -161,7 +161,7 @@ impl Service {
                 streams: Vec::new(),
             });
         };
-        self.call(move |st| -> villa::Result<Listed> {
+        self.call(move |b, st| -> villa::Result<Listed> {
             let all = st.streams()?;
             let Some(trunk) = all
                 .iter()
@@ -185,7 +185,7 @@ impl Service {
     }
 
     pub async fn status(&self, p: StreamRef) -> villa::Result<Status> {
-        self.call(move |st| -> villa::Result<Status> {
+        self.call(move |b, st| -> villa::Result<Status> {
             let s = StreamId(p.stream);
             let stream = view(st, s)?;
             let version = st.version()?;
@@ -247,7 +247,7 @@ impl Service {
 
     pub async fn events(&self, p: EventsParams) -> villa::Result<Events> {
         let from = version_of(&p.from)?;
-        self.call(move |st| -> villa::Result<Events> {
+        self.call(move |b, st| -> villa::Result<Events> {
             let s = StreamId(p.stream);
             st.stream(s)?;
             let events = st
@@ -264,7 +264,7 @@ impl Service {
     }
 
     pub async fn text(&self, p: TextParams) -> villa::Result<runstav::methods::streams::Text> {
-        self.call(move |st| -> villa::Result<_> {
+        self.call(move |b, st| -> villa::Result<_> {
             let s = StreamId(p.stream);
             st.stream(s)?;
             let text = st
@@ -280,7 +280,7 @@ impl Service {
 
     pub async fn undo(&self, actor: &str, p: UndoParams) -> villa::Result<Undone> {
         let actor = actor.to_owned();
-        self.call(move |st| {
+        self.call(move |b, st| {
             keyed(
                 st,
                 &actor,
@@ -314,7 +314,7 @@ impl Service {
 
     pub async fn resolve(&self, actor: &str, p: ResolveParams) -> villa::Result<Resolved> {
         let actor = actor.to_owned();
-        self.call(move |st| {
+        self.call(move |b, st| {
             let by_actor = actor.clone();
             keyed(
                 st,
@@ -426,7 +426,7 @@ impl Service {
 
     pub async fn setting_set(&self, actor: &str, p: SettingSetParams) -> villa::Result<SettingSet> {
         let actor = actor.to_owned();
-        self.call(move |st| {
+        self.call(move |b, st| {
             keyed(
                 st,
                 &actor,
@@ -449,7 +449,7 @@ impl Service {
     }
 
     pub async fn settings(&self, p: StreamRef) -> villa::Result<Settings> {
-        self.call(move |st| -> villa::Result<Settings> {
+        self.call(move |b, st| -> villa::Result<Settings> {
             let s = StreamId(p.stream);
             st.stream(s)?;
             let (version, rows) = st.settings(s)?;

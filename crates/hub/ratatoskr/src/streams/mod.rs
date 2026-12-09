@@ -47,8 +47,9 @@ pub(crate) fn service_of(f: &crate::front::Front) -> Option<Arc<Service>> {
     methods::service(f).ok().cloned()
 }
 
-/// A closure the owner thread runs on the store.
-type Job = Box<dyn FnOnce(&mut Store) + Send>;
+/// A closure the owner thread runs on the store, with the owner thread's [`saman::Blocking`] token (the store's calls
+/// block; the token is the owner's, never the caller's).
+type Job = Box<dyn FnOnce(&saman::Blocking, &mut Store) + Send>;
 
 /// The store's one thread and its mailbox.
 struct Owner {
@@ -59,13 +60,14 @@ struct Owner {
 impl Owner {
     fn start(mut store: Store) -> villa::Result<Owner> {
         let (mailbox, mut inbox) = Mailbox::<Job>::new("streams", 64);
-        let thread = saman::spawn_thread("streams", move || {
+        let thread = saman::spawn_thread("streams", move |b| {
             while let Some(batch) = inbox.batch(16) {
                 for job in batch.msgs {
                     // a job that panics fails its own caller (its reply is dropped with it) and is told; the owner goes on
                     // with the next job, so one bad job never stops the machine's streams
-                    let ran =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut store)));
+                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job(b, &mut store)
+                    }));
                     if let Err(panic) = ran {
                         let what = panic
                             .downcast_ref::<&str>()
@@ -157,9 +159,9 @@ pub struct Service {
 
 impl Service {
     /// The service over the store in `dir` (`<state>/hub/streams`; made when missing), publishing on `bus`.
-    pub fn open(dir: &Path, bus: Bus) -> villa::Result<Service> {
+    pub fn open(b: &saman::Blocking, dir: &Path, bus: Bus) -> villa::Result<Service> {
         std::fs::create_dir_all(dir)?;
-        let store = Store::open(dir, seal_key(dir)?, bus)?;
+        let store = Store::open(b, dir, seal_key(dir)?, bus)?;
         Ok(Service {
             owner: Owner::start(store)?,
             dir: dir.to_path_buf(),
@@ -209,18 +211,18 @@ impl Service {
         saman::lock(&self.hooks).clone()
     }
 
-    /// `f` on the store's thread, and its answer.
+    /// `f` on the store's thread (with that thread's token), and its answer.
     pub async fn call<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut Store) -> R + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &mut Store) -> R + Send + 'static,
     ) -> villa::Result<R> {
         let Some(mailbox) = self.owner.mailbox() else {
             return Err(villa::Error::cancelled("the streams service has ended"));
         };
         mailbox
             .ask(move |reply| {
-                Box::new(move |st: &mut Store| {
-                    if reply.send(f(st)).is_err() {
+                Box::new(move |b: &saman::Blocking, st: &mut Store| {
+                    if reply.send(f(b, st)).is_err() {
                         tracing::debug!("a streams call was dropped before its answer");
                     }
                 }) as Job
@@ -228,20 +230,20 @@ impl Service {
             .await
     }
 
-    /// [`Service::call`] for sync code (the disk register's source, the watch's thread): `f` on the store's thread, and
-    /// the caller waits for its answer, so it shows the [`saman::Blocking`] token. Never call it from the store's own
-    /// thread.
+    /// [`Service::call`] for sync code (the disk register's source, the watch's thread): `f` on the store's thread (with
+    /// that thread's token), and the caller waits for its answer, so it shows its own [`saman::Blocking`] token. Never
+    /// call it from the store's own thread.
     pub(crate) fn call_sync<R: Send + 'static>(
         &self,
         _b: &saman::Blocking,
-        f: impl FnOnce(&mut Store) -> R + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &mut Store) -> R + Send + 'static,
     ) -> villa::Result<R> {
         let Some(mailbox) = self.owner.mailbox() else {
             return Err(villa::Error::cancelled("the streams service has ended"));
         };
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        mailbox.tell(Box::new(move |st: &mut Store| {
-            if tx.send(f(st)).is_err() {
+        mailbox.tell(Box::new(move |b: &saman::Blocking, st: &mut Store| {
+            if tx.send(f(b, st)).is_err() {
                 tracing::debug!("a streams call was dropped before its answer");
             }
         }) as Job);
@@ -259,7 +261,7 @@ impl Service {
         let journals = self.journal_dir(root);
         let branch = branch.to_owned();
         let (trunk, version, instance) = self
-            .call(move |st| -> villa::Result<_> {
+            .call(move |b, st| -> villa::Result<_> {
                 // on the store's own thread: the one place that may block
                 std::fs::create_dir_all(&journals)?;
                 Ok((st.trunk(&branch)?, st.version()?, st.instance().to_owned()))
@@ -279,7 +281,7 @@ impl Service {
     /// branch's trunk.
     pub async fn stream_for(&self, task: Option<TaskId>, branch: &str) -> villa::Result<StreamId> {
         let branch = branch.to_owned();
-        self.call(move |st| st.stream_for(task, &branch)).await?
+        self.call(move |b, st| st.stream_for(task, &branch)).await?
     }
 
     /// The folder of the editor's journals for the project at `root`: a pure function of the folder, so the editor finds it
@@ -424,9 +426,9 @@ mod tests;
 /// The key that seals the batches of this store: 32 random bytes made once, kept in a file only its owner reads. A key is
 /// made only when the file is not there: a file that cannot be read, or is not 32 bytes, is an error and is never replaced
 /// (a new key would make every seal made with the old one fail).
-fn seal_key(dir: &Path) -> villa::Result<Secret<[u8; 32]>> {
+fn seal_key(b: &saman::Blocking, dir: &Path) -> villa::Result<Secret<[u8; 32]>> {
     let path = dir.join("seal.key");
-    match eitri::fs::read(&path) {
+    match eitri::fs::read(b, &path) {
         Ok(bytes) => {
             return <[u8; 32]>::try_from(bytes.as_slice())
                 .map(Secret::new)

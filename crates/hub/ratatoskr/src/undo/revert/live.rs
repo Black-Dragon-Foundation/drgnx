@@ -15,13 +15,13 @@ use tokio::sync::oneshot;
 
 pub(crate) const FIVE: &str = "l1\nl2\nl3\nl4\nl5\n";
 
-pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
@@ -62,7 +62,7 @@ fn logged(fx: &Fx, key: &str) -> Vec<serde_json::Value> {
 /// The mock's prompts once one says TEXT.
 pub(crate) async fn prompted(fx: &Fx, text: &'static str) -> Vec<serde_json::Value> {
     let path = fx.dir.path().join("a.log");
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 60, || {
             let all: Vec<serde_json::Value> = eitri::fs::read_to_string(&path)
                 .unwrap_or_default()
@@ -117,7 +117,7 @@ pub(crate) fn streams_on(fx: &Fx) {
 fn steps_with_takes(fx: &Fx, sid: &str) -> usize {
     let svc = crate::streams::service_of(&fx.front).unwrap();
     let sid = sid.to_owned();
-    svc.call_sync(move |st| -> villa::Result<usize> {
+    svc.call_sync(move |b, st| -> villa::Result<usize> {
         let mut steps = std::collections::BTreeSet::new();
         for s in st.streams()? {
             for t in st.takes(s.id)? {
@@ -139,7 +139,9 @@ impl Live {
         let fx = Fx::new();
         let wt = fx.work();
         git(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
+        eitri::fs::write_async(wt.join("a.txt"), FIVE)
+            .await
+            .unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
         streams_on(&fx);
@@ -188,7 +190,8 @@ impl Live {
                 let listed = crate::proc::Command::new("git")
                     .args(["for-each-ref"])
                     .current_dir(&refs)
-                    .output()
+                    .output_async()
+                    .await
                     .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
                 panic!(
                     "{e:?}: target {} steps {shown:?} refs {listed:?}",
@@ -275,7 +278,7 @@ impl Live {
     fn reverts(&self, f: &Front) -> usize {
         let svc = crate::streams::service_of(f).unwrap();
         let sid = self.sid.clone();
-        svc.call_sync(move |st| -> villa::Result<usize> {
+        svc.call_sync(move |b, st| -> villa::Result<usize> {
             let mut keys = std::collections::BTreeSet::new();
             for s in st.streams()? {
                 for t in st.takes(s.id)? {
@@ -299,8 +302,8 @@ impl Live {
 }
 
 impl Fx {
-    pub(crate) fn read(&self, rel: &str) -> String {
-        eitri::fs::read_to_string(self.work().join(rel)).unwrap_or_default()
+    pub(crate) fn read(&self, b: &saman::Blocking, rel: &str) -> String {
+        eitri::fs::read_to_string(b, self.work().join(rel)).unwrap_or_default()
     }
 }
 
@@ -320,8 +323,9 @@ pub(crate) async fn start(fx: &Fx, parent: Option<&str>) -> String {
 }
 
 /// The machine's one slot: the jobs of the session run, or queue behind it.
-fn open_exec(fx: &Fx) {
+fn open_exec(b: &saman::Blocking, fx: &Fx) {
     fx.front.core.exec.open(
+        b,
         fx.dir.path().join("exec"),
         crate::exec::Hooks {
             admission: crate::runners::local::Admission::Fixed(1),
@@ -361,7 +365,7 @@ async fn running_job(fx: &Fx, sid: &str) -> String {
         &format!("touch {}; exec sleep 600", started.display()),
     )
     .await;
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         skuld::wait_until("the job runs", 60, || started.exists().then_some(()))
     })
     .await
@@ -550,7 +554,9 @@ fn an_out_of_band_edit_is_the_agents_step() {
         streams_on(&fx);
         let wt = fx.work();
         git(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
+        eitri::fs::write_async(wt.join("a.txt"), FIVE)
+            .await
+            .unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
         // a worker: a chat's project is read-only, so its `fs/write_text_file` is refused
@@ -604,7 +610,9 @@ fn a_long_shell_step_is_its_own_edit() {
         let fx = Fx::new();
         let wt = fx.work();
         git(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
+        eitri::fs::write_async(wt.join("a.txt"), FIVE)
+            .await
+            .unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
         streams_on(&fx);
@@ -653,7 +661,9 @@ fn manager_is_told() {
         let fx = Fx::new();
         let wt = fx.work();
         git(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
+        eitri::fs::write_async(wt.join("a.txt"), FIVE)
+            .await
+            .unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
         streams_on(&fx);

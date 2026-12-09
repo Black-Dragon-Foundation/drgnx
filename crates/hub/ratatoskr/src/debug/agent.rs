@@ -381,11 +381,11 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
 }
 
 /// ROOT's probes changed by an agent: the editors draw them again (`debug-probes`, `debug/probe/op`'s answer).
-fn probes_event(f: &Front, root: &str) {
+fn probes_event(b: &saman::Blocking, f: &Front, root: &str) {
     let Some(rec) = f.debug.debug(f).ok().and_then(|d| d.records()) else {
         return;
     };
-    let probes: Vec<Value> = rec.probes(root, |s| {
+    let probes: Vec<Value> = rec.probes(b, root, |s| {
         s.list()
             .iter()
             .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))

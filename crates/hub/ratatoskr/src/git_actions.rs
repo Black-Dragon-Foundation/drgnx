@@ -77,7 +77,7 @@ async fn git_quiet(
     deadline: Duration,
 ) -> Result<Vec<u8>, Error> {
     let r = root.to_path_buf();
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         run::git(&r, who, &args, stdin.as_deref(), Some(deadline), None)
     })
@@ -107,7 +107,7 @@ fn with_paths(head: &[&str], paths: &[String]) -> Vec<String> {
 /// Whether ROOT has a commit yet.
 async fn has_head(root: &Path) -> bool {
     let r = root.to_path_buf();
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         run::git(
             &r,
             As::Reader,
@@ -198,8 +198,9 @@ pub async fn undo_commit(p: Root) -> Result<bool, Error> {
 }
 
 /// The remote a branch with no upstream is published to: `origin`, else the only one.
-fn publish_remote(root: &Path) -> String {
-    let out = run::git(root, As::Reader, &["remote"], None, Some(LOCAL), None).unwrap_or_default();
+fn publish_remote(b: &saman::Blocking, root: &Path) -> String {
+    let out =
+        run::git(b, root, As::Reader, &["remote"], None, Some(LOCAL), None).unwrap_or_default();
     let names: Vec<String> = String::from_utf8_lossy(&out)
         .lines()
         .map(str::to_owned)
@@ -233,7 +234,7 @@ pub fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
         };
         f.send_to(conn, "scm-remote", json!(e));
     };
-    saman::spawn_thread("scm-remote", move || {
+    saman::spawn_thread("scm-remote", move |_b| {
         if let Some(f) = front.upgrade() {
             event(&f, "running", None);
         }
@@ -323,7 +324,7 @@ pub fn parse_branches(output: &[u8]) -> Vec<Branch> {
 /// `git/branches`.
 pub async fn branches(p: Root) -> Result<Branches, Error> {
     let root = repo_root(p.root.as_str())?;
-    let out = crate::clock::blocking(move || {
+    let out = crate::clock::blocking(move |_b| {
         let args = [
             "for-each-ref",
             "--sort=-committerdate",
@@ -347,7 +348,7 @@ pub async fn checkout(p: Checkout) -> Result<bool, Error> {
     let b = p.branch.clone();
     let r = root.clone();
     let remote_only = !p.create
-        && crate::clock::blocking(move || {
+        && crate::clock::blocking(move |_b| {
             let is = |r#ref: &str| {
                 run::git(
                     &r,

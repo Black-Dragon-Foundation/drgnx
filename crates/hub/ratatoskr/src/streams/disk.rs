@@ -51,9 +51,9 @@ pub(super) fn remove_tree(root: &Path, name: &str) -> villa::Result<u64> {
 }
 
 /// The file REL of DIR removed, no link followed.
-pub(super) fn remove_file_in(dir: &Path, rel: &Path) -> villa::Result<()> {
-    let pin = eitri::open_path(dir, eitri::Kind::Dir)?;
-    eitri::remove_beneath(pin.fd.as_fd(), rel)?;
+pub(super) fn remove_file_in(b: &saman::Blocking, dir: &Path, rel: &Path) -> villa::Result<()> {
+    let pin = eitri::open_path(b, dir, eitri::Kind::Dir)?;
+    eitri::remove_beneath(b, pin.fd.as_fd(), rel)?;
     Ok(())
 }
 
@@ -76,14 +76,19 @@ fn files_below(dir: &Path, rel: &Path, out: &mut BTreeSet<PathBuf>) {
 
 /// The paths where the worktree `dir` of stream `s` and the stream's text differ: a file on disk the stream does not have or
 /// has differently, and a file of the stream that is gone from the disk.
-fn unlogged(st: &mut Store, s: StreamId, dir: &Path) -> villa::Result<Vec<PathBuf>> {
+fn unlogged(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    dir: &Path,
+) -> villa::Result<Vec<PathBuf>> {
     let mut on_disk = BTreeSet::new();
     files_below(dir, Path::new(""), &mut on_disk);
-    let in_stream: BTreeSet<PathBuf> = st.paths(s)?.into_keys().collect();
+    let in_stream: BTreeSet<PathBuf> = st.paths(b, s)?.into_keys().collect();
     let mut diff = Vec::new();
     for path in on_disk.union(&in_stream) {
-        let disk = eitri::fs::read(dir.join(path)).ok();
-        if disk != st.text(s, path)? {
+        let disk = eitri::fs::read(b, dir.join(path)).ok();
+        if disk != st.text(b, s, path)? {
             diff.push(path.clone());
         }
     }
@@ -135,7 +140,7 @@ impl DiskSource for StreamsSource {
 
     fn items(&self, _now: u64) -> villa::Result<Vec<DiskItem>> {
         let svc = self.service.clone();
-        self.service.call_sync(move |st| -> villa::Result<_> {
+        self.service.call_sync(move |b, st| -> villa::Result<_> {
             let mut out = Vec::new();
             for (s, state) in st.worktrees()? {
                 let dir = svc.worktree_path(s);
@@ -176,7 +181,7 @@ impl DiskSource for StreamsSource {
             return true;
         };
         self.service
-            .call_sync(move |st| -> villa::Result<bool> {
+            .call_sync(move |b, st| -> villa::Result<bool> {
                 let open = st.stream_is_open(s)?;
                 let state = st.worktree_state(s)?;
                 Ok(match state {
@@ -196,7 +201,7 @@ impl DiskSource for StreamsSource {
             )));
         };
         let svc = self.service.clone();
-        self.service.call_sync(move |st| -> villa::Result<u64> {
+        self.service.call_sync(move |b, st| -> villa::Result<u64> {
             let open = st.stream_is_open(s)?;
             if !st.worktree_state(s)?.evictable(open) {
                 return Err(villa::Error::refused(format!(

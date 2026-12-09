@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// A job folder, the user's tree (README and src/a.rs) and the runner's copy changed as CHANGE did, its returned
 /// patch (sleipnir's own) in the folder.
-fn returned(change: impl Fn(&Path)) -> (tempfile::TempDir, PathBuf, PathBuf) {
+fn returned(b: &saman::Blocking, change: impl Fn(&Path)) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let t = tempfile::tempdir().unwrap();
     let (tree, base, copy, job) = (
         t.path().join("tree"),
@@ -19,13 +19,13 @@ fn returned(change: impl Fn(&Path)) -> (tempfile::TempDir, PathBuf, PathBuf) {
     );
     for d in [&tree, &base, &copy] {
         fs::create_dir_all(d.join("src")).unwrap();
-        eitri::fs::write(d.join("README"), "one\n").unwrap();
-        eitri::fs::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
+        eitri::fs::write(b, d.join("README"), "one\n").unwrap();
+        eitri::fs::write(b, d.join("src/a.rs"), "fn a() {}\n").unwrap();
     }
     fs::create_dir(&job).unwrap();
     change(&copy);
     let c = sleipnir::sync::returned::changes(&base, &copy, &["**".to_string()]).unwrap();
-    eitri::fs::write(super::queue::returned_file(&job, "patch", ""), c.patch).unwrap();
+    eitri::fs::write(b, super::queue::returned_file(&job, "patch", ""), c.patch).unwrap();
     (t, tree, job)
 }
 
@@ -82,7 +82,7 @@ fn an_applied_patch_is_one_history_version() {
         svc.open_project(&tree, "main").await.unwrap();
         let record = |at: &Path, w: &Writes| {
             let (root, w) = (at.to_path_buf(), w.to_vec());
-            svc.call_sync(move |st| {
+            svc.call_sync(move |b, st| {
                 crate::streams::returned::record_returned(st, "main", &root, &w, Some("s1"), "desk")
             })
             .and_then(|r| r)
@@ -92,7 +92,7 @@ fn an_applied_patch_is_one_history_version() {
         let lines = take_back(&job, &back(&tree), false, &record);
         assert_eq!(lines, vec!["runner desk's changes were applied to 2 files"]);
         let (texts, returned) = svc
-            .call(|st| -> villa::Result<_> {
+            .call(|b, st| -> villa::Result<_> {
                 let s = st.trunk("main")?;
                 let text = |st: &mut spor::Store, p: &str| {
                     st.text(s, Path::new(p))

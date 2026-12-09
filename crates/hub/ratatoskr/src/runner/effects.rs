@@ -18,7 +18,7 @@ pub(crate) mod tests {
     use urdr::graph::link;
     use urdr::graph::schema::SENTINEL;
 
-    fn sh(dir: &Path, args: &[&str]) {
+    fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) {
         let ok = crate::proc::Command::new("git")
             .args([
                 "-c",
@@ -30,7 +30,7 @@ pub(crate) mod tests {
             ])
             .args(args)
             .current_dir(dir)
-            .status()
+            .status(b)
             .unwrap()
             .success();
         assert!(ok, "git {args:?}");
@@ -42,11 +42,14 @@ pub(crate) mod tests {
         d
     }
 
-    fn commit(dir: &Path, file: &str, text: &str, msg: &str) -> String {
-        eitri::fs::write(dir.join(file), text).unwrap();
+    fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str, msg: &str) -> String {
+        eitri::fs::write(b, dir.join(file), text).unwrap();
         sh(dir, &["add", "."]);
         sh(dir, &["commit", "-q", "-m", msg]);
-        git(dir, &["rev-parse", "HEAD"]).unwrap().trim().to_owned()
+        git(b, dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned()
     }
 
     fn lines(n: usize) -> String {
@@ -55,36 +58,39 @@ pub(crate) mod tests {
 
     #[test]
     fn effects_finds_overlapping_later_hunks() {
-        let d = repo();
-        let c1 = commit(d.path(), "a.txt", &lines(10), "base");
-        let c2 = commit(
-            d.path(),
-            "a.txt",
-            &lines(10).replace("line 3", "THREE"),
-            "decision",
-        );
-        let c3 = commit(
-            d.path(),
-            "a.txt",
-            &lines(10)
-                .replace("line 3", "THREE")
-                .replace("line 9", "NINE"),
-            "far away",
-        );
-        let c4 = commit(
-            d.path(),
-            "a.txt",
-            &lines(10)
-                .replace("line 3", "again")
-                .replace("line 9", "NINE"),
-            "same lines",
-        );
-        let found = later_hunks(d.path(), std::slice::from_ref(&c2));
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].commit, c4);
-        assert_eq!(found[0].path, "a.txt");
-        assert_eq!(found[0].lines, (3, 3));
-        assert!(!found.iter().any(|h| h.commit == c3 || h.commit == c1));
+        saman::entry(|b| {
+            let d = repo();
+            let c1 = commit(d.path(), "a.txt", &lines(10), "base");
+            let c2 = commit(
+                d.path(),
+                "a.txt",
+                &lines(10).replace("line 3", "THREE"),
+                "decision",
+            );
+            let c3 = commit(
+                d.path(),
+                "a.txt",
+                &lines(10)
+                    .replace("line 3", "THREE")
+                    .replace("line 9", "NINE"),
+                "far away",
+            );
+            let c4 = commit(
+                d.path(),
+                "a.txt",
+                &lines(10)
+                    .replace("line 3", "again")
+                    .replace("line 9", "NINE"),
+                "same lines",
+            );
+            let found = later_hunks(b, d.path(), std::slice::from_ref(&c2));
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].commit, c4);
+            assert_eq!(found[0].path, "a.txt");
+            assert_eq!(found[0].lines, (3, 3));
+            assert!(!found.iter().any(|h| h.commit == c3 || h.commit == c1));
+        })
+        .unwrap();
     }
 
     fn meta() -> urdr::graph::TxMeta {
@@ -298,12 +304,12 @@ pub(crate) mod tests {
         })
     }
 
-    pub(crate) fn front_in(dir: &Path) -> Front {
+    pub(crate) fn front_in(b: &saman::Blocking, dir: &Path) -> Front {
         Front::new(
             runstav::proof::Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-            CoordDb::spawn(dir.join("work.db")),
+            CoordDb::spawn(b, dir.join("work.db")),
         )
     }
 
@@ -873,6 +879,7 @@ pub(crate) mod tests {
 
     #[test]
     fn effects_survive_a_removed_tree() {
+        saman::entry(|b| {
         let store = repo();
         commit(store.path(), "a.txt", &lines(10), "base");
         let c1 = commit(
@@ -892,7 +899,7 @@ pub(crate) mod tests {
         let data = json!({"sha": c1, "repo": gone.to_string_lossy(), "store": store.path().to_string_lossy()});
         let found = store_in(&data, &|_| false).expect("the store is used");
         assert_eq!(found, store.path());
-        let hunks = later_hunks(&found, std::slice::from_ref(&c1));
+        let hunks = later_hunks(b, &found, std::slice::from_ref(&c1));
         assert_eq!(hunks.len(), 1, "{hunks:?}");
         assert_eq!(hunks[0].commit, c2);
         // the tree itself is used only while it is there and untouched
@@ -903,6 +910,7 @@ pub(crate) mod tests {
             store_in(&json!({"repo": gone.to_string_lossy()}), &|_| false),
             None
         );
+    }).unwrap();
     }
 
     /// A plan task's status is one of the tracker's; `superseded` needs a `supersedes` link ending at it.

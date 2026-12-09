@@ -33,7 +33,7 @@ async fn world(dir: &Path) -> (Arc<Front>, PathBuf) {
     let root = dir.join("org");
     let file = root.join("kb/memory/desktop-builder.md");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    eitri::fs::write(&file, FACT).unwrap();
+    eitri::fs::write_async(&file, FACT).await.unwrap();
     let r = stjorn::records::adopt::adopt(
         stjorn::host::Host::records(&*f).lane(),
         &f.tools().db().clone(),

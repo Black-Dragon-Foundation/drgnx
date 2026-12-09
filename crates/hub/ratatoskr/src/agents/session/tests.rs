@@ -99,7 +99,9 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
             )
         };
         git(&["init", "-q", "-b", "main"]);
-        eitri::fs::write(work.join("a.txt"), "one\n").unwrap();
+        eitri::fs::write_async(work.join("a.txt"), "one\n")
+            .await
+            .unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
         let (_svc, sessions) = streams_in(dir.path(), &work).await;
@@ -206,7 +208,9 @@ fn an_edit_step_rescans_the_files_it_named() {
             )
         };
         git(&["init", "-q", "-b", "main"]);
-        eitri::fs::write(work.join("a.txt"), "one\n").unwrap();
+        eitri::fs::write_async(work.join("a.txt"), "one\n")
+            .await
+            .unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
         let (svc, sessions) = streams_in(dir.path(), &work).await;
@@ -220,10 +224,14 @@ fn an_edit_step_rescans_the_files_it_named() {
             .expect("a checkout the editor opened")
             .on_agent_write("a.txt", b"one\ntwo\n", "a1", cause, 10.5)
             .unwrap();
-        eitri::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write_async(work.join("a.txt"), "one\ntwo\n")
+            .await
+            .unwrap();
         // the agent's own edit tool wrote note.txt in its process: the hub never saw it (its time is after the session's
         // start, whenever the step loop makes its port)
-        eitri::fs::write(work.join("note.txt"), "new\n").unwrap();
+        eitri::fs::write_async(work.join("note.txt"), "new\n")
+            .await
+            .unwrap();
         let later = std::time::UNIX_EPOCH
             + std::time::Duration::from_secs_f64(crate::clock::wall_secs() + 3600.0);
         std::fs::File::open(work.join("note.txt"))
@@ -299,7 +307,7 @@ fn an_edit_step_rescans_the_files_it_named() {
         seen.recv().await.unwrap();
         let base = |p: &str| (p == "a.txt").then(|| "one\n".to_string());
         let files = svc
-            .call(move |st| crate::streams::work::branch_edits(st, "main", &base))
+            .call(move |b, st| crate::streams::work::branch_edits(st, "main", &base))
             .await
             .unwrap()
             .unwrap();
@@ -310,7 +318,7 @@ fn an_edit_step_rescans_the_files_it_named() {
         assert!(got.contains(&("note.txt", true)), "{got:?}");
         assert!(got.contains(&("a.txt", false)), "{got:?}");
         let takes = svc
-            .call(|st| {
+            .call(|b, st| {
                 let s = st.trunk("main")?;
                 st.takes(s)
             })

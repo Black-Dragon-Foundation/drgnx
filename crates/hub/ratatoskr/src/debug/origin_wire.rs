@@ -65,7 +65,7 @@ impl Replay for ForkReplay {
             )
             .await?;
             let (path, root2) = (tree.path.clone(), root);
-            let got = crate::clock::blocking(move || origin::read_trace(&path, &root2))
+            let got = crate::clock::blocking(move |_b| origin::read_trace(&path, &root2))
                 .await
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             drop(tree);
@@ -100,8 +100,13 @@ fn err(code: ErrorCode, message: impl ToString) -> Error {
 }
 
 /// The files the static candidates are looked for in: the stop's and those of its stack, as they ran.
-fn sources(rec: &super::record::Records, run: &str, stop: u64) -> Vec<(String, String)> {
-    let Ok(past) = rec.past_stop(run, stop, None) else {
+fn sources(
+    b: &saman::Blocking,
+    rec: &super::record::Records,
+    run: &str,
+    stop: u64,
+) -> Vec<(String, String)> {
+    let Ok(past) = rec.past_stop(b, run, stop, None) else {
         return Vec::new();
     };
     let mut paths: Vec<String> = past["source"]["path"]
@@ -120,7 +125,7 @@ fn sources(rec: &super::record::Records, run: &str, stop: u64) -> Vec<(String, S
     paths
         .into_iter()
         .filter_map(|p| {
-            let v = rec.past_stop(run, stop, Some(&p)).ok()?;
+            let v = rec.past_stop(b, run, stop, Some(&p)).ok()?;
             let text = v["source"]["text"].as_str()?.to_owned();
             Some((p, text))
         })

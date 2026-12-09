@@ -409,6 +409,7 @@ pub trait ReturnedHistory: Send + Sync {
     /// The WRITES about to be applied to TREE, recorded as one version of SESSION's (or RUNNER's) at AT.
     fn record(
         &self,
+        b: &saman::Blocking,
         tree: &Path,
         writes: &crate::runners::returned::Writes,
         session: Option<&str>,

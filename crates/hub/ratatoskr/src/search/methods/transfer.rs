@@ -43,7 +43,7 @@ impl Hub {
             None => {
                 let dir = project.base_root().join(".drgnx/packs");
                 let d = dir.clone();
-                clock::blocking(move || std::fs::create_dir_all(d))
+                clock::blocking(move |_b| std::fs::create_dir_all(d))
                     .await
                     .map_err(internal)?
                     .map_err(internal)?;
@@ -72,7 +72,7 @@ impl Hub {
         if given.is_none() {
             let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));
             let (from, dest) = (write_to.clone(), to.clone());
-            clock::blocking(move || eitri::fs::rename(from, dest))
+            clock::blocking(move |_b| eitri::fs::rename(from, dest))
                 .await
                 .map_err(internal)?
                 .map_err(internal)?;

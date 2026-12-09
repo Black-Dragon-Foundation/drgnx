@@ -35,14 +35,19 @@ pub(crate) struct Kept {
 }
 
 /// The live events of the takes of session `sid` after its step `after`, for each stream that has some.
-fn scope_of(st: &mut Store, sid: &str, after: i64) -> villa::Result<Vec<(StreamId, Vec<EventId>)>> {
+fn scope_of(
+    b: &saman::Blocking,
+    st: &mut Store,
+    sid: &str,
+    after: i64,
+) -> villa::Result<Vec<(StreamId, Vec<EventId>)>> {
     let mut out = Vec::new();
     for stream in st.streams()? {
         let mut evs = Vec::new();
-        for t in st.takes(stream.id)? {
+        for t in st.takes(b, stream.id)? {
             let step = t.cause.step.as_deref().and_then(|s| s.parse::<i64>().ok());
             if t.cause.session.as_deref() == Some(sid) && step.is_some_and(|n| n > after) {
-                for h in st.take_hunks(stream.id, t.index)? {
+                for h in st.take_hunks(b, stream.id, t.index)? {
                     if h.live {
                         evs.extend(h.events);
                     }
@@ -60,13 +65,18 @@ fn scope_of(st: &mut Store, sid: &str, after: i64) -> villa::Result<Vec<(StreamI
 
 /// The keep-mine text over the takes of `sid` after its step `after`, by path: empty without takes or when the store cannot
 /// say. The typing that is in an editor's journal is taken first, so it counts.
-pub(crate) fn kept(svc: &Service, sid: &str, after: i64) -> HashMap<PathBuf, Kept> {
+pub(crate) fn kept(
+    b: &saman::Blocking,
+    svc: &Service,
+    sid: &str,
+    after: i64,
+) -> HashMap<PathBuf, Kept> {
     let owned = sid.to_owned();
-    let found = svc.call_sync(move |st| -> villa::Result<HashMap<PathBuf, Kept>> {
+    let found = svc.call_sync(b, move |b, st| -> villa::Result<HashMap<PathBuf, Kept>> {
         let user = user_writer(st)?;
         let mut out = HashMap::new();
         for (s, evs) in scope_of(st, &owned, after)? {
-            for f in st.undo_preview(s, user, &evs)? {
+            for f in st.undo_preview(b, s, user, &evs)? {
                 out.insert(
                     f.path,
                     Kept {
@@ -97,7 +107,7 @@ pub(crate) async fn plan(
     card: &str,
 ) -> villa::Result<i64> {
     let (branch, sid, card) = (branch.to_owned(), sid.to_owned(), card.to_owned());
-    svc.call(move |st| -> villa::Result<i64> {
+    svc.call(move |b, st| -> villa::Result<i64> {
         let s = st.trunk(&branch)?;
         Ok(st.revert_plan(&sid, s, seq, &card)?.id)
     })
@@ -106,19 +116,23 @@ pub(crate) async fn plan(
 
 /// The card of revert `id` while nothing has applied it (a card is applied once).
 pub(crate) async fn planned(svc: &Service, id: i64) -> Option<String> {
-    let row = svc.call(move |st| st.revert_row(id)).await.ok()?.ok()??;
+    let row = svc
+        .call(move |b, st| st.revert_row(id))
+        .await
+        .ok()?
+        .ok()??;
     matches!(row.state, RevertState::Planned).then_some(row.plan)
 }
 
 /// One event of revert `id`: the row's one transition.
 pub(crate) async fn event(svc: &Service, id: i64, ev: RevertEvent) -> villa::Result<()> {
-    svc.call(move |st| st.revert_event(id, &ev).map(drop))
+    svc.call(move |b, st| st.revert_event(id, &ev).map(drop))
         .await?
 }
 
 /// The runners' patches revert `id` kept so far.
 pub(crate) async fn held(svc: &Service, id: i64) -> Vec<String> {
-    let row = svc.call(move |st| st.revert_row(id)).await;
+    let row = svc.call(move |b, st| st.revert_row(id)).await;
     match row {
         Ok(Ok(Some(r))) => r.held,
         _ => Vec::new(),
@@ -129,7 +143,7 @@ pub(crate) async fn held(svc: &Service, id: i64) -> Vec<String> {
 /// that notes it (so a restart loses none). Whether a revert of the session runs; then the patch is never applied.
 pub(crate) fn hold_patch(svc: &Service, sid: &str, job: &str) -> bool {
     let (sid, job) = (sid.to_owned(), job.to_owned());
-    let held = svc.call_sync(move |st| -> villa::Result<bool> {
+    let held = svc.call_sync(move |b, st| -> villa::Result<bool> {
         let Some(row) = st.revert_running_of(&sid)? else {
             return Ok(false);
         };
@@ -141,7 +155,7 @@ pub(crate) fn hold_patch(svc: &Service, sid: &str, job: &str) -> bool {
 
 /// The reverts that run now: their id and what the user chose (what a restart finishes).
 pub(crate) async fn running(svc: &Service) -> Vec<(i64, String)> {
-    match svc.call(|st| st.reverts_running()).await {
+    match svc.call(|b, st| st.reverts_running()).await {
         Ok(Ok(rows)) => rows.into_iter().map(|r| (r.id, r.plan)).collect(),
         _ => Vec::new(),
     }
@@ -152,7 +166,7 @@ pub(crate) async fn running(svc: &Service) -> Vec<(i64, String)> {
 pub(crate) async fn row_of_op(svc: &Service, sid: &str, op: i64) -> Option<(i64, String)> {
     let sid = sid.to_owned();
     let id = svc
-        .call(move |st| -> villa::Result<Option<i64>> {
+        .call(move |b, st| -> villa::Result<Option<i64>> {
             for s in st.streams()? {
                 for t in st.takes(s.id)? {
                     if i64::try_from(t.index).ok() == Some(op)
@@ -173,7 +187,11 @@ pub(crate) async fn row_of_op(svc: &Service, sid: &str, op: i64) -> Option<(i64,
         .await
         .ok()?
         .ok()??;
-    let row = svc.call(move |st| st.revert_row(id)).await.ok()?.ok()??;
+    let row = svc
+        .call(move |b, st| st.revert_row(id))
+        .await
+        .ok()?
+        .ok()??;
     Some((id, row.plan))
 }
 
@@ -188,7 +206,7 @@ pub(crate) async fn put(
     finals: Vec<(PathBuf, Option<String>)>,
 ) -> villa::Result<i64> {
     let (branch, sid, key) = (branch.to_owned(), sid.to_owned(), key.to_owned());
-    svc.call(move |st| -> villa::Result<i64> {
+    svc.call(move |b, st| -> villa::Result<i64> {
         let user = user_writer(st)?;
         let trunk = st.trunk(&branch)?;
         let cause = Cause {
@@ -220,7 +238,7 @@ pub(crate) async fn record(
     finals: Vec<(PathBuf, Option<String>)>,
 ) -> villa::Result<i64> {
     let (branch, sid) = (branch.to_owned(), sid.to_owned());
-    svc.call(move |st| -> villa::Result<i64> {
+    svc.call(move |b, st| -> villa::Result<i64> {
         let user = user_writer(st)?;
         let key = format!("revert:{id}");
         // the key is the cause's turn: the undo takes keep it (their step is "undo"), so every take of the revert has it

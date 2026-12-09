@@ -21,9 +21,9 @@ fn age(path: &Path, secs: u64) {
     File::open(path).unwrap().set_modified(t).unwrap();
 }
 
-fn put(path: &Path, bytes: usize) {
+fn put(b: &saman::Blocking, path: &Path, bytes: usize) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    eitri::fs::write(path, vec![b'x'; bytes]).unwrap();
+    eitri::fs::write(b, path, vec![b'x'; bytes]).unwrap();
 }
 
 /// A disk below the stop floor (20 GB of 1 TB): everything not active is planned.
@@ -34,8 +34,8 @@ fn low() -> Df {
     }
 }
 
-fn run(reg: &mut DiskRegister) -> Vec<Evicted> {
-    reg.run_sources(low(), &DiskRules::standard(), now())
+fn run(b: &saman::Blocking, reg: &mut DiskRegister) -> Vec<Evicted> {
+    reg.run_sources(b, low(), &DiskRules::standard(), now())
 }
 
 struct Fx {
@@ -122,164 +122,184 @@ fn backups_report_as_register_items_with_their_sizes() {
 // [D] a temp state folder, the register with a source
 #[test]
 fn a_backup_older_than_3_days_goes_only_through_the_source() {
-    let fx = Fx::new();
-    let old = fx.records_backup("2026-11-01", 4 * DAY);
-    let young = fx.records_backup("2026-11-24", 3600);
-    let mut reg = DiskRegister::new();
-    reg.add_source(Arc::new(fx.source()));
-    let done = run(&mut reg);
-    // below the stop floor every backup is planned (no `min-age` there); only the source removes one, and it keeps
-    // its newest
-    assert!(!old.exists(), "below the stop floor: removed");
-    assert!(young.exists(), "the source keeps its newest backup");
-    assert_eq!(done.len(), 2, "{done:?}");
-    assert_eq!(done[1].id, "records-backup/2026-11-24");
-    assert_eq!(done[1].refused.as_deref(), Some("records keeps it"));
-    assert_eq!(done[0].id, "records-backup/2026-11-01");
-    assert!(done[0].refused.is_none());
-    assert!(done[0].bytes >= 40_000, "the bytes freed are reported");
-    assert_eq!(done[0].why, Why::Floor);
-    // above the floor nothing goes
-    let old2 = fx.records_backup("2026-11-02", 9 * DAY);
-    let high = Df {
-        total: 1000 * guard::GB,
-        avail: 500 * guard::GB,
-    };
-    assert!(
-        reg.run_sources(high, &DiskRules::standard(), now())
-            .is_empty()
-    );
-    assert!(old2.exists());
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let old = fx.records_backup("2026-11-01", 4 * DAY);
+        let young = fx.records_backup("2026-11-24", 3600);
+        let mut reg = DiskRegister::new();
+        reg.add_source(Arc::new(fx.source()));
+        let done = run(&mut reg);
+        // below the stop floor every backup is planned (no `min-age` there); only the source removes one, and it keeps
+        // its newest
+        assert!(!old.exists(), "below the stop floor: removed");
+        assert!(young.exists(), "the source keeps its newest backup");
+        assert_eq!(done.len(), 2, "{done:?}");
+        assert_eq!(done[1].id, "records-backup/2026-11-24");
+        assert_eq!(done[1].refused.as_deref(), Some("records keeps it"));
+        assert_eq!(done[0].id, "records-backup/2026-11-01");
+        assert!(done[0].refused.is_none());
+        assert!(done[0].bytes >= 40_000, "the bytes freed are reported");
+        assert_eq!(done[0].why, Why::Floor);
+        // above the floor nothing goes
+        let old2 = fx.records_backup("2026-11-02", 9 * DAY);
+        let high = Df {
+            total: 1000 * guard::GB,
+            avail: 500 * guard::GB,
+        };
+        assert!(
+            reg.run_sources(b, high, &DiskRules::standard(), now())
+                .is_empty()
+        );
+        assert!(old2.exists());
+    })
+    .unwrap();
 }
 
 // [D] a temp state folder, the register with a source (RF2)
 #[test]
 fn the_newest_two_nightlies_are_never_removed() {
-    let fx = Fx::new();
-    let newest = fx.nightly("20261110", 5 * DAY);
-    let second = fx.nightly("20261109", 6 * DAY);
-    let third = fx.nightly("20261108", 7 * DAY);
-    let src = fx.source();
-    assert!(src.live("store-backup/work-20261110.db"));
-    assert!(src.live("store-backup/work-20261109.db"));
-    assert!(!src.live("store-backup/work-20261108.db"));
-    // the source's own refusal, whoever asks
-    let e = src.remove("store-backup/work-20261110.db").unwrap_err();
-    assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
-    assert!(newest.exists());
-    let mut reg = DiskRegister::new();
-    reg.add_source(Arc::new(src));
-    let done = run(&mut reg);
-    assert!(newest.exists() && second.exists(), "the newest two stay");
-    assert!(!third.exists(), "the third goes");
-    let mut refused: Vec<&str> = done
-        .iter()
-        .filter(|e| e.refused.is_some())
-        .map(|e| e.id.as_str())
-        .collect();
-    refused.sort_unstable();
-    assert_eq!(
-        refused,
-        [
-            "store-backup/work-20261109.db",
-            "store-backup/work-20261110.db"
-        ],
-        "both refusals are recorded by the register"
-    );
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let newest = fx.nightly("20261110", 5 * DAY);
+        let second = fx.nightly("20261109", 6 * DAY);
+        let third = fx.nightly("20261108", 7 * DAY);
+        let src = fx.source();
+        assert!(src.live(b, "store-backup/work-20261110.db"));
+        assert!(src.live(b, "store-backup/work-20261109.db"));
+        assert!(!src.live(b, "store-backup/work-20261108.db"));
+        // the source's own refusal, whoever asks
+        let e = src.remove(b, "store-backup/work-20261110.db").unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
+        assert!(newest.exists());
+        let mut reg = DiskRegister::new();
+        reg.add_source(Arc::new(src));
+        let done = run(&mut reg);
+        assert!(newest.exists() && second.exists(), "the newest two stay");
+        assert!(!third.exists(), "the third goes");
+        let mut refused: Vec<&str> = done
+            .iter()
+            .filter(|e| e.refused.is_some())
+            .map(|e| e.id.as_str())
+            .collect();
+        refused.sort_unstable();
+        assert_eq!(
+            refused,
+            [
+                "store-backup/work-20261109.db",
+                "store-backup/work-20261110.db"
+            ],
+            "both refusals are recorded by the register"
+        );
+    })
+    .unwrap();
 }
 
 // [D] a temp state folder; the excise guard is process-wide (nextest runs each row in its own process)
 #[test]
 fn no_backup_is_removed_during_an_excise() {
-    let fx = Fx::new();
-    fx.nightly("20261110", 5 * DAY);
-    fx.nightly("20261109", 6 * DAY);
-    let third = fx.nightly("20261108", 7 * DAY);
-    let src = fx.source();
-    assert!(!src.live("store-backup/work-20261108.db"));
-    let excise = crate::backup_timer::excising();
-    assert!(src.live("store-backup/work-20261108.db"), "an excise runs");
-    assert_eq!(
-        src.remove("store-backup/work-20261108.db")
-            .unwrap_err()
-            .kind(),
-        villa::Kind::Refused
-    );
-    assert!(third.exists());
-    drop(excise);
-    assert!(!src.live("store-backup/work-20261108.db"));
-    assert!(src.remove("store-backup/work-20261108.db").unwrap() >= 50_000);
-    assert!(!third.exists());
+    saman::entry(|b| {
+        let fx = Fx::new();
+        fx.nightly("20261110", 5 * DAY);
+        fx.nightly("20261109", 6 * DAY);
+        let third = fx.nightly("20261108", 7 * DAY);
+        let src = fx.source();
+        assert!(!src.live(b, "store-backup/work-20261108.db"));
+        let excise = crate::backup_timer::excising();
+        assert!(
+            src.live(b, "store-backup/work-20261108.db"),
+            "an excise runs"
+        );
+        assert_eq!(
+            src.remove(b, "store-backup/work-20261108.db")
+                .unwrap_err()
+                .kind(),
+            villa::Kind::Refused
+        );
+        assert!(third.exists());
+        drop(excise);
+        assert!(!src.live(b, "store-backup/work-20261108.db"));
+        assert!(src.remove(b, "store-backup/work-20261108.db").unwrap() >= 50_000);
+        assert!(!third.exists());
+    })
+    .unwrap();
 }
 
 // [D] a temp state folder: today's backup stays
 #[test]
 fn a_records_backup_made_today_is_live() {
-    let fx = Fx::new();
-    let today = fx.records_backup("2026-11-24", 600);
-    let old = fx.records_backup("2026-11-01", 4 * DAY);
-    let src = fx.source();
-    assert!(src.live("records-backup/2026-11-24"));
-    assert!(!src.live("records-backup/2026-11-01"));
-    assert_eq!(
-        src.remove("records-backup/2026-11-24").unwrap_err().kind(),
-        villa::Kind::Refused
-    );
-    assert!(today.exists());
-    assert!(src.remove("records-backup/2026-11-01").unwrap() >= 40_000);
-    assert!(!old.exists());
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let today = fx.records_backup("2026-11-24", 600);
+        let old = fx.records_backup("2026-11-01", 4 * DAY);
+        let src = fx.source();
+        assert!(src.live(b, "records-backup/2026-11-24"));
+        assert!(!src.live(b, "records-backup/2026-11-01"));
+        assert_eq!(
+            src.remove(b, "records-backup/2026-11-24")
+                .unwrap_err()
+                .kind(),
+            villa::Kind::Refused
+        );
+        assert!(today.exists());
+        assert!(src.remove(b, "records-backup/2026-11-01").unwrap() >= 40_000);
+        assert!(!old.exists());
+    })
+    .unwrap();
 }
 
 // [D] a temp state folder with links (RF2)
 #[test]
 fn a_link_out_of_the_root_is_never_followed() {
-    let fx = Fx::new();
-    let precious = fx.outside.join("precious.txt");
-    put(&precious, 1000);
-    let inner = fx.outside.join("dir/inner.txt");
-    put(&inner, 1000);
-    // a backup holding links out of the root: they are removed as links, never followed
-    let b = fx.records_backup("2026-11-01", 4 * DAY);
-    std::os::unix::fs::symlink(&precious, b.join("plans/link-to-file")).unwrap();
-    std::os::unix::fs::symlink(fx.outside.join("dir"), b.join("link-to-dir")).unwrap();
-    age(&b, 4 * DAY); // the links touched it
-    let src = fx.source();
-    src.remove("records-backup/2026-11-01").unwrap();
-    assert!(!b.exists(), "the backup is gone");
-    assert!(
-        precious.exists() && inner.exists(),
-        "what the links named is untouched"
-    );
-    // a backup that is itself a link out: not an item, and refused
-    let linked = fx.hub.join("records-backup/2026-11-02");
-    std::os::unix::fs::symlink(fx.outside.join("dir"), &linked).unwrap();
-    assert!(
-        src.items(now())
-            .unwrap()
-            .iter()
-            .all(|i| i.id != "records-backup/2026-11-02"),
-        "a link is not an item"
-    );
-    let e = src.remove("records-backup/2026-11-02").unwrap_err();
-    assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
-    assert!(inner.exists());
-    // ids that climb out of the root, or name more than one component
-    for id in [
-        "records-backup/../../outside/precious.txt",
-        "records-backup/a/b",
-        "records-backup/",
-        "store-backup/../x",
-        "elsewhere/x",
-    ] {
-        let e = src.remove(id).unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::Refused, "{id}: {e}");
-    }
-    assert!(precious.exists());
+    saman::entry(|b2| {
+        let fx = Fx::new();
+        let precious = fx.outside.join("precious.txt");
+        put(&precious, 1000);
+        let inner = fx.outside.join("dir/inner.txt");
+        put(&inner, 1000);
+        // a backup holding links out of the root: they are removed as links, never followed
+        let b = fx.records_backup("2026-11-01", 4 * DAY);
+        std::os::unix::fs::symlink(&precious, b.join("plans/link-to-file")).unwrap();
+        std::os::unix::fs::symlink(fx.outside.join("dir"), b.join("link-to-dir")).unwrap();
+        age(&b, 4 * DAY); // the links touched it
+        let src = fx.source();
+        src.remove(b2, "records-backup/2026-11-01").unwrap();
+        assert!(!b.exists(), "the backup is gone");
+        assert!(
+            precious.exists() && inner.exists(),
+            "what the links named is untouched"
+        );
+        // a backup that is itself a link out: not an item, and refused
+        let linked = fx.hub.join("records-backup/2026-11-02");
+        std::os::unix::fs::symlink(fx.outside.join("dir"), &linked).unwrap();
+        assert!(
+            src.items(now())
+                .unwrap()
+                .iter()
+                .all(|i| i.id != "records-backup/2026-11-02"),
+            "a link is not an item"
+        );
+        let e = src.remove(b2, "records-backup/2026-11-02").unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
+        assert!(inner.exists());
+        // ids that climb out of the root, or name more than one component
+        for id in [
+            "records-backup/../../outside/precious.txt",
+            "records-backup/a/b",
+            "records-backup/",
+            "store-backup/../x",
+            "elsewhere/x",
+        ] {
+            let e = src.remove(b2, id).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Refused, "{id}: {e}");
+        }
+        assert!(precious.exists());
+    })
+    .unwrap();
 }
 
 // ----------------------------------------------------------------------------------------------- recordings
 
-fn sh(dir: &Path, script: &str) {
+fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
     let out = crate::proc::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
@@ -287,7 +307,7 @@ fn sh(dir: &Path, script: &str) {
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -326,14 +346,14 @@ impl Rx {
     }
 
     /// A recording NAME with the manifest's STATUS, committed, its folder AGE_S old.
-    fn recording(&self, name: &str, status: &str, age_s: u64) -> PathBuf {
+    fn recording(&self, b: &saman::Blocking, name: &str, status: &str, age_s: u64) -> PathBuf {
         let d = self.root.join(name);
         let manifest = format!(
             "{{\"format\":\"drgnx-recording\",\"version\":1,\"status\":\"{status}\",\
              \"provenance\":\"live\",\"started\":\"2026-11-01T10:00:00Z\"}}\n"
         );
         std::fs::create_dir_all(&d).unwrap();
-        eitri::fs::write(d.join("manifest.json"), manifest).unwrap();
+        eitri::fs::write(b, d.join("manifest.json"), manifest).unwrap();
         put(&d.join("llm.jsonl"), 30_000);
         sh(
             &self.repo,
@@ -378,137 +398,162 @@ fn a_recording_is_reported_with_its_size() {
 // [D] a temp git repository, the register with a source
 #[test]
 fn a_recording_older_than_30_days_goes_through_the_source() {
-    let rx = Rx::new();
-    let old = rx.recording("2026-10-01-old", "complete", 31 * DAY);
-    let mid = rx.recording("2026-11-10-mid", "complete", 10 * DAY);
-    let mut reg = DiskRegister::new();
-    reg.add_source(Arc::new(rx.source(None)));
-    // a recording goes by its `max-age` (30 days) at any free space
-    let high = Df {
-        total: 1000 * guard::GB,
-        avail: 500 * guard::GB,
-    };
-    let done = reg.run_sources(high, &DiskRules::standard(), now());
-    assert!(!old.exists(), "unused 31 days: removed");
-    assert!(mid.exists(), "10 days is not past the recording age");
-    assert_eq!(done.len(), 1, "{done:?}");
-    assert_eq!(done[0].id, "recording/2026-10-01-old");
-    assert!(done[0].refused.is_none() && done[0].bytes >= 30_000);
+    saman::entry(|b| {
+        let rx = Rx::new();
+        let old = rx.recording("2026-10-01-old", "complete", 31 * DAY);
+        let mid = rx.recording("2026-11-10-mid", "complete", 10 * DAY);
+        let mut reg = DiskRegister::new();
+        reg.add_source(Arc::new(rx.source(None)));
+        // a recording goes by its `max-age` (30 days) at any free space
+        let high = Df {
+            total: 1000 * guard::GB,
+            avail: 500 * guard::GB,
+        };
+        let done = reg.run_sources(b, high, &DiskRules::standard(), now());
+        assert!(!old.exists(), "unused 31 days: removed");
+        assert!(mid.exists(), "10 days is not past the recording age");
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!(done[0].id, "recording/2026-10-01-old");
+        assert!(done[0].refused.is_none() && done[0].bytes >= 30_000);
+    })
+    .unwrap();
 }
 
 // [D] a temp git repository
 #[test]
 fn a_pinned_recording_is_never_removed() {
-    let rx = Rx::new();
-    let d = rx.recording("2026-10-01-old", "complete", 40 * DAY);
-    set_pin(&rx.pins, "2026-10-01-old", true).unwrap();
-    let src = rx.source(None);
-    assert!(src.live("recording/2026-10-01-old"));
-    assert_eq!(
-        src.remove("recording/2026-10-01-old").unwrap_err().kind(),
-        villa::Kind::Refused
-    );
-    let mut reg = DiskRegister::new();
-    reg.add_source(Arc::new(rx.source(None)));
-    let done = run(&mut reg);
-    assert!(d.exists(), "a pin keeps it");
-    assert_eq!(done.len(), 1);
-    assert!(done[0].refused.is_some(), "the refusal is recorded");
-    // let go: it is past its age and clean, so it goes
-    set_pin(&rx.pins, "2026-10-01-old", false).unwrap();
-    assert!(!rx.source(None).live("recording/2026-10-01-old"));
-    let done = run(&mut reg);
-    assert!(!d.exists());
-    assert!(done.iter().any(|e| e.refused.is_none()));
+    saman::entry(|b| {
+        let rx = Rx::new();
+        let d = rx.recording("2026-10-01-old", "complete", 40 * DAY);
+        set_pin(&rx.pins, "2026-10-01-old", true).unwrap();
+        let src = rx.source(None);
+        assert!(src.live(b, "recording/2026-10-01-old"));
+        assert_eq!(
+            src.remove(b, "recording/2026-10-01-old")
+                .unwrap_err()
+                .kind(),
+            villa::Kind::Refused
+        );
+        let mut reg = DiskRegister::new();
+        reg.add_source(Arc::new(rx.source(None)));
+        let done = run(&mut reg);
+        assert!(d.exists(), "a pin keeps it");
+        assert_eq!(done.len(), 1);
+        assert!(done[0].refused.is_some(), "the refusal is recorded");
+        // let go: it is past its age and clean, so it goes
+        set_pin(&rx.pins, "2026-10-01-old", false).unwrap();
+        assert!(!rx.source(None).live(b, "recording/2026-10-01-old"));
+        let done = run(&mut reg);
+        assert!(!d.exists());
+        assert!(done.iter().any(|e| e.refused.is_none()));
+    })
+    .unwrap();
 }
 
 // [D] a temp git repository (RF2)
 #[test]
 fn a_recording_with_uncommitted_files_is_live() {
-    let rx = Rx::new();
-    let clean = rx.recording("2026-10-01-clean", "complete", 40 * DAY);
-    let added = rx.recording("2026-10-02-added", "complete", 40 * DAY);
-    let changed = rx.recording("2026-10-03-changed", "complete", 40 * DAY);
-    let staged = rx.recording("2026-10-04-staged", "complete", 40 * DAY);
-    put(&added.join("effects/1-1/new.txt"), 100); // untracked
-    eitri::fs::write(changed.join("llm.jsonl"), "different bytes entirely\n").unwrap(); // modified
-    eitri::fs::write(staged.join("llm.jsonl"), "staged bytes\n").unwrap();
-    sh(&rx.repo, "git add recordings/drgnx/2026-10-04-staged"); // staged, not committed
-    let src = rx.source(None);
-    assert!(
-        !src.live("recording/2026-10-01-clean"),
-        "committed and clean"
-    );
-    assert!(src.live("recording/2026-10-02-added"), "an untracked file");
-    assert!(src.live("recording/2026-10-03-changed"), "a changed file");
-    assert!(
-        src.live("recording/2026-10-04-staged"),
-        "staged, not committed"
-    );
-    let e = src.remove("recording/2026-10-02-added").unwrap_err();
-    assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
-    assert!(added.exists());
-    // a root outside any repository: nothing is committed, so everything is live
-    let tmp = tempfile::tempdir().unwrap();
-    let loose = tmp.path().join("recs");
-    put(&loose.join("r1/manifest.json"), 10);
-    let root = loose.clone();
-    let alone = RecordingsSource::new(
-        Box::new(move || Some(root.clone())),
-        Box::new(|| None),
-        rx.pins.clone(),
-    );
-    assert!(alone.live("recording/r1"));
-    assert!(clean.exists());
+    saman::entry(|b| {
+        let rx = Rx::new();
+        let clean = rx.recording("2026-10-01-clean", "complete", 40 * DAY);
+        let added = rx.recording("2026-10-02-added", "complete", 40 * DAY);
+        let changed = rx.recording("2026-10-03-changed", "complete", 40 * DAY);
+        let staged = rx.recording("2026-10-04-staged", "complete", 40 * DAY);
+        put(&added.join("effects/1-1/new.txt"), 100); // untracked
+        eitri::fs::write(b, changed.join("llm.jsonl"), "different bytes entirely\n").unwrap(); // modified
+        eitri::fs::write(b, staged.join("llm.jsonl"), "staged bytes\n").unwrap();
+        sh(&rx.repo, "git add recordings/drgnx/2026-10-04-staged"); // staged, not committed
+        let src = rx.source(None);
+        assert!(
+            !src.live(b, "recording/2026-10-01-clean"),
+            "committed and clean"
+        );
+        assert!(
+            src.live(b, "recording/2026-10-02-added"),
+            "an untracked file"
+        );
+        assert!(
+            src.live(b, "recording/2026-10-03-changed"),
+            "a changed file"
+        );
+        assert!(
+            src.live(b, "recording/2026-10-04-staged"),
+            "staged, not committed"
+        );
+        let e = src.remove(b, "recording/2026-10-02-added").unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
+        assert!(added.exists());
+        // a root outside any repository: nothing is committed, so everything is live
+        let tmp = tempfile::tempdir().unwrap();
+        let loose = tmp.path().join("recs");
+        put(&loose.join("r1/manifest.json"), 10);
+        let root = loose.clone();
+        let alone = RecordingsSource::new(
+            Box::new(move || Some(root.clone())),
+            Box::new(|| None),
+            rx.pins.clone(),
+        );
+        assert!(alone.live(b, "recording/r1"));
+        assert!(clean.exists());
+    })
+    .unwrap();
 }
 
 // [D] a temp git repository
 #[test]
 fn the_recording_being_written_is_live() {
-    let rx = Rx::new();
-    let written = rx.recording("2026-10-01-now", "complete", 40 * DAY);
-    let fresh = rx.recording("2026-11-20-open", "incomplete", 2 * 3600);
-    let stale = rx.recording("2026-10-02-stale", "incomplete", 40 * DAY);
-    let src = rx.source(Some(written.clone()));
-    assert!(
-        src.live("recording/2026-10-01-now"),
-        "the run being written"
-    );
-    assert!(
-        src.live("recording/2026-11-20-open"),
-        "incomplete and younger than a day"
-    );
-    assert!(
-        !src.live("recording/2026-10-02-stale"),
-        "an old incomplete one is a dead run"
-    );
-    assert_eq!(
-        src.remove("recording/2026-10-01-now").unwrap_err().kind(),
-        villa::Kind::Refused
-    );
-    assert!(written.exists() && fresh.exists() && stale.exists());
+    saman::entry(|b| {
+        let rx = Rx::new();
+        let written = rx.recording("2026-10-01-now", "complete", 40 * DAY);
+        let fresh = rx.recording("2026-11-20-open", "incomplete", 2 * 3600);
+        let stale = rx.recording("2026-10-02-stale", "incomplete", 40 * DAY);
+        let src = rx.source(Some(written.clone()));
+        assert!(
+            src.live(b, "recording/2026-10-01-now"),
+            "the run being written"
+        );
+        assert!(
+            src.live(b, "recording/2026-11-20-open"),
+            "incomplete and younger than a day"
+        );
+        assert!(
+            !src.live(b, "recording/2026-10-02-stale"),
+            "an old incomplete one is a dead run"
+        );
+        assert_eq!(
+            src.remove(b, "recording/2026-10-01-now")
+                .unwrap_err()
+                .kind(),
+            villa::Kind::Refused
+        );
+        assert!(written.exists() && fresh.exists() && stale.exists());
+    })
+    .unwrap();
 }
 
 // [D] a temp git repository: what `recording list` shows
 #[test]
 fn recordings_list_with_their_state() {
-    let rx = Rx::new();
-    rx.recording("2026-10-01-old", "complete", 40 * DAY);
-    rx.recording("2026-11-10-mid", "complete", 10 * DAY);
-    set_pin(&rx.pins, "2026-11-10-mid", true).unwrap();
-    let rows = rx.source(None).list(now()).unwrap();
-    let got: Vec<(&str, &str, &str)> = rows
-        .iter()
-        .map(|r| (r.name.as_str(), r.status.as_str(), r.state))
-        .collect();
-    assert_eq!(
-        got,
-        [
-            ("2026-10-01-old", "complete", "evictable"),
-            ("2026-11-10-mid", "complete", "pinned")
-        ]
-    );
-    assert_eq!(rows[0].provenance, "live");
-    assert_eq!(rows[0].started, "2026-11-01T10:00:00Z");
-    assert!(rows[0].bytes >= 30_000);
+    saman::entry(|b| {
+        let rx = Rx::new();
+        rx.recording("2026-10-01-old", "complete", 40 * DAY);
+        rx.recording("2026-11-10-mid", "complete", 10 * DAY);
+        set_pin(&rx.pins, "2026-11-10-mid", true).unwrap();
+        let rows = rx.source(None).list(b, now()).unwrap();
+        let got: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.status.as_str(), r.state))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("2026-10-01-old", "complete", "evictable"),
+                ("2026-11-10-mid", "complete", "pinned")
+            ]
+        );
+        assert_eq!(rows[0].provenance, "live");
+        assert_eq!(rows[0].started, "2026-11-01T10:00:00Z");
+        assert!(rows[0].bytes >= 30_000);
+    })
+    .unwrap();
 }

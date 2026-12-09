@@ -163,7 +163,7 @@ pub(super) fn start(
         last_count: None,
         test_panic: test_panic.clone(),
     };
-    saman::spawn_thread("hub-control", move || {
+    saman::spawn_thread("hub-control", move |_b| {
         let _beat = own.guard();
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || server.run()));
         if ran.is_err() {

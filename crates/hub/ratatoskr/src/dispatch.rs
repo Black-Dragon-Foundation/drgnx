@@ -382,13 +382,13 @@ pub(crate) mod tests {
         );
     }
 
-    fn front(dir: &std::path::Path) -> Arc<Front> {
+    fn front(b: &saman::Blocking, dir: &std::path::Path) -> Arc<Front> {
         let work_db = crate::store::WorkDb::spawn(dir.join("work.db")).unwrap();
         Arc::new(Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             work_db,
-            norn::store::CoordDb::spawn(dir.join("work.db")),
+            norn::store::CoordDb::spawn(b, dir.join("work.db")),
         ))
     }
 

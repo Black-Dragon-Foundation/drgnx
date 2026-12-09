@@ -1359,7 +1359,7 @@ impl Sessions {
             .collect();
         let dir = live.dir.clone();
         annall::done(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 socks.iter().for_each(|s| remove_socket(s));
                 remove_dir(&dir);
             })
@@ -1386,7 +1386,7 @@ impl Sessions {
             .iter()
             .map(|(sid, l)| (sid.clone(), l.row.clone()))
             .collect();
-        let gone: Vec<String> = crate::clock::blocking(move || {
+        let gone: Vec<String> = crate::clock::blocking(move |_b| {
             rows.into_iter()
                 .filter(|(_, row)| !owner_alive(row))
                 .map(|(sid, _)| sid)
@@ -1618,10 +1618,10 @@ mod tests {
         _store: urdr::Store,
     }
 
-    fn hub() -> Hub {
+    fn hub(b: &saman::Blocking) -> Hub {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hub-x.sock");
-        let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let (store, db) = crate::runtime_db::open(b, dir.path()).unwrap();
         let front = front(dir.path(), &socket);
         let env = Env::new(&[("TMPDIR", dir.path().to_str().unwrap())], front.uid);
         front
@@ -1637,12 +1637,12 @@ mod tests {
         }
     }
 
-    fn front(dir: &Path, socket: &Path) -> Front {
+    fn front(b: &saman::Blocking, dir: &Path, socket: &Path) -> Front {
         Front::new(
             Cap::generate().unwrap(),
             socket.to_path_buf(),
             WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
+            norn::store::CoordDb::spawn(b, dir.join("work.db")),
         )
     }
 
@@ -1962,7 +1962,7 @@ mod tests {
             let held = saman::lock(&h.front.mcp.live);
             let (done_tx, done) = std::sync::mpsc::channel::<usize>();
             let (hub, p) = (h.clone(), published.clone());
-            let round = saman::spawn_thread("publisher-test-round", move || {
+            let round = saman::spawn_thread("publisher-test-round", move |_b| {
                 crate::server::publish_once(&hub.front, &p, &mut sessions);
                 saman::delivered(done_tx.send(sessions), "test: the round ended");
             })
@@ -2007,7 +2007,7 @@ mod tests {
             let (release_tx, release) = std::sync::mpsc::channel::<()>();
             let first = {
                 let (h, rt, sid) = (h.clone(), rt.clone(), a.sid.clone());
-                saman::spawn_thread("gateway-test-first", move || {
+                saman::spawn_thread("gateway-test-first", move |_b| {
                     let _in = rt.enter();
                     h.front
                         .mcp
@@ -2027,7 +2027,7 @@ mod tests {
             let served_again = Arc::new(AtomicUsize::new(0));
             let second = {
                 let (h, rt, sid, n) = (h.clone(), rt.clone(), a.sid.clone(), served_again.clone());
-                saman::spawn_thread("gateway-test-second", move || {
+                saman::spawn_thread("gateway-test-second", move |_b| {
                     let _in = rt.enter();
                     h.front
                         .mcp

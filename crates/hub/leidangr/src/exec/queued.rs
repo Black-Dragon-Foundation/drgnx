@@ -820,7 +820,7 @@ impl Inner {
                     let Some(history) = &history else {
                         return Ok(());
                     };
-                    history.record(tree, writes, session.as_deref(), &runner, now())
+                    history.record(b, tree, writes, session.as_deref(), &runner, now())
                 };
                 // a patch that comes while its session's revert runs is kept, and the revert lists it
                 let patch = crate::runners::queue::returned_file(&dir, "patch", "");

@@ -45,7 +45,8 @@ fn a_projects_own_runner_settings_reach_its_jobs_only() {
             let ok = crate::proc::Command::new("git")
                 .args(["init", "-q"])
                 .current_dir(&at)
-                .status()
+                .status_async()
+                .await
                 .unwrap();
             assert!(ok.success());
         }
@@ -98,7 +99,8 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
         let ok = crate::proc::Command::new("git")
             .args(["init", "-q"])
             .current_dir(&at)
-            .status()
+            .status_async()
+            .await
             .unwrap();
         assert!(ok.success());
         f.settings

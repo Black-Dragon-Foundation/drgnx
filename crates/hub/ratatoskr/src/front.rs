@@ -586,7 +586,7 @@ impl Front {
         let key = p.key.into_inner();
         let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
         let k = key.clone();
-        let e = crate::clock::blocking(move || settings.explain(&k, folder.as_deref()))
+        let e = crate::clock::blocking(move |_b| settings.explain(&k, folder.as_deref()))
             .await
             .map_err(settings_internal)?
             .map_err(settings_refused)?;
@@ -614,16 +614,17 @@ impl Front {
     ) -> Result<runstav::methods::config::StyleAnswer, Error> {
         let settings = self.settings.clone();
         let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
-        let name =
-            crate::clock::blocking(move || settings.explain("ai.writing-style", folder.as_deref()))
-                .await
-                .map_err(settings_internal)?
-                .map_err(settings_refused)?
-                .value
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-        let style = crate::clock::blocking(move || hattr::styles::of_setting(&name))
+        let name = crate::clock::blocking(move |_b| {
+            settings.explain("ai.writing-style", folder.as_deref())
+        })
+        .await
+        .map_err(settings_internal)?
+        .map_err(settings_refused)?
+        .value
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+        let style = crate::clock::blocking(move |_b| hattr::styles::of_setting(&name))
             .await
             .map_err(settings_internal)?
             .map_err(settings_refused)?;
@@ -643,7 +644,7 @@ impl Front {
         let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
         let (k, v, level) = (key.clone(), p.value.0, p.level.clone());
         let file =
-            crate::clock::blocking(move || settings.set_level(&k, v, &level, folder.as_deref()))
+            crate::clock::blocking(move |_b| settings.set_level(&k, v, &level, folder.as_deref()))
                 .await
                 .map_err(settings_internal)?
                 .map_err(settings_refused)?;
@@ -1568,12 +1569,12 @@ mod tests {
     use crate::hello::Socket;
     use runstav::registry::Class;
 
-    fn front(dir: &std::path::Path) -> Front {
+    fn front(b: &saman::Blocking, dir: &std::path::Path) -> Front {
         Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
+            norn::store::CoordDb::spawn(b, dir.join("work.db")),
         )
     }
 
@@ -1656,26 +1657,29 @@ mod tests {
 
     #[test]
     fn a_store_that_did_not_open_is_not_ready_and_never_read_only() {
-        let dir = tempfile::tempdir().unwrap();
-        // work.db under a file: the writer's rule cannot make it
-        let blocker = dir.path().join("blocker");
-        eitri::replace_file(&blocker, b"").unwrap();
-        let work = blocker.join("work.db");
-        let f = Front::new(
-            Cap::generate().unwrap(),
-            dir.path().join("hub-x.sock"),
-            WorkDb::spawn(work.clone()).unwrap(),
-            norn::store::CoordDb::spawn(work),
-        );
-        opened(&f);
-        for schema in [6, 99] {
-            f.set_schema(schema);
-            let v = serde_json::to_value(f.status()).unwrap();
-            assert_eq!(v["schema"], json!(schema));
-            assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
-            assert!(v.get("read_only").is_none(), "{v}");
-        }
-        saman::block_on_current(f.end_now());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            // work.db under a file: the writer's rule cannot make it
+            let blocker = dir.path().join("blocker");
+            eitri::replace_file(&blocker, b"").unwrap();
+            let work = blocker.join("work.db");
+            let f = Front::new(
+                Cap::generate().unwrap(),
+                dir.path().join("hub-x.sock"),
+                WorkDb::spawn(work.clone()).unwrap(),
+                norn::store::CoordDb::spawn(b, work),
+            );
+            opened(&f);
+            for schema in [6, 99] {
+                f.set_schema(schema);
+                let v = serde_json::to_value(f.status()).unwrap();
+                assert_eq!(v["schema"], json!(schema));
+                assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
+                assert!(v.get("read_only").is_none(), "{v}");
+            }
+            saman::block_on_current(f.end_now());
+        })
+        .unwrap();
     }
 
     /// Waits until the front's store writer has answered its opening rule (it runs on the writer's thread).
@@ -1864,7 +1868,7 @@ mod tests {
     /// coordination servers) runs with its whole frame on it.
     #[test]
     fn every_method_is_served_within_a_small_stack() {
-        saman::spawn_thread_with_stack("small-stack", Some(DISPATCH_STACK), || {
+        saman::spawn_thread_with_stack("small-stack", Some(DISPATCH_STACK), |_b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
                 let f = front(dir.path());

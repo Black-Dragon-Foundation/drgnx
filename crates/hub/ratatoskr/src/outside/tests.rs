@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ok = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -30,18 +30,18 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .status()
+        .status(b)
         .unwrap()
         .success();
     assert!(ok, "git {args:?}");
 }
 
 /// A repository NAME under DIR with one commit: its truename.
-fn repo(dir: &Path, name: &str) -> PathBuf {
+fn repo(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
     let r = dir.join(name);
     std::fs::create_dir_all(&r).unwrap();
     git(&r, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(r.join("README"), name).unwrap();
+    eitri::fs::write(b, r.join("README"), name).unwrap();
     git(&r, &["add", "."]);
     git(&r, &["commit", "-q", "-m", "first"]);
     std::fs::canonicalize(r).unwrap()
@@ -71,7 +71,7 @@ impl Drop for World {
     }
 }
 
-fn world() -> World {
+fn world(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
     std::fs::create_dir_all(&hub).unwrap();
@@ -81,11 +81,14 @@ fn world() -> World {
     f.debug.bind(&f);
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
-    let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
+    let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
     f.settings.open(config, runtime);
     let root = repo(dir.path(), "org");
     let other = repo(dir.path(), "other");
-    let mine = format!("project:{}", f.door().identify_blocking(&root).unwrap().id);
+    let mine = format!(
+        "project:{}",
+        f.door().identify_blocking(b, &root).unwrap().id
+    );
     World {
         _runtime: store,
         dir,
@@ -975,7 +978,7 @@ fn records_write_on_a_users_spec_asks_and_writes_nothing() {
         let mine = w.project(&w.root).await;
         let (spec, version) = w.user_spec(&mine, "docs/specs/org/users.md").await;
         let file = w.root.join("docs/specs/org/users.md");
-        let before = eitri::fs::read_to_string(&file).unwrap();
+        let before = eitri::fs::read_to_string_async(&file).await.unwrap();
         w.bind("claude", &w.root, "worker").await;
         let a = w.attach(&w.root).await;
         let read = w
@@ -997,7 +1000,10 @@ fn records_write_on_a_users_spec_asks_and_writes_nothing() {
             "{e}"
         );
         assert_eq!(w.cards().await, 1);
-        assert_eq!(eitri::fs::read_to_string(&file).unwrap(), before);
+        assert_eq!(
+            eitri::fs::read_to_string_async(&file).await.unwrap(),
+            before
+        );
         let again = w
             .tool(&a.who, "records_read", json!({"record": spec}))
             .await

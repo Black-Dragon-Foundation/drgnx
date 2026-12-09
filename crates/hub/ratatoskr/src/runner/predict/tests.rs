@@ -190,13 +190,13 @@ fn a_clean_same_file_merge_is_no_clash() {
 
 // ---- the texts ----
 
-fn sh(dir: &Path, script: &str) {
+fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
     let ok = crate::proc::Command::new("sh")
         .args(["-c", script])
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .status()
+        .status(b)
         .unwrap()
         .success();
     assert!(ok, "{script}");
@@ -206,47 +206,50 @@ fn sh(dir: &Path, script: &str) {
 /// they conflict.  A tree that left the file as it was is no prediction.
 #[test]
 fn uncommitted_work_counts() {
-    let d = tempfile::tempdir().unwrap();
-    let (main, wt) = (d.path().join("main"), d.path().join("wt"));
-    std::fs::create_dir_all(&main).unwrap();
-    sh(
-        &main,
-        "git init -q -b main && echo one > x.rs && git add x.rs && \
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let (main, wt) = (d.path().join("main"), d.path().join("wt"));
+        std::fs::create_dir_all(&main).unwrap();
+        sh(
+            &main,
+            "git init -q -b main && echo one > x.rs && git add x.rs && \
          git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b ../wt",
-    );
-    let head = String::from_utf8(
-        crate::proc::Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(&main)
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_owned();
-    assert_eq!(
-        texts(&main, (&main, &head), (&wt, &head), "x.rs"),
-        None,
-        "neither changed it"
-    );
-    eitri::fs::write(main.join("x.rs"), "from a\n").unwrap();
-    assert_eq!(
-        texts(&main, (&main, &head), (&wt, &head), "x.rs"),
-        None,
-        "b did not change it"
-    );
-    eitri::fs::write(wt.join("x.rs"), "from b\n").unwrap();
-    let (base, a, b) = texts(&main, (&main, &head), (&wt, &head), "x.rs").unwrap();
-    assert_eq!(
-        (base.as_str(), a.as_str(), b.as_str()),
-        ("one\n", "from a\n", "from b\n")
-    );
-    assert_eq!(check(&base, &a, &b).unwrap(), 1);
-    assert_eq!(
-        crate::work::presence::main_checkout(&wt.join("x.rs")),
-        std::fs::canonicalize(&main).ok()
-    );
+        );
+        let head = String::from_utf8(
+            crate::proc::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&main)
+                .output(b2)
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        assert_eq!(
+            texts(b2, &main, (&main, &head), (&wt, &head), "x.rs"),
+            None,
+            "neither changed it"
+        );
+        eitri::fs::write(b2, main.join("x.rs"), "from a\n").unwrap();
+        assert_eq!(
+            texts(b2, &main, (&main, &head), (&wt, &head), "x.rs"),
+            None,
+            "b did not change it"
+        );
+        eitri::fs::write(b2, wt.join("x.rs"), "from b\n").unwrap();
+        let (base, a, b) = texts(b2, &main, (&main, &head), (&wt, &head), "x.rs").unwrap();
+        assert_eq!(
+            (base.as_str(), a.as_str(), b.as_str()),
+            ("one\n", "from a\n", "from b\n")
+        );
+        assert_eq!(check(&base, &a, &b).unwrap(), 1);
+        assert_eq!(
+            crate::work::presence::main_checkout(b2, &wt.join("x.rs")),
+            std::fs::canonicalize(&main).ok()
+        );
+    })
+    .unwrap();
 }
 
 /// [D] A check's bases come from `work.db` when the session's row is there, and from the edit history when it is not

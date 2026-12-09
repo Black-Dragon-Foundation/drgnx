@@ -14,6 +14,7 @@ pub(crate) const STEP: &str = "returned";
 /// The files `writes` (path and new bytes; none: removed) of the checkout `root`, taken into the trunk of `branch` as one take.
 /// The text a file held on disk before is the base of a file the trunk lacks. The events the trunk took.
 pub(crate) fn record_returned(
+    b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     root: &Path,
@@ -24,22 +25,22 @@ pub(crate) fn record_returned(
     let s = st.trunk(branch)?;
     for (rel, _) in writes {
         let p = Path::new(rel);
-        if st.paths(s)?.contains_key(p) {
+        if st.paths(b, s)?.contains_key(p) {
             continue;
         }
-        let old = eitri::fs::read(root.join(p)).unwrap_or_default();
+        let old = eitri::fs::read(b, root.join(p)).unwrap_or_default();
         if old.is_empty() {
             continue;
         }
         let disk = bru::outside_writer(st, super::sessions::DISK_BASE)?;
-        let seen = st.stream_version(s)?;
+        let seen = st.stream_version(b, s)?;
         let files = BTreeMap::from([(PathBuf::from(rel), Some(old))]);
         let by = bru::By {
             writer: disk,
             seen: &seen,
             cause: &Cause::default(),
         };
-        bru::ingest_files(st, s, files, by)?;
+        bru::ingest_files(b, st, s, files, by)?;
     }
     let writer = match session {
         Some(sid) => agent_writer(
@@ -54,7 +55,7 @@ pub(crate) fn record_returned(
         .iter()
         .map(|(rel, bytes)| (PathBuf::from(rel), bytes.clone()))
         .collect();
-    let seen = st.stream_version(s)?;
+    let seen = st.stream_version(b, s)?;
     let cause = Cause {
         session: session.map(str::to_owned),
         step: Some(STEP.to_owned()),
@@ -65,5 +66,5 @@ pub(crate) fn record_returned(
         seen: &seen,
         cause: &cause,
     };
-    Ok(bru::ingest_files(st, s, files, by)?.events)
+    Ok(bru::ingest_files(b, st, s, files, by)?.events)
 }

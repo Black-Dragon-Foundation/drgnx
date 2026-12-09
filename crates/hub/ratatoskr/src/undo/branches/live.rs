@@ -33,11 +33,11 @@ async fn start_in(fx: &Fx, profile: &str, role: Option<&str>) -> String {
 }
 
 /// A repository with `a.txt` at its first commit, and the fixture's streams started (the sessions write into them).
-fn repo(fx: &Fx) {
+fn repo(b: &saman::Blocking, fx: &Fx) {
     streams_on(fx);
     let wt = fx.work();
     git(&wt, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
+    eitri::fs::write(b, wt.join("a.txt"), FIVE).unwrap();
     git(&wt, &["add", "-A"]);
     git(&wt, &["commit", "-q", "-m", "base"]);
 }
@@ -76,7 +76,7 @@ async fn steps(fx: &Fx, sid: &str) -> Vec<(i64, Option<String>, f64, Option<f64>
 fn takes_of(fx: &Fx, branch: &str, sid: &str) -> Vec<(usize, Option<String>, String)> {
     let svc = crate::streams::service_of(&fx.front).unwrap();
     let (branch, sid) = (branch.to_owned(), sid.to_owned());
-    svc.call_sync(move |st| -> villa::Result<_> {
+    svc.call_sync(move |b, st| -> villa::Result<_> {
         let Some(s) = st
             .streams()?
             .into_iter()
@@ -107,7 +107,7 @@ fn takes_of(fx: &Fx, branch: &str, sid: &str) -> Vec<(usize, Option<String>, Str
 fn stream_text(fx: &Fx, branch: &str, rel: &str) -> Option<String> {
     let svc = crate::streams::service_of(&fx.front).unwrap();
     let (branch, rel) = (branch.to_owned(), rel.to_owned());
-    svc.call_sync(move |st| -> villa::Result<_> {
+    svc.call_sync(move |b, st| -> villa::Result<_> {
         let s = st.trunk(&branch)?;
         Ok(st
             .text(s, Path::new(&rel))?
@@ -130,7 +130,9 @@ fn second_agent_runs_from_the_checkpoint() {
         assert_eq!(f.level, RestoreLevel::Message);
         assert_ne!(f.branch, f.source_branch);
         assert_eq!(
-            eitri::fs::read_to_string(Path::new(&f.path).join("a.txt")).unwrap(),
+            eitri::fs::read_to_string_async(Path::new(&f.path).join("a.txt"))
+                .await
+                .unwrap(),
             FIVE
         );
         assert_eq!(l.fx.read("a.txt"), edited, "the source's files stay");
@@ -164,7 +166,7 @@ fn second_agent_runs_from_the_checkpoint() {
         // the history of the fork: its branch has a stream of its own
         let svc = crate::streams::service_of(&l.fx.front).unwrap();
         let known = svc
-            .call_sync({
+            .call({
                 let branch = f.branch.clone();
                 move |st| -> villa::Result<bool> {
                     Ok(st
@@ -173,6 +175,7 @@ fn second_agent_runs_from_the_checkpoint() {
                         .any(|s| s.branch.as_deref() == Some(branch.as_str())))
                 }
             })
+            .await
             .unwrap()
             .unwrap();
         assert!(known, "the fork's branch {} has a stream", f.branch);
@@ -283,7 +286,9 @@ async fn two() -> Two {
     let f = fork_at(&fx, &sid, target, "fs:write b.txt one\\nthree\\n").await;
     turn_end(&mut steps, &f.id).await;
     assert_eq!(
-        eitri::fs::read_to_string(Path::new(&f.path).join("b.txt")).unwrap(),
+        eitri::fs::read_to_string_async(Path::new(&f.path).join("b.txt"))
+            .await
+            .unwrap(),
         "one\nthree\n",
         "the fork's agent wrote over the checkpoint"
     );
@@ -420,14 +425,18 @@ fn take_writes_whole_hunks_into_the_worktree() {
         };
         let part = take(&t.fx.front, &user(), taking(h.theirs_end - 1)).await;
         assert!(part.is_err(), "{part:?}");
-        eitri::fs::write(wt.join("b.txt"), "mine\n").unwrap();
+        eitri::fs::write_async(wt.join("b.txt"), "mine\n")
+            .await
+            .unwrap();
         let r = take(&t.fx.front, &user(), taking(h.theirs_end)).await;
         assert!(
             r.as_ref().is_err_and(|e| e.message.contains("stale")),
             "{r:?}"
         );
         assert_eq!(t.fx.read("b.txt"), "mine\n");
-        eitri::fs::write(wt.join("b.txt"), "one\ntwo\n").unwrap();
+        eitri::fs::write_async(wt.join("b.txt"), "one\ntwo\n")
+            .await
+            .unwrap();
         let r = take(&t.fx.front, &user(), taking(h.theirs_end))
             .await
             .unwrap();
@@ -437,7 +446,7 @@ fn take_writes_whole_hunks_into_the_worktree() {
         let svc = crate::streams::service_of(&t.fx.front).unwrap();
         let (op, from) = (usize::try_from(r.op).unwrap(), t.f.branch.clone());
         let found = svc
-            .call_sync(move |st| -> villa::Result<bool> {
+            .call_sync(move |b, st| -> villa::Result<bool> {
                 let s = st.trunk("main")?;
                 Ok(st.takes(s)?.iter().any(|k| {
                     k.index == op
@@ -489,7 +498,9 @@ fn redo_puts_back_what_the_revert_undid() {
         let edited = l.fx.read("a.txt");
         let a = reverted(&l).await;
         assert_eq!(l.fx.read("a.txt"), FIVE);
-        eitri::fs::write(l.wt().join("a.txt"), FIVE.replace("l1", "L1")).unwrap();
+        eitri::fs::write_async(l.wt().join("a.txt"), FIVE.replace("l1", "L1"))
+            .await
+            .unwrap();
         let head = crate::timeline::snapshot::head_of(&l.wt());
         let r = redone(&l, a.op).await;
         assert_eq!(l.fx.read("a.txt"), edited.replace("l1", "L1"));
@@ -499,7 +510,7 @@ fn redo_puts_back_what_the_revert_undid() {
         let key = a.undone.replace("refs/drgnx/undone/", "redo:");
         let svc = crate::streams::service_of(&l.fx.front).unwrap();
         let firsts = svc
-            .call(move |st| -> villa::Result<Vec<usize>> {
+            .call(move |b, st| -> villa::Result<Vec<usize>> {
                 let mut v = Vec::new();
                 for s in st.streams()? {
                     for t in st.takes(s.id)? {
@@ -532,7 +543,9 @@ fn redo_keeps_the_users_conflicting_edit() {
         let l = Live::new().await;
         let a = reverted(&l).await;
         let mine = format!("{FIVE}mine\n");
-        eitri::fs::write(l.wt().join("a.txt"), &mine).unwrap();
+        eitri::fs::write_async(l.wt().join("a.txt"), &mine)
+            .await
+            .unwrap();
         let r = redone(&l, a.op).await;
         assert_eq!(l.fx.read("a.txt"), mine);
         assert!(r.written.is_empty(), "{r:?}");

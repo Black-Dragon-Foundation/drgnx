@@ -68,6 +68,7 @@ pub(super) fn candidates(st: &mut Store, branch: &str) -> villa::Result<Vec<Stre
 
 /// The fork whose takes name session `sid`, else the trunk.
 pub(super) fn view_stream(
+    b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     sid: Option<&str>,
@@ -76,7 +77,7 @@ pub(super) fn view_stream(
     if let Some(sid) = sid {
         for s in all.iter().skip(1) {
             if st
-                .takes(*s)?
+                .takes(b, *s)?
                 .iter()
                 .any(|t| t.cause.session.as_deref() == Some(sid))
             {
@@ -88,10 +89,15 @@ pub(super) fn view_stream(
 }
 
 /// The stream that has a take at list index `op`: the trunk first.
-fn stream_with_take(st: &mut Store, branch: &str, op: usize) -> villa::Result<StreamId> {
+fn stream_with_take(
+    b: &saman::Blocking,
+    st: &mut Store,
+    branch: &str,
+    op: usize,
+) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
     for s in &all {
-        if st.takes(*s)?.iter().any(|t| t.index == op) {
+        if st.takes(b, *s)?.iter().any(|t| t.index == op) {
             return Ok(*s);
         }
     }
@@ -99,10 +105,15 @@ fn stream_with_take(st: &mut Store, branch: &str, op: usize) -> villa::Result<St
 }
 
 /// The stream whose text of `rel` is the newest: an open fork that took something and holds the file, else the trunk.
-fn stream_with_path(st: &mut Store, branch: &str, rel: &Path) -> villa::Result<StreamId> {
+fn stream_with_path(
+    b: &saman::Blocking,
+    st: &mut Store,
+    branch: &str,
+    rel: &Path,
+) -> villa::Result<StreamId> {
     let all = candidates(st, branch)?;
     for s in all.iter().skip(1).rev() {
-        if !st.takes(*s)?.is_empty() && st.paths(*s)?.contains_key(rel) {
+        if !st.takes(b, *s)?.is_empty() && st.paths(b, *s)?.contains_key(rel) {
             return Ok(*s);
         }
     }
@@ -133,21 +144,27 @@ fn wire_cause(c: &Cause) -> w::OpCause {
 }
 
 /// The text of the document at `rel` in stream `s`.
-fn text_of(st: &mut Store, s: StreamId, rel: &Path) -> villa::Result<Option<String>> {
+fn text_of(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    rel: &Path,
+) -> villa::Result<Option<String>> {
     Ok(st
-        .text(s, rel)?
+        .text(b2, s, rel)?
         .map(|b| String::from_utf8_lossy(&b).into_owned()))
 }
 
 /// Who wrote the chars `range` of `rel` in stream `s`: one span for each run of one take. Text of the base (no take wrote
 /// it) is left out; a range past the text is cut.
 pub(super) fn spans_of(
+    b2: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     rel: &Path,
     range: Range<usize>,
 ) -> villa::Result<Vec<w::BlameSpan>> {
-    let Some(authors) = st.char_authors(s, rel)? else {
+    let Some(authors) = st.char_authors(b2, s, rel)? else {
         return Ok(Vec::new());
     };
     let len = authors.len();
@@ -163,7 +180,7 @@ pub(super) fn spans_of(
         st.writer_of(id.writer)
             .is_none_or(|spec| !super::sessions::is_disk_base(&spec))
     });
-    let found = st.takes_of(s, &ids)?;
+    let found = st.takes_of(b2, s, &ids)?;
     let take_of: HashMap<EventId, usize> = ids
         .iter()
         .copied()
@@ -171,7 +188,7 @@ pub(super) fn spans_of(
         .filter_map(|(id, t)| Some((id, t?)))
         .collect();
     let causes: HashMap<usize, Cause> = st
-        .takes(s)?
+        .takes(b2, s)?
         .into_iter()
         .map(|t| (t.index, t.cause))
         .collect();
@@ -239,19 +256,24 @@ pub async fn blame(f: &Front, c: &Caller, p: w::BlameParams) -> Result<w::Blamed
 }
 
 /// What stream `s` changed since its first `since` events, as the files' hunks numbered as git numbers them.
-fn hunks_since(st: &mut Store, s: StreamId, since: usize) -> villa::Result<Vec<w::FileHunks>> {
+fn hunks_since(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    since: usize,
+) -> villa::Result<Vec<w::FileHunks>> {
     // a place inside a take is the end of that take: a take is one record, never half of one
     let mut since = since;
-    for t in st.takes(s)? {
+    for t in st.takes(b, s)? {
         if t.index < since && since < t.index + t.count {
             since = t.index + t.count;
         }
     }
-    let (then, now) = (st.version_at(s, since)?, st.stream_version(s)?);
+    let (then, now) = (st.version_at(b, s, since)?, st.stream_version(b, s)?);
     let mut files = Vec::new();
-    for (path, doc) in st.paths(s)? {
-        let before: String = st.doc_at(s, doc, &then)?.text.into_iter().collect();
-        let after: String = st.doc_at(s, doc, &now)?.text.into_iter().collect();
+    for (path, doc) in st.paths(b, s)? {
+        let before: String = st.doc_at(b, s, doc, &then)?.text.into_iter().collect();
+        let after: String = st.doc_at(b, s, doc, &now)?.text.into_iter().collect();
         if before == after {
             continue;
         }
@@ -304,10 +326,15 @@ pub async fn hunks(
 }
 
 /// The names `history/op/hunks` gives a hunk's undoers.
-fn undone_by(st: &mut Store, s: StreamId, takes: &[usize]) -> villa::Result<Vec<w::UndoneBy>> {
+fn undone_by(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    takes: &[usize],
+) -> villa::Result<Vec<w::UndoneBy>> {
     let mut out = Vec::new();
     for t in takes {
-        let writer = st.writer_at(s, *t)?;
+        let writer = st.writer_at(b, s, *t)?;
         out.push(w::UndoneBy {
             op: n(*t),
             author: writer.and_then(|wr| author(st, wr)),
@@ -318,6 +345,7 @@ fn undone_by(st: &mut Store, s: StreamId, takes: &[usize]) -> villa::Result<Vec<
 
 /// The hunks of record `op`, or of every record of session `session`, in the stream that holds them.
 pub(crate) fn hunks_of(
+    b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     op: Option<i64>,
@@ -331,7 +359,7 @@ pub(crate) fn hunks_of(
         (None, Some(sid)) => {
             let s = view_stream(st, branch, Some(sid))?;
             let own = st
-                .takes(s)?
+                .takes(b, s)?
                 .into_iter()
                 .filter(|t| {
                     t.cause.session.as_deref() == Some(sid)
@@ -344,14 +372,14 @@ pub(crate) fn hunks_of(
         (None, None) => (st.trunk(branch)?, Vec::new()),
     };
     let causes: HashMap<usize, Cause> = st
-        .takes(s)?
+        .takes(b, s)?
         .into_iter()
         .map(|t| (t.index, t.cause))
         .collect();
     let mut out = Vec::new();
     for take in wanted {
         let cause = causes.get(&take).cloned().unwrap_or_default();
-        for h in st.take_hunks(s, take)? {
+        for h in st.take_hunks(b, s, take)? {
             let state = if h.undone_by.is_empty() {
                 w::HunkState::Live
             } else if h.live {
@@ -406,6 +434,7 @@ fn line_start(text: &str, line: usize) -> Option<usize> {
 
 /// The record that wrote the text of LINE of `rel`, and the index of its hunk that holds the line.
 fn hunk_at(
+    b2: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     rel: &Path,
@@ -430,7 +459,7 @@ fn hunk_at(
         return Ok(None);
     };
     Ok(st
-        .take_hunks(s, take)?
+        .take_hunks(b2, s, take)?
         .into_iter()
         .find(|h| h.path == rel && h.start_line <= line && line <= h.end_line)
         .map(|h| (n(take), h.index)))
@@ -584,6 +613,7 @@ enum Outcome {
 
 /// Revert hunk `index` of record `op` in `rel`: the inverse events as the user's, the file written from the stream.
 fn revert_in(
+    b: &saman::Blocking,
     st: &mut Store,
     root: &Path,
     journals: &Path,
@@ -594,7 +624,7 @@ fn revert_in(
 ) -> villa::Result<Outcome> {
     let s = stream_with_take(st, branch, op)?;
     let h = st
-        .take_hunks(s, op)?
+        .take_hunks(b, s, op)?
         .into_iter()
         .find(|h| h.index == index && h.path == rel)
         .ok_or_else(|| {
@@ -608,7 +638,7 @@ fn revert_in(
     }
     let user = super::revert::user_writer(st)?;
     let met = st
-        .undo_preview(s, user, &h.events)?
+        .undo_preview(b, s, user, &h.events)?
         .iter()
         .any(|u| u.path == rel && u.overlap);
     if met {
@@ -620,15 +650,15 @@ fn revert_in(
         }));
     }
     let dir = std::fs::File::open(root)?;
-    let now = st.text(s, rel)?.unwrap_or_default();
-    let disk = eitri::read_regular(dir.as_fd(), rel, 64 << 20).ok();
+    let now = st.text(b, s, rel)?.unwrap_or_default();
+    let disk = eitri::read_regular(b, dir.as_fd(), rel, 64 << 20).ok();
     // the disk is not the stream's text: an editor that has the file open holds unsaved text (it has a journal of the
     // document), which the undo changes in the stream and the editor shows; any other difference is a change the stream
     // has not taken yet
     let in_buffer = disk.as_deref() != Some(now.as_slice());
     if in_buffer {
         let open = st
-            .paths(s)?
+            .paths(b, s)?
             .get(rel)
             .is_some_and(|doc| journals.join(format!("{:016x}", doc.0)).is_dir());
         if !open {
@@ -638,12 +668,12 @@ fn revert_in(
             )));
         }
     }
-    let at = st.list_len(s)?;
-    st.undo_group(s, user, &h.events, &Cause::default())?;
+    let at = st.list_len(b, s)?;
+    st.undo_group(b, s, user, &h.events, &Cause::default())?;
     if in_buffer {
         return Ok(Outcome::InBuffer(n(at)));
     }
-    let after = st.text(s, rel)?.unwrap_or_default();
+    let after = st.text(b, s, rel)?.unwrap_or_default();
     let mode = eitri::open_beneath(dir.as_fd(), rel, eitri::Kind::File)
         .ok()
         .and_then(|o| rustix::fs::fstat(&o.fd).ok())
@@ -730,8 +760,8 @@ mod tests;
 // ---- the git methods: the text the editor holds is the trunk's text of the file ----
 
 /// The checkout git answers about.
-fn checkout(root: &Path) -> Checkout {
-    let head = crate::timeline::snapshot::head_of(root);
+fn checkout(b: &saman::Blocking, root: &Path) -> Checkout {
+    let head = crate::timeline::snapshot::head_of(b, root);
     Checkout::new(root, &root.join(".git"), head.as_deref())
 }
 
@@ -803,8 +833,10 @@ pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w:
         None => (None, Vec::new()),
     };
     blocked(
-        crate::clock::blocking(move || checkout(&root).git_blame(&p.path, text.as_deref(), agents))
-            .await,
+        crate::clock::blocking(move |_b| {
+            checkout(&root).git_blame(&p.path, text.as_deref(), agents)
+        })
+        .await,
     )
 }
 
@@ -898,7 +930,8 @@ pub async fn git_blame_line(
     }
     let (rel, shown) = (p.path.clone(), text.clone());
     let blamed = blocked(
-        crate::clock::blocking(move || checkout(&root).git_blame(&rel, Some(&shown), agents)).await,
+        crate::clock::blocking(move |_b| checkout(&root).git_blame(&rel, Some(&shown), agents))
+            .await,
     )?;
     let Some(commit) = blamed
         .lines
@@ -927,7 +960,7 @@ pub async fn stage_hunk(f: &Front, c: &Caller, p: w::StageHunkParams) -> Result<
         return Ok(w::Staged { staged: false });
     };
     let staged = blocked(
-        crate::clock::blocking(move || checkout(&root).stage_hunk(&p.path, &text, p.new_start))
+        crate::clock::blocking(move |_b| checkout(&root).stage_hunk(&p.path, &text, p.new_start))
             .await,
     )?;
     Ok(w::Staged { staged })

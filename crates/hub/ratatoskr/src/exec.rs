@@ -61,6 +61,7 @@ impl Histories {
 impl ReturnedHistory for Histories {
     fn record(
         &self,
+        b: &saman::Blocking,
         tree: &Path,
         writes: &crate::runners::returned::Writes,
         session: Option<&str>,
@@ -79,7 +80,7 @@ impl ReturnedHistory for Histories {
         };
         let (root, writes) = (tree.to_path_buf(), writes.to_vec());
         let (session, runner) = (session.map(str::to_owned), runner.to_owned());
-        svc.call_sync(move |st| {
+        svc.call_sync(b, move |b, st| {
             crate::streams::returned::record_returned(
                 st,
                 &branch,
@@ -111,7 +112,7 @@ async fn cards_loop(
     hostgrants::start(cards, &job, &sid, web, events).await.0
 }
 
-fn runner(f: &Front) -> Result<&Runner, Error> {
+fn runner(b: &saman::Blocking, f: &Front) -> Result<&Runner, Error> {
     let r = &f.core.exec;
     if !r.is_open() {
         let dirs = f
@@ -196,7 +197,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
         {
             hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
-        r.open(dirs.hub.join("exec"), hooks);
+        r.open(b, dirs.hub.join("exec"), hooks);
         // the job keys' events go to the user's connections, their audit to the graph
         if let Some(q) = r.queue() {
             let editors = f.editors.clone();

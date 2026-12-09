@@ -309,10 +309,10 @@ mod tests {
     use std::cell::Cell;
 
     /// A program that answers `version --json` with TEXT.
-    fn version_program(dir: &Path, text: &str) -> std::path::PathBuf {
+    fn version_program(b: &saman::Blocking, dir: &Path, text: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("ratatoskr");
-        eitri::fs::write(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n")).unwrap();
+        eitri::fs::write(b, &p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
