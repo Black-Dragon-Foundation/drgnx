@@ -48,6 +48,9 @@ struct Line {
     /// The target an artifact is of.
     #[serde(default)]
     target: Option<Target>,
+    /// The profile an artifact was built with.
+    #[serde(default)]
+    profile: Option<Profile>,
 }
 
 #[derive(Deserialize)]
@@ -58,13 +61,27 @@ struct Target {
     kind: Vec<String>,
 }
 
-/// What one check compiled, by cargo's package id: each target that rustc checked, with its package (a
-/// `compiler-artifact`, fresh or not; a build script is not the package's code, and runs before its dependencies are
-/// checked), and the packages with an error.
+#[derive(Deserialize)]
+struct Profile {
+    #[serde(default)]
+    test: bool,
+}
+
+/// One unit that rustc compiles: a target of a package (cargo's package id, the target's kinds as cargo writes them
+/// joined by `,`, its name) in one mode (`test`: its unit-test build, as `--tests` and `--benches` make it).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unit {
+    pub package: String,
+    pub kind: String,
+    pub name: String,
+    pub test: bool,
+}
+
+/// What one check compiled: each unit that rustc checked (a `compiler-artifact`, fresh or not; a build script is not
+/// the package's code, and runs before its dependencies are checked), and the packages with an error.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Units {
-    /// (package id, target name).
-    pub built: BTreeSet<(String, String)>,
+    pub built: BTreeSet<Unit>,
     pub failed: BTreeSet<String>,
 }
 
@@ -83,7 +100,12 @@ pub fn units(out: &str) -> Units {
                 if let Some(t) = l.target
                     && !t.kind.iter().any(|k| k == "custom-build")
                 {
-                    u.built.insert((id, t.name));
+                    u.built.insert(Unit {
+                        package: id,
+                        kind: t.kind.join(","),
+                        name: t.name,
+                        test: l.profile.is_some_and(|p| p.test),
+                    });
                 }
             }
             "compiler-message" if l.message.as_ref().is_some_and(|m| m.level == "error") => {

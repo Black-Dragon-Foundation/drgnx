@@ -186,20 +186,29 @@ fn not_checked(pkgs: &[Package], only: &[String], units: &diag::Units) -> Vec<(S
             if units.failed.contains(&p.id) {
                 return Some((p.name.clone(), FAILED.to_string()));
             }
-            let missing: Vec<&str> = p
-                .targets
+            let missing: Vec<String> = p
+                .units
                 .iter()
-                .filter(|t| !units.built.contains(&(p.id.clone(), (*t).clone())))
-                .map(String::as_str)
+                .filter(|(kind, name, test)| {
+                    !units.built.contains(&diag::Unit {
+                        package: p.id.clone(),
+                        kind: kind.clone(),
+                        name: name.clone(),
+                        test: *test,
+                    })
+                })
+                .map(|(kind, name, test)| {
+                    format!("{kind} {name}{}", if *test { " (test)" } else { "" })
+                })
                 .collect();
             if missing.is_empty() {
                 None
-            } else if missing.len() == p.targets.len() {
+            } else if missing.len() == p.units.len() {
                 Some((p.name.clone(), SKIPPED.to_string()))
             } else {
                 Some((
                     p.name.clone(),
-                    format!("{SKIPPED} (its targets {})", missing.join(", ")),
+                    format!("{SKIPPED} (its units {})", missing.join(", ")),
                 ))
             }
         })
@@ -260,8 +269,8 @@ struct Package {
     name: String,
     /// Cargo's package id, as its messages name the package.
     id: String,
-    /// The names of its targets that a check compiles (not its build script).
-    targets: Vec<String>,
+    /// The units a check compiles of it ([`expected_units`]): (kind, name, test mode).
+    units: Vec<(String, String, bool)>,
     dir: PathBuf,
     /// Its Rust edition, as rustfmt reads its files.
     edition: String,
@@ -290,6 +299,8 @@ fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Pac
     struct T {
         name: String,
         kind: Vec<String>,
+        /// `test = …` of the target (cargo writes it; its kind's default when it does not).
+        test: Option<bool>,
     }
     let out = cargo()
         .args(["metadata", "--no-deps", "--format-version", "1"])
@@ -302,24 +313,122 @@ fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Pac
     }
     let meta: Meta = serde_json::from_slice(&out.stdout)
         .map_err(|e| villa::Error::internal("cargo metadata is not JSON").with_source(e))?;
-    Ok(meta
-        .packages
-        .into_iter()
-        .filter_map(|p| {
-            Some(Package {
-                dir: p.manifest_path.parent()?.to_path_buf(),
-                name: p.name,
-                id: p.id,
-                targets: p
-                    .targets
+    let mut pkgs = Vec::new();
+    for p in meta.packages {
+        let Some(dir) = p.manifest_path.parent().map(Path::to_path_buf) else {
+            continue;
+        };
+        // cargo metadata does not write `bench = …`: the manifest has it
+        let manifest: toml::Table = eitri::fs::read_to_string(b, &p.manifest_path)
+            .map_err(|e| villa::Error::from(e).with_detail(p.manifest_path.display().to_string()))?
+            .parse()
+            .map_err(|e| {
+                villa::Error::invalid("a manifest is not TOML")
+                    .with_source(e)
+                    .with_detail(p.manifest_path.display().to_string())
+            })?;
+        let mut units = Vec::new();
+        for t in &p.targets {
+            let kind = Kind::of(&t.kind);
+            if kind == Kind::Build {
+                continue;
+            }
+            let bench = bench_of(&manifest, kind, &t.name);
+            let test = t.test.unwrap_or(kind.tested_by_default());
+            units.extend(
+                expected_units(kind, test, bench)
                     .into_iter()
-                    .filter(|t| !t.kind.iter().any(|k| k == "custom-build"))
-                    .map(|t| t.name)
-                    .collect(),
-                edition: p.edition,
-            })
-        })
-        .collect())
+                    .map(|m| (t.kind.join(","), t.name.clone(), m)),
+            );
+        }
+        pkgs.push(Package {
+            dir,
+            name: p.name,
+            id: p.id,
+            units,
+            edition: p.edition,
+        });
+    }
+    Ok(pkgs)
+}
+
+/// A target's kind, as cargo's target selection reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// A library of any crate type (`lib`, `rlib`, `cdylib`, `proc-macro`, …).
+    Lib,
+    Bin,
+    Example,
+    Test,
+    Bench,
+    /// The build script: not the package's code.
+    Build,
+}
+
+impl Kind {
+    fn of(kinds: &[String]) -> Kind {
+        match kinds.first().map(String::as_str) {
+            Some("bin") => Kind::Bin,
+            Some("example") => Kind::Example,
+            Some("test") => Kind::Test,
+            Some("bench") => Kind::Bench,
+            Some("custom-build") => Kind::Build,
+            _ => Kind::Lib,
+        }
+    }
+
+    /// `test`'s default (cargo's target defaults): the library, binaries and tests are tested.
+    fn tested_by_default(self) -> bool {
+        matches!(self, Kind::Lib | Kind::Bin | Kind::Test)
+    }
+
+    /// `bench`'s default: the library, binaries and benches are benched.
+    fn benched_by_default(self) -> bool {
+        matches!(self, Kind::Lib | Kind::Bin | Kind::Bench)
+    }
+
+    /// The manifest's section of the kind: `[lib]`, or the array `[[bin]]`, `[[example]]`, `[[test]]`, `[[bench]]`.
+    fn section(self) -> &'static str {
+        match self {
+            Kind::Lib => "lib",
+            Kind::Bin => "bin",
+            Kind::Example => "example",
+            Kind::Test => "test",
+            Kind::Bench => "bench",
+            Kind::Build => "build",
+        }
+    }
+}
+
+/// `bench = …` of the target NAME of KIND in MANIFEST, else the kind's default.
+fn bench_of(manifest: &toml::Table, kind: Kind, name: &str) -> bool {
+    let entry = match manifest.get(kind.section()) {
+        Some(toml::Value::Table(t)) => Some(t),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .filter_map(toml::Value::as_table)
+            .find(|t| t.get("name").and_then(toml::Value::as_str) == Some(name)),
+        _ => None,
+    };
+    entry
+        .and_then(|t| t.get("bench"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(kind.benched_by_default())
+}
+
+/// The modes in which `cargo clippy --all-targets` (which is `--lib --bins --tests --benches --examples`) checks a
+/// target of KIND that is TESTed and BENCHed: the library, each binary and each example in the normal mode (false);
+/// every target with `test = true` (`--tests`) or `bench = true` (`--benches`) in the test mode (true), which a check
+/// makes for both.
+fn expected_units(kind: Kind, test: bool, bench: bool) -> Vec<bool> {
+    let mut modes = Vec::new();
+    if matches!(kind, Kind::Lib | Kind::Bin | Kind::Example) {
+        modes.push(false);
+    }
+    if test || bench {
+        modes.push(true);
+    }
+    modes
 }
 
 /// What a clippy call covers, as the gate's `clippy` stage does: the packages (`-p NAME` for each, or the whole

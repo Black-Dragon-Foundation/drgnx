@@ -65,9 +65,12 @@ the edits that do not overlap and checks the tree again.
 - **Every crate in one check.** The check runs with `--keep-going`: a crate that fails does not stop the others, so one
   round sees the sites of every crate whose dependencies build.
 - **Unchecked crates make the run incomplete.** rustc never compiles a crate that needs a crate that fails, so its sites
-  are never seen. The report lists every package that the last check did not check (it fails, or a package it needs
-  fails) in `not_checked`; then `ended` says "incomplete" and the command exits 1, never "no site left". Fix the
-  failing crate and run the fixer again.
+  are never seen. The fixer expects each unit that `--all-targets` checks: the library, each binary and each example in
+  the normal mode, and every target with `test = true` or `bench = true` in the test mode (a dev-dependency that fails
+  stops only that one). A unit is its target's kind, name and mode; a build script is not one. The report lists every
+  package that fails or has an expected unit that the last check did not compile in `not_checked`, with the units;
+  then `ended` says "incomplete" and the command exits 1, never "no site left". Fix the failing crate and run the fixer
+  again. Code that this target does not compile (`cfg(target_os)`) is outside this check: only its syntax is read.
 - **Every edit formats.** Before the check, the tree's rustfmt reads each file the round edits. A group whose edits
   leave code that rustfmt refuses (a blank at a line's end that it cannot lay out again) is reverted and reported, so
   that `cargo fmt` at the end never fails. A file that rustfmt refused before the round is not judged.

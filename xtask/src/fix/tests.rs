@@ -621,6 +621,56 @@ fn a_package_that_rustc_never_checked_makes_the_run_incomplete() {
     assert!(!unchecked_only.fails(true), "a dry run never fails");
 }
 
+/// The packages the run left unchecked, for a case where `fixa` fails and the test rule leaves its error.
+fn unchecked(case: &str) -> (super::Report, String) {
+    let dir = copy_case(case);
+    let report = run(&[&RenameLeaveTypes], dir.path(), &[]).unwrap();
+    let fixb = report
+        .not_checked
+        .iter()
+        .find(|(p, _)| p == "fixb")
+        .map(|(_, why)| why.clone())
+        .unwrap_or_default();
+    (report, fixb)
+}
+
+/// B's library compiles, but its test build needs A through a dev-dependency and A fails: the test unit is never
+/// checked, so B is listed with it.
+#[test]
+fn a_test_build_behind_a_failed_dev_dependency_is_listed() {
+    let (report, why) = unchecked("dev_dep_failed");
+    assert_eq!(
+        why,
+        format!("{} (its units lib fixb (test))", super::SKIPPED),
+        "{report:?}"
+    );
+    assert!(report.fails(false), "{report:?}");
+}
+
+/// An example named as its library: the library's unit compiles, the example's does not. A target is its kind and its
+/// name, so the library never stands for the example.
+#[test]
+fn a_target_of_one_kind_never_stands_for_one_of_another_with_its_name() {
+    let (report, why) = unchecked("same_name");
+    assert_eq!(
+        why,
+        format!("{} (its units example fixb)", super::SKIPPED),
+        "{report:?}"
+    );
+}
+
+/// Targets with `test = false` and `bench = false` have no test build: `--all-targets` never makes one, so the run
+/// expects none and ends complete.
+#[test]
+fn a_target_without_a_test_build_is_not_expected_to_have_one() {
+    let dir = copy_case("test_false");
+    let report = run(&[&Rename], dir.path(), &[]).unwrap();
+    assert_eq!(report.not_checked, vec![], "{report:?}");
+    assert_eq!(report.ended, super::NO_SITE_LEFT, "{report:?}");
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+    assert!(!report.fails(false), "{report:?}");
+}
+
 #[test]
 fn a_call_is_never_given_a_form_that_is_not_defined_beside_its_callee() {
     let (text, report) = run_blocking("blocking/no_invented_form");

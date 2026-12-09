@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "engine_test_false"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# neither target has a test build: `--all-targets` checks each once, in the normal mode
+[lib]
+test = false
+bench = false
+
+[[bin]]
+name = "tool"
+path = "src/main.rs"
+test = false
+bench = false
