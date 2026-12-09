@@ -166,10 +166,19 @@ fn fifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
 }
 
-fn open(b: &saman::Blocking, root: &Path) -> Runner {
-    let r = Runner::default();
-    r.open(b, root.join("exec"), hooks());
-    r
+fn open(root: &Path) -> Runner {
+    open_with(root, hooks())
+}
+
+/// A runner opened at ROOT's `exec` with HOOKS. The open runs on a thread of its own, which gives it its token: an async
+/// test calls this inside its own `block_on`, as it calls the queue's hand-fed methods.
+fn open_with(root: &Path, hooks: Hooks) -> Runner {
+    let exec = root.join("exec");
+    blocking(move |b| {
+        let r = Runner::default();
+        r.open(b, exec, hooks);
+        r
+    })
 }
 
 /// A job store that cannot open (the hub's start meets a file it cannot use) is no panic: the runners are down with the
@@ -1189,22 +1198,19 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
 }
 
 /// A runner whose sessions' jobs run unsandboxed (as the conformance lane's do).
-fn plain(b: &saman::Blocking, root: &Path, slots: u32) -> Runner {
-    let r = Runner::default();
-    r.open(
-        b,
-        root.join("exec"),
+fn plain(root: &Path, slots: u32) -> Runner {
+    open_with(
+        root,
         Hooks {
             admission: crate::runners::local::Admission::Fixed(slots),
             plain_sessions: true,
             ..hooks()
         },
-    );
-    r
+    )
 }
 
-fn one_slot(b: &saman::Blocking, root: &Path) -> Runner {
-    plain(b, root, 1)
+fn one_slot(root: &Path) -> Runner {
+    plain(root, 1)
 }
 
 /// An agent's job, in the folder D.
@@ -1837,7 +1843,6 @@ fn a_refused_check_names_the_fix() {
 /// A job the last hub left running here: its row in the job store (running here, its process PID started at
 /// START_TIME, its relay's sidecar RELAY) and its folder. The store is ROOT's `runtime.db`, closed again.
 fn left_running(
-    b: &saman::Blocking,
     root: &Path,
     id: &str,
     relay: Option<&str>,
@@ -1845,7 +1850,7 @@ fn left_running(
     pid: i32,
     start_time: u64,
 ) {
-    left_starting(b, root, id, &[])
+    left_starting(root, id, &[])
         .launched_on_owner(
             id,
             crate::runners::job::Proc {
@@ -1864,12 +1869,7 @@ fn left_running(
 /// A server the last hub placed here and stopped before it kept the server's process (between the launch and its
 /// record): its row in the job store is `Starting` here, with KEYS, and it has its folder. The queue over ROOT's store,
 /// to go on with.
-fn left_starting(
-    b: &saman::Blocking,
-    root: &Path,
-    id: &str,
-    keys: &[&str],
-) -> crate::runners::queue::TestQueue {
+fn left_starting(root: &Path, id: &str, keys: &[&str]) -> crate::runners::queue::TestQueue {
     let exec = root.join("exec");
     std::fs::create_dir_all(exec.join(id)).unwrap();
     let (q, _links) = Queue::for_test(QueueCfg {
@@ -2327,8 +2327,23 @@ fn a_moved_job_names_the_files_that_changed() {
     })
 }
 
-/// A git repository at DIR with one commit; answers its tree id.
-fn repo_with_a_commit(b: &saman::Blocking, dir: &Path) -> String {
+/// A git repository at DIR with one commit; answers its tree id. It runs on a thread of its own ([`blocking`]).
+fn repo_with_a_commit(dir: &Path) -> String {
+    let dir = dir.to_path_buf();
+    blocking(move |b| repo_with_a_commit_on(b, &dir))
+}
+
+/// F, a blocking step of a test (a runner's open, a repository's commits), on a thread of its own, which gives it its
+/// token; the calling thread waits for it. An async test calls it inside its own `block_on`, as it calls the queue's
+/// hand-fed methods.
+fn blocking<T: Send + 'static>(f: impl FnOnce(&saman::Blocking) -> T + Send + 'static) -> T {
+    saman::spawn_thread("exec-test-step", f)
+        .expect("the step's thread")
+        .join()
+        .expect("the step ended")
+}
+
+fn repo_with_a_commit_on(b: &saman::Blocking, dir: &Path) -> String {
     let git = |args: &[&str]| {
         let o = crate::proc::Command::new("git")
             .args([
@@ -2790,205 +2805,5 @@ fn without_a_reader_an_ended_job_is_busy_nowhere() {
         let r = open(d.path());
         run_to_done(&r, d.path(), "exit 0").await;
         assert!(!r.busy_in(d.path()).await);
-    })
-}
-
-/// A hub whose jobs' slices are SLICE (a fixture cgroup folder; none: unreadable).
-fn guard_open(b: &saman::Blocking, root: &Path, slice: Option<PathBuf>) -> Runner {
-    let r = Runner::default();
-    r.open(
-        b,
-        root.join("exec"),
-        Hooks {
-            guard_slice: Some(Arc::new(move |_| slice.clone())),
-            ..hooks()
-        },
-    );
-    r
-}
-
-/// A fixture slice that never moves: no CPU, no IO.
-fn idle_slice(b: &saman::Blocking, root: &Path) -> PathBuf {
-    let s = root.join("slice");
-    std::fs::create_dir_all(&s).unwrap();
-    for (f, t) in [
-        ("memory.current", "1048576\n"),
-        ("cpu.stat", "usage_usec 1000\n"),
-        ("io.stat", ""),
-        ("memory.events", "oom 0\noom_kill 0\n"),
-    ] {
-        eitri::fs::write(b, s.join(f), t).unwrap();
-    }
-    s
-}
-
-/// SCRIPT as a job with the local rows' short limits (stall 2 s, silent 4 s: test settings, read every second).
-fn guarded_spec(root: &Path, script: &str) -> ExecSpec {
-    let mut s = spec(Starter::User, root, script, Duration::from_secs(60));
-    s.user.stall_s = Some(2);
-    s.user.silent_s = Some(4);
-    s
-}
-
-/// A local job stopped as stuck by RULE: `infra`, its `why`, `stuck.txt` and the log's last line.
-fn local_stuck(b: &saman::Blocking, root: &Path, row: &ExecRow, id: &str, rule: &str) {
-    assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-    let dir = root.join("exec").join(id);
-    assert_eq!(
-        eitri::fs::read_to_string(b, dir.join("why")).unwrap(),
-        format!("infra: stuck ({rule})")
-    );
-    let report = eitri::fs::read_to_string(b, dir.join("stuck.txt")).unwrap();
-    assert!(report.starts_with(&format!("stuck ({rule}): ")), "{report}");
-    let log = eitri::fs::read_to_string(b, dir.join("log")).unwrap();
-    assert!(
-        log.lines()
-            .last()
-            .is_some_and(|l| l.starts_with(&format!("=== stopped as stuck ({rule}, "))),
-        "{log}"
-    );
-}
-
-/// [C] The hub's own job that sleeps (its slice shows no CPU, no IO, and it prints nothing) stops at stall, as
-/// `infra: stuck (stall)`, with its report.
-#[test]
-fn progress_local_idle_job_stops_at_stall() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = guard_open(d.path(), Some(idle_slice(d.path())));
-        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
-        // ended before the job's own 60 s: the stall rule stopped it (the row says so)
-        let row = ended(&r, &id).await;
-        local_stuck(d.path(), &row, &id, "stall");
-    })
-}
-
-/// [C] (Task 33) The guard's stop of the hub's own job keeps its report in the hub's reports folder, named for the job.
-#[test]
-fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = guard_open(d.path(), Some(idle_slice(d.path())));
-        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
-        let row = ended(&r, &id).await;
-        local_stuck(d.path(), &row, &id, "stall");
-        let kept: Vec<_> = std::fs::read_dir(d.path().join("reports"))
-            .expect("a reports folder")
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().contains(&id))
-            .collect();
-        assert_eq!(kept.len(), 1, "one report for {id}");
-        let text = eitri::fs::read_to_string_async(kept[0].path())
-            .await
-            .unwrap();
-        assert!(text.contains("stuck (stall)"), "{text}");
-    })
-}
-
-/// [C] A busy loop that prints nothing stops at silent; a slice the hub can't read never stalls (an unknown is no
-/// proof of idleness).
-#[test]
-fn progress_local_busy_job_stops_at_silent() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = guard_open(d.path(), None);
-        let id = r
-            .start(guarded_spec(d.path(), "while :; do :; done"))
-            .await
-            .unwrap();
-        let row = ended(&r, &id).await;
-        local_stuck(d.path(), &row, &id, "silent");
-    })
-}
-
-/// A guard whose readings the test paces.  With MORE_OUTPUT, after each reading the guard waits until the job's log has
-/// grown beyond what it was at that reading (the test's event, not a clock); without, it reads again at once.  The order of
-/// a job's output against the readings is the test's.
-fn paced_guard(b2: &saman::Blocking, root: &Path, more_output: bool) -> Runner {
-    let r = Runner::default();
-    let slice = idle_slice(b2, root);
-    let exec = root.join("exec");
-    r.open(
-        b2,
-        exec.clone(),
-        Hooks {
-            guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
-            guard_read: Some(Arc::new(move |id| {
-                let log = exec.join(id).join("log");
-                let exit = exec.join(id).join("exit");
-                Box::pin(async move {
-                    if !more_output {
-                        return;
-                    }
-                    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                    let at = len(&log);
-                    // on a blocking thread: the wait is a poll on the log's size, and the runtime keeps running; a job
-                    // that exited prints no more (the reading after its last dot would otherwise wait out the 60 s)
-                    annall::done(
-                        crate::clock::blocking(move |_b| {
-                            skuld::wait_until("the job's next output", 60, || {
-                                (len(&log) > at || exit.exists()).then_some(())
-                            })
-                        })
-                        .await,
-                        "tokio::task::spawn_blocking",
-                    );
-                })
-            })),
-            ..hooks()
-        },
-    );
-    r
-}
-
-/// [C] (Task 33, runners batch 2) While a local job is under the guard, `jobs --once` shows the guard's reading under
-/// the local machine (read at the guard's own reading, mid-job); once the job ends, the line is gone.
-#[test]
-fn the_guard_line_shows_while_a_local_job_runs_and_goes_at_its_end() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        let slice = idle_slice(d.path());
-        let qcell: Arc<std::sync::OnceLock<Arc<Queue>>> = Arc::default();
-        let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
-        let (q2, seen2) = (qcell.clone(), seen.clone());
-        r.open(
-            d.path().join("exec"),
-            Hooks {
-                guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
-                guard_read: Some(Arc::new(move |_id| {
-                    let (q2, seen2) = (q2.clone(), seen2.clone());
-                    Box::pin(async move {
-                        let block = match q2.get() {
-                            Some(q) => q.machine_block(0).await.unwrap_or_default(),
-                            None => vec![],
-                        };
-                        let notes = block
-                            .into_iter()
-                            .find(|l| l.name == queue::LOCAL)
-                            .map(|l| l.notes)
-                            .unwrap_or_default();
-                        saman::lock(&seen2).push(notes);
-                    })
-                })),
-                ..hooks()
-            },
-        );
-        assert!(qcell.set(r.inner().unwrap().queue.clone()).is_ok());
-        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
-        ended(&r, &id).await;
-        let guard = format!("guard {id}: ");
-        let mid = saman::lock(&seen).clone();
-        assert!(
-            mid.iter().any(|n| n.iter().any(|l| l.starts_with(&guard))),
-            "the reading shows mid-job: {mid:?}"
-        );
-        let after = qcell.get().unwrap().machine_block(0).await.unwrap();
-        let local = after.into_iter().find(|l| l.name == queue::LOCAL).unwrap();
-        assert!(
-            !local.notes.iter().any(|l| l.starts_with(&guard)),
-            "gone at the end: {:?}",
-            local.notes
-        );
     })
 }

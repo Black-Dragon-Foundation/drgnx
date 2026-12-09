@@ -43,9 +43,8 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
         let exec = d.path().join("exec");
         let released = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (hook_go, hook_exec) = (go.clone(), exec.clone());
-        let r = Runner::default();
-        r.open(
-            exec.clone(),
+        let r = open_with(
+            d.path(),
             Hooks {
                 guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
                 guard_read: Some(Arc::new(move |id| {
@@ -149,5 +148,201 @@ fn two_readings_without_output_stop_a_printing_job_at_stall() {
             .unwrap();
         let row = ended(&r, &id).await;
         local_stuck(d.path(), &row, &id, "stall");
+    })
+}
+
+/// A hub whose jobs' slices are SLICE (a fixture cgroup folder; none: unreadable).
+fn guard_open(root: &Path, slice: Option<PathBuf>) -> Runner {
+    open_with(
+        root,
+        Hooks {
+            guard_slice: Some(Arc::new(move |_| slice.clone())),
+            ..hooks()
+        },
+    )
+}
+
+/// A fixture slice that never moves: no CPU, no IO. Its files are written on a thread of their own ([`blocking`]).
+fn idle_slice(root: &Path) -> PathBuf {
+    let s = root.join("slice");
+    std::fs::create_dir_all(&s).unwrap();
+    let files = s.clone();
+    blocking(move |b| {
+        for (f, t) in [
+            ("memory.current", "1048576\n"),
+            ("cpu.stat", "usage_usec 1000\n"),
+            ("io.stat", ""),
+            ("memory.events", "oom 0\noom_kill 0\n"),
+        ] {
+            eitri::fs::write(b, files.join(f), t).unwrap();
+        }
+    });
+    s
+}
+
+/// SCRIPT as a job with the local rows' short limits (stall 2 s, silent 4 s: test settings, read every second).
+fn guarded_spec(root: &Path, script: &str) -> ExecSpec {
+    let mut s = spec(Starter::User, root, script, Duration::from_secs(60));
+    s.user.stall_s = Some(2);
+    s.user.silent_s = Some(4);
+    s
+}
+
+/// A local job stopped as stuck by RULE: `infra`, its `why`, `stuck.txt` and the log's last line. The files are read on
+/// a thread of their own ([`blocking`]).
+fn local_stuck(root: &Path, row: &ExecRow, id: &str, rule: &str) {
+    assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
+    let dir = root.join("exec").join(id);
+    let (why, report, log) = blocking(move |b| {
+        let read = |f: &str| eitri::fs::read_to_string(b, dir.join(f)).unwrap();
+        (read("why"), read("stuck.txt"), read("log"))
+    });
+    assert_eq!(why, format!("infra: stuck ({rule})"));
+    assert!(report.starts_with(&format!("stuck ({rule}): ")), "{report}");
+    assert!(
+        log.lines()
+            .last()
+            .is_some_and(|l| l.starts_with(&format!("=== stopped as stuck ({rule}, "))),
+        "{log}"
+    );
+}
+
+/// [C] The hub's own job that sleeps (its slice shows no CPU, no IO, and it prints nothing) stops at stall, as
+/// `infra: stuck (stall)`, with its report.
+#[test]
+fn progress_local_idle_job_stops_at_stall() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = guard_open(d.path(), Some(idle_slice(d.path())));
+        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
+        // ended before the job's own 60 s: the stall rule stopped it (the row says so)
+        let row = ended(&r, &id).await;
+        local_stuck(d.path(), &row, &id, "stall");
+    })
+}
+
+/// [C] (Task 33) The guard's stop of the hub's own job keeps its report in the hub's reports folder, named for the job.
+#[test]
+fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = guard_open(d.path(), Some(idle_slice(d.path())));
+        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
+        let row = ended(&r, &id).await;
+        local_stuck(d.path(), &row, &id, "stall");
+        let kept: Vec<_> = std::fs::read_dir(d.path().join("reports"))
+            .expect("a reports folder")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(&id))
+            .collect();
+        assert_eq!(kept.len(), 1, "one report for {id}");
+        let text = eitri::fs::read_to_string_async(kept[0].path())
+            .await
+            .unwrap();
+        assert!(text.contains("stuck (stall)"), "{text}");
+    })
+}
+
+/// [C] A busy loop that prints nothing stops at silent; a slice the hub can't read never stalls (an unknown is no
+/// proof of idleness).
+#[test]
+fn progress_local_busy_job_stops_at_silent() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = guard_open(d.path(), None);
+        let id = r
+            .start(guarded_spec(d.path(), "while :; do :; done"))
+            .await
+            .unwrap();
+        let row = ended(&r, &id).await;
+        local_stuck(d.path(), &row, &id, "silent");
+    })
+}
+
+/// A guard whose readings the test paces.  With MORE_OUTPUT, after each reading the guard waits until the job's log has
+/// grown beyond what it was at that reading (the test's event, not a clock); without, it reads again at once.  The order of
+/// a job's output against the readings is the test's.
+fn paced_guard(root: &Path, more_output: bool) -> Runner {
+    let slice = idle_slice(root);
+    let exec = root.join("exec");
+    open_with(
+        root,
+        Hooks {
+            guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
+            guard_read: Some(Arc::new(move |id| {
+                let log = exec.join(id).join("log");
+                let exit = exec.join(id).join("exit");
+                Box::pin(async move {
+                    if !more_output {
+                        return;
+                    }
+                    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    let at = len(&log);
+                    // on a blocking thread: the wait is a poll on the log's size, and the runtime keeps running; a job
+                    // that exited prints no more (the reading after its last dot would otherwise wait out the 60 s)
+                    annall::done(
+                        crate::clock::blocking(move |_b| {
+                            skuld::wait_until("the job's next output", 60, || {
+                                (len(&log) > at || exit.exists()).then_some(())
+                            })
+                        })
+                        .await,
+                        "tokio::task::spawn_blocking",
+                    );
+                })
+            })),
+            ..hooks()
+        },
+    )
+}
+
+/// [C] (Task 33, runners batch 2) While a local job is under the guard, `jobs --once` shows the guard's reading under
+/// the local machine (read at the guard's own reading, mid-job); once the job ends, the line is gone.
+#[test]
+fn the_guard_line_shows_while_a_local_job_runs_and_goes_at_its_end() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let slice = idle_slice(d.path());
+        let qcell: Arc<std::sync::OnceLock<Arc<Queue>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let (q2, seen2) = (qcell.clone(), seen.clone());
+        let r = open_with(
+            d.path(),
+            Hooks {
+                guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
+                guard_read: Some(Arc::new(move |_id| {
+                    let (q2, seen2) = (q2.clone(), seen2.clone());
+                    Box::pin(async move {
+                        let block = match q2.get() {
+                            Some(q) => q.machine_block(0).await.unwrap_or_default(),
+                            None => vec![],
+                        };
+                        let notes = block
+                            .into_iter()
+                            .find(|l| l.name == queue::LOCAL)
+                            .map(|l| l.notes)
+                            .unwrap_or_default();
+                        saman::lock(&seen2).push(notes);
+                    })
+                })),
+                ..hooks()
+            },
+        );
+        assert!(qcell.set(r.inner().unwrap().queue.clone()).is_ok());
+        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
+        ended(&r, &id).await;
+        let guard = format!("guard {id}: ");
+        let mid = saman::lock(&seen).clone();
+        assert!(
+            mid.iter().any(|n| n.iter().any(|l| l.starts_with(&guard))),
+            "the reading shows mid-job: {mid:?}"
+        );
+        let after = qcell.get().unwrap().machine_block(0).await.unwrap();
+        let local = after.into_iter().find(|l| l.name == queue::LOCAL).unwrap();
+        assert!(
+            !local.notes.iter().any(|l| l.starts_with(&guard)),
+            "gone at the end: {:?}",
+            local.notes
+        );
     })
 }

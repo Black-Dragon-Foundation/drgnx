@@ -4,17 +4,14 @@
 use super::*;
 
 /// A runner whose tree freeze is FREEZER (in place of `sync::freeze`).
-fn freezing(b: &saman::Blocking, root: &Path, freezer: Freezer) -> Runner {
-    let r = Runner::default();
-    r.open(
-        b,
-        root.join("exec"),
+fn freezing(root: &Path, freezer: Freezer) -> Runner {
+    open_with(
+        root,
         Hooks {
             freezer: Some(freezer),
             ..hooks()
         },
-    );
-    r
+    )
 }
 
 /// The freeze of a job's tree walks the worktree and copies its bytes: it never runs on a thread of the runtime (a
