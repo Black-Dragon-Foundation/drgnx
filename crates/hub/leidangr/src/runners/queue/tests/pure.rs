@@ -107,6 +107,9 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
             local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir.path()),
             store: dir.path().join("jobs.db"),
         });
+        // the restore runs first, as in a hub: until it has, the owner holds every message that is not a setup, and the
+        // file thread's answer (`Msg::FileDone`) is one
+        q.restore_kept_on_owner(kept(&q, None).await);
         q.adopt_on_owner("xbusy", Priority::P1, 100);
         let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
         let session = Session::start(

@@ -1955,10 +1955,14 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
         );
         let gone = ended(&r, "xgone").await;
         assert_eq!(gone.status, ExecStatus::Infra, "{gone:?}");
-        let text = end_text(&r, "xgone").await;
+        // the store's end says why (`jobs why` renders the restart, not the verdict's words)
+        let kept = r.queue().unwrap().job("xgone").await.unwrap().unwrap();
+        let verdict = kept.phase.ended().map(|e| e.verdict.to_string());
         assert!(
-            text.contains("never started"),
-            "no unit: the server never started: {text}"
+            verdict
+                .as_deref()
+                .is_some_and(|v| v.contains("never started")),
+            "no unit: the server never started: {verdict:?}"
         );
     });
     annall::done(unit.kill(), "tests");
