@@ -3,13 +3,14 @@ use super::*;
 /// A queue with runner r1 linked: its `hello-ok` names VERSION, and it is ready for a job that takes the one local slot's
 /// place. Job x1 is submitted and the queue ticks a few times, a long time apart. The machine x1 went to, and r1's row.
 fn run_with(
+    b: &saman::Blocking,
     version: u32,
 ) -> (
     Option<String>,
     Option<runstav::methods::runners::RunnerStatus>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, true);
+    let (q, _rx) = test_queue(b, dir.path(), None, true);
     add(&q, "r1", 0);
     frame(
         &q,

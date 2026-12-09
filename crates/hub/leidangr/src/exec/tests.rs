@@ -166,9 +166,9 @@ fn fifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
 }
 
-fn open(root: &Path) -> Runner {
+fn open(b: &saman::Blocking, root: &Path) -> Runner {
     let r = Runner::default();
-    r.open(root.join("exec"), hooks());
+    r.open(b, root.join("exec"), hooks());
     r
 }
 
@@ -1189,9 +1189,10 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
 }
 
 /// A runner whose sessions' jobs run unsandboxed (as the conformance lane's do).
-fn plain(root: &Path, slots: u32) -> Runner {
+fn plain(b: &saman::Blocking, root: &Path, slots: u32) -> Runner {
     let r = Runner::default();
     r.open(
+        b,
         root.join("exec"),
         Hooks {
             admission: crate::runners::local::Admission::Fixed(slots),
@@ -1202,8 +1203,8 @@ fn plain(root: &Path, slots: u32) -> Runner {
     r
 }
 
-fn one_slot(root: &Path) -> Runner {
-    plain(root, 1)
+fn one_slot(b: &saman::Blocking, root: &Path) -> Runner {
+    plain(b, root, 1)
 }
 
 /// An agent's job, in the folder D.
@@ -1836,6 +1837,7 @@ fn a_refused_check_names_the_fix() {
 /// A job the last hub left running here: its row in the job store (running here, its process PID started at
 /// START_TIME, its relay's sidecar RELAY) and its folder. The store is ROOT's `runtime.db`, closed again.
 fn left_running(
+    b: &saman::Blocking,
     root: &Path,
     id: &str,
     relay: Option<&str>,
@@ -1843,7 +1845,7 @@ fn left_running(
     pid: i32,
     start_time: u64,
 ) {
-    left_starting(root, id, &[])
+    left_starting(b, root, id, &[])
         .launched_on_owner(
             id,
             crate::runners::job::Proc {
@@ -1862,15 +1864,23 @@ fn left_running(
 /// A server the last hub placed here and stopped before it kept the server's process (between the launch and its
 /// record): its row in the job store is `Starting` here, with KEYS, and it has its folder. The queue over ROOT's store,
 /// to go on with.
-fn left_starting(root: &Path, id: &str, keys: &[&str]) -> crate::runners::queue::TestQueue {
+fn left_starting(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+    keys: &[&str],
+) -> crate::runners::queue::TestQueue {
     let exec = root.join("exec");
     std::fs::create_dir_all(exec.join(id)).unwrap();
-    let (q, _links) = Queue::for_test(QueueCfg {
-        hub_id: "hub".into(),
-        exec_root: exec.clone(),
-        local: LocalRunner::new(Admission::Fixed(1), &exec),
-        store: root.join("jobs.db"),
-    });
+    let (q, _links) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: "hub".into(),
+            exec_root: exec.clone(),
+            local: LocalRunner::new(Admission::Fixed(1), &exec),
+            store: root.join("jobs.db"),
+        },
+    );
     let mut s = spec(
         Starter::User,
         Path::new("/"),
@@ -2787,9 +2797,10 @@ fn without_a_reader_an_ended_job_is_busy_nowhere() {
 }
 
 /// A hub whose jobs' slices are SLICE (a fixture cgroup folder; none: unreadable).
-fn guard_open(root: &Path, slice: Option<PathBuf>) -> Runner {
+fn guard_open(b: &saman::Blocking, root: &Path, slice: Option<PathBuf>) -> Runner {
     let r = Runner::default();
     r.open(
+        b,
         root.join("exec"),
         Hooks {
             guard_slice: Some(Arc::new(move |_| slice.clone())),
@@ -2901,6 +2912,7 @@ fn paced_guard(b2: &saman::Blocking, root: &Path, more_output: bool) -> Runner {
     let slice = idle_slice(b2, root);
     let exec = root.join("exec");
     r.open(
+        b2,
         exec.clone(),
         Hooks {
             guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),

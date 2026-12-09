@@ -274,36 +274,40 @@ fn no_owner_thread_leaks() {
 // raced the old writer.
 #[test]
 fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_the_next_open() {
-    let rt = saman::Executor::new(2).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _out) = owned(&rt, dir.path(), false);
-    let gate = q.tick_gate();
-    let base = gate.ticks();
-    gate.hold();
-    q.tick_soon();
-    assert!(
-        reached("the owner's tick holds", || gate.ticks() == base + 1),
-        "the owner took the tick"
-    );
-    let cfg = || QueueCfg {
-        hub_id: "h".into(),
-        exec_root: dir.path().to_path_buf(),
-        local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
-        store: dir.path().join("jobs.db"),
-    };
-    // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
-    let weak = Arc::downgrade(&q);
-    let refused = Queue::open(cfg());
-    assert!(weak.upgrade().is_some(), "the owner holds the queue");
-    assert_eq!(
-        refused.err().map(|e| e.kind()),
-        Some(villa::Kind::Unavailable),
-        "a second queue on a file whose writer lives is refused (the lease), every time"
-    );
-    gate.release();
-    let ended = q.end().expect("the stop gave the file's end");
-    let (next, _rx) = Queue::open_after(cfg(), &ended).expect("the next queue opens with the end");
-    assert!(next.end().is_some());
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(&rt, dir.path(), false);
+        let gate = q.tick_gate();
+        let base = gate.ticks();
+        gate.hold();
+        q.tick_soon();
+        assert!(
+            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            "the owner took the tick"
+        );
+        let cfg = || QueueCfg {
+            hub_id: "h".into(),
+            exec_root: dir.path().to_path_buf(),
+            local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
+            store: dir.path().join("jobs.db"),
+        };
+        // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
+        let weak = Arc::downgrade(&q);
+        let refused = Queue::open(b, cfg());
+        assert!(weak.upgrade().is_some(), "the owner holds the queue");
+        assert_eq!(
+            refused.err().map(|e| e.kind()),
+            Some(villa::Kind::Unavailable),
+            "a second queue on a file whose writer lives is refused (the lease), every time"
+        );
+        gate.release();
+        let ended = q.end().expect("the stop gave the file's end");
+        let (next, _rx) =
+            Queue::open_after(b, cfg(), &ended).expect("the next queue opens with the end");
+        assert!(next.end().is_some());
+    })
+    .unwrap();
 }
 
 // a handle dropped without `end` is a leak: it panics in tests with the queue's name, and never blocks (the owner is
@@ -311,28 +315,40 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
 #[test]
 #[should_panic(expected = "was dropped without `end()`")]
 fn a_queue_owner_dropped_without_end_panics() {
-    let dir = tempfile::tempdir().unwrap();
-    let (owner, _rx) = Queue::open(QueueCfg {
-        hub_id: "dropped".into(),
-        exec_root: dir.path().to_path_buf(),
-        local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
-        store: dir.path().join("jobs.db"),
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (owner, _rx) = Queue::open(
+            b,
+            QueueCfg {
+                hub_id: "dropped".into(),
+                exec_root: dir.path().to_path_buf(),
+                local: LocalRunner::new(
+                    super::super::super::local::Admission::Fixed(1),
+                    dir.path(),
+                ),
+                store: dir.path().join("jobs.db"),
+            },
+        )
+        .unwrap();
+        drop(owner);
     })
     .unwrap();
-    drop(owner);
 }
 
 // a store's end is for its own file: `open_after` with the end of another file is refused
 #[test]
 fn an_end_of_another_file_does_not_open_this_one() {
-    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut first = jb::Store::open_writer(&a.path().join("jobs.db")).unwrap();
-    assert!(first.ended().is_none(), "a writer that runs has no end");
-    first.close(jb::CLOSE_BOUND);
-    let ended = first.ended().expect("a joined writer has its end");
-    let refused = jb::Store::open_writer_after(&b.path().join("jobs.db"), &ended);
-    assert_eq!(refused.err().map(|e| e.kind()), Some(villa::Kind::Conflict));
-    assert!(jb::Store::open_writer_after(&a.path().join("jobs.db"), &ended).is_ok());
+    saman::entry(|b2| {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut first = jb::Store::open_writer(b2, &a.path().join("jobs.db")).unwrap();
+        assert!(first.ended().is_none(), "a writer that runs has no end");
+        first.close(jb::CLOSE_BOUND);
+        let ended = first.ended().expect("a joined writer has its end");
+        let refused = jb::Store::open_writer_after(b2, &b.path().join("jobs.db"), &ended);
+        assert_eq!(refused.err().map(|e| e.kind()), Some(villa::Kind::Conflict));
+        assert!(jb::Store::open_writer_after(b2, &a.path().join("jobs.db"), &ended).is_ok());
+    })
+    .unwrap();
 }
 
 // the stop joins the file thread too: the queue's `queue-files` thread is not left to end by itself
@@ -994,9 +1010,9 @@ struct Run {
 }
 
 impl Run {
-    fn new() -> Run {
+    fn new(b: &saman::Blocking) -> Run {
         let dir = tempfile::tempdir().unwrap();
-        let (q, rx) = test_queue(dir.path(), None, false);
+        let (q, rx) = test_queue(b, dir.path(), None, false);
         // the limit on rebuilds is not this property's concern
         q.rebuilds_up_to(1000);
         let out = q.take_out();
@@ -1061,7 +1077,7 @@ impl Run {
         );
     }
 
-    fn step(&mut self, op: &Op) {
+    fn step(&mut self, b2: &saman::Blocking, op: &Op) {
         match op {
             Op::Submit(i) => {
                 let id = IDS[*i];
@@ -1079,9 +1095,9 @@ impl Run {
             Op::Restart => {
                 let here = self.here();
                 let alive: std::collections::HashSet<String> = here.iter().cloned().collect();
-                self.q.restart_on_owner(alive.clone(), self.now);
+                self.q.restart_on_owner(b2, alive.clone(), self.now);
                 let once = self.snapshot();
-                self.q.restart_on_owner(alive, self.now);
+                self.q.restart_on_owner(b2, alive, self.now);
                 assert_eq!(self.snapshot(), once, "a second restart changes nothing");
                 for id in &here {
                     assert!(
@@ -1235,7 +1251,7 @@ fn concurrent_senders_are_each_answered_and_the_state_holds() {
         .map(|id| {
             let (q, id) = (q.clone(), id.clone());
             rt.spawn("test:stop", async move {
-                q.ask_owner(move |b, q, st| q.stop_in(st, &id, "t", 200).map(|_| ()))
+                q.ask_owner(move |b, q, st| q.stop_in(b, st, &id, "t", 200).map(|_| ()))
                     .await
             })
         })
@@ -1254,8 +1270,8 @@ fn concurrent_senders_are_each_answered_and_the_state_holds() {
     let ended = rt.block_on(q.ask_owner(|b, q, st| {
         for id in (0..8).map(|n| format!("c{n}")) {
             if q.job_in(st, &id).is_some_and(|j| j.phase.here()) {
-                q.ended_in(st, &id, Exited::new(forseti::Verdict::Pass, 1.0), 201);
-                q.release_in(st, &id);
+                q.ended_in(b, st, &id, Exited::new(forseti::Verdict::Pass, 1.0), 201);
+                q.release_in(b, st, &id);
             }
         }
         st.store.live_all().len()

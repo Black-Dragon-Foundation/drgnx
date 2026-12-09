@@ -69,7 +69,7 @@ impl Queue {
     pub fn tick(&self, now: u64) -> Ticked {
         self.hand(move |b, q, st| {
             q.take_check_ends_in(st);
-            st.handle(q, Msg::Tick, now)
+            st.handle(b, q, Msg::Tick, now)
         })
     }
 
@@ -84,7 +84,7 @@ impl Queue {
     /// until a restore (a hand-fed queue that was never restored would wait for it for ever).
     pub fn try_on_link(&self, ev: LinkEvent, now: u64) -> villa::Result<Vec<Outcome>> {
         self.hand(move |b, q, st| {
-            let out = st.handle(q, Msg::Link(Box::new(ev)), now).outcomes;
+            let out = st.handle(b, q, Msg::Link(Box::new(ev)), now).outcomes;
             q.heard.notify_waiters();
             if st.answer_held {
                 return Err(villa::Error::new(villa::Kind::Conflict, NOT_RESTORED));
@@ -99,7 +99,7 @@ impl Queue {
     }
 
     pub fn submit_on_owner(&self, s: Submit, now: u64) {
-        self.hand(move |b, q, st| q.submit_in(st, s, now))
+        self.hand(move |b, q, st| q.submit_in(b, st, s, now))
     }
 
     pub fn adopt_on_owner(&self, id: &str, own: Priority, now: u64) {
@@ -108,22 +108,22 @@ impl Queue {
     }
 
     pub fn serve_on_owner(&self, s: Submit, now: u64) -> villa::Result<()> {
-        self.hand(move |b, q, st| q.serve_in(st, s, now))
+        self.hand(move |b, q, st| q.serve_in(b, st, s, now))
     }
 
     pub fn ended_on_owner(&self, id: &str, e: Exited, now: u64) -> Option<End> {
         let id = id.to_string();
-        self.hand(move |b, q, st| q.ended_in(st, &id, e, now))
+        self.hand(move |b, q, st| q.ended_in(b, st, &id, e, now))
     }
 
     pub fn release_on_owner(&self, id: &str) {
         let id = id.to_string();
-        self.hand(move |b, q, st| q.release_in(st, &id))
+        self.hand(move |b, q, st| q.release_in(b, st, &id))
     }
 
     pub fn stop_on_owner(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
         let (id, by) = (id.to_string(), by.to_string());
-        self.hand(move |b, q, st| q.stop_in(st, &id, &by, now))
+        self.hand(move |b, q, st| q.stop_in(b, st, &id, &by, now))
     }
 
     pub fn cloud_gone_on_owner(&self, b: &saman::Blocking, runner: &str, now: u64) -> Vec<Outcome> {
@@ -221,7 +221,7 @@ impl Queue {
 
     pub fn set_session_on_owner(&self, name: &str, session: Session) -> bool {
         let name = name.to_string();
-        self.hand(move |b, q, st| q.set_session_in(st, &name, session))
+        self.hand(move |b, q, st| q.set_session_in(b, st, &name, session))
     }
 
     pub fn set_features_on_owner(&self, name: &str, features: Vec<String>) {
@@ -246,7 +246,7 @@ impl Queue {
 
     pub fn remove_runner_on_owner(&self, name: &str) -> villa::Result<()> {
         let name = name.to_string();
-        self.hand(move |b, q, st| q.remove_runner_in(st, &name))
+        self.hand(move |b, q, st| q.remove_runner_in(b, st, &name))
     }
 
     pub fn check_now_on_owner(&self, name: &str) {
@@ -565,6 +565,6 @@ impl Queue {
         now: u64,
     ) {
         let (id, runner) = (id.to_string(), runner.to_string());
-        self.hand(move |b, q, st| q.ended_on_runner_in(st, &id, &runner, verdict, failure, now))
+        self.hand(move |b, q, st| q.ended_on_runner_in(b, st, &id, &runner, verdict, failure, now))
     }
 }

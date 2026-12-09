@@ -511,7 +511,7 @@ impl Queue {
     /// Runner NAME on a new SESSION; false when no runner of that name is known.
     pub async fn set_session(&self, name: &str, session: Session) -> villa::Result<bool> {
         let name = name.to_string();
-        self.ask_owner(move |b, q, st| q.set_session_in(st, &name, session))
+        self.ask_owner(move |b, q, st| q.set_session_in(b, st, &name, session))
             .await
     }
 
@@ -544,7 +544,7 @@ impl Queue {
     /// Runner NAME forgotten. Refused, with the reason, while a job is on it.
     pub async fn remove_runner(&self, name: &str) -> villa::Result<()> {
         let name = name.to_string();
-        self.ask_owner(move |b, q, st| q.remove_runner_in(st, &name))
+        self.ask_owner(move |b, q, st| q.remove_runner_in(b, st, &name))
             .await?
     }
 
@@ -613,14 +613,14 @@ impl Queue {
 
     /// The user's server S enters the job store running here at NOW.
     pub async fn serve(&self, s: Submit, now: u64) -> villa::Result<()> {
-        self.ask_owner(move |b, q, st| q.serve_in(st, s, now))
+        self.ask_owner(move |b, q, st| q.serve_in(b, st, s, now))
             .await?
     }
 
     /// Job ID's attempt here ended as E says.
     pub async fn ended(&self, id: &str, e: Exited, now: u64) -> villa::Result<Option<End>> {
         let id = id.to_string();
-        self.ask_owner(move |b, q, st| q.ended_in(st, &id, e, now))
+        self.ask_owner(move |b, q, st| q.ended_in(b, st, &id, e, now))
             .await
     }
 
@@ -648,13 +648,14 @@ impl Queue {
     /// Job ID's process here exited, or it never started: its room goes.
     pub async fn release(&self, id: &str) -> villa::Result<()> {
         let id = id.to_string();
-        self.ask_owner(move |b, q, st| q.release_in(st, &id)).await
+        self.ask_owner(move |b, q, st| q.release_in(b, st, &id))
+            .await
     }
 
     /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after.
     pub async fn stop(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
         let (id, by) = (id.to_string(), by.to_string());
-        self.ask_owner(move |b, q, st| q.stop_in(st, &id, &by, now))
+        self.ask_owner(move |b, q, st| q.stop_in(b, st, &id, &by, now))
             .await?
     }
 
@@ -704,7 +705,7 @@ impl Queue {
     /// The user's Restart of job ID, which runs on a runner, on TO.
     pub async fn restart_on(&self, id: &str, to: Machine, now: u64) -> villa::Result<Vec<Outcome>> {
         let id = id.to_string();
-        self.ask_owner(move |b, q, st| q.restart_on_in(st, &id, to, now))
+        self.ask_owner(move |b, q, st| q.restart_on_in(b, st, &id, to, now))
             .await?
     }
 

@@ -66,8 +66,11 @@ async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec
 }
 
 /// A queue whose local slot is busy, so a job goes to runner `r1`, which is heard, ready and idle.
-fn one_runner(dir: &std::path::Path) -> (TestQueue, Heard, tokio::io::DuplexStream) {
-    let (q, _rx) = test_queue(dir, None, true);
+fn one_runner(
+    b: &saman::Blocking,
+    dir: &std::path::Path,
+) -> (TestQueue, Heard, tokio::io::DuplexStream) {
+    let (q, _rx) = test_queue(b, dir, None, true);
     let (heard, answer) = add_heard(&q, "r1");
     hello(&q, "r1", true, 100);
     ready(&q, "r1", 8000, &[], &[], 100);
@@ -87,7 +90,7 @@ fn an_effect_made_in_a_turn_waits_for_that_turns_batch() {
         let hold = q.pause_writer();
         let acked = q.writer_acked();
         q.tell_owner(|b, q, st| {
-            st.handle(q, Msg::Tick, 100);
+            st.handle(b, q, Msg::Tick, 100);
         });
         // a read after the tick: the owner has taken the tick before it answers
         q.job_on_owner("xa");
@@ -141,7 +144,7 @@ fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
         q.submit_on_owner(job("xa", Priority::P4, 100), 100);
         let hold = q.pause_writer();
         q.tell_owner(|b, q, st| {
-            st.handle(q, Msg::Tick, 100);
+            st.handle(b, q, Msg::Tick, 100);
         });
         q.job_on_owner("xa");
         assert!(q.writer_seq() > q.writer_acked(), "the decision is queued");
@@ -187,7 +190,7 @@ fn no_effect_runs_before_its_ack() {
         // a stop: a cancel frame, and the ask's answer
         let q2 = q.clone();
         let mut stop = Box::pin(async move {
-            q2.ask_owner(|b, q, st| q.stop_in(st, "xa", "user", 101))
+            q2.ask_owner(|b, q, st| q.stop_in(b, st, "xa", "user", 101))
                 .await
         });
         assert!(
@@ -306,7 +309,7 @@ fn a_job_is_starting_until_its_offer_is_out() {
         q.settle();
         let hold = q.pause_writer();
         q.tell_owner(|b, q, st| {
-            st.handle(q, Msg::Tick, T0);
+            st.handle(b, q, Msg::Tick, T0);
         });
         let phase = q.job_on_owner("xo").expect("the job").phase;
         assert!(
@@ -342,7 +345,7 @@ fn a_file_effect_runs_only_after_its_ack() {
         let (ran, did) = std::sync::mpsc::channel::<()>();
         let (back, came) = std::sync::mpsc::channel::<u64>();
         q.tell_owner(move |b, q, st| {
-            q.submit_in(st, job("xe", Priority::P4, T0), T0);
+            q.submit_in(b, st, job("xe", Priority::P4, T0), T0);
             Queue::file_effect(
                 st,
                 "a test's file work",
@@ -385,7 +388,7 @@ fn notices(q: &Queue) -> Arc<std::sync::Mutex<Vec<Value>>> {
 /// Job ID entered at T0 on the owner, and its batch sent (a read is the owner's next turn).
 fn entered(q: &Queue, id: &str) {
     let i = id.to_string();
-    q.tell_owner(move |b, q, st| q.submit_in(st, job(&i, Priority::P4, T0), T0));
+    q.tell_owner(move |b, q, st| q.submit_in(b, st, job(&i, Priority::P4, T0), T0));
     q.job_on_owner(id);
 }
 
@@ -403,7 +406,7 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         // the tick writes the wait: an answer would wait for the held writer, so the tick tells what it started
         let (tx, rx) = std::sync::mpsc::channel();
         q.tell_owner(move |b, q, st| {
-            let t = st.handle(q, Msg::Tick, T0);
+            let t = st.handle(b, q, Msg::Tick, T0);
             saman::delivered(tx.send(t.starts), "the tick's starts");
         });
         let starts = rx
@@ -418,7 +421,7 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         );
         hold.release();
         q.settle();
-        let t = q.hand(|b, q, st| st.handle(q, Msg::Tick, T0));
+        let t = q.hand(|b, q, st| st.handle(b, q, Msg::Tick, T0));
         assert_eq!(t.starts, vec!["xs".to_string()], "placed once it caught up");
     })
 }
@@ -434,7 +437,7 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
         let hold = q.pause_writer();
         let q2 = q.clone();
         let mut ask = Box::pin(async move {
-            q2.ask_owner(|b, q, st| q.submit_in(st, job("xt", Priority::P4, T0), T0))
+            q2.ask_owner(|b, q, st| q.submit_in(b, st, job("xt", Priority::P4, T0), T0))
                 .await
         });
         assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
@@ -476,7 +479,7 @@ fn a_blocking_ask_past_its_bound_gets_store_too_slow() {
         })
         .unwrap();
         let err = q
-            .setup_ask_blocking(|b, q, st| q.submit_in(st, job("xu", Priority::P4, T0), T0))
+            .setup_ask_blocking(|b, q, st| q.submit_in(b, st, job("xu", Priority::P4, T0), T0))
             .expect_err("past its bound");
         drop(stop);
         assert!(moving.join().is_ok());
@@ -524,47 +527,51 @@ fn forced_end_heard(q: &Queue) -> std::sync::mpsc::Receiver<jb::WriterState> {
 // hub's lock go): no second writer opens while it lives, and the next one opens once it ended, with the job written.
 #[test]
 fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
-    let (clock, _on) = clock();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    let forced = forced_end_heard(&q);
-    q.submit_on_owner(job("xs", Priority::P4, T0), T0);
-    let hold = q.pause_writer();
-    let (stop, moving) = moving_clock(&clock);
-    let (tx, done) = std::sync::mpsc::channel::<()>();
-    let stopper = saman::spawn_thread("test-stop", move || {
-        drop(q.end());
-        saman::delivered(tx.send(()), "test stop");
+    saman::entry(|b| {
+        let (clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        let forced = forced_end_heard(&q);
+        q.submit_on_owner(job("xs", Priority::P4, T0), T0);
+        let hold = q.pause_writer();
+        let (stop, moving) = moving_clock(&clock);
+        let (tx, done) = std::sync::mpsc::channel::<()>();
+        let stopper = saman::spawn_thread("test-stop", move |_b| {
+            drop(q.end());
+            saman::delivered(tx.send(()), "test stop");
+        })
+        .unwrap();
+        let state = forced
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the forced end is asked for");
+        assert!(
+            matches!(
+                state,
+                jb::WriterState::Stuck {
+                    call: jb::WriterCall::Held,
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+        assert!(done.try_recv().is_err(), "the owner waits for its writer");
+        assert!(
+            jb::Store::open_writer(b, &dir.path().join("jobs.db")).is_err(),
+            "no second writer while the stuck one lives"
+        );
+        hold.release();
+        assert!(
+            done.recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok(),
+            "the owner ends once its writer ended"
+        );
+        drop(stop);
+        assert!(moving.join().is_ok() && stopper.join().is_ok());
+        let next =
+            jb::Store::open_writer(b, &dir.path().join("jobs.db")).expect("the next writer opens");
+        assert!(next.get("xs").is_some(), "the job is on the file");
     })
     .unwrap();
-    let state = forced
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the forced end is asked for");
-    assert!(
-        matches!(
-            state,
-            jb::WriterState::Stuck {
-                call: jb::WriterCall::Held,
-                ..
-            }
-        ),
-        "{state:?}"
-    );
-    assert!(done.try_recv().is_err(), "the owner waits for its writer");
-    assert!(
-        jb::Store::open_writer(&dir.path().join("jobs.db")).is_err(),
-        "no second writer while the stuck one lives"
-    );
-    hold.release();
-    assert!(
-        done.recv_timeout(std::time::Duration::from_secs(10))
-            .is_ok(),
-        "the owner ends once its writer ended"
-    );
-    drop(stop);
-    assert!(moving.join().is_ok() && stopper.join().is_ok());
-    let next = jb::Store::open_writer(&dir.path().join("jobs.db")).expect("the next writer opens");
-    assert!(next.get("xs").is_some(), "the job is on the file");
 }
 
 // [D] pure: a panic in a message with the job store's writer stuck past the close's bound: no rebuild in this process.
@@ -572,38 +579,41 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
 // ask is refused: the next start rebuilds from the store.
 #[test]
 fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
-    let (clock, _on) = clock();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    let forced = forced_end_heard(&q);
-    let generation = q.generation();
-    let hold = q.pause_writer();
-    let (stop, moving) = moving_clock(&clock);
-    let asked = saman::block_on_current(q.ask_owner(|b, _, _| -> u64 {
-        panic!("a test's panic in a message");
-    }));
-    assert!(asked.is_err(), "the panic's asker gets an error");
-    let state = forced
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the forced end is asked for");
-    assert!(
-        matches!(
-            state,
-            jb::WriterState::Stuck {
-                call: jb::WriterCall::Held,
-                ..
-            }
-        ),
-        "{state:?}"
-    );
-    hold.release();
-    drop(stop);
-    assert!(moving.join().is_ok());
-    assert!(
-        saman::block_on_current(q.ask_owner(|b, _, st| st.store.seq())).is_err(),
-        "no rebuilt state answers"
-    );
-    assert_eq!(q.generation(), generation, "nothing was rebuilt");
+    saman::entry(|b2| {
+        let (clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(b2, dir.path(), None, false);
+        let forced = forced_end_heard(&q);
+        let generation = q.generation();
+        let hold = q.pause_writer();
+        let (stop, moving) = moving_clock(&clock);
+        let asked = saman::block_on_current(q.ask_owner(|b, _, _| -> u64 {
+            panic!("a test's panic in a message");
+        }));
+        assert!(asked.is_err(), "the panic's asker gets an error");
+        let state = forced
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the forced end is asked for");
+        assert!(
+            matches!(
+                state,
+                jb::WriterState::Stuck {
+                    call: jb::WriterCall::Held,
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+        hold.release();
+        drop(stop);
+        assert!(moving.join().is_ok());
+        assert!(
+            saman::block_on_current(q.ask_owner(|b, _, st| st.store.seq())).is_err(),
+            "no rebuilt state answers"
+        );
+        assert_eq!(q.generation(), generation, "nothing was rebuilt");
+    })
+    .unwrap();
 }
 
 // [D] pure (M12): a writer with no ack past the stall bound while a batch waits is reported once per episode, with a
@@ -652,7 +662,7 @@ fn the_ack_reaches_a_full_mailbox() {
         let hold = q.pause_writer();
         let q2 = q.clone();
         let mut sub = Box::pin(async move {
-            q2.ask_owner(|b, q, st| q.submit_in(st, job("xf", Priority::P4, T0), T0))
+            q2.ask_owner(|b, q, st| q.submit_in(b, st, job("xf", Priority::P4, T0), T0))
                 .await
         });
         assert!(polled(&mut sub).is_none());
@@ -761,7 +771,7 @@ fn what_the_job_layer_gets_waits_for_the_ack() {
         // the tick is asked for after the job entered: a tick that came first would find nothing to start
         // the owner's own tick reads the test's clock: the job and the machine are at its time
         q.tell_owner(move |b, q, st| {
-            q.submit_in(st, job("xl", Priority::P4, T0), T0);
+            q.submit_in(b, st, job("xl", Priority::P4, T0), T0);
             q.tick_soon();
         });
         q.job_on_owner("xl");
