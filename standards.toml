@@ -768,6 +768,19 @@ migrations = ["crates/hub/muninn/src/search/history/store.rs"]
 version = "the branch tip's commit"
 restart = "rebuilt from git when the tip moved"
 
+# search.db: what the user decided about Hrafn (consents, install rows, server pins), kept across an update that makes
+# runtime.db again
+[[store]]
+name = "search-kept"
+owner = "muninn"
+class = "source"
+db = "search.db"
+tables = ["kept"]
+writers = ["crates/hub/muninn/src/search/kept.rs"]
+migrations = ["crates/hub/muninn/src/search/kept.rs"]
+version = "the row's own body"
+restart = "read from the file; an install row of an earlier run that was cut off ends as failed at start"
+
 # Raw graph writes (`entity::create`, `link::add`, `EntityNew`): only the graph and norn's typed writers make them
 [raw_graph]
 writers = ["crates/hub/urdr/", "crates/hub/norn/"]

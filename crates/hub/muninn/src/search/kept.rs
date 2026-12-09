@@ -1,40 +1,234 @@
-//! STUB (red run): the kept facts live in `runtime.db`'s `kv`, as before; the real store replaces this.
+//! `<state>/hub/search.db`: what the user decided about Hrafn, and what was installed because of it. A source store: an
+//! update moves the file forward and never makes it again (`runtime.db`, a live store, is made again by an update that
+//! changes its schema, and so lost these rows).
+//!
+//! One table, `kept(kind, name, body)`, with these kinds:
+//!
+//! - `consent`: the user's consent to download (`model`: the built-in model's, `engine`: the local engine's GGUF and
+//!   asset); the body is the consent as JSON ([`super::download::Consent`]);
+//! - `install`: a model's install row (`name` is the model), as JSON ([`super::install::Install`]);
+//! - `pin`: a vector server's pinned certificate (`name` is the provider), its sha256.
+//!
+//! The one writer of each kind: consent by [`put_consent`] (the consent calls of `search/mod.rs`), the install row by
+//! [`super::install::Installs::apply`] through [`put_install`], the pin by [`put_pin`] and [`del_pin`] (the pin on first
+//! use, and `search/forget-pin`). Every write goes through this module.
+//!
+//! The first hub that opens the file takes over the rows an older hub kept in `runtime.db`'s `kv` ([`open`]).
 
 use std::path::Path;
 
-pub fn spawn(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    vitni::runtime_db::open(hub_dir)
+/// The one table.
+const TABLES: &str = "\
+create table kept(kind text not null, name text not null, body text not null, primary key(kind, name)) without rowid;";
+
+fn create() -> String {
+    TABLES.to_string()
 }
 
+/// `search.db`'s schema chain: a source store (the user's decisions), the number in `meta.schema`.
+pub static SCHEMA: urdr::Schema = urdr::Schema {
+    file: "search.db",
+    place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/search.db"),
+    class: urdr::schema::Class::Source,
+    number: urdr::schema::NumberIn::Meta,
+    base: 1,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::None,
+};
+
+inventory::submit!(urdr::schema::Registered(&SCHEMA));
+
+/// Open (or make) `search.db` in HUB_DIR on its own store thread, then take over what an older hub kept in RUNTIME's
+/// `kv` (once: only a file that holds no row takes it).
 pub async fn open(
     hub_dir: &Path,
-    _runtime: &urdr::Handle,
+    runtime: &urdr::Handle,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    spawn(hub_dir)
+    let (store, kept) = spawn(hub_dir)?;
+    carry_over(runtime, &kept).await?;
+    Ok((store, kept))
 }
 
+/// `search.db` in HUB_DIR on its own store thread (0600, WAL, every commit synced: a user's decision), made or moved
+/// forward by its schema; nothing moved in from `runtime.db` ([`open`] does that).
+pub fn spawn(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    let path = hub_dir.join("search.db");
+    let spec = urdr::StoreSpec {
+        path: path.clone(),
+        mode: urdr::Mode::ReadWrite {
+            file_mode: 0o600,
+            synchronous_full: true,
+        },
+        schema: Some(&SCHEMA),
+    };
+    urdr::Store::spawn(spec).map_err(|e| match e {
+        urdr::Error::Busy { .. } => {
+            villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
+        }
+        e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
+    })
+}
+
+/// A test's `search.db` in DIR, beside a `runtime.db` that holds nothing to move.
+#[cfg(test)]
+pub(crate) async fn open_test(dir: &Path) -> (urdr::Store, urdr::Handle) {
+    let (_runtime, handle) = crate::runtime_db::open(dir).unwrap();
+    open(dir, &handle).await.unwrap()
+}
+
+/// The rows an older hub kept in `runtime.db`'s `kv`, by key: `(kind, name)` of the row each becomes.
+fn moved(key: &str) -> Option<(&'static str, String)> {
+    match key {
+        "search.consent" => Some(("consent", "model".into())),
+        "search.consent.engine" => Some(("consent", "engine".into())),
+        _ => key
+            .strip_prefix("search.install.")
+            .map(|m| ("install", m.to_owned()))
+            .or_else(|| {
+                key.strip_prefix("vectors.pin.")
+                    .map(|p| ("pin", p.to_owned()))
+            }),
+    }
+}
+
+/// The move, once: when the store holds no row and RUNTIME's `kv` holds old ones, they go into the store in one
+/// transaction, then out of `kv` (the other keys stay). A crash between the two leaves the old rows in `kv` unread: the
+/// store has rows by then, so they are never taken a second time.
+async fn carry_over(runtime: &urdr::Handle, kept: &urdr::Handle) -> villa::Result<()> {
+    let io = |what: &'static str| move |e: urdr::Error| villa::Error::io(format!("{what}: {e}"));
+    let held: i64 = kept
+        .read(|c| Ok(c.query_row("select count(*) from kept", [], |r| r.get(0))?))
+        .await
+        .map_err(io("search.db does not read"))?;
+    if held > 0 {
+        return Ok(());
+    }
+    let old: Vec<(String, String)> = runtime
+        .read(|c| {
+            let mut st = c.prepare(
+                "select key, value from kv where key in ('search.consent', 'search.consent.engine') \
+                 or key like 'search.install.%' or key like 'vectors.pin.%'",
+            )?;
+            let rows = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .map_err(io("runtime.db's kv does not read"))?;
+    if old.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(&'static str, String, String)> = old
+        .iter()
+        .filter_map(|(k, v)| moved(k).map(|(kind, name)| (kind, name, v.clone())))
+        .collect();
+    kept.write(move |c| {
+        for (kind, name, body) in &rows {
+            c.execute(
+                "insert or replace into kept(kind, name, body) values (?1, ?2, ?3)",
+                (kind, name, body),
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(io("search.db does not take the old rows"))?;
+    // `kv`'s one writer deletes them
+    for (key, _) in &old {
+        crate::gateway::kv_del(runtime, key).await;
+    }
+    Ok(())
+}
+
+async fn get(db: &urdr::Handle, kind: &'static str, name: &str) -> Option<String> {
+    let owned = name.to_owned();
+    let got = db
+        .read(move |c| {
+            match c.query_row(
+                "select body from kept where kind = ?1 and name = ?2",
+                (kind, owned),
+                |r| r.get(0),
+            ) {
+                Ok(v) => Ok(Some(v)),
+                Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        })
+        .await;
+    match got {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(kind, name, "search.db does not read: {e}");
+            None
+        }
+    }
+}
+
+async fn put(db: &urdr::Handle, kind: &'static str, name: &str, body: &str) {
+    let (n, b) = (name.to_owned(), body.to_owned());
+    if let Err(e) = db
+        .write(move |c| {
+            Ok(c.execute(
+                "insert or replace into kept(kind, name, body) values (?1, ?2, ?3)",
+                (kind, n, b),
+            )?)
+        })
+        .await
+    {
+        tracing::warn!(kind, name, "cannot write search.db: {e}");
+    }
+}
+
+/// The consent of KIND (`model` or `engine`) as JSON, if the user gave one.
 pub async fn consent(db: &urdr::Handle, kind: &str) -> Option<String> {
-    crate::gateway::kv_get(db, &format!("kept.consent.{kind}")).await
+    get(db, "consent", kind).await
 }
 
+/// The consent of KIND, kept.
 pub async fn put_consent(db: &urdr::Handle, kind: &str, body: &str) {
-    crate::gateway::kv_set(db, &format!("kept.consent.{kind}"), body).await
+    put(db, "consent", kind, body).await
 }
 
+/// MODEL's install row as JSON.
 pub async fn install(db: &urdr::Handle, model: &str) -> Option<String> {
-    crate::gateway::kv_get(db, &format!("kept.install.{model}")).await
+    get(db, "install", model).await
 }
 
+/// MODEL's install row, kept.
+pub async fn put_install(db: &urdr::Handle, model: &str, body: &str) {
+    put(db, "install", model, body).await
+}
+
+/// PROVIDER's pinned certificate sha256.
 pub async fn pin(db: &urdr::Handle, provider: &str) -> Option<String> {
-    crate::gateway::kv_get(db, &format!("kept.pin.{provider}")).await
+    get(db, "pin", provider).await
 }
 
+/// PROVIDER's pinned certificate sha256, kept.
 pub async fn put_pin(db: &urdr::Handle, provider: &str, sha256: &str) {
-    crate::gateway::kv_set(db, &format!("kept.pin.{provider}"), sha256).await
+    put(db, "pin", provider, sha256).await
 }
 
-pub async fn del_pin(_db: &urdr::Handle, _provider: &str) -> bool {
-    false
+/// PROVIDER's pin forgotten: whether it was there.
+pub async fn del_pin(db: &urdr::Handle, provider: &str) -> bool {
+    let p = provider.to_owned();
+    match db
+        .write(move |c| Ok(c.execute("delete from kept where kind = 'pin' and name = ?1", [p])?))
+        .await
+    {
+        Ok(n) => n > 0,
+        Err(e) => {
+            tracing::warn!(provider, "cannot write search.db: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod schema_chain {
+    urdr::schema_tests!(super::SCHEMA);
 }
 
 #[cfg(test)]
@@ -75,6 +269,13 @@ mod tests {
         (runtime, kept)
     }
 
+    /// The hub's end of the two stores: both threads joined, so the next start finds no thread on either file (a dropped
+    /// store only queues its stop).
+    fn stop(runtime: (urdr::Store, urdr::Handle), kept: urdr::Store) {
+        runtime.0.shutdown();
+        kept.shutdown();
+    }
+
     /// An update that changes runtime.db's schema makes the file again, empty. The engine's consent and the install row
     /// of its GGUF are not in that file: the engine is installed after it, as before it.
     #[test]
@@ -87,7 +288,7 @@ mod tests {
             eitri::fs::write(&weights, b"w").unwrap();
             let consent = consent_of(gguf.id, 7);
             {
-                let (_runtime, (_store, kept)) = start(hub).await;
+                let (runtime, (store, kept)) = start(hub).await;
                 store_engine_consent(&kept, &consent).await;
                 let installs = Installs::new(kept.clone());
                 installs
@@ -104,6 +305,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
+                stop(runtime, store);
             }
             rebuild_runtime_db(hub);
             let (_runtime, (_store, kept)) = start(hub).await;
@@ -125,9 +327,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let consent = consent_of("m", 302);
             {
-                let (_runtime, (_store, kept)) = start(dir.path()).await;
+                let (runtime, (store, kept)) = start(dir.path()).await;
                 assert_eq!(stored_consent(&kept).await, None);
                 store_consent(&kept, &consent).await;
+                stop(runtime, store);
             }
             rebuild_runtime_db(dir.path());
             let (_runtime, (_store, kept)) = start(dir.path()).await;
@@ -141,9 +344,10 @@ mod tests {
         run(async {
             let dir = tempfile::tempdir().unwrap();
             {
-                let (_runtime, (_store, kept)) = start(dir.path()).await;
+                let (runtime, (store, kept)) = start(dir.path()).await;
                 put_pin(&kept, "desk", "ab12").await;
                 put_pin(&kept, "team", "cd34").await;
+                stop(runtime, store);
             }
             rebuild_runtime_db(dir.path());
             let (_runtime, (_store, kept)) = start(dir.path()).await;

@@ -255,6 +255,18 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
+    // Hrafn's kept decisions (the consents, the install rows, the server pins): a source store beside runtime.db, which
+    // an update that changes its schema makes again; the first start takes the rows runtime.db's `kv` held
+    let (kept_store, kept) = match crate::search::kept::open(&hub_dir, &runtime).await {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::error!("cannot start: {e}");
+            drop(listener);
+            remove_all(&agent_paths);
+            remove(&socket, &cap_path);
+            return Exit::CannotStart;
+        }
+    };
     let work_db = match WorkDb::spawn(paths::data_dir(&env).join(urdr::graph::WORK_DB)) {
         Ok(w) => w,
         Err(e) => {
@@ -285,6 +297,10 @@ pub async fn run(args: ServeArgs) -> Exit {
     control.add_drain(control::Drain::new(
         "jobs.db's thread",
         jobs_store.stopper(),
+    ));
+    control.add_drain(control::Drain::new(
+        "search.db's thread",
+        kept_store.stopper(),
     ));
     control.add_drain(control::Drain::new(
         "work.db's writer thread",
@@ -347,7 +363,7 @@ pub async fn run(args: ServeArgs) -> Exit {
             &env,
             d.home.clone(),
             d.config.clone(),
-            runtime.clone(),
+            kept.clone(),
             // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now
             Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(&env))),
         );
@@ -733,6 +749,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
     let (queue, now) = (runtime.clone(), runtime.clone());
     let (jobs_queue, jobs_now) = (jobs.clone(), jobs.clone());
+    let (kept_queue, kept_now) = (kept.clone(), kept.clone());
     stop_threads(
         vec![
             Stopping::start(
@@ -747,6 +764,12 @@ pub async fn run(args: ServeArgs) -> Exit {
                 move || jobs_store.shutdown(),
             )
             .running(move || jobs_now.running()),
+            Stopping::start(
+                "search.db's thread",
+                move || kept_queue.queued(),
+                move || kept_store.shutdown(),
+            )
+            .running(move || kept_now.running()),
             Stopping::start(
                 "work.db's writer thread",
                 move || graph_queue.queued(),
