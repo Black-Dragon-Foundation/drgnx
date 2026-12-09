@@ -20,6 +20,7 @@ pub mod engine_setup;
 pub mod history;
 pub mod host;
 pub mod install;
+pub mod kept;
 pub mod key;
 pub mod manage;
 pub mod packs;
@@ -443,9 +444,6 @@ impl Search {
     }
 }
 
-/// The `kv` key of the consent, in `runtime.db`.
-const KV_CONSENT: &str = "search.consent";
-
 const HOST: &str = "https://huggingface.co";
 
 /// `<cache>/models`.
@@ -467,31 +465,28 @@ pub fn model_base(mirror: Option<&str>) -> villa::Result<Uri> {
     }
 }
 
-/// The consent the user gave, if any.
+/// The consent the user gave, if any (DB is `search.db`'s handle, [`kept`]).
 pub async fn stored_consent(db: &urdr::Handle) -> Option<Consent> {
-    let text = crate::gateway::kv_get(db, KV_CONSENT).await?;
+    let text = kept::consent(db, "model").await?;
     serde_json::from_str(&text).ok()
 }
 
 pub async fn store_consent(db: &urdr::Handle, consent: &Consent) {
     match serde_json::to_string(consent) {
-        Ok(text) => crate::gateway::kv_set(db, KV_CONSENT, &text).await,
+        Ok(text) => kept::put_consent(db, "model", &text).await,
         Err(e) => tracing::warn!("the consent does not encode: {e}"),
     }
 }
 
-/// The `kv` key of the local engine's consent (its GGUF and this machine's asset), in `runtime.db`.
-const KV_ENGINE_CONSENT: &str = "search.consent.engine";
-
-/// The consent the user gave to the engine's download, if any.
+/// The consent the user gave to the engine's download (its GGUF and this machine's asset), if any.
 pub async fn stored_engine_consent(db: &urdr::Handle) -> Option<Consent> {
-    let text = crate::gateway::kv_get(db, KV_ENGINE_CONSENT).await?;
+    let text = kept::consent(db, "engine").await?;
     serde_json::from_str(&text).ok()
 }
 
 pub async fn store_engine_consent(db: &urdr::Handle, consent: &Consent) {
     match serde_json::to_string(consent) {
-        Ok(text) => crate::gateway::kv_set(db, KV_ENGINE_CONSENT, &text).await,
+        Ok(text) => kept::put_consent(db, "engine", &text).await,
         Err(e) => tracing::warn!("the engine's consent does not encode: {e}"),
     }
 }
@@ -628,11 +623,14 @@ mod tests {
                 at: 1.5,
             };
             {
-                let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+                let (store, db) = kept::open_test(dir.path()).await;
                 assert!(stored_consent(&db).await.is_none());
                 store_consent(&db, &consent).await;
+                // the first store ends, thread joined, before the file is opened again: a dropped store only
+                // queues its stop, so its thread could still hold the file when the next open reads it
+                kept::end_test(store).await;
             }
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = kept::open_test(dir.path()).await;
             assert_eq!(stored_consent(&db).await, Some(consent));
         })
     }

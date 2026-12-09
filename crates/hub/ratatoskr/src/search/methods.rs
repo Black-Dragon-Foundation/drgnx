@@ -52,7 +52,8 @@ struct Dirs {
     env: Env,
     home: PathBuf,
     config: PathBuf,
-    runtime: urdr::Handle,
+    /// `search.db`: the user's consents, the install rows and the server pins (`muninn::search::kept`).
+    kept: urdr::Handle,
     /// The state's vector caches, shared by every project and the embed server.
     caches: Arc<super::caches::Caches>,
     /// The parser set holder every project of the hub opens its store with (the hub's one).
@@ -409,18 +410,18 @@ impl Hub {
     }
 
     /// Where things are, once the server knows: ENV for the state and cache folders, HOME and CONFIG for the deny-list,
-    /// RUNTIME for the model consent.
+    /// KEPT (`search.db`) for the consents, the install rows and the server pins.
     pub fn configure(
         &self,
         env: &Env,
         home: PathBuf,
         config: PathBuf,
-        runtime: urdr::Handle,
+        kept: urdr::Handle,
         parsers: Arc<hrafn::chunk::Parsers>,
     ) {
         annall::done(
             self.search
-                .set(Search::new(env, runtime.clone(), parsers.clone())),
+                .set(Search::new(env, kept.clone(), parsers.clone())),
             "methods",
         );
         // the installs' restart story: one an earlier hub run left running has failed (the row's, never the files');
@@ -445,7 +446,7 @@ impl Hub {
                 env: env.clone(),
                 home,
                 config,
-                runtime,
+                kept,
                 parsers,
             }),
             "methods",
@@ -479,7 +480,7 @@ impl Hub {
         };
         let dirs = self.dirs().ok()?;
         let gguf = hrafn_embed::default_gguf();
-        let consented = super::stored_engine_consent(&dirs.runtime)
+        let consented = super::stored_engine_consent(&dirs.kept)
             .await
             .is_some_and(|c| c.model == gguf.id);
         let settings = super::engine_setup::EngineSettings::from_values(
@@ -762,7 +763,7 @@ impl Hub {
         embedders: Vec<Arc<dyn DocEmbedder>>,
         remotes: Vec<(String, String, Option<String>, bool)>,
     ) -> Vec<Arc<dyn super::sources::Source>> {
-        let db = front.gate.runtime_db();
+        let db = self.dirs().ok().map(|d| d.kept.clone());
         let docs = embedders.into_iter().map(|e| {
             Arc::new(super::sources::DocSource::new(e)) as Arc<dyn super::sources::Source>
         });
@@ -770,7 +771,7 @@ impl Hub {
             let pins: Arc<dyn super::remote::Pins> = match &db {
                 Some(db) => Arc::new(super::remote::KvPins {
                     db: db.clone(),
-                    key: super::remote::pin_key(&id),
+                    provider: id.clone(),
                 }),
                 None => Arc::new(super::remote::MemPins::default()),
             };
@@ -2344,12 +2345,9 @@ impl Hub {
     }
 
     /// `search/forget-pin`: the provider's pinned certificate forgotten (the next answer pins anew).
-    async fn forget_pin(&self, front: &Front, p: w::ForgetPinParams) -> Result<bool, Error> {
-        let db = front
-            .gate
-            .runtime_db()
-            .ok_or_else(|| internal("runtime.db is not open"))?;
-        Ok(crate::gateway::kv_del(&db, &super::remote::pin_key(&p.provider)).await)
+    async fn forget_pin(&self, _front: &Front, p: w::ForgetPinParams) -> Result<bool, Error> {
+        let db = self.dirs()?.kept.clone();
+        Ok(super::kept::del_pin(&db, &p.provider).await)
     }
 }
 

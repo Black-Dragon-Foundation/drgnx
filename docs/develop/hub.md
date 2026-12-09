@@ -87,6 +87,10 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
      `jobs.db` is opened right after it, on a store thread of its own: the queue's commits never wait for the
      sessions' and the gateway's. The wait for a file another connection holds (5 s) is `stund`'s clock; a held file
      ends the start with a typed `Busy` (the store named), and no retry follows.
+     `search.db` follows, also on a store thread of its own: Hrafn's kept decisions (the consents, the install rows and the
+     server pins). It is a source store: an update moves it forward and never makes it again, so the rebuild of
+     `runtime.db` above does not take these rows. The first hub that opens it moves in the rows an older hub kept in
+     `runtime.db`'s `kv`.
   6. The process groups `runtime.db` recorded are reaped ([The reaper](#the-reaper): a crashed run's, or the Emacs
      child an older hub ran).
   7. The session sockets whose owners still run are bound again. No child Emacs is
@@ -97,7 +101,7 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   lock is still held. It then closes every connection, after what is queued for each is written (at most 1 s for all
   of them), and the outside bridges' connections `mcp/attach` handed to MCP, so its clients see the end before the hub
   waits on anything that can hang. Last, it stops its store
-  threads (runtime.db's, jobs.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
+  threads (runtime.db's, jobs.db's, search.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
   unless the user ends the wait (a second signal, below), and the wait has no time limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
   requests it still has queued, and for runtime.db's the request it runs now (where it was asked from, how long it has
   run). A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says

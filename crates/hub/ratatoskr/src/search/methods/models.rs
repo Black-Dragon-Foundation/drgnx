@@ -159,7 +159,7 @@ impl Hub {
         {
             return Ok(w::Started { started: false });
         }
-        super::super::store_consent(&dirs.runtime, &consent).await;
+        super::super::store_consent(&dirs.kept, &consent).await;
         let total = download_bytes(spec);
         saman::lock(&self.download).insert(spec.id.to_owned(), Progress { have: 0, total });
         let (progress_state, projects) = (self.download.clone(), self.projects.clone());
@@ -277,7 +277,7 @@ impl Hub {
             bytes: total,
             at: clock::wall_secs(),
         };
-        super::super::store_engine_consent(&dirs.runtime, &consent).await;
+        super::super::store_engine_consent(&dirs.kept, &consent).await;
         let (state, projects) = (self.download.clone(), self.projects.clone());
         let front_weak = self.front.get().cloned();
         let models = super::super::models_root(&dirs.env);
@@ -468,7 +468,7 @@ impl Hub {
                 bytes,
                 at: clock::wall_secs(),
             };
-            super::super::store_engine_consent(&dirs.runtime, &consent).await;
+            super::super::store_engine_consent(&dirs.kept, &consent).await;
         }
         installs
             .apply(

@@ -1785,9 +1785,10 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
 
 - **The download (`muninn/src/search/`).** `download` fetches exactly a table row's files into `<cache>/models`, from
   `drgnx-search-model-mirror` or the Hugging Face host at `{base}/{repo}/resolve/{revision}/{file}`, and only with a `Consent`
-  whose model and bytes match; the consent is kept in `runtime.db`'s `kv` (`search.consent`).
-- **The install (`muninn/src/search/install.rs`).** Each model's install is one row of that `kv`
-  (`search.install.<model>`: `Installing{started, run, by: download | import} | Installed{sha, assets} |
+  whose model and bytes match; the consent is kept in `search.db` (`muninn/src/search/kept.rs`: a source store, so an
+  update that makes `runtime.db` again never takes it; the first hub that opens `search.db` moves the old `kv` rows in).
+- **The install (`muninn/src/search/install.rs`).** Each model's install is one `install` row of `search.db`
+  (`Installing{started, run, by: download | import} | Installed{sha, assets} |
   Failed{Interrupted | Download | Import} | NotInstalled{FileGone{file}}`), and its one writer is
   `Installs::transition` (the pure `step`), under one lock per model. A `Start` while this run's install runs is
   refused (`Refused::Running`): a second download joins it (`started: false`), an import is refused (not-allowed). The
@@ -1815,7 +1816,7 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   build cannot drive (its reason is kept). `search/engine_pick.rs` chooses (`vendor_picks`), `engine_setup::resolve`
   lists the installed assets' devices and plans the pool. `search/model-download` with `{model:
   "qwen3-embedding-0.6b-q8_0"}` takes one consent whose bytes are the sum of the GGUF and every asset's archive and runtime
-  archive, keeps it in `kv` (`search.consent.engine`) and fetches them: the GGUF from the model host (or the mirror),
+  archive, keeps it in `search.db` (the `engine` consent) and fetches them: the GGUF from the model host (or the mirror),
   the assets from their pinned URLs by the same redirect rules. A consent with another number is refused with each
   file's bytes, the total and the exact command (`ratatoskr search download MODEL --consent-bytes N`); the CLI without
   `--consent-bytes` asks for that list. A wrong sum of an asset keeps its `.part` and says where (the next install

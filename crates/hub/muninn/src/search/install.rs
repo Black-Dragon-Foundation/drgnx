@@ -210,7 +210,7 @@ impl Installs {
 
     /// MODEL's row; none: never asked for.
     pub async fn row(&self, model: &str) -> Option<Install> {
-        let text = crate::gateway::kv_get(&self.db, &key(model)).await?;
+        let text = super::kept::install(&self.db, model).await?;
         serde_json::from_str(&text).ok()
     }
 
@@ -229,7 +229,7 @@ impl Installs {
             && let Some(n) = &next
         {
             match serde_json::to_string(n) {
-                Ok(text) => crate::gateway::kv_set(&self.db, &key(model), &text).await,
+                Ok(text) => super::kept::put_install(&self.db, model, &text).await,
                 Err(e) => tracing::warn!("the install of {model} does not encode: {e}"),
             }
         }
@@ -272,11 +272,6 @@ impl Installs {
             version: serde_json::to_string(&row).unwrap_or_default(),
         })
     }
-}
-
-/// The `kv` key of MODEL's install row.
-fn key(model: &str) -> String {
-    format!("search.install.{model}")
 }
 
 /// Why an import did not install.
@@ -352,7 +347,7 @@ mod tests {
         run(async {
             let dir = tempfile::tempdir().unwrap();
             {
-                let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+                let (store, db) = crate::search::kept::open_test(dir.path()).await;
                 let first = Installs::new(db);
                 assert_eq!(first.row("m").await, None);
                 first.apply("m", Event::Start(By::Download)).await.unwrap();
@@ -367,8 +362,11 @@ mod tests {
                     )
                     .await
                     .unwrap();
+                // joined before the file is opened again (a dropped store only queues its stop)
+                drop(first);
+                crate::search::kept::end_test(store).await;
             }
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let next = Installs::new(db);
             next.apply("o", Event::Start(By::Download)).await.unwrap();
             for _ in 0..2 {
@@ -400,7 +398,7 @@ mod tests {
     fn a_download_before_the_start_story_is_one_install() {
         run(async {
             let dir = tempfile::tempdir().unwrap();
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let i = Installs::new(db);
             i.apply("m", Event::Start(By::Download)).await.unwrap();
             i.at_start(&["m"]).await;
@@ -435,7 +433,7 @@ mod tests {
     fn one_install_at_a_time_per_model() {
         run(async {
             let dir = tempfile::tempdir().unwrap();
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let i = Installs::new(db);
             i.apply("m", Event::Start(By::Download)).await.unwrap();
             assert_eq!(
@@ -463,7 +461,7 @@ mod tests {
     fn a_gone_file_moves_the_row() {
         run(async {
             let dir = tempfile::tempdir().unwrap();
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let i = Installs::new(db);
             let file = dir.path().join("w.bin");
             eitri::fs::write(&file, b"four").unwrap();

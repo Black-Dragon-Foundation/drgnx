@@ -1329,7 +1329,7 @@ async fn rows(db: &urdr::Handle) -> urdr::Result<Vec<(String, Row)>> {
     .await
 }
 
-pub(crate) use vitni::kv::{kv_del, kv_get, kv_set};
+pub(crate) use vitni::kv::{kv_get, kv_set};
 
 /// The engine's events to FRONT's subscribers, until the gateway is gone.
 pub async fn run_events(mut events: mpsc::UnboundedReceiver<GatewayEvent>, front: Arc<Front>) {

@@ -159,6 +159,11 @@ for your GPU, and the total is the sum:
 `ratatoskr doctor` names the build chosen for your machine and why a vendor build was not used (an old driver, no
 `/dev/kfd`, an AMD card outside ROCm's list).
 
+Your consent and the record of what is installed stay across updates. The hub keeps them in their own file, `search.db`
+in its state folder, and an update never makes that file again: it only moves it forward. A hub update does not ask
+you to consent again, and it does not download the model or the engine again. The first hub that has this file takes
+over what an older hub kept in `runtime.db` (your consent, the install records and the pinned server certificates), once.
+
 ## The air-gapped install
 
 On a machine without the network, copy the model's files into a folder (from a machine that downloaded them, or from

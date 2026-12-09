@@ -253,6 +253,18 @@ pub async fn run(args: ServeArgs) -> Exit {
         remove(&socket, &cap_path);
         return Exit::CannotStart;
     }
+    // Hrafn's kept decisions (the consents, the install rows, the server pins): a source store beside runtime.db, which
+    // an update that changes its schema makes again; the first start takes the rows runtime.db's `kv` held
+    let (kept_store, kept) = match crate::search::kept::open(&hub_dir, &runtime).await {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::error!("cannot start: {e}");
+            drop(listener);
+            remove_all(&agent_paths);
+            remove(&socket, &cap_path);
+            return Exit::CannotStart;
+        }
+    };
     let work_db = match WorkDb::spawn(paths::data_dir(&env).join(urdr::graph::WORK_DB)) {
         Ok(w) => w,
         Err(e) => {
@@ -278,9 +290,13 @@ pub async fn run(args: ServeArgs) -> Exit {
     if let Err(e) = reap_recorded(&runtime).await {
         tracing::warn!("{e}");
     }
-    // the forced end drains these two threads (the stores opened after the lock, so they are added now); jobs.db has no
+    // the forced end drains these three threads (the stores opened after the lock, so they are added now); jobs.db has no
     // thread of its own: the runners' queue owner holds its one connection and ends with the queue
     control.add_drain(control::Drain::new("runtime.db's thread", store.stopper()));
+    control.add_drain(control::Drain::new(
+        "search.db's thread",
+        kept_store.stopper(),
+    ));
     control.add_drain(control::Drain::new(
         "work.db's writer thread",
         graph_writer.stopper(),
@@ -340,7 +356,7 @@ pub async fn run(args: ServeArgs) -> Exit {
             &env,
             d.home.clone(),
             d.config.clone(),
-            runtime.clone(),
+            kept.clone(),
             // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now
             Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(&env))),
         );
@@ -727,6 +743,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     let (queue, now) = (runtime.clone(), runtime.clone());
     // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends here
     let runners = front.clone();
+    let (kept_queue, kept_now) = (kept.clone(), kept.clone());
     stop_threads(
         vec![
             Stopping::start(
@@ -740,6 +757,12 @@ pub async fn run(args: ServeArgs) -> Exit {
                 || 0,
                 move || runners.core.exec.shutdown_queue(),
             ),
+            Stopping::start(
+                "search.db's thread",
+                move || kept_queue.queued(),
+                move || kept_store.shutdown(),
+            )
+            .running(move || kept_now.running()),
             Stopping::start(
                 "work.db's writer thread",
                 move || graph_queue.queued(),

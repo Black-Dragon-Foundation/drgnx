@@ -780,6 +780,8 @@ enum InstallEv {
     Restart {
         twice: bool,
     },
+    /// A restart whose update made runtime.db again (a schema change): the install rows must not go with it.
+    Update,
     /// The installed file is deleted, and a reader looks.
     Delete,
     /// The file is put back (by hand: no install).
@@ -794,6 +796,7 @@ fn install_ev() -> impl proptest::strategy::Strategy<Value = InstallEv> {
         proptest::strategy::Just(InstallEv::Done),
         proptest::strategy::Just(InstallEv::Fail),
         proptest::bool::ANY.prop_map(|twice| InstallEv::Restart { twice }),
+        proptest::strategy::Just(InstallEv::Update),
         proptest::strategy::Just(InstallEv::Delete),
         proptest::strategy::Just(InstallEv::PutBack),
     ]
@@ -838,11 +841,35 @@ fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
     ]);
 }
 
+/// Pattern D. An installed model, then an update that makes runtime.db again: the row, and so the install, stay.
+#[test]
+fn an_installed_model_stays_installed_across_an_update_that_rebuilds_runtime_db() {
+    use ratatoskr::search::install::By;
+    run_installs(vec![
+        InstallEv::Start(By::Download),
+        InstallEv::Done,
+        InstallEv::Update,
+        InstallEv::PutBack,
+        InstallEv::Update,
+        InstallEv::Delete,
+    ]);
+}
+
 /// The hub's end for STORE: its thread stopped and joined, so its connection is closed (on a blocking thread, never a
 /// blocking stop on the runtime).
-async fn end(store: urdr::Store) {
-    saman::spawn_blocking("test: runtime.db ends", move || store.shutdown())
-        .await
+async fn end(stores: (urdr::Store, urdr::Store)) {
+    for store in [stores.0, stores.1] {
+        saman::spawn_blocking("test: a store ends", move || store.shutdown())
+            .await
+            .unwrap();
+    }
+}
+
+/// An update that changes runtime.db's schema: the file is left at a number below the chain's base, so the next open,
+/// through the schema manager, backs it up and makes it again, empty.
+fn rebuild_runtime_db(hub: &std::path::Path) {
+    let c = urdr::Connection::open(hub.join("runtime.db")).unwrap();
+    c.execute("update meta set value = '6' where key = 'schema'", [])
         .unwrap();
 }
 
@@ -855,9 +882,11 @@ fn run_installs(evs: Vec<InstallEv>) {
             let file = dir.path().join("weights");
             eitri::fs::write(&file, b"w").unwrap();
             let files = |_: &[String]| vec![(file.clone(), Some(1))];
+            // runtime.db (the hub's recovery state) and the file the installs' rows are in
             let open = || {
-                let (store, db) = vitni::runtime_db::open(dir.path()).unwrap();
-                (store, Installs::new(db))
+                let (runtime, _) = vitni::runtime_db::open(dir.path()).unwrap();
+                let (kept, db) = ratatoskr::search::kept::spawn(dir.path()).unwrap();
+                ((runtime, kept), Installs::new(db))
             };
             let (mut store, mut i) = open();
             // the model: whether an install of this run runs (and by what), and what the row says otherwise
@@ -910,6 +939,20 @@ fn run_installs(evs: Vec<InstallEv>) {
                             i.at_start(&["m"]).await;
                             assert_eq!(i.row("m").await, once, "the start story is idempotent");
                         }
+                        if let Some(Install::Installing { .. }) = model {
+                            model = Some(Install::Failed {
+                                reason: InstallFailure::Interrupted,
+                            });
+                        }
+                    }
+                    InstallEv::Update => {
+                        // an update that changes runtime.db's schema: the hub ends, runtime.db is made again (empty), the
+                        // new hub starts; the row is the file's own and does not move
+                        drop(i);
+                        end(store).await;
+                        rebuild_runtime_db(dir.path());
+                        (store, i) = open();
+                        i.at_start(&["m"]).await;
                         if let Some(Install::Installing { .. }) = model {
                             model = Some(Install::Failed {
                                 reason: InstallFailure::Interrupted,
