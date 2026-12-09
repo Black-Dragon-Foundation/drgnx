@@ -1,10 +1,12 @@
 //! The UI thread's file IO goes to the engine's work pool: a call that needs the disk returns while the pool's one worker
 //! is held, and its effect lands once the worker is free.
-//! test-pattern: the pool's one worker is held by a job that waits for the test (no wall-clock bound); the app is made
-//! the way a run makes it, with a temp folder for its files and a hub link nobody answers.
+//! test-pattern: the pool's one worker is held by a job that waits for the test (a latch with a bound of seconds that
+//! fails the test); the app is made the way a run makes it, with a temp folder for its files and a hub link nobody
+//! answers.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use drgnx::frame::{App, Changed};
 use drgnx::settings::Files;
@@ -19,14 +21,40 @@ fn app_in(d: &Path) -> (App, Arc<saman::Executor>) {
     (app, work)
 }
 
-/// The work pool's one worker is held until the returned sender is used.
-fn hold(work: &saman::Executor) -> Arc<Barrier> {
-    let (started, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+/// How long a wait of a test may last: a hold that never ends fails the test in seconds.
+const BOUND: Duration = Duration::from_secs(10);
+
+/// A latch: `wait` returns once `open` was called, and fails the test when that takes longer than [`BOUND`].
+#[derive(Default)]
+struct Latch {
+    open: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Latch {
+    fn open(&self) {
+        *saman::lock(&self.open) = true;
+        self.changed.notify_all();
+    }
+
+    fn wait(&self) {
+        let g = saman::lock(&self.open);
+        let (_g, r) = self
+            .changed
+            .wait_timeout_while(g, BOUND, |open| !*open)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!r.timed_out(), "a latch stayed shut for {BOUND:?}");
+    }
+}
+
+/// The work pool's one worker is held until the returned latch is opened.
+fn hold(work: &saman::Executor) -> Arc<Latch> {
+    let (started, release) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
     let (job_started, job_release) = (started.clone(), release.clone());
     work.spawn("test:hold", async move {
-        job_started.wait();
+        job_started.open();
         // the worker's thread stays here until the test lets it go
-        job_release.wait();
+        job_release.open();
     })
     .detach("the test's hold ends when it is released");
     started.wait();
@@ -61,7 +89,7 @@ async fn opening_a_project_does_not_wait_for_the_disk() {
     assert_eq!(app.open_path(&repo).unwrap(), Changed::Redraw);
     assert_eq!(app.title(), "repo");
     assert!(app.recent().unwrap().is_empty(), "the list was written on the caller's thread");
-    release.wait();
+    release.open();
     app.flush_io();
     assert_eq!(app.recent().unwrap(), vec![repo]);
     app
@@ -76,7 +104,7 @@ async fn the_first_render_does_not_wait_for_its_cost_model() {
         .start_render_model(d.path().join("state"), work.clone())
         .expect("the model's thread");
     assert!(app.take_cost_model().is_none(), "a model before the pool was free");
-    release.wait();
+    release.open();
     thread.join().expect("the model's thread ended");
     app.poll_hub().unwrap();
     assert!(app.take_cost_model().is_some(), "the model never arrived as a message");
@@ -96,7 +124,7 @@ async fn a_run_start_does_not_wait_for_its_file_read() {
     let before = app.notices().len();
     app.say_last_update(data);
     assert_eq!(app.notices().len(), before, "the file was read on the caller's thread");
-    release.wait();
+    release.open();
     app.flush_io();
     let said = app.notices().window(0, 10).entries;
     assert!(

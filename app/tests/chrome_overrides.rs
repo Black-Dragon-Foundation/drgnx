@@ -75,8 +75,12 @@ fn wait_readable(fd: BorrowedFd<'_>) {
     use std::io::Read;
     let mut s = std::os::unix::net::UnixStream::from(fd.try_clone_to_owned().expect("the fd"));
     s.set_nonblocking(false).expect("blocking");
+    // a watch that never says fails the test in seconds
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .expect("the bound");
     let mut one = [0u8; 1];
-    s.read_exact(&mut one).expect("the wake");
+    s.read_exact(&mut one)
+        .expect("the watch said nothing in 10 s");
     s.set_nonblocking(true).expect("non-blocking again");
 }
 
