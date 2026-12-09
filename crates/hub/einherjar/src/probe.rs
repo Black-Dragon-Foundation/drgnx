@@ -105,7 +105,8 @@ async fn run(
             let tap = crate::recording::acp_tap(b, &sid, None, &name, &spec, &cwd);
             (tap, spec)
         })
-        .await?
+        .await
+        .map_err(|e| internal(format!("the recording's tap: {e}")))?
     };
     let opts = ConnOpts {
         deadline: wait,

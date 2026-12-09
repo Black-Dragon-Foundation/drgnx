@@ -488,7 +488,8 @@ pub(crate) async fn prepare(
     let asked = plan.with_hook_asks(&kinds);
     let (locked_for, lock_kinds) = (profile.clone(), kinds.clone());
     plan = crate::clock::blocking(move |b| asked.with_locks(b, &locked_for, &lock_kinds, &at))
-        .await?
+        .await
+        .map_err(|e| internal(format!("the session's lock files: {e}")))?
         .with_gateway_env(profile);
     // the writing style: the session's own choice, else the setting of its project
     let style_text = resolve_style(front, project.as_deref(), style)?;
@@ -500,7 +501,8 @@ pub(crate) async fn prepare(
             .map(|()| styled)
             .map_err(|e| internal(format!("{name}'s home: {e}")))
     })
-    .await??;
+    .await
+    .map_err(|e| internal(format!("{}'s home: {e}", profile.name)))??;
     let hooked = plock::hooked(profile, &kinds, &plan);
     // a subscribed kind the agent would run unhooked: never started, whatever the role or preset
     if let Some(why) = plock::unhooked_refusal(profile, hooked.as_ref()) {
@@ -1156,7 +1158,8 @@ pub(super) async fn launch_steps(
             let tap = crate::recording::acp_tap(b, &sid, job.as_deref(), &name, &spec, &cwd);
             (tap, spec)
         })
-        .await?
+        .await
+        .map_err(|e| internal(format!("the recording's tap: {e}")))?
     };
     let opts = ConnOpts {
         tap,
