@@ -85,6 +85,8 @@ pub(crate) struct Texts {
     pub names: HashMap<WriterId, String>,
     pub drawn: HashMap<BlockId, Drawn>,
     pub saves: Vec<crate::save::Pending>,
+    /// What a save that finished calls, so the app's loop wakes and lands it ([`crate::Documents::on_save_done`]).
+    pub save_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Texts {
@@ -99,6 +101,7 @@ impl Texts {
             names: HashMap::new(),
             drawn: HashMap::new(),
             saves: Vec::new(),
+            save_wake: None,
         }
     }
 }

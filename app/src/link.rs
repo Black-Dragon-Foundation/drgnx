@@ -16,6 +16,8 @@ pub enum Msg {
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.
     Index(Box<crate::index::View>),
+    /// A save on the work pool finished (`mynd::Documents::on_save_done`): the next frame lands its result.
+    Saved,
     /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
     Hub,
 }

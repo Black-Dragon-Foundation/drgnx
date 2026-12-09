@@ -4,9 +4,11 @@
 //! (`App::window_text`); no hub, no real window.
 
 use std::collections::BTreeSet;
+use std::os::fd::AsFd;
 
 use drgnx::chrome::Mode;
 use drgnx::frame::{App, Changed, WindowAct};
+use drgnx::link::Msg;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerKind};
 use glitnir::prim::Prim;
@@ -464,12 +466,10 @@ fn resizing_a_split_over_and_over_leaves_no_cells_behind() {
     }
 }
 
-/// A save runs on the work pool and its receipt lands at a frame: the frame posts the finished save's failure on the app's
-/// own notices, once. (The write fails because its folder is gone.)
+/// A save runs on the work pool and its receipt lands at a frame: a finished save wakes the loop, and the frame it brings
+/// posts the save's failure on the app's own notices, once. (The write fails because its folder is gone.)
 #[test]
 fn land_saves_runs_once_per_frame_with_the_apps_notices() {
-    /// The most frames the pool gets to finish one small write: a bound on frames, not on time.
-    const FRAMES: u32 = 20_000;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.txt");
     eitri::replace_file(&path, b"hello\n").unwrap();
@@ -480,16 +480,26 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
     app.save_view(view).unwrap();
     assert_eq!(app.saves_pending(), 1, "the save did not go to the pool");
     assert!(app.notices().is_empty(), "nothing is posted before a frame");
-    let mut frames = 0;
-    while app.saves_pending() > 0 {
-        frames += 1;
-        assert!(frames < FRAMES, "the save never landed");
-        app.step(frame_done()).unwrap();
-        let size = (1440, 900 - i32::from(frames % 2 == 0));
-        app.step(configure(frames + 1, size)).unwrap();
-        app.commit().expect("a frame");
-        std::thread::yield_now();
-    }
+    // the one wait: the finished save wakes the loop (one bound for the whole wait)
+    let wake = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
+    saman::block_on_current(async {
+        stund::timeout(std::time::Duration::from_secs(10), async {
+            tokio::net::UnixStream::from_std(std::os::unix::net::UnixStream::from(wake))
+                .unwrap()
+                .readable()
+                .await
+                .unwrap();
+        })
+        .await
+        .expect("the finished save never woke the loop");
+    });
+    let (changed, told) = app.poll_hub_told().unwrap();
+    assert_eq!(told, vec![Msg::Saved]);
+    assert_eq!(changed, Changed::Redraw, "the wake asks for a frame");
+    assert_eq!(app.saves_pending(), 1, "nothing lands before the frame");
+    assert!(app.notices().is_empty(), "nothing is posted before a frame");
+    next_frame(&mut app);
+    assert_eq!(app.saves_pending(), 0, "the frame did not land the save");
     assert_eq!(app.notices().len(), 1, "the failed write is one notice");
     next_frame(&mut app);
     assert_eq!(

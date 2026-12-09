@@ -243,7 +243,11 @@ impl App {
         let workbench = models::workbench::Models::new(&mut engine);
         let chrome = models::chrome::Chrome::new(&mut engine);
         // the shipped parts only, until the run loop gives the overrides' folder (`App::start_chrome`)
-        let docs = ChromeDocs::new(&mut engine, Mode::Shipped, notices.clone())?;
+        let mut docs = ChromeDocs::new(&mut engine, Mode::Shipped, notices.clone())?;
+        // a save that finished wakes the loop, so the next frame lands it without other input
+        let saved = post.clone();
+        docs.documents()
+            .on_save_done(move || saved.send(Msg::Saved));
         let _hub_watch = link.as_ref().map(|l| {
             let (link, mut rx) = (l.clone(), l.hub().watch_state());
             l.pool().spawn("app:hub-state-watch", async move {
@@ -506,6 +510,8 @@ impl App {
         for m in &told {
             match m {
                 Msg::Settings => {}
+                // the next frame lands the finished save (`frame_layers`), so a frame is due
+                Msg::Saved => shown = true,
                 Msg::Model(m) => self.model = Some(**m),
                 Msg::Index(read) => {
                     // a read of a project that is closed now is dropped

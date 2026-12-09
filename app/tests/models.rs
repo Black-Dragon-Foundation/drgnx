@@ -13,9 +13,14 @@ use tidindi::{DedupTag, Level, Notice, Notices};
 
 fn engine() -> (raun::Sandbox, Engine) {
     let sb = raun::Sandbox::new();
-    let pool = Arc::new(saman::Executor::new(1).expect("the work pool"));
-    let e = Engine::new(pool, Arc::new(sb.clock().clone()));
+    let e = engine_in(&sb);
     (sb, e)
+}
+
+/// An engine of its own on SB's clock (a second sandbox in one process would wait for the first to end).
+fn engine_in(sb: &raun::Sandbox) -> Engine {
+    let pool = Arc::new(saman::Executor::new(1).expect("the work pool"));
+    Engine::new(pool, Arc::new(sb.clock().clone()))
 }
 
 /// Layout A's places and kinds, as the editor declares them (the app gives them to `smidja` as data).
@@ -196,7 +201,7 @@ fn first_difference(models: &Draft, plain: &Draft) -> String {
 /// names the seed, the step and the intents before it).
 fn walk(progress: &std::sync::Mutex<String>) {
     for seed in 1..=6u64 {
-        let (_sb, mut e) = engine();
+        let (sb, mut e) = engine();
         let mut plain = sim::start(&decls());
         let m = seeded(&mut e, &plain);
         let (mut rng_plain, mut rng_models) = (Rng::new(seed), Rng::new(seed));
@@ -239,14 +244,17 @@ fn walk(progress: &std::sync::Mutex<String>) {
                 .unwrap_or_else(|b| panic!("seed {seed} step {i}: {b:?}"));
         }
         // a restart: models made again from what the old ones hold read back the same
+        *saman::lock(progress) = format!("seed {seed}, the restart");
         let held = m.snapshot(&mut e).read();
-        let (_sb2, mut e2) = engine();
+        let mut e2 = engine_in(&sb);
         let again = seeded(&mut e2, &held);
-        assert_eq!(
-            again.snapshot(&mut e2).read(),
-            held,
-            "seed {seed}: a restart"
-        );
+        let back = again.snapshot(&mut e2).read();
+        if back != held {
+            panic!(
+                "seed {seed}: a restart reads other data: {}",
+                first_difference(&back, &held)
+            );
+        }
     }
 }
 
