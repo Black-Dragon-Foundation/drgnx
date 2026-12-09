@@ -24,7 +24,7 @@ fn the_root_reads_a_stall_from_the_stall_file() {
     .unwrap();
 }
 
-// the test fails when its hub ends: the hub's drop names the stall
+// the test fails when its hub ends: the hub's end names the stall
 #[test]
 fn a_hub_that_stalled_fails_its_test_at_its_end() {
     saman::entry(|b| {
@@ -34,6 +34,23 @@ fn a_hub_that_stalled_fails_its_test_at_its_end() {
         eitri::fs::write(b, root.stall_file(), LINE).unwrap();
         let ended = catch_unwind(AssertUnwindSafe(|| hub.end(b)));
         assert!(ended.is_err(), "the hub's end passed a stall");
+    })
+    .unwrap();
+}
+
+// a hub dropped without its end fails the test that started it, and leaves no process behind
+#[test]
+fn a_hub_dropped_without_its_end_fails_its_test() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let mut hub = Hub::start(&root, 1);
+        hub.wait_ready(b, &root.socket());
+        let pid = hub.pid();
+        let dropped = catch_unwind(AssertUnwindSafe(|| drop(hub)));
+        assert!(dropped.is_err(), "a hub not ended passed");
+        skuld::wait_until("the dropped hub's process is gone", 10, || {
+            (unsafe { libc::kill(pid as i32, 0) } != 0).then_some(())
+        });
     })
     .unwrap();
 }
