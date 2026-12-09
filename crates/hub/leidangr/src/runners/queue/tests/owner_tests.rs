@@ -228,7 +228,7 @@ fn log_frames_cause_no_tick() {
             })
             .await;
         }
-        q.ask_owner(|b, _, _| ()).await
+        q.ask_owner(|_, _, _| ()).await
     });
     assert!(barrier.is_ok(), "the owner took every frame: {barrier:?}");
     let grew = gate.ticks() - base;
@@ -253,7 +253,7 @@ fn a_submit_reply_carries_its_own_start() {
         "x2 waits for the one slot: no start in its reply"
     );
     let mut got = Ticked::default();
-    let barrier = rt.block_on(q.ask_owner(|b, _, _| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     drain(&mut out, &mut got);
     assert!(
@@ -414,7 +414,7 @@ fn logged_and_clock_frames_coalesce_per_attempt() {
         "73 frames in the mailbox"
     );
     gate.release();
-    let barrier = rt.block_on(q.ask_owner(|b, _, _| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     assert_eq!(
         q.owner_links() - before,
@@ -517,7 +517,7 @@ fn a_dropped_submit_reply_launches_once() {
         got.starts.iter().any(|s| s == "x1")
     });
     assert!(started, "the job layer is given the start");
-    let barrier = rt.block_on(q.ask_owner(|b, _, _| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     drain(&mut out, &mut got);
     assert_eq!(
@@ -562,7 +562,7 @@ fn hello_before_restore_waits() {
     assert!(unsettled(&q), "the hello waits for the restore");
     let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
     assert!(restored.is_ok(), "the restore ran: {restored:?}");
-    let barrier = rt.block_on(q.ask_owner(|b, _, _| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     assert!(
         !unsettled(&q),
@@ -578,7 +578,7 @@ fn ask_on_the_owner_thread_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _out) = owned(&rt, dir.path(), false);
     let inner = rt.block_on(
-        q.ask_owner(|b, q, _| saman::block_on_current(q.ask_owner(|b, _, _| ())).is_err()),
+        q.ask_owner(|_, q, _| saman::block_on_current(q.ask_owner(|_, _, _| ())).is_err()),
     );
     assert!(
         matches!(inner, Ok(true)),

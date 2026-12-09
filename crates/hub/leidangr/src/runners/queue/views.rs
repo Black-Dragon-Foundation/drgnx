@@ -28,7 +28,7 @@ impl Queue {
         // kept: a store that is opened again after a rebuild publishes there too
         *saman::lock(&self.bus) = Some(bus.clone());
         // runs at once, before the restore: the hub's start registers it
-        self.setup_tell(move |b, _, st| st.store.publish_to(bus));
+        self.setup_tell(move |_, _, st| st.store.publish_to(bus));
     }
 
     /// The checks that ended and were not told yet (the store's outbox), told to their callbacks and returned, then

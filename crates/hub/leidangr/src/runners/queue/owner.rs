@@ -868,7 +868,7 @@ impl Queue {
     /// it) start one with it. The asker gets an error.
     #[cfg(test)]
     pub(crate) async fn owner_panics(&self) -> villa::Result<()> {
-        self.ask_owner(|b, _, _| panic!("a test panic in a message of the owner thread"))
+        self.ask_owner(|_, _, _| panic!("a test panic in a message of the owner thread"))
             .await
     }
 

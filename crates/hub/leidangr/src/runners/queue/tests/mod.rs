@@ -1329,7 +1329,7 @@ fn the_head_reserves_a_runner_and_a_short_job_backfills_it() {
         {
             let spec = short.spec.clone();
             let ran = json!({"verdict": "Pass", "wall_s": 100.0});
-            q.hand(move |b, q, st| q.record_run(st, &spec, "r1", &ran, 50));
+            q.hand(move |_, q, st| q.record_run(st, &spec, "r1", &ran, 50));
         }
         q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
         // the order reads history, so xs2 (100 s) is placed before xs; xs is small enough to fit after it, so only
@@ -2441,10 +2441,7 @@ fn present(key: &str, kind: &str, runner: &str, size: u64) -> (astore::ArtifactR
 }
 
 /// A queue whose artifact store holds ROWS, each with a present copy on its runner (the runner's committed word).
-fn with_artifacts(
-    b: &saman::Blocking,
-    rows: Vec<(astore::ArtifactRow, String)>,
-) -> (tempfile::TempDir, TestQueue) {
+fn with_artifacts(rows: Vec<(astore::ArtifactRow, String)>) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.core(move |st| {
@@ -2476,76 +2473,64 @@ fn with_artifacts(
 /// [D] pure
 #[test]
 fn artifacts_lists_key_kind_size_holder() {
-    saman::entry(|b2| {
-        let a = "a".repeat(64);
-        let b = "b".repeat(64);
-        let (_d, q) = with_artifacts(
-            b2,
-            vec![
-                present(&a, "image", "box", 3 << 20),
-                present(&b, "command", "laptop", 5),
-            ],
-        );
-        let all = q.artifact_lines_on_owner(None);
-        assert_eq!(all.len(), 2);
-        let img = all.iter().find(|l| l.key == a).unwrap();
-        assert_eq!(
-            (
-                img.kind.as_str(),
-                img.bytes,
-                img.holder.as_str(),
-                img.last_use,
-                img.pinned
-            ),
-            ("image", 3 << 20, "box", 2, false)
-        );
-        let only = q.artifact_lines_on_owner(Some("command"));
-        assert_eq!(only.len(), 1);
-        assert_eq!(only[0].key, b);
-    })
-    .unwrap();
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    let (_d, q) = with_artifacts(vec![
+        present(&a, "image", "box", 3 << 20),
+        present(&b, "command", "laptop", 5),
+    ]);
+    let all = q.artifact_lines_on_owner(None);
+    assert_eq!(all.len(), 2);
+    let img = all.iter().find(|l| l.key == a).unwrap();
+    assert_eq!(
+        (
+            img.kind.as_str(),
+            img.bytes,
+            img.holder.as_str(),
+            img.last_use,
+            img.pinned
+        ),
+        ("image", 3 << 20, "box", 2, false)
+    );
+    let only = q.artifact_lines_on_owner(Some("command"));
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].key, b);
 }
 
 /// [D] pure: the user's pin is on the row the disk guard reads, and goes with `rm`
 #[test]
 fn pin_add_keeps_an_item_through_the_guard() {
-    saman::entry(|b| {
-        let a = "a".repeat(64);
-        let (_d, q) = with_artifacts(b, vec![present(&a, "image", "box", 9)]);
-        assert!(q.pins_on_owner().is_empty());
-        // a key prefix of 6 digits pins it; a short or non-hex id matches nothing
-        assert!(!q.pin_artifact_on_owner("aaa", true).unwrap());
-        assert!(!q.pin_artifact_on_owner("zzzzzz", true).unwrap());
-        assert!(q.pin_artifact_on_owner("aaaaaa", true).unwrap());
-        assert_eq!(q.pins_on_owner(), vec![a.clone()]);
-        assert!(
-            q.artifact_lines_on_owner(None)[0].pinned,
-            "the row the guard reads is pinned"
-        );
-        assert!(q.pin_artifact_on_owner("aaaaaa", false).unwrap());
-        assert!(q.pins_on_owner().is_empty());
-        assert!(!q.artifact_lines_on_owner(None)[0].pinned);
-    })
-    .unwrap();
+    let a = "a".repeat(64);
+    let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
+    assert!(q.pins_on_owner().is_empty());
+    // a key prefix of 6 digits pins it; a short or non-hex id matches nothing
+    assert!(!q.pin_artifact_on_owner("aaa", true).unwrap());
+    assert!(!q.pin_artifact_on_owner("zzzzzz", true).unwrap());
+    assert!(q.pin_artifact_on_owner("aaaaaa", true).unwrap());
+    assert_eq!(q.pins_on_owner(), vec![a.clone()]);
+    assert!(
+        q.artifact_lines_on_owner(None)[0].pinned,
+        "the row the guard reads is pinned"
+    );
+    assert!(q.pin_artifact_on_owner("aaaaaa", false).unwrap());
+    assert!(q.pins_on_owner().is_empty());
+    assert!(!q.artifact_lines_on_owner(None)[0].pinned);
 }
 
 /// [D] pure: a retired worktree's pins go, the user's stay
 #[test]
 fn retire_lets_go_of_the_pins_a_worktree_held() {
-    saman::entry(|b| {
-        let a = "a".repeat(64);
-        let (_d, q) = with_artifacts(b, vec![present(&a, "image", "box", 9)]);
-        let key = a.clone();
-        q.core(move |st| {
-            let v = forseti::artifact::Variant::Author;
-            astore::pin(&mut st.store, "p", &key, v, "/w/one", true).unwrap();
-            astore::pin(&mut st.store, "p", &key, v, "user", true).unwrap();
-        });
-        assert_eq!(q.retire_on_owner(&["/w/two".into()]), 0);
-        assert_eq!(q.retire_on_owner(&["/w/one".into()]), 1);
-        assert_eq!(q.pins_on_owner(), vec![a], "the user's pin stays");
-    })
-    .unwrap();
+    let a = "a".repeat(64);
+    let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
+    let key = a.clone();
+    q.core(move |st| {
+        let v = forseti::artifact::Variant::Author;
+        astore::pin(&mut st.store, "p", &key, v, "/w/one", true).unwrap();
+        astore::pin(&mut st.store, "p", &key, v, "user", true).unwrap();
+    });
+    assert_eq!(q.retire_on_owner(&["/w/two".into()]), 0);
+    assert_eq!(q.retire_on_owner(&["/w/one".into()]), 1);
+    assert_eq!(q.pins_on_owner(), vec![a], "the user's pin stays");
 }
 
 /// A job `x1` on runner `r1`, started, whose spec mounts the caches `cargo-home` (shared) and `dnf` (private).
@@ -2709,7 +2694,7 @@ fn a_unit_is_not_recorded_from_rows_another_machine_gave() {
 /// [D] pure (Task 33): a guard stop sends one notice that names the job, the rule and the report, once
 #[test]
 fn a_stop_writes_a_report_and_one_notice() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.guard_stop_on_owner(
@@ -2734,7 +2719,7 @@ fn a_stop_writes_a_report_and_one_notice() {
 /// [D] pure (Task 33): a job that started on battery says so in `jobs why`
 #[test]
 fn a_job_started_on_battery_says_so_in_why() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         let m = forseti::MachineState {
@@ -2811,7 +2796,7 @@ fn the_machine_block_names_this_machine_once() {
 /// [D] pure (Task 33): the local machine's block shows the output pool under it, and the memory ladder's state
 #[test]
 fn the_machine_block_shows_the_pool_and_the_ladder() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         use forseti::disk::{DiskItem, DiskReport, ItemKind};
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);

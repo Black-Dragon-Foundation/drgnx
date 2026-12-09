@@ -1504,10 +1504,11 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
         let q = &r.inner.get().unwrap().queue;
         q.ended_on_runner(&shared, "uni-box", forseti::Verdict::Pass, now() as u64);
         q.ended_on_runner(&mine, "desk", forseti::Verdict::Pass, now() as u64);
-        r.inner
-            .get()
-            .unwrap()
-            .outcomes(vec![done(&shared, Some("uni-box")), done(&mine, None)]);
+        let (inner, outs) = (
+            r.inner.get().unwrap().clone(),
+            vec![done(&shared, Some("uni-box")), done(&mine, None)],
+        );
+        blocking(move |b| inner.outcomes(b, outs));
         let label = "output from runner uni-box (shared)";
         let row = ended(&r, &shared).await;
         assert_eq!(row.status, ExecStatus::Done);
@@ -2122,8 +2123,12 @@ fn a_hub_with_no_jobs_folder_is_restored_at_once() {
 }
 
 /// The rows a job's `summary.json` keeps, as JSON (`[{name, verdict, class?, symbols?}]`).
-fn result_rows(b: &saman::Blocking, root: &Path, id: &str) -> Vec<serde_json::Value> {
-    let text = eitri::fs::read_to_string(b, root.join("exec").join(id).join(RECORDED)).unwrap();
+fn result_rows(root: &Path, id: &str) -> Vec<serde_json::Value> {
+    let text = eitri::read_string(
+        &root.join("exec").join(id).join(RECORDED),
+        eitri::SMALL_FILE,
+    )
+    .unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["rows"].as_array().cloned().unwrap_or_default()
 }
@@ -2297,7 +2302,7 @@ fn a_moved_job_names_the_files_that_changed() {
         let a = r.start(writes).await.unwrap();
         ended(&r, &a).await;
         assert_eq!(r.facts(&a).await, None);
-        let (files, facts) = r.moved(&a).expect("its tree moved");
+        let (files, facts) = r.moved(&a).await.expect("its tree moved");
         assert_eq!(
             files,
             [
@@ -2441,7 +2446,8 @@ fn a_tasks_jobs_are_its_evidence() {
         assert_eq!(gev.kind, "green");
 
         // written and read back by task
-        let db = norn::store::CoordDb::spawn(d.path().join("work.db"));
+        let file = d.path().join("work.db");
+        let db = blocking(move |b| norn::store::CoordDb::spawn(b, file));
         for e in [ev.clone(), gev] {
             let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "evidence");
             db.write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
@@ -2607,25 +2613,25 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
         let id = r.start(keyed()).await.unwrap();
         let dir = d.path().join("exec").join(&id);
         // the launch follows the start's answer (the queue starts the job once its machine's probe is in)
-        let sidecar = skuld::wait_until_async("the job's sidecar", 30, || {
-            let args = eitri::fs::read_to_string(d.path().join("args")).unwrap_or_default();
-            std::future::ready(
-                args.lines()
-                    .find(|l| l.starts_with("run -i"))
-                    .map(str::to_string),
-            )
+        let sidecar = skuld::wait_until_async("the job's sidecar", 30, || async {
+            let args = eitri::fs::read_to_string_async(d.path().join("args"))
+                .await
+                .unwrap_or_default();
+            args.lines()
+                .find(|l| l.starts_with("run -i"))
+                .map(str::to_string)
         })
         .await;
         assert_eq!(std::fs::read(dir.join("drgnx-key")).unwrap(), b"key");
         assert!(sidecar.ends_with("--keys drgnx-key"), "{sidecar}");
         let name = container::name_of(&id).unwrap();
-        let job = skuld::wait_until_async("the job's run", 30, || {
-            let args = eitri::fs::read_to_string(d.path().join("args")).unwrap_or_default();
-            std::future::ready(
-                args.lines()
-                    .find(|l| l.contains(&name) && l.starts_with("run "))
-                    .map(str::to_string),
-            )
+        let job = skuld::wait_until_async("the job's run", 30, || async {
+            let args = eitri::fs::read_to_string_async(d.path().join("args"))
+                .await
+                .unwrap_or_default();
+            args.lines()
+                .find(|l| l.contains(&name) && l.starts_with("run "))
+                .map(str::to_string)
         })
         .await;
         let mount = format!("{}:/run/drgnx/key:ro,Z", dir.join("drgnx-key").display());

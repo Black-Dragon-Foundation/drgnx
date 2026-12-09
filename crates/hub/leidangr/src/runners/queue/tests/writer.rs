@@ -44,7 +44,7 @@ async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
 /// not wait for the writer (one session sends in order).
 async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec<Value> {
     let name = runner.to_string();
-    assert!(q.hand(move |b, _, st| {
+    assert!(q.hand(move |_, _, st| {
         st.runners[&name]
             .session
             .send_now(Frame::Ping { at: mark, ms: 0 })
@@ -150,7 +150,7 @@ fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
         assert!(sent.is_empty(), "no offer left: {sent:?}");
         hold.crash();
         // the process's end closed the file: the writer has ended (the next hub's writer opens only then)
-        let ended = q.hand(|b, _, st| st.store.close(jb::CLOSE_BOUND));
+        let ended = q.hand(|_, _, st| st.store.close(jb::CLOSE_BOUND));
         assert_eq!(
             ended,
             jb::WriterState::Ended {
@@ -578,7 +578,7 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
 // ask is refused: the next start rebuilds from the store.
 #[test]
 fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
-    saman::entry(|b2| {
+    saman::entry(|_| {
         let (clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
@@ -586,7 +586,7 @@ fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
         let generation = q.generation();
         let hold = q.pause_writer();
         let (stop, moving) = moving_clock(&clock);
-        let asked = saman::block_on_current(q.ask_owner(|b, _, _| -> u64 {
+        let asked = saman::block_on_current(q.ask_owner(|_, _, _| -> u64 {
             panic!("a test's panic in a message");
         }));
         assert!(asked.is_err(), "the panic's asker gets an error");
@@ -607,7 +607,7 @@ fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
         drop(stop);
         assert!(moving.join().is_ok());
         assert!(
-            saman::block_on_current(q.ask_owner(|b, _, st| st.store.seq())).is_err(),
+            saman::block_on_current(q.ask_owner(|_, _, st| st.store.seq())).is_err(),
             "no rebuilt state answers"
         );
         assert_eq!(q.generation(), generation, "nothing was rebuilt");
@@ -669,7 +669,7 @@ fn the_ack_reaches_a_full_mailbox() {
         // the owner is held in a turn of its own while the mailbox fills
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let (inside, entered_turn) = std::sync::mpsc::channel::<()>();
-        q.tell_owner(move |b, _, _| {
+        q.tell_owner(move |_, _, _| {
             saman::delivered(inside.send(()), "the held turn");
             assert!(wait.recv().is_ok(), "the test lets the held turn go");
         });
@@ -715,7 +715,7 @@ fn a_duplicate_answers_only_after_the_originals_ack() {
         let stop = |q: &Arc<Queue>| {
             let q = q.clone();
             Box::pin(async move {
-                q.ask_owner(|b, _, st| {
+                q.ask_owner(|_, _, st| {
                     let ctx = st.ctx(T0);
                     let stop = jb::Stop {
                         by: "you".into(),

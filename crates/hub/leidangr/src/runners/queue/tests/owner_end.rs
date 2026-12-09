@@ -27,7 +27,7 @@ fn rebuilt_told(out: &mut Option<mpsc::UnboundedReceiver<Out>>) -> bool {
 
 /// A panic inside a message of the owner thread.
 async fn panic_in_owner(q: &Queue) -> villa::Result<()> {
-    q.ask_owner(|b, _, _| {
+    q.ask_owner(|_, _, _| {
         panic!("a test panic in a message of the owner thread");
     })
     .await
@@ -120,7 +120,7 @@ fn a_panic_rebuilds_the_queue_and_no_running_job_ends() {
     let alive: std::collections::HashSet<String> = ["xbusy".to_string()].into();
     let restored = rt.block_on(q.restore_owned(Kept::default(), alive));
     assert!(restored.is_ok(), "the restart story ran: {restored:?}");
-    let barrier = rt.block_on(q.ask_owner(|b, _, _| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
     assert!(barrier.is_ok(), "the owner is up again: {barrier:?}");
     assert!(
         runs_here(&q, "xbusy"),
@@ -170,7 +170,7 @@ fn cancel_answers_waiting_asks() {
     let asks: Vec<_> = (0..3)
         .map(|_| {
             let q = q.clone();
-            rt.spawn("test:ask", async move { q.ask_owner(|b, _, _| ()).await })
+            rt.spawn("test:ask", async move { q.ask_owner(|_, _, _| ()).await })
         })
         .collect();
     assert!(
@@ -205,7 +205,7 @@ fn cancel_answers_waiting_asks() {
             .any(|j| j.id == "x1" && j.phase.ended().is_none()),
         "the store holds the job the submit entered"
     );
-    let late = rt.block_on(q.ask_owner(|b, _, _| ()));
+    let late = rt.block_on(q.ask_owner(|_, _, _| ()));
     assert_eq!(
         late.map_err(|e| e.kind()),
         Err(villa::Kind::Cancelled),
@@ -402,7 +402,7 @@ fn a_release_from_an_old_core_is_ignored() {
     drop(old);
     // the drop's message (if it sent one) is behind this barrier
     assert!(
-        rt.block_on(q.ask_owner(|b, _, _| ())).is_ok(),
+        rt.block_on(q.ask_owner(|_, _, _| ())).is_ok(),
         "the owner is up"
     );
     assert!(
@@ -414,7 +414,7 @@ fn a_release_from_an_old_core_is_ignored() {
     let fresh = q.slot("xbusy");
     drop(fresh);
     assert!(
-        rt.block_on(q.ask_owner(|b, _, _| ())).is_ok(),
+        rt.block_on(q.ask_owner(|_, _, _| ())).is_ok(),
         "the owner is up"
     );
     assert!(
@@ -520,7 +520,7 @@ fn a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart() {
     let slots = q.local_slots_on_owner();
     drop(slot);
     assert!(
-        rt.block_on(q.ask_owner(|b, _, _| ())).is_ok(),
+        rt.block_on(q.ask_owner(|_, _, _| ())).is_ok(),
         "the owner is up"
     );
     assert_eq!(
@@ -543,7 +543,7 @@ fn an_old_slots_drop_frees_the_machines_reservation() {
     let before = q.local.released();
     drop(old);
     assert!(
-        rt.block_on(q.ask_owner(|b, _, _| ())).is_ok(),
+        rt.block_on(q.ask_owner(|_, _, _| ())).is_ok(),
         "the owner is up"
     );
     let after = q.local.released();
@@ -662,7 +662,7 @@ fn jobs_db_has_one_writing_connection() {
         spec.command = vec!["make".into(), "check".into()];
         let ran = json!({"verdict": "Pass", "wall_s": 600.0, "cpu_s": 600.0, "mem_peak_mib": 100,
                      "io_mib": 1200, "disturbed": false});
-        q.hand(move |b, q, st| q.record_run(st, &spec, "desktop", &ran, 10));
+        q.hand(move |_, q, st| q.record_run(st, &spec, "desktop", &ran, 10));
         rt.block_on(q.flush());
         assert_eq!(rows_of(b, dir.path(), "rq_history"), 1, "the run is kept");
         assert_eq!(
@@ -720,7 +720,7 @@ fn the_disk_registers_rows_reach_jobs_db_on_a_flush() {
             ephemeral: false,
             hosted: false,
         };
-        q.hand(move |b, _, st| st.disk.report("desktop", &report, 1000));
+        q.hand(move |_, _, st| st.disk.report("desktop", &report, 1000));
         rt.block_on(q.flush());
         assert_eq!(
             rows_of(b, dir.path(), "disk_items"),
@@ -761,7 +761,7 @@ fn a_panic_in_the_rebuild_keeps_the_owner_up() {
     q.rebuild_panics_once();
     let generation = q.generation();
     assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
-    let barrier = rt.block_on(q.ask_owner(|b, _, _| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     assert_eq!(q.generation(), generation, "no new state was made");
     assert!(runs_here(&q, "xbusy"), "the old state stays");
@@ -825,7 +825,7 @@ fn a_fourth_rebuild_in_a_minute_stops_the_owner() {
     // an owner that rebuilt holds this ask until a restore, which never comes: the bound turns that into a failure
     let late = rt.block_on(stund::real::timeout(
         Duration::from_secs(5),
-        q.ask_owner(|b, _, _| ()),
+        q.ask_owner(|_, _, _| ()),
     ));
     assert_eq!(
         late.map(|r| r.map_err(|e| e.kind())),
@@ -900,7 +900,7 @@ fn a_check_end_is_told_once_and_again_after_a_rebuild() {
     // more ticks before the acknowledgement give it no second time
     for _ in 0..2 {
         q.tick_soon();
-        let barrier = rt.block_on(q.ask_owner(|b, _, _| ()));
+        let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
         assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
         ends_given(&mut out, &mut given);
     }
@@ -912,7 +912,7 @@ fn a_check_end_is_told_once_and_again_after_a_rebuild() {
     assert_eq!(heard.load(Ordering::SeqCst), 1, "its listeners were told");
     q.told(vec!["c1".into()]);
     q.tick_soon();
-    let barrier = rt.block_on(q.ask_owner(|b, _, _| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     ends_given(&mut out, &mut given);
     assert_eq!(given.len(), 1, "an acknowledged end is not given again");
@@ -1115,7 +1115,7 @@ impl Run {
                 let end = lost.clone();
                 let asked = bounded(
                     "Op::Panic's ask",
-                    self.q.ask_owner(move |b, _, st| {
+                    self.q.ask_owner(move |_, _, st| {
                         st.outbox.push(Outcome::Lost { id: end });
                         panic!("a panic inside a message, on a half changed state");
                     }),

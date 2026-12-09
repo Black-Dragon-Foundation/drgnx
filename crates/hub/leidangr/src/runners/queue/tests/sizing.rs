@@ -35,7 +35,7 @@ fn the_oom_ceiling_follows_what_the_machine_gives() {
 /// known from its cold run), the need, and the warm mode
 #[test]
 fn jobs_why_lists_the_sizing_of_its_key() {
-    saman::entry(|b2| {
+    saman::entry(|_| {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.submit_on_owner(job("x1", Priority::P3, 512), 100);
@@ -52,7 +52,7 @@ fn jobs_why_lists_the_sizing_of_its_key() {
     let spec = q.spec_on_owner("x1").unwrap();
     let ran =
         json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 4000, "jobs": 4});
-    q.hand(move |b, q, st| q.record_run(st, &spec, LOCAL, &ran, 150));
+    q.hand(move |_, q, st| q.record_run(st, &spec, LOCAL, &ran, 150));
     let lines = q.wait_lines_on_owner("x1", 200);
     assert!(
         lines.iter().any(|l| l.starts_with(
@@ -71,7 +71,7 @@ fn jobs_why_lists_the_sizing_of_its_key() {
 /// safer and never looser than the user's table
 #[test]
 fn a_projects_sizing_table_reaches_the_basis_only_when_safer() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.read_sizing(Arc::new(|| json!({"cap-margin": 1.4})));

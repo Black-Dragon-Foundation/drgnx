@@ -366,7 +366,7 @@ impl Queue {
                 let name = name.to_string();
                 // a look at the state, which runs at once: a link settles before the restore has run
                 let waiting = self
-                    .setup_ask(move |b, _, st| {
+                    .setup_ask(move |_, _, st| {
                         st.runners.get(&name).is_some_and(|r| {
                             matches!(r.state, RunnerState::Unreachable { since: 0 })
                                 && !r.session.ended()
@@ -396,7 +396,7 @@ impl Queue {
             heard.as_mut().enable();
             let name = name.to_string();
             let probed = self
-                .setup_ask(move |b, _, st| st.runners.get(&name).is_some_and(|r| r.probed))
+                .setup_ask(move |_, _, st| st.runners.get(&name).is_some_and(|r| r.probed))
                 .await;
             if probed.unwrap_or(true) {
                 return;
@@ -782,7 +782,7 @@ impl Queue {
                 let job = r.job.clone();
                 // a probe may have ended there: what it refused for full probe slots is offered again
                 Self::probe_may_end(st, runner);
-                self.end_redaction(b, st, runner, &r);
+                self.end_redaction(st, runner, &r);
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
                     || st
                         .attempts
@@ -1082,7 +1082,7 @@ impl Queue {
 
     /// The viewer under ID is done: its runner stops sending.
     pub fn telemetry_unwatch(&self, id: u64) {
-        self.tell_owner(move |b, _, st| {
+        self.tell_owner(move |_, _, st| {
             if let Some(runner) = st.telemetry.unwatch(id)
                 && let Some(r) = st.runners.get(&runner)
             {
@@ -1313,7 +1313,7 @@ impl Queue {
 
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices
     /// (never a change to the log) go to the user, read off the queue's lock.
-    fn end_redaction(&self, b: &saman::Blocking, st: &mut Core, runner: &str, r: &JobRef) {
+    fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
         st.keyed.remove(&(r.job.clone(), r.attempt));
         let Some(late) = st.attempts.frame_ok(runner, r) else {
             return;

@@ -305,7 +305,7 @@ fn learned_placement_comes_back_after_a_restart() {
             ("laptop", ran("Timeout", 9000.0, false), 40),
         ];
         let one = spec.clone();
-        q.hand(move |b, q, st| {
+        q.hand(move |_, q, st| {
             for (machine, result, at) in &runs {
                 q.record_run(st, &one, machine, result, *at);
             }
@@ -338,12 +338,12 @@ fn learned_placement_comes_back_after_a_restart() {
 // [D] pure (Task 10b): what a result says its cgroup read and wrote becomes the job's expected IO, per runner
 #[test]
 fn an_offer_carries_the_jobs_expected_io() {
-    saman::entry(|b2| {
+    saman::entry(|_| {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     let spec = blank_spec("x1");
     let ran = |io: u64| json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 100, "io_mib": io});
-    let (before, after) = q.hand(move |b, q, st| {
+    let (before, after) = q.hand(move |_, q, st| {
         let before = st.expected_on(&spec, "r1").io_p95_mbps;
         q.record_run(st, &spec, "r1", &ran(1200), 10);
         (before, st.expected_on(&spec, "r1").io_p95_mbps)
@@ -357,13 +357,13 @@ fn an_offer_carries_the_jobs_expected_io() {
 // expect (else its runs elsewhere); a job with no runs anywhere is offered with nothing known.
 #[test]
 fn an_offer_carries_the_jobs_history_on_that_runner() {
-    saman::entry(|b2| {
+    saman::entry(|_| {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     let spec = blank_spec("x1");
     let ran =
         |peak: u64| json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak});
-    q.hand(move |b, q, st| {
+    q.hand(move |_, q, st| {
         assert_eq!(st.expected_on(&spec, "r1").mem_p95_mib, None);
         q.record_run(st, &spec, "r1", &ran(600), 10);
         q.record_run(st, &spec, "r1", &ran(600), 20);
@@ -381,14 +381,14 @@ fn an_offer_carries_the_jobs_history_on_that_runner() {
 // time there (else elsewhere's); a job with no runs keeps the pack's
 #[test]
 fn an_offer_caps_the_time_box_at_three_p95() {
-    saman::entry(|b2| {
+    saman::entry(|_| {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     let mut spec = blank_spec("x1");
     spec.timeout_s = 3600;
     let ran =
         |wall: f64| json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100});
-    q.hand(move |b, q, st| {
+    q.hand(move |_, q, st| {
         assert_eq!(st.timeout_on(&spec, "r1"), 3600);
         q.record_run(st, &spec, "r1", &ran(300.0), 10);
         q.record_run(st, &spec, "r1", &ran(400.0), 20);
@@ -447,7 +447,7 @@ fn here(q: &Queue, id: &str) -> RunningJob {
 // long past the stop's wait: the next job starts only after the exit
 #[test]
 fn the_room_is_held_from_the_kill_until_the_exit() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.submit_on_owner(here_job("x1", Priority::P3, 64), 100);
@@ -478,7 +478,7 @@ fn the_room_is_held_from_the_kill_until_the_exit() {
 // here holds what its placing granted, and the next job waits for it
 #[test]
 fn a_restart_rebuilds_the_room_from_the_store_alone() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let granted = {
             let (q, _rx) = test_queue(dir.path(), None, false);
@@ -507,7 +507,7 @@ fn a_restart_rebuilds_the_room_from_the_store_alone() {
 // default one beside it
 #[test]
 fn an_adopted_job_counts_once_with_its_placings_room() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let granted = {
             let (q, _rx) = test_queue(dir.path(), None, false);
@@ -533,7 +533,7 @@ fn an_adopted_job_counts_once_with_its_placings_room() {
 // [D] pure: a slice that can't be read counts the job's whole reservation as used, and the queue says so once
 #[test]
 fn an_unreadable_slice_counts_its_reserve_and_says_so_once() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.read_local_use(Box::new(|_| None));
@@ -560,7 +560,7 @@ fn needing(id: &str, own: Priority, needs: &[&str]) -> Submit {
 // machine stays its own until it ends
 #[test]
 fn whole_machine_drains_and_waits_for_p1_p2() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = Queue::for_test(QueueCfg {
             hub_id: "h".into(),
@@ -615,7 +615,7 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
 }
 
 /// A queue whose machine admits four jobs at once, and a whole-machine timing run T pinned to MACHINE.
-fn drain_queue(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
+fn drain_queue(dir: &std::path::Path) -> TestQueue {
     Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
@@ -636,9 +636,8 @@ fn whole_run(machine: Machine) -> Submit {
 // given up, the run says so and admission there reopens; the drain starts again a bound later
 #[test]
 fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
-    saman::entry(|b| {
     let dir = tempfile::tempdir().unwrap();
-    let q = drain_queue(b, dir.path());
+    let q = drain_queue(dir.path());
     q.submit_on_owner(here_job("w1", Priority::P3, 64), 100);
     assert_eq!(q.tick(100).starts, vec!["w1".to_string()]);
     q.submit_on_owner(whole_run(Machine::Local), 100);
@@ -667,7 +666,6 @@ fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
         q.row_on_owner("w3").unwrap().waiting.as_deref(),
         Some(DRAINING_NO_RUNNERS)
     );
-}).unwrap();
 }
 
 /// What a job that may leave this machine waits on while it drains and no runner is added.
@@ -679,20 +677,17 @@ const DRAINING_NO_RUNNERS: &str =
 // on a runner requeued; other work runs on
 #[test]
 fn p5_upkeep_is_evicted_for_the_drain() {
-    saman::entry(|b| {
-        let dir = tempfile::tempdir().unwrap();
-        let q = drain_queue(b, dir.path());
-        q.submit_on_owner(here_job("p5", Priority::P5, 64), 100);
-        q.submit_on_owner(here_job("w", Priority::P4, 64), 100);
-        assert_eq!(q.tick(100).starts.len(), 2);
-        q.submit_on_owner(whole_run(Machine::Local), 100);
-        assert!(q.tick(100).evict.is_empty());
-        let late = 100 + forseti::drain::DRAIN_EVICT_P5_S;
-        assert!(q.tick(late - 1).evict.is_empty(), "not before its time");
-        assert_eq!(q.tick(late).evict, vec!["p5".to_string()]);
-        assert!(q.tick(late + 1).evict.is_empty(), "once");
-    })
-    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let q = drain_queue(dir.path());
+    q.submit_on_owner(here_job("p5", Priority::P5, 64), 100);
+    q.submit_on_owner(here_job("w", Priority::P4, 64), 100);
+    assert_eq!(q.tick(100).starts.len(), 2);
+    q.submit_on_owner(whole_run(Machine::Local), 100);
+    assert!(q.tick(100).evict.is_empty());
+    let late = 100 + forseti::drain::DRAIN_EVICT_P5_S;
+    assert!(q.tick(late - 1).evict.is_empty(), "not before its time");
+    assert_eq!(q.tick(late).evict, vec!["p5".to_string()]);
+    assert!(q.tick(late + 1).evict.is_empty(), "once");
 }
 
 // [D] pure (a link fed by hand): the same on a runner: its P5 attempt is cancelled there and the job requeued,
@@ -735,7 +730,7 @@ fn p5_upkeep_on_a_runner_is_requeued_for_the_drain() {
 // placed once they pass
 #[test]
 fn a_consumer_waits_as_needs_and_holds_nothing() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         // the store takes a need only once it holds it: the need first, then its consumer
@@ -756,7 +751,7 @@ fn a_consumer_waits_as_needs_and_holds_nothing() {
 // [D] pure: a P1 job lifts the job it needs to P1, queued or running, so eviction and order see the P1 behind it
 #[test]
 fn a_p1_consumer_lifts_its_need_to_p1() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.submit_on_owner(here_job("img", Priority::P4, 64), 100);
@@ -772,7 +767,7 @@ fn a_p1_consumer_lifts_its_need_to_p1() {
 // [D] pure: a need that ends without passing ends its consumer, never run, as infra naming the need
 #[test]
 fn a_need_that_fails_ends_its_consumer_as_infra() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.submit_on_owner(here_job("img", Priority::P3, 64), 100);
@@ -798,7 +793,7 @@ fn a_need_that_fails_ends_its_consumer_as_infra() {
 // [D] pure: a job may need only jobs the queue knows, and never one that waits on it
 #[test]
 fn a_cycle_is_refused_at_submit() {
-    saman::entry(|b| {
+    saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         // the store takes a need only once it holds it: `a` first, then `b` needing it; `a` again needing `b` is a cycle

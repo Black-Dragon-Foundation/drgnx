@@ -597,17 +597,19 @@ struct Keyed {
 /// How long a keyed job's log may take to drain once its process has ended (a child it left may hold the pipe).
 const DRAIN: Duration = Duration::from_secs(5);
 
-/// Ends job DIR `infra: proxy` for REASON: the reason line goes to its log, and `why` says so (before the job's
-/// process is ended, so its result reads it).
 /// TEXT as job DIR's `why`, from a task (WHAT names it in a failure's log line).
 async fn write_why(dir: &Path, text: impl Into<String>, what: &str) {
     let (file, text) = (dir.join("why"), text.into());
     match crate::clock::blocking(move |b| eitri::fs::write(b, file, text)).await {
-        Ok(r) => annall::done(r, what),
+        Ok(r) => {
+            annall::done(r, what);
+        }
         Err(e) => tracing::warn!("{what}: {e}"),
     }
 }
 
+/// Ends job DIR `infra: proxy` for REASON: the reason line goes to its log, and `why` says so (before the job's
+/// process is ended, so its result reads it).
 async fn write_infra(dir: &Path, reason: &str) {
     let (dir, line) = (dir.to_owned(), format!("{}: {reason}", net::INFRA));
     let wrote = crate::clock::blocking(move |b| {
@@ -619,7 +621,9 @@ async fn write_infra(dir: &Path, reason: &str) {
     })
     .await;
     match wrote {
-        Ok(r) => annall::done(r, "eitri::fs::write"),
+        Ok(r) => {
+            annall::done(r, "eitri::fs::write");
+        }
         Err(e) => tracing::warn!("the why of an infra stop was not written: {e}"),
     }
 }
@@ -1230,15 +1234,16 @@ impl Runner {
     }
 
     /// Job ID's tree moved while it ran: the files that changed (maybe none known) and the facts it had at submit.
-    pub fn moved(
-        &self,
-        b: &saman::Blocking,
-        id: &str,
-    ) -> Option<(Vec<String>, vordr::facts::Facts)> {
-        let i = self.inner.get()?;
-        let files = i.moved(b, id)?;
-        let text = std::fs::read(i.dir(id).join(FACTS_MOVED)).ok()?;
-        Some((files, serde_json::from_slice(&text).ok()?))
+    pub async fn moved(&self, id: &str) -> Option<(Vec<String>, vordr::facts::Facts)> {
+        let (i, id) = (self.inner.get()?.clone(), id.to_string());
+        crate::clock::blocking(move |b| {
+            let files = i.moved(b, &id)?;
+            let text = std::fs::read(i.dir(&id).join(FACTS_MOVED)).ok()?;
+            Some((files, serde_json::from_slice(&text).ok()?))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// What job ID is (its command, folder, kind and image), as saved when it started; none when it is unknown.
