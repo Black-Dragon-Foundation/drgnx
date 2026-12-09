@@ -15,7 +15,9 @@ use super::passes::Listed;
 use super::phase::{End, Held, How, Job, Kind, Phase};
 use super::publish::{Cmd, Outcome, STORE};
 use super::transition::{self, Ctx, Effect, Event};
-use super::writer::{Batch, Pause, Post, RowOp, Shared, Sink, Writer};
+#[cfg(any(test, feature = "test-support"))]
+use super::writer::Pause;
+use super::writer::{Batch, Post, RowOp, Shared, Sink, Writer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -1247,6 +1249,18 @@ impl Store {
     /// Check ID's end was told: it is not given again.
     pub(super) fn forget_untold(&mut self, id: &str) {
         self.untold.retain(|e| e.check != id);
+    }
+
+    /// The phase history of each of IDS (oldest first), read by the writer after the open batch's commit.
+    pub fn histories_later(&mut self, ids: Vec<String>) -> Later<BTreeMap<String, Vec<JobEvent>>> {
+        self.later(move |c| {
+            ids.into_iter()
+                .map(|id| {
+                    let h = super::load::events_in(c, &id).unwrap_or_default();
+                    (id, h)
+                })
+                .collect()
+        })
     }
 }
 

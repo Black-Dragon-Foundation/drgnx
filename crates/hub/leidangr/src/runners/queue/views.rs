@@ -3,6 +3,9 @@ use super::*;
 /// Who may hold a pin of the user's (`jobs pin`).
 const USER_PIN: &str = "user";
 
+/// The phase histories of jobs, by job ID, as the writer read them ([`jb::Store::histories_later`]).
+pub(super) type Histories = BTreeMap<String, Vec<crate::runners::job::store::JobEvent>>;
+
 /// The checks and `jobs` views of the queue (docs/develop/hub.md, "Runners: checks").
 impl Queue {
     /// Calls CB with every check that ends, once, when its last stage's row is final.
@@ -243,10 +246,11 @@ impl Queue {
     }
 
     /// Job ID's waits, as `jobs why` words them: read off its phase history in the store.
-    fn wait_history(st: &Core, id: &str, now: u64) -> Vec<String> {
-        let steps: Vec<(u64, Option<String>)> = st
-            .store
-            .events(id)
+    fn wait_history(hist: &Histories, id: &str, now: u64) -> Vec<String> {
+        let steps: Vec<(u64, Option<String>)> = hist
+            .get(id)
+            .map(|h| h.as_slice())
+            .unwrap_or_default()
             .iter()
             .map(|e| (e.at, jb::render::waiting(&e.phase)))
             .collect();
@@ -463,8 +467,14 @@ impl Queue {
     }
 
     /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
-    pub(super) fn wait_lines_in(&self, st: &mut Core, id: &str, now: u64) -> Vec<String> {
-        let mut lines = Self::wait_history(st, id, now);
+    pub(super) fn wait_lines_in(
+        &self,
+        st: &mut Core,
+        id: &str,
+        now: u64,
+        hist: &Histories,
+    ) -> Vec<String> {
+        let mut lines = Self::wait_history(hist, id, now);
         if self.local.ran_on_battery(id) {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
@@ -525,6 +535,7 @@ impl Queue {
         &self,
         st: &mut Core,
         id: &str,
+        hist: &Histories,
     ) -> Vec<runstav::methods::runners::WhyStep> {
         let view = |j: &str| -> Option<super::checks::JobView> {
             let q = st.job(j)?;
@@ -549,7 +560,7 @@ impl Queue {
                 None => text,
             };
             // the waits it had before and has now (its phase history)
-            let waits = Self::wait_history(st, j, crate::clock::wall_secs() as u64);
+            let waits = Self::wait_history(hist, j, crate::clock::wall_secs() as u64);
             let text = if waits.is_empty() {
                 text
             } else {

@@ -329,7 +329,10 @@ impl Queue {
 
     pub fn wait_lines_on_owner(&self, id: &str, now: u64) -> Vec<String> {
         let id = id.to_string();
-        self.hand(move |q, st| q.wait_lines_in(st, &id, now))
+        self.hand(move |q, st| {
+            let hist = std::iter::once((id.clone(), st.store.events(&id))).collect();
+            q.wait_lines_in(st, &id, now, &hist)
+        })
     }
 
     pub fn machine_block_on_owner(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
@@ -447,6 +450,22 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn fail_next_batch(&self) {
         self.hand(|_, st| st.store.fail_next_batch())
+    }
+
+    /// Everything sent so far is committed and what it set going is done: the reads the writer made answered, the owner's
+    /// steps from them taken, the frames behind their acks sent (a few rounds: each round hands the owner what the
+    /// writer made of the one before).
+    #[cfg(test)]
+    pub(super) fn settle(&self) {
+        for _ in 0..3 {
+            self.hand(|_, st| st.store.flush());
+        }
+        for _ in 0..3 {
+            if self.held_effects() == 0 {
+                return;
+            }
+            self.hand(|_, st| st.store.flush());
+        }
     }
 
     /// How many effects wait for an ack.

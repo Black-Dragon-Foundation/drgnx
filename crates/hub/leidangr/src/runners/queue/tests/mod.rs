@@ -1463,6 +1463,8 @@ async fn plans_heard(
     lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
     mark: u64,
 ) -> Vec<Value> {
+    // the plan is answered from the writer's read of the passes: let it come before the ping
+    q.settle();
     let name = runner.to_string();
     assert!(q.core(move |st| {
         st.runners[&name]

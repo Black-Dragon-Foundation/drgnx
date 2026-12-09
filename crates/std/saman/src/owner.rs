@@ -407,8 +407,14 @@ mod tests {
             let (mb, mut inbox) = Mailbox::<M>::new("t", 1);
             assert!(mb.send(M::Plain(1)).await.is_ok());
             mb.tell(M::Plain(2));
-            let batch = inbox.batch(8).expect("a batch");
-            assert_eq!(batch.msgs.len(), 2, "the tell came with the held message");
+            let owner = crate::spawn_thread("t-owner", move || {
+                inbox.batch(8).expect("a batch").msgs.len()
+            })
+            .expect("a thread");
+            let took = crate::spawn_blocking("t-join", move || owner.join().expect("ran"))
+                .await
+                .expect("joined");
+            assert_eq!(took, 2, "the tell came with the held message");
         })
     }
 

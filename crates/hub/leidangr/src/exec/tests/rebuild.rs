@@ -40,11 +40,11 @@ fn a_rebuild_of_the_queue_keeps_a_running_job_running() {
     })
 }
 
-/// The owner panics right after a submit entered the store, before it answered: the asker's reply is dropped, but the
-/// store holds the job. The caller gets `Ok` with the id (never a refusal for a job that exists), the job is in the
-/// store, and it runs once.
+/// The owner panics right after a submit entered its state, before the batch that holds it was sent: that batch is
+/// dropped with the state, so the store holds no job and the caller gets an error (never an `Ok` for a job that is not on
+/// the disk). The same start again enters the job and it runs once.
 #[test]
-fn a_submit_cut_short_by_a_panic_is_entered_and_runs_once() {
+fn a_submit_cut_short_by_a_panic_is_not_entered_and_runs_once_when_asked_again() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let r = open(d.path());
@@ -54,6 +54,16 @@ fn a_submit_cut_short_by_a_panic_is_entered_and_runs_once() {
         let ran = d.path().join("ran");
         let script = format!("echo ran >> {}", ran.display());
         q.panics_after_next_submit();
+        let first = r
+            .start(spec(
+                Starter::User,
+                d.path(),
+                &script,
+                Duration::from_secs(30),
+            ))
+            .await;
+        assert!(first.is_err(), "the cut short submit is refused");
+        assert!(r.list(None, true).await.is_empty(), "no job is stored");
         let id = r
             .start(spec(
                 Starter::User,
@@ -62,7 +72,7 @@ fn a_submit_cut_short_by_a_panic_is_entered_and_runs_once() {
                 Duration::from_secs(30),
             ))
             .await
-            .expect("the caller gets Ok: the store holds the job");
+            .expect("the second start is entered");
         let kept = q.job(&id).await.unwrap();
         assert!(kept.is_some(), "the job is in the store");
         let row = ended(&r, &id).await;

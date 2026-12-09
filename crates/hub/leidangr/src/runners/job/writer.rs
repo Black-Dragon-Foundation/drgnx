@@ -329,11 +329,12 @@ impl Sink {
     }
 
     /// B sent; false when the writer has ended. Inline, the batch is committed before this returns.
-    pub(super) fn send(&mut self, mut b: Batch) -> Result<bool, String> {
+    pub(super) fn send(&mut self, b: Batch) -> Result<bool, String> {
         match self {
             Sink::Thread(w) => Ok(w.send(b)),
             #[cfg(any(test, feature = "test-support"))]
             Sink::Inline { c, changes, shared } => {
+                let mut b = b;
                 let (seq, versions) = (
                     b.seq,
                     b.version.map(|v| (v, b.ids.clone())).into_iter().collect(),
@@ -504,7 +505,9 @@ mod tests {
         let mut again = Store::open_writer(&file).unwrap();
         assert_eq!(again.jobs(), jobs, "the jobs");
         assert_eq!(again.version(), version, "the version");
-        assert_eq!(again.rev("xa"), rev, "the rev");
+        // the shown rev carries the epoch in its high half: the count is the same, the epoch is one more
+        let low = |r: Option<u64>| r.map(|r| r & 0xFFFF_FFFF);
+        assert_eq!(low(again.rev("xa")), low(rev), "the rev");
         assert!(again.epoch() > epoch, "the epoch is one more");
         assert!(
             again.outcome_batch(&cmd("t", "1")).is_some(),

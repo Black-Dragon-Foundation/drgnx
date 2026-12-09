@@ -38,7 +38,8 @@ async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec
         if f["t"] == "ping" && f["at"] == mark {
             return heard;
         }
-        if f["t"] != "ping" {
+        // the link's own `hello` and `pins` are not gated: they are no effect of a job
+        if !["ping", "hello", "pins"].contains(&f["t"].as_str().unwrap_or_default()) {
             heard.push(f);
         }
     }
@@ -192,11 +193,13 @@ fn a_panic_with_a_pending_ask_keeps_the_sent_batches_effects_and_cancels_the_ope
         assert!(boom.await.is_err(), "the panicking ask is cancelled");
         let answer = sub.await.expect("the sent batch's answer still comes");
         assert!(answer.is_ok(), "the submit's answer comes");
-        assert_eq!(q.generation(), generation + 1, "the state was made again");
+        // the answer comes while the old state's last thunks run, before the fresh state: a read of the owner is the
+        // point after the rebuild
         assert!(
             q.job_on_owner("xb").is_some(),
             "the job is in the store the state was read from"
         );
+        assert_eq!(q.generation(), generation + 1, "the state was made again");
     })
 }
 
@@ -248,8 +251,11 @@ fn what_the_job_layer_gets_waits_for_the_ack() {
         let mut out = q.take_out().expect("the job layer's door");
         let hold = q.pause_writer();
         // the tick is the owner's own message: a tick an ask runs by hand gives its starts to nobody
-        q.tell_owner(|q, st| q.submit_in(st, job("xl", Priority::P4, 100), 100));
-        q.tick_soon();
+        // the tick is asked for after the job entered: a tick that came first would find nothing to start
+        q.tell_owner(|q, st| {
+            q.submit_in(st, job("xl", Priority::P4, 100), 100);
+            q.tick_soon();
+        });
         q.job_on_owner("xl");
         assert!(q.writer_seq() > q.writer_acked(), "the batch waits");
         assert!(out.try_recv().is_err(), "no start before the ack");

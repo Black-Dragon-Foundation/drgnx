@@ -65,7 +65,23 @@ impl Queue {
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
     pub async fn why(&self, id: &str) -> villa::Result<Vec<wire::WhyStep>> {
         let id = id.to_string();
-        self.ask_owner(move |q, st| q.why_in(st, &id)).await
+        // the chain may reach any live job: the writer reads each one's history, then the owner walks the chain
+        let hist = self.histories(None).await?;
+        self.ask_owner(move |q, st| q.why_in(st, &id, &hist)).await
+    }
+
+    /// The phase histories of job ID, or of every live job (none), read by the writer: the owner reads no file.
+    async fn histories(&self, id: Option<String>) -> villa::Result<super::views::Histories> {
+        let later = self
+            .ask_owner(move |_, st| {
+                let ids = match id {
+                    Some(id) => vec![id],
+                    None => st.store.live().into_iter().map(|j| j.id).collect(),
+                };
+                st.store.histories_later(ids)
+            })
+            .await?;
+        jb::answered(later).await
     }
 
     /// `jobs/tests`: how far job ID's tests are, as its runner last told; none when it is not running or reports none.
@@ -176,8 +192,9 @@ impl Queue {
 
     /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
     pub async fn wait_lines(&self, id: &str, now: u64) -> villa::Result<Vec<String>> {
+        let hist = self.histories(Some(id.to_string())).await?;
         let id = id.to_string();
-        self.ask_owner(move |q, st| q.wait_lines_in(st, &id, now))
+        self.ask_owner(move |q, st| q.wait_lines_in(st, &id, now, &hist))
             .await
     }
 
