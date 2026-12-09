@@ -1425,6 +1425,7 @@ The defaults' `ignore` list, verbatim (`builtin_rules`):
 **/fuzz/corpus/**  **/*fuzz*/corpus/**
 *.snap  **/golden/**  **/snapshots/**
 *.png  *.jpg  *.jpeg  *.gif  *.webp  *.bmp  *.tiff  *.ico  *.icns  *.svg
+recordings/**
 LICENSE*  COPYING*  LICENSES/**  THIRD_PARTY*
 *.lock  package-lock.json  pnpm-lock.yaml  *.min.js  *.min.css
 vendor/**  third_party/**

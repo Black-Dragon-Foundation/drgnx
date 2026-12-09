@@ -741,7 +741,15 @@ fn lists(
         out.ranked.push(("name", named));
     }
     let mut on_paths = Vec::new();
-    for t in tokens.iter().filter(|t| t.chars().count() >= 3) {
+    // a word that names no code (`how`) is no file name either
+    let names_no_code = |t: &str| {
+        let p = parts(t);
+        !p.is_empty() && p.iter().all(|w| STOP.contains(&w.as_str()))
+    };
+    for t in tokens
+        .iter()
+        .filter(|t| t.chars().count() >= 3 && !names_no_code(t))
+    {
         on_paths.extend(paths(c, t, view)?);
     }
     if !on_paths.is_empty() {
@@ -1065,6 +1073,51 @@ mod tests {
             indexed_at: 1,
             parsed: true,
         }
+    }
+
+    /// Pattern D. With no vectors, the words of a question that name no code (`how`) are not looked up as file names:
+    /// the file `how.rs` is no answer to "how does the stall detector work", and the file that holds the words ranks
+    /// first.
+    #[test]
+    fn question_words_are_not_file_names() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
+            let chunk = |path: &str, body: &str| {
+                let text = format!("{path} {body}");
+                ChunkIn {
+                    start: 0,
+                    end: 1,
+                    line_start: 1,
+                    line_end: 1,
+                    symbol: None,
+                    key: chunk_key(&text),
+                    embed: true,
+                    embed_text: text,
+                    symbols: String::new(),
+                    doc: String::new(),
+                    body: body.into(),
+                }
+            };
+            for (path, body) in [
+                ("how.rs", "unrelated"),
+                ("zeta.rs", "the stall detector reports a stall"),
+            ] {
+                s.write_file(View::Base, row(path, path), vec![chunk(path, body)], vec![])
+                    .await
+                    .unwrap();
+            }
+            let q = Query {
+                text: "how does the stall detector work".into(),
+                scope: Scope::Code,
+                k: 10,
+                path_weight: PATH_WEIGHT,
+                dir_weight: DIR_WEIGHT,
+            };
+            let a = search(&s, &q, View::Base, None, &|_| None).await.unwrap();
+            let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
+            assert_eq!(paths, ["zeta.rs"], "{:?}", a.hits);
+        })
     }
 
     /// Pattern D. 40 symbols named `needle` that only a worktree has, written first so they come first in every index:

@@ -1030,6 +1030,42 @@ fn history_embeds_through_a_tei_provider_the_chain_names() {
     })
 }
 
+/// The status counts the vectors of commits as written. A commit that removes a file adds no file chunk, so only its
+/// history vectors are new; the count still goes up (it read "0 written" while they were written).
+#[test]
+fn history_vectors_count_as_written() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let permits = Arc::new(Semaphore::new(1000));
+        let tei = Gated::new(SourceKind::Embed, &ident("tei"));
+        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let p = project(
+            home.path(),
+            state.path(),
+            vec![tei.clone()],
+            Path::new("/nonexistent"),
+            &permits,
+        )
+        .await;
+        p.history_sync().await.unwrap();
+        p.start_tier2();
+        until(&p, "idle", |t| *t == Tier2::Idle).await;
+        let before = p.status().borrow().embedded;
+        assert!(before > 0, "the first pass wrote the files' chunks");
+        let root = home.path().join("src/p");
+        git_plain(&root, &["rm", "-q", "core/alpha.el"]);
+        git_plain(&root, &["commit", "-q", "-m", "remove alpha"]);
+        p.refresh_now().await.unwrap();
+        p.history_sync().await.unwrap();
+        p.resume().await.unwrap();
+        let mut rx = p.status();
+        stund::real::timeout(LIMIT, rx.wait_for(|s| s.embedded > before))
+            .await
+            .unwrap_or_else(|_| panic!("no vector counted: {:?}", p.status().borrow()))
+            .unwrap();
+        assert!(tei.texts().iter().any(|t| t.contains("remove alpha")));
+    })
+}
+
 // ----- packs (27e, MP-30) -----
 
 /// A vector for every key the history lacks in the cache of the test model (made from the key, as tier 2 would write
