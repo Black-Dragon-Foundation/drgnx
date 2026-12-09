@@ -1,7 +1,7 @@
 //! The hub's sessions ([`Debug`]) with mock adapters: the events, which editor opens a stop's file, children, restarts,
 //! `runInTerminal` in a terminal, and the hub's end.
 use super::session::{Op, Proc, Request, Sig, Start};
-use super::{BoxFut, Connected, Debug, Launcher, Opened, Sink, Terminals};
+use super::{BoxFut, Connected, Debug, Launcher, Loading, Opened, Sink, Terminals, root_key};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
