@@ -28,6 +28,7 @@
 //! Reading, hashing and chunking run in the caller's task, as tier 1's do; only the batch writes are store jobs.
 
 use crate::door::{Blob, TreeGit};
+use crate::exact::blob_id;
 use crate::files::{Config, Probe, listed, listed_unparsed, probe, read_admitted};
 use crate::index::{Built, META_BUILT_FROM, build_fitted, known_blobs, row_of};
 use crate::rules::{Admit, RuleSet, Rules, builtin_rules};
@@ -40,6 +41,9 @@ use std::path::Path;
 
 /// Times a file read for a hash is hashed and read again while it keeps changing under the hash.
 const HASH_ROUNDS: usize = 3;
+
+/// Times a diff is made again because the base moved a path it found equal.
+const BASE_ROUNDS: usize = 8;
 
 /// A committed link's mode.
 const LINK: u32 = 0o120000;
@@ -134,8 +138,22 @@ enum Want {
     },
 }
 
-/// The seed or re-diff (ONLY none), or the re-check of ONLY.
+/// The seed or re-diff (ONLY none), or the re-check of ONLY. A base that moves a path the diff found equal, between its
+/// read and its write, makes the diff run again against the base as it is. The bound keeps a base that never rests from
+/// holding the caller; the seed that fails stays `seeding` and starts over at its next ask.
 async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> {
+    for _ in 0..BASE_ROUNDS {
+        if let Some(done) = diff_once(cx, only).await? {
+            return Ok(done);
+        }
+    }
+    Err(StoreError::Io(std::io::Error::other(
+        "the base kept moving under the diff",
+    )))
+}
+
+/// One round of [`diff`]; none when the base moved under it.
+async fn diff_once(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Option<Seed>, StoreError> {
     let t = cx.tree.0;
     let (base, rows, built_from) = cx
         .store
@@ -258,12 +276,11 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             _ => unparsed.push(p),
         }
     }
-    let blobs = if unparsed.is_empty() {
-        vec![]
-    } else {
-        cx.door.blobs(cx.root, &unparsed)?
-    };
-    for (p, b) in unparsed.into_iter().zip(blobs) {
+    for (p, b) in door_blobs(cx, &root_fd, unparsed)? {
+        let Some(b) = b else {
+            want.push((p.clone(), absent(base.get(&p))));
+            continue;
+        };
         if base.get(&p) == Some(&b.id) && !b.uncertain {
             want.push((p, Want::None));
         } else {
@@ -271,17 +288,45 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             want.push((p, Want::Unparsed { blob: b.id, size }));
         }
     }
-    // the door hashes the file as it is when it runs: a hash is kept only when the file still holds the bytes read, so
-    // a row never names a blob over chunks of other bytes; a file that keeps moving is left to the hint its write sends
+    // a file git does not convert has the blob of the bytes read, hashed here: it names exactly the bytes chunked, and no
+    // later change or removal of the file can fail it
+    let texts: Vec<String> = to_hash.iter().map(|h| h.0.clone()).collect();
+    let converting: HashSet<String> = if texts.is_empty() {
+        HashSet::new()
+    } else {
+        cx.door.filtered(cx.root, &texts)?.into_iter().collect()
+    };
     let mut hashed: Vec<(String, Vec<u8>, Blob)> = Vec::new();
+    let (converted, plain): (Vec<_>, Vec<_>) = to_hash
+        .into_iter()
+        .partition(|(p, _)| converting.contains(p));
+    for (p, bytes) in plain {
+        let id = blob_id(&bytes);
+        hashed.push((
+            p,
+            bytes,
+            Blob {
+                id,
+                uncertain: false,
+            },
+        ));
+    }
+    // a converted file is hashed by the door as it is when it runs: a hash is kept only when the file still holds the
+    // bytes read, so a row never names a blob over chunks of other bytes; a file that keeps moving is left to the hint
+    // its write sends
+    let mut to_hash = converted;
     for _ in 0..HASH_ROUNDS {
         if to_hash.is_empty() {
             break;
         }
         let paths: Vec<String> = to_hash.iter().map(|h| h.0.clone()).collect();
-        let blobs = cx.door.blobs(cx.root, &paths)?;
+        let blobs = door_blobs(cx, &root_fd, paths)?;
         let mut again = Vec::new();
-        for ((p, bytes), b) in to_hash.into_iter().zip(blobs) {
+        for ((p, bytes), (_, b)) in to_hash.into_iter().zip(blobs) {
+            let Some(b) = b else {
+                want.push((p.clone(), absent(base.get(&p))));
+                continue;
+            };
             match read_admitted(&root_fd, &p) {
                 Some(now) if now == bytes => hashed.push((p, bytes, b)),
                 Some(now) => again.push((p, now)),
@@ -345,7 +390,8 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         writes.push(match w {
             Want::None => {
                 out.dropped += 1;
-                Write::Drop(p)
+                let blob = base.get(&p).cloned();
+                Write::Drop(p, blob)
             }
             Want::Tombstone => {
                 out.rows += 1;
@@ -381,9 +427,10 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         let mut changes: Vec<Change> = writes
             .iter()
             .map(|w| match w {
-                Write::Drop(p) => Change::Remove {
-                    view,
+                Write::Drop(p, blob) => Change::Equal {
+                    tree: cx.tree,
                     path: p.clone(),
+                    blob: blob.clone(),
                 },
                 Write::Built(b) => Change::Put {
                     view,
@@ -412,6 +459,13 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             Applied::NeedsContent(missed) => missed,
         };
         let missed: HashSet<String> = missed.into_iter().collect();
+        // the base moved a path this diff found equal: what the diff decided is old, so it is made again
+        if writes
+            .iter()
+            .any(|w| matches!(w, Write::Drop(p, _) if missed.contains(p)))
+        {
+            return Ok(None);
+        }
         for w in &mut writes {
             if let Write::Row(row, bytes) = w
                 && missed.contains(&row.path)
@@ -428,12 +482,42 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             }
         }
     }
+    Ok(Some(out))
+}
+
+/// The door's blob of each of PATHS, in order. A path that is gone when the door asks (an editor's temporary name
+/// renamed after the read) has none: it is a gone path, not a failed batch. A batch the door refuses is asked again one
+/// path at a time; a failure of a path that still exists is the door's.
+fn door_blobs(
+    cx: &Cx<'_>,
+    root_fd: &eitri::Pinned,
+    paths: Vec<String>,
+) -> Result<Vec<(String, Option<Blob>)>, StoreError> {
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    if let Ok(blobs) = cx.door.blobs(cx.root, &paths) {
+        return Ok(paths.into_iter().zip(blobs.into_iter().map(Some)).collect());
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        match cx.door.blobs(cx.root, std::slice::from_ref(&p)) {
+            Ok(mut b) => out.push((p, b.pop())),
+            Err(e) => {
+                if eitri::stat_beneath(root_fd.fd.as_fd(), Path::new(&p)).is_ok() {
+                    return Err(e.into());
+                }
+                out.push((p, None));
+            }
+        }
+    }
     Ok(out)
 }
 
 /// One write of a diff.
 enum Write {
-    Drop(String),
+    /// The row goes: the tree equals the base there, which held the blob (none: no row) when the diff read it.
+    Drop(String, Option<String>),
     /// A row whose content is stored (or a tombstone, with no bytes); the bytes, in case it was swept meanwhile.
     Row(FileRow, Option<Vec<u8>>),
     Built(Built),
