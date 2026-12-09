@@ -1699,7 +1699,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `job/status` | user | `{decisions?: boolean, id?: Id}` | `JobSummary \| {jobs?: [JobSummary]}` | no |
 | `job/stop` | user | `{id: Id}` | `JobSummary` | yes |
 | `job/unblock` | user | `{task: TaskRef}` | `JobSummary` | yes |
-| `jobs/allow` | user | `{class: string, on?: boolean, project: string, value?: string}` | `{class: string, project: string, values?: [string]}` | yes |
+| `jobs/allow` | user | `{class: string, on?: boolean, project: string, value?: string}` | `{class: string, project: string, replaced?: [string], values?: [string]}` | yes |
 | `jobs/artifacts` | user, agent | `{kind?: string}` | `{artifacts?: [ArtifactLine]}` | no |
 | `jobs/check` | user, agent | `{fresh?: boolean, image?: string, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
 | `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
