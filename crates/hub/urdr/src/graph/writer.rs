@@ -188,6 +188,9 @@ pub struct WriterHandle {
 /// A clock answering unix seconds.
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
+/// A hook the writer thread runs with its own blocking token.
+pub type ThreadHook = Arc<dyn Fn(&saman::Blocking) + Send + Sync>;
+
 /// Test seams of the writer thread ([`Writer::spawn_with_hooks`]); the binary runs with none.
 #[derive(Clone, Default)]
 pub struct Hooks {
@@ -196,7 +199,7 @@ pub struct Hooks {
     /// Runs on the writer thread right before a batch's `COMMIT`, with the batch's request count.
     pub before_commit: Option<Arc<dyn Fn(usize) + Send + Sync>>,
     /// Runs on the writer thread right after `COMMIT` returned, before any answer is sent, with the thread's token.
-    pub after_commit: Option<Arc<dyn Fn(&saman::Blocking) + Send + Sync>>,
+    pub after_commit: Option<ThreadHook>,
     /// Runs on the writer thread when maintenance (`VACUUM`, the checkpoint) is about to begin, with the beat's
     /// state as it is then.
     pub before_maintain: Option<Arc<dyn Fn() + Send + Sync>>,
