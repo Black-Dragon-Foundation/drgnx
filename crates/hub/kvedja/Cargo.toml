@@ -37,6 +37,11 @@ regex.workspace = true
 sha2.workspace = true
 toml_edit = { workspace = true }
 tokio = { workspace = true, features = ["io-std"] }
+dromi = { path = "../dromi", version = "0.1.0" }  # the sandbox's check (`SandboxCheckArgs`)
+forseti = { path = "../forseti", version = "0.1.0" }  # `jobs`: the queue's order and placement
+gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the sandbox helpers' arguments
+straumr = { path = "../straumr", version = "0.1.0" }
+vordr = { path = "../vordr", version = "0.1.0" }  # `jobs`: job rows and failure classes
 hattr = { path = "../hattr", version = "0.1.0" }
 hlaup = { path = "../hlaup", version = "0.1.0" }  # files written and then run
 norn = { path = "../norn", version = "0.1.0" }

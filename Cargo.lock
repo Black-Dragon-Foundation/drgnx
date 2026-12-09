@@ -4357,8 +4357,11 @@ version = "0.1.0"
 dependencies = [
  "annall",
  "draugr",
+ "dromi",
  "eitri",
  "eykt",
+ "forseti",
+ "gleipnir",
  "hattr",
  "hlaup",
  "huginn",
@@ -4384,6 +4387,7 @@ dependencies = [
  "stig",
  "stjorn",
  "stofn",
+ "straumr",
  "stund",
  "tempfile",
  "tokio",
@@ -4392,6 +4396,7 @@ dependencies = [
  "urdr",
  "villa",
  "vitni",
+ "vordr",
 ]
 
 [[package]]

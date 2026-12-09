@@ -34,8 +34,8 @@ use serde_json::{Value, json};
 
 use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
-use crate::runners::check;
-use crate::runners::green::{self, Green};
+use leidangr::runners::check;
+use leidangr::runners::green::{self, Green};
 
 /// How long one call to the hub may take.
 const CALL: Duration = Duration::from_secs(30);
@@ -702,7 +702,7 @@ pub fn render_status(s: &JobsStatus) -> String {
             if let Some(w) = s.waiters.iter().find(|w| w.job == j.id) {
                 out.push_str(&format!(
                     "      {}\n",
-                    crate::runners::waits::place_line(
+                    leidangr::runners::waits::place_line(
                         w.place as usize,
                         w.total as usize,
                         w.head_need_mib
@@ -937,7 +937,7 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
 
 /// The project file as `jobs pack show` prints it: every stage and artifact with the preset it resolved and whether the
 /// user's overlay adds or replaces it.
-pub fn pack_show(found: &crate::runners::jobpack::Found) -> String {
+pub fn pack_show(found: &leidangr::runners::jobpack::Found) -> String {
     use vordr::jobs::ImageSrc;
     let p = &found.pack;
     let mark = |name: &str| -> String {
@@ -947,7 +947,7 @@ pub fn pack_show(found: &crate::runners::jobpack::Found) -> String {
             } else {
                 "  [added by the overlay]".into()
             }
-        } else if crate::runners::jobpack::overlay_entry(found, name) {
+        } else if leidangr::runners::jobpack::overlay_entry(found, name) {
             "  [reads overlay files]".into()
         } else {
             String::new()
@@ -1005,7 +1005,7 @@ pub fn pack_lint(text: &str, file: &str) -> Vec<String> {
 /// words.
 pub fn remove_worktree(path: &Path) -> villa::Result<()> {
     let git = |dir: &Path, args: &[&OsString]| {
-        crate::proc::Command::new("git")
+        stofn::proc::Command::new("git")
             .args(args)
             .current_dir(dir)
             .output()
@@ -1029,7 +1029,7 @@ pub fn remove_worktree(path: &Path) -> villa::Result<()> {
         )));
     }
     let gitdir = String::from_utf8_lossy(&common.stdout).trim().to_string();
-    let out = crate::proc::Command::new("git")
+    let out = stofn::proc::Command::new("git")
         .arg(format!("--git-dir={gitdir}"))
         .args(["worktree", "remove"])
         .arg(&abs)
@@ -1071,7 +1071,7 @@ fn allow_warning(class: &str, value: Option<&str>, on: bool) -> Option<String> {
     if class != "net" || !on {
         return None;
     }
-    crate::runners::allow::Allow::net_warning(value?)
+    leidangr::runners::allow::Allow::net_warning(value?)
 }
 
 fn fail(what: &str, e: impl std::fmt::Display) -> i32 {
@@ -1126,7 +1126,7 @@ fn follow_check(
             "jobs/check-state",
             json!({"check": started.check}),
         )?)?;
-        let now = crate::clock::wall_secs() as u64;
+        let now = eykt::clock::wall_secs() as u64;
         for st in &s.stages {
             if st.state.starts_with("queued") {
                 if !waiting.iter().any(|(j, _)| j == &st.job) {
@@ -1152,7 +1152,7 @@ fn follow_check(
             .collect();
         let mut ten_now: Vec<String> = vec![];
         for (j, since, why) in rows {
-            if now.saturating_sub(since) >= crate::runners::checks::WAIT_NOTICE_S {
+            if now.saturating_sub(since) >= leidangr::runners::checks::WAIT_NOTICE_S {
                 say(&format!("job {j} has waited 10 min: {why}"));
                 ten_now.push(j.clone());
                 told.push(j);
@@ -1168,7 +1168,7 @@ fn follow_check(
                 .iter()
                 .find(|(j, _)| j == &st.job)
                 .map_or(*since, |(_, t)| *t);
-            if now.saturating_sub(last) >= crate::runners::waits::REPEAT_S {
+            if now.saturating_sub(last) >= leidangr::runners::waits::REPEAT_S {
                 if !ten_now.contains(&st.job) {
                     say(&format!(
                         "job {} still waits ({} min): {}",
@@ -1536,7 +1536,7 @@ fn log_flow(client: &mut Client, id: &str, follow: bool, tail: &Value) -> i32 {
 }
 
 fn pack_show_cmd(cwd: &Path, worktree: Option<&Path>, overlay: Option<&Path>, json: bool) -> i32 {
-    use crate::runners::jobpack::{self, Source};
+    use leidangr::runners::jobpack::{self, Source};
     struct Files {
         tree: PathBuf,
         overlay: Option<PathBuf>,
@@ -2369,8 +2369,8 @@ host = true
     /// [D] pure
     #[test]
     fn pack_show_marks_overlay_replacements() {
-        use crate::runners::jobpack::{self, Source};
         use forseti::Role;
+        use leidangr::runners::jobpack::{self, Source};
         struct S(&'static str, &'static str);
         impl Source for S {
             fn tree(&self) -> villa::Result<Option<String>> {
@@ -2431,7 +2431,7 @@ lane = "timing"
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        let out = crate::proc::Command::new("git")
+        let out = stofn::proc::Command::new("git")
             .args([
                 "-c",
                 "user.name=t",

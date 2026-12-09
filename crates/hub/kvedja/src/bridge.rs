@@ -78,7 +78,7 @@ impl Connector for Outside {
     ) -> BoxFuture<'static, Prelude> {
         let (kind, cwd, tier) = (self.kind.clone(), self.cwd.clone(), self.tier);
         Box::pin(async move {
-            match crate::clock::timeout(PRELUDE, attach(r, w, (kind, tier), cwd)).await {
+            match eykt::clock::timeout(PRELUDE, attach(r, w, (kind, tier), cwd)).await {
                 Ok(done) => done,
                 Err(_) => Err(Dial::Again(
                     "the hub did not answer the bridge's hello in time".into(),

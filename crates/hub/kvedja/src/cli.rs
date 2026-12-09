@@ -3,7 +3,7 @@
 //! `sandbox check`, `sandbox-inner …`, `relay …` and `browser-host …` (the sandbox's inner helper, its relay and its
 //! browser host, their arguments taken raw), `mcp-bridge --socket PATH | --outside --kind KIND [--cwd DIR]` (an agent's
 //! coordination tools over stdio), `embed-worker …` (Hrafn's embed worker), and with the `test-hooks` feature
-//! `sandbox run …`.  A line that does not parse exits 2 ([`crate::Exit::Usage`]).
+//! `sandbox run …`.  A line that does not parse exits 2 (`ratatoskr::Exit::Usage`).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -83,7 +83,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20          [--pause-before-spawn FIFO] [--landlock-omit PATH]... [--landlock-abi-cap N] [--settings-guards]\n\
     \x20          [--browser-probe ARG]... -- CMD...   (test builds only)";
 
-pub use kvedja::supervise::{ENSURE_TIMEOUT, STOP_TIMEOUT};
+pub use crate::supervise::{ENSURE_TIMEOUT, STOP_TIMEOUT};
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -133,7 +133,7 @@ pub enum Command {
     Relay {
         args: Vec<OsString>,
     },
-    /// The browser host (`crate::browser::host`), its arguments untouched: Chromium over a pipe, inside a session's
+    /// The browser host (`kanna::host`), its arguments untouched: Chromium over a pipe, inside a session's
     /// sandbox. It builds no runtime.
     BrowserHost {
         args: Vec<OsString>,
@@ -173,7 +173,7 @@ pub enum Command {
     /// (`crate::door_cli`).
     Door(crate::door_cli::DoorCommand),
     /// `browser install|list`: the agent browser (`crate::browser`).
-    Browser(crate::browser::BrowserCommand),
+    Browser(kanna::BrowserCommand),
     /// `job …`: plan runs, a client of the running hub (`crate::job_cli`).
     Job(crate::job_cli::JobCommand),
     /// `jobs …`: the runners' jobs, a client of the running hub (`crate::jobs_cli`).
@@ -190,9 +190,9 @@ pub enum Command {
     Search(crate::search_cli::SearchCommand),
     /// `embed serve …`: the vector server, through the running hub (`crate::embed_serve`).
     Embed(crate::embed_serve::EmbedCommand),
-    /// `embed-worker …`: Hrafn's embed worker, a child of the hub (`crate::search::worker`). `main` runs it before
+    /// `embed-worker …`: Hrafn's embed worker, a child of the hub (`muninn::search::worker`). `main` runs it before
     /// any tokio runtime.
-    EmbedWorker(crate::search::worker::WorkerArgs),
+    EmbedWorker(muninn::search::worker::WorkerArgs),
     /// `hrafn-parse --lib FILE --grammar NAME --sha256 HASH`: a fetched pack's parse worker (`hrafn::chunk::worker`),
     /// framed JSON on stdin and stdout, started by the hub under Gleipnir.
     HrafnParse {
@@ -515,7 +515,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
         group @ ("card" | "message" | "task" | "plan" | "records" | "queue" | "lane" | "flake"
         | "memory") => crate::door_cli::parse(group, p.raw_args().map_err(e)?).map(Command::Door),
-        "browser" => crate::browser::parse(p.raw_args().map_err(e)?).map(Command::Browser),
+        "browser" => kanna::parse(p.raw_args().map_err(e)?).map(Command::Browser),
         "job" => crate::job_cli::parse(p.raw_args().map_err(e)?).map(Command::Job),
         "jobs" => crate::jobs_cli::parse(p.raw_args().map_err(e)?).map(Command::Jobs),
         "machines" => crate::machines_cli::parse(p.raw_args().map_err(e)?).map(Command::Machines),
@@ -589,9 +589,9 @@ fn hrafn_parse(p: &mut lexopt::Parser) -> villa::Result<Command> {
 /// `embed-worker --model ID --dir D --threads N --device auto|cpu --device-cache FILE [--idle-ms N]`, and with
 /// test-hooks `--device gpu:NAME`, `--test-park`, `--test-crash-once FILE`, `--test-crash-always`,
 /// `--test-rss-cap-mb N`, `--test-power-root DIR`. A repeated option: the last counts.
-fn embed_worker(p: &mut lexopt::Parser) -> villa::Result<crate::search::worker::WorkerArgs> {
-    use crate::search::worker::{DeviceArg, WorkerArgs, WorkerTest};
+fn embed_worker(p: &mut lexopt::Parser) -> villa::Result<muninn::search::worker::WorkerArgs> {
     use lexopt::prelude::*;
+    use muninn::search::worker::{DeviceArg, WorkerArgs, WorkerTest};
     let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
     let (mut model, mut dir, mut threads, mut device, mut cache, mut idle_ms) =
         (None, None, None, DeviceArg::Auto, None, None);
@@ -650,7 +650,7 @@ fn embed_worker(p: &mut lexopt::Parser) -> villa::Result<crate::search::worker::
     Ok(WorkerArgs {
         model: model.ok_or_else(|| villa::Error::invalid("embed-worker needs --model ID"))?,
         dir: dir.ok_or_else(|| villa::Error::invalid("embed-worker needs --dir D"))?,
-        threads: threads.unwrap_or_else(crate::search::worker::threads),
+        threads: threads.unwrap_or_else(muninn::search::worker::threads),
         device,
         device_cache: cache
             .ok_or_else(|| villa::Error::invalid("embed-worker needs --device-cache FILE"))?,
