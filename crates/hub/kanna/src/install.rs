@@ -134,7 +134,7 @@ pub async fn install(
     let base = Base::Pinned;
     // the pins may come from a file (test builds): read on the blocking `FS` class
     let pins = saman::blocking::FS
-        .run("kanna-pins", |b| pins(b))
+        .run("kanna-pins", pins)
         .await
         .map_err(|e| InstallError::Io(e.to_string()))?;
     install_with(data_dir, &pins, version, &base, Limits::default(), log).await
