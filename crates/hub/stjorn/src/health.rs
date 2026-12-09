@@ -220,32 +220,32 @@ fn subjects(c: &urdr::Connection, m: &Memory) -> Result<Vec<String>, CoordError>
     Ok(s)
 }
 
-fn check_in(
-    c: &urdr::Connection,
-    root: &Path,
-    now: f64,
-) -> Result<Vec<(String, Finding)>, CoordError> {
+/// What the files and git say about the anchors of one active memory: read from the store first, checked outside it.
+struct AnchorWork {
+    id: String,
+    /// When it was confirmed (unix seconds).
+    confirmed: f64,
+    /// Whether its authority is `Fact` (a changed anchor makes a stale fact after [`STALE_SECS`]).
+    fact: bool,
+    anchors: Vec<Anchor>,
+}
+
+/// The findings about the anchors in WORK, at NOW: directory reads, file lookups and `git` runs, so never inside a read
+/// of the store (its one read thread would stand still for all of them).
+fn anchor_findings(root: &Path, work: &[AnchorWork], now: f64) -> Vec<(String, Finding)> {
     let repos = repos(root);
     let mut found: Vec<(String, Finding)> = Vec::new();
-    let active = mem::list(c, None, Some("active"))?;
-    for m in &active {
-        let confirmed = match &m.state {
-            State::Active {
-                valid_from,
-                confirmed_at,
-            } => confirmed_at.unwrap_or(*valid_from),
-            _ => continue,
-        };
+    for w in work {
         let mut changed = false;
-        for a in &m.fields.anchors {
+        for a in &w.anchors {
             match a {
                 Anchor::File(p) => match locate(root, &repos, p) {
-                    None => found.push((m.id.clone(), Finding::AnchorGone(a.as_text()))),
+                    None => found.push((w.id.clone(), Finding::AnchorGone(a.as_text()))),
                     Some((repo, rel)) => {
-                        if let Some((since, stat)) = changed_since(&repo, &rel, confirmed) {
+                        if let Some((since, stat)) = changed_since(&repo, &rel, w.confirmed) {
                             changed = true;
                             found.push((
-                                m.id.clone(),
+                                w.id.clone(),
                                 Finding::AnchorChanged {
                                     anchor: a.as_text(),
                                     since,
@@ -256,7 +256,7 @@ fn check_in(
                     }
                 },
                 Anchor::Crate(name) if !crate_exists(&repos, name) => {
-                    found.push((m.id.clone(), Finding::AnchorGone(a.as_text())));
+                    found.push((w.id.clone(), Finding::AnchorGone(a.as_text())));
                 }
                 Anchor::Commit(sha)
                     if !repos.is_empty()
@@ -264,18 +264,46 @@ fn check_in(
                             git_out(r, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some()
                         }) =>
                 {
-                    found.push((m.id.clone(), Finding::AnchorGone(a.as_text())));
+                    found.push((w.id.clone(), Finding::AnchorGone(a.as_text())));
                 }
                 _ => {}
             }
         }
-        if changed && m.fields.authority == Authority::Fact && now - confirmed >= STALE_SECS {
+        if changed && w.fact && now - w.confirmed >= STALE_SECS {
             found.push((
-                m.id.clone(),
+                w.id.clone(),
                 Finding::StaleFact {
-                    days: ((now - confirmed) / 86_400.0) as u32,
+                    days: ((now - w.confirmed) / 86_400.0) as u32,
                 },
             ));
+        }
+    }
+    found
+}
+
+/// Findings, each with the id of the record it is about.
+type Found = Vec<(String, Finding)>;
+
+/// The findings the store alone gives, and the anchors that still need the files and git ([`anchor_findings`]).
+fn check_in(c: &urdr::Connection, now: f64) -> Result<(Found, Vec<AnchorWork>), CoordError> {
+    let mut found: Vec<(String, Finding)> = Vec::new();
+    let mut work: Vec<AnchorWork> = Vec::new();
+    let active = mem::list(c, None, Some("active"))?;
+    for m in &active {
+        let confirmed = match &m.state {
+            State::Active {
+                valid_from,
+                confirmed_at,
+            } => confirmed_at.unwrap_or(*valid_from),
+            _ => continue,
+        };
+        if !m.fields.anchors.is_empty() {
+            work.push(AnchorWork {
+                id: m.id.clone(),
+                confirmed,
+                fact: m.fields.authority == Authority::Fact,
+                anchors: m.fields.anchors.clone(),
+            });
         }
         for other in out(c, &m.id, "relates")? {
             if let Some(o) = mem::read(c, &other)?
@@ -403,9 +431,14 @@ fn check_in(
             found.push((r.clone(), Finding::WeaklyGrounded(r)));
         }
     }
+    Ok((found, work))
+}
+
+/// The findings, in order and each once.
+fn settled(mut found: Vec<(String, Finding)>) -> Vec<(String, Finding)> {
     found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.text().cmp(&b.1.text())));
     found.dedup();
-    Ok(found)
+    found
 }
 
 /// The weekly check's findings, each with the id of the record it is about, read from the store and the files at ROOT
@@ -416,7 +449,23 @@ pub async fn memory_check(
     now: f64,
 ) -> villa::Result<Vec<(String, Finding)>> {
     let root = root.to_path_buf();
-    db.read(move |c| check_in(c, &root, now)).await.map_err(vil)
+    memory_check_with(db, now, move |work| anchor_findings(&root, &work, now)).await
+}
+
+/// [`memory_check`] with FILES as the work on the anchors (a test holds it): the store is read in one short read, and
+/// FILES runs on the `git` blocking class, so the store's one read thread answers the hub meanwhile.
+async fn memory_check_with(
+    db: &CoordDb,
+    now: f64,
+    files: impl FnOnce(Vec<AnchorWork>) -> Vec<(String, Finding)> + Send + 'static,
+) -> villa::Result<Vec<(String, Finding)>> {
+    let (mut found, work) = db.read(move |c| check_in(c, now)).await.map_err(vil)?;
+    found.extend(
+        saman::blocking::GIT
+            .run("health-anchors", move || files(work))
+            .await?,
+    );
+    Ok(settled(found))
 }
 
 /// The research part of the check; it is the same pass (sources, findings and what rests on them).

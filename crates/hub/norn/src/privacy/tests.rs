@@ -35,6 +35,28 @@ pub(super) mod hooks {
             saman::delivered(tell.send(()), "the revoke's read hook");
         }
     }
+
+    type Held = (PathBuf, Box<dyn FnOnce() + Send>);
+
+    static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
+
+    /// The next [`super::apply`] on the store at DB runs HOLD where it searches the kept copies for the excised bytes.
+    pub(super) fn hold_the_copies_search(db: &Path, hold: impl FnOnce() + Send + 'static) {
+        saman::lock(&HELD).push((db.to_path_buf(), Box::new(hold)));
+    }
+
+    /// Where [`super::apply`] searches the kept copies.
+    pub(in crate::privacy) fn copies(db: &Path) {
+        let hold = {
+            let mut held = saman::lock(&HELD);
+            held.iter()
+                .position(|(p, _)| p == db)
+                .map(|i| held.remove(i).1)
+        };
+        if let Some(hold) = hold {
+            hold();
+        }
+    }
 }
 
 struct Fx {
@@ -257,6 +279,58 @@ fn revoke_excises_what_came_in() {
         let again = apply(&f.writer, f.list()).await.unwrap();
         assert_eq!(again.notice, None);
         assert_eq!(f.count("select max(id) from tx"), tx_before);
+    })
+}
+
+// the search of the kept copies for the excised bytes reads every backup and export: it runs on a blocking class, so the
+// runtime's other tasks go on while it is held. The runtime of the test has one thread: a task that ticks while the
+// search is held shows that the search is not on that thread. The wait is a bound on a failure only.
+#[test]
+fn the_search_of_the_copies_does_not_hold_the_runtime() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    saman::block_on_current(async {
+        let f = fx().await;
+        opted_in(&f).await;
+        f.plant_copies();
+        f.allow(&[]);
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let advanced = Arc::new(AtomicBool::new(false));
+        let ticker = saman::spawn("test-privacy-ticker", {
+            let (ticks, stop) = (ticks.clone(), stop.clone());
+            async move {
+                while !stop.load(Ordering::Acquire) {
+                    ticks.fetch_add(1, Ordering::AcqRel);
+                    tokio::task::yield_now().await;
+                }
+            }
+        });
+        hooks::hold_the_copies_search(f.writer.path(), {
+            let (ticks, advanced) = (ticks.clone(), advanced.clone());
+            move || {
+                let at = ticks.load(Ordering::Acquire);
+                let began = stund::real::instant();
+                while began.elapsed() < std::time::Duration::from_secs(10) {
+                    if ticks.load(Ordering::Acquire) >= at + 3 {
+                        advanced.store(true, Ordering::Release);
+                        return;
+                    }
+                    std::thread::park_timeout(std::time::Duration::from_millis(2));
+                }
+            }
+        });
+        let r = apply(&f.writer, f.list()).await.unwrap();
+        stop.store(true, Ordering::Release);
+        ticker.await.unwrap();
+        assert_eq!(
+            r.backups_holding.len(),
+            1,
+            "the search still finds the copy"
+        );
+        assert!(
+            advanced.load(Ordering::Acquire),
+            "the runtime's tasks stood still while the copies were searched"
+        );
     })
 }
 

@@ -322,9 +322,9 @@ pub struct Coord {
     projects: Mutex<crate::project::ProjectCache>,
     /// The git facts of the folders callers work in, read from git at each call ([`gitfacts`]).
     git: Arc<gitfacts::GitFacts>,
-    /// Whether only the user closes tasks: the hub's setting, set once at start ([`Coord::with_closes`]); unset, only
-    /// the user closes.
-    closes: crate::tracker::CloseRule,
+    /// Where the hub's setting "only the user closes tasks" is asked, set once at start ([`Coord::with_closes`]); unset,
+    /// only the user closes.
+    closes: Option<crate::tracker::CloseSource>,
 }
 
 /// The graph store the schema-7 tools read and write through (the Urdr plan): set by the hub once its writer is
@@ -356,19 +356,42 @@ impl Coord {
             graph: None,
             projects: Mutex::default(),
             git: gitfacts::GitFacts::new(report::real_git()),
-            closes: crate::tracker::CloseRule::default(),
+            closes: None,
         }
     }
 
-    /// This `Coord` asking RULE whether only the user closes tasks.
-    pub fn with_closes(mut self, rule: crate::tracker::CloseRule) -> Coord {
-        self.closes = rule;
+    /// This `Coord` asking SOURCE whether only the user closes tasks.
+    pub fn with_closes(mut self, source: crate::tracker::CloseSource) -> Coord {
+        self.closes = Some(source);
         self
     }
 
-    /// The close rule the tracker's functions take.
-    pub fn closes(&self) -> &crate::tracker::CloseRule {
-        &self.closes
+    /// The close rule of the project at FOLDER (none: the user's own value), asked now. Never call it inside a write.
+    pub async fn closes_in(&self, folder: Option<std::path::PathBuf>) -> crate::tracker::CloseRule {
+        match &self.closes {
+            Some(source) => crate::tracker::CloseRule::fixed(source(folder).await),
+            None => crate::tracker::CloseRule::default(),
+        }
+    }
+
+    /// The close rule for the project of task ID, asked now, before the write that takes it: the writer's transaction
+    /// waits for no setting, project table or file.
+    pub async fn closes_for_task(
+        &self,
+        id: &str,
+    ) -> Result<crate::tracker::CloseRule, crate::store::CoordError> {
+        if self.closes.is_none() {
+            return Ok(crate::tracker::CloseRule::default());
+        }
+        let id = id.to_owned();
+        let folder = self
+            .db
+            .read(move |c| {
+                let project = urdr::graph::entity::by_id(c, &id)?.and_then(|e| e.project);
+                Ok(crate::tracker::project_folder(c, project)?)
+            })
+            .await?;
+        Ok(self.closes_in(folder).await)
     }
 
     /// This `Coord` reading git through RUN (tests hold it).

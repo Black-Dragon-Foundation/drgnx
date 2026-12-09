@@ -388,8 +388,17 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         if let Err(e) = excise::scrub(writer).await {
             tracing::warn!("the scrub after a personal file's excise failed: {e}");
         }
-        let deletable = deletable_copies(writer.path());
-        for f in excise::holding(&excise::kept_copies(writer.path()), &needles) {
+        // the byte search reads every backup and export: on a blocking class, never on a runtime worker
+        let db = writer.path().to_path_buf();
+        let (deletable, holding) = saman::blocking::FS
+            .run("privacy-copies", move || {
+                #[cfg(test)]
+                tests::hooks::copies(&db);
+                let holding = excise::holding(&excise::kept_copies(&db), &needles);
+                (deletable_copies(&db), holding)
+            })
+            .await?;
+        for f in holding {
             if deletable.contains(&f) {
                 report.backups_holding.push(f);
             } else {
@@ -478,10 +487,11 @@ pub async fn tick(
     home: &Path,
     config_dir: &Path,
 ) -> Option<PrivacyReport> {
-    let now = (
-        stamp(&config_dir.join(ALLOW_FILE)),
-        stamp(&config_dir.join(DENY_FILE)),
-    );
+    let (allow, deny_file) = (config_dir.join(ALLOW_FILE), config_dir.join(DENY_FILE));
+    let now = saman::blocking::FS
+        .run("privacy-stamps", move || (stamp(&allow), stamp(&deny_file)))
+        .await
+        .ok()?;
     if watch.started && (watch.seen, watch.deny_seen) == now {
         return None;
     }

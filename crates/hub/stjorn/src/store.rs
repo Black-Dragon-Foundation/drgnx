@@ -5,6 +5,7 @@
 
 use runstav::methods::hub::{EventRow, EventsPage};
 use serde_json::Value;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
@@ -27,10 +28,20 @@ impl WorkDb {
         let (tx, mut rx) = mpsc::channel::<Job>(64);
         saman::spawn_thread("work-db", move || {
             let mut conn: Option<urdr::Connection> = None;
+            // `(dev, inode)` of the file the connection holds: a file put in its place (a restore while the hub runs,
+            // as the writer's own tick sees it) is opened again, not read through the unlinked old one
+            let mut held: Option<(u64, u64)> = None;
             while let Some(job) = rx.blocking_recv() {
-                if conn.is_none() && path.exists() {
+                let now = std::fs::metadata(&path).ok().map(|m| (m.dev(), m.ino()));
+                if conn.is_some() && now != held {
+                    conn = None;
+                }
+                if conn.is_none() && now.is_some() {
                     match urdr::open_readonly(&path) {
-                        Ok(c) => conn = Some(c),
+                        Ok(c) => {
+                            conn = Some(c);
+                            held = now;
+                        }
                         Err(e) => {
                             tracing::warn!("cannot open {} read-only: {e}", path.display())
                         }
@@ -204,6 +215,31 @@ mod tests {
             // a schema-6 file without an event table yet: no events, not an error
             assert!(w.events_since(None, None).await.unwrap().events.is_empty());
             assert_eq!(w.last_event_id().await.unwrap(), 0);
+        })
+    }
+
+    // a file put in the place of the one the reader holds (a restore while the hub runs) is read, not the unlinked old one
+    #[test]
+    fn a_file_replaced_under_the_reader_is_opened_again() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let table = "create table event (id integer primary key autoincrement, at real, agent text, job text, \
+                         task text, kind text, summary text, data text);";
+            let path = db(
+                dir.path(),
+                &format!("{table} insert into event(at, kind) values (1, 'a');"),
+            );
+            let w = WorkDb::spawn(path.clone()).unwrap();
+            assert_eq!(w.last_event_id().await.unwrap(), 1);
+            let next = dir.path().join("next.db");
+            urdr::Connection::open(&next)
+                .unwrap()
+                .execute_batch(&format!(
+                    "{table} insert into event(at, kind) values (1, 'a'), (2, 'b');"
+                ))
+                .unwrap();
+            eitri::rename_file(&next, &path).unwrap();
+            assert_eq!(w.last_event_id().await.unwrap(), 2);
         })
     }
 

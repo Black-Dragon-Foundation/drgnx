@@ -912,8 +912,9 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   `not-allowed`, the registry's class check aside); the store's grant guard refuses any other tx too.
 - **`graph/settings {get} | {set: {only_user_closes, project?}}`** → `{only_user_closes}`: the hub setting
   `work.only-user-closes` (no `kv` row any more): set at the `user` level, or with `project` (a folder) in that
-  project's project-local settings file. norn asks the hub's settings, by the task's project folder, when it
-  decides a `done` (`norn::tracker::set_only_user_closes_source`). The method is the user's connection only; the old
+  project's project-local settings file. norn asks the hub's settings, by the task's project folder, before the write
+  that may close a task (`Coord::closes_for_task`, with the hub's `CloseSource`): the answer is a value in the writer's
+  transaction, which reads no file there. The method is the user's connection only; the old
   `setting:` key guard is gone. **`graph/privacy {reload}`** applies a change of the
   personal-notes opt-ins and deny entries at once (`norn::privacy`, "The opt-in" above); the hub's tick also checks
   both files.

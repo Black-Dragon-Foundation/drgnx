@@ -1242,7 +1242,12 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
     meta.req = req;
     let writer = coord.db().graph_writer().ok_or("work.db is not open yet")?;
     let c2 = caller.clone();
-    let closes = coord.closes().clone();
+    // the close setting is asked here, before the writer's transaction: a file and the project table are no wait for the
+    // one writer of work.db. Only a `done` (an update to it, or a complete) takes the rule.
+    let closes = match op.closing() {
+        Some(id) => coord.closes_for_task(id).await.map_err(err)?,
+        None => tracker::CloseRule::default(),
+    };
     // a conflict or a lost lease rolls the request back (no empty tx row) and answers from here
     let kept = Arc::new(Mutex::new(None));
     let k2 = kept.clone();

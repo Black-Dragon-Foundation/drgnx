@@ -851,9 +851,9 @@ fn a_projects_own_value_beats_the_users_for_its_tasks_only() {
         settings(&hub, &user(), set(false, Some(&mine)))
             .await
             .unwrap();
-        assert!(!hub.only_user_closes_for(Some(&mine)));
-        assert!(hub.only_user_closes_for(Some(&theirs)));
-        assert!(hub.only_user_closes_for(None));
+        assert!(!hub.only_user_closes_in(Some(mine)).await);
+        assert!(hub.only_user_closes_in(Some(theirs)).await);
+        assert!(hub.only_user_closes_in(None).await);
     })
 }
 

@@ -38,11 +38,14 @@ pub struct Store {
 /// A thread's beat named NAME: not critical (the thread does not know its place in the hub). The owner that opened the
 /// store and knows its stall stops the hub's work says so: `store.beat().set_critical(true)`.
 pub(crate) fn beat_of(name: &'static str) -> Arc<saman::beat::Beat> {
-    saman::beat::Beat::new(name, &["request", "commit"], BUDGET, false)
+    saman::beat::Beat::new(name, &["request", "commit", "maintain"], BUDGET, false)
 }
 
 /// The label of a `COMMIT` in the beat (see [`beat_of`]).
 pub(crate) const COMMIT: usize = 1;
+
+/// The label of the writer's maintenance (`VACUUM`, the checkpoint) in the beat (see [`beat_of`]).
+pub(crate) const MAINTAIN: usize = 2;
 
 /// `COMMIT` on CONN, the beat saying so: a commit takes as long as the disk takes (the fsync), so it is no stall
 /// (`State::Slow`: the control plane reports its age). The request goes on as `Busy` after it.

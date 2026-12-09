@@ -75,8 +75,10 @@ through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-na
   `request` while a request or a batch runs, with a 5 s budget. A thread does not know its place in the hub; the code
   that opened the store says so with `beat.set_critical(true)` (for `runtime.db` and the work graph), and the control
   thread counts only a critical beat as a stall of the hub. A call that takes as long as the disk takes (a `COMMIT`, a
-  `VACUUM`) is `beat.slow(label)`: a `Slow` beat is never a stall, however old; `status` shows it with its label and age.
-  A request that does its own work stays busy, and its budget is the rule.
+  `VACUUM`, the checkpoint: the labels `commit` and `maintain`) is `beat.slow(label)`: a `Slow` beat is never a stall,
+  however old; `status` shows it with its label and age. A request that does its own work stays busy, and its budget is
+  the rule. Nothing waits inside the work.db writer's transaction for another thread, a file or git: the close rule
+  ("only the user closes tasks") is asked before the write (`Coord::closes_for_task`) and goes into it as a value.
 
 **Supervision** (`saman::supervise`). A child process the hub keeps (the local runner, the embedding engine, the embed
 worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running`, `Backoff { until, restarts }`,

@@ -830,7 +830,7 @@ socket never serves these methods, and the registry lists the main socket's meth
 workers) has a `saman::beat::Beat`: atomics only, an idle, busy or dead state, a label and a progress counter. A beat
 is critical when its owner stopping means the hub is stuck. The control thread looks at the beats every 100 ms
 (`control::watch::Watch`, a pure function of the beats and the clock). A critical beat that is busy and does not move
-for its budget, or is dead, is a stall. A beat that is `slow` (a store thread inside a `COMMIT`) is never a stall,
+for its budget, or is dead, is a stall. A beat that is `slow` (a store thread inside a `COMMIT`, the work.db writer in `VACUUM` or the checkpoint) is never a stall,
 however old: `status` shows it with its label and age. One stall gives one stack dump, one warning and one notice
 (`hub-stall`), and one stall record, `<hub dir>/last-stall.txt` (the time, the dump's path and the beats as `status`
 shows them), written by the record thread before systemd acts. A gap of more than 5 s between two looks (the machine
