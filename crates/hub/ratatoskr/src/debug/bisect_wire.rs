@@ -545,7 +545,7 @@ async fn gather(
         &["rev-parse", "--verify", "HEAD^{commit}"],
     )
     .ok();
-    let rec = front.debug.debug(front).records();
+    let rec = front.debug.debug(front).ok().and_then(|d| d.records());
     if let Some(r) = &rec {
         r.written().await;
     }

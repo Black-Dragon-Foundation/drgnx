@@ -710,20 +710,33 @@ fn run_to_cursor_goes_at_the_next_stop() {
     })
 }
 
+/// A tree for a test's `Debug`: strict, so an owner still live at its end fails the test.
+fn test_tree() -> saman::tree::Tree {
+    saman::tree::Tree::strict("test-debug", saman::tree::Mode::InOrder)
+}
+
+/// TREE ended: every owner ended clean, and none is left.
+async fn end_clean(tree: &saman::tree::Tree) {
+    let ends = tree.stop(&saman::Cancel::new()).await;
+    assert!(ends.iter().all(|(_, e)| e.is_clean()), "{ends:?}");
+    assert!(tree.names().is_empty(), "{:?}", tree.names());
+}
+
 #[test]
 fn the_store_is_kept_per_project_in_the_state_directory() {
     saman::block_on_paused(async move {
         let dir = tempfile::tempdir().unwrap();
         let ev = Arc::new(Events::default());
         let terms = Arc::new(NoTerms(Mutex::default()));
-        let d = Debug::with_store(ev.clone(), terms.clone(), Some(dir.path().to_owned()));
+        let tree = test_tree();
+        let d = Debug::with_store(ev.clone(), terms.clone(), dir.path().to_owned(), &tree);
         d.breakpoints("/p", Some(add_bp("/p/a.js", 3, None)), None)
             .await;
         d.breakpoints("/q", Some(add_bp("/q/b.js", 8, None)), None)
             .await;
         d.written().await;
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
-        let again = Debug::with_store(ev, terms, Some(dir.path().to_owned()));
+        let again = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
         assert_eq!(
             again.breakpoints("/p", None, Some("/p/a.js")).await["breakpoints"][0]["line"],
             3
@@ -732,6 +745,102 @@ fn the_store_is_kept_per_project_in_the_state_directory() {
             again.breakpoints("/p", None, Some("/q/b.js")).await["breakpoints"],
             json!([])
         );
+        end_clean(&tree).await;
+    })
+}
+
+/// [D] The start reads every store of the folder once; a root it did not find gets an empty store and its file is
+/// never read: a file for that root that appears after the load (which only this `Debug` could have written) is not
+/// seen.
+#[test]
+fn the_start_loads_every_store_and_a_new_root_reads_nothing() {
+    saman::block_on_paused(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let tree = test_tree();
+        let first = Debug::with_store(ev.clone(), terms.clone(), dir.path().to_owned(), &tree);
+        first
+            .breakpoints("/p", Some(add_bp("/p/a.js", 3, None)), None)
+            .await;
+        first.written().await;
+        let d = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
+        d.loaded().await;
+        assert_eq!(
+            saman::lock(&d.inner.stores).len(),
+            1,
+            "the load read the one file"
+        );
+        assert_eq!(
+            d.breakpoints("/p", None, Some("/p/a.js")).await["breakpoints"][0]["line"],
+            3
+        );
+        // a file for /r after the load: a store that read it would show its breakpoint at line 8
+        first
+            .breakpoints("/r", Some(add_bp("/r/b.js", 8, None)), None)
+            .await;
+        first.written().await;
+        assert!(
+            dir.path()
+                .join(format!("{:016x}.json", root_key("/r")))
+                .exists()
+        );
+        assert_eq!(
+            d.breakpoints("/r", None, Some("/r/b.js")).await["breakpoints"],
+            json!([])
+        );
+        end_clean(&tree).await;
+    })
+}
+
+/// [D] A sync call before the start's load ended is refused with [`Loading`], never waited for; once the load ended it
+/// answers.
+#[test]
+fn a_sync_call_before_the_load_ends_is_refused() {
+    saman::block_on_paused(async move {
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let (done, loaded) = tokio::sync::watch::channel(false);
+        let d = Debug::make(ev, terms, None, loaded);
+        assert_eq!(d.watches("/p"), Err(Loading));
+        assert_eq!(d.set_watches("/p", vec!["x".into()]), Err(Loading));
+        done.send(true).unwrap();
+        assert_eq!(d.watches("/p"), Ok(vec![]));
+        drop(done);
+    })
+}
+
+/// [D] Two saves of one root keep their order: the file holds the second.
+#[test]
+fn two_saves_of_one_root_land_in_order() {
+    saman::block_on_paused(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let tree = test_tree();
+        let d = Debug::with_store(ev.clone(), terms.clone(), dir.path().to_owned(), &tree);
+        d.loaded().await;
+        d.set_watches("/p", vec!["first".into()]).unwrap();
+        d.set_watches("/p", vec!["second".into()]).unwrap();
+        d.written().await;
+        let again = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
+        again.loaded().await;
+        assert_eq!(again.watches("/p"), Ok(vec!["second".to_string()]));
+        end_clean(&tree).await;
+    })
+}
+
+/// [D] A hub that ends while the load runs ends it: the strict tree has no live owner at its end.
+#[test]
+fn a_tree_that_ends_during_the_load_has_no_live_owner() {
+    saman::block_on_paused(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let tree = test_tree();
+        let _d = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
+        assert_eq!(tree.names(), ["debug-breakpoints-load"]);
+        end_clean(&tree).await;
     })
 }
 

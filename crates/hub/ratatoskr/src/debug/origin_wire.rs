@@ -49,7 +49,7 @@ impl Replay for ForkReplay {
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let root = front
                 .debug
-                .debug(&front)
+                .debug(&front)?
                 .records()
                 .and_then(|r| r.run(&run))
                 .map(|i| PathBuf::from(i.root))
@@ -132,6 +132,7 @@ async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Erro
     let rec = front
         .debug
         .debug(front)
+        .map_err(|e| err(ErrorCode::Internal, e))?
         .records()
         .ok_or_else(|| err(ErrorCode::Internal, "runs are not recorded"))?;
     rec.past_stop(&p.run, p.stop, None)

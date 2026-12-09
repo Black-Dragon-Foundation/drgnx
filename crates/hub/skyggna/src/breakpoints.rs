@@ -348,6 +348,16 @@ impl Store {
             },
             None => Data::default(),
         };
+        Store::with_data(file, data)
+    }
+
+    /// An empty store saved in FILE, with no read: for a root whose file the start's load found absent (the hub's
+    /// [`crate::Debug`] is the only writer of the folder, so none can appear later).
+    pub fn empty(file: Option<PathBuf>) -> Store {
+        Store::with_data(file, Data::default())
+    }
+
+    fn with_data(file: Option<PathBuf>, data: Data) -> Store {
         Store {
             disk: file.as_ref().map(|_| {
                 std::sync::Arc::new(crate::disk::Ordered::reporting(

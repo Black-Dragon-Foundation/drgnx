@@ -29,9 +29,18 @@ fn err(message: impl ToString) -> Error {
     }
 }
 
-/// The hub's forks, made on first use.
-pub(super) fn forks(front: &Front) -> &Forks {
-    front.debug.forks.get_or_init(|| {
+/// The hub's forks, made on first use (refused before the debugger is bound: forks are of its recorded runs).
+pub(super) fn forks(front: &Front) -> villa::Result<&Forks> {
+    if let Some(f) = front.debug.forks.get() {
+        return Ok(f);
+    }
+    // the hub records every session (`Debug::record_into` when the debugger is made): forks are of those runs
+    let runs = front
+        .debug
+        .debug(front)?
+        .records()
+        .ok_or_else(|| villa::Error::internal("the debugger records no sessions"))?;
+    Ok(front.debug.forks.get_or_init(|| {
         let env = front.shell_env.paths_env();
         let path = front
             .shell_env
@@ -40,12 +49,6 @@ pub(super) fn forks(front: &Front) -> &Forks {
             .find(|(k, _)| k == "PATH")
             .map(|(_, v)| std::env::split_paths(v).collect())
             .unwrap_or_default();
-        // the hub records every session (`Debug::record_into` when the debugger starts): forks are of those runs
-        let runs = front
-            .debug
-            .debug(front)
-            .records()
-            .expect("the debugger records its sessions");
         Forks::new(
             front.editors.clone(),
             runs,
@@ -58,7 +61,7 @@ pub(super) fn forks(front: &Front) -> &Forks {
             }),
             super::fork::SEALS_HERE,
         )
-    })
+    }))
 }
 
 fn at_of(p: &DebugFork) -> At {
@@ -135,7 +138,7 @@ fn resolve(
 }
 
 async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
-    let f = forks(front);
+    let f = forks(front).map_err(err)?;
     let run = f
         .recorded(&p.run)
         .ok_or_else(|| err(format!("no recorded run {}", p.run)))?;
@@ -266,23 +269,28 @@ fn answer<T: serde::Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
 /// The fork methods' answers (the front hands only these here).
 pub async fn serve(front: &Front, params: Params) -> Result<Value, Error> {
     // a fork is of the run as recorded so far
-    if let Some(r) = front.debug.debug(front).records() {
+    if let Some(r) = front.debug.debug(front).map_err(err)?.records() {
         r.written().await;
     }
     match params {
         Params::DebugFork(p) => answer(fork(front, p).await),
-        Params::DebugForkRun(DebugForkId { fork }) => {
-            answer(forks(front).resume(&fork).map(|()| true).map_err(err))
-        }
+        Params::DebugForkRun(DebugForkId { fork }) => answer(
+            forks(front)
+                .map_err(err)?
+                .resume(&fork)
+                .map(|()| true)
+                .map_err(err),
+        ),
         Params::DebugForkDrop(DebugForkId { fork }) => answer(
             forks(front)
+                .map_err(err)?
                 .drop_fork(&fork)
                 .await
                 .map(|()| true)
                 .map_err(err),
         ),
         Params::DebugCompare(DebugCompare { run, fork }) => {
-            answer(forks(front).compare(&run, &fork).map_err(err))
+            answer(forks(front).map_err(err)?.compare(&run, &fork).map_err(err))
         }
         _ => Err(err("not a fork method")),
     }

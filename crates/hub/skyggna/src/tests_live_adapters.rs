@@ -434,7 +434,8 @@ async fn scenario(s: Scn) -> Value {
         add(&d, &root, child, *line, None, None, None).await;
     }
     if let Some(f) = s.filter {
-        d.store(&root, |st| st.set_filters(&ty, vec![f.to_owned()]));
+        d.store_on(&root, |st| st.set_filters(&ty, vec![f.to_owned()]))
+            .await;
     }
     let start = Start {
         name: s.id.into(),

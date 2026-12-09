@@ -225,7 +225,7 @@ async fn runs(f: &Front, p: Params) -> villa::Result<Value> {
 }
 
 async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f);
+    let d = f.debug.debug(f)?;
     match arg(args, "what")? {
         "sessions" => Ok(json!({"sessions": d.list().into_iter().map(|(id, parent)| {
             let stop = d.stop_of(&id).map(|s| json!({
@@ -270,7 +270,7 @@ async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
             )
             .await
         }
-        "fork" => forks(f).view(arg(args, "fork")?),
+        "fork" => forks(f)?.view(arg(args, "fork")?),
         "heap" => {
             let session = arg(args, "debug_session")?;
             let epoch = d.stop_of(session).map(|s| s.epoch);
@@ -292,7 +292,7 @@ async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
 }
 
 async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f);
+    let d = f.debug.debug(f)?;
     let root = arg(args, "root")?;
     let line = || {
         args.get("line")
@@ -340,7 +340,7 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
                 .get("added")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| villa::Error::invalid("that line has a breakpoint already"))?;
-            d.mark_breakpoint(root, id, sid);
+            d.mark_breakpoint(root, id, sid).await;
             Ok(json!({"breakpoint": format!("b{id}")}))
         }
         "remove" => {
@@ -348,7 +348,7 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
             if let Some(n) = id.strip_prefix('b').and_then(|n| n.parse::<u64>().ok()) {
                 may_remove(
                     &format!("breakpoint {id}"),
-                    d.breakpoint_owner(root, n).as_deref(),
+                    d.breakpoint_owner(root, n).await.as_deref(),
                     sid,
                 )?;
                 d.breakpoints(root, Some(super::breakpoints::Op::Remove { id: n }), None)
@@ -382,7 +382,7 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
 
 /// ROOT's probes changed by an agent: the editors draw them again (`debug-probes`, `debug/probe/op`'s answer).
 fn probes_event(f: &Front, root: &str) {
-    let Some(rec) = f.debug.debug(f).records() else {
+    let Some(rec) = f.debug.debug(f).ok().and_then(|d| d.records()) else {
         return;
     };
     let probes: Vec<Value> = rec.probes(root, |s| {
@@ -431,7 +431,7 @@ async fn fork(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
         .map_err(|e| e.message)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     if let Some(id) = v.get("fork").and_then(Value::as_str) {
-        forks(f).mark(id, sid);
+        forks(f)?.mark(id, sid);
         return Ok(
             json!({"fork": id, "then": "debug_read what=fork for its view once it is done"}),
         );
@@ -447,7 +447,7 @@ async fn fork(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
 }
 
 async fn live(f: &Front, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f);
+    let d = f.debug.debug(f)?;
     let session = arg(args, "debug_session")?;
     let read = args
         .get("epoch")
@@ -557,11 +557,11 @@ async fn fix(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
     if files.is_empty() {
         return Err(villa::Error::invalid("a fix changes at least one file"));
     }
-    let info = forks(f)
+    let info = forks(f)?
         .recorded(&run)
         .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
     let resolved = super::fork_wire::resolved_for(f, &info)?;
-    let end = forks(f)
+    let end = forks(f)?
         .check_fix(&run, resolved, &files, p.watch.clone(), FIX_LIMIT)
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;

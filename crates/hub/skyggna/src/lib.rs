@@ -10,6 +10,13 @@
 //! - [`launchers`]: how an adapter is reached (started on stdio or a port, or a server the user runs).
 //! - [`marks`]: what the editor's marks are made of (the breakpoints' gutter among them).
 //!
+//! **The breakpoint stores have one writer.** The hub's one [`Debug`] (made once, when the hub binds its debug methods)
+//! is the only writer of its store folder (`debug-breakpoints` in the state directory): no other code writes a file
+//! there. The folder is read once, by the load [`Debug::with_store`] starts (an owner of the hub's stop tree); after it,
+//! every root's store is in memory, a root with no file gets an empty one with no read, and each change is saved by
+//! the root's ordered writer, outside the lock. Until the load ends the async calls wait for it and the sync ones are
+//! refused ([`Loading`]); none blocks.
+//!
 //! Skyggna is the debugger without its method handlers: `ratatoskr`'s `debug` module re-exports it and keeps the
 //! handlers (`debug::{wire, agent, *_wire}`), which take the hub's front.
 
@@ -275,10 +282,15 @@ struct Inner {
     sink: Arc<dyn Sink>,
     terms: Arc<dyn Terminals>,
     state: Mutex<State>,
-    /// Each project's breakpoints, by root (loaded on first use).
-    stores: Mutex<BTreeMap<String, Store>>,
+    /// Each project's breakpoints, by the hash of its root (the name of its file). The whole folder is read once, by the
+    /// load the constructor starts ([`Debug::with_store`]); a root with no file gets an empty store with no read. No
+    /// call reads or awaits while it holds this lock, and a store's save only queues its snapshot ([`Store`]).
+    stores: Arc<Mutex<BTreeMap<u64, Store>>>,
     /// Where the stores are saved (none: memory only).
     store_dir: Option<PathBuf>,
+    /// Whether the start's load of the stores ended: the async calls wait for it (no lock held), the sync ones are
+    /// refused until then ([`Loading`]).
+    loaded: watch::Receiver<bool>,
     /// The recorded runs and the probes (none: nothing is recorded).
     rec: OnceLock<Arc<record::Records>>,
     /// Told the roots of the live sessions each time they change (a session starts or ends; a recording starts with
@@ -351,24 +363,107 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
     saman::lock(m)
 }
 
+/// A sync call that needs the breakpoint stores before the start's load of them ended: refused, never waited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loading;
+
+impl std::fmt::Display for Loading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the breakpoints are still loading")
+    }
+}
+
+impl From<Loading> for villa::Error {
+    fn from(l: Loading) -> villa::Error {
+        villa::Error::unavailable(l.to_string())
+    }
+}
+
+/// The key of ROOT's store: the hash its file is named by.
+fn root_key(root: &str) -> u64 {
+    xxhash_rust::xxh3::xxh3_64(root.as_bytes())
+}
+
+/// Every store saved in DIR, by its key (the file's stem, 16 hex digits), each read as [`Store::open`] reads it (a
+/// damaged one is moved aside). A file of another name is not a store.
+fn load_stores(b: &saman::Blocking, dir: &std::path::Path) -> BTreeMap<u64, Store> {
+    let mut out = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.filter_map(Result::ok) {
+        let path = e.path();
+        let key = path
+            .extension()
+            .is_some_and(|x| x == "json")
+            .then(|| path.file_stem().and_then(|s| s.to_str()))
+            .flatten()
+            .filter(|s| s.len() == 16)
+            .and_then(|s| u64::from_str_radix(s, 16).ok());
+        if let Some(key) = key {
+            out.insert(key, Store::open(b, Some(path)));
+        }
+    }
+    out
+}
+
 impl Debug {
+    /// The sessions, with the breakpoints in memory only.
     pub fn new(sink: Arc<dyn Sink>, terms: Arc<dyn Terminals>) -> Debug {
-        Debug::with_store(sink, terms, None)
+        let (_, loaded) = watch::channel(true);
+        Debug::make(sink, terms, None, loaded)
     }
 
-    /// The sessions, with each project's breakpoints saved in STORE_DIR (one file per root).
+    /// The sessions, with each project's breakpoints saved in STORE_DIR (one file per root). The folder is read once,
+    /// now, on a thread of its own (an owner of TREE, so a hub that ends during the load ends it): the constructor
+    /// starts the load and does not wait for it. `Debug` is the only writer of STORE_DIR (the one-writer rule): a file
+    /// the load did not find can come only from this `Debug`'s own saves.
     pub fn with_store(
         sink: Arc<dyn Sink>,
         terms: Arc<dyn Terminals>,
+        store_dir: PathBuf,
+        tree: &saman::tree::Tree,
+    ) -> Debug {
+        let (done, loaded) = watch::channel(false);
+        let d = Debug::make(sink, terms, Some(store_dir.clone()), loaded);
+        let stores = d.inner.stores.clone();
+        let load = saman::spawn_thread("debug:breakpoints-load", move |b| {
+            let found = load_stores(b, &store_dir);
+            saman::lock(&stores).extend(found);
+            // no receiver: the Debug is gone, and nothing waits for the load
+            annall::done(done.send(true), "the breakpoints' load");
+        });
+        match load {
+            Ok(thread) => tree.blocking(
+                saman::tree::Spec::new("debug-breakpoints-load", saman::tree::Kind::Thread),
+                move || {
+                    if thread.join().is_err() {
+                        tracing::warn!(target: "drgnx::debug", "the breakpoints' load panicked");
+                    }
+                },
+            ),
+            // no thread: the stores start empty, and the files stay for the next start
+            Err(e) => {
+                tracing::warn!(target: "drgnx::debug", "the breakpoints' load did not start: {e}");
+            }
+        }
+        d
+    }
+
+    fn make(
+        sink: Arc<dyn Sink>,
+        terms: Arc<dyn Terminals>,
         store_dir: Option<PathBuf>,
+        loaded: watch::Receiver<bool>,
     ) -> Debug {
         Debug {
             inner: Arc::new(Inner {
                 sink,
                 terms,
                 state: Mutex::new(State::default()),
-                stores: Mutex::new(BTreeMap::new()),
+                stores: Arc::default(),
                 store_dir,
+                loaded,
                 rec: OnceLock::new(),
                 on_state: OnceLock::new(),
                 lines: OnceLock::new(),
@@ -453,9 +548,9 @@ impl Debug {
 
     /// PATH's probes as `SourceBreakpoint`s for a session of ADAPTER_ID in ROOT with CAPS (null: not known yet, the
     /// adapter is taken to have logpoints and `breakpoints::fit` drops them if not), past the lines BPS take.
-    fn probe_bps(
+    /// The probes are read on the FS class: a class that refuses (full) sends none this time.
+    async fn probe_bps(
         &self,
-        b2: &saman::Blocking,
         root: &str,
         path: &str,
         adapter_id: &str,
@@ -475,7 +570,18 @@ impl Debug {
         } else {
             caps.clone()
         };
-        rec.probes(b2, root, |p| p.source_bps(path, adapter_id, &caps, &taken))
+        let (root, path, adapter_id) = (root.to_owned(), path.to_owned(), adapter_id.to_owned());
+        saman::blocking::FS
+            .run("debug:probes", move |b| {
+                rec.probes(b, &root, |p| {
+                    p.source_bps(&path, &adapter_id, &caps, &taken)
+                })
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(target: "drgnx::debug", "the probes were not read: {e}");
+                vec![]
+            })
     }
 
     /// ROOT's probes on PATH changed: its sessions get PATH's breakpoints again.
@@ -486,30 +592,56 @@ impl Debug {
     }
 
     /// ROOT's breakpoint ID is agent session AGENT's (D4): the editors see it ringed.
-    pub fn mark_breakpoint(&self, b: &saman::Blocking, root: &str, id: u64, agent: &str) {
-        if let Some(path) = self.store(b, root, |s| s.mark(id, agent)) {
-            self.publish_bps(b, root, &path);
+    pub async fn mark_breakpoint(&self, root: &str, id: u64, agent: &str) {
+        if let Some(path) = self.store_on(root, |s| s.mark(id, agent)).await {
+            self.publish_bps(root, &path).await;
         }
     }
 
     /// The agent session ROOT's breakpoint ID is of (none: the user's, or no such breakpoint).
-    pub fn breakpoint_owner(&self, b: &saman::Blocking, root: &str, id: u64) -> Option<String> {
-        self.store(b, root, |s| s.owner(id))
+    pub async fn breakpoint_owner(&self, root: &str, id: u64) -> Option<String> {
+        self.store_on(root, |s| s.owner(id)).await
     }
 
-    /// F on ROOT's breakpoint store.
-    pub fn store<R>(&self, b: &saman::Blocking, root: &str, f: impl FnOnce(&mut Store) -> R) -> R {
+    /// F on ROOT's breakpoint store, once the start's load ended (else [`Loading`]: refused, never waited for). It never
+    /// reads a file: a root the load did not find gets an empty store, saved to its file from its first change.
+    pub fn store<R>(&self, root: &str, f: impl FnOnce(&mut Store) -> R) -> Result<R, Loading> {
+        if !self.is_loaded() {
+            return Err(Loading);
+        }
         let mut stores = saman::lock(&self.inner.stores);
-        let s = stores.entry(root.to_owned()).or_insert_with(|| {
-            let file = self.inner.store_dir.as_ref().map(|d| {
-                d.join(format!(
-                    "{:016x}.json",
-                    xxhash_rust::xxh3::xxh3_64(root.as_bytes())
-                ))
-            });
-            Store::open(b, file)
+        let s = stores.entry(root_key(root)).or_insert_with(|| {
+            let file = self
+                .inner
+                .store_dir
+                .as_ref()
+                .map(|d| d.join(format!("{:016x}.json", root_key(root))));
+            Store::empty(file)
         });
-        f(s)
+        Ok(f(s))
+    }
+
+    /// [`Debug::store`] for an async caller: the start's load is waited for first, with no lock held.
+    async fn store_on<R>(&self, root: &str, f: impl FnOnce(&mut Store) -> R) -> R {
+        self.loaded().await;
+        match self.store(root, f) {
+            Ok(r) => r,
+            Err(Loading) => unreachable!("the load ended before the store is asked"),
+        }
+    }
+
+    /// Whether the start's load of the stores ended (a load whose thread did not start or ended without a word is over
+    /// too: its stores are what it read).
+    fn is_loaded(&self) -> bool {
+        *self.inner.loaded.borrow() || self.inner.loaded.has_changed().is_err()
+    }
+
+    /// The start's load of the breakpoint stores ended (at once when it has).
+    pub async fn loaded(&self) {
+        let mut rx = self.inner.loaded.clone();
+        if rx.wait_for(|l| *l).await.is_err() {
+            tracing::debug!(target: "drgnx::debug", "the breakpoints' load ended without a word");
+        }
     }
 
     /// Every breakpoint store's saves queued so far have landed (or failed).
@@ -532,8 +664,8 @@ impl Debug {
     }
 
     /// Tell the editors PATH's breakpoints in ROOT.
-    fn publish_bps(&self, b: &saman::Blocking, root: &str, path: &str) {
-        let mut v = self.store(b, root, |s| s.view(path));
+    async fn publish_bps(&self, root: &str, path: &str) {
+        let mut v = self.store_on(root, |s| s.view(path)).await;
         v["root"] = json!(root);
         self.place_bps(path, &mut v);
         self.inner.sink.broadcast("debug-breakpoints", v, None);
@@ -627,12 +759,8 @@ impl Debug {
     }
 
     /// ROOT's function breakpoints, and each file's breakpoints as the gutter has them (files in path order).
-    pub fn bp_lists(
-        &self,
-        b: &saman::Blocking,
-        root: &str,
-    ) -> (Vec<Value>, Vec<(String, Vec<Value>)>) {
-        self.store(b, root, |s| {
+    pub fn bp_lists(&self, root: &str) -> Result<(Vec<Value>, Vec<(String, Vec<Value>)>), Loading> {
+        self.store(root, |s| {
             let files = s
                 .paths()
                 .into_iter()
@@ -647,30 +775,30 @@ impl Debug {
     }
 
     /// ROOT's sessions' data breakpoints: (session, the store's view of one).
-    pub fn data_lists(&self, b: &saman::Blocking, root: &str) -> Vec<(String, Value)> {
-        self.store(b, root, |s| s.data_view())
+    pub fn data_lists(&self, root: &str) -> Result<Vec<(String, Value)>, Loading> {
+        self.store(root, |s| s.data_view())
     }
 
     /// The exception filters on for adapters of type ADAPTER with CAPS in ROOT.
     pub fn filters_on(
         &self,
-        b: &saman::Blocking,
         root: &str,
         adapter: &str,
         caps: &Value,
-    ) -> Vec<String> {
-        self.store(b, root, |s| s.filters(adapter, caps))
+    ) -> Result<Vec<String>, Loading> {
+        self.store(root, |s| s.filters(adapter, caps))
     }
 
     /// ROOT's watch expressions, in order.
-    pub fn watches(&self, b: &saman::Blocking, root: &str) -> Vec<String> {
-        self.store(b, root, |s| s.watches())
+    pub fn watches(&self, root: &str) -> Result<Vec<String>, Loading> {
+        self.store(root, |s| s.watches())
     }
 
     /// ROOT's watch expressions are now LIST (kept with its breakpoints).
-    pub fn set_watches(&self, b: &saman::Blocking, root: &str, list: Vec<String>) {
-        self.store(b, root, |s| s.set_watches(list));
+    pub fn set_watches(&self, root: &str, list: Vec<String>) -> Result<(), Loading> {
+        self.store(root, |s| s.set_watches(list))?;
         self.changed();
+        Ok(())
     }
 
     /// The exception filter FILTER of adapters of type ADAPTER in ROOT turned ON or off: kept for the type, and sent
@@ -682,12 +810,13 @@ impl Debug {
             .find(|s| s.adapter == adapter)
             .map(|s| s.caps)
             .unwrap_or(Value::Null);
-        let mut list = self.filters_on(root, adapter, &caps);
+        let mut list = self.store_on(root, |s| s.filters(adapter, &caps)).await;
         list.retain(|f| f != filter);
         if on {
             list.push(filter.to_owned());
         }
-        self.store(root, |s| s.set_filters(adapter, list.clone()));
+        self.store_on(root, |s| s.set_filters(adapter, list.clone()))
+            .await;
         for snap in self.snapshot(root) {
             if snap.adapter != adapter {
                 continue;
@@ -707,52 +836,56 @@ impl Debug {
     /// and sent to ROOT's sessions.
     /// Toggle All Breakpoints: every breakpoint of ROOT off when any is on, else all on; the state it leaves.
     pub async fn toggle_all_breakpoints(&self, root: &str) -> bool {
-        let any_on = self.store(root, |s| {
-            s.paths().iter().any(|p| {
-                s.view(p)["breakpoints"]
-                    .as_array()
-                    .is_some_and(|bs| bs.iter().any(|b| b["enabled"] == true))
+        let any_on = self
+            .store_on(root, |s| {
+                s.paths().iter().any(|p| {
+                    s.view(p)["breakpoints"]
+                        .as_array()
+                        .is_some_and(|bs| bs.iter().any(|b| b["enabled"] == true))
+                })
             })
-        });
+            .await;
         self.all_breakpoints(root, false, !any_on).await;
         !any_on
     }
 
     pub async fn all_breakpoints(&self, root: &str, remove: bool, enabled: bool) {
-        let ops: Vec<breakpoints::Op> = self.store(root, |s| {
-            let mut ops = vec![];
-            for p in s.paths() {
-                for b in s.view(&p)["breakpoints"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                {
-                    let Some(id) = b["id"].as_u64() else { continue };
-                    ops.push(if remove {
-                        breakpoints::Op::Remove { id }
-                    } else {
-                        breakpoints::Op::Edit {
-                            id,
-                            enabled: Some(enabled),
-                            condition: None,
-                            hit: None,
-                            log: None,
-                        }
-                    });
+        let ops: Vec<breakpoints::Op> = self
+            .store_on(root, |s| {
+                let mut ops = vec![];
+                for p in s.paths() {
+                    for b in s.view(&p)["breakpoints"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        let Some(id) = b["id"].as_u64() else { continue };
+                        ops.push(if remove {
+                            breakpoints::Op::Remove { id }
+                        } else {
+                            breakpoints::Op::Edit {
+                                id,
+                                enabled: Some(enabled),
+                                condition: None,
+                                hit: None,
+                                log: None,
+                            }
+                        });
+                    }
                 }
-            }
-            if remove {
-                for f in s.functions() {
-                    let name = f["name"].as_str().unwrap_or_default().to_owned();
-                    ops.push(breakpoints::Op::RemoveFunction { name });
+                if remove {
+                    for f in s.functions() {
+                        let name = f["name"].as_str().unwrap_or_default().to_owned();
+                        ops.push(breakpoints::Op::RemoveFunction { name });
+                    }
                 }
-            }
-            ops
-        });
+                ops
+            })
+            .await;
         let mut paths = std::collections::BTreeSet::new();
         let mut functions = false;
         for op in ops {
-            if let Some(c) = self.store(root, |s| s.apply(op)) {
+            if let Some(c) = self.store_on(root, |s| s.apply(op)).await {
                 if c.path.is_empty() {
                     functions = true;
                 } else {
@@ -761,7 +894,7 @@ impl Debug {
             }
         }
         for path in &paths {
-            self.publish_bps(root, path);
+            self.publish_bps(root, path).await;
         }
         for id in self.sessions_in(root) {
             for path in &paths {
@@ -790,10 +923,10 @@ impl Debug {
         if caps.is_null() {
             return;
         }
-        let bps = self.store(&root, |s| s.send_list(id, path));
+        let bps = self.store_on(&root, |s| s.send_list(id, path)).await;
         let mut sent = breakpoints::fit(&bps, &caps);
         // the probes after the user's breakpoints: `answer` takes the answers in the order sent
-        sent.extend(self.probe_bps(&root, path, &adapter, &caps, &bps));
+        sent.extend(self.probe_bps(&root, path, &adapter, &caps, &bps).await);
         let args = json!({"source": {"path": path}, "breakpoints": sent});
         match h.request("setBreakpoints", args).await {
             Ok(body) => {
@@ -802,8 +935,8 @@ impl Debug {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                self.store(&root, |s| s.answer(id, path, &got));
-                self.publish_bps(&root, path);
+                self.store_on(&root, |s| s.answer(id, path, &got)).await;
+                self.publish_bps(&root, path).await;
             }
             Err(e) => tracing::debug!(target: "drgnx::debug", "setBreakpoints {path}: {e}"),
         }
@@ -824,7 +957,7 @@ impl Debug {
         {
             return;
         }
-        let fns = self.store(&root, |s| s.functions());
+        let fns = self.store_on(&root, |s| s.functions()).await;
         let args = json!({"breakpoints": breakpoints::fit(&fns, &caps)});
         if let Err(e) = h.request("setFunctionBreakpoints", args).await {
             tracing::debug!(target: "drgnx::debug", "setFunctionBreakpoints: {e}");
@@ -849,7 +982,10 @@ impl Debug {
         op: Option<breakpoints::Op>,
         path: Option<&str>,
     ) -> Value {
-        let change = op.and_then(|op| self.store(root, |s| s.apply(op)));
+        let change = match op {
+            Some(op) => self.store_on(root, |s| s.apply(op)).await,
+            None => None,
+        };
         let shown = match &change {
             Some(c) if !c.path.is_empty() => c.path.clone(),
             _ => path.unwrap_or_default().to_owned(),
@@ -862,12 +998,12 @@ impl Debug {
                 self.changed();
             } else {
                 // a removed trigger touches the files of what it triggered too
-                let mut paths = self.store(root, |s| s.drain_touched());
+                let mut paths = self.store_on(root, |s| s.drain_touched()).await;
                 if !paths.contains(&c.path) {
                     paths.push(c.path.clone());
                 }
                 for p in &paths {
-                    self.publish_bps(root, p);
+                    self.publish_bps(root, p).await;
                 }
                 for id in self.sessions_in(root) {
                     for p in &paths {
@@ -876,10 +1012,10 @@ impl Debug {
                 }
             }
         }
-        let mut v = self.store(root, |s| s.view(&shown));
+        let mut v = self.store_on(root, |s| s.view(&shown)).await;
         v["root"] = json!(root);
         self.place_bps(&shown, &mut v);
-        v["functions"] = json!(self.store(root, |s| s.functions()));
+        v["functions"] = json!(self.store_on(root, |s| s.functions()).await);
         if let Some(id) = change.and_then(|c| c.id) {
             v["added"] = json!(id);
         }
@@ -922,9 +1058,9 @@ impl Debug {
             description,
             access_type: Some(a),
         };
-        self.store(&root, |s| s.data_add(id, bp));
+        self.store_on(&root, |s| s.data_add(id, bp)).await;
         self.send_data(id, &h, &root, &caps).await;
-        Ok(self.data_of(&root, id))
+        Ok(self.data_of_on(&root, id).await)
     }
 
     /// Session ID's data breakpoint DATA_ID removed and the list sent again; the list.
@@ -936,10 +1072,10 @@ impl Debug {
         let (h, root, caps) = self
             .data_target(id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        if self.store(&root, |s| s.data_remove(id, data_id)) {
+        if self.store_on(&root, |s| s.data_remove(id, data_id)).await {
             self.send_data(id, &h, &root, &caps).await;
         }
-        Ok(self.data_of(&root, id))
+        Ok(self.data_of_on(&root, id).await)
     }
 
     /// OP on session ID's instruction breakpoints (refused when its adapter has none), the session's whole list sent
@@ -953,7 +1089,7 @@ impl Debug {
             .root_of(id)
             .ok_or_else(|| villa::Error::invalid(format!("no debug session {id}")))?;
         let Some(op) = op else {
-            return Ok(self.instr_view(&root, id));
+            return Ok(self.instr_view(&root, id).await);
         };
         let (h, caps) = self.handle_caps(id)?;
         if caps
@@ -965,19 +1101,19 @@ impl Debug {
                 "this adapter has no instruction breakpoints",
             ));
         }
-        self.store(&root, |s| s.instr_op(id, op))?;
-        let list = self.store(&root, |s| s.instr_list(id, &caps));
+        self.store_on(&root, |s| s.instr_op(id, op)).await?;
+        let list = self.store_on(&root, |s| s.instr_list(id, &caps)).await;
         match h
             .request("setInstructionBreakpoints", json!({ "breakpoints": list }))
             .await
         {
             Ok(body) => {
                 let got = body["breakpoints"].as_array().cloned().unwrap_or_default();
-                self.store(&root, |s| s.instr_answer(id, &got));
+                self.store_on(&root, |s| s.instr_answer(id, &got)).await;
             }
             Err(e) => tracing::debug!(target: "drgnx::debug", "setInstructionBreakpoints: {e}"),
         }
-        let v = self.instr_view(&root, id);
+        let v = self.instr_view(&root, id).await;
         self.inner
             .sink
             .broadcast("debug-breakpoints", v.clone(), None);
@@ -985,18 +1121,18 @@ impl Debug {
         Ok(v)
     }
 
-    fn instr_view(&self, b: &saman::Blocking, root: &str, id: &str) -> Value {
-        let mut v = self.store(b, root, |s| s.instr_view(id));
+    async fn instr_view(&self, root: &str, id: &str) -> Value {
+        let mut v = self.store_on(root, |s| s.instr_view(id)).await;
         v["root"] = json!(root);
         v
     }
 
-    /// Session ID's data breakpoints as the view shows them.
-    pub fn data_breakpoints(&self, b: &saman::Blocking, id: &str) -> villa::Result<Vec<Value>> {
+    /// Session ID's data breakpoints as the view shows them (refused while the stores load).
+    pub fn data_breakpoints(&self, id: &str) -> villa::Result<Vec<Value>> {
         let root = self
             .root_of(id)
             .ok_or_else(|| villa::Error::invalid(format!("no debug session {id}")))?;
-        Ok(self.data_of(b, &root, id))
+        Ok(self.data_of(&root, id)?)
     }
 
     fn data_target(&self, id: &str) -> villa::Result<(Handle, String, Value)> {
@@ -1014,23 +1150,31 @@ impl Debug {
     }
 
     async fn send_data(&self, id: &str, h: &Handle, root: &str, _caps: &Value) {
-        let list = self.store(root, |s| s.data_list(id));
+        let list = self.store_on(root, |s| s.data_list(id)).await;
         match h
             .request("setDataBreakpoints", json!({ "breakpoints": list }))
             .await
         {
             Ok(body) => {
                 let got = body["breakpoints"].as_array().cloned().unwrap_or_default();
-                self.store(root, |s| s.data_answer(id, &got));
+                self.store_on(root, |s| s.data_answer(id, &got)).await;
             }
             Err(e) => tracing::debug!(target: "drgnx::debug", "setDataBreakpoints: {e}"),
         }
         self.changed();
     }
 
-    fn data_of(&self, b: &saman::Blocking, root: &str, id: &str) -> Vec<Value> {
-        self.store(b, root, |s| s.data_view())
-            .into_iter()
+    fn data_of(&self, root: &str, id: &str) -> Result<Vec<Value>, Loading> {
+        Ok(Self::of_session(self.store(root, |s| s.data_view())?, id))
+    }
+
+    async fn data_of_on(&self, root: &str, id: &str) -> Vec<Value> {
+        Self::of_session(self.store_on(root, |s| s.data_view()).await, id)
+    }
+
+    /// The views of LIST that are session ID's.
+    fn of_session(list: Vec<(String, Value)>, id: &str) -> Vec<Value> {
+        list.into_iter()
             .filter(|(s, _)| s == id)
             .map(|(_, v)| v)
             .collect()
@@ -1042,7 +1186,7 @@ impl Debug {
         let root = self
             .root_of(id)
             .ok_or_else(|| villa::Error::invalid(format!("no debug session {id}")))?;
-        self.store(&root, |s| s.add_temp(id, path, line));
+        self.store_on(&root, |s| s.add_temp(id, path, line)).await;
         self.resend(id, path).await;
         if let Some(stop) = self.stop_of(id) {
             self.control(
@@ -1116,7 +1260,7 @@ impl Debug {
             st.next += 1;
             format!("d{}", st.next)
         };
-        self.fill(&root, &id, &mut start);
+        self.fill(&root, &id, &mut start).await;
         if let Some(rec) = self.records() {
             match &parent {
                 Some(p) => rec.attach(&id, p),
@@ -1124,7 +1268,7 @@ impl Debug {
                     rec.begin(&id, &root, &mut start, launch).await;
                 }
             }
-            self.add_probes(&root, &mut start);
+            self.add_probes(&root, &mut start).await;
         }
         let mut c = if parent.is_some() {
             launcher
@@ -1182,8 +1326,8 @@ impl Debug {
     }
 
     /// START's breakpoints, functions and exception filters for session ID: ROOT's, as the store has them now.
-    fn fill(&self, b: &saman::Blocking, root: &str, id: &str, start: &mut Start) {
-        self.store(b, root, |s| {
+    async fn fill(&self, root: &str, id: &str, start: &mut Start) {
+        self.store_on(root, |s| {
             start.breakpoints = s
                 .paths_for(id)
                 .into_iter()
@@ -1194,13 +1338,25 @@ impl Debug {
                 .collect();
             start.functions = s.functions();
             start.exception_filters = s.chosen_filters(&start.adapter_id);
-        });
+        })
+        .await;
     }
 
-    /// START's breakpoints with ROOT's probes added (a path with only probes gets its own entry).
-    fn add_probes(&self, b: &saman::Blocking, root: &str, start: &mut Start) {
+    /// START's breakpoints with ROOT's probes added (a path with only probes gets its own entry). The probes are read
+    /// on the FS class: a class that refuses (full) adds none this time.
+    async fn add_probes(&self, root: &str, start: &mut Start) {
         let Some(rec) = self.records() else { return };
-        for path in rec.probes(b, root, |p| p.paths()) {
+        let (of, at) = (rec.clone(), root.to_owned());
+        let paths = saman::blocking::FS
+            .run("debug:probe-paths", move |b| {
+                of.probes(b, &at, |p| p.paths())
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(target: "drgnx::debug", "the probes were not read: {e}");
+                vec![]
+            });
+        for path in paths {
             if !start.breakpoints.iter().any(|s| s.path == path) {
                 start.breakpoints.push(session::SourceBps {
                     path: path.clone(),
@@ -1209,14 +1365,15 @@ impl Debug {
             }
         }
         for s in &mut start.breakpoints {
-            let extra = self.probe_bps(
-                b,
-                root,
-                &s.path,
-                &start.adapter_id,
-                &Value::Null,
-                &s.breakpoints,
-            );
+            let extra = self
+                .probe_bps(
+                    root,
+                    &s.path,
+                    &start.adapter_id,
+                    &Value::Null,
+                    &s.breakpoints,
+                )
+                .await;
             s.breakpoints.extend(extra);
         }
     }
@@ -1443,7 +1600,7 @@ impl Debug {
                         e.root.clone()
                     });
                     if let Some(root) = root {
-                        self.store(&root, |s| s.set_caps(&id, c));
+                        self.store_on(&root, |s| s.set_caps(&id, c)).await;
                     }
                 }
                 Update::Running { all, thread } => {
@@ -1497,15 +1654,17 @@ impl Debug {
                     // Run to Cursor's breakpoint goes at the next stop; the breakpoints the ones hit trigger are
                     // sent from now on
                     if let Some(root) = self.root_of(&id) {
-                        let gone = self.store(&root, |s| {
-                            let mut paths = s.stopped(&id);
-                            for p in s.hit(&id, &stop.hit) {
-                                if !paths.contains(&p) {
-                                    paths.push(p);
+                        let gone = self
+                            .store_on(&root, |s| {
+                                let mut paths = s.stopped(&id);
+                                for p in s.hit(&id, &stop.hit) {
+                                    if !paths.contains(&p) {
+                                        paths.push(p);
+                                    }
                                 }
-                            }
-                            paths
-                        });
+                                paths
+                            })
+                            .await;
                         if !gone.is_empty() {
                             let me = self.clone();
                             let sid = id.clone();
@@ -1595,8 +1754,9 @@ impl Debug {
                 }
                 Update::Breakpoints { path, breakpoints } => {
                     if let Some(root) = self.root_of(&id) {
-                        self.store(&root, |s| s.answer(&id, &path, &breakpoints));
-                        self.publish_bps(&root, &path);
+                        self.store_on(&root, |s| s.answer(&id, &path, &breakpoints))
+                            .await;
+                        self.publish_bps(&root, &path).await;
                     }
                 }
                 Update::Event { event, body } => {
@@ -1613,9 +1773,9 @@ impl Debug {
                     }
                     if event == "breakpoint"
                         && let Some(root) = self.root_of(&id)
-                        && let Some(path) = self.store(&root, |s| s.event(&id, &body))
+                        && let Some(path) = self.store_on(&root, |s| s.event(&id, &body)).await
                     {
-                        self.publish_bps(&root, &path);
+                        self.publish_bps(&root, &path).await;
                     }
                 }
                 Update::Configure { reply } => {
@@ -1624,8 +1784,8 @@ impl Debug {
                         .get(&id)
                         .map(|e| (e.root.clone(), e.start.clone()));
                     if let Some((root, mut start)) = entry {
-                        self.fill(&root, &id, &mut start);
-                        self.add_probes(&root, &mut start);
+                        self.fill(&root, &id, &mut start).await;
+                        self.add_probes(&root, &mut start).await;
                         annall::done(reply.send(start), "reply send");
                     }
                 }
@@ -1649,13 +1809,15 @@ impl Debug {
         self.console_flush(id, true);
         let Some(e) = e else { return };
         // what it made of the breakpoints goes with it
-        let paths = self.store(&e.root, |s| {
-            let paths = s.sent_paths(id);
-            s.ended(id);
-            paths
-        });
+        let paths = self
+            .store_on(&e.root, |s| {
+                let paths = s.sent_paths(id);
+                s.ended(id);
+                paths
+            })
+            .await;
         for path in paths {
-            self.publish_bps(&e.root, &path);
+            self.publish_bps(&e.root, &path).await;
         }
         self.inner.sink.broadcast(
             "debug-ended",

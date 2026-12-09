@@ -77,6 +77,8 @@ fn world() -> World {
     std::fs::create_dir_all(&hub).unwrap();
     let f = Arc::new(front_in(&hub));
     f.tool_hub.bind(&f);
+    // the debugger is made by its bind, as at the server's start
+    f.debug.bind(&f);
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
     let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();

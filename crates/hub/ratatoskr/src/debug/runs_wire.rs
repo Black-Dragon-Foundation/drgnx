@@ -130,7 +130,7 @@ fn lang_of(language: Option<&str>, path: &str) -> Lang {
 }
 
 async fn probe_op(front: &Front, p: DebugProbeOp) -> Result<DebugProbes, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     let rec = d.records().ok_or_else(|| err("runs are not recorded"))?;
     let mut changed = None;
     let mut added = None;
@@ -184,6 +184,7 @@ fn records(front: &Front) -> Result<Arc<super::record::Records>, Error> {
     front
         .debug
         .debug(front)
+        .map_err(err)?
         .records()
         .ok_or_else(|| err("runs are not recorded"))
 }

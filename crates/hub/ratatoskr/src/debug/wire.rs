@@ -47,37 +47,43 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub(crate) fn debug(&self, front: &Front) -> &Debug {
-        self.debug.get_or_init(|| {
-            let d = Debug::with_store(
-                front.editors.clone(),
-                Arc::new(TermDoor {
-                    terms: front.core.terms.clone(),
-                    base: front.shell_env.vars_os(),
-                }),
-                Some(
-                    runstav::paths::state_dir(&front.shell_env.paths_env())
-                        .join("debug-breakpoints"),
-                ),
-            );
-            d.on_parsers(front.search.parsers());
-            // every session is recorded (spec §19.2), sealed under the keyring's key: read now, never asked for
-            let rec = d.record_into(super::runs_wire::opts(front));
-            crate::clock::spawn("debug:runs-key", async move {
-                if let Err(u) = rec.unlock().await {
-                    tracing::info!(target: "drgnx::debug", "recorded runs: {}", u.why());
-                }
-            });
-            d
-        })
+    /// The hub's debugger: made once, by [`Hub::bind`] at the server's start. A call before the bind is refused
+    /// ([`not_bound`]), never a panic.
+    pub(crate) fn debug(&self, _front: &Front) -> villa::Result<&Debug> {
+        self.debug.get().ok_or_else(not_bound)
     }
 
-    /// The front, once it is in its `Arc`: a bisect's jobs outlive the call that started it.
+    /// The debugger, made from the bound FRONT (its shell env is the hub's by then): the breakpoint stores' load starts
+    /// as an owner of the front's stop tree.
+    fn make(front: &Front) -> Debug {
+        let d = Debug::with_store(
+            front.editors.clone(),
+            Arc::new(TermDoor {
+                terms: front.core.terms.clone(),
+                base: front.shell_env.vars_os(),
+            }),
+            runstav::paths::state_dir(&front.shell_env.paths_env()).join("debug-breakpoints"),
+            &front.tree,
+        );
+        d.on_parsers(front.search.parsers());
+        // every session is recorded (spec §19.2), sealed under the keyring's key: read now, never asked for
+        let rec = d.record_into(super::runs_wire::opts(front));
+        crate::clock::spawn("debug:runs-key", async move {
+            if let Err(u) = rec.unlock().await {
+                tracing::info!(target: "drgnx::debug", "recorded runs: {}", u.why());
+            }
+        });
+        d
+    }
+
+    /// The front, once it is in its `Arc`: a bisect's jobs outlive the call that started it. The one place the debugger
+    /// is made (a second bind keeps the first one's).
     pub fn bind(&self, front: &Arc<Front>) {
         self.bisects.bind(front);
+        let debug = self.debug.get_or_init(|| Hub::make(front));
         // a project that starts debugging: its agents get the debugger's tools in their running sessions
         let weak = Arc::downgrade(front);
-        self.debug(front).on_state(Arc::new(move |roots| {
+        debug.on_state(Arc::new(move |roots| {
             if let Some(f) = weak.upgrade() {
                 crate::clock::spawn("sessions:debug-tools", async move {
                     f.mcp.debug_seen(roots).await;
@@ -86,7 +92,7 @@ impl Hub {
         }));
         // the breakpoints sent to an editor carry the buffer positions of their lines (the edit history's mirror)
         let weak = Arc::downgrade(front);
-        self.debug(front).on_lines(Arc::new(move |path| {
+        debug.on_lines(Arc::new(move |path| {
             weak.upgrade()
                 .and_then(|f| crate::editor::mirror_lines(&f, path))
         }));
@@ -98,7 +104,9 @@ impl Hub {
 
     /// The roots that debug (a live session's or a recorded run's), for the agents' tool lists.
     pub fn debugged_roots(&self, front: &Front) -> Vec<String> {
-        self.debug(front).debugged_roots()
+        self.debug(front)
+            .map(|d| d.debugged_roots())
+            .unwrap_or_default()
     }
 
     pub(super) fn is_trusted(&self, root: &str) -> bool {
@@ -111,6 +119,11 @@ impl Hub {
             d.shutdown().await;
         }
     }
+}
+
+/// A debug call before [`Hub::bind`] made the debugger.
+fn not_bound() -> villa::Error {
+    villa::Error::unavailable("the debug hub is not bound")
 }
 
 fn err(message: impl ToString) -> Error {
@@ -532,15 +545,14 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
         task: super::runs_wire::task_of(front, &p.root),
         ..super::record::Launch::default()
     };
-    let id = front
-        .debug
-        .debug(front)
+    let debug = front.debug.debug(front).map_err(err)?;
+    let id = debug
         .start_with(caller.conn_id, &p.root, start, launcher, rec)
         .await
         .map_err(err)?;
-    keep_watches(front, vec![id.clone()], watches);
+    keep_watches(debug, vec![id.clone()], watches);
     if !after.is_empty() {
-        let d = front.debug.debug(front).clone();
+        let d = debug.clone();
         let env = front.shell_env.vars_os();
         let id = id.clone();
         crate::clock::spawn("debug:post-debug-task", async move {
@@ -610,7 +622,7 @@ async fn start_compound(
     let watches = run_tasks(front, caller.conn_id, p.terminal, &steps)
         .await
         .map_err(err)?;
-    let d = front.debug.debug(front).clone();
+    let d = front.debug.debug(front).map_err(err)?.clone();
     let mut ids: Vec<String> = vec![];
     for &i in &members {
         let one = DebugStart {
@@ -645,7 +657,7 @@ async fn start_compound(
             }
         }
     }
-    keep_watches(front, ids.clone(), watches);
+    keep_watches(&d, ids.clone(), watches);
     if launch::stop_all(&compound) && ids.len() > 1 {
         let ids = ids.clone();
         crate::clock::spawn("debug:compound-stop-all", async move {
@@ -684,7 +696,7 @@ async fn start_compound(
 }
 
 async fn control(front: &Front, p: DebugControl) -> Result<bool, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     let t = p.thread;
     let op = match (p.op.as_str(), p.granularity.is_some()) {
         ("next", true) => Op::Instruction {
@@ -725,7 +737,7 @@ fn control_op(op: &str, t: Option<i64>) -> Result<Op, Error> {
 }
 
 async fn select(front: &Front, p: DebugSelect) -> Result<bool, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     d.control(
         &p.session,
         Op::Select {
@@ -744,7 +756,7 @@ async fn trust(front: &Front, p: DebugTrust) -> Result<bool, Error> {
         return Ok(true);
     }
     saman::lock(&front.debug.trusted).remove(&p.root);
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     for id in d.in_root(&p.root) {
         annall::done(
             d.control(
@@ -804,7 +816,7 @@ async fn breakpoints(
     front: &Front,
     mut p: DebugBreakpoints,
 ) -> Result<DebugBreakpointsView, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     if p.kind.as_deref() == Some("instruction") {
         return instruction_breakpoints(d, p).await;
     }
@@ -899,7 +911,7 @@ async fn instruction_breakpoints(
 
 /// Hot reload: the saved file's functions into the stopped Python program (`super::hot_reload`).
 async fn hot_reload(front: &Front, p: DebugHotReload) -> Result<DebugHotReloaded, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     let v = super::hot_reload::hot_reload(d, &p.session, &p.path)
         .await
         .map_err(err)?;
@@ -909,7 +921,7 @@ async fn hot_reload(front: &Front, p: DebugHotReload) -> Result<DebugHotReloaded
 /// The disassembly view's instructions: the adapter's `disassemble` (symbols resolved), its fields as the view
 /// names them; refused when it has none.
 async fn disassemble(front: &Front, p: DebugDisassemble) -> Result<DebugDisassembly, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     let (h, caps) = d.handle_caps(&p.session).map_err(err)?;
     if caps
         .get("supportsDisassembleRequest")
@@ -975,7 +987,7 @@ async fn line_text(path: String, line: u32) -> Option<String> {
 /// The Debug Console's completions: the column turned into the adapter's UTF-16 one (1-based), the targets' spans
 /// back into 0-based characters.
 async fn completions(front: &Front, p: DebugCompletions) -> Result<DebugCompletionList, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     let (h, caps) = d.handle_caps(&p.session).map_err(err)?;
     if caps
         .get("supportsCompletionsRequest")
@@ -1015,7 +1027,7 @@ async fn completions(front: &Front, p: DebugCompletions) -> Result<DebugCompleti
 
 /// The memory view's read: the adapter's `readMemory`, refused when it has none.
 async fn read_memory(front: &Front, p: DebugReadMemory) -> Result<DebugMemory, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     let (h, caps) = d.handle_caps(&p.session).map_err(err)?;
     if caps
         .get("supportsReadMemoryRequest")
@@ -1051,7 +1063,7 @@ async fn read_memory(front: &Front, p: DebugReadMemory) -> Result<DebugMemory, E
 
 /// The memory view's write: the adapter's `writeMemory`, refused when it has none.
 async fn write_memory(front: &Front, p: DebugWriteMemory) -> Result<DebugMemoryWritten, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     let (h, caps) = d.handle_caps(&p.session).map_err(err)?;
     if caps
         .get("supportsWriteMemoryRequest")
@@ -1077,7 +1089,7 @@ async fn breakpoint_locations(
     front: &Front,
     p: DebugBreakpointLocations,
 ) -> Result<DebugBreakpointLocationsList, Error> {
-    let d = front.debug.debug(front);
+    let d = front.debug.debug(front).map_err(err)?;
     let found = d
         .breakpoint_locations(&p.session, &p.path, p.line)
         .await
@@ -1108,6 +1120,7 @@ async fn run_to_cursor(front: &Front, p: DebugRunToCursor) -> Result<bool, Error
     front
         .debug
         .debug(front)
+        .map_err(err)?
         .run_to_cursor(&p.session, &p.path, p.line)
         .await
         .map_err(err)?;
@@ -1119,6 +1132,7 @@ async fn source(front: &Front, p: DebugSource) -> Result<DebugSourceText, Error>
     let v = front
         .debug
         .debug(front)
+        .map_err(err)?
         .source(&p.session, p.reference)
         .await
         .map_err(err)?;
@@ -1297,11 +1311,11 @@ async fn run_tasks(
 
 /// Background tasks WATCHES run while sessions IDS do: their output goes to the sessions' Debug Console, and they
 /// end once every one of those sessions has.
-fn keep_watches(front: &Front, ids: Vec<String>, watches: Vec<super::tasks::Watch>) {
+fn keep_watches(d: &Debug, ids: Vec<String>, watches: Vec<super::tasks::Watch>) {
     if watches.is_empty() {
         return;
     }
-    let d = front.debug.debug(front).clone();
+    let d = d.clone();
     for w in &watches {
         let (d, ids) = (d.clone(), ids.clone());
         w.listen(Box::new(move |line: &str| {
