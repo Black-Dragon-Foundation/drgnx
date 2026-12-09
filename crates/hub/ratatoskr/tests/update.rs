@@ -114,10 +114,10 @@ fn install_of(env: &Env) -> urdr::schema::Install {
 }
 
 /// `t.db` made at number 1 with one row; its path.
-fn old_file(env: &Env) -> PathBuf {
+fn old_file(b: &saman::Blocking, env: &Env) -> PathBuf {
     let path = plan::files_of(env, &AT_1).remove(0);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let (conn, opened) = urdr::schema::open(&AT_1, &path, &install_of(env)).unwrap();
+    let (conn, opened) = urdr::schema::open(b, &AT_1, &path, &install_of(env)).unwrap();
     conn.unwrap_or_else(|| panic!("{opened:?} at {}", path.display()))
         .execute_batch("insert into t values (7);")
         .unwrap();
@@ -137,19 +137,20 @@ fn look(path: &Path) -> (Option<u32>, i64) {
 // ---- the builds
 
 /// A build folder for COMMIT: `bin/ratatoskr`, `bundle/x86_64/sleipnir` and a manifest naming the commit and build.
-fn build(dir: &Path, commit: &str) -> PathBuf {
+fn build(b2: &saman::Blocking, dir: &Path, commit: &str) -> PathBuf {
     let b = dir.join(format!("build-{commit}"));
     std::fs::create_dir_all(b.join("bin")).unwrap();
     std::fs::create_dir_all(b.join("bundle/x86_64")).unwrap();
-    eitri::fs::write(b.join("bin/ratatoskr"), format!("hub of {commit}")).unwrap();
+    eitri::fs::write(b2, b.join("bin/ratatoskr"), format!("hub of {commit}")).unwrap();
     eitri::fs::write(
+        b2,
         b.join("bundle/x86_64/sleipnir"),
         format!("sleipnir of {commit}"),
     )
     .unwrap();
     let mut m = Manifest::compute(&b, &format!("b-{commit}")).unwrap();
     m.commit = commit.into();
-    m.write(&b).unwrap();
+    m.write(b2, &b).unwrap();
     b
 }
 
@@ -211,8 +212,8 @@ impl Fake {
         }
     }
 
-    fn update(&self, args: &Args) -> UpdateEnd {
-        run(self, &self.env, &self.layout, args)
+    fn update(&self, b: &saman::Blocking, args: &Args) -> UpdateEnd {
+        run(b, self, &self.env, &self.layout, args)
     }
 
     fn from(&self, build: &Path) -> Args {
@@ -234,10 +235,10 @@ impl Fake {
         self.calls.borrow_mut().push(what.into());
     }
 
-    fn current_commit(&self) -> String {
+    fn current_commit(&self, b: &saman::Blocking) -> String {
         self.layout
             .current_id()
-            .and_then(|id| Manifest::read(&self.layout.version(&id)).ok())
+            .and_then(|id| Manifest::read(b, &self.layout.version(&id)).ok())
             .map(|m| m.commit)
             .unwrap_or_default()
     }
@@ -256,27 +257,27 @@ impl Host for Fake {
         Err(villa::Error::invalid("no build"))
     }
 
-    fn version_of(&self, _b: &saman::Blocking, bin: &Path) -> villa::Result<Value> {
+    fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value> {
         let dir = bin.parent().and_then(Path::parent).unwrap();
         if dir == self.layout.root {
             // the flat layout's binary: an older build, with no manifest
             return Ok(json!({"commit": "old", "build_id": "b-old", "runner_proto": 1}));
         }
-        let m = Manifest::read(dir)?;
+        let m = Manifest::read(b, dir)?;
         Ok(json!({"commit": m.commit, "build_id": m.build_id, "runner_proto": m.runner_proto}))
     }
 
-    fn plan(&self, _b: &saman::Blocking, bin: &Path, extra: u64) -> villa::Result<StorePlan> {
+    fn plan(&self, b: &saman::Blocking, bin: &Path, extra: u64) -> villa::Result<StorePlan> {
         self.note("plan");
         // the build being installed: its commit names the backups
         let dir = bin.parent().and_then(Path::parent).unwrap();
-        *self.staged.borrow_mut() = Manifest::read(dir)?.commit;
+        *self.staged.borrow_mut() = Manifest::read(b, dir)?.commit;
         plan::plan_with(&self.env, &self.schemas.borrow(), &plan::free_bytes, extra)
     }
 
     fn apply(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         _: &Path,
         accept_loss: bool,
     ) -> villa::Result<Vec<Applied>> {
@@ -284,7 +285,7 @@ impl Host for Fake {
         self.note(format!("apply current={:?}", self.layout.current_id()));
         self.note(format!("apply-holding={}", self.holding.get()));
         let commit = leak(self.staged.borrow().clone());
-        plan::apply_with(&self.env, &self.schemas.borrow(), commit, accept_loss)
+        plan::apply_with(b, &self.env, &self.schemas.borrow(), commit, accept_loss)
     }
 
     fn hub(&self) -> Option<HubNow> {
@@ -292,7 +293,7 @@ impl Host for Fake {
             return None;
         }
         Some(HubNow {
-            commit: self.current_commit(),
+            commit: self.current_commit(b),
             build_id: None,
             busy: if self.busy_looks.get() > 0 {
                 vec!["s1".into(), "s2".into()]
@@ -349,16 +350,16 @@ impl Host for Fake {
                 .says_commit
                 .borrow()
                 .clone()
-                .unwrap_or_else(|| self.current_commit()),
+                .unwrap_or_else(|| self.current_commit(b)),
             build_id: None,
             surprises: vec![],
         })
     }
 
-    fn editor_check(&self, _b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
         self.note("editor-check");
         // the real check: runs the new version's `bin/drgnx` when it has one
-        ratatoskr::update::editor::check(layout)
+        ratatoskr::update::editor::check(b, layout)
     }
 
     fn runners(&self, _b: &saman::Blocking, _: &Layout) -> villa::Result<Vec<String>> {
@@ -413,161 +414,181 @@ fn ids(layout: &Layout) -> (Option<String>, Option<String>) {
 
 #[test]
 fn a_second_update_exits_3_with_the_first_pid() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    std::fs::create_dir_all(&fake.layout.root).unwrap();
-    // the first update holds the lock
-    let _first = ratatoskr::lock::acquire(&fake.layout.lock(), &ratatoskr::lock::System).unwrap();
-    let b = build(d.path(), "c1");
-    match fake.update(&fake.from(&b)) {
-        UpdateEnd::Refused { at, code, why } => {
-            assert_eq!((at, code), (Step::Lock, 3), "{why}");
-            assert!(why.contains(&std::process::id().to_string()), "{why}");
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        std::fs::create_dir_all(&fake.layout.root).unwrap();
+        // the first update holds the lock
+        let _first =
+            ratatoskr::lock::acquire(&fake.layout.lock(), &ratatoskr::lock::System).unwrap();
+        let b = build(b2, d.path(), "c1");
+        match fake.update(b2, &fake.from(&b)) {
+            UpdateEnd::Refused { at, code, why } => {
+                assert_eq!((at, code), (Step::Lock, 3), "{why}");
+                assert!(why.contains(&std::process::id().to_string()), "{why}");
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(fake.layout.current_id(), None);
+        assert_eq!(fake.layout.current_id(), None);
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_commit_without_a_green_record_is_refused_unless_force() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    fake.green.set(false);
-    let b = build(d.path(), "c1");
-    let end = fake.update(&fake.from(&b));
-    assert_eq!(end.code(), 2, "{end:?}");
-    assert_eq!(fake.layout.current_id(), None, "nothing was installed");
-    assert!(!fake.layout.versions().exists(), "nothing was staged");
-    let mut forced = fake.from(&b);
-    forced.force = true;
-    let end = fake.update(&forced);
-    assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
-    assert!(fake.said().contains("no green record"), "{}", fake.said());
-    assert_eq!(fake.current_commit(), "c1");
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.green.set(false);
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end.code(), 2, "{end:?}");
+        assert_eq!(fake.layout.current_id(), None, "nothing was installed");
+        assert!(!fake.layout.versions().exists(), "nothing was staged");
+        let mut forced = fake.from(&b);
+        forced.force = true;
+        let end = fake.update(b2, &forced);
+        assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+        assert!(fake.said().contains("no green record"), "{}", fake.said());
+        assert_eq!(fake.current_commit(b2), "c1");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    *fake.schemas.borrow_mut() = vec![&TOO_OLD];
-    let file = old_file(&fake.env);
-    let b = build(d.path(), "c1");
-    let end = fake.update(&fake.from(&b));
-    match &end {
-        UpdateEnd::Refused { at, code, why } => {
-            assert_eq!((*at, *code), (Step::Warn, 2), "{why}");
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.schemas.borrow_mut() = vec![&TOO_OLD];
+        let file = old_file(b2, &fake.env);
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        match &end {
+            UpdateEnd::Refused { at, code, why } => {
+                assert_eq!((*at, *code), (Step::Warn, 2), "{why}");
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
-    }
-    assert!(fake.said().contains("WARNING"), "{}", fake.said());
-    assert_eq!(look(&file), (Some(1), 1), "the file is as it was");
-    assert_eq!(fake.layout.current_id(), None);
-    assert!(fake.running.get(), "the hub was never stopped");
-    assert!(!fake.called().contains(&"stop".to_string()));
-    assert!(!fake.layout.backup_root().exists(), "no backup was made");
-    // with the user's answer the same plan goes through: the file is made again, and the backup keeps its row
-    let mut accept = fake.from(&b);
-    accept.accept_loss = true;
-    let end = fake.update(&accept);
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(look(&file).0, Some(2));
-    let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
-    assert_eq!(look(&snap), (Some(1), 1), "the backup holds the old row");
+        assert!(fake.said().contains("WARNING"), "{}", fake.said());
+        assert_eq!(look(&file), (Some(1), 1), "the file is as it was");
+        assert_eq!(fake.layout.current_id(), None);
+        assert!(fake.running.get(), "the hub was never stopped");
+        assert!(!fake.called().contains(&"stop".to_string()));
+        assert!(!fake.layout.backup_root().exists(), "no backup was made");
+        // with the user's answer the same plan goes through: the file is made again, and the backup keeps its row
+        let mut accept = fake.from(&b);
+        accept.accept_loss = true;
+        let end = fake.update(b2, &accept);
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(look(&file).0, Some(2));
+        let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
+        assert_eq!(look(&snap), (Some(1), 1), "the backup holds the old row");
+    })
+    .unwrap();
 }
 
 #[test]
 fn not_idle_within_wait_exits_4_and_names_the_busy_sessions() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    *fake.schemas.borrow_mut() = vec![&AT_2];
-    let file = old_file(&fake.env);
-    fake.busy_looks.set(u32::MAX);
-    let b = build(d.path(), "c1");
-    let mut args = fake.from(&b);
-    args.wait = Duration::from_secs(10);
-    match fake.update(&args) {
-        UpdateEnd::Refused { at, code, why } => {
-            assert_eq!((at, code), (Step::WaitIdle, 4), "{why}");
-            assert!(why.contains("s1") && why.contains("s2"), "{why}");
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.schemas.borrow_mut() = vec![&AT_2];
+        let file = old_file(b2, &fake.env);
+        fake.busy_looks.set(u32::MAX);
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.wait = Duration::from_secs(10);
+        match fake.update(b2, &args) {
+            UpdateEnd::Refused { at, code, why } => {
+                assert_eq!((at, code), (Step::WaitIdle, 4), "{why}");
+                assert!(why.contains("s1") && why.contains("s2"), "{why}");
+            }
+            other => panic!("{other:?}"),
         }
-        other => panic!("{other:?}"),
-    }
-    assert!(fake.paused.get() >= Duration::from_secs(10), "it waited");
-    assert!(fake.running.get());
-    assert_eq!(look(&file), (Some(1), 1));
-    assert_eq!(fake.layout.current_id(), None);
+        assert!(fake.paused.get() >= Duration::from_secs(10), "it waited");
+        assert!(fake.running.get());
+        assert_eq!(look(&file), (Some(1), 1));
+        assert_eq!(fake.layout.current_id(), None);
+    })
+    .unwrap();
 }
 
 #[test]
 fn backup_waits_for_the_hub_lock_not_only_for_stop() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    *fake.schemas.borrow_mut() = vec![&AT_2];
-    let file = old_file(&fake.env);
-    // the hub answered `stop`, and its lock is held for three more looks (its store threads still write)
-    fake.lock_after_stop.set(3);
-    let b = build(d.path(), "c1");
-    let end = fake.update(&fake.from(&b));
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert!(
-        fake.paused.get() >= Duration::from_millis(150),
-        "{:?}",
-        fake.paused
-    );
-    // the snapshot did not exist at the look that found the lock free, and does after
-    assert!(
-        fake.called()
-            .contains(&"lock-free snapshot=false".to_string()),
-        "{:?}",
-        fake.called()
-    );
-    let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
-    assert_eq!(look(&snap), (Some(1), 1));
-    assert_eq!(look(&file).0, Some(2), "the file went forward");
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.schemas.borrow_mut() = vec![&AT_2];
+        let file = old_file(b2, &fake.env);
+        // the hub answered `stop`, and its lock is held for three more looks (its store threads still write)
+        fake.lock_after_stop.set(3);
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert!(
+            fake.paused.get() >= Duration::from_millis(150),
+            "{:?}",
+            fake.paused
+        );
+        // the snapshot did not exist at the look that found the lock free, and does after
+        assert!(
+            fake.called()
+                .contains(&"lock-free snapshot=false".to_string()),
+            "{:?}",
+            fake.called()
+        );
+        let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
+        assert_eq!(look(&snap), (Some(1), 1));
+        assert_eq!(look(&file).0, Some(2), "the file went forward");
+    })
+    .unwrap();
 }
 
 #[test]
 fn swap_renames_current_and_keeps_previous() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    let (b1, b2) = (build(d.path(), "c1"), build(d.path(), "c2"));
-    assert!(matches!(
-        fake.update(&fake.from(&b1)),
-        UpdateEnd::Done { .. }
-    ));
-    assert_eq!(ids(&fake.layout), (Some(version_id("c1", "b-c1")), None));
-    assert!(matches!(
-        fake.update(&fake.from(&b2)),
-        UpdateEnd::Done { .. }
-    ));
-    let (c2, c1) = (version_id("c2", "b-c2"), version_id("c1", "b-c1"));
-    assert_eq!(ids(&fake.layout), (Some(c2.clone()), Some(c1)));
-    // the links are relative and the stable path leads through `current`
-    assert_eq!(
-        std::fs::read_link(fake.layout.current()).unwrap(),
-        PathBuf::from(format!("versions/{c2}"))
-    );
-    assert_eq!(
-        std::fs::read_link(fake.layout.stable()).unwrap(),
-        PathBuf::from("../current/bin/ratatoskr")
-    );
-    assert_eq!(
-        eitri::fs::read_to_string(std::fs::canonicalize(fake.layout.stable()).unwrap()).unwrap(),
-        "hub of c2"
-    );
-    // the hub was started from the new `current`, then checked, then the runners were looked at
-    let calls = fake.called();
-    let last = |s: &str| calls.iter().rposition(|c| c == s).unwrap_or(usize::MAX);
-    assert!(
-        last(&format!("start {c2}")) < last("check") && last("check") < last("runners"),
-        "{calls:?}"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let (b1, b2) = (build(b, d.path(), "c1"), build(b, d.path(), "c2"));
+        assert!(matches!(
+            fake.update(b, &fake.from(&b1)),
+            UpdateEnd::Done { .. }
+        ));
+        assert_eq!(ids(&fake.layout), (Some(version_id("c1", "b-c1")), None));
+        assert!(matches!(
+            fake.update(b, &fake.from(&b2)),
+            UpdateEnd::Done { .. }
+        ));
+        let (c2, c1) = (version_id("c2", "b-c2"), version_id("c1", "b-c1"));
+        assert_eq!(ids(&fake.layout), (Some(c2.clone()), Some(c1)));
+        // the links are relative and the stable path leads through `current`
+        assert_eq!(
+            std::fs::read_link(fake.layout.current()).unwrap(),
+            PathBuf::from(format!("versions/{c2}"))
+        );
+        assert_eq!(
+            std::fs::read_link(fake.layout.stable()).unwrap(),
+            PathBuf::from("../current/bin/ratatoskr")
+        );
+        assert_eq!(
+            eitri::fs::read_to_string(b, std::fs::canonicalize(fake.layout.stable()).unwrap())
+                .unwrap(),
+            "hub of c2"
+        );
+        // the hub was started from the new `current`, then checked, then the runners were looked at
+        let calls = fake.called();
+        let last = |s: &str| calls.iter().rposition(|c| c == s).unwrap_or(usize::MAX);
+        assert!(
+            last(&format!("start {c2}")) < last("check") && last("check") < last("runners"),
+            "{calls:?}"
+        );
+    })
+    .unwrap();
 }
 
 /// The flat layout of the first installs: `bin/ratatoskr` a file and `bundle/` beside it, with the user's own backups.
-fn flat_install(fake: &Fake) {
+fn flat_install(b: &saman::Blocking, fake: &Fake) {
     let root = &fake.layout.root;
     for (rel, text) in [
         ("bin/ratatoskr", "old hub"),
@@ -576,104 +597,114 @@ fn flat_install(fake: &Fake) {
         ("bundle/x86_64.bak-1/sleipnir", "older sleipnir"),
     ] {
         std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
-        eitri::fs::write(root.join(rel), text).unwrap();
+        eitri::fs::write(b, root.join(rel), text).unwrap();
     }
 }
 
 #[test]
 fn the_first_update_from_the_flat_layout_keeps_the_old_binary_as_previous_and_back_works() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    flat_install(&fake);
-    let b1 = build(d.path(), "c1");
-    let end = fake.update(&fake.from(&b1));
-    assert!(
-        matches!(end, UpdateEnd::Done { .. }),
-        "{end:?} {}",
-        fake.said()
-    );
-    let prev = fake
-        .layout
-        .previous_id()
-        .expect("the old binary is previous");
-    let kept = fake.layout.version(&prev);
-    assert_eq!(
-        eitri::fs::read_to_string(kept.join("bin/ratatoskr")).unwrap(),
-        "old hub"
-    );
-    assert_eq!(
-        eitri::fs::read_to_string(kept.join("bundle/x86_64/sleipnir")).unwrap(),
-        "old sleipnir"
-    );
-    assert!(
-        !kept.join("bundle/x86_64.bak-1").exists(),
-        "the user's backups are not part of the version"
-    );
-    assert_eq!(Manifest::read(&kept).unwrap().commit, "old");
-    // the user's backups stay where they were
-    for rel in ["bin/ratatoskr.bak-1", "bundle/x86_64.bak-1/sleipnir"] {
-        assert!(fake.layout.root.join(rel).exists(), "{rel}");
-    }
-    // `--back` returns to the old build
-    let back = Args {
-        back: true,
-        ..Args::default()
-    };
-    let end = fake.update(&back);
-    assert!(
-        matches!(end, UpdateEnd::Done { .. }),
-        "{end:?} {}",
-        fake.said()
-    );
-    assert_eq!(fake.current_commit(), "old");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        flat_install(b, &fake);
+        let b1 = build(b, d.path(), "c1");
+        let end = fake.update(b, &fake.from(&b1));
+        assert!(
+            matches!(end, UpdateEnd::Done { .. }),
+            "{end:?} {}",
+            fake.said()
+        );
+        let prev = fake
+            .layout
+            .previous_id()
+            .expect("the old binary is previous");
+        let kept = fake.layout.version(&prev);
+        assert_eq!(
+            eitri::fs::read_to_string(b, kept.join("bin/ratatoskr")).unwrap(),
+            "old hub"
+        );
+        assert_eq!(
+            eitri::fs::read_to_string(b, kept.join("bundle/x86_64/sleipnir")).unwrap(),
+            "old sleipnir"
+        );
+        assert!(
+            !kept.join("bundle/x86_64.bak-1").exists(),
+            "the user's backups are not part of the version"
+        );
+        assert_eq!(Manifest::read(b, &kept).unwrap().commit, "old");
+        // the user's backups stay where they were
+        for rel in ["bin/ratatoskr.bak-1", "bundle/x86_64.bak-1/sleipnir"] {
+            assert!(fake.layout.root.join(rel).exists(), "{rel}");
+        }
+        // `--back` returns to the old build
+        let back = Args {
+            back: true,
+            ..Args::default()
+        };
+        let end = fake.update(b, &back);
+        assert!(
+            matches!(end, UpdateEnd::Done { .. }),
+            "{end:?} {}",
+            fake.said()
+        );
+        assert_eq!(fake.current_commit(b), "old");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_failed_first_update_from_the_flat_layout_rolls_back_to_the_old_binary() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    flat_install(&fake);
-    let b1 = build(d.path(), "c1");
-    *fake.says_commit.borrow_mut() = Some("not-c1".into());
-    let end = fake.update(&fake.from(&b1));
-    assert!(
-        matches!(end, UpdateEnd::RolledBack { .. }),
-        "{end:?} {}",
-        fake.said()
-    );
-    assert_eq!(fake.current_commit(), "old");
-    assert_eq!(
-        eitri::fs::read_to_string(std::fs::canonicalize(fake.layout.stable()).unwrap()).unwrap(),
-        "old hub"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        flat_install(b, &fake);
+        let b1 = build(b, d.path(), "c1");
+        *fake.says_commit.borrow_mut() = Some("not-c1".into());
+        let end = fake.update(b, &fake.from(&b1));
+        assert!(
+            matches!(end, UpdateEnd::RolledBack { .. }),
+            "{end:?} {}",
+            fake.said()
+        );
+        assert_eq!(fake.current_commit(b), "old");
+        assert_eq!(
+            eitri::fs::read_to_string(b, std::fs::canonicalize(fake.layout.stable()).unwrap())
+                .unwrap(),
+            "old hub"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_check_that_names_another_commit_rolls_back_with_exit_6() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    let b1 = build(d.path(), "c1");
-    assert!(matches!(
-        fake.update(&fake.from(&b1)),
-        UpdateEnd::Done { .. }
-    ));
-    *fake.schemas.borrow_mut() = vec![&AT_2];
-    let file = old_file(&fake.env);
-    let b2 = build(d.path(), "c2");
-    *fake.says_commit.borrow_mut() = Some("not-c2".into());
-    let end = fake.update(&fake.from(&b2));
-    assert_eq!(end.code(), 6, "{end:?}");
-    assert!(matches!(end, UpdateEnd::RolledBack { .. }));
-    assert_eq!(
-        fake.current_commit(),
-        "c1",
-        "the old build is current again"
-    );
-    assert!(fake.running.get(), "and the old hub runs");
-    // the file the new build migrated is the old one again, and the user is told
-    assert_eq!(look(&file), (Some(1), 1));
-    assert!(fake.said().contains("put back"), "{}", fake.said());
-    assert!(fake.said().contains("rolling back"), "{}", fake.said());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b1 = build(b, d.path(), "c1");
+        assert!(matches!(
+            fake.update(b, &fake.from(&b1)),
+            UpdateEnd::Done { .. }
+        ));
+        *fake.schemas.borrow_mut() = vec![&AT_2];
+        let file = old_file(b, &fake.env);
+        let b2 = build(b, d.path(), "c2");
+        *fake.says_commit.borrow_mut() = Some("not-c2".into());
+        let end = fake.update(b, &fake.from(&b2));
+        assert_eq!(end.code(), 6, "{end:?}");
+        assert!(matches!(end, UpdateEnd::RolledBack { .. }));
+        assert_eq!(
+            fake.current_commit(b),
+            "c1",
+            "the old build is current again"
+        );
+        assert!(fake.running.get(), "and the old hub runs");
+        // the file the new build migrated is the old one again, and the user is told
+        assert_eq!(look(&file), (Some(1), 1));
+        assert!(fake.said().contains("put back"), "{}", fake.said());
+        assert!(fake.said().contains("rolling back"), "{}", fake.said());
+    })
+    .unwrap();
 }
 
 // ---- the editor in the install (viewer Task 27)
@@ -683,33 +714,40 @@ fn shipped_icons() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../etc/images/icon/hicolor")
 }
 
-fn copy_tree(from: &Path, to: &Path) {
+fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {
         let dest = to.join(e.file_name());
         if e.path().is_dir() {
-            copy_tree(&e.path(), &dest);
+            copy_tree(b, &e.path(), &dest);
         } else {
-            eitri::fs::write(&dest, eitri::fs::read(e.path()).unwrap()).unwrap();
+            eitri::fs::write(b, &dest, eitri::fs::read(b, e.path()).unwrap()).unwrap();
         }
     }
 }
 
 /// A build of COMMIT that also holds the editor: `bin/drgnx` is a script that says SAYS on stderr and exits CODE for
 /// `--self-check`, and the shipped icons. Its manifest lists them.
-fn build_with_editor(dir: &Path, commit: &str, code: i32, says: &str) -> PathBuf {
-    let b = build(dir, commit);
+fn build_with_editor(
+    b2: &saman::Blocking,
+    dir: &Path,
+    commit: &str,
+    code: i32,
+    says: &str,
+) -> PathBuf {
+    let b = build(b2, dir, commit);
     let bin = b.join("bin/drgnx");
     eitri::fs::write(
+        b2,
         &bin,
         format!("#!/bin/sh\n[ \"$1\" = --self-check ] || exit 2\necho '{says}' >&2\nexit {code}\n"),
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    copy_tree(&shipped_icons(), &b.join("share/icons/hicolor"));
+    copy_tree(b2, &shipped_icons(), &b.join("share/icons/hicolor"));
     let mut m = Manifest::compute(&b, &format!("b-{commit}")).unwrap();
     m.commit = commit.into();
-    m.write(&b).unwrap();
+    m.write(b2, &b).unwrap();
     b
 }
 
@@ -723,264 +761,296 @@ fn data_home(fake: &Fake) -> PathBuf {
 
 #[test]
 fn an_update_whose_editor_fails_its_self_check_rolls_back_and_keeps_the_session() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    let b1 = build_with_editor(d.path(), "c1", 0, "fine");
-    assert!(matches!(
-        fake.update(&fake.from(&b1)),
-        UpdateEnd::Done { .. }
-    ));
-    // a session file of the user: the update must not touch it
-    let session = paths::data_dir(&fake.env).join("sessions/s1.json");
-    std::fs::create_dir_all(session.parent().unwrap()).unwrap();
-    eitri::fs::write(&session, r#"{"open":"notes.md"}"#).unwrap();
-    let before = eitri::fs::read(&session).unwrap();
-    let b2 = build_with_editor(d.path(), "c2", 1, "no font was found for the code role");
-    let end = fake.update(&fake.from(&b2));
-    assert_eq!(end.code(), 6, "{end:?}");
-    let UpdateEnd::RolledBack { why } = &end else {
-        panic!("{end:?}");
-    };
-    assert!(why.contains("no font was found for the code role"), "{why}");
-    assert_eq!(
-        fake.current_commit(),
-        "c1",
-        "the old version is current again"
-    );
-    assert_eq!(eitri::fs::read(&session).unwrap(), before);
-    // the editor reads how it ended: the version and the step
-    let last =
-        eitri::fs::read_to_string(ratatoskr::update::last::path(&paths::data_dir(&fake.env)))
-            .unwrap();
-    assert!(
-        last.contains(r#"result = "rolled-back""#) && last.contains(r#"version = "c2""#),
-        "{last}"
-    );
-    assert!(last.contains("step = "), "{last}");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
+        assert!(matches!(
+            fake.update(b, &fake.from(&b1)),
+            UpdateEnd::Done { .. }
+        ));
+        // a session file of the user: the update must not touch it
+        let session = paths::data_dir(&fake.env).join("sessions/s1.json");
+        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &session, r#"{"open":"notes.md"}"#).unwrap();
+        let before = eitri::fs::read(b, &session).unwrap();
+        let b2 = build_with_editor(b, d.path(), "c2", 1, "no font was found for the code role");
+        let end = fake.update(b, &fake.from(&b2));
+        assert_eq!(end.code(), 6, "{end:?}");
+        let UpdateEnd::RolledBack { why } = &end else {
+            panic!("{end:?}");
+        };
+        assert!(why.contains("no font was found for the code role"), "{why}");
+        assert_eq!(
+            fake.current_commit(b),
+            "c1",
+            "the old version is current again"
+        );
+        assert_eq!(eitri::fs::read(b, &session).unwrap(), before);
+        // the editor reads how it ended: the version and the step
+        let last = eitri::fs::read_to_string(
+            b,
+            ratatoskr::update::last::path(&paths::data_dir(&fake.env)),
+        )
+        .unwrap();
+        assert!(
+            last.contains(r#"result = "rolled-back""#) && last.contains(r#"version = "c2""#),
+            "{last}"
+        );
+        assert!(last.contains("step = "), "{last}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_desktop_entry_points_at_current_and_is_rewritten_only_when_changed() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    let b1 = build_with_editor(d.path(), "c1", 0, "fine");
-    assert!(matches!(
-        fake.update(&fake.from(&b1)),
-        UpdateEnd::Done { .. }
-    ));
-    let entry = data_home(&fake).join("applications/drgnx.desktop");
-    let text = eitri::fs::read_to_string(&entry).unwrap();
-    let current_bin = fake.layout.current().join("bin/drgnx");
-    assert!(
-        text.contains(&format!("Exec={} ", current_bin.display())),
-        "{text}"
-    );
-    assert!(text.contains("Icon=drgnx"), "{text}");
-    // the same content again: nothing is written
-    let again = ratatoskr::update::editor::install_entries(&fake.env, &fake.layout).unwrap();
-    assert!(again.is_empty(), "{again:?}");
-    // a changed entry is written back, and only it
-    eitri::fs::write(&entry, "changed").unwrap();
-    let fixed = ratatoskr::update::editor::install_entries(&fake.env, &fake.layout).unwrap();
-    assert_eq!(fixed, vec![entry.clone()]);
-    assert_eq!(eitri::fs::read_to_string(&entry).unwrap(), text);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
+        assert!(matches!(
+            fake.update(b, &fake.from(&b1)),
+            UpdateEnd::Done { .. }
+        ));
+        let entry = data_home(&fake).join("applications/drgnx.desktop");
+        let text = eitri::fs::read_to_string(b, &entry).unwrap();
+        let current_bin = fake.layout.current().join("bin/drgnx");
+        assert!(
+            text.contains(&format!("Exec={} ", current_bin.display())),
+            "{text}"
+        );
+        assert!(text.contains("Icon=drgnx"), "{text}");
+        // the same content again: nothing is written
+        let again = ratatoskr::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        // a changed entry is written back, and only it
+        eitri::fs::write(b, &entry, "changed").unwrap();
+        let fixed = ratatoskr::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
+        assert_eq!(fixed, vec![entry.clone()]);
+        assert_eq!(eitri::fs::read_to_string(b, &entry).unwrap(), text);
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_icon_size_is_installed() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    let b1 = build_with_editor(d.path(), "c1", 0, "fine");
-    assert!(matches!(
-        fake.update(&fake.from(&b1)),
-        UpdateEnd::Done { .. }
-    ));
-    let sizes = [16, 24, 32, 48, 64, 128, 256, 512, 1024];
-    for n in sizes {
-        let rel = format!("{n}x{n}/apps/drgnx.png");
-        let shipped = eitri::fs::read(shipped_icons().join(&rel)).unwrap();
-        let put = eitri::fs::read(data_home(&fake).join("icons/hicolor").join(&rel))
-            .unwrap_or_else(|e| panic!("{rel}: {e}"));
-        assert_eq!(put, shipped, "{rel}");
-    }
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let b1 = build_with_editor(b, d.path(), "c1", 0, "fine");
+        assert!(matches!(
+            fake.update(b, &fake.from(&b1)),
+            UpdateEnd::Done { .. }
+        ));
+        let sizes = [16, 24, 32, 48, 64, 128, 256, 512, 1024];
+        for n in sizes {
+            let rel = format!("{n}x{n}/apps/drgnx.png");
+            let shipped = eitri::fs::read(b, shipped_icons().join(&rel)).unwrap();
+            let put = eitri::fs::read(b, data_home(&fake).join("icons/hicolor").join(&rel))
+                .unwrap_or_else(|e| panic!("{rel}: {e}"));
+            assert_eq!(put, shipped, "{rel}");
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn ratatoskr_update_installs_and_rolls_back_the_editor() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    let (b1, b2) = (
-        build_with_editor(d.path(), "c1", 0, "fine"),
-        build_with_editor(d.path(), "c2", 1, "no font was found for the ui role"),
-    );
-    // the first build: the editor is checked, the entry and icons are made, the file says done
-    assert!(matches!(
-        fake.update(&fake.from(&b1)),
-        UpdateEnd::Done { .. }
-    ));
-    assert!(fake.called().iter().any(|c| c == "editor-check"));
-    let entry = data_home(&fake).join("applications/drgnx.desktop");
-    assert!(entry.is_file());
-    let last = |f: &Fake| {
-        eitri::fs::read_to_string(ratatoskr::update::last::path(&paths::data_dir(&f.env))).unwrap()
-    };
-    assert!(
-        last(&fake).contains(r#"result = "done""#),
-        "{}",
-        last(&fake)
-    );
-    // the second fails its self-check: back to the first, and the entry still names `current`
-    let end = fake.update(&fake.from(&b2));
-    assert!(matches!(end, UpdateEnd::RolledBack { .. }), "{end:?}");
-    assert_eq!(fake.current_commit(), "c1");
-    assert!(fake.running.get(), "the old hub runs");
-    assert!(
-        eitri::fs::read_to_string(&entry)
-            .unwrap()
-            .contains("current/bin/drgnx")
-    );
-    assert!(
-        last(&fake).contains(r#"result = "rolled-back""#),
-        "{}",
-        last(&fake)
-    );
-    // a build with no editor is a hub-only build: nothing is checked, nothing is written
-    let b3 = build(d.path(), "c3");
-    assert!(matches!(
-        fake.update(&fake.from(&b3)),
-        UpdateEnd::Done { .. }
-    ));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let (b1, b2) = (
+            build_with_editor(b, d.path(), "c1", 0, "fine"),
+            build_with_editor(b, d.path(), "c2", 1, "no font was found for the ui role"),
+        );
+        // the first build: the editor is checked, the entry and icons are made, the file says done
+        assert!(matches!(
+            fake.update(b, &fake.from(&b1)),
+            UpdateEnd::Done { .. }
+        ));
+        assert!(fake.called().iter().any(|c| c == "editor-check"));
+        let entry = data_home(&fake).join("applications/drgnx.desktop");
+        assert!(entry.is_file());
+        let last = |f: &Fake| {
+            eitri::fs::read_to_string(b, ratatoskr::update::last::path(&paths::data_dir(&f.env)))
+                .unwrap()
+        };
+        assert!(
+            last(&fake).contains(r#"result = "done""#),
+            "{}",
+            last(&fake)
+        );
+        // the second fails its self-check: back to the first, and the entry still names `current`
+        let end = fake.update(b, &fake.from(&b2));
+        assert!(matches!(end, UpdateEnd::RolledBack { .. }), "{end:?}");
+        assert_eq!(fake.current_commit(b), "c1");
+        assert!(fake.running.get(), "the old hub runs");
+        assert!(
+            eitri::fs::read_to_string(b, &entry)
+                .unwrap()
+                .contains("current/bin/drgnx")
+        );
+        assert!(
+            last(&fake).contains(r#"result = "rolled-back""#),
+            "{}",
+            last(&fake)
+        );
+        // a build with no editor is a hub-only build: nothing is checked, nothing is written
+        let b3 = build(b, d.path(), "c3");
+        assert!(matches!(
+            fake.update(b, &fake.from(&b3)),
+            UpdateEnd::Done { .. }
+        ));
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_step_before_stop_leaves_the_install_unchanged() {
-    for at in [
-        Step::Choose,
-        Step::Build,
-        Step::Stage,
-        Step::Plan,
-        Step::Warn,
-        Step::WaitIdle,
-    ] {
-        let d = tempfile::tempdir().unwrap();
-        let fake = Fake::new(d.path());
-        *fake.schemas.borrow_mut() = vec![&AT_2];
-        let file = old_file(&fake.env);
-        let before = std::fs::read(&file).unwrap();
-        fake.interrupt_at.set(Some(at));
-        let b = build(d.path(), "c1");
-        match fake.update(&fake.from(&b)) {
-            UpdateEnd::Refused {
-                at: stopped, code, ..
-            } => {
-                assert_eq!((stopped, code), (at, 130), "{at:?}");
+    saman::entry(|b2| {
+        for at in [
+            Step::Choose,
+            Step::Build,
+            Step::Stage,
+            Step::Plan,
+            Step::Warn,
+            Step::WaitIdle,
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let fake = Fake::new(d.path());
+            *fake.schemas.borrow_mut() = vec![&AT_2];
+            let file = old_file(b2, &fake.env);
+            let before = std::fs::read(&file).unwrap();
+            fake.interrupt_at.set(Some(at));
+            let b = build(b2, d.path(), "c1");
+            match fake.update(b2, &fake.from(&b)) {
+                UpdateEnd::Refused {
+                    at: stopped, code, ..
+                } => {
+                    assert_eq!((stopped, code), (at, 130), "{at:?}");
+                }
+                other => panic!("{at:?}: {other:?}"),
             }
-            other => panic!("{at:?}: {other:?}"),
+            assert_eq!(fake.layout.current_id(), None, "{at:?}");
+            assert!(!fake.layout.stable().exists(), "{at:?}");
+            assert_eq!(
+                std::fs::read(&file).unwrap(),
+                before,
+                "{at:?}: the store file"
+            );
+            assert!(fake.running.get(), "{at:?}: the hub");
+            assert!(!fake.called().contains(&"stop".to_string()), "{at:?}");
+            assert!(!fake.layout.backup_root().exists(), "{at:?}: no backup");
         }
-        assert_eq!(fake.layout.current_id(), None, "{at:?}");
-        assert!(!fake.layout.stable().exists(), "{at:?}");
-        assert_eq!(
-            std::fs::read(&file).unwrap(),
-            before,
-            "{at:?}: the store file"
-        );
-        assert!(fake.running.get(), "{at:?}: the hub");
-        assert!(!fake.called().contains(&"stop".to_string()), "{at:?}");
-        assert!(!fake.layout.backup_root().exists(), "{at:?}: no backup");
-    }
+    })
+    .unwrap();
 }
 
 #[test]
 fn store_apply_runs_before_the_swap() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, _) = installed_twice(d.path());
-    // the second update migrated the stores while the first build was still current
-    let applies: Vec<String> = fake
-        .called()
-        .into_iter()
-        .filter(|c| c.starts_with("apply current"))
-        .collect();
-    assert_eq!(
-        applies.last().map(String::as_str),
-        Some(format!("apply current=Some({:?})", version_id("c1", "b-c1")).as_str()),
-        "{applies:?}"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, _) = installed_twice(b, d.path());
+        // the second update migrated the stores while the first build was still current
+        let applies: Vec<String> = fake
+            .called()
+            .into_iter()
+            .filter(|c| c.starts_with("apply current"))
+            .collect();
+        assert_eq!(
+            applies.last().map(String::as_str),
+            Some(format!("apply current=Some({:?})", version_id("c1", "b-c1")).as_str()),
+            "{applies:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_update_holds_the_hub_lock_from_the_stop_to_the_start() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    *fake.schemas.borrow_mut() = vec![&AT_2];
-    old_file(&fake.env);
-    let end = fake.update(&fake.from(&build(d.path(), "c1")));
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    let calls = fake.called();
-    let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
-    // stop, then the lock, then the apply under it, then the start still under it
-    assert!(
-        at("stop") < at("hold-lock")
-            && at("hold-lock") < at("apply-holding=true")
-            && at("apply-holding=true") < at("start-holding=true"),
-        "{calls:?}"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        *fake.schemas.borrow_mut() = vec![&AT_2];
+        old_file(b, &fake.env);
+        let end = fake.update(b, &fake.from(&build(b, d.path(), "c1")));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let calls = fake.called();
+        let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
+        // stop, then the lock, then the apply under it, then the start still under it
+        assert!(
+            at("stop") < at("hold-lock")
+                && at("hold-lock") < at("apply-holding=true")
+                && at("apply-holding=true") < at("start-holding=true"),
+            "{calls:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_failed_apply_puts_the_files_back_under_the_hub_lock() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    assert!(matches!(
-        fake.update(&fake.from(&build(d.path(), "c1"))),
-        UpdateEnd::Done { .. }
-    ));
-    *fake.schemas.borrow_mut() = vec![&FAILS];
-    old_file(&fake.env);
-    fake.calls.borrow_mut().clear();
-    assert!(matches!(
-        fake.update(&fake.from(&build(d.path(), "c2"))),
-        UpdateEnd::Refused { .. }
-    ));
-    let calls = fake.called();
-    let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
-    assert!(
-        at("hold-lock") < at("apply-holding=true")
-            && at("apply-holding=true") < at("start-holding=true"),
-        "the old hub starts only after the files are back, with the lock still held: {calls:?}"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        assert!(matches!(
+            fake.update(b, &fake.from(&build(b, d.path(), "c1"))),
+            UpdateEnd::Done { .. }
+        ));
+        *fake.schemas.borrow_mut() = vec![&FAILS];
+        old_file(b, &fake.env);
+        fake.calls.borrow_mut().clear();
+        assert!(matches!(
+            fake.update(b, &fake.from(&build(b, d.path(), "c2"))),
+            UpdateEnd::Refused { .. }
+        ));
+        let calls = fake.called();
+        let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
+        assert!(
+            at("hold-lock") < at("apply-holding=true")
+                && at("apply-holding=true") < at("start-holding=true"),
+            "the old hub starts only after the files are back, with the lock still held: {calls:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_failed_step_keeps_the_old_store_and_the_old_install() {
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    assert!(matches!(
-        fake.update(&fake.from(&build(d.path(), "c1"))),
-        UpdateEnd::Done { .. }
-    ));
-    *fake.schemas.borrow_mut() = vec![&FAILS];
-    let file = old_file(&fake.env);
-    match fake.update(&fake.from(&build(d.path(), "c2"))) {
-        UpdateEnd::Refused { at, code, why } => assert_eq!((at, code), (Step::Backup, 5), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(fake.current_commit(), "c1", "the old build is current");
-    assert!(fake.running.get(), "and its hub runs again");
-    assert_eq!(look(&file), (Some(1), 1), "the store is as it was");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        assert!(matches!(
+            fake.update(b, &fake.from(&build(b, d.path(), "c1"))),
+            UpdateEnd::Done { .. }
+        ));
+        *fake.schemas.borrow_mut() = vec![&FAILS];
+        let file = old_file(b, &fake.env);
+        match fake.update(b, &fake.from(&build(b, d.path(), "c2"))) {
+            UpdateEnd::Refused { at, code, why } => {
+                assert_eq!((at, code), (Step::Backup, 5), "{why}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fake.current_commit(b), "c1", "the old build is current");
+        assert!(fake.running.get(), "and its hub runs again");
+        assert_eq!(look(&file), (Some(1), 1), "the store is as it was");
+    })
+    .unwrap();
 }
 
 // ---- update --back
 
 /// An install at c1, then updated to c2 (which migrates `t.db` from 1 to 2).
-fn installed_twice(d: &Path) -> (Fake, PathBuf) {
+fn installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     let fake = Fake::new(d);
     assert!(matches!(
-        fake.update(&fake.from(&build(d, "c1"))),
+        fake.update(b, &fake.from(&build(b, d, "c1"))),
         UpdateEnd::Done { .. }
     ));
     *fake.schemas.borrow_mut() = vec![&AT_2];
-    let file = old_file(&fake.env);
-    let end = fake.update(&fake.from(&build(d, "c2")));
+    let file = old_file(b, &fake.env);
+    let end = fake.update(b, &fake.from(&build(b, d, "c2")));
     assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
     assert_eq!(look(&file).0, Some(2));
     (fake, file)
@@ -988,36 +1058,40 @@ fn installed_twice(d: &Path) -> (Fake, PathBuf) {
 
 #[test]
 fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, file) = installed_twice(d.path());
-    // a write made after the update
-    urdr::Connection::open(&file)
-        .unwrap()
-        .execute_batch("insert into t (a, b) values (8, 9);")
-        .unwrap();
-    fake.said.borrow_mut().clear();
-    let args = Args {
-        back: true,
-        accept_loss: true,
-        ..Args::default()
-    };
-    let end = fake.update(&args);
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(fake.current_commit(), "c1");
-    assert_eq!(
-        ids(&fake.layout),
-        (
-            Some(version_id("c1", "b-c1")),
-            Some(version_id("c2", "b-c2"))
-        ),
-        "the version that was current is `previous`, so another --back returns"
-    );
-    assert_eq!(look(&file), (Some(1), 1), "the file as the update found it");
-    let said = fake.said();
-    assert!(
-        said.contains("t.db is put back") && said.contains("every write made to it since is lost"),
-        "{said}"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = installed_twice(b, d.path());
+        // a write made after the update
+        urdr::Connection::open(&file)
+            .unwrap()
+            .execute_batch("insert into t (a, b) values (8, 9);")
+            .unwrap();
+        fake.said.borrow_mut().clear();
+        let args = Args {
+            back: true,
+            accept_loss: true,
+            ..Args::default()
+        };
+        let end = fake.update(b, &args);
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(fake.current_commit(b), "c1");
+        assert_eq!(
+            ids(&fake.layout),
+            (
+                Some(version_id("c1", "b-c1")),
+                Some(version_id("c2", "b-c2"))
+            ),
+            "the version that was current is `previous`, so another --back returns"
+        );
+        assert_eq!(look(&file), (Some(1), 1), "the file as the update found it");
+        let said = fake.said();
+        assert!(
+            said.contains("t.db is put back")
+                && said.contains("every write made to it since is lost"),
+            "{said}"
+        );
+    })
+    .unwrap();
 }
 
 // ---- the allow-lists survive a back and a rollback
@@ -1091,10 +1165,10 @@ fn row(project: &str, class: &str, body: &str) -> (String, String, String) {
 /// An install at c1, then updated to c2 (which migrates `runtime.db` from 1 to 2). At the update `runtime.db` held two
 /// lists: `p`'s `net` list (old.test) and `p`'s `tool` list (t1). After it, the user changes `p`'s `net` list, adds one
 /// for `q` and removes `p`'s `tool` list. The file is at 2 and the backup is at 1.
-fn runtime_installed_twice(d: &Path) -> (Fake, PathBuf) {
-    let (fake, file) = runtime_at_c1(d);
+fn runtime_installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
+    let (fake, file) = runtime_at_c1(b, d);
     put_allow_row(&file, "p", "tool", &["t1"]);
-    let end = fake.update(&fake.from(&build(d, "c2")));
+    let end = fake.update(b, &fake.from(&build(b, d, "c2")));
     assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
     assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(2));
     // the user's writes after the update
@@ -1108,16 +1182,16 @@ fn runtime_installed_twice(d: &Path) -> (Fake, PathBuf) {
 }
 
 /// An install at c1 whose `runtime.db` is at number 1 and holds `p`'s `net` list (old.test); its path.
-fn runtime_at_c1(d: &Path) -> (Fake, PathBuf) {
+fn runtime_at_c1(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     let fake = Fake::new(d);
     assert!(matches!(
-        fake.update(&fake.from(&build(d, "c1"))),
+        fake.update(b, &fake.from(&build(b, d, "c1"))),
         UpdateEnd::Done { .. }
     ));
     *fake.schemas.borrow_mut() = vec![&RT_2];
     let file = plan::files_of(&fake.env, &RT_1).remove(0);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let (conn, opened) = urdr::schema::open(&RT_1, &file, &install_of(&fake.env)).unwrap();
+    let (conn, opened) = urdr::schema::open(b, &RT_1, &file, &install_of(&fake.env)).unwrap();
     drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
     put_allow_row(&file, "p", "net", &["old.test:443"]);
     (fake, file)
@@ -1125,31 +1199,37 @@ fn runtime_at_c1(d: &Path) -> (Fake, PathBuf) {
 
 #[test]
 fn update_back_keeps_the_allow_lists_written_after_the_update() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, file) = runtime_installed_twice(d.path());
-    let end = fake.update(&Args {
-        back: true,
-        accept_loss: true,
-        ..Args::default()
-    });
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(fake.current_commit(), "c1");
-    // the file is the one of the update's backup (number 1), with the user's lists written into it
-    assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(1));
-    assert_eq!(
-        allow_rows(&file)
-            .into_iter()
-            .filter(|r| r.0 == "q")
-            .collect::<Vec<_>>(),
-        vec![row("q", "host", r#"["make-docs"]"#)],
-        "{}",
-        fake.said()
-    );
-    assert!(
-        fake.said().contains("allow-lists kept: 2"),
-        "{}",
-        fake.said()
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = runtime_installed_twice(b, d.path());
+        let end = fake.update(
+            b,
+            &Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            },
+        );
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(fake.current_commit(b), "c1");
+        // the file is the one of the update's backup (number 1), with the user's lists written into it
+        assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(1));
+        assert_eq!(
+            allow_rows(&file)
+                .into_iter()
+                .filter(|r| r.0 == "q")
+                .collect::<Vec<_>>(),
+            vec![row("q", "host", r#"["make-docs"]"#)],
+            "{}",
+            fake.said()
+        );
+        assert!(
+            fake.said().contains("allow-lists kept: 2"),
+            "{}",
+            fake.said()
+        );
+    })
+    .unwrap();
 }
 
 fn no_table() -> String {
@@ -1214,115 +1294,139 @@ fn store_cli_and_update_know_jobs_db() {
 // with its old table, and the lists of `jobs.db` are written into it, the newer ones over the old.
 #[test]
 fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, file) = runtime_at_c1(d.path());
-    *fake.schemas.borrow_mut() = vec![&RT_MOVED, &JOBS_1];
-    let end = fake.update(&fake.from(&build(d.path(), "c2")));
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    let jobs = plan::files_of(&fake.env, &JOBS_1).remove(0);
-    std::fs::create_dir_all(jobs.parent().unwrap()).unwrap();
-    let (conn, opened) = urdr::schema::open(&JOBS_1, &jobs, &install_of(&fake.env)).unwrap();
-    drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
-    // the user's writes after the update go to jobs.db
-    put_allow_row(&jobs, "p", "net", &["new.test:443"]);
-    put_allow_row(&jobs, "q", "host", &["make-docs"]);
-    let end = fake.update(&Args {
-        back: true,
-        accept_loss: true,
-        ..Args::default()
-    });
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(
-        urdr::schema::plan(&RT_MOVED, &file).unwrap().found,
-        Some(1),
-        "runtime.db is the backup's, at its old number"
-    );
-    assert_eq!(
-        allow_rows(&file),
-        vec![
-            row("p", "net", r#"["new.test:443"]"#),
-            row("q", "host", r#"["make-docs"]"#)
-        ],
-        "{}",
-        fake.said()
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = runtime_at_c1(b, d.path());
+        *fake.schemas.borrow_mut() = vec![&RT_MOVED, &JOBS_1];
+        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let jobs = plan::files_of(&fake.env, &JOBS_1).remove(0);
+        std::fs::create_dir_all(jobs.parent().unwrap()).unwrap();
+        let (conn, opened) = urdr::schema::open(b, &JOBS_1, &jobs, &install_of(&fake.env)).unwrap();
+        drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
+        // the user's writes after the update go to jobs.db
+        put_allow_row(&jobs, "p", "net", &["new.test:443"]);
+        put_allow_row(&jobs, "q", "host", &["make-docs"]);
+        let end = fake.update(
+            b,
+            &Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            },
+        );
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(
+            urdr::schema::plan(&RT_MOVED, &file).unwrap().found,
+            Some(1),
+            "runtime.db is the backup's, at its old number"
+        );
+        assert_eq!(
+            allow_rows(&file),
+            vec![
+                row("p", "net", r#"["new.test:443"]"#),
+                row("q", "host", r#"["make-docs"]"#)
+            ],
+            "{}",
+            fake.said()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_rollback_keeps_the_allow_lists_of_the_current_file() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, file) = runtime_at_c1(d.path());
-    // the check of the update names another commit; the new hub, while it runs, takes an allow from the user
-    *fake.says_commit.borrow_mut() = Some("not-c2".into());
-    *fake.allow_in_check.borrow_mut() = Some(file.clone());
-    let end = fake.update(&fake.from(&build(d.path(), "c2")));
-    assert_eq!(end.code(), 6, "{end:?}");
-    assert_eq!(fake.current_commit(), "c1");
-    assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(1));
-    assert_eq!(
-        allow_rows(&file),
-        vec![
-            row("p", "net", r#"["old.test:443"]"#),
-            row("q", "host", r#"["make-docs"]"#)
-        ],
-        "{}",
-        fake.said()
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = runtime_at_c1(b, d.path());
+        // the check of the update names another commit; the new hub, while it runs, takes an allow from the user
+        *fake.says_commit.borrow_mut() = Some("not-c2".into());
+        *fake.allow_in_check.borrow_mut() = Some(file.clone());
+        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
+        assert_eq!(end.code(), 6, "{end:?}");
+        assert_eq!(fake.current_commit(b), "c1");
+        assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(1));
+        assert_eq!(
+            allow_rows(&file),
+            vec![
+                row("p", "net", r#"["old.test:443"]"#),
+                row("q", "host", r#"["make-docs"]"#)
+            ],
+            "{}",
+            fake.said()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_allow_list_only_in_the_backup_stays() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, file) = runtime_installed_twice(d.path());
-    fake.update(&Args {
-        back: true,
-        accept_loss: true,
-        ..Args::default()
-    });
-    // `p`'s `tool` list was removed after the update; the backup has it, so it is back, with the lists of the file
-    assert_eq!(
-        allow_rows(&file),
-        vec![
-            row("p", "net", r#"["new.test:443"]"#),
-            row("p", "tool", r#"["t1"]"#),
-            row("q", "host", r#"["make-docs"]"#)
-        ]
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = runtime_installed_twice(b, d.path());
+        fake.update(
+            b,
+            &Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            },
+        );
+        // `p`'s `tool` list was removed after the update; the backup has it, so it is back, with the lists of the file
+        assert_eq!(
+            allow_rows(&file),
+            vec![
+                row("p", "net", r#"["new.test:443"]"#),
+                row("p", "tool", r#"["t1"]"#),
+                row("q", "host", r#"["make-docs"]"#)
+            ]
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_current_allow_list_wins_over_the_backups_for_the_same_key() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, file) = runtime_installed_twice(d.path());
-    fake.update(&Args {
-        back: true,
-        accept_loss: true,
-        ..Args::default()
-    });
-    let rows = allow_rows(&file);
-    assert!(
-        rows.contains(&row("p", "net", r#"["new.test:443"]"#)),
-        "{rows:?}"
-    );
-    assert!(
-        !rows.contains(&row("p", "net", r#"["old.test:443"]"#)),
-        "{rows:?}"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = runtime_installed_twice(b, d.path());
+        fake.update(
+            b,
+            &Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            },
+        );
+        let rows = allow_rows(&file);
+        assert!(
+            rows.contains(&row("p", "net", r#"["new.test:443"]"#)),
+            "{rows:?}"
+        );
+        assert!(
+            !rows.contains(&row("p", "net", r#"["old.test:443"]"#)),
+            "{rows:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn update_back_needs_accept_loss_without_a_terminal() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, file) = installed_twice(d.path());
-    let args = Args {
-        back: true,
-        ..Args::default()
-    };
-    let end = fake.update(&args);
-    assert_eq!(end.code(), 2, "{end:?}");
-    assert_eq!(fake.current_commit(), "c2");
-    assert_eq!(look(&file).0, Some(2), "nothing was put back");
-    assert!(fake.running.get());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = installed_twice(b, d.path());
+        let args = Args {
+            back: true,
+            ..Args::default()
+        };
+        let end = fake.update(b, &args);
+        assert_eq!(end.code(), 2, "{end:?}");
+        assert_eq!(fake.current_commit(b), "c2");
+        assert_eq!(look(&file).0, Some(2), "nothing was put back");
+        assert!(fake.running.get());
+    })
+    .unwrap();
 }
 
 // ---- the arguments
@@ -1357,63 +1461,72 @@ fn a_relative_from_is_resolved_against_the_current_folder() {
 
 #[test]
 fn runners_upgrade_one_at_a_time_in_the_same_run() {
-    let d = tempfile::tempdir().unwrap();
-    let mut fake = Fake::new(d.path());
-    fake.runners = vec!["a".into(), "b".into()];
-    let b = build(d.path(), "c1");
-    let end = fake.update(&fake.from(&b));
-    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    let calls = fake.called();
-    let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
-    assert!(at("check") < at("upgrade a"), "after the check: {calls:?}");
-    assert!(at("upgrade a") < at("upgrade b"), "{calls:?}");
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["a".into(), "b".into()];
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        let calls = fake.called();
+        let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
+        assert!(at("check") < at("upgrade a"), "after the check: {calls:?}");
+        assert!(at("upgrade a") < at("upgrade b"), "{calls:?}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn runners_later_leaves_them_to_their_next_link() {
-    let d = tempfile::tempdir().unwrap();
-    let mut fake = Fake::new(d.path());
-    fake.runners = vec!["a".into()];
-    let b = build(d.path(), "c1");
-    let mut args = fake.from(&b);
-    args.runners = RunnersMode::Later;
-    assert!(matches!(
-        fake.update(&args),
-        UpdateEnd::Done { warnings: 0 }
-    ));
-    assert!(
-        !fake.called().iter().any(|c| c.starts_with("upgrade")),
-        "{:?}",
-        fake.called()
-    );
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["a".into()];
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.runners = RunnersMode::Later;
+        assert!(matches!(
+            fake.update(b2, &args),
+            UpdateEnd::Done { warnings: 0 }
+        ));
+        assert!(
+            !fake.called().iter().any(|c| c.starts_with("upgrade")),
+            "{:?}",
+            fake.called()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_offline_runner_is_named_and_gets_no_job_until_upgraded() {
-    let d = tempfile::tempdir().unwrap();
-    let mut fake = Fake::new(d.path());
-    fake.runners = vec!["desk".into(), "mac".into()];
-    fake.failing_runner = Some("desk".into());
-    let b = build(d.path(), "c1");
-    let end = fake.update(&fake.from(&b));
-    assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
-    let said = fake.said();
-    assert!(
-        said.contains("runner desk: FAILED")
-            && said.contains("takes no jobs")
-            && said.contains("drgnx runner upgrade desk"),
-        "{said}"
-    );
-    assert!(said.contains("runner mac: bundle copied"), "{said}");
-    assert!(said.contains("update: done (1 warning)"), "{said}");
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let mut fake = Fake::new(d.path());
+        fake.runners = vec!["desk".into(), "mac".into()];
+        fake.failing_runner = Some("desk".into());
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+        let said = fake.said();
+        assert!(
+            said.contains("runner desk: FAILED")
+                && said.contains("takes no jobs")
+                && said.contains("drgnx runner upgrade desk"),
+            "{said}"
+        );
+        assert!(said.contains("runner mac: bundle copied"), "{said}");
+        assert!(said.contains("update: done (1 warning)"), "{said}");
+    })
+    .unwrap();
 }
 
 // ---- clean
 
-fn version_dir(layout: &Layout, id: &str, age: u64) {
+fn version_dir(b: &saman::Blocking, layout: &Layout, id: &str, age: u64) {
     let dir = layout.version(id);
     std::fs::create_dir_all(dir.join("bin")).unwrap();
-    eitri::fs::write(dir.join("bin/ratatoskr"), id).unwrap();
+    eitri::fs::write(b, dir.join("bin/ratatoskr"), id).unwrap();
     aged(&dir, age);
 }
 
@@ -1440,102 +1553,111 @@ fn names(dir: &Path) -> Vec<String> {
 
 #[test]
 fn clean_keeps_current_previous_and_three_more_and_three_backup_sets() {
-    let d = tempfile::tempdir().unwrap();
-    let layout = Layout::new(&d.path().join("data"));
-    for i in 1..=8u64 {
-        version_dir(&layout, &format!("v{i}"), i);
-        let set = layout.backup_root().join(format!("pre-c{i}"));
-        std::fs::create_dir_all(&set).unwrap();
-        eitri::fs::write(set.join("t.db"), "x").unwrap();
-        aged(&set, i);
-    }
-    swap(&layout, "v7").unwrap();
-    swap(&layout, "v8").unwrap();
-    let mut said = Vec::new();
-    let out = clean::clean(&layout, &d.path().join("state"), &mut |l| {
-        said.push(l.to_string())
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let layout = Layout::new(&d.path().join("data"));
+        for i in 1..=8u64 {
+            version_dir(b, &layout, &format!("v{i}"), i);
+            let set = layout.backup_root().join(format!("pre-c{i}"));
+            std::fs::create_dir_all(&set).unwrap();
+            eitri::fs::write(b, set.join("t.db"), "x").unwrap();
+            aged(&set, i);
+        }
+        swap(b, &layout, "v7").unwrap();
+        swap(b, &layout, "v8").unwrap();
+        let mut said = Vec::new();
+        let out = clean::clean(b, &layout, &d.path().join("state"), &mut |l| {
+            said.push(l.to_string())
+        })
+        .unwrap();
+        // current v8, previous v7, and the three newest of the others: v6, v5, v4
+        assert_eq!(
+            names(&layout.versions()),
+            ["v4", "v5", "v6", "v7", "v8"].map(String::from)
+        );
+        assert_eq!(out.versions.len(), 3);
+        assert_eq!(
+            names(&layout.backup_root()),
+            ["pre-c6", "pre-c7", "pre-c8"].map(String::from)
+        );
+        assert!(said.iter().any(|l| l.contains("v1")), "{said:?}");
     })
     .unwrap();
-    // current v8, previous v7, and the three newest of the others: v6, v5, v4
-    assert_eq!(
-        names(&layout.versions()),
-        ["v4", "v5", "v6", "v7", "v8"].map(String::from)
-    );
-    assert_eq!(out.versions.len(), 3);
-    assert_eq!(
-        names(&layout.backup_root()),
-        ["pre-c6", "pre-c7", "pre-c8"].map(String::from)
-    );
-    assert!(said.iter().any(|l| l.contains("v1")), "{said:?}");
 }
 
 /// A backup set of BYTES apparent bytes (a sparse file), AGE seconds old.
-fn big_set(layout: &Layout, name: &str, bytes: u64, age: u64) {
+fn big_set(b: &saman::Blocking, layout: &Layout, name: &str, bytes: u64, age: u64) {
     let set = layout.backup_root().join(name);
     std::fs::create_dir_all(&set).unwrap();
-    let f = eitri::fs::append(set.join("t.db"), true).unwrap();
+    let f = eitri::fs::append(b, set.join("t.db"), true).unwrap();
     f.set_len(bytes).unwrap();
     aged(&set, age);
 }
 
 #[test]
 fn clean_deletes_the_oldest_backup_set_while_sets_use_more_than_5_gib() {
-    let d = tempfile::tempdir().unwrap();
-    let layout = Layout::new(&d.path().join("data"));
-    let gib = 1u64 << 30;
-    // 2 + 2 + 2 GiB use more than 5: the oldest goes; the 4 left are within the cap
-    for (i, name) in ["pre-c1", "pre-c2", "pre-c3"].iter().enumerate() {
-        big_set(&layout, name, 2 * gib, i as u64 + 1);
-    }
-    clean::clean(&layout, &d.path().join("state"), &mut |_| {}).unwrap();
-    assert_eq!(
-        names(&layout.backup_root()),
-        ["pre-c2", "pre-c3"].map(String::from)
-    );
-    // one set that alone is over the cap stays: the newest is never deleted
-    let d = tempfile::tempdir().unwrap();
-    let layout = Layout::new(&d.path().join("data"));
-    big_set(&layout, "pre-c1", 6 * gib, 1);
-    clean::clean(&layout, &d.path().join("state"), &mut |_| {}).unwrap();
-    assert_eq!(names(&layout.backup_root()), ["pre-c1".to_string()]);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let layout = Layout::new(&d.path().join("data"));
+        let gib = 1u64 << 30;
+        // 2 + 2 + 2 GiB use more than 5: the oldest goes; the 4 left are within the cap
+        for (i, name) in ["pre-c1", "pre-c2", "pre-c3"].iter().enumerate() {
+            big_set(b, &layout, name, 2 * gib, i as u64 + 1);
+        }
+        clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        assert_eq!(
+            names(&layout.backup_root()),
+            ["pre-c2", "pre-c3"].map(String::from)
+        );
+        // one set that alone is over the cap stays: the newest is never deleted
+        let d = tempfile::tempdir().unwrap();
+        let layout = Layout::new(&d.path().join("data"));
+        big_set(b, &layout, "pre-c1", 6 * gib, 1);
+        clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        assert_eq!(names(&layout.backup_root()), ["pre-c1".to_string()]);
+    })
+    .unwrap();
 }
 
 #[test]
 fn clean_lists_then_removes_the_old_debris_once() {
-    let d = tempfile::tempdir().unwrap();
-    let layout = Layout::new(&d.path().join("data"));
-    let state = d.path().join("state");
-    let debris = [layout.root.join("aside-1"), state.join("code/work-old.db")];
-    // the user's own backups of the flat layout: update did not make them, so it never removes them
-    let theirs = [
-        layout.root.join("ratatoskr.bak-20261101"),
-        layout.root.join("bin/ratatoskr.bak-20261101"),
-        layout.root.join("bundle/x86_64.bak-20261101"),
-    ];
-    for p in debris.iter().chain(&theirs) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(p, "old").unwrap();
-    }
-    let mut said = Vec::new();
-    let out = clean::clean(&layout, &state, &mut |l| said.push(l.to_string())).unwrap();
-    assert_eq!(out.debris.len(), debris.len(), "{out:?}");
-    for p in &debris {
-        assert!(!p.exists(), "{}", p.display());
-        assert!(
-            said.iter().any(|l| l.contains(&p.display().to_string())),
-            "{} was listed: {said:?}",
-            p.display()
-        );
-    }
-    for p in &theirs {
-        assert!(p.exists(), "{} is the user's own backup", p.display());
-    }
-    // once: a file of that kind made later stays
-    let later = layout.root.join("aside-2");
-    eitri::fs::write(&later, "again").unwrap();
-    let out = clean::clean(&layout, &state, &mut |_| {}).unwrap();
-    assert!(out.debris.is_empty());
-    assert!(later.exists());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let layout = Layout::new(&d.path().join("data"));
+        let state = d.path().join("state");
+        let debris = [layout.root.join("aside-1"), state.join("code/work-old.db")];
+        // the user's own backups of the flat layout: update did not make them, so it never removes them
+        let theirs = [
+            layout.root.join("ratatoskr.bak-20261101"),
+            layout.root.join("bin/ratatoskr.bak-20261101"),
+            layout.root.join("bundle/x86_64.bak-20261101"),
+        ];
+        for p in debris.iter().chain(&theirs) {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::write(b, p, "old").unwrap();
+        }
+        let mut said = Vec::new();
+        let out = clean::clean(b, &layout, &state, &mut |l| said.push(l.to_string())).unwrap();
+        assert_eq!(out.debris.len(), debris.len(), "{out:?}");
+        for p in &debris {
+            assert!(!p.exists(), "{}", p.display());
+            assert!(
+                said.iter().any(|l| l.contains(&p.display().to_string())),
+                "{} was listed: {said:?}",
+                p.display()
+            );
+        }
+        for p in &theirs {
+            assert!(p.exists(), "{} is the user's own backup", p.display());
+        }
+        // once: a file of that kind made later stays
+        let later = layout.root.join("aside-2");
+        eitri::fs::write(b, &later, "again").unwrap();
+        let out = clean::clean(b, &layout, &state, &mut |_| {}).unwrap();
+        assert!(out.debris.is_empty());
+        assert!(later.exists());
+    })
+    .unwrap();
 }
 
 // ---- the manifest
@@ -1553,77 +1675,91 @@ fn version_json_names_runner_proto_and_schemas() {
 
 #[test]
 fn bundles_follows_a_symlinked_current() {
-    let d = tempfile::tempdir().unwrap();
-    let layout = Layout::new(&d.path().join("data"));
-    std::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
-    std::fs::create_dir_all(layout.version("v1").join("bundle")).unwrap();
-    eitri::fs::write(layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
-    swap(&layout, "v1").unwrap();
-    // the stable path is a link through `current`: the bundle is the version's, not one beside the link
-    let found = manifest::bundle_set(&layout.stable(), "c1", 2).dir;
-    assert_eq!(
-        found,
-        std::fs::canonicalize(layout.version("v1").join("bundle")).unwrap()
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let layout = Layout::new(&d.path().join("data"));
+        std::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
+        std::fs::create_dir_all(layout.version("v1").join("bundle")).unwrap();
+        eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+        swap(b, &layout, "v1").unwrap();
+        // the stable path is a link through `current`: the bundle is the version's, not one beside the link
+        let found = manifest::bundle_set(b, &layout.stable(), "c1", 2).dir;
+        assert_eq!(
+            found,
+            std::fs::canonicalize(layout.version("v1").join("bundle")).unwrap()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_bundle_of_another_build_is_foreign_to_the_hub() {
-    let d = tempfile::tempdir().unwrap();
-    let layout = Layout::new(&d.path().join("data"));
-    // the version `current` names was built at c1 (a manifest beside its bin and bundle)
-    let built = build(d.path(), "c1");
-    std::fs::create_dir_all(layout.versions()).unwrap();
-    eitri::fs::rename(&built, layout.version("v1")).unwrap();
-    swap(&layout, "v1").unwrap();
-    let proto = Manifest::read(&layout.version("v1")).unwrap().runner_proto;
-    // the hub that runs c1 has its own bundle; one that runs c2, or another runner protocol, has not
-    assert_eq!(
-        manifest::bundle_set(&layout.stable(), "c1", proto).foreign,
-        None
-    );
-    for (commit, proto) in [("c2", proto), ("c1", proto + 1)] {
-        let why = manifest::bundle_set(&layout.stable(), commit, proto)
-            .foreign
-            .unwrap_or_default();
-        assert!(
-            why.contains("run ratatoskr update"),
-            "{commit} {proto}: {why}"
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let layout = Layout::new(&d.path().join("data"));
+        // the version `current` names was built at c1 (a manifest beside its bin and bundle)
+        let built = build(b, d.path(), "c1");
+        std::fs::create_dir_all(layout.versions()).unwrap();
+        eitri::fs::rename(b, &built, layout.version("v1")).unwrap();
+        swap(b, &layout, "v1").unwrap();
+        let proto = Manifest::read(b, &layout.version("v1"))
+            .unwrap()
+            .runner_proto;
+        // the hub that runs c1 has its own bundle; one that runs c2, or another runner protocol, has not
+        assert_eq!(
+            manifest::bundle_set(b, &layout.stable(), "c1", proto).foreign,
+            None
         );
-    }
+        for (commit, proto) in [("c2", proto), ("c1", proto + 1)] {
+            let why = manifest::bundle_set(b, &layout.stable(), commit, proto)
+                .foreign
+                .unwrap_or_default();
+            assert!(
+                why.contains("run ratatoskr update"),
+                "{commit} {proto}: {why}"
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_hub_started_by_ensure_runs_the_stable_path() {
-    let d = tempfile::tempdir().unwrap();
-    let env = env_in(d.path());
-    let layout = Layout::new(&paths::data_dir(&env));
-    std::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
-    eitri::fs::write(layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
-    swap(&layout, "v1").unwrap();
-    // the supervisor's unit names the stable path, so a swap of `current` is what its restart starts
-    let exe = std::fs::canonicalize(layout.stable()).unwrap();
-    assert_eq!(ratatoskr::supervise::unit_exe(&env, &exe), layout.stable());
-    // a binary outside the install keeps its own path
-    let dev = d.path().join("target/ratatoskr");
-    assert_eq!(ratatoskr::supervise::unit_exe(&env, &dev), dev);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(d.path());
+        let layout = Layout::new(&paths::data_dir(&env));
+        std::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
+        eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
+        swap(b, &layout, "v1").unwrap();
+        // the supervisor's unit names the stable path, so a swap of `current` is what its restart starts
+        let exe = std::fs::canonicalize(layout.stable()).unwrap();
+        assert_eq!(ratatoskr::supervise::unit_exe(&env, &exe), layout.stable());
+        // a binary outside the install keeps its own path
+        let dev = d.path().join("target/ratatoskr");
+        assert_eq!(ratatoskr::supervise::unit_exe(&env, &dev), dev);
+    })
+    .unwrap();
 }
 
 #[test]
 fn verify_fails_on_one_changed_byte() {
-    let d = tempfile::tempdir().unwrap();
-    let b = build(d.path(), "c1");
-    let m = Manifest::read(&b).unwrap();
-    m.verify(&b).unwrap();
-    let file = b.join("bundle/x86_64/sleipnir");
-    let mut bytes = std::fs::read(&file).unwrap();
-    bytes[0] ^= 1;
-    eitri::fs::write(&file, bytes).unwrap();
-    let err = m.verify(&b).unwrap_err().to_string();
-    assert!(err.contains("sleipnir"), "{err}");
-    // a file that is gone is named too
-    std::fs::remove_file(&file).unwrap();
-    assert!(m.verify(&b).unwrap_err().to_string().contains("sleipnir"));
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let b = build(b2, d.path(), "c1");
+        let m = Manifest::read(b2, &b).unwrap();
+        m.verify(&b).unwrap();
+        let file = b.join("bundle/x86_64/sleipnir");
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[0] ^= 1;
+        eitri::fs::write(b2, &file, bytes).unwrap();
+        let err = m.verify(&b).unwrap_err().to_string();
+        assert!(err.contains("sleipnir"), "{err}");
+        // a file that is gone is named too
+        std::fs::remove_file(&file).unwrap();
+        assert!(m.verify(&b).unwrap_err().to_string().contains("sleipnir"));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1671,18 +1807,21 @@ fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[test]
 fn plan_writes_nothing() {
-    let d = tempfile::tempdir().unwrap();
-    let env = env_in(d.path());
-    old_file(&env);
-    let before = (tree(&d.path().join("data")), tree(&d.path().join("state")));
-    let plan = plan::plan_with(&env, &[&AT_2], &plan::free_bytes, 0).unwrap();
-    assert_eq!(plan.rows.len(), 1);
-    let after = (tree(&d.path().join("data")), tree(&d.path().join("state")));
-    assert_eq!(before, after, "not a file made, changed or deleted");
-    // the registered stores too, in a folder that has none: still nothing made
-    let empty = tempfile::tempdir().unwrap();
-    plan::plan_all(&env_in(empty.path()), 0).unwrap();
-    assert!(tree(empty.path()).is_empty());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(d.path());
+        old_file(b, &env);
+        let before = (tree(&d.path().join("data")), tree(&d.path().join("state")));
+        let plan = plan::plan_with(&env, &[&AT_2], &plan::free_bytes, 0).unwrap();
+        assert_eq!(plan.rows.len(), 1);
+        let after = (tree(&d.path().join("data")), tree(&d.path().join("state")));
+        assert_eq!(before, after, "not a file made, changed or deleted");
+        // the registered stores too, in a folder that has none: still nothing made
+        let empty = tempfile::tempdir().unwrap();
+        plan::plan_all(&env_in(empty.path()), 0).unwrap();
+        assert!(tree(empty.path()).is_empty());
+    })
+    .unwrap();
 }
 
 static E_NEW: Schema = schema("e.db", 1, &TO_3, Class::Source);
@@ -1695,102 +1834,111 @@ static MIGRATES: Schema = schema("g.db", 1, &TO_2, Class::Source);
 static MIGRATES_OLD: Schema = schema("g.db", 1, &[], Class::Source);
 
 /// A file of SCHEMA's kind made at the schema OLD names.
-fn made_at(env: &Env, old: &Schema) {
+fn made_at(b: &saman::Blocking, env: &Env, old: &Schema) {
     let path = plan::files_of(env, old).remove(0);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let (conn, _) = urdr::schema::open(old, &path, &install_of(env)).unwrap();
+    let (conn, _) = urdr::schema::open(b, old, &path, &install_of(env)).unwrap();
     drop(conn);
 }
 
 #[test]
 fn plan_shows_each_action() {
-    let d = tempfile::tempdir().unwrap();
-    let env = env_in(d.path());
-    made_at(&env, &KEPT);
-    made_at(&env, &MIGRATES_OLD);
-    made_at(&env, &LOSES_OLD);
-    made_at(&env, &E_NEW);
-    let all = [&MADE, &KEPT, &MIGRATES, &LOSES, &E_OLD];
-    let plan = plan::plan_with(&env, &all, &plan::free_bytes, 0).unwrap();
-    let act = |file: &str| plan.rows.iter().find(|r| r.file == file).unwrap().act;
-    assert_eq!(act("m.db"), Act::Make);
-    assert_eq!(act("k.db"), Act::Keep);
-    assert_eq!(act("g.db"), Act::Migrate);
-    assert_eq!(act("l.db"), Act::RebuildLosesData);
-    assert_eq!(act("e.db"), Act::RefusedNewer);
-    let text = plan::text(&plan);
-    for word in [
-        "make",
-        "keep",
-        "migrate 1 step",
-        "rebuild (loses data)",
-        "refused (newer)",
-    ] {
-        assert!(text.contains(word), "{word}: {text}");
-    }
-    assert_eq!(plan.warnings().count(), 2);
-    assert!(text.contains("WARNING"), "{text}");
-    // the source files that change are backed up first
-    let backed: Vec<&str> = plan.backups().map(|r| r.file.as_str()).collect();
-    assert!(
-        backed.contains(&"g.db") && backed.contains(&"l.db"),
-        "{backed:?}"
-    );
-    assert_eq!(plan::exit_code(&plan), 0);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(d.path());
+        made_at(b, &env, &KEPT);
+        made_at(b, &env, &MIGRATES_OLD);
+        made_at(b, &env, &LOSES_OLD);
+        made_at(b, &env, &E_NEW);
+        let all = [&MADE, &KEPT, &MIGRATES, &LOSES, &E_OLD];
+        let plan = plan::plan_with(&env, &all, &plan::free_bytes, 0).unwrap();
+        let act = |file: &str| plan.rows.iter().find(|r| r.file == file).unwrap().act;
+        assert_eq!(act("m.db"), Act::Make);
+        assert_eq!(act("k.db"), Act::Keep);
+        assert_eq!(act("g.db"), Act::Migrate);
+        assert_eq!(act("l.db"), Act::RebuildLosesData);
+        assert_eq!(act("e.db"), Act::RefusedNewer);
+        let text = plan::text(&plan);
+        for word in [
+            "make",
+            "keep",
+            "migrate 1 step",
+            "rebuild (loses data)",
+            "refused (newer)",
+        ] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        assert_eq!(plan.warnings().count(), 2);
+        assert!(text.contains("WARNING"), "{text}");
+        // the source files that change are backed up first
+        let backed: Vec<&str> = plan.backups().map(|r| r.file.as_str()).collect();
+        assert!(
+            backed.contains(&"g.db") && backed.contains(&"l.db"),
+            "{backed:?}"
+        );
+        assert_eq!(plan::exit_code(&plan), 0);
+    })
+    .unwrap();
 }
 
 #[test]
 fn plan_stops_when_the_backups_do_not_fit() {
-    let d = tempfile::tempdir().unwrap();
-    let env = env_in(d.path());
-    made_at(&env, &MIGRATES_OLD);
-    let nothing_free = |_: &Path| 0;
-    let plan = plan::plan_with(&env, &[&MIGRATES], &nothing_free, 0).unwrap();
-    assert!(plan.backup_bytes > 0);
-    assert!(!plan.enough_space);
-    assert_eq!(plan::exit_code(&plan), 5);
-    assert!(plan::text(&plan).contains("NOT ENOUGH SPACE"));
-    // the new version's own size counts too
-    let roomy = |_: &Path| plan.backup_bytes + 10;
-    let ok = plan::plan_with(&env, &[&MIGRATES], &roomy, 0).unwrap();
-    assert_eq!(plan::exit_code(&ok), 0);
-    let big = plan::plan_with(&env, &[&MIGRATES], &roomy, 100).unwrap();
-    assert_eq!(plan::exit_code(&big), 5);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(d.path());
+        made_at(b, &env, &MIGRATES_OLD);
+        let nothing_free = |_: &Path| 0;
+        let plan = plan::plan_with(&env, &[&MIGRATES], &nothing_free, 0).unwrap();
+        assert!(plan.backup_bytes > 0);
+        assert!(!plan.enough_space);
+        assert_eq!(plan::exit_code(&plan), 5);
+        assert!(plan::text(&plan).contains("NOT ENOUGH SPACE"));
+        // the new version's own size counts too
+        let roomy = |_: &Path| plan.backup_bytes + 10;
+        let ok = plan::plan_with(&env, &[&MIGRATES], &roomy, 0).unwrap();
+        assert_eq!(plan::exit_code(&ok), 0);
+        let big = plan::plan_with(&env, &[&MIGRATES], &roomy, 100).unwrap();
+        assert_eq!(plan::exit_code(&big), 5);
+    })
+    .unwrap();
 }
 
 /// [D] pure (a file): the update's store step compacts a file it migrated (the hub is down), keeps its rows, and does
 /// not compact a file it only keeps.
 #[test]
 fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
-    let d = tempfile::tempdir().unwrap();
-    let env = env_in(d.path());
-    let path = old_file(&env);
-    let c = urdr::Connection::open(&path).unwrap();
-    {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let env = env_in(d.path());
+        let path = old_file(b, &env);
+        let c = urdr::Connection::open(&path).unwrap();
+        {
+            let tx = c.unchecked_transaction().unwrap();
+            for i in 0..3000 {
+                tx.execute("insert into t values (?1)", [i]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        // the bulk lives in a second table, then goes: free pages for the compaction to return
+        c.execute_batch("create table junk(x text)").unwrap();
         let tx = c.unchecked_transaction().unwrap();
-        for i in 0..3000 {
-            tx.execute("insert into t values (?1)", [i]).unwrap();
+        for _ in 0..3000 {
+            tx.execute("insert into junk values (?1)", ["y".repeat(2000)])
+                .unwrap();
         }
         tx.commit().unwrap();
-    }
-    // the bulk lives in a second table, then goes: free pages for the compaction to return
-    c.execute_batch("create table junk(x text)").unwrap();
-    let tx = c.unchecked_transaction().unwrap();
-    for _ in 0..3000 {
-        tx.execute("insert into junk values (?1)", ["y".repeat(2000)])
+        c.execute_batch("drop table junk; pragma wal_checkpoint(TRUNCATE);")
             .unwrap();
-    }
-    tx.commit().unwrap();
-    c.execute_batch("drop table junk; pragma wal_checkpoint(TRUNCATE);")
-        .unwrap();
-    drop(c);
-    let big = std::fs::metadata(&path).unwrap().len();
-    // only keeping (the file is at the target): the size stays
-    plan::apply_with(&env, &[&AT_1], "c1", false).unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().len(), big);
-    // migrating: smaller afterwards, the rows are there
-    let done = plan::apply_with(&env, &[&AT_2], "c1", false).unwrap();
-    assert_eq!(done[0].outcome, "migrated");
-    assert!(std::fs::metadata(&path).unwrap().len() < big / 2);
-    assert_eq!(look(&path), (Some(2), 3001));
+        drop(c);
+        let big = std::fs::metadata(&path).unwrap().len();
+        // only keeping (the file is at the target): the size stays
+        plan::apply_with(b, &env, &[&AT_1], "c1", false).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), big);
+        // migrating: smaller afterwards, the rows are there
+        let done = plan::apply_with(b, &env, &[&AT_2], "c1", false).unwrap();
+        assert_eq!(done[0].outcome, "migrated");
+        assert!(std::fs::metadata(&path).unwrap().len() < big / 2);
+        assert_eq!(look(&path), (Some(2), 3001));
+    })
+    .unwrap();
 }

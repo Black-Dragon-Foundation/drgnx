@@ -222,7 +222,7 @@ fn the_digest_holds_no_graph_text() {
     saman::Executor::new(2).unwrap().block_on(async move {
         use crate::runner::graph_plan_tests::{front, set_profiles};
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         set_profiles(
             &f,
             json!({"opus": {"command": ["claude-agent-acp"], "model": "claude-opus-5-5"}}),
@@ -266,7 +266,7 @@ fn a_chat_session_gets_no_repo() {
 fn the_planning_line_is_numbers_only() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let dir = tempfile::tempdir().unwrap();
-    let f = crate::runner::graph_plan_tests::front(dir.path());
+    let f = crate::runner::graph_plan_tests::front(dir.path()).await;
     f.writer
         .db
         .write(
@@ -626,7 +626,7 @@ fn week(provider: &str, used: f64, added: Option<Range>) -> PaceEffect {
 /// store, the shipped cells.
 async fn rule_in(preset: &str, f: Forecast, tasks: usize, subs: &[&str]) -> villa::Result<()> {
     let dir = tempfile::tempdir().unwrap();
-    let db = norn::store::CoordDb::spawn(dir.path().join("work.db"));
+    let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
     let g = MatrixGate::default();
     g.apply_setting(&json!({ "preset": preset })).unwrap();
     let subs: Vec<String> = subs.iter().map(|s| (*s).to_owned()).collect();
@@ -808,7 +808,7 @@ fn autonomous_over_the_agent_cell_waits() {
 /// A front with the `opus` profile (Claude, no key: a subscription).
 async fn say_front(dir: &std::path::Path) -> Arc<Front> {
     use crate::runner::graph_plan_tests::{front, set_profiles};
-    let f = Arc::new(front(dir));
+    let f = Arc::new(front(dir).await);
     set_profiles(&f, json!({"opus": {"command": ["claude-agent-acp"]}})).await;
     f
 }

@@ -322,7 +322,7 @@ fn the_brief_carries_the_body() {
     saman::Executor::new(2).unwrap().block_on(async move {
         use crate::runner::graph_plan_tests::{front, proposed};
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (id, _) = proposed(
             &f,
             dir.path(),

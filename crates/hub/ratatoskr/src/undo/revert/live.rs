@@ -27,6 +27,28 @@ pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// [`git`] from async code: one blocking hop.
+pub(crate) async fn git_on(dir: &Path, args: &[&str]) -> String {
+    let dir = dir.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        git(
+            b,
+            &dir,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+/// The commit WORKTREE's `HEAD` names (one blocking hop: it reads the ref files).
+pub(crate) async fn head(worktree: PathBuf) -> Option<String> {
+    crate::clock::blocking(move |b| snapshot::head_of(b, &worktree))
+        .await
+        .unwrap()
+}
+
 pub(crate) fn user() -> Caller {
     crate::runner::user()
 }
@@ -52,11 +74,6 @@ pub(crate) async fn turn(f: &Front, sid: &str, text: &str) -> i64 {
     let mut steps = f.core.agents.subscribe_steps();
     f.core.agents.send(sid, text.into()).unwrap();
     turn_end(&mut steps, sid).await
-}
-
-/// The values of KEY in the mock's log A.
-fn logged(b: &saman::Blocking, fx: &Fx, key: &str) -> Vec<serde_json::Value> {
-    fx.logged(b, "a.log", key)
 }
 
 /// The mock's prompts once one says TEXT.
@@ -101,27 +118,27 @@ pub(crate) struct Live {
     pub(crate) target: i64,
 }
 
-/// The streams of the fixture's hub, started as the hub's start does (the sessions write into them, a revert reads them).
-pub(crate) fn streams_on(b: &saman::Blocking, fx: &Fx) {
-    fx.front
-        .streams
-        .start(
-            b,
-            &fx.dir.path().join("hub").join("streams"),
-            fx.front.bus.bus().clone(),
-            &fx.front.tree,
-        )
-        .unwrap();
+/// The streams of the fixture's hub, started as the hub's start does (the sessions write into them, a revert reads them):
+/// one blocking hop (the store opens its files).
+pub(crate) async fn streams_on(fx: &Fx) {
+    let (f, at) = (fx.front.clone(), fx.dir.path().join("hub").join("streams"));
+    crate::clock::blocking(move |b| {
+        f.streams
+            .start(b, &at, f.bus.bus().clone(), &f.tree)
+            .unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 /// How many different steps of session `sid` have takes in the streams.
-fn steps_with_takes(fx: &Fx, sid: &str) -> usize {
+async fn steps_with_takes(fx: &Fx, sid: &str) -> usize {
     let svc = crate::streams::service_of(&fx.front).unwrap();
     let sid = sid.to_owned();
-    svc.call_sync(move |b, st| -> villa::Result<usize> {
+    svc.call(move |b, st| -> villa::Result<usize> {
         let mut steps = std::collections::BTreeSet::new();
         for s in st.streams()? {
-            for t in st.takes(s.id)? {
+            for t in st.takes(b, s.id)? {
                 if t.cause.session.as_deref() == Some(sid.as_str())
                     && let Some(step) = t.cause.step.clone()
                 {
@@ -131,27 +148,34 @@ fn steps_with_takes(fx: &Fx, sid: &str) -> usize {
         }
         Ok(steps.len())
     })
+    .await
     .unwrap()
     .unwrap()
 }
 
+/// A repository at the fixture's work folder with `a.txt` (FIVE) at its first commit.
+pub(crate) async fn base_repo(fx: &Fx) -> PathBuf {
+    let wt = fx.work();
+    git_on(&wt, &["init", "-q", "-b", "main"]).await;
+    eitri::fs::write_async(wt.join("a.txt"), FIVE)
+        .await
+        .unwrap();
+    git_on(&wt, &["add", "-A"]).await;
+    git_on(&wt, &["commit", "-q", "-m", "base"]).await;
+    wt
+}
+
 impl Live {
     pub(crate) async fn new() -> Live {
-        let fx = Fx::new();
-        let wt = fx.work();
-        git(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write_async(wt.join("a.txt"), FIVE)
-            .await
-            .unwrap();
-        git(&wt, &["add", "-A"]);
-        git(&wt, &["commit", "-q", "-m", "base"]);
-        streams_on(&fx);
+        let fx = Fx::open().await;
+        base_repo(&fx).await;
+        streams_on(&fx).await;
         let sid = start(&fx, None).await;
         // the session's first checkpoint is not always taken (a separate finding): the target is turn two's
         turn(&fx.front, &sid, "zero").await;
         let target = turn(&fx.front, &sid, "one").await;
         turn(&fx.front, &sid, "tool:edit a.txt\ncommit agent").await;
-        assert_ne!(fx.read("a.txt"), FIVE, "the agent's edit");
+        assert_ne!(fx.read("a.txt").await, FIVE, "the agent's edit");
         Live { fx, sid, target }
     }
 
@@ -250,39 +274,46 @@ impl Live {
         self.second().await
     }
 
+    /// A second hub on the fixture's stores, made as the hub's start makes it (one blocking hop: the stores open).
     async fn second(&self) -> Front {
-        let p = |s: &str| self.fx.dir.path().join(s);
-        let f = Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            p("hub-y.sock"),
-            crate::store::WorkDb::spawn(p(urdr::graph::WORK_DB)).unwrap(),
-            norn::store::CoordDb::spawn(p(urdr::graph::WORK_DB)),
-        );
-        f.settings.open(p("config"), self.fx.runtime.clone());
-        annall::done(
-            f.dirs.set(crate::graph::StoreDirs {
-                home: p("home"),
-                config: p("config"),
-                hub: p("hub"),
-            }),
-            "live",
-        );
-        f.streams
-            .start(&p("hub").join("streams"), f.bus.bus().clone(), &f.tree)
-            .unwrap();
-        f.core.agents.open_store(self.fx.runtime.clone());
+        let (dir, runtime) = (self.fx.dir.path().to_owned(), self.fx.runtime.clone());
+        let f = crate::clock::blocking(move |b| {
+            let p = |s: &str| dir.join(s);
+            let f = Front::new(
+                runstav::proof::Cap::generate().unwrap(),
+                p("hub-y.sock"),
+                crate::store::WorkDb::spawn(p(urdr::graph::WORK_DB)).unwrap(),
+                norn::store::CoordDb::spawn(b, p(urdr::graph::WORK_DB)),
+            );
+            f.settings.open(p("config"), runtime.clone());
+            annall::done(
+                f.dirs.set(crate::graph::StoreDirs {
+                    home: p("home"),
+                    config: p("config"),
+                    hub: p("hub"),
+                }),
+                "live",
+            );
+            f.streams
+                .start(b, &p("hub").join("streams"), f.bus.bus().clone(), &f.tree)
+                .unwrap();
+            f.core.agents.open_store(runtime);
+            f
+        })
+        .await
+        .unwrap();
         f.refresh_settings().await;
         f
     }
 
     /// The reverts of the session in the streams: how many different revert causes its takes carry.
-    fn reverts(&self, f: &Front) -> usize {
+    async fn reverts(&self, f: &Front) -> usize {
         let svc = crate::streams::service_of(f).unwrap();
         let sid = self.sid.clone();
-        svc.call_sync(move |b, st| -> villa::Result<usize> {
+        svc.call(move |b, st| -> villa::Result<usize> {
             let mut keys = std::collections::BTreeSet::new();
             for s in st.streams()? {
-                for t in st.takes(s.id)? {
+                for t in st.takes(b, s.id)? {
                     if t.cause.session.as_deref() == Some(sid.as_str())
                         && let Some(k) = t.cause.turn.as_deref()
                         && k.starts_with("revert:")
@@ -293,18 +324,29 @@ impl Live {
             }
             Ok(keys.len())
         })
+        .await
         .unwrap()
         .unwrap()
     }
 
-    fn forks(&self, b: &saman::Blocking) -> usize {
-        logged(b, &self.fx, "session/fork").len()
+    async fn forks(&self) -> usize {
+        self.fx.logged("a.log", "session/fork").await.len()
+    }
+
+    /// Whether a runner's patch JOB for the session is kept by the revert that runs (one blocking hop).
+    async fn patch_returned(&self, job: &'static str) -> bool {
+        let (f, sid) = (self.fx.front.clone(), self.sid.clone());
+        crate::clock::blocking(move |b| patch_returned(b, &f, &sid, job))
+            .await
+            .unwrap()
     }
 }
 
 impl Fx {
-    pub(crate) fn read(&self, b: &saman::Blocking, rel: &str) -> String {
-        eitri::fs::read_to_string(b, self.work().join(rel)).unwrap_or_default()
+    pub(crate) async fn read(&self, rel: &str) -> String {
+        eitri::fs::read_to_string_async(self.work().join(rel))
+            .await
+            .unwrap_or_default()
     }
 }
 
@@ -323,18 +365,23 @@ pub(crate) async fn start(fx: &Fx, parent: Option<&str>) -> String {
     .id
 }
 
-/// The machine's one slot: the jobs of the session run, or queue behind it.
-fn open_exec(b: &saman::Blocking, fx: &Fx) {
-    fx.front.core.exec.open(
-        b,
-        fx.dir.path().join("exec"),
-        crate::exec::Hooks {
-            admission: crate::runners::local::Admission::Fixed(1),
-            plain_sessions: true,
-            systemd: false,
-            ..crate::exec::Hooks::default()
-        },
-    );
+/// The machine's one slot: the jobs of the session run, or queue behind it (one blocking hop: the job store opens).
+async fn open_exec(fx: &Fx) {
+    let (f, dir) = (fx.front.clone(), fx.dir.path().join("exec"));
+    crate::clock::blocking(move |b| {
+        f.core.exec.open(
+            b,
+            dir,
+            crate::exec::Hooks {
+                admission: crate::runners::local::Admission::Fixed(1),
+                plain_sessions: true,
+                systemd: false,
+                ..crate::exec::Hooks::default()
+            },
+        )
+    })
+    .await
+    .unwrap();
 }
 
 async fn job(fx: &Fx, sid: &str, script: &str) -> String {
@@ -379,24 +426,24 @@ async fn running_job(fx: &Fx, sid: &str) -> String {
 fn stops_the_sessions_jobs_first() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let l = Live::new().await;
-        open_exec(&l.fx);
+        open_exec(&l.fx).await;
         let id = running_job(&l.fx, &l.sid).await;
         assert_eq!(
             l.fx.front.core.exec.get(&id).await.unwrap().status,
             ExecStatus::Running
         );
-        let edited = l.fx.read("a.txt");
+        let edited = l.fx.read("a.txt").await;
         let a = l
             .apply_parked(RevertStep::Quiet, true, || async {
                 assert_eq!(
                     l.fx.front.core.exec.get(&id).await.unwrap().status,
                     ExecStatus::Stopped
                 );
-                assert_eq!(l.fx.read("a.txt"), edited, "no file written yet");
+                assert_eq!(l.fx.read("a.txt").await, edited, "no file written yet");
             })
             .await
             .unwrap();
-        assert_eq!(l.fx.read("a.txt"), FIVE);
+        assert_eq!(l.fx.read("a.txt").await, FIVE);
         assert_eq!(a.conversation, w::ConversationRestore::Restored);
         l.fx.front.end_now().await;
     })
@@ -407,17 +454,17 @@ fn stops_the_sessions_jobs_first() {
 fn cancels_queued_jobs() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let l = Live::new().await;
-        open_exec(&l.fx);
+        open_exec(&l.fx).await;
         let first = running_job(&l.fx, &l.sid).await;
         let marker = l.fx.dir.path().join("second-ran");
         let second = job(&l.fx, &l.sid, &format!("touch {}", marker.display())).await;
         assert!(l.fx.front.core.exec.is_queued(&second).await);
-        let edited = l.fx.read("a.txt");
+        let edited = l.fx.read("a.txt").await;
         l.apply_parked(RevertStep::Quiet, true, || async {
             let exec = &l.fx.front.core.exec;
             assert_eq!(exec.get(&first).await.unwrap().status, ExecStatus::Stopped);
             assert_eq!(exec.get(&second).await.unwrap().status, ExecStatus::Stopped);
-            assert_eq!(l.fx.read("a.txt"), edited);
+            assert_eq!(l.fx.read("a.txt").await, edited);
         })
         .await
         .unwrap();
@@ -435,7 +482,7 @@ fn restart_between_code_and_conversation_finishes() {
         let before = row_acp(&l.fx, &l.sid).await.unwrap();
         let r = l
             .apply_parked(RevertStep::Files, false, || async {
-                assert_eq!(l.fx.read("a.txt"), FIVE);
+                assert_eq!(l.fx.read("a.txt").await, FIVE);
             })
             .await;
         assert!(r.is_err(), "{r:?}");
@@ -443,13 +490,13 @@ fn restart_between_code_and_conversation_finishes() {
             row_acp(&l.fx, &l.sid).await.as_deref(),
             Some(before.as_str())
         );
-        assert_eq!(l.forks(), 0);
+        assert_eq!(l.forks().await, 0);
         let f2 = l.crash_and_restart().await;
         finish_pending(&f2).await;
-        assert_eq!(l.fx.read("a.txt"), FIVE);
+        assert_eq!(l.fx.read("a.txt").await, FIVE);
         assert_ne!(row_acp(&l.fx, &l.sid).await.unwrap(), before);
-        assert_eq!(l.forks(), 1);
-        assert_eq!(l.reverts(&f2), 1);
+        assert_eq!(l.forks().await, 1);
+        assert_eq!(l.reverts(&f2).await, 1);
         let svc = crate::streams::service_of(&f2).unwrap();
         assert!(crate::streams::revert::running(&svc).await.is_empty());
         f2.end_now().await;
@@ -466,13 +513,13 @@ fn restart_after_the_conversation_does_not_rewind_again() {
             .apply_parked(RevertStep::Conversation, false, || async {})
             .await;
         assert!(r.is_err(), "{r:?}");
-        assert_eq!(l.forks(), 1);
+        assert_eq!(l.forks().await, 1);
         let rewound = row_acp(&l.fx, &l.sid).await;
         let f2 = l.crash_and_restart().await;
         finish_pending(&f2).await;
-        assert_eq!(l.forks(), 1, "one session/fork in the mock's log");
+        assert_eq!(l.forks().await, 1, "one session/fork in the mock's log");
         assert_eq!(row_acp(&l.fx, &l.sid).await, rewound);
-        assert_eq!(l.reverts(&f2), 1);
+        assert_eq!(l.reverts(&f2).await, 1);
         f2.end_now().await;
         l.fx.front.end_now().await;
     })
@@ -485,13 +532,16 @@ fn restart_after_the_commit_is_quiet() {
         let l = Live::new().await;
         let r = l.apply_parked(RevertStep::Commit, false, || async {}).await;
         assert!(r.is_err(), "{r:?}");
-        let head = snapshot::head_of(&l.wt());
-        let count = git(&l.wt(), &["rev-list", "--count", "HEAD"]);
+        let head_was = head(l.wt()).await;
+        let count = git_on(&l.wt(), &["rev-list", "--count", "HEAD"]).await;
         assert_eq!(count, "3", "base, the agent's, the revert's");
         let f2 = l.crash_and_restart().await;
         finish_pending(&f2).await;
-        assert_eq!(snapshot::head_of(&l.wt()), head);
-        assert_eq!(git(&l.wt(), &["rev-list", "--count", "HEAD"]), count);
+        assert_eq!(head(l.wt()).await, head_was);
+        assert_eq!(
+            git_on(&l.wt(), &["rev-list", "--count", "HEAD"]).await,
+            count
+        );
         f2.end_now().await;
         l.fx.front.end_now().await;
     })
@@ -506,19 +556,19 @@ fn restart_finishing_twice_changes_nothing() {
         assert!(r.is_err(), "{r:?}");
         let f2 = l.crash_and_restart().await;
         finish_pending(&f2).await;
-        let (head, acp, forks) = (
-            snapshot::head_of(&l.wt()),
+        let (head_was, acp, forks) = (
+            head(l.wt()).await,
             row_acp(&l.fx, &l.sid).await,
-            l.forks(),
+            l.forks().await,
         );
-        assert_eq!(l.fx.read("a.txt"), FIVE);
+        assert_eq!(l.fx.read("a.txt").await, FIVE);
         let f3 = l.second().await;
         finish_pending(&f3).await;
         finish_pending(&f2).await;
-        assert_eq!(snapshot::head_of(&l.wt()), head);
+        assert_eq!(head(l.wt()).await, head_was);
         assert_eq!(row_acp(&l.fx, &l.sid).await, acp);
-        assert_eq!(l.forks(), forks);
-        assert_eq!(l.reverts(&f3), 1);
+        assert_eq!(l.forks().await, forks);
+        assert_eq!(l.reverts(&f3).await, 1);
         f2.end_now().await;
         f3.end_now().await;
         l.fx.front.end_now().await;
@@ -533,13 +583,13 @@ fn a_runners_patch_after_the_revert_is_kept_not_applied() {
         let l = Live::new().await;
         let a = l
             .apply_parked(RevertStep::Record, true, || async {
-                assert!(patch_returned(&l.fx.front, &l.sid, "job-remote-1"));
+                assert!(l.patch_returned("job-remote-1").await);
             })
             .await
             .unwrap();
         assert_eq!(a.kept_patches, ["job-remote-1"]);
-        assert_eq!(l.fx.read("a.txt"), FIVE);
-        assert!(!patch_returned(&l.fx.front, &l.sid, "job-remote-2"));
+        assert_eq!(l.fx.read("a.txt").await, FIVE);
+        assert!(!l.patch_returned("job-remote-2").await);
         l.fx.front.end_now().await;
     })
 }
@@ -551,15 +601,9 @@ fn a_runners_patch_after_the_revert_is_kept_not_applied() {
 #[test]
 fn an_out_of_band_edit_is_the_agents_step() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
-        streams_on(&fx);
-        let wt = fx.work();
-        git(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write_async(wt.join("a.txt"), FIVE)
-            .await
-            .unwrap();
-        git(&wt, &["add", "-A"]);
-        git(&wt, &["commit", "-q", "-m", "base"]);
+        let fx = Fx::open().await;
+        streams_on(&fx).await;
+        let wt = base_repo(&fx).await;
         // a worker: a chat's project is read-only, so its `fs/write_text_file` is refused
         let p: StartParams =
             serde_json::from_value(json!({"profile": "mock-claude", "cwd": wt, "role": "worker"}))
@@ -574,14 +618,14 @@ fn an_out_of_band_edit_is_the_agents_step() {
             .id;
         turn(&fx.front, &sid, "zero").await;
         let target = turn(&fx.front, &sid, "fs:write a.txt base\\n").await;
-        assert_eq!(fx.read("a.txt"), "base\n", "the handler wrote it");
+        assert_eq!(fx.read("a.txt").await, "base\n", "the handler wrote it");
         // the session writes the file through the hub, then (its next call) edits it with its own tool
         turn(&fx.front, &sid, "fs:write a.txt mine\\n").await;
         turn(&fx.front, &sid, "tool:edit a.txt").await;
-        assert_eq!(fx.read("a.txt"), "mine\nedited by ratatoskr-mock\n");
+        assert_eq!(fx.read("a.txt").await, "mine\nedited by ratatoskr-mock\n");
         // the edit the hub never saw is a take of the session's own step in the streams, after the write's
         assert!(
-            steps_with_takes(&fx, &sid) >= 2,
+            steps_with_takes(&fx, &sid).await >= 2,
             "the write and the edit are each a step with takes"
         );
         let l = Live { fx, sid, target };
@@ -598,8 +642,8 @@ fn an_out_of_band_edit_is_the_agents_step() {
         )
         .await
         .unwrap();
-        assert_eq!(l.fx.read("a.txt"), "base\n");
-        fx.front.end_now().await;
+        assert_eq!(l.fx.read("a.txt").await, "base\n");
+        l.fx.front.end_now().await;
     })
 }
 
@@ -608,15 +652,9 @@ fn an_out_of_band_edit_is_the_agents_step() {
 #[test]
 fn a_long_shell_step_is_its_own_edit() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
-        let wt = fx.work();
-        git(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write_async(wt.join("a.txt"), FIVE)
-            .await
-            .unwrap();
-        git(&wt, &["add", "-A"]);
-        git(&wt, &["commit", "-q", "-m", "base"]);
-        streams_on(&fx);
+        let fx = Fx::open().await;
+        let wt = base_repo(&fx).await;
+        streams_on(&fx).await;
         let p: StartParams =
             serde_json::from_value(json!({"profile": "mock-claude", "cwd": wt, "role": "worker"}))
                 .unwrap();
@@ -631,10 +669,10 @@ fn a_long_shell_step_is_its_own_edit() {
         turn(&fx.front, &sid, "zero").await;
         let target = turn(&fx.front, &sid, "fs:write a.txt base\\n").await;
         turn(&fx.front, &sid, "tool:run echo shell >> a.txt; sleep 3").await;
-        assert_eq!(fx.read("a.txt"), "base\nshell\n");
+        assert_eq!(fx.read("a.txt").await, "base\nshell\n");
         // the shell's write is a take of the session's own step in the streams, after the hub write's
         assert!(
-            steps_with_takes(&fx, &sid) >= 2,
+            steps_with_takes(&fx, &sid).await >= 2,
             "the write and the shell step are each a step with takes"
         );
         let l = Live { fx, sid, target };
@@ -651,23 +689,17 @@ fn a_long_shell_step_is_its_own_edit() {
         )
         .await
         .unwrap();
-        assert_eq!(l.fx.read("a.txt"), "base\n");
-        fx.front.end_now().await;
+        assert_eq!(l.fx.read("a.txt").await, "base\n");
+        l.fx.front.end_now().await;
     })
 }
 
 #[test]
 fn manager_is_told() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
-        let wt = fx.work();
-        git(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write_async(wt.join("a.txt"), FIVE)
-            .await
-            .unwrap();
-        git(&wt, &["add", "-A"]);
-        git(&wt, &["commit", "-q", "-m", "base"]);
-        streams_on(&fx);
+        let fx = Fx::open().await;
+        base_repo(&fx).await;
+        streams_on(&fx).await;
         let manager = start(&fx, None).await;
         turn(&fx.front, &manager, "one").await;
         let sid = start(&fx, Some(&manager)).await;
@@ -698,6 +730,6 @@ fn manager_is_told() {
             .collect();
         assert_eq!(told.len(), 1, "{prompts:?}");
         assert!(told[0].contains(&l.sid), "{}", told[0]);
-        fx.front.end_now().await;
+        l.fx.front.end_now().await;
     })
 }

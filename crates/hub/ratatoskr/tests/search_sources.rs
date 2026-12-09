@@ -253,53 +253,56 @@ fn cache_hit_sends_nothing() {
 /// `ratatoskr-mock embed` through the gateway.
 #[test]
 fn lookup_before_embed() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let server = Server::start(dir.path());
-        let g = gate(
-            dir.path(),
-            json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
-        )
-        .await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        let id = DocEmbedder::probe(&e).await.unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let cache = Caches::shared(state.path()).get(&id).await.unwrap();
-        // the remote holds the first two keys
-        let theirs = tempfile::tempdir().unwrap();
-        let remote = Caches::shared(theirs.path()).get(&id).await.unwrap();
-        remote
-            .put(
-                KeyKind::Chunk,
-                DIMS as u32,
-                &[([0; 32], vec![0.25; DIMS]), ([1; 32], vec![0.75; DIMS])],
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let server = Server::start(b, dir.path());
+            let g = gate(
+                dir.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )
-            .await
-            .unwrap();
-        let mut look = Fake::new("look", SourceKind::Lookup, None);
-        look.remote = Some(remote);
-        let look = Arc::new(look);
-        let provider: Arc<dyn Source> = Arc::new(DocSource::new(Arc::new(e)));
-        let mut c = SourceChain::new(id.fp, vec![look.clone(), provider]);
-        let out = c.fill(&cache, &items(0..3), t0()).await;
-        assert_eq!(
-            out,
-            FillOutcome::Filled {
-                n: 3,
-                from: "tei".into()
-            }
-        );
-        assert!(has_all(&cache, 0..3).await);
-        assert_eq!(look.lookups(), [(KeyKind::Chunk, 3)], "keys, asked once");
-        // the server saw the one text the remote could not answer, and none of the others
-        let sent: Vec<String> = server
-            .embeds()
-            .iter()
-            .flat_map(|(_, b)| b["inputs"].as_array().cloned().unwrap_or_default())
-            .map(|t| t.as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(sent, ["text2"], "{sent:?}");
+            .await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            let id = DocEmbedder::probe(&e).await.unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+            // the remote holds the first two keys
+            let theirs = tempfile::tempdir().unwrap();
+            let remote = Caches::shared(theirs.path()).get(&id).await.unwrap();
+            remote
+                .put(
+                    KeyKind::Chunk,
+                    DIMS as u32,
+                    &[([0; 32], vec![0.25; DIMS]), ([1; 32], vec![0.75; DIMS])],
+                )
+                .await
+                .unwrap();
+            let mut look = Fake::new("look", SourceKind::Lookup, None);
+            look.remote = Some(remote);
+            let look = Arc::new(look);
+            let provider: Arc<dyn Source> = Arc::new(DocSource::new(Arc::new(e)));
+            let mut c = SourceChain::new(id.fp, vec![look.clone(), provider]);
+            let out = c.fill(&cache, &items(0..3), t0()).await;
+            assert_eq!(
+                out,
+                FillOutcome::Filled {
+                    n: 3,
+                    from: "tei".into()
+                }
+            );
+            assert!(has_all(&cache, 0..3).await);
+            assert_eq!(look.lookups(), [(KeyKind::Chunk, 3)], "keys, asked once");
+            // the server saw the one text the remote could not answer, and none of the others
+            let sent: Vec<String> = server
+                .embeds(b)
+                .iter()
+                .flat_map(|(_, b)| b["inputs"].as_array().cloned().unwrap_or_default())
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(sent, ["text2"], "{sent:?}");
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. A lookup source never receives a text, even when it claims it may: the wrapper refuses before the source
@@ -489,83 +492,89 @@ fn backoff_per_source_on_virtual_clock() {
 /// Pattern D. While every source is down and none is due, a step reads no store rows; when one is due it reads again.
 #[test]
 fn all_down_reads_no_store_rows() {
-    saman::block_on_current(async move {
-        let state = tempfile::tempdir().unwrap();
-        let id = ident("all-down");
-        let cache = Caches::shared(state.path()).get(&id).await.unwrap();
-        let store = CodeStore::open(&state.path().join("code.db")).unwrap();
-        let e = Fake::embedder("e", &id).down();
-        let mut c = chain(&id, &[&e]);
-        assert_eq!(
-            c.fill(&cache, &items(0..2), t0()).await,
-            FillOutcome::AllDown
-        );
-        let mut reads = 0;
-        let s = Duration::from_secs;
-        let out = c
-            .step(&store, &cache, &[], t0() + s(10), &mut reads)
-            .await
-            .unwrap();
-        assert_eq!((out, reads), (FillOutcome::AllDown, 0), "down, none due");
-        let out = c
-            .step(&store, &cache, &[], t0() + s(61), &mut reads)
-            .await
-            .unwrap();
-        assert_eq!(
-            (out, reads),
-            (FillOutcome::Nothing, 1),
-            "due: the store is read"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let state = tempfile::tempdir().unwrap();
+            let id = ident("all-down");
+            let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+            let store = CodeStore::open(b, &state.path().join("code.db")).unwrap();
+            let e = Fake::embedder("e", &id).down();
+            let mut c = chain(&id, &[&e]);
+            assert_eq!(
+                c.fill(&cache, &items(0..2), t0()).await,
+                FillOutcome::AllDown
+            );
+            let mut reads = 0;
+            let s = Duration::from_secs;
+            let out = c
+                .step(&store, &cache, &[], t0() + s(10), &mut reads)
+                .await
+                .unwrap();
+            assert_eq!((out, reads), (FillOutcome::AllDown, 0), "down, none due");
+            let out = c
+                .step(&store, &cache, &[], t0() + s(61), &mut reads)
+                .await
+                .unwrap();
+            assert_eq!(
+                (out, reads),
+                (FillOutcome::Nothing, 1),
+                "due: the store is read"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. A remote that is not on this machine and not marked trusted never receives a text (Task 14: loopback
 /// only, until Task 23's `trusted`).
 #[test]
 fn untrusted_remote_never_receives_text() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        for (base, trusted) in [
-            ("http://localhost:8080", true),
-            ("http://127.0.0.1:1", true),
-            ("http://[::1]:5", true),
-            ("https://127.0.0.2/x", true),
-            ("http://tei.example:80", false),
-            ("http://10.0.0.5:8", false),
-            ("http://localhost.evil.example", false),
-        ] {
-            assert_eq!(is_loopback(base), trusted, "{base}");
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let g = gate(dir.path(), json!([tei("http://192.0.2.1:9")])).await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        let s = DocSource::new(Arc::new(e));
-        assert_eq!((s.kind(), s.may_send_text()), (SourceKind::Embed, false));
-        let dir2 = tempfile::tempdir().unwrap();
-        let near = Server::start(dir2.path());
-        let g = gate(
-            dir2.path(),
-            json!([tei(&format!("http://127.0.0.1:{}", near.port))]),
-        )
-        .await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        let s = DocSource::new(Arc::new(e));
-        assert_eq!(
-            (s.kind(), s.may_send_text(), s.max_batch()),
-            (SourceKind::Embed, true, 8)
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            for (base, trusted) in [
+                ("http://localhost:8080", true),
+                ("http://127.0.0.1:1", true),
+                ("http://[::1]:5", true),
+                ("https://127.0.0.2/x", true),
+                ("http://tei.example:80", false),
+                ("http://10.0.0.5:8", false),
+                ("http://localhost.evil.example", false),
+            ] {
+                assert_eq!(is_loopback(base), trusted, "{base}");
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let g = gate(dir.path(), json!([tei("http://192.0.2.1:9")])).await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            let s = DocSource::new(Arc::new(e));
+            assert_eq!((s.kind(), s.may_send_text()), (SourceKind::Embed, false));
+            let dir2 = tempfile::tempdir().unwrap();
+            let near = Server::start(b, dir2.path());
+            let g = gate(
+                dir2.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", near.port))]),
+            )
+            .await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            let s = DocSource::new(Arc::new(e));
+            assert_eq!(
+                (s.kind(), s.may_send_text(), s.max_batch()),
+                (SourceKind::Embed, true, 8)
+            );
+        })
     })
+    .unwrap()
 }
 
 // ---- Task 15: the chains of a project, one pass at a time
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
@@ -575,18 +584,19 @@ async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/proj");
     std::fs::create_dir_all(root.join("core")).unwrap();
-    git(&root, &["init", "-q"]);
+    git(b, &root, &["init", "-q"]);
     for i in 0..n {
-        eitri::fs::write(
+        eitri::fs::write_async(
             root.join(format!("core/f{i}.el")),
             format!(";;; f{i}.el\n(defun f{i}-run () \"Run number {i}.\" {i})\n"),
         )
+        .await
         .unwrap();
     }
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "one"]);
+    git(b, &root, &["add", "-A"]);
+    git(b, &root, &["commit", "-q", "-m", "one"]);
     let p = Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(state.path()),
+        door: norn::project::Door::in_dir(b, state.path()),
         root,
         caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),

@@ -119,7 +119,7 @@ fn ctx() -> PlaceCtx {
 }
 
 /// The user's git in DIR: no system or global config, a fixed identity.
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = ratatoskr::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -133,7 +133,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
             "init.defaultBranch=main",
         ])
         .args(args)
-        .output()
+        .output(b)
         .expect("git");
     assert!(
         out.status.success(),
@@ -143,11 +143,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn commit(dir: &Path, file: &str, text: &str) -> String {
-    eitri::fs::write(dir.join(file), text).unwrap();
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-qm", file]);
-    git(dir, &["rev-parse", "HEAD"])
+fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str) -> String {
+    eitri::fs::write(b, dir.join(file), text).unwrap();
+    git(b, dir, &["add", "-A"]);
+    git(b, dir, &["commit", "-qm", file]);
+    git(b, dir, &["rev-parse", "HEAD"])
 }
 
 mod macos {
@@ -206,51 +206,54 @@ mod macos {
     /// is refused; a nested path gets its folders.  (The hub's own copy of this row is a lib test.)
     #[test]
     fn returned_files_never_go_through_a_link() {
-        use ratatoskr::runners::returned::write;
-        use std::os::fd::{AsFd, OwnedFd};
-        use std::os::unix::fs::symlink;
-        let d = tempfile::tempdir().unwrap();
-        let job: OwnedFd = std::fs::File::open(d.path()).unwrap().into();
-        let outside = tempfile::tempdir().unwrap();
-        let sentinel = outside.path().join("sentinel");
-        eitri::fs::write(&sentinel, "keep").unwrap();
-        symlink(outside.path(), d.path().join("reports")).unwrap();
-        symlink(&sentinel, d.path().join("out.txt")).unwrap();
-        std::fs::create_dir(d.path().join("real")).unwrap();
-        symlink(outside.path(), d.path().join("real/inner")).unwrap();
+        saman::entry(|b| {
+            use ratatoskr::runners::returned::write;
+            use std::os::fd::{AsFd, OwnedFd};
+            use std::os::unix::fs::symlink;
+            let d = tempfile::tempdir().unwrap();
+            let job: OwnedFd = std::fs::File::open(d.path()).unwrap().into();
+            let outside = tempfile::tempdir().unwrap();
+            let sentinel = outside.path().join("sentinel");
+            eitri::fs::write(b, &sentinel, "keep").unwrap();
+            symlink(outside.path(), d.path().join("reports")).unwrap();
+            symlink(&sentinel, d.path().join("out.txt")).unwrap();
+            std::fs::create_dir(d.path().join("real")).unwrap();
+            symlink(outside.path(), d.path().join("real/inner")).unwrap();
 
-        for rel in [
-            "reports/junit.xml",
-            "reports/new/deeper.txt",
-            "real/inner/x.txt",
-            "../escape.txt",
-        ] {
-            let r = write(job.as_fd(), rel.as_bytes(), b"x");
-            assert!(r.is_err(), "{rel}: {r:?}");
-        }
-        let mut behind: Vec<_> = std::fs::read_dir(outside.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        behind.sort();
-        assert_eq!(behind, ["sentinel"], "nothing written behind a link");
-        assert!(!d.path().parent().unwrap().join("escape.txt").exists());
-
-        assert_eq!(
-            write(job.as_fd(), b"out.txt", b"returned").unwrap(),
-            PathBuf::from("out.txt")
-        );
-        assert!(
-            std::fs::symlink_metadata(d.path().join("out.txt"))
+            for rel in [
+                "reports/junit.xml",
+                "reports/new/deeper.txt",
+                "real/inner/x.txt",
+                "../escape.txt",
+            ] {
+                let r = write(job.as_fd(), rel.as_bytes(), b"x");
+                assert!(r.is_err(), "{rel}: {r:?}");
+            }
+            let mut behind: Vec<_> = std::fs::read_dir(outside.path())
                 .unwrap()
-                .is_file()
-        );
-        assert_eq!(eitri::fs::read_to_string(&sentinel).unwrap(), "keep");
-        assert_eq!(
-            write(job.as_fd(), b"a/b/c.txt", b"c").unwrap(),
-            PathBuf::from("a/b/c.txt")
-        );
-        assert_eq!(std::fs::read(d.path().join("a/b/c.txt")).unwrap(), b"c");
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            behind.sort();
+            assert_eq!(behind, ["sentinel"], "nothing written behind a link");
+            assert!(!d.path().parent().unwrap().join("escape.txt").exists());
+
+            assert_eq!(
+                write(job.as_fd(), b"out.txt", b"returned").unwrap(),
+                PathBuf::from("out.txt")
+            );
+            assert!(
+                std::fs::symlink_metadata(d.path().join("out.txt"))
+                    .unwrap()
+                    .is_file()
+            );
+            assert_eq!(eitri::fs::read_to_string(b, &sentinel).unwrap(), "keep");
+            assert_eq!(
+                write(job.as_fd(), b"a/b/c.txt", b"c").unwrap(),
+                PathBuf::from("a/b/c.txt")
+            );
+            assert_eq!(std::fs::read(d.path().join("a/b/c.txt")).unwrap(), b"c");
+        })
+        .unwrap();
     }
 
     /// [D] A job no runner may take runs on the Mac, and says why: placement picks the local machine with the design's
@@ -299,51 +302,61 @@ mod macos {
     /// commit there, the gap is 0 and a later commit's gap is small enough for a push again.
     #[test]
     fn sync_into_a_local_mirror() {
-        use ratatoskr::runners::sync::{SyncPlan, Visibility, freeze, missing_bytes, plan};
-        let t = tempfile::tempdir().unwrap();
-        let origin = t.path().join("origin.git");
-        git(
-            t.path(),
-            &["init", "-q", "--bare", origin.to_str().unwrap()],
-        );
-        git(t.path(), &["clone", "-q", origin.to_str().unwrap(), "work"]);
-        let work = t.path().join("work");
-        let a = commit(&work, "a", "a\n");
-        git(&work, &["push", "-q", "origin", "HEAD:main"]);
-        git(&work, &["fetch", "-q", "origin"]);
-        let root = t.path().join("runner");
-        let mirror = sleipnir::sync::mirror::Mirror::ensure(&root, "p").unwrap();
-        assert!(!mirror.has_commit(&a).unwrap());
-        let tips = mirror.ref_tips().unwrap();
-        assert!(tips.is_empty());
-        assert!(missing_bytes(&work, &a, &tips).unwrap() > 0);
-        let mirror_dir = root.join("git").join("p");
-        git(
-            &work,
-            &[
-                "push",
-                "-q",
-                mirror_dir.to_str().unwrap(),
-                "HEAD:refs/heads/main",
-            ],
-        );
-        assert!(mirror.has_commit(&a).unwrap());
-        let tips = mirror.ref_tips().unwrap();
-        assert_eq!(tips, vec![a.clone()]);
-        assert_eq!(missing_bytes(&work, &a, &tips).unwrap(), 0);
-        let b = commit(&work, "b", "b\n");
-        let gap = missing_bytes(&work, &b, &tips).unwrap();
-        assert!(gap > 0, "the next commit is missing");
-        let frozen = freeze(
-            &work,
-            &[],
-            Visibility::Private,
-            false,
-            &t.path().join("blobs"),
-        )
+        saman::entry(|b2| {
+            use ratatoskr::runners::sync::{SyncPlan, Visibility, freeze, missing_bytes, plan};
+            let t = tempfile::tempdir().unwrap();
+            let origin = t.path().join("origin.git");
+            git(
+                b2,
+                t.path(),
+                &["init", "-q", "--bare", origin.to_str().unwrap()],
+            );
+            git(
+                b2,
+                t.path(),
+                &["clone", "-q", origin.to_str().unwrap(), "work"],
+            );
+            let work = t.path().join("work");
+            let a = commit(b2, &work, "a", "a\n");
+            git(b2, &work, &["push", "-q", "origin", "HEAD:main"]);
+            git(b2, &work, &["fetch", "-q", "origin"]);
+            let root = t.path().join("runner");
+            let mirror = sleipnir::sync::mirror::Mirror::ensure(b2, &root, "p").unwrap();
+            assert!(!mirror.has_commit(b2, &a).unwrap());
+            let tips = mirror.ref_tips(b2).unwrap();
+            assert!(tips.is_empty());
+            assert!(missing_bytes(b2, &work, &a, &tips).unwrap() > 0);
+            let mirror_dir = root.join("git").join("p");
+            git(
+                b2,
+                &work,
+                &[
+                    "push",
+                    "-q",
+                    mirror_dir.to_str().unwrap(),
+                    "HEAD:refs/heads/main",
+                ],
+            );
+            assert!(mirror.has_commit(b2, &a).unwrap());
+            let tips = mirror.ref_tips(b2).unwrap();
+            assert_eq!(tips, vec![a.clone()]);
+            assert_eq!(missing_bytes(b2, &work, &a, &tips).unwrap(), 0);
+            let b = commit(b2, &work, "b", "b\n");
+            let gap = missing_bytes(b2, &work, &b, &tips).unwrap();
+            assert!(gap > 0, "the next commit is missing");
+            let frozen = freeze(
+                b2,
+                &work,
+                &[],
+                Visibility::Private,
+                false,
+                &t.path().join("blobs"),
+            )
+            .unwrap();
+            assert_eq!(frozen.commit, b);
+            assert_eq!(plan(&frozen, RunnerTrust::Mine, gap, None), SyncPlan::Push);
+        })
         .unwrap();
-        assert_eq!(frozen.commit, b);
-        assert_eq!(plan(&frozen, RunnerTrust::Mine, gap, None), SyncPlan::Push);
     }
 
     /// A transport that runs each session's command on this machine, with `uname` saying Darwin and HOME a folder of
@@ -379,7 +392,7 @@ mod macos {
                 control.err = Some(Box::new(
                     tokio::process::ChildStderr::from_std(stderr).unwrap(),
                 ));
-                saman::spawn_blocking("macos-wait", move || {
+                saman::spawn_blocking("macos-wait", move |_b| {
                     annall::done(child.wait(), "macos");
                 })
                 .detach("the child's wait ends with the child");
@@ -442,7 +455,9 @@ mod macos {
             let bundle = dir.path().join("bundles/aarch64-apple-darwin");
             std::fs::create_dir_all(&bundle).unwrap();
             let fake = b"#!/bin/sh\nexit 3\n";
-            eitri::fs::write(bundle.join("sleipnir"), fake).unwrap();
+            eitri::fs::write_async(bundle.join("sleipnir"), fake)
+                .await
+                .unwrap();
             let (queue, _events) = Queue::for_test(QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
@@ -483,7 +498,7 @@ mod macos {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700);
-            let tm = eitri::fs::read_to_string(&tm).unwrap();
+            let tm = eitri::fs::read_to_string_async(&tm).await.unwrap();
             assert_eq!(tm.trim(), format!("addexclusion {}", root.display()));
             use ratatoskr::runners::registry::Store;
             assert!(store.list().await.unwrap().is_empty());
@@ -504,13 +519,13 @@ mod macos {
             let bundle = dir.path().join("bundles/aarch64-apple-darwin");
             std::fs::create_dir_all(&bundle).unwrap();
             let log = dir.path().join("sleipnir.log");
-            eitri::fs::write(
+            eitri::fs::write_async(
             bundle.join("sleipnir"),
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = tools ] && {{ echo '{{\"outcomes\":[],\"features\":[]}}'; exit 0; }}\nexit 3\n",
                 log.display()
             ),
-        )
+        ).await
         .unwrap();
             let (queue, _events) = Queue::for_test(QueueCfg {
                 hub_id: "hub".into(),
@@ -538,7 +553,7 @@ mod macos {
                     .unwrap();
             assert!(reg.add(p).await.is_err(), "the fake bundle served");
             let root = home.join(".drgnx-runner.noindex");
-            let calls = eitri::fs::read_to_string(&log).unwrap();
+            let calls = eitri::fs::read_to_string_async(&log).await.unwrap();
             assert_eq!(
                 calls.lines().next(),
                 Some(format!("tools --root {} node@22 rust@1.95", root.display()).as_str()),
@@ -558,10 +573,11 @@ mod macos {
                 let home = dir.path().join("home");
                 std::fs::create_dir_all(&home).unwrap();
                 mac_tools(&bin, translated, &dir.path().join("tm.log"));
-                eitri::fs::write(
+                eitri::fs::write_async(
                     bin.join("uname"),
                     "#!/bin/sh\ncase \"$1\" in -m) echo x86_64 ;; -s) echo Darwin ;; esac\n",
                 )
+                .await
                 .unwrap();
                 let (queue, _events) = Queue::for_test(QueueCfg {
                     hub_id: "hub".into(),
@@ -653,38 +669,42 @@ mod macos {
     #[test]
     #[ignore = "macos-sshd"]
     fn the_generated_config_against_a_localhost_sshd() {
-        saman::block_on_current(async move {
-            use tokio::io::AsyncReadExt;
-            let host = std::env::var("DRGNX_TEST_SSHD_HOST")
-                .expect("DRGNX_TEST_SSHD_HOST: the lane sets it");
-            let dir = tempfile::tempdir().unwrap();
-            let run = dir.path().join("run");
-            std::fs::create_dir_all(&run).unwrap();
-            let cfg = RunnerCfg {
-                name: "localsshd".into(),
-                host: host.clone(),
-                linger: true,
-                cloud: None,
-                remote: Remote {
-                    control: vec!["echo".into(), "from-sshd".into()],
-                    bulk_in: vec!["true".into()],
-                    bulk_out: vec!["true".into()],
-                },
-            };
-            cfg.check().unwrap();
-            let config = ssh_config::write(&run, &cfg.name, &ssh_config::render(&cfg)).unwrap();
-            let effective = ratatoskr::runners::transport::effective(&config, &host)
-                .await
-                .unwrap();
-            assert!(!effective.forward_agent, "{effective:?}");
-            assert!(effective.forwards.is_empty(), "{effective:?}");
-            let transport = OpensshTransport::new(&run);
-            let channels = transport.open(&cfg).await.expect("the session opens");
-            let (_tx, mut rx, _err, _hold) = channels.control.split();
-            let mut out = String::new();
-            rx.read_to_string(&mut out).await.unwrap();
-            assert_eq!(out.trim(), "from-sshd");
-            transport.stop(&cfg.name).await;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                use tokio::io::AsyncReadExt;
+                let host = std::env::var("DRGNX_TEST_SSHD_HOST")
+                    .expect("DRGNX_TEST_SSHD_HOST: the lane sets it");
+                let dir = tempfile::tempdir().unwrap();
+                let run = dir.path().join("run");
+                std::fs::create_dir_all(&run).unwrap();
+                let cfg = RunnerCfg {
+                    name: "localsshd".into(),
+                    host: host.clone(),
+                    linger: true,
+                    cloud: None,
+                    remote: Remote {
+                        control: vec!["echo".into(), "from-sshd".into()],
+                        bulk_in: vec!["true".into()],
+                        bulk_out: vec!["true".into()],
+                    },
+                };
+                cfg.check().unwrap();
+                let config =
+                    ssh_config::write(b, &run, &cfg.name, &ssh_config::render(&cfg)).unwrap();
+                let effective = ratatoskr::runners::transport::effective(&config, &host)
+                    .await
+                    .unwrap();
+                assert!(!effective.forward_agent, "{effective:?}");
+                assert!(effective.forwards.is_empty(), "{effective:?}");
+                let transport = OpensshTransport::new(&run);
+                let channels = transport.open(&cfg).await.expect("the session opens");
+                let (_tx, mut rx, _err, _hold) = channels.control.split();
+                let mut out = String::new();
+                rx.read_to_string(&mut out).await.unwrap();
+                assert_eq!(out.trim(), "from-sshd");
+                transport.stop(&cfg.name).await;
+            })
         })
+        .unwrap()
     }
 }

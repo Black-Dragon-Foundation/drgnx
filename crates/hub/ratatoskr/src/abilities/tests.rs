@@ -29,14 +29,20 @@ struct Rig {
 async fn rig(names: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("hub-x.sock");
-    let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
-    let f = Arc::new(Front::new(
-        Cap::generate().unwrap(),
-        socket.clone(),
-        crate::store::WorkDb::spawn(dir.path().join("work.db")).unwrap(),
-        norn::store::CoordDb::spawn(dir.path().join("work.db")),
-    ));
-    let (decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
+    let (at, sock) = (dir.path().to_owned(), socket.clone());
+    let (store, db, f, decisions, kept) = crate::clock::blocking(move |b| {
+        let (store, db) = crate::runtime_db::open(b, &at).unwrap();
+        let f = Arc::new(Front::new(
+            Cap::generate().unwrap(),
+            sock,
+            crate::store::WorkDb::spawn(at.join("work.db")).unwrap(),
+            norn::store::CoordDb::spawn(b, at.join("work.db")),
+        ));
+        let (decisions, kept) = vitni::decisions_db::open(b, &at).unwrap();
+        (store, db, f, decisions, kept)
+    })
+    .await
+    .unwrap();
     f.settings.open(dir.path().to_path_buf(), db.clone());
     f.settings.keep_overrides(kept.clone());
     f.settings.refresh().await;

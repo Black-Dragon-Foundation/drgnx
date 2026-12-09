@@ -96,6 +96,24 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// The coordination store `work.db` in DIR, opened in one blocking hop.
+    async fn coord(dir: &Path) -> CoordDb {
+        crate::runner::graph_plan_tests::coord(dir.join("work.db")).await
+    }
+
+    /// A repository with `a.txt` at "x" (the branch `job/j` there) and one commit after it, made in one blocking hop.
+    async fn repo_past_job() -> tempfile::TempDir {
+        crate::clock::blocking(|b| {
+            let d = repo(b);
+            commit(b, d.path(), "a.txt", "x\n", "base");
+            sh(b, d.path(), &["branch", "job/j"]);
+            commit(b, d.path(), "a.txt", "y\n", "first");
+            d
+        })
+        .await
+        .unwrap()
+    }
+
     fn meta() -> urdr::graph::TxMeta {
         urdr::graph::TxMeta::new("t", urdr::graph::Class::System, "test")
     }
@@ -103,13 +121,18 @@ pub(crate) mod tests {
     #[test]
     fn commit_links_to_the_turns_decision() {
         saman::Executor::new(2).unwrap().block_on(async move {
-        let d = repo();
-        commit(d.path(), "a.txt", "x\n", "base");
-        sh(d.path(), &["branch", "job/j"]);
-        let first = commit(d.path(), "a.txt", "y\n", "first");
+        let (d, first, commits) = crate::clock::blocking(|b| {
+            let d = repo(b);
+            commit(b, d.path(), "a.txt", "x\n", "base");
+            sh(b, d.path(), &["branch", "job/j"]);
+            let first = commit(b, d.path(), "a.txt", "y\n", "first");
+            let commits = commits_since(b, d.path(), "job/j");
+            (d, first, commits)
+        })
+        .await
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dir.path().join("work.db"));
-        let commits = commits_since(d.path(), "job/j");
+        let db = coord(dir.path()).await;
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].0, first);
         let (repo_dir, c2) = (d.path().to_path_buf(), commits.clone());
@@ -163,13 +186,10 @@ pub(crate) mod tests {
     #[test]
     fn new_commits_are_not_read_in_a_touched_tree() {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let d = repo();
-            commit(d.path(), "a.txt", "x\n", "base");
-            sh(d.path(), &["branch", "job/j"]);
-            commit(d.path(), "a.txt", "y\n", "first");
+            let d = repo_past_job().await;
             let dir = tempfile::tempdir().unwrap();
             let w = Writer {
-                db: CoordDb::spawn(dir.path().join("work.db")),
+                db: coord(dir.path()).await,
                 signals: Default::default(),
             };
             let commits = || {
@@ -218,7 +238,7 @@ pub(crate) mod tests {
     fn a_plan_round_trips_and_reports_feed_its_interfaces() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord(dir.path()).await;
             let p = WriteParams {
                 plan: None,
                 project: None,
@@ -271,7 +291,7 @@ pub(crate) mod tests {
     fn a_plan_write_carries_the_mutations_and_the_model_tier() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord(dir.path()).await;
             let p: WriteParams = serde_json::from_value(json!({
                 "title": "P",
                 "tasks": [{"number": "3", "title": "t", "model_tier": "capable"}],
@@ -316,6 +336,14 @@ pub(crate) mod tests {
         )
     }
 
+    /// [`front_in`] from async code: one blocking hop (the stores open).
+    pub(crate) async fn front(dir: &Path) -> Front {
+        let dir = dir.to_owned();
+        crate::clock::blocking(move |b| front_in(b, &dir))
+            .await
+            .unwrap()
+    }
+
     /// A plan of TASKS (`TaskWrite`s as JSON), written as the user; its id.
     async fn written(f: &Front, tasks: Value) -> String {
         let p: WriteParams = serde_json::from_value(json!({"title": "P", "tasks": tasks})).unwrap();
@@ -333,7 +361,7 @@ pub(crate) mod tests {
     fn a_graph_task_keeps_its_role_profile_and_body() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front_in(dir.path());
+            let f = front(dir.path()).await;
             let plan = written(
                 &f,
                 json!([{"number": "1", "title": "look", "role": "review", "profile": "opus",
@@ -355,7 +383,7 @@ pub(crate) mod tests {
     fn a_body_comes_first_then_steps() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front_in(dir.path());
+            let f = front(dir.path()).await;
             let plan = written(
             &f,
             json!([{"number": "1", "body": "Do it.", "steps": [{"done": false, "text": "write"}]}]),
@@ -372,7 +400,7 @@ pub(crate) mod tests {
     fn a_task_without_them_reads_as_before() {
         saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front_in(dir.path());
+        let f = front(dir.path()).await;
         let plan = written(
             &f,
             json!([{"number": "1", "steps": [{"done": true, "text": "write"}], "interfaces": "fn a()"}]),
@@ -412,7 +440,7 @@ pub(crate) mod tests {
     fn an_agent_reaches_its_own_projects_plans_only() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord(dir.path()).await;
             db.write(meta(), move |tx| {
                 project_entity(tx, "project:a")?;
                 project_entity(tx, "project:b")?;
@@ -491,7 +519,7 @@ pub(crate) mod tests {
     fn an_agent_reaches_its_own_jobs_tasks_only() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord(dir.path()).await;
             db.write(meta(), move |tx| {
                 let mut task = |id: &str, job: &str| {
                     entity::create(
@@ -569,7 +597,7 @@ pub(crate) mod tests {
                     .is_err()
             );
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord(dir.path()).await;
             let job = norn::write::jobs::NewJob {
                 id: "J".into(),
                 title: "j".into(),
@@ -624,7 +652,7 @@ pub(crate) mod tests {
         let b = conclusion_block(msg).unwrap();
         assert_eq!((b.kind.as_str(), b.sources.len()), ("finding", 2));
         let dir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = coord(dir.path()).await;
         let job = norn::write::jobs::NewJob {
             id: "J".into(),
             title: "j".into(),
@@ -698,35 +726,42 @@ pub(crate) mod tests {
     /// A repo with a decision (d1..d4 as `decision:N`) implemented by each commit, in order: c1 changes line 3, c2
     /// lines 3 and 4, c3 line 4, c4 line 9.
     async fn chain() -> (tempfile::TempDir, tempfile::TempDir, CoordDb, Vec<String>) {
-        let d = repo();
-        commit(d.path(), "a.txt", &lines(10), "base");
-        let text = |edits: &[(&str, &str)]| {
-            edits
-                .iter()
-                .fold(lines(10), |t, (from, to)| t.replace(from, to))
-        };
-        let c1 = commit(d.path(), "a.txt", &text(&[("line 3", "A3")]), "c1");
-        let c2 = commit(
-            d.path(),
-            "a.txt",
-            &text(&[("line 3", "B3"), ("line 4", "B4")]),
-            "c2",
-        );
-        let c3 = commit(
-            d.path(),
-            "a.txt",
-            &text(&[("line 3", "B3"), ("line 4", "C4")]),
-            "c3",
-        );
-        let c4 = commit(
-            d.path(),
-            "a.txt",
-            &text(&[("line 3", "B3"), ("line 4", "C4"), ("line 9", "N9")]),
-            "c4",
-        );
-        let shas = vec![c1, c2, c3, c4];
+        let (d, shas) = crate::clock::blocking(|b| {
+            let d = repo(b);
+            commit(b, d.path(), "a.txt", &lines(10), "base");
+            let text = |edits: &[(&str, &str)]| {
+                edits
+                    .iter()
+                    .fold(lines(10), |t, (from, to)| t.replace(from, to))
+            };
+            let c1 = commit(b, d.path(), "a.txt", &text(&[("line 3", "A3")]), "c1");
+            let c2 = commit(
+                b,
+                d.path(),
+                "a.txt",
+                &text(&[("line 3", "B3"), ("line 4", "B4")]),
+                "c2",
+            );
+            let c3 = commit(
+                b,
+                d.path(),
+                "a.txt",
+                &text(&[("line 3", "B3"), ("line 4", "C4")]),
+                "c3",
+            );
+            let c4 = commit(
+                b,
+                d.path(),
+                "a.txt",
+                &text(&[("line 3", "B3"), ("line 4", "C4"), ("line 9", "N9")]),
+                "c4",
+            );
+            (d, vec![c1, c2, c3, c4])
+        })
+        .await
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = coord(dir.path()).await;
         let (repo_dir, s2) = (d.path().to_path_buf(), shas.clone());
         db.write(meta(), move |tx| {
             for (i, sha) in s2.iter().enumerate() {
@@ -800,14 +835,19 @@ pub(crate) mod tests {
     #[test]
     fn plain_session_commits_are_linked() {
         saman::Executor::new(2).unwrap().block_on(async move {
-        let d = repo();
-        let base = commit(d.path(), "a.txt", "x\n", "base");
-        let first = commit(d.path(), "a.txt", "y\n", "first");
+        let (d, base, first) = crate::clock::blocking(|b| {
+            let d = repo(b);
+            let base = commit(b, d.path(), "a.txt", "x\n", "base");
+            let first = commit(b, d.path(), "a.txt", "y\n", "first");
+            (d, base, first)
+        })
+        .await
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = coord(dir.path()).await;
         let repo_dir = d.path().to_path_buf();
         let b2 = base.clone();
-        let (found_base, linked) = db
+        let found_base = db
             .write(meta(), move |tx| {
                 // two steps of a chat session (no job task): the earlier one saw the tree at BASE
                 for head in [Some(b2.as_str()), Some("not-a-commit"), None] {
@@ -860,8 +900,20 @@ pub(crate) mod tests {
                         ..Changes::default()
                     },
                 )?;
-                let base = session_base(tx.sql(), "s1")?;
-                let commits = commits_since(&repo_dir, base.as_deref().unwrap_or("HEAD"));
+                Ok(session_base(tx.sql(), "s1")?)
+            })
+            .await
+            .unwrap();
+        // git runs outside the store's closure
+        let (at, since) = (
+            repo_dir.clone(),
+            found_base.clone().unwrap_or_else(|| "HEAD".into()),
+        );
+        let commits = crate::clock::blocking(move |b| commits_since(b, &at, &since))
+            .await
+            .unwrap();
+        let linked = db
+            .write(meta(), move |tx| {
                 link_commits_in(tx, "s1", &repo_dir, &commits)?;
                 let mut st = tx.sql().prepare(
                     "select d.title from link l join entity d on d.n = l.dst join entity c on c.n = l.src \
@@ -870,7 +922,7 @@ pub(crate) mod tests {
                 let linked: Vec<String> = st
                     .query_map([SENTINEL], |r| r.get(0))?
                     .collect::<Result<_, _>>()?;
-                Ok((base, linked))
+                Ok(linked)
             })
             .await
             .unwrap();
@@ -921,7 +973,7 @@ pub(crate) mod tests {
     fn a_plan_tasks_status_is_the_trackers_and_superseded_needs_its_link() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord(dir.path()).await;
             db.write(meta(), move |tx| {
                 let first = WriteParams {
                     plan: None,

@@ -25,9 +25,9 @@ fn who(r: Role) -> Who {
     }
 }
 
-fn db(b: &saman::Blocking) -> (tempfile::TempDir, CoordDb) {
+async fn db() -> (tempfile::TempDir, CoordDb) {
     let dir = tempfile::tempdir().unwrap();
-    let db = CoordDb::spawn(b, dir.path().join("work.db"));
+    let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
     (dir, db)
 }
 
@@ -46,7 +46,7 @@ fn ask_commit(preset: &str, verdict: &str) -> Value {
 #[test]
 fn ask_makes_one_card_with_facts_only() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
         let (a, b, n, data, title) = db
@@ -99,7 +99,7 @@ fn ask_makes_one_card_with_facts_only() {
 #[test]
 fn a_preset_switch_applies_from_the_next_action() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "cautious"})).unwrap();
         let g2 = g.clone();
@@ -136,7 +136,7 @@ fn a_preset_switch_applies_from_the_next_action() {
 #[test]
 fn recheck_after_switch_to_balanced_refuses() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
         let g2 = g.clone();
@@ -164,7 +164,7 @@ fn recheck_after_switch_to_balanced_refuses() {
 #[test]
 fn delegate_refuses_wider() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         let wide = effective(&[&preset(Preset::Autonomous)], &who(Role::Manager));
         let same = effective(&[&preset(Preset::Balanced)], &who(Role::Manager));
@@ -185,7 +185,7 @@ fn delegate_refuses_wider() {
 
 /// Worker session W1's verdict on A after a manager (all its own cells) delegated to it, under SETTING.
 async fn delegated_verdict(setting: Value, a: Action) -> Verdict {
-    let (_d, db) = db();
+    let (_d, db) = db().await;
     let g = MatrixGate::default();
     g.apply_setting(&json!({"preset": "balanced"})).unwrap();
     let g2 = g.clone();
@@ -221,7 +221,7 @@ fn a_delegation_never_widens_the_workers_own_cells() {
             Verdict::Never
         );
         // a provider's Never binds a delegated worker of that provider too
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced", "cells": [
         {"action": "commit", "column": {"provider": "p1"}, "verdict": "never"}]}))
@@ -259,7 +259,7 @@ fn tightening_the_manager_reaches_its_workers() {
         );
         // and the away preset reaches them as well (Cautious asks for a worker's machines, Balanced allows them)
         let away = json!({"preset": "balanced", "time": [{"when": "away", "preset": "cautious"}]});
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&away).unwrap();
         let g2 = g.clone();
@@ -291,7 +291,7 @@ fn tightening_the_manager_reaches_its_workers() {
 #[test]
 fn a_delegation_allows_what_both_allow_without_a_card() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced"})).unwrap();
         let r = db
@@ -315,7 +315,7 @@ fn a_delegation_allows_what_both_allow_without_a_card() {
 #[test]
 fn plan_override_only_by_the_user() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         let mk = |class: Class, id: &'static str| {
             db.write(meta(class), move |tx| {
@@ -362,7 +362,7 @@ fn plan_override_only_by_the_user() {
 #[test]
 fn an_override_counts_by_the_writer_of_its_own_field() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         let never = json!([{"action": "commit", "column": {"role": "worker"}, "verdict": "never"}]);
         let mk = |class: Class, id: &'static str, kind: &'static str, data: Value| {
@@ -456,14 +456,7 @@ fn an_override_counts_by_the_writer_of_its_own_field() {
 // The gate's seams the tests above reach only through the hub: the session's scope, the front's settings, the
 // editors' event, the written card's time, the reasons and titles a card or a refusal shows.
 
-fn front(b: &saman::Blocking, dir: &std::path::Path) -> Front {
-    Front::new(
-        runstav::proof::Cap::generate().unwrap(),
-        dir.join("hub-x.sock"),
-        crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        CoordDb::spawn(b, dir.join("work.db")),
-    )
-}
+use crate::runner::graph_plan_tests::front;
 
 async fn set_matrix(f: &Front, v: Value) {
     f.settings
@@ -564,7 +557,7 @@ fn the_time_presets_follow_the_local_minute_of_the_clock() {
 #[test]
 fn a_card_title_names_the_path_or_the_diff_when_there_is_no_command() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
         let hash = "ab".repeat(32);
@@ -602,7 +595,7 @@ fn a_card_title_names_the_path_or_the_diff_when_there_is_no_command() {
 #[test]
 fn a_refusal_says_why_and_an_allowance_says_nothing() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         let (never, allowed, over) = db
             .read(move |c| {
@@ -634,7 +627,7 @@ fn a_refusal_says_why_and_an_allowance_says_nothing() {
 #[test]
 fn a_declined_card_refuses_and_an_open_one_follows_the_matrix_now() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
         let g2 = g.clone();
@@ -691,7 +684,7 @@ fn a_dropped_delegation_is_gone() {
 #[test]
 fn a_workers_manager_binds_it_in_the_managers_project_and_plan() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         never_override(&db, "project:q", "project", &[("commit", "manager")]).await;
         never_override(&db, "plan:p", "plan", &[("code.edit", "manager")]).await;
         let g = MatrixGate::default();
@@ -742,7 +735,7 @@ fn a_workers_manager_binds_it_in_the_managers_project_and_plan() {
 #[test]
 fn the_view_shows_the_project_and_the_plan_overrides() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         never_override(&db, "project:q", "project", &[("commit", "manager")]).await;
         never_override(&db, "plan:p", "plan", &[("code.edit", "manager")]).await;
         let g = MatrixGate::default();
@@ -764,7 +757,7 @@ fn the_view_shows_the_project_and_the_plan_overrides() {
 #[test]
 fn matrix_get_lists_the_outside_caps_from_the_gates_constants() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         let p: GetParams = serde_json::from_value(json!({})).unwrap();
         let v = db.read(move |c| Ok(g.view(c, &p, 1.0))).await.unwrap();
@@ -787,7 +780,7 @@ fn matrix_get_lists_the_outside_caps_from_the_gates_constants() {
 #[test]
 fn a_new_outside_never_action_appears_in_matrix_get() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         let p: GetParams = serde_json::from_value(json!({})).unwrap();
         let v = db.read(move |c| Ok(g.view(c, &p, 1.0))).await.unwrap();
@@ -818,7 +811,7 @@ fn a_new_outside_never_action_appears_in_matrix_get() {
 fn the_gate_reads_the_front_settings_and_announces_a_new_card() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         set_matrix(&f, ask_commit("cautious", "ask")).await;
         // refresh and refresh_from take the setting the front holds
         let (a, b) = (MatrixGate::default(), MatrixGate::default());
@@ -883,7 +876,7 @@ fn the_gate_reads_the_front_settings_and_announces_a_new_card() {
 fn presence_sets_the_away_flag_and_answers_it() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         f.core
             .matrix
             .apply_setting(
@@ -911,7 +904,7 @@ fn presence_sets_the_away_flag_and_answers_it() {
 fn the_gate_reads_the_real_clock_for_the_time_presets() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         // a window around the real local minute (wide enough that a minute boundary cannot flip it, wrapping at midnight)
         let real = skuld::host_now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -995,7 +988,7 @@ fn a_retry_after_session_yes_makes_no_card() {
     saman::block_on_current(async move {
         // Balanced asks a chat for `browser`: the first try makes card 1; the user's session yes is a grant, and the
         // retry is allowed with no second card; another session still asks
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced"})).unwrap();
         let g1 = g.clone();
@@ -1059,7 +1052,7 @@ fn a_retry_after_session_yes_makes_no_card() {
 #[test]
 fn plan_grant_covers_every_session_of_the_plan() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         user_plan(&db, "plan:p1").await;
         user_plan(&db, "plan:p2").await;
         db.write(meta(Class::User), |tx| {
@@ -1103,7 +1096,7 @@ fn plan_grant_covers_every_session_of_the_plan() {
 fn never_ignores_grants() {
     saman::block_on_current(async move {
         // a live session grant, then the user's switch to Never for the row: the gate and the recheck refuse
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced"})).unwrap();
         let g1 = g.clone();
@@ -1169,7 +1162,7 @@ fn never_ignores_grants() {
 #[test]
 fn web_once_covers_only_its_host() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let at = db
             .write(meta(Class::User), |tx| {
                 let at = tx.at();
@@ -1249,7 +1242,7 @@ fn web_once_covers_only_its_host() {
 
 /// The card of A for session s1 (in PLAN) with FACTS, asked of a chat under Balanced: its title and data.
 async fn browser_card(a: Action, plan: Option<&'static str>, facts: Value) -> (String, Value) {
-    let (_d, db) = db();
+    let (_d, db) = db().await;
     let g = MatrixGate::default();
     g.apply_setting(&json!({"preset": "balanced"})).unwrap();
     db.write(meta(Class::System), move |tx| {
@@ -1301,7 +1294,7 @@ fn a_browser_card_lists_its_scopes_and_says_what_it_opens() {
         assert_eq!(d["body"], WEB_BODY);
         // the other rows' cards are as they were: no choices
         let (_, d) = {
-            let (_d, db) = db();
+            let (_d, db) = db().await;
             let g = MatrixGate::default();
             g.apply_setting(&ask_commit("cautious", "ask")).unwrap();
             db.write(meta(Class::System), move |tx| {
@@ -1414,7 +1407,7 @@ fn a_private_card_offers_widths_for_a_lan_or_ula_literal_only() {
 fn recheck_follows_the_grant_a_browser_card_wrote() {
     saman::block_on_current(async move {
         // a width's yes allows while its grant lives; a once's yes ends with its window
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced"})).unwrap();
         let g1 = g.clone();
@@ -1545,7 +1538,7 @@ async fn gate_of(db: &CoordDb, g: &MatrixGate, who: Who, a: Action, ctx: ActionC
 #[test]
 fn an_unbound_outside_agent_gets_nothing_even_with_an_allow_cell() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&every_row(json!({"agent": "ext:claude"}), "allow"))
             .unwrap();
@@ -1581,7 +1574,7 @@ fn count_cards(c: &urdr::Connection) -> i64 {
 #[test]
 fn a_bound_worker_outside_agent_follows_the_worker_column() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced"})).unwrap();
         let w = || outside(Some(Role::Worker));
@@ -1632,7 +1625,7 @@ fn a_bound_worker_outside_agent_follows_the_worker_column() {
 #[test]
 fn an_outside_agent_never_accepts() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         let mut cells = Vec::new();
         for a in [Action::StreamAccept, Action::AcceptLevelChange] {
@@ -1685,7 +1678,7 @@ fn an_outside_agent_never_accepts() {
 #[test]
 fn the_agent_column_only_tightens() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced", "cells": [
         {"action": "graph.change", "column": {"agent": "ext:claude"}, "verdict": "never"},
@@ -1703,7 +1696,7 @@ fn the_agent_column_only_tightens() {
 #[test]
 fn a_project_layer_narrows_an_outside_agent() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced"})).unwrap();
         db.write(meta(Class::User), |tx| {
@@ -1751,7 +1744,7 @@ fn a_project_layer_narrows_an_outside_agent() {
 #[test]
 fn recheck_keeps_the_outside_cap() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced"})).unwrap();
         let card = match gate_of(
@@ -1792,7 +1785,7 @@ fn recheck_keeps_the_outside_cap() {
 #[test]
 fn a_delegation_never_reaches_an_outside_agent() {
     saman::block_on_current(async move {
-        let (_d, db) = db();
+        let (_d, db) = db().await;
         let g = MatrixGate::default();
         g.apply_setting(&json!({"preset": "balanced"})).unwrap();
         g.set_delegated(EXT, Delegation::default());

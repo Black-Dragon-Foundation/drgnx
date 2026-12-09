@@ -147,24 +147,24 @@ async fn tree_rows(s: &CodeStore, t: hrafn::TreeId) -> BTreeMap<String, Option<S
         .unwrap()
 }
 
-fn open(path: &Path) -> CodeStore {
-    CodeStore::open(path).unwrap()
+fn open(b: &saman::Blocking, path: &Path) -> CodeStore {
+    CodeStore::open(b, path).unwrap()
 }
 
 /// The hub ends and opens again: S is shut down (its thread ended, its connections closed, on a blocking thread as a
 /// worker must not wait for it), then the file is opened. A plain drop leaves the old connection open for a moment, and
 /// the open then meets it (`database is locked`) when the machine is loaded.
 async fn reopen(s: CodeStore, path: &Path) -> CodeStore {
-    saman::spawn_blocking("search-state-test", move || s.shutdown())
+    saman::spawn_blocking("search-state-test", move |_b| s.shutdown())
         .await
         .unwrap();
-    open(path)
+    open(b, path)
 }
 
 async fn run(events: Vec<Ev>) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
-    let mut s = open(&db);
+    let mut s = open(b, &db);
     let mut m = Model {
         tree: BTreeMap::new(),
         next: 0,
@@ -314,7 +314,7 @@ fn of(snap: &hrafn::Snapshot) -> BTreeMap<String, String> {
 async fn run_snapshots(events: Vec<Sev>) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
-    let mut s = open(&db);
+    let mut s = open(b, &db);
     let mut m = Model {
         tree: BTreeMap::new(),
         next: 0,

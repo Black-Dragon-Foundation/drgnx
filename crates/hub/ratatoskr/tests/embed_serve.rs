@@ -91,7 +91,7 @@ impl Machine {
     /// Serving on 127.0.0.1: PLAIN or TLS, NO_EMBED or not. The cache holds one chunk vector, under `chunk_key("held")`.
     async fn start(plain: bool, no_embed: bool) -> Machine {
         let dir = tempfile::tempdir().unwrap();
-        let tei_server = Server::start(dir.path());
+        let tei_server = Server::start(b, dir.path());
         let g = gate(
             dir.path(),
             json!([tei(&format!("http://127.0.0.1:{}", tei_server.port))]),
@@ -177,9 +177,9 @@ impl Machine {
         )
     }
 
-    fn texts_tei_saw(&self) -> Vec<String> {
+    fn texts_tei_saw(&self, b2: &saman::Blocking) -> Vec<String> {
         self.tei
-            .embeds()
+            .embeds(b2)
             .iter()
             .flat_map(|(_, b)| b["inputs"].as_array().cloned().unwrap_or_default())
             .map(|t| t.as_str().unwrap_or_default().to_owned())
@@ -215,7 +215,7 @@ fn info_lists_fingerprints() {
 /// answer, and nothing reaches the embedder.
 #[test]
 fn lookup_never_needs_text() {
-    saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
     let m = Machine::start(true, false).await;
     let (held, lacking) = (hrafn::chunk_key("held"), hrafn::chunk_key("not here"));
     let (status, a) = m
@@ -239,15 +239,15 @@ fn lookup_never_needs_text() {
         m.cache.get(KeyKind::Chunk, &[held]).await.unwrap()[0],
         "moved unchanged"
     );
-    assert!(m.texts_tei_saw().is_empty(), "a lookup embedded something");
-})
+    assert!(m.texts_tei_saw(b).is_empty(), "a lookup embedded something");
+})).unwrap()
 }
 
 /// Pattern C (§12 security). An item whose key is not its text's is refused with 422 and the key, and nothing of the
 /// request is embedded or written; a request whose keys are right is embedded and kept.
 #[test]
 fn embed_key_mismatch_is_refused() {
-    saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
     let m = Machine::start(true, false).await;
     let (a, lie) = (
         hrafn::chunk_key("alpha"),
@@ -264,9 +264,9 @@ fn embed_key_mismatch_is_refused() {
         json!({"error": "key-mismatch", "key": key_hex(&lie)})
     );
     assert!(
-        m.texts_tei_saw().is_empty(),
+        m.texts_tei_saw(b).is_empty(),
         "embedded: {:?}",
-        m.texts_tei_saw()
+        m.texts_tei_saw(b)
     );
     assert_eq!(
         m.cache.has(KeyKind::Chunk, &[a, lie]).await.unwrap(),
@@ -289,7 +289,7 @@ fn embed_key_mismatch_is_refused() {
         [true],
         "added to the cache"
     );
-})
+})).unwrap()
 }
 
 /// Pattern C. No token and a wrong token are both 401, on every path.
@@ -422,14 +422,14 @@ fn new_token_revokes_old() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let m = Machine::start(true, false).await;
         let kept = m.state.path().join("embed-serve/token.sha256");
-        let at_rest = eitri::fs::read_to_string(&kept).unwrap();
+        let at_rest = eitri::fs::read_to_string_async(&kept).await.unwrap();
         assert!(!at_rest.contains(&m.token), "the token itself is kept");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let new = m.running().new_token().unwrap();
+        let new = m.running().new_token_async().await.unwrap();
         assert_ne!(new, m.token);
         assert_eq!(
             m.call("GET", "/v1/info", Some(&m.token), None).await.0,
@@ -447,7 +447,7 @@ fn new_token_revokes_old() {
 /// Pattern C. `--no-embed`: `/v1/info` says so and `/v1/embed` is refused; lookups still answer.
 #[test]
 fn no_embed_flag_refuses_embed() {
-    saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
     let m = Machine::start(true, true).await;
     let (_, info) = m.call("GET", "/v1/info", Some(&m.token), None).await;
     assert_eq!(info["embed"], false, "{info}");
@@ -458,7 +458,7 @@ fn no_embed_flag_refuses_embed() {
         .await;
     assert_eq!(status, 403, "{answer}");
     assert_eq!(answer["error"], "no-embed");
-    assert!(m.texts_tei_saw().is_empty());
+    assert!(m.texts_tei_saw(b).is_empty());
     let lookup = json!({"fingerprint": m.id.fp.hex(), "kind": "chunk", "keys": [key_hex(&hrafn::chunk_key("held"))]});
     assert_eq!(
         m.call("POST", "/v1/lookup", Some(&m.token), Some(lookup))
@@ -466,7 +466,7 @@ fn no_embed_flag_refuses_embed() {
             .0,
         200
     );
-})
+})).unwrap()
 }
 
 // ---- Task 23: the client source `vectors` against the server
@@ -502,81 +502,87 @@ fn items(texts: &[&str]) -> Vec<Item> {
 /// stay missing, and no text reaches it (nor its embedder).
 #[test]
 fn untrusted_remote_gets_lookups_only() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let m = Machine::start(true, false).await;
-        let remote = client(&m, false, Arc::default());
-        assert_eq!(
-            (remote.kind(), remote.may_send_text()),
-            (SourceKind::Lookup, false)
-        );
-        let id = remote.probe().await.unwrap();
-        assert_eq!(id.fp, m.id.fp, "its identity is the served fingerprint");
-        let here = tempfile::tempdir().unwrap();
-        let cache = Caches::shared(here.path()).get(&id).await.unwrap();
-        let mut chain = SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>]);
-        let out = chain.fill(&cache, &items(&["held", "missing"]), t0()).await;
-        assert_eq!(
-            out,
-            FillOutcome::Filled {
-                n: 1,
-                from: "desk".into()
-            }
-        );
-        assert_eq!(
-            cache
-                .has(
-                    KeyKind::Chunk,
-                    &[hrafn::chunk_key("held"), hrafn::chunk_key("missing")]
-                )
-                .await
-                .unwrap(),
-            [true, false]
-        );
-        assert!(
-            m.texts_tei_saw().is_empty(),
-            "text reached the remote: {:?}",
-            m.texts_tei_saw()
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let m = Machine::start(true, false).await;
+            let remote = client(&m, false, Arc::default());
+            assert_eq!(
+                (remote.kind(), remote.may_send_text()),
+                (SourceKind::Lookup, false)
+            );
+            let id = remote.probe().await.unwrap();
+            assert_eq!(id.fp, m.id.fp, "its identity is the served fingerprint");
+            let here = tempfile::tempdir().unwrap();
+            let cache = Caches::shared(here.path()).get(&id).await.unwrap();
+            let mut chain = SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>]);
+            let out = chain.fill(&cache, &items(&["held", "missing"]), t0()).await;
+            assert_eq!(
+                out,
+                FillOutcome::Filled {
+                    n: 1,
+                    from: "desk".into()
+                }
+            );
+            assert_eq!(
+                cache
+                    .has(
+                        KeyKind::Chunk,
+                        &[hrafn::chunk_key("held"), hrafn::chunk_key("missing")]
+                    )
+                    .await
+                    .unwrap(),
+                [true, false]
+            );
+            assert!(
+                m.texts_tei_saw(b).is_empty(),
+                "text reached the remote: {:?}",
+                m.texts_tei_saw(b)
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. A trusted remote is asked for the keys first, then the ones it lacks go to it as texts.
 #[test]
 fn trusted_remote_gets_text_after_lookup_misses() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let m = Machine::start(true, false).await;
-        let remote = client(&m, true, Arc::default());
-        assert_eq!(
-            (remote.kind(), remote.may_send_text()),
-            (SourceKind::Embed, true)
-        );
-        let id = remote.probe().await.unwrap();
-        let here = tempfile::tempdir().unwrap();
-        let cache = Caches::shared(here.path()).get(&id).await.unwrap();
-        let mut chain = SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>]);
-        let out = chain
-            .fill(&cache, &items(&["held", "fresh one"]), t0())
-            .await;
-        assert_eq!(
-            out,
-            FillOutcome::Filled {
-                n: 2,
-                from: "desk".into()
-            }
-        );
-        assert_eq!(
-            m.texts_tei_saw(),
-            ["fresh one"],
-            "only the miss went as text"
-        );
-        assert_eq!(
-            cache
-                .has(KeyKind::Chunk, &[hrafn::chunk_key("fresh one")])
-                .await
-                .unwrap(),
-            [true]
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let m = Machine::start(true, false).await;
+            let remote = client(&m, true, Arc::default());
+            assert_eq!(
+                (remote.kind(), remote.may_send_text()),
+                (SourceKind::Embed, true)
+            );
+            let id = remote.probe().await.unwrap();
+            let here = tempfile::tempdir().unwrap();
+            let cache = Caches::shared(here.path()).get(&id).await.unwrap();
+            let mut chain = SourceChain::new(id.fp, vec![remote.clone() as Arc<dyn Source>]);
+            let out = chain
+                .fill(&cache, &items(&["held", "fresh one"]), t0())
+                .await;
+            assert_eq!(
+                out,
+                FillOutcome::Filled {
+                    n: 2,
+                    from: "desk".into()
+                }
+            );
+            assert_eq!(
+                m.texts_tei_saw(b),
+                ["fresh one"],
+                "only the miss went as text"
+            );
+            assert_eq!(
+                cache
+                    .has(KeyKind::Chunk, &[hrafn::chunk_key("fresh one")])
+                    .await
+                    .unwrap(),
+                [true]
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. TLS: the certificate is pinned at the first answer; a server with another certificate under the same

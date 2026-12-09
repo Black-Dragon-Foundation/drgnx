@@ -56,7 +56,7 @@ mod tools {
         async fn with_closes(source: Option<norn::tracker::CloseSource>) -> World {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            let db = CoordDb::spawn(&file);
+            let db = CoordDb::spawn(b, &file);
             // the writer makes the file at its first request
             db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
                 .await

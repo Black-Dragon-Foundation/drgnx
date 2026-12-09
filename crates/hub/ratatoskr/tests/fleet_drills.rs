@@ -105,17 +105,17 @@ fn ssh_config() -> String {
     format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap())
 }
 
-fn ssh(runner: &str, script: &str) -> ratatoskr::proc::Output {
+fn ssh(b: &saman::Blocking, runner: &str, script: &str) -> ratatoskr::proc::Output {
     ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
-        .output()
+        .output(b)
         .expect("ssh")
 }
 
 /// SCRIPT's stdout on RUNNER, over a connection of its own; panics when it fails.
-fn sh_bytes(runner: &str, script: &str) -> Vec<u8> {
-    let out = ssh(runner, script);
+fn sh_bytes(b: &saman::Blocking, runner: &str, script: &str) -> Vec<u8> {
+    let out = ssh(b, runner, script);
     assert!(
         out.status.success(),
         "{runner}: {script}: {}",
@@ -124,8 +124,8 @@ fn sh_bytes(runner: &str, script: &str) -> Vec<u8> {
     out.stdout
 }
 
-fn sh(runner: &str, script: &str) -> String {
-    String::from_utf8_lossy(&sh_bytes(runner, script))
+fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
+    String::from_utf8_lossy(&sh_bytes(b, runner, script))
         .trim()
         .to_string()
 }
@@ -157,14 +157,14 @@ struct UserConfig {
 
 impl UserConfig {
     /// A home under DIR whose known hosts are KNOWN_HOSTS, a copy of the fleet's.
-    fn new(dir: &Path, known_hosts: &Path) -> UserConfig {
+    fn new(b: &saman::Blocking, dir: &Path, known_hosts: &Path) -> UserConfig {
         let fleet_home = std::env::var(stig::HOME_VAR).unwrap();
         let home = PathBuf::from(&fleet_home);
         assert!(
             Path::new("/run/.containerenv").exists() && fleet_home.contains("/fleet/"),
             "the drills run only in a fleet's harness container (fleet.sh test)"
         );
-        let base = eitri::fs::read_to_string(home.join(".ssh/config")).unwrap();
+        let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
         std::fs::copy(home.join(".ssh/known_hosts"), known_hosts).unwrap();
         let ssh = dir.join("home/.ssh");
         std::fs::create_dir_all(&ssh).unwrap();
@@ -175,7 +175,7 @@ impl UserConfig {
                 known_hosts.display()
             ));
         }
-        eitri::fs::write(ssh.join("config"), format!("{text}{base}")).unwrap();
+        eitri::fs::write(b, ssh.join("config"), format!("{text}{base}")).unwrap();
         // SAFETY: the rows run one at a time (--test-threads=1) and set HOME before any task or child reads it
         unsafe { std::env::set_var(stig::HOME_VAR, dir.join("home")) };
         UserConfig { fleet_home }
@@ -191,7 +191,7 @@ impl Drop for UserConfig {
 
 /// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir`, `drgnx-key` and relay sidecar as bundle `test`,
 /// and the quiet machine.
-fn root(runner: &str, name: &str) -> String {
+fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     for b in ["sleipnir", "drgnx-key", PX] {
@@ -200,9 +200,10 @@ fn root(runner: &str, name: &str) -> String {
             "fleet.sh test puts {b} in the share"
         );
     }
-    let home = sh(runner, "echo $HOME");
+    let home = sh(b2, runner, "echo $HOME");
     let root = format!("{home}/{name}");
     sh(
+        b2,
         runner,
         &format!(
             "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir /fleet/share/drgnx-key \
@@ -213,8 +214,9 @@ fn root(runner: &str, name: &str) -> String {
 }
 
 /// The fake runner's base image, by digest.
-fn image(runner: &str) -> String {
+fn image(b: &saman::Blocking, runner: &str) -> String {
     let d = sh(
+        b,
         runner,
         "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
     );
@@ -262,11 +264,11 @@ struct Drill {
 
 impl Drill {
     /// A hub named NAME (its prefix and id) on RUNNER, whose `serve` runs with PROFILE.
-    fn new(name: &str, runner: &str, profile: &'static str) -> Drill {
+    fn new(b: &saman::Blocking, name: &str, runner: &str, profile: &'static str) -> Drill {
         let dir = tempfile::tempdir().unwrap();
-        let user = UserConfig::new(dir.path(), &dir.path().join("known_hosts"));
-        let root = root(runner, &format!("dr-{name}"));
-        let img = image(runner);
+        let user = UserConfig::new(b, dir.path(), &dir.path().join("known_hosts"));
+        let root = root(b, runner, &format!("dr-{name}"));
+        let img = image(b, runner);
         for d in ["exec", "run", "hub"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
@@ -443,7 +445,7 @@ impl Drill {
         if !self.sends_trees {
             return f(q);
         }
-        saman::spawn_thread("drill-queue", move || f(q))
+        saman::spawn_thread("drill-queue", move |_b| f(q))
             .expect("a thread for the queue")
             .join()
             .expect("the queue's thread")
@@ -567,8 +569,9 @@ impl Drill {
     }
 
     /// Lets ID's job go on from its FIFO.
-    fn release(&self, id: &str) {
+    fn release(&self, b: &saman::Blocking, id: &str) {
         sh(
+            b,
             &self.runner,
             &format!(
                 "podman exec {}-{id} sh -c 'echo go > /tmp/gate'",
@@ -591,8 +594,9 @@ impl Drill {
     }
 
     /// The runner's own record of ID's attempt ATTEMPT: its nonce.
-    fn runner_nonce(&self, id: &str, attempt: u32) -> String {
+    fn runner_nonce(&self, b: &saman::Blocking, id: &str, attempt: u32) -> String {
         let meta: Value = serde_json::from_str(&sh(
+            b,
             &self.runner,
             &format!("cat {}/jobs/{id}.{attempt}/attempt.json", self.root),
         ))
@@ -644,8 +648,8 @@ impl Drill {
     }
 
     /// The sessions open on each connection to the runner now; the most is kept for the row's end.
-    fn sessions(&mut self) -> usize {
-        let out = sh(&self.runner, &format!("{ST}{SESSIONS}"));
+    fn sessions(&mut self, b: &saman::Blocking) -> usize {
+        let out = sh(b, &self.runner, &format!("{ST}{SESSIONS}"));
         let most = out
             .lines()
             .filter_map(|l| l.split_whitespace().nth(1)?.parse::<usize>().ok())
@@ -656,8 +660,9 @@ impl Drill {
     }
 
     /// The runner's `serve` processes of this row's root, each with the `sshd` process of its connection.
-    fn serve_pids(&self) -> Vec<(u32, u32)> {
+    fn serve_pids(&self, b: &saman::Blocking) -> Vec<(u32, u32)> {
         sh(
+            b,
             &self.runner,
             &format!("{ST}{}", SERVE_PIDS.replace("ROOT", &self.root)),
         )
@@ -670,8 +675,8 @@ impl Drill {
     }
 
     /// The one `serve` of this row, and its connection's `sshd`.
-    fn the_serve(&self) -> (u32, u32) {
-        let p = self.serve_pids();
+    fn the_serve(&self, b: &saman::Blocking) -> (u32, u32) {
+        let p = self.serve_pids(b);
         assert_eq!(p.len(), 1, "one serve of {}: {p:?}", self.root);
         p[0]
     }
@@ -703,9 +708,10 @@ impl Drill {
     }
 
     /// No file under the runner's root or `/tmp` holds the key's VALUE.
-    fn no_key_bytes(&self, value: &str) {
+    fn no_key_bytes(&self, b: &saman::Blocking, value: &str) {
         // a fixed string, so the value is no pattern; grep's status 1 (nothing found) is what the row wants
         let found = sh(
+            b,
             &self.runner,
             &format!(
                 "grep -rlF -- '{value}' {} /tmp 2>/dev/null; true",
@@ -718,7 +724,14 @@ impl Drill {
     /// What every drill asserts at its end, for job ID, whose runner's log was THEIRS: one verdict, the job's own
     /// (`Pass`, from attempt 1, the one placed); nothing else ended; the hub's copy of the log equals the runner's byte
     /// for byte; never more than 3 sessions on a connection; and no strike for the runner.
-    fn the_jobs_own_verdict(&mut self, id: &str, attempt: u32, result: &Value, theirs: &[u8]) {
+    fn the_jobs_own_verdict(
+        &mut self,
+        b2: &saman::Blocking,
+        id: &str,
+        attempt: u32,
+        result: &Value,
+        theirs: &[u8],
+    ) {
         assert_eq!(
             (attempt, &result["verdict"]),
             (1, &json!("Pass")),
@@ -751,7 +764,7 @@ impl Drill {
             theirs.len(),
             tail(theirs)
         );
-        self.sessions();
+        self.sessions(b2);
         assert!(
             (1..=3).contains(&self.sessions_max),
             "sessions on one connection: at most {}",
@@ -771,12 +784,15 @@ impl Drill {
 
 /// Job ID's attempts in the `jobs.db` of the hub folder under DIR (the job store's `attempt` table), read on a
 /// read-only connection of its own.
-fn kept(dir: &Path, id: &str) -> Vec<Kept> {
-    let file = urdr::open_store(&urdr::StoreSpec {
-        path: dir.join("jobs.db"),
-        mode: urdr::Mode::ReadOnly,
-        schema: Some(&jobs_db::SCHEMA),
-    })
+fn kept(b: &saman::Blocking, dir: &Path, id: &str) -> Vec<Kept> {
+    let file = urdr::open_store(
+        b,
+        &urdr::StoreSpec {
+            path: dir.join("jobs.db"),
+            mode: urdr::Mode::ReadOnly,
+            schema: Some(&jobs_db::SCHEMA),
+        },
+    )
     .unwrap();
     let mut st = file
         .prepare(
@@ -832,7 +848,8 @@ mod drill {
                     before[0].join("master").display()
                 ))
                 .args(["-O", "stop", "r1"])
-                .output()
+                .output_async()
+                .await
                 .unwrap();
             assert!(stop.status.success(), "-O stop: {stop:?}");
             // the old master's sessions still carry the link: the runner's next ping comes through it
@@ -1332,16 +1349,19 @@ mod drill {
             d.parked("xhost").await;
             d.sessions();
             let known = d.dir.path().join("known_hosts");
-            let good = eitri::fs::read_to_string(&known).unwrap();
+            let good = eitri::fs::read_to_string_async(&known).await.unwrap();
             let other = d.dir.path().join("other");
             let made = ratatoskr::proc::Command::new("ssh-keygen")
                 .args(["-q", "-t", "ed25519", "-N", ""])
                 .arg("-f")
                 .arg(&other)
-                .status()
+                .status_async()
+                .await
                 .unwrap();
             assert!(made.success());
-            let key = eitri::fs::read_to_string(other.with_extension("pub")).unwrap();
+            let key = eitri::fs::read_to_string_async(other.with_extension("pub"))
+                .await
+                .unwrap();
             let key: Vec<&str> = key.split_whitespace().take(2).collect();
             let changed: String = good
                 .lines()
@@ -1363,7 +1383,7 @@ mod drill {
             }
             // the runner comes back with another host key (here: the hub's known key no longer matches it; this row's own
             // ssh, which shares the known hosts, waits until the key is accepted again)
-            eitri::fs::write(&known, &changed).unwrap();
+            eitri::fs::write_async(&known, &changed).await.unwrap();
             // the hub's dial, as the registry's: refused, and the runner waits for the user
             match d.q.dial(&*d.t, &d.cfg(), d.remote()).await {
                 Err(LinkError::HostKeyChanged) => {}
@@ -1371,7 +1391,7 @@ mod drill {
                 Ok(()) => panic!("a changed host key was accepted"),
             }
             assert_eq!(
-                eitri::fs::read_to_string(&known).unwrap(),
+                eitri::fs::read_to_string_async(&known).await.unwrap(),
                 changed,
                 "never accepted"
             );
@@ -1383,7 +1403,7 @@ mod drill {
             let k = d.kept("xhost").await;
             assert_eq!((k.len(), k[0].state.as_str()), (1, "detached"), "{k:?}");
             // the user logs in and accepts the runner's key
-            eitri::fs::write(&known, &good).unwrap();
+            eitri::fs::write_async(&known, &good).await.unwrap();
             d.relink().await;
             let k = d.kept_as("xhost", "running").await;
             assert_eq!(
@@ -1412,7 +1432,7 @@ mod drill {
             );
         }
         let file = share.join(format!("{word}-linger"));
-        eitri::fs::write(&file, b"").unwrap();
+        eitri::fs::write_async(&file, b"").await.unwrap();
         let want = if word == "enable" { "yes" } else { "no" };
         skuld::wait_until_async(&format!("linger {want} on r1"), WAIT, || {
             let said = sh(
@@ -1657,8 +1677,8 @@ mod net {
     }
 
     /// RUNNER's podman containers, by name.
-    fn names(runner: &str) -> Vec<String> {
-        sh(runner, "podman ps -a --format '{{.Names}}'")
+    fn names(b: &saman::Blocking, runner: &str) -> Vec<String> {
+        sh(b, runner, "podman ps -a --format '{{.Names}}'")
             .lines()
             .map(String::from)
             .collect()
@@ -1798,12 +1818,12 @@ mod artifact_rows {
     }
 
     /// A git tree of FILES the runner can be sent (its origin a bare folder beside it), frozen as a job's inputs.
-    fn tree(dir: &Path, files: &[(&str, &str)]) -> (Frozen, JobTrust) {
+    fn tree(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) -> (Frozen, JobTrust) {
         let git = |args: &[&str]| {
             let out = ratatoskr::proc::Command::new("git")
                 .args(["-C", dir.join("work").to_str().unwrap()])
                 .args(args)
-                .output()
+                .output(b)
                 .expect("git");
             assert!(out.status.success(), "git {args:?}: {:?}", out.stderr);
         };
@@ -1812,7 +1832,7 @@ mod artifact_rows {
             std::fs::create_dir_all(dir.join("work")).unwrap();
             let o = ratatoskr::proc::Command::new("git")
                 .args(["init", "-q", "--bare", origin.to_str().unwrap()])
-                .output()
+                .output(b)
                 .expect("git");
             assert!(o.status.success());
             git(&["init", "-q"]);
@@ -1821,7 +1841,7 @@ mod artifact_rows {
             git(&["remote", "add", "origin", origin.to_str().unwrap()]);
         }
         for (f, text) in files {
-            eitri::fs::write(dir.join("work").join(f), text).unwrap();
+            eitri::fs::write(b, dir.join("work").join(f), text).unwrap();
         }
         git(&["add", "-A"]);
         git(&["commit", "-qm", "c"]);
@@ -1833,6 +1853,7 @@ mod artifact_rows {
             "+refs/heads/*:refs/remotes/origin/*",
         ]);
         let frozen = sync::freeze(
+            b,
             &dir.join("work"),
             &[],
             Visibility::Private,
@@ -1951,11 +1972,12 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn an_image_artifact_is_built_once_and_used_by_id() {
+        saman::entry(|b2| {
         // frozen outside the runtime: the freeze runs its own
         let base = "registry.fedoraproject.org/fedora:45";
         let dir = tempfile::tempdir().unwrap();
         let containerfile = format!("FROM {base}\nRUN echo built-here > /marker\n");
-        let frozen = tree(dir.path(), &[("Containerfile", &containerfile)]);
+        let frozen = tree(b2, dir.path(), &[("Containerfile", &containerfile)]);
         saman::block_on_current(async move {
             let mut d = Drill::new("arti", "r1", "dedicated");
             d.sends_trees = true;
@@ -1989,6 +2011,7 @@ mod artifact_rows {
             assert_eq!(labelled, "1", "one image built for two consumers");
             d.end().await;
         })
+    }).unwrap();
     }
 
     /// [C] A tree whose image inputs changed never runs on the image of the older tree: its key differs, so it is
@@ -1997,6 +2020,7 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn a_tree_whose_image_inputs_changed_never_runs_on_the_registrys_older_image() {
+        saman::entry(|b2| {
         // both trees frozen outside the runtime: the freeze runs its own
         let base = "registry.fedoraproject.org/fedora:45";
         let dir = tempfile::tempdir().unwrap();
@@ -2004,7 +2028,7 @@ mod artifact_rows {
             .into_iter()
             .map(|(marker, k)| {
                 let containerfile = format!("FROM {base}\nRUN echo {marker} > /marker\n");
-                (k, tree(dir.path(), &[("Containerfile", &containerfile)]))
+                (k, tree(b2, dir.path(), &[("Containerfile", &containerfile)]))
             })
             .collect();
         saman::block_on_current(async move {
@@ -2047,6 +2071,7 @@ mod artifact_rows {
             );
             d.end().await;
         })
+    }).unwrap();
     }
 
     /// [C] An image digest the project's allow-list lacks waits `not allowed`, with the command that allows it, and

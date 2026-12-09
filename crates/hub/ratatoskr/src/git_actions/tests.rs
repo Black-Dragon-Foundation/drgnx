@@ -123,21 +123,33 @@ fn branches_local_then_remote() {
 fn commit_answers_the_sha_of_the_commit_it_made() {
     saman::block_on_current(async move {
         let tmp = tempfile::tempdir().unwrap();
-        let r = repo(tmp.path(), "app");
-        sh(&r, "printf 'edited\\n' > a.txt");
+        let at = tmp.path().to_owned();
+        let r = crate::clock::blocking(move |b| {
+            let r = repo(b, &at, "app");
+            sh(b, &r, "printf 'edited\\n' > a.txt");
+            r
+        })
+        .await
+        .unwrap();
         let p: Commit = serde_json::from_value(serde_json::json!({
             "root": r.to_string_lossy(), "message": "edit a", "all": true
         }))
         .unwrap();
         let done = commit_quiet(&r, &p).await.unwrap();
-        let head = run::git(
-            &r,
-            As::Reader,
-            &["rev-parse", "HEAD"],
-            None,
-            Some(LOCAL),
-            None,
-        )
+        let at = r.clone();
+        let head = crate::clock::blocking(move |b| {
+            run::git(
+                b,
+                &at,
+                As::Reader,
+                &["rev-parse", "HEAD"],
+                None,
+                Some(LOCAL),
+                None,
+            )
+        })
+        .await
+        .unwrap()
         .unwrap();
         assert_eq!(done.sha, String::from_utf8_lossy(&head).trim());
     })

@@ -74,7 +74,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(knobs: &[&str]) -> Rig {
+    fn new(b: &saman::Blocking, knobs: &[&str]) -> Rig {
         let dir = TempDir::new().unwrap();
         let (exe, log) = (dir.path().join("llama-server"), dir.path().join("mock.log"));
         let knobs: Vec<String> = knobs
@@ -83,6 +83,7 @@ impl Rig {
             .map(|k| format!("'{k}'"))
             .collect();
         eitri::fs::write(
+            b,
             &exe,
             format!(
                 "#!/bin/sh\nexec '{}' embed --as llama-server --log '{}' --dims {DIMS} {} \"$@\"\n",
@@ -120,8 +121,8 @@ impl Rig {
         LocalEngine::new(self.spec())
     }
 
-    fn lines(&self, key: &str) -> Vec<Value> {
-        eitri::fs::read_to_string(&self.log)
+    fn lines(&self, b: &saman::Blocking, key: &str) -> Vec<Value> {
+        eitri::fs::read_to_string(b, &self.log)
             .unwrap_or_default()
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -130,24 +131,24 @@ impl Rig {
     }
 
     /// Each start's arguments.
-    fn starts(&self) -> Vec<Vec<String>> {
-        self.lines("start")
+    fn starts(&self, b: &saman::Blocking) -> Vec<Vec<String>> {
+        self.lines(b, "start")
             .iter()
             .map(|a| serde_json::from_value(a.clone()).unwrap())
             .collect()
     }
 
     /// Each embeddings request's inputs, in the order they were answered.
-    fn embeds(&self) -> Vec<Vec<String>> {
-        self.lines("embed")
+    fn embeds(&self, b: &saman::Blocking) -> Vec<Vec<String>> {
+        self.lines(b, "embed")
             .iter()
             .map(|a| serde_json::from_value(a.clone()).unwrap())
             .collect()
     }
 
     /// Each embeddings request's inputs, in the order they came.
-    fn arrivals(&self) -> Vec<Vec<String>> {
-        self.lines("arrive")
+    fn arrivals(&self, b: &saman::Blocking) -> Vec<Vec<String>> {
+        self.lines(b, "arrive")
             .iter()
             .map(|a| serde_json::from_value(a.clone()).unwrap())
             .collect()
@@ -165,15 +166,15 @@ fn alive(pid: i32) -> bool {
 #[test]
 fn engine_starts_on_demand_and_exits_idle() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let e = r.engine();
-        assert!(r.starts().is_empty(), "nothing runs before a request");
+        assert!(r.starts(b).is_empty(), "nothing runs before a request");
         assert_eq!(e.pid(), None);
 
         let v = e.embed_docs(&texts(&["a short one", "b"])).await.unwrap();
         assert_eq!(v.len(), 2);
         assert!(v.iter().all(|x| x.len() == DIMS));
-        let starts = r.starts();
+        let starts = r.starts(b);
         assert_eq!(starts.len(), 1, "{starts:?}");
         let args = &starts[0];
         let after = |flag: &str| {
@@ -211,7 +212,7 @@ fn engine_starts_on_demand_and_exits_idle() {
         assert_eq!(e.pid(), None);
 
         e.embed_docs(&texts(&["again"])).await.unwrap();
-        assert_eq!(r.starts().len(), 2, "started again on demand");
+        assert_eq!(r.starts(b).len(), 2, "started again on demand");
         e.close().await;
     });
 }
@@ -222,7 +223,7 @@ fn engine_starts_on_demand_and_exits_idle() {
 #[test]
 fn a_longer_batch_never_starts_the_engine_again() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let mut spec = r.spec();
         spec.record.max_tokens = 4096;
         spec.ubatch = 4096;
@@ -230,7 +231,7 @@ fn a_longer_batch_never_starts_the_engine_again() {
         e.embed_docs(&texts(&["a short one"])).await.unwrap();
         let long = "y".repeat(1500);
         e.embed_docs(&[long]).await.unwrap();
-        let starts = r.starts();
+        let starts = r.starts(b);
         assert_eq!(starts.len(), 1, "one start for both batches: {starts:?}");
         let args = &starts[0];
         let c = args
@@ -250,17 +251,17 @@ fn a_longer_batch_never_starts_the_engine_again() {
 #[test]
 fn a_request_past_the_spec_context_is_split_and_never_starts_past_it() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let mut spec = r.spec();
         spec.record.max_tokens = 4096;
         spec.ubatch = 4096;
         let e = LocalEngine::new(spec);
         let long: Vec<String> = (0..4).map(|i| format!("{i}{}", "z".repeat(3000))).collect();
         assert_eq!(e.embed_docs(&long).await.unwrap().len(), 4);
-        let starts = r.starts();
+        let starts = r.starts(b);
         assert_eq!(starts.len(), 1, "one start: {starts:?}");
         assert_eq!(flag_after(&starts[0], "-c").as_deref(), Some("8192"));
-        let embeds = r.embeds();
+        let embeds = r.embeds(b);
         assert!(
             embeds.len() >= 3,
             "split in batches of the ubatch: {embeds:?}"
@@ -279,7 +280,10 @@ fn a_request_past_the_spec_context_is_split_and_never_starts_past_it() {
 fn a_device_short_of_memory_starts_at_the_batch_context() {
     on_hub_runtime(async {
         // the whole context needs about 1,332 MiB with no model file; 1,536 needs about 570
-        let r = rig_with_devices("  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 1200 MiB free)\n");
+        let r = rig_with_devices(
+            b,
+            "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 1200 MiB free)\n",
+        );
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         spec.record.max_tokens = 4096;
@@ -287,7 +291,7 @@ fn a_device_short_of_memory_starts_at_the_batch_context() {
         let e = LocalEngine::new(spec);
         e.embed_docs(&texts(&["a short one"])).await.unwrap();
         e.embed_docs(&["y".repeat(1500)]).await.unwrap();
-        let starts = r.starts();
+        let starts = r.starts(b);
         let c: Vec<Option<String>> = starts.iter().map(|a| flag_after(a, "-c")).collect();
         assert_eq!(
             c,
@@ -306,7 +310,7 @@ fn a_device_short_of_memory_starts_at_the_batch_context() {
 #[test]
 fn the_physical_batch_is_one_request_not_the_whole_context() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let mut spec = r.spec();
         spec.record.max_tokens = 4096;
         spec.ubatch = 4096;
@@ -315,7 +319,7 @@ fn the_physical_batch_is_one_request_not_the_whole_context() {
         e.embed_docs(&[long.clone(), "a short one".into()])
             .await
             .unwrap();
-        let starts = r.starts();
+        let starts = r.starts(b);
         assert_eq!(starts.len(), 1, "{starts:?}");
         let args = &starts[0];
         assert_eq!(flag_after(args, "-c").as_deref(), Some("8192"), "{args:?}");
@@ -326,9 +330,9 @@ fn the_physical_batch_is_one_request_not_the_whole_context() {
             "the physical batch is 2,048 tokens, not the whole context: {args:?}"
         );
         assert!(
-            r.embeds().iter().any(|b| b.contains(&long)),
+            r.embeds(b).iter().any(|b| b.contains(&long)),
             "the long text was embedded, uncut: {:?}",
-            r.embeds().iter().map(Vec::len).collect::<Vec<_>>()
+            r.embeds(b).iter().map(Vec::len).collect::<Vec<_>>()
         );
         e.close().await;
     });
@@ -342,10 +346,10 @@ fn the_physical_batch_is_one_request_not_the_whole_context() {
 #[test]
 fn a_question_waits_for_at_most_the_one_request_in_flight() {
     on_hub_runtime(async {
-        let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
-        let go = |n: usize| eitri::fs::write(r.dir.path().join(format!("go-{n}")), "").unwrap();
+        let r = Rig::new(b, &["--serial", "--hold-dir", "{dir}"]);
+        let go = |n: usize| eitri::fs::write(b, r.dir.path().join(format!("go-{n}")), "").unwrap();
         let slow_came = || {
-            r.arrivals()
+            r.arrivals(b)
                 .iter()
                 .filter(|b| b[0].starts_with("slow"))
                 .count()
@@ -376,7 +380,7 @@ fn a_question_waits_for_at_most_the_one_request_in_flight() {
             })
         };
         skuld::wait_until("the question came", 30, || {
-            r.arrivals().iter().any(|b| b[0] == question).then_some(())
+            r.arrivals(b).iter().any(|b| b[0] == question).then_some(())
         });
         // the request in flight ends; the next held one never does until the question is answered
         go(1);
@@ -386,7 +390,7 @@ fn a_question_waits_for_at_most_the_one_request_in_flight() {
             || q.is_finished().then_some(()),
         );
         assert_eq!(q.await.unwrap().unwrap().len(), DIMS);
-        let served: Vec<String> = r.embeds().iter().map(|b| b[0].clone()).collect();
+        let served: Vec<String> = r.embeds(b).iter().map(|b| b[0].clone()).collect();
         assert_eq!(served[..2], ["slow a1", question], "{served:?}");
         for n in 2..=4 {
             go(n);
@@ -402,7 +406,7 @@ fn a_question_waits_for_at_most_the_one_request_in_flight() {
 #[test]
 fn a_dropped_document_wait_is_no_longer_counted() {
     on_hub_runtime(async {
-        let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
+        let r = Rig::new(b, &["--serial", "--hold-dir", "{dir}"]);
         let mut spec = r.spec();
         spec.ubatch = 16;
         let e = std::sync::Arc::new(LocalEngine::new(spec));
@@ -412,7 +416,10 @@ fn a_dropped_document_wait_is_no_longer_counted() {
         };
         let a = pass("test:in-flight", ["slow a1"]);
         skuld::wait_until("the first request came", 30, || {
-            r.arrivals().iter().any(|b| b[0] == "slow a1").then_some(())
+            r.arrivals(b)
+                .iter()
+                .any(|b| b[0] == "slow a1")
+                .then_some(())
         });
         let b = pass("test:waiting", ["slow b1"]);
         skuld::wait_until("the second waits for its turn", 30, || {
@@ -421,7 +428,9 @@ fn a_dropped_document_wait_is_no_longer_counted() {
         // stopped: its future is dropped before this returns
         assert!(b.stop().await.is_err(), "it was waiting, not done");
         assert_eq!(e.docs_waiting(), 0, "the dropped wait is not counted");
-        eitri::fs::write(r.dir.path().join("go-1"), "").unwrap();
+        eitri::fs::write_async(r.dir.path().join("go-1"), "")
+            .await
+            .unwrap();
         assert_eq!(a.await.unwrap().unwrap().len(), 1);
         e.close().await;
     });
@@ -444,7 +453,7 @@ fn a_document_request_is_one_physical_batch() {
 #[test]
 fn a_question_behind_a_long_background_request_answers_within_its_wait() {
     on_hub_runtime(async {
-        let r = Rig::new(&["--serial", "--hold-dir", "{dir}"]);
+        let r = Rig::new(b, &["--serial", "--hold-dir", "{dir}"]);
         let mut spec = r.spec();
         spec.ubatch = 16;
         let e = std::sync::Arc::new(LocalEngine::new(spec));
@@ -453,7 +462,10 @@ fn a_question_behind_a_long_background_request_answers_within_its_wait() {
             clock::spawn("test:entity-pass", async move { e.embed_docs(&t).await })
         };
         skuld::wait_until("the background request came", 30, || {
-            r.arrivals().iter().any(|b| b[0] == "slow a1").then_some(())
+            r.arrivals(b)
+                .iter()
+                .any(|b| b[0] == "slow a1")
+                .then_some(())
         });
         let question = "where is the timer";
         let q = {
@@ -463,7 +475,7 @@ fn a_question_behind_a_long_background_request_answers_within_its_wait() {
             })
         };
         skuld::wait_until("the question came", 30, || {
-            r.arrivals().iter().any(|b| b[0] == question).then_some(())
+            r.arrivals(b).iter().any(|b| b[0] == question).then_some(())
         });
         clock::advance(ratatoskr::search::engine::QUESTION_WAIT).await;
         skuld::wait_until("the question answered within its wait", 30, || {
@@ -471,7 +483,9 @@ fn a_question_behind_a_long_background_request_answers_within_its_wait() {
         });
         let why = q.await.unwrap().unwrap_err().0;
         assert!(why.contains("did not answer the question within"), "{why}");
-        eitri::fs::write(r.dir.path().join("go-1"), "").unwrap();
+        eitri::fs::write_async(r.dir.path().join("go-1"), "")
+            .await
+            .unwrap();
         assert_eq!(
             a.await.unwrap().unwrap().len(),
             1,
@@ -489,7 +503,7 @@ fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
+        let r = rig_with_devices(b, ROCM_ONE);
         let looks = Arc::new(AtomicUsize::new(0));
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
@@ -518,7 +532,11 @@ fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
         });
         let why = q.await.unwrap().unwrap_err().0;
         assert!(why.contains("game (pid 9)"), "{why}");
-        assert!(r.embeds().is_empty(), "nothing was sent: {:?}", r.embeds());
+        assert!(
+            r.embeds(b).is_empty(),
+            "nothing was sent: {:?}",
+            r.embeds(b)
+        );
         assert_eq!(
             looks.load(Ordering::SeqCst),
             looked,
@@ -537,7 +555,7 @@ fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
 #[test]
 fn keep_warm_always_keeps_the_engine_past_idle() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let mut spec = r.spec();
         spec.keep_warm = KeepWarm::Always;
         let e = LocalEngine::new(spec);
@@ -547,7 +565,7 @@ fn keep_warm_always_keeps_the_engine_past_idle() {
         assert!(alive(pid), "still up after three idle times");
         assert_eq!(e.pid(), Some(pid));
         e.embed_docs(&texts(&["b"])).await.unwrap();
-        assert_eq!(r.starts().len(), 1, "no second start");
+        assert_eq!(r.starts(b).len(), 1, "no second start");
         e.close().await;
     });
 }
@@ -556,7 +574,7 @@ fn keep_warm_always_keeps_the_engine_past_idle() {
 #[test]
 fn keep_warm_on_demand_stops_the_engine_when_idle() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let mut spec = r.spec();
         spec.keep_warm = KeepWarm::OnDemand;
         let e = LocalEngine::new(spec);
@@ -574,7 +592,7 @@ fn keep_warm_on_demand_stops_the_engine_when_idle() {
 #[test]
 fn engine_never_truncates() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let e = r.engine();
         let long = "x".repeat(MAX_TOKENS as usize * 3);
         let got = e.embed_docs(&[long]).await;
@@ -584,7 +602,7 @@ fn engine_never_truncates() {
             "it says the limit: {why}"
         );
         assert_eq!(
-            r.embeds(),
+            r.embeds(b),
             Vec::<Vec<String>>::new(),
             "no embeddings request"
         );
@@ -597,7 +615,7 @@ fn engine_never_truncates() {
 #[test]
 fn engine_counts_tokens_for_the_chunker() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let e = r.engine();
         let long = e
             .count_tokens(&"x".repeat(MAX_TOKENS as usize * 3))
@@ -607,7 +625,7 @@ fn engine_counts_tokens_for_the_chunker() {
         assert!(long > MAX_TOKENS as usize, "{long}");
         assert!(short >= 1 && short <= MAX_TOKENS as usize, "{short}");
         assert_eq!(
-            r.embeds(),
+            r.embeds(b),
             Vec::<Vec<String>>::new(),
             "no embeddings request"
         );
@@ -622,7 +640,7 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
     use hrafn::rerank::Reranker;
     use ratatoskr::search::engine::{RerankEngine, RerankSpec};
     on_hub_runtime(async {
-        let rig = Rig::new(&[]);
+        let rig = Rig::new(b, &[]);
         let lane = RerankEngine::new(RerankSpec {
             exe: rig.exe.clone(),
             gguf: rig.dir.path().join("reranker.gguf"),
@@ -638,7 +656,7 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
         assert!(scores.is_ok(), "{scores:?}");
         let scores = scores.unwrap();
         assert!(scores[1] > scores[0], "{scores:?}");
-        let starts = rig.starts();
+        let starts = rig.starts(b);
         assert_eq!(starts.len(), 1, "one server, started once: {starts:?}");
         let args = starts[0].join(" ");
         for flag in [
@@ -653,7 +671,7 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
         assert!(!args.contains("--embedding"), "{args}");
         // the next request uses the running server
         lane.score("sort a list", &docs).await.unwrap();
-        assert_eq!(rig.starts().len(), 1);
+        assert_eq!(rig.starts(b).len(), 1);
         lane.close().await;
     });
 }
@@ -665,7 +683,7 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
     use hrafn::rerank::Reranker;
     use ratatoskr::search::engine::{RerankEngine, RerankSpec};
     on_hub_runtime(async {
-        let rig = Rig::new(&[]);
+        let rig = Rig::new(b, &[]);
         for device in [None, Some("none".to_string())] {
             let lane = RerankEngine::new(RerankSpec {
                 exe: rig.exe.clone(),
@@ -681,7 +699,7 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
                 "{err}"
             );
         }
-        assert!(rig.starts().is_empty(), "no server was started");
+        assert!(rig.starts(b).is_empty(), "no server was started");
     });
 }
 
@@ -693,7 +711,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
     use ratatoskr::search::engine_pool::{EnginePool, Lane, PoolTokens};
     use ratatoskr::search::project::{Project, ProjectSpec};
     on_hub_runtime(async {
-        let rig = Rig::new(&[]);
+        let rig = Rig::new(b, &[]);
         let engine = std::sync::Arc::new(rig.engine());
         let identity = engine.identity();
         let lane: std::sync::Arc<dyn Lane> = engine.clone();
@@ -710,8 +728,12 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         let ps = power.path().join("class/power_supply");
         for (name, ty) in [("AC", "Mains"), ("BAT0", "Battery")] {
             std::fs::create_dir_all(ps.join(name)).unwrap();
-            eitri::fs::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
-            eitri::fs::write(ps.join(name).join("online"), "1\n").unwrap();
+            eitri::fs::write_async(ps.join(name).join("type"), format!("{ty}\n"))
+                .await
+                .unwrap();
+            eitri::fs::write_async(ps.join(name).join("online"), "1\n")
+                .await
+                .unwrap();
         }
         let root = home.path().join("src/p");
         std::fs::create_dir_all(&root).unwrap();
@@ -722,17 +744,19 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
                 .args(args)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .status()
+                .status(b)
                 .unwrap();
             assert!(st.success(), "git {args:?}");
         };
         git(&["init", "-q", "-b", "main"]);
         // the project opens (and may chunk what is there) before the tokens are set: the long file comes after
-        eitri::fs::write(root.join("small.el"), "(defun small () 1)\n").unwrap();
+        eitri::fs::write_async(root.join("small.el"), "(defun small () 1)\n")
+            .await
+            .unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "a small file"]);
         let p = Project::open(ProjectSpec {
-            door: norn::project::Door::in_dir(state.path()),
+            door: norn::project::Door::in_dir(b, state.path()),
             root: root.clone(),
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
@@ -751,7 +775,9 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         let long: String = (0..200)
             .map(|i| format!("line {i} says alpha beta gamma delta\n"))
             .collect();
-        eitri::fs::write(root.join("long.txt"), long).unwrap();
+        eitri::fs::write_async(root.join("long.txt"), long)
+            .await
+            .unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "one long file"]);
         p.refresh_now().await.unwrap();
@@ -774,7 +800,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                 t.len()
             );
         }
-        let counted = rig.lines("tokenize");
+        let counted = rig.lines(b, "tokenize");
         assert!(!counted.is_empty(), "the engine was asked to count");
         assert!(
             counted
@@ -791,7 +817,7 @@ fn engine_selfcheck_refuses_a_vector_below_0_99_to_the_reference() {
     on_hub_runtime(async {
         const TEXT: &str = "(defun drgnx-selfcheck () \"The engine's own check.\")";
         // the reference: this text's vector as a sound engine gives it
-        let sound = Rig::new(&[]);
+        let sound = Rig::new(b, &[]);
         let reference = sound
             .engine()
             .embed_docs(&texts(&[TEXT]))
@@ -810,7 +836,7 @@ fn engine_selfcheck_refuses_a_vector_below_0_99_to_the_reference() {
         assert!(c > 0.999, "{c}");
         good.close().await;
 
-        let off = Rig::new(&["--perturb"]);
+        let off = Rig::new(b, &["--perturb"]);
         let mut spec = off.spec();
         spec.selfcheck = Some(check);
         let bad = LocalEngine::new(spec);
@@ -822,9 +848,9 @@ fn engine_selfcheck_refuses_a_vector_below_0_99_to_the_reference() {
             "an engine that failed its check embeds nothing: {got:?}"
         );
         assert!(
-            !off.embeds().iter().flatten().any(|t| t == "any text"),
+            !off.embeds(b).iter().flatten().any(|t| t == "any text"),
             "never sent: {:?}",
-            off.embeds()
+            off.embeds(b)
         );
         bad.close().await;
     });
@@ -833,22 +859,23 @@ fn engine_selfcheck_refuses_a_vector_below_0_99_to_the_reference() {
 #[test]
 fn crash_mid_request_restarts_once() {
     on_hub_runtime(async {
-        let r = Rig::new(&["--crash-once", "{dir}/crashed"]);
+        let r = Rig::new(b, &["--crash-once", "{dir}/crashed"]);
         let e = r.engine();
         let v = e.embed_docs(&texts(&["one", "two"])).await.unwrap();
         assert_eq!(v.len(), 2);
         assert!(r.dir.path().join("crashed").exists(), "the first one died");
-        assert_eq!(r.starts().len(), 2, "started again once");
-        assert_eq!(r.embeds().len(), 2, "the request sent again");
+        assert_eq!(r.starts(b).len(), 2, "started again once");
+        assert_eq!(r.embeds(b).len(), 2, "the request sent again");
         e.close().await;
     });
 }
 
 /// A folder with a `llama-server` that logs its start and ends at once: a process that dies while it starts.
-fn dying_rig() -> Rig {
+fn dying_rig(b: &saman::Blocking) -> Rig {
     let dir = TempDir::new().unwrap();
     let (exe, log) = (dir.path().join("llama-server"), dir.path().join("mock.log"));
     eitri::fs::write(
+        b,
         &exe,
         format!(
             "#!/bin/sh\necho started >> '{}'\nexit 3\n",
@@ -866,7 +893,7 @@ fn dying_rig() -> Rig {
 fn the_engine_runs_under_the_supervisor() {
     use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
     on_hub_runtime(async {
-        let r = dying_rig();
+        let r = dying_rig(b);
         let e = r.engine();
         for n in 0..=INTENSITY {
             let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
@@ -883,7 +910,9 @@ fn the_engine_runs_under_the_supervisor() {
         );
         let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
         assert!(err.0.contains("60 s"), "{err:?}");
-        let starts = eitri::fs::read_to_string(r.dir.path().join("starts")).unwrap();
+        let starts = eitri::fs::read_to_string_async(r.dir.path().join("starts"))
+            .await
+            .unwrap();
         assert_eq!(
             starts.lines().count(),
             (INTENSITY + 1) as usize,
@@ -899,7 +928,7 @@ fn the_engine_runs_under_the_supervisor() {
 fn an_idle_stop_is_not_a_crash() {
     use saman::supervise::{ChildState, DownReason, INTENSITY};
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let mut spec = r.spec();
         spec.idle = Duration::from_secs(1);
         spec.keep_warm = KeepWarm::OnDemand;
@@ -923,7 +952,7 @@ fn an_idle_stop_is_not_a_crash() {
         }
         e.embed_docs(&texts(&["again"])).await.unwrap();
         assert_eq!(
-            r.starts().len(),
+            r.starts(b).len(),
             (rounds + 1) as usize,
             "started again each time"
         );
@@ -934,7 +963,7 @@ fn an_idle_stop_is_not_a_crash() {
 #[test]
 fn batches_sorted_by_length() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let e = r.engine();
         let given = texts(&[
             &"a".repeat(40),
@@ -944,7 +973,7 @@ fn batches_sorted_by_length() {
             &"e".repeat(20),
         ]);
         let got = e.embed_docs(&given).await.unwrap();
-        let asked = r.embeds();
+        let asked = r.embeds(b);
         assert!(
             asked.len() > 1,
             "more than one batch under a budget of {MAX_TOKENS}: {asked:?}"
@@ -968,10 +997,13 @@ fn batches_sorted_by_length() {
 /// and a write whatever its size, so eight keys a pass left the GPU idle between requests (the first real run).
 #[test]
 fn the_engine_takes_a_wide_batch() {
-    let rig = Rig::new(&[]);
-    let batch = ratatoskr::search::DocEmbedder::max_batch(&rig.engine());
-    assert_eq!(batch, ratatoskr::search::engine::ENGINE_BATCH);
-    assert!(batch >= 32, "{batch}");
+    saman::entry(|b| {
+        let rig = Rig::new(b, &[]);
+        let batch = ratatoskr::search::DocEmbedder::max_batch(&rig.engine());
+        assert_eq!(batch, ratatoskr::search::engine::ENGINE_BATCH);
+        assert!(batch >= 32, "{batch}");
+    })
+    .unwrap();
 }
 
 /// The args of the start that ran the server (the mock logs `{"start": ARGS}` only for a server, not for `--list-devices`).
@@ -984,21 +1016,21 @@ fn flag_after(args: &[String], flag: &str) -> Option<String> {
 const ROCM_ONE: &str = "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 22212 MiB free)\n";
 
 /// The rig with a device list the mock prints for `--list-devices`.
-fn rig_with_devices(text: &str) -> Rig {
-    let r = Rig::new(&["--devices", "{dir}/devices.txt"]);
-    eitri::fs::write(r.dir.path().join("devices.txt"), text).unwrap();
+fn rig_with_devices(b: &saman::Blocking, text: &str) -> Rig {
+    let r = Rig::new(b, &["--devices", "{dir}/devices.txt"]);
+    eitri::fs::write(b, r.dir.path().join("devices.txt"), text).unwrap();
     r
 }
 
 #[test]
 fn the_engine_is_pinned_to_its_device_with_no_split() {
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
+        let r = rig_with_devices(b, ROCM_ONE);
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         let e = LocalEngine::new(spec);
         e.embed_docs(&texts(&["a"])).await.unwrap();
-        let starts = r.starts();
+        let starts = r.starts(b);
         assert_eq!(
             starts.len(),
             1,
@@ -1019,12 +1051,12 @@ fn the_engine_is_pinned_to_its_device_with_no_split() {
 #[test]
 fn a_cpu_engine_says_so_in_its_args() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let mut spec = r.spec();
         spec.device = Some("none".into());
         let e = LocalEngine::new(spec);
         e.embed_docs(&texts(&["a"])).await.unwrap();
-        let args = &r.starts()[0];
+        let args = &r.starts(b)[0];
         assert_eq!(flag_after(args, "--device").as_deref(), Some("none"));
         assert_eq!(flag_after(args, "-ngl").as_deref(), Some("0"));
         e.close().await;
@@ -1034,13 +1066,13 @@ fn a_cpu_engine_says_so_in_its_args() {
 #[test]
 fn the_cpu_limit_sets_the_engines_threads() {
     on_hub_runtime(async {
-        let r = Rig::new(&[]);
+        let r = Rig::new(b, &[]);
         let mut spec = r.spec();
         spec.limits.cpu_percent = Some(1);
         let e = LocalEngine::new(spec);
         e.embed_docs(&texts(&["a"])).await.unwrap();
         assert_eq!(
-            flag_after(&r.starts()[0], "-t").as_deref(),
+            flag_after(&r.starts(b)[0], "-t").as_deref(),
             Some("1"),
             "1 percent is one thread"
         );
@@ -1051,14 +1083,14 @@ fn the_cpu_limit_sets_the_engines_threads() {
 #[test]
 fn a_start_over_the_video_memory_limit_is_refused_and_not_started() {
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
+        let r = rig_with_devices(b, ROCM_ONE);
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         spec.limits.vram_mib = Some(100);
         let e = LocalEngine::new(spec);
         let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
         assert!(err.0.contains("search.vram-limit"), "{}", err.0);
-        assert!(r.starts().is_empty(), "never started over the ceiling");
+        assert!(r.starts(b).is_empty(), "never started over the ceiling");
         assert_eq!(e.pid(), None);
     });
 }
@@ -1066,13 +1098,16 @@ fn a_start_over_the_video_memory_limit_is_refused_and_not_started() {
 #[test]
 fn a_start_without_the_free_video_memory_is_refused_with_the_numbers() {
     on_hub_runtime(async {
-        let r = rig_with_devices("  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 50 MiB free)\n");
+        let r = rig_with_devices(
+            b,
+            "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 50 MiB free)\n",
+        );
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         let e = LocalEngine::new(spec);
         let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
         assert!(err.0.contains("50 MiB free"), "{}", err.0);
-        assert!(r.starts().is_empty());
+        assert!(r.starts(b).is_empty());
     });
 }
 
@@ -1132,9 +1167,10 @@ impl ratatoskr::search::engine_pool::Lane for Fake {
 }
 
 fn pool_of(
+    b: &saman::Blocking,
     lanes: &[(&str, &std::sync::Arc<Fake>, f64)],
 ) -> ratatoskr::search::engine_pool::EnginePool {
-    let identity = Rig::new(&[]).engine().identity();
+    let identity = Rig::new(b, &[]).engine().identity();
     ratatoskr::search::engine_pool::EnginePool::new(
         lanes
             .iter()
@@ -1188,7 +1224,7 @@ fn weighted_splits_sum_to_the_whole_and_follow_the_weights() {
 fn a_pool_gives_each_engine_batches_by_its_rate_and_keeps_the_order() {
     on_hub_runtime(async {
         let (fast, slow) = (Fake::new(false), Fake::new(false));
-        let p = pool_of(&[("CUDA0", &fast, 3.0), ("CUDA1", &slow, 1.0)]);
+        let p = pool_of(b, &[("CUDA0", &fast, 3.0), ("CUDA1", &slow, 1.0)]);
         let v = p.embed_docs(&numbered(8)).await.unwrap();
         assert!(in_order(&v), "{v:?}");
         assert_eq!((fast.count(), slow.count()), (6, 2));
@@ -1206,7 +1242,7 @@ fn eight_engines_share_a_batch_by_their_rates() {
             .enumerate()
             .map(|(i, (f, id))| (id.as_str(), f, (8 - i) as f64))
             .collect();
-        let p = pool_of(&lanes);
+        let p = pool_of(b, &lanes);
         let v = p.embed_docs(&numbered(72)).await.unwrap();
         assert!(in_order(&v));
         let counts: Vec<usize> = fakes.iter().map(|f| f.count()).collect();
@@ -1218,7 +1254,7 @@ fn eight_engines_share_a_batch_by_their_rates() {
 fn a_dead_engines_batch_moves_to_the_others() {
     on_hub_runtime(async {
         let (a, b) = (Fake::new(true), Fake::new(false));
-        let p = pool_of(&[("ROCm0", &a, 5.0), ("ROCm1", &b, 5.0)]);
+        let p = pool_of(b, &[("ROCm0", &a, 5.0), ("ROCm1", &b, 5.0)]);
         let v = p.embed_docs(&numbered(10)).await.unwrap();
         assert!(in_order(&v), "every text has its own vector");
         assert_eq!((a.count(), b.count()), (0, 10));
@@ -1235,11 +1271,11 @@ fn a_dead_engines_batch_moves_to_the_others() {
 fn the_only_engine_failing_is_an_error_not_a_silent_loss() {
     on_hub_runtime(async {
         let a = Fake::new(true);
-        let p = pool_of(&[("CUDA0", &a, 1.0)]);
+        let p = pool_of(b, &[("CUDA0", &a, 1.0)]);
         let err = p.embed_docs(&numbered(3)).await.unwrap_err();
         assert!(err.0.contains("died"), "{}", err.0);
         let (x, y) = (Fake::new(true), Fake::new(true));
-        let p = pool_of(&[("A", &x, 1.0), ("B", &y, 1.0)]);
+        let p = pool_of(b, &[("A", &x, 1.0), ("B", &y, 1.0)]);
         assert!(
             p.embed_docs(&numbered(3)).await.is_err(),
             "all dead is an error"
@@ -1266,7 +1302,7 @@ fn a_game_on_the_device_pauses_the_engine_after_its_batch_and_says_why() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
+        let r = rig_with_devices(b, ROCM_ONE);
         let game = Arc::new(AtomicBool::new(true));
         let looks = Arc::new(AtomicUsize::new(0));
         let mut spec = r.spec();
@@ -1289,7 +1325,7 @@ fn a_game_on_the_device_pauses_the_engine_after_its_batch_and_says_why() {
                 .await;
         assert!(why.contains("game (pid 9)"), "{why}");
         assert_eq!(
-            r.embeds().len(),
+            r.embeds(b).len(),
             1,
             "it finished the batch it was on and no more"
         );
@@ -1298,7 +1334,7 @@ fn a_game_on_the_device_pauses_the_engine_after_its_batch_and_says_why() {
         clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
         let out = run.await.unwrap().unwrap();
         assert_eq!(out.len(), 5, "every text got its vector");
-        assert!(r.embeds().len() > 1);
+        assert!(r.embeds(b).len() > 1);
         assert_eq!(e.holding(), None, "released once the game stopped");
         e.close().await;
     });
@@ -1308,18 +1344,19 @@ fn a_game_on_the_device_pauses_the_engine_after_its_batch_and_says_why() {
 fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
     use std::sync::Arc;
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
+        let r = rig_with_devices(b, ROCM_ONE);
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         let e = Arc::new(LocalEngine::new(spec));
         e.embed_docs(&texts(&["a"])).await.unwrap();
         let devices = r.dir.path().join("devices.txt");
-        eitri::fs::write(
+        eitri::fs::write_async(
             &devices,
             "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 50 MiB free)\n",
         )
+        .await
         .unwrap();
-        let before = r.embeds().len();
+        let before = r.embeds(b).len();
         let run = saman::spawn("embed", {
             let e = e.clone();
             async move { e.embed_docs(&several()).await }
@@ -1329,11 +1366,11 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
                 .await;
         assert!(why.contains("50 MiB"), "{why}");
         assert_eq!(
-            r.embeds().len(),
+            r.embeds(b).len(),
             before,
             "nothing was sent while it was short"
         );
-        eitri::fs::write(&devices, ROCM_ONE).unwrap();
+        eitri::fs::write_async(&devices, ROCM_ONE).await.unwrap();
         clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
         assert_eq!(run.await.unwrap().unwrap().len(), 5);
         assert_eq!(e.holding(), None);
@@ -1347,7 +1384,7 @@ fn a_held_engine_shows_as_held_with_its_reason_in_the_chain_status() {
     use ratatoskr::search::sources::{DocSource, Source, SourceChain};
     use std::sync::Arc;
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
+        let r = rig_with_devices(b, ROCM_ONE);
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         spec.hold = Some(Arc::new(|_, _| {
@@ -1381,13 +1418,13 @@ fn a_held_engine_shows_as_held_with_its_reason_in_the_chain_status() {
 fn little_free_video_memory_that_never_changes_does_not_hold() {
     use std::sync::Arc;
     on_hub_runtime(async {
-        let r = rig_with_devices("  ROCm0: AMD Radeon RTX (6144 MiB, 3500 MiB free)\n");
+        let r = rig_with_devices(b, "  ROCm0: AMD Radeon RTX (6144 MiB, 3500 MiB free)\n");
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         let e = Arc::new(LocalEngine::new(spec));
         let out = e.embed_docs(&several()).await.unwrap();
         assert_eq!(out.len(), 5);
-        assert!(r.embeds().len() > 1, "several batches ran");
+        assert!(r.embeds(b).len() > 1, "several batches ran");
         assert_eq!(e.holding(), None);
         e.close().await;
     });
@@ -1399,11 +1436,11 @@ fn little_free_video_memory_that_never_changes_does_not_hold() {
 /// An engine whose self-check fails (the reference's vector as a sound engine gives it; a `--perturb` engine's is off).
 async fn refused_engine() -> (Rig, LocalEngine) {
     const TEXT: &str = "(defun drgnx-selfcheck () \"The engine's own check.\")";
-    let sound = Rig::new(&[]);
+    let sound = Rig::new(b, &[]);
     let first = sound.engine();
     let reference = first.embed_docs(&texts(&[TEXT])).await.unwrap().remove(0);
     first.close().await;
-    let off = Rig::new(&["--perturb"]);
+    let off = Rig::new(b, &["--perturb"]);
     let mut spec = off.spec();
     spec.selfcheck = Some(SelfCheck {
         text: TEXT.into(),
@@ -1431,12 +1468,12 @@ fn f3a_a_refused_engine_is_tried_again_after_its_wait() {
             }
             other => panic!("refused, with the cosine: {other:?}"),
         }
-        assert_eq!(off.starts().len(), 1);
+        assert_eq!(off.starts(b).len(), 1);
         assert!(e.embed_docs(&texts(&["b"])).await.is_err());
-        assert_eq!(off.starts().len(), 1, "not started again within its wait");
+        assert_eq!(off.starts(b).len(), 1, "not started again within its wait");
         clock::advance(REFUSED_RETRY).await;
         assert!(e.embed_docs(&texts(&["c"])).await.is_err());
-        assert_eq!(off.starts().len(), 2, "tried again once the wait is over");
+        assert_eq!(off.starts(b).len(), 2, "tried again once the wait is over");
         e.close().await;
     });
 }
@@ -1447,7 +1484,7 @@ fn f3a_a_refused_engine_is_tried_again_after_its_wait() {
 fn f3c_a_close_during_a_start_ends_it_at_once() {
     use std::sync::Arc;
     on_hub_runtime(async {
-        let r = Rig::new(&["--start-hold", "{dir}/go"]);
+        let r = Rig::new(b, &["--start-hold", "{dir}/go"]);
         let e = Arc::new(r.engine());
         let req = saman::spawn("embed", {
             let e = e.clone();
@@ -1478,14 +1515,14 @@ fn f3c_a_close_during_a_start_ends_it_at_once() {
 fn f3c_a_question_during_a_start_answers_within_its_wait() {
     use std::sync::Arc;
     on_hub_runtime(async {
-        let r = Rig::new(&["--start-hold", "{dir}/go"]);
+        let r = Rig::new(b, &["--start-hold", "{dir}/go"]);
         let e = Arc::new(r.engine());
         let doc = saman::spawn("embed", {
             let e = e.clone();
             async move { e.embed_docs(&texts(&["a"])).await }
         });
         skuld::wait_until("the engine starts", 30, || {
-            (!r.starts().is_empty()).then_some(())
+            (!r.starts(b).is_empty()).then_some(())
         });
         let q = clock::spawn("question", {
             let e = e.clone();
@@ -1497,7 +1534,9 @@ fn f3c_a_question_during_a_start_answers_within_its_wait() {
             .expect("the question answers within its wait")
             .unwrap();
         assert!(got.is_err(), "no vector yet: {got:?}");
-        eitri::fs::write(r.dir.path().join("go"), "").unwrap();
+        eitri::fs::write_async(r.dir.path().join("go"), "")
+            .await
+            .unwrap();
         let v = clock::real_timeout(Duration::from_secs(30), doc)
             .await
             .expect("the start went on")
@@ -1514,7 +1553,7 @@ fn f3c_a_question_during_a_start_answers_within_its_wait() {
 fn f3d_a_dropped_request_leaves_no_hold_behind() {
     use std::sync::Arc;
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
+        let r = rig_with_devices(b, ROCM_ONE);
         let game = Arc::new(Mutex::new(Some("game (pid 9) uses the GPU".to_owned())));
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
@@ -1538,7 +1577,7 @@ fn f3d_a_dropped_request_leaves_no_hold_behind() {
 #[test]
 fn f3e_dropping_the_engine_during_its_start_kills_the_process() {
     on_hub_runtime(async {
-        let r = Rig::new(&["--start-hold", "{dir}/go"]);
+        let r = Rig::new(b, &["--start-hold", "{dir}/go"]);
         let e = r.engine();
         let one = texts(&["a"]);
         let pid = {
@@ -1576,7 +1615,7 @@ fn f3e_dropping_the_engine_during_its_start_kills_the_process() {
 fn f3b_a_failed_member_revives_after_its_wait() {
     on_hub_runtime(async {
         let (a, b) = (Fake::new(true), Fake::new(false));
-        let p = pool_of(&[("ROCm0", &a, 5.0), ("ROCm1", &b, 5.0)]);
+        let p = pool_of(b, &[("ROCm0", &a, 5.0), ("ROCm1", &b, 5.0)]);
         assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
         assert!(
             matches!(&p.members()[0], (id, MemberState::Down { .. }) if id == "ROCm0"),
@@ -1598,7 +1637,7 @@ fn f4_a_text_over_the_tokens_takes_no_member_down() {
     on_hub_runtime(async {
         let (a, b) = (Fake::new(false), Fake::new(false));
         a.too_long.store(true, std::sync::atomic::Ordering::SeqCst);
-        let p = pool_of(&[("CUDA0", &a, 1.0), ("CUDA1", &b, 1.0)]);
+        let p = pool_of(b, &[("CUDA0", &a, 1.0), ("CUDA1", &b, 1.0)]);
         let err = p.embed_docs(&numbered(4)).await.unwrap_err();
         assert!(ratatoskr::search::engine::too_long(&err), "{}", err.0);
         assert!(
@@ -1635,7 +1674,7 @@ fn one_document_then_a_close_ends_absent() {
 fn engine_events(evs: Vec<u8>) {
     {
         on_hub_runtime(async move {
-            let r = Rig::new(&[]);
+            let r = Rig::new(b, &[]);
             let e = r.engine();
             let mut pids = Vec::new();
             for x in evs {
@@ -1684,15 +1723,15 @@ fn engine_events(evs: Vec<u8>) {
 #[test]
 fn f7_every_document_request_looks_at_the_device() {
     on_hub_runtime(async {
-        let r = rig_with_devices(ROCM_ONE);
+        let r = rig_with_devices(b, ROCM_ONE);
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         let e = LocalEngine::new(spec);
         e.embed_docs(&texts(&["a"])).await.unwrap();
-        let looks = r.lines("list").len();
+        let looks = r.lines(b, "list").len();
         e.embed_docs(&texts(&["b"])).await.unwrap();
         e.embed_docs(&texts(&["c"])).await.unwrap();
-        assert_eq!(r.lines("list").len(), looks + 2, "one look a request");
+        assert_eq!(r.lines(b, "list").len(), looks + 2, "one look a request");
         e.close().await;
     });
 }
@@ -1718,7 +1757,7 @@ fn n_concurrent_reads_of_a_device_start_at_most_one_probe() {
                 let (probes, wait, devices) = (probes.clone(), wait.clone(), devices.clone());
                 clock::spawn_untracked("test:read", async move {
                     devices
-                        .reading("CUDA7", move || {
+                        .reading("CUDA7", move |_b| {
                             probes.fetch_add(1, Ordering::SeqCst);
                             // the probe runs until the test lets it end (a real one takes up to 20 s)
                             soft_recv(&wait);
@@ -1794,7 +1833,7 @@ fn need_of(e: &LocalEngine) -> u64 {
 #[test]
 fn our_own_second_engine_does_not_hold_the_first() {
     on_hub_runtime(async {
-        let r = std::sync::Arc::new(rig_with_devices(ROCM_ONE));
+        let r = std::sync::Arc::new(rig_with_devices(b, ROCM_ONE));
         let foreign = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (a, b) = two_of_ours(&r, &foreign);
         a.embed_docs(&texts(&["a"])).await.unwrap();
@@ -1839,7 +1878,7 @@ fn servers_of(rig: &Rig) -> u64 {
 fn an_engine_restart_never_leaves_the_device_held_by_its_own_memory() {
     use draugr::reap::Signaller;
     on_hub_runtime(async {
-        let r = std::sync::Arc::new(rig_with_devices(ROCM_ONE));
+        let r = std::sync::Arc::new(rig_with_devices(b, ROCM_ONE));
         let mut spec = r.spec();
         spec.device = Some("ROCm0".into());
         spec.free = Some(free_read(
@@ -1862,7 +1901,7 @@ fn an_engine_restart_never_leaves_the_device_held_by_its_own_memory() {
         draugr::reap::RealSignaller.kill(pid, 9).unwrap();
         skuld::wait_until("the engine died", 30, || (!alive(pid)).then_some(()));
         in_time("c").await;
-        assert_eq!(r.starts().len(), 2, "started again after it died");
+        assert_eq!(r.starts(b).len(), 2, "started again after it died");
         assert_eq!(e.holding(), None);
         e.close().await;
     });
@@ -1874,7 +1913,7 @@ fn an_engine_restart_never_leaves_the_device_held_by_its_own_memory() {
 fn the_hold_ends_when_the_other_program_goes_with_our_second_engine_up() {
     use std::sync::atomic::{AtomicU64, Ordering};
     on_hub_runtime(async {
-        let r = std::sync::Arc::new(rig_with_devices(ROCM_ONE));
+        let r = std::sync::Arc::new(rig_with_devices(b, ROCM_ONE));
         let foreign = std::sync::Arc::new(AtomicU64::new(0));
         let (a, b) = two_of_ours(&r, &foreign);
         a.embed_docs(&texts(&["a"])).await.unwrap();

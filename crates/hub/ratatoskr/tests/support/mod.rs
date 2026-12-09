@@ -24,7 +24,7 @@ pub struct Root {
 }
 
 impl Root {
-    pub fn new() -> Root {
+    pub fn new(b: &saman::Blocking) -> Root {
         let dir = tempfile::Builder::new().prefix("r").tempdir().unwrap();
         for sub in ["h", "r", "s", "d", "t"] {
             std::fs::create_dir(dir.path().join(sub)).unwrap();
@@ -35,9 +35,9 @@ impl Root {
         // quiet, and a disk with room, whatever the build machine's own state (a full desktop disk paused tier 2)
         let q = dir.path().join("q");
         std::fs::create_dir_all(q.join("devices/system/cpu")).unwrap();
-        eitri::fs::write(q.join("devices/system/cpu/online"), "0-3\n").unwrap();
-        eitri::fs::write(q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
-        eitri::fs::write(q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
+        eitri::fs::write(b, q.join("devices/system/cpu/online"), "0-3\n").unwrap();
+        eitri::fs::write(b, q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
+        eitri::fs::write(b, q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
         Root { dir, extra: vec![] }
     }
 
@@ -87,14 +87,14 @@ impl Root {
     }
 
     /// The first line of the stall file that says a stall (`stalled: …`), if the hub wrote one.
-    pub fn stalled(&self) -> Option<String> {
-        stalled_in(&self.stall_file())
+    pub fn stalled(&self, b: &saman::Blocking) -> Option<String> {
+        stalled_in(b, &self.stall_file())
     }
 }
 
 /// The first line of the stall file FILE that says a stall (it holds `stalled:`; the others are details).
-fn stalled_in(file: &Path) -> Option<String> {
-    eitri::fs::read_to_string(file)
+fn stalled_in(b: &saman::Blocking, file: &Path) -> Option<String> {
+    eitri::fs::read_to_string(b, file)
         .ok()?
         .lines()
         .find(|l| l.contains("stalled:"))
@@ -146,7 +146,7 @@ impl Hub {
             .unwrap();
         let pid = child.id();
         let (tx, ended) = std::sync::mpsc::channel();
-        saman::spawn_thread("hub-wait", move || {
+        saman::spawn_thread("hub-wait", move |_b| {
             annall::done(tx.send(child.wait().unwrap()), "tx send");
         })
         .unwrap();
@@ -190,7 +190,7 @@ impl Hub {
 
     /// Returns when the hub answers a ping. This one is a look repeated (the hub says nothing when it is ready); it
     /// ends at once, with the hub's stderr, when the hub ended, and `FAILED_AFTER` only bounds a failure.
-    pub fn wait_ready(&mut self, socket: &Path) {
+    pub fn wait_ready(&mut self, b: &saman::Blocking, socket: &Path) {
         skuld::wait_until(
             "the hub answers a ping (its stderr is in the hub's log)",
             FAILED_AFTER.as_secs(),
@@ -199,15 +199,15 @@ impl Hub {
                     return Some(());
                 }
                 if let Some(s) = self.exited() {
-                    panic!("the hub ended with {s}: {}", self.stderr_text());
+                    panic!("the hub ended with {s}: {}", self.stderr_text(b));
                 }
                 None
             },
         );
     }
 
-    pub fn stderr_text(&self) -> String {
-        eitri::fs::read_to_string(&self.stderr).unwrap_or_default()
+    pub fn stderr_text(&self, b: &saman::Blocking) -> String {
+        eitri::fs::read_to_string(b, &self.stderr).unwrap_or_default()
     }
 
     pub fn term(&mut self) {
@@ -226,7 +226,7 @@ impl Drop for Hub {
             annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
         }
         // a task held a thread of the hub's runtime: the test fails (a test that failed already keeps its own message)
-        if let Some(said) = stalled_in(&self.stalls)
+        if let Some(said) = stalled_in(b, &self.stalls)
             && !self.stalls_expected
             && !std::thread::panicking()
         {

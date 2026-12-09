@@ -227,8 +227,9 @@ impl Machine {
 
     /// The hub's ssh config for the machine as the transport writes it: its certificate, its pinned host keys, its
     /// own agent, and nothing of the user's.
-    fn ssh_config(&self) -> std::path::PathBuf {
+    fn ssh_config(&self, b: &saman::Blocking) -> std::path::PathBuf {
         ssh_config::write(
+            b,
             self.runtime.path(),
             &self.cfg.name,
             &ssh_config::render(&self.cfg),
@@ -237,13 +238,13 @@ impl Machine {
     }
 
     /// SCRIPT's stdout on the machine, or its stderr as the error.
-    fn try_sh(&self, script: &str) -> Result<String, String> {
+    fn try_sh(&self, b: &saman::Blocking, script: &str) -> Result<String, String> {
         let out = ratatoskr::proc::Command::new("ssh")
             .arg("-F")
-            .arg(self.ssh_config())
+            .arg(self.ssh_config(b))
             .arg(&self.cfg.host)
             .arg(script)
-            .output()
+            .output(b)
             .expect("ssh");
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -253,16 +254,16 @@ impl Machine {
     }
 
     /// SCRIPT's stdout on the machine; panics when it fails.
-    fn sh(&self, script: &str) -> String {
-        self.try_sh(script)
+    fn sh(&self, b: &saman::Blocking, script: &str) -> String {
+        self.try_sh(b, script)
             .unwrap_or_else(|e| panic!("{}: {script}: {e}", self.name()))
     }
 
     /// A fresh runner root ~/NAME: the shared `sleipnir` as bundle `test`, and the quiet machine.
-    fn install(&self, name: &str) -> String {
-        let home = self.sh("echo $HOME");
+    fn install(&self, b: &saman::Blocking, name: &str) -> String {
+        let home = self.sh(b, "echo $HOME");
         let root = format!("{home}/{name}");
-        self.sh(&format!(
+        self.sh(b, &format!(
             "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
              && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
         ));
@@ -270,9 +271,10 @@ impl Machine {
     }
 
     /// The base image by digest, once the machine has loaded it at boot.
-    fn base_image(&self) -> String {
+    fn base_image(&self, b: &saman::Blocking) -> String {
         let d = skuld::wait_until("the base image loaded on the machine", WAIT, || {
             self.try_sh(
+                b,
                 "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
             )
             .ok()
@@ -284,14 +286,14 @@ impl Machine {
     /// The machine's watchdog for ROOT under LIMITS, as a user unit: AWS rules, the mock's metadata for this machine,
     /// its time the number in its clock file, its power-off a request that tells the mock this machine powered itself
     /// off. Waits for its own folder, which it makes as it starts, just before its first look at the clock.
-    fn watchdog(&self, root: &str, l: Limits) -> Watchdog {
+    fn watchdog(&self, b: &saman::Blocking, root: &str, l: Limits) -> Watchdog {
         let (dir, clock, ep, id) = (
             format!("{root}/watchdog"),
             format!("{root}/watchdog.clock"),
             endpoint(),
             &self.id,
         );
-        let t0 = self.sh(&format!(
+        let t0 = self.sh(b, &format!(
             "date +%s > {clock} && printf '%s' '{{\"id\": \"{id}\"}}' > {root}/poweroff.json \
              && printf '%s\\n' '#!/bin/sh' 'exec curl -fsS -X POST --data-binary @{root}/poweroff.json {ep}__mock/poweroff' \
              > {root}/poweroff && chmod +x {root}/poweroff \
@@ -301,7 +303,7 @@ impl Machine {
             l.idle, l.lifetime, l.unattended
         ));
         skuld::wait_until("the watchdog's own folder", WAIT, || {
-            self.try_sh(&format!("test -d {dir}")).ok()
+            self.try_sh(b, &format!("test -d {dir}")).ok()
         });
         Watchdog {
             dir,
@@ -311,17 +313,23 @@ impl Machine {
     }
 
     /// W's time is T now.
-    fn set_clock(&self, w: &Watchdog, t: u64) {
+    fn set_clock(&self, b: &saman::Blocking, w: &Watchdog, t: u64) {
         let c = &w.clock;
-        self.sh(&format!("printf %s {t} > {c}.new && mv {c}.new {c}"));
+        self.sh(b, &format!("printf %s {t} > {c}.new && mv {c}.new {c}"));
     }
 
     /// `serve --watchdog WD` in ROOT for HUB over one `ssh` of the hub's (its stdin and stdout are the control
     /// channel); killing the child is the hub dying with no `bye`.
-    fn serve(&self, root: &str, hub: &str, wd: &str) -> (Channels, ratatoskr::proc::Piped) {
+    fn serve(
+        &self,
+        b: &saman::Blocking,
+        root: &str,
+        hub: &str,
+        wd: &str,
+    ) -> (Channels, ratatoskr::proc::Piped) {
         let mut child = ratatoskr::proc::Command::new("ssh")
             .arg("-F")
-            .arg(self.ssh_config())
+            .arg(self.ssh_config(b))
             .arg(&self.cfg.host)
             .arg(format!(
                 "{root}/bin/test/sleipnir serve --root {root} --prefix fl{hub} --hub-id {hub} --profile dedicated \
@@ -483,6 +491,7 @@ mod cloud {
 
     /// M as the queue's `my-cloud` runner, `serve` reached over the hub's own ssh; the child is that ssh.
     fn attach(
+        b: &saman::Blocking,
         q: &Arc<Queue>,
         m: &Machine,
         root: &str,
@@ -490,7 +499,7 @@ mod cloud {
         wd: &str,
         img: &str,
     ) -> ratatoskr::proc::Piped {
-        let (channels, child) = m.serve(root, hub, wd);
+        let (channels, child) = m.serve(b, root, hub, wd);
         let session = Session::start(m.name(), channels, q.route(), q.link_events());
         q.add_runner_on_owner(
             RemoteRunner {

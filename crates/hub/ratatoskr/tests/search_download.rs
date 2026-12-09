@@ -63,13 +63,13 @@ impl Drop for Rig {
     }
 }
 
-fn rig(flags: &[&str]) -> Rig {
+fn rig(b2: &saman::Blocking, flags: &[&str]) -> Rig {
     let (root, served) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let mut files = Vec::new();
     for (name, size) in FILES {
         let (path, bytes) = (served.path().join(name), bytes_of(name, size));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        eitri::fs::write(&path, &bytes).unwrap();
+        eitri::fs::write(b2, &path, &bytes).unwrap();
         let sum: String = Sha256::digest(&bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -80,7 +80,7 @@ fn rig(flags: &[&str]) -> Rig {
             bytes: size as u64,
         });
     }
-    eitri::fs::write(served.path().join("model.onnx"), b"not ours").unwrap();
+    eitri::fs::write(b2, served.path().join("model.onnx"), b"not ours").unwrap();
     let spec = Box::leak(Box::new(ModelSpec {
         id: "tiny",
         repo: "org/tiny",
@@ -150,8 +150,8 @@ impl Rig {
         cache::state(self.spec, &self.dir())
     }
 
-    fn requests(&self, server: &str) -> Vec<Value> {
-        eitri::fs::read_to_string(&self.log)
+    fn requests(&self, b: &saman::Blocking, server: &str) -> Vec<Value> {
+        eitri::fs::read_to_string(b, &self.log)
             .unwrap_or_default()
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -162,245 +162,291 @@ impl Rig {
 
 #[test]
 fn no_consent_never_connects() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        let root = r.root.path();
-        let wrong_size = Consent {
-            bytes: 1,
-            ..r.consent()
-        };
-        let wrong_model = Consent {
-            model: "other".into(),
-            ..r.consent()
-        };
-        for consent in [wrong_size, wrong_model] {
-            let got = download(r.spec, root, &r.base, &consent, &|_, _| {}).await;
-            assert_eq!(got, Err(DownloadError::NoConsent));
-        }
-        assert!(r.requests("resolve").is_empty());
-        assert_eq!(r.state(), ModelState::Missing);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            let root = r.root.path();
+            let wrong_size = Consent {
+                bytes: 1,
+                ..r.consent()
+            };
+            let wrong_model = Consent {
+                model: "other".into(),
+                ..r.consent()
+            };
+            for consent in [wrong_size, wrong_model] {
+                let got = download(r.spec, root, &r.base, &consent, &|_, _| {}).await;
+                assert_eq!(got, Err(DownloadError::NoConsent));
+            }
+            assert!(r.requests(b, "resolve").is_empty());
+            assert_eq!(r.state(), ModelState::Missing);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn download_verifies_and_renames() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        let seen = Mutex::new(Vec::new());
-        let progress = |have, total| saman::lock(&seen).push((have, total));
-        let root = r.root.path();
-        download(r.spec, root, &r.base, &r.consent(), &progress)
-            .await
-            .unwrap();
-        assert_eq!(r.state(), ModelState::Ready);
-        for (name, _) in FILES {
-            assert!(!r.dir().join(format!("{name}.part")).exists(), "{name}");
-        }
-        let seen = seen.into_inner().unwrap();
-        let total = download_bytes(r.spec);
-        assert!(seen.iter().all(|(_, t)| *t == total));
-        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "only forward");
-        assert_eq!(seen.last().unwrap().0, total);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            let seen = Mutex::new(Vec::new());
+            let progress = |have, total| saman::lock(&seen).push((have, total));
+            let root = r.root.path();
+            download(r.spec, root, &r.base, &r.consent(), &progress)
+                .await
+                .unwrap();
+            assert_eq!(r.state(), ModelState::Ready);
+            for (name, _) in FILES {
+                assert!(!r.dir().join(format!("{name}.part")).exists(), "{name}");
+            }
+            let seen = seen.into_inner().unwrap();
+            let total = download_bytes(r.spec);
+            assert!(seen.iter().all(|(_, t)| *t == total));
+            assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "only forward");
+            assert_eq!(seen.last().unwrap().0, total);
 
-        // a second run has nothing to do
-        r.run().await.unwrap();
-        assert_eq!(r.requests("resolve").len(), FILES.len());
+            // a second run has nothing to do
+            r.run().await.unwrap();
+            assert_eq!(r.requests(b, "resolve").len(), FILES.len());
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn fetches_only_the_tables_files() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        r.run().await.unwrap();
-        let mut got: Vec<String> = r
-            .requests("resolve")
-            .iter()
-            .map(|v| v["path"].as_str().unwrap().to_string())
-            .collect();
-        got.sort();
-        let mut want: Vec<String> = FILES
-            .iter()
-            .map(|(name, _)| format!("/{}/resolve/{}/{name}", r.spec.repo, r.spec.revision))
-            .collect();
-        want.sort();
-        assert_eq!(got, want);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            r.run().await.unwrap();
+            let mut got: Vec<String> = r
+                .requests(b, "resolve")
+                .iter()
+                .map(|v| v["path"].as_str().unwrap().to_string())
+                .collect();
+            got.sort();
+            let mut want: Vec<String> = FILES
+                .iter()
+                .map(|(name, _)| format!("/{}/resolve/{}/{name}", r.spec.repo, r.spec.revision))
+                .collect();
+            want.sort();
+            assert_eq!(got, want);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn follows_the_redirect_to_another_host() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        r.run().await.unwrap();
-        let cdn = r.requests("cdn");
-        assert_eq!(
-            cdn.len(),
-            FILES.len(),
-            "each file came from the second host"
-        );
-        assert!(
-            cdn.iter()
-                .all(|v| v["path"].as_str().unwrap().contains("?sig=1"))
-        );
-        for row in r.requests("resolve").iter().chain(&cdn) {
-            assert_eq!(row["credentials"], false, "{row}");
-        }
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            r.run().await.unwrap();
+            let cdn = r.requests(b, "cdn");
+            assert_eq!(
+                cdn.len(),
+                FILES.len(),
+                "each file came from the second host"
+            );
+            assert!(
+                cdn.iter()
+                    .all(|v| v["path"].as_str().unwrap().contains("?sig=1"))
+            );
+            for row in r.requests(b, "resolve").iter().chain(&cdn) {
+                assert_eq!(row["credentials"], false, "{row}");
+            }
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn refuses_a_redirect_to_plain_http() {
-    saman::block_on_current(async move {
-        let r = rig(&["--location", "http://cdn.invalid/f"]);
-        assert_eq!(r.run().await, Err(DownloadError::Http(302)));
-        assert_eq!(r.state(), ModelState::Missing);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &["--location", "http://cdn.invalid/f"]);
+            assert_eq!(r.run().await, Err(DownloadError::Http(302)));
+            assert_eq!(r.state(), ModelState::Missing);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn gives_up_after_three_redirects() {
-    saman::block_on_current(async move {
-        let r = rig(&["--location", "/again"]);
-        assert_eq!(r.run().await, Err(DownloadError::Http(302)));
-        assert_eq!(
-            r.requests("resolve").len(),
-            4,
-            "the request and 3 redirects"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &["--location", "/again"]);
+            assert_eq!(r.run().await, Err(DownloadError::Http(302)));
+            assert_eq!(
+                r.requests(b, "resolve").len(),
+                4,
+                "the request and 3 redirects"
+            );
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_missing_file_is_the_hosts_answer() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        std::fs::remove_file(r.served.path().join("config.json")).unwrap();
-        assert_eq!(r.run().await, Err(DownloadError::Http(404)));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            std::fs::remove_file(r.served.path().join("config.json")).unwrap();
+            assert_eq!(r.run().await, Err(DownloadError::Http(404)));
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn resume_after_cut() {
-    saman::block_on_current(async move {
-        let cut_at = CUT_AT.to_string();
-        let r = rig(&["--cut", "model.safetensors", &cut_at]);
-        assert_eq!(r.run().await, Err(DownloadError::Offline));
-        assert!(matches!(r.state(), ModelState::Partial { .. }));
-        let part = r.dir().join("model.safetensors.part");
-        let kept = std::fs::metadata(&part).unwrap().len();
-        assert!(kept > 0 && kept <= CUT_AT as u64, "{kept}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let cut_at = CUT_AT.to_string();
+            let r = rig(b, &["--cut", "model.safetensors", &cut_at]);
+            assert_eq!(r.run().await, Err(DownloadError::Offline));
+            assert!(matches!(r.state(), ModelState::Partial { .. }));
+            let part = r.dir().join("model.safetensors.part");
+            let kept = std::fs::metadata(&part).unwrap().len();
+            assert!(kept > 0 && kept <= CUT_AT as u64, "{kept}");
 
-        r.run().await.unwrap();
-        assert_eq!(r.state(), ModelState::Ready);
-        let asked = |server: &str, name: &str| {
-            let rows = r.requests(server);
-            let hits = rows
-                .iter()
-                .filter(|v| v["path"].as_str().unwrap().contains(name));
-            hits.cloned().collect::<Vec<_>>()
-        };
-        assert_eq!(
-            asked("resolve", "model.safetensors").len(),
-            2,
-            "a fresh target"
-        );
-        let cdn = asked("cdn", "model.safetensors");
-        assert_eq!(cdn.len(), 2);
-        assert_eq!(cdn[0]["range"], Value::Null);
-        assert_eq!(cdn[1]["range"], format!("bytes={kept}-"));
+            r.run().await.unwrap();
+            assert_eq!(r.state(), ModelState::Ready);
+            let asked = |server: &str, name: &str| {
+                let rows = r.requests(b, server);
+                let hits = rows
+                    .iter()
+                    .filter(|v| v["path"].as_str().unwrap().contains(name));
+                hits.cloned().collect::<Vec<_>>()
+            };
+            assert_eq!(
+                asked("resolve", "model.safetensors").len(),
+                2,
+                "a fresh target"
+            );
+            let cdn = asked("cdn", "model.safetensors");
+            assert_eq!(cdn.len(), 2);
+            assert_eq!(cdn[0]["range"], Value::Null);
+            assert_eq!(cdn[1]["range"], format!("bytes={kept}-"));
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_host_that_ignores_range_starts_the_file_over() {
-    saman::block_on_current(async move {
-        let cut_at = CUT_AT.to_string();
-        let r = rig(&["--cut", "model.safetensors", &cut_at, "--no-range"]);
-        assert_eq!(r.run().await, Err(DownloadError::Offline));
-        r.run().await.unwrap();
-        assert_eq!(r.state(), ModelState::Ready);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let cut_at = CUT_AT.to_string();
+            let r = rig(b, &["--cut", "model.safetensors", &cut_at, "--no-range"]);
+            assert_eq!(r.run().await, Err(DownloadError::Offline));
+            r.run().await.unwrap();
+            assert_eq!(r.state(), ModelState::Ready);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_part_past_the_files_size_is_thrown_away() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        std::fs::create_dir_all(r.dir()).unwrap();
-        eitri::fs::write(r.dir().join("config.json.part"), vec![0u8; 500]).unwrap();
-        r.run().await.unwrap();
-        assert_eq!(r.state(), ModelState::Ready);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            std::fs::create_dir_all(r.dir()).unwrap();
+            eitri::fs::write_async(r.dir().join("config.json.part"), vec![0u8; 500])
+                .await
+                .unwrap();
+            r.run().await.unwrap();
+            assert_eq!(r.state(), ModelState::Ready);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn bad_sum_never_loads() {
-    saman::block_on_current(async move {
-        let r = rig(&["--bad", "config.json"]);
-        let got = r.run().await;
-        assert_eq!(got, Err(DownloadError::Corrupt("config.json".into())));
-        assert_ne!(r.state(), ModelState::Ready);
-        assert!(!r.dir().join("config.json").exists());
-        assert!(
-            !r.dir().join("config.json.part").exists(),
-            "not resumed from"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &["--bad", "config.json"]);
+            let got = r.run().await;
+            assert_eq!(got, Err(DownloadError::Corrupt("config.json".into())));
+            assert_ne!(r.state(), ModelState::Ready);
+            assert!(!r.dir().join("config.json").exists());
+            assert!(
+                !r.dir().join("config.json.part").exists(),
+                "not resumed from"
+            );
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn offline_is_reported_once() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        // nothing listens here any more
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let dead: Uri = format!("http://127.0.0.1:{port}").parse().unwrap();
-        assert_eq!(r.run_from(&dead).await, Err(DownloadError::Offline));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            // nothing listens here any more
+            let port = {
+                let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                l.local_addr().unwrap().port()
+            };
+            let dead: Uri = format!("http://127.0.0.1:{port}").parse().unwrap();
+            assert_eq!(r.run_from(&dead).await, Err(DownloadError::Offline));
 
-        // a host that hangs up: one connection, no second try
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = l.local_addr().unwrap().port();
-        static SEEN: AtomicUsize = AtomicUsize::new(0);
-        saman::spawn("hang-up-host", async move {
-            while let Ok((mut s, _)) = l.accept().await {
-                SEEN.fetch_add(1, Ordering::SeqCst);
-                annall::done(s.shutdown().await, "search_download");
-            }
+            // a host that hangs up: one connection, no second try
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            static SEEN: AtomicUsize = AtomicUsize::new(0);
+            saman::spawn("hang-up-host", async move {
+                while let Ok((mut s, _)) = l.accept().await {
+                    SEEN.fetch_add(1, Ordering::SeqCst);
+                    annall::done(s.shutdown().await, "search_download");
+                }
+            })
+            .detach("the host lives as long as the test");
+            let hangs_up: Uri = format!("http://127.0.0.1:{port}").parse().unwrap();
+            assert_eq!(r.run_from(&hangs_up).await, Err(DownloadError::Offline));
+            assert_eq!(SEEN.load(Ordering::SeqCst), 1);
         })
-        .detach("the host lives as long as the test");
-        let hangs_up: Uri = format!("http://127.0.0.1:{port}").parse().unwrap();
-        assert_eq!(r.run_from(&hangs_up).await, Err(DownloadError::Offline));
-        assert_eq!(SEEN.load(Ordering::SeqCst), 1);
     })
+    .unwrap()
 }
 
 #[test]
 fn mirror_setting_used() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        let config = TempDir::new().unwrap();
-        let file = config.path().join("settings.toml");
-        eitri::fs::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let loaded = settings::load::load(config.path(), &Default::default());
-        assert_eq!(loaded.problems, []);
-        let mirror = loaded.values.search_model_mirror.as_deref();
-        let base = model_base(mirror).unwrap();
-        assert_eq!(base.to_string(), r.base.to_string());
-        r.run_from(&base).await.unwrap();
-        assert_eq!(r.state(), ModelState::Ready);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            let config = TempDir::new().unwrap();
+            let file = config.path().join("settings.toml");
+            eitri::fs::write_async(&file, format!("search.model-mirror = \"{}\"\n", r.base))
+                .await
+                .unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let loaded = settings::load::load(b, config.path(), &Default::default());
+            assert_eq!(loaded.problems, []);
+            let mirror = loaded.values.search_model_mirror.as_deref();
+            let base = model_base(mirror).unwrap();
+            assert_eq!(base.to_string(), r.base.to_string());
+            r.run_from(&base).await.unwrap();
+            assert_eq!(r.state(), ModelState::Ready);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn import_dir_counts_as_ready() {
-    let r = rig(&[]);
-    cache::import(r.spec, r.served.path(), &r.dir()).unwrap();
-    assert_eq!(r.state(), ModelState::Ready);
+    saman::entry(|b| {
+        let r = rig(b, &[]);
+        cache::import(r.spec, r.served.path(), &r.dir()).unwrap();
+        assert_eq!(r.state(), ModelState::Ready);
+    })
+    .unwrap();
 }
 
 // ------------------------------------------------------------------------------------------ the engine's asset
@@ -432,8 +478,8 @@ fn release() -> Vec<u8> {
 }
 
 /// The archive ARCHIVE served by R's host as `engine.tar.gz`, and an asset row for it (leaked) at its sum.
-fn asset(r: &Rig, archive: &[u8]) -> &'static EngineAsset {
-    eitri::fs::write(r.served.path().join("engine.tar.gz"), archive).unwrap();
+fn asset(b2: &saman::Blocking, r: &Rig, archive: &[u8]) -> &'static EngineAsset {
+    eitri::fs::write(b2, r.served.path().join("engine.tar.gz"), archive).unwrap();
     let sum: String = Sha256::digest(archive)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -468,152 +514,170 @@ fn engine_consent(a: &EngineAsset) -> Consent {
 
 #[test]
 fn engine_download_needs_consent_for_its_bytes() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        let a = asset(&r, &release());
-        let dir = r.root.path().join("engines").join(a.id());
-        let short = Consent {
-            bytes: a.bytes - 1,
-            ..engine_consent(a)
-        };
-        let other = Consent {
-            model: "llama.cpp-b0-linux-x86_64-vulkan".into(),
-            ..engine_consent(a)
-        };
-        for consent in [short, other] {
-            let got = engine_install::install(a, &consent, &dir).await;
-            assert_eq!(got, Err(DownloadError::NoConsent));
-        }
-        assert!(r.requests("resolve").is_empty(), "nothing asked");
-        assert_eq!(engine_install::installed(a, &dir), None);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            let a = asset(b, &r, &release());
+            let dir = r.root.path().join("engines").join(a.id());
+            let short = Consent {
+                bytes: a.bytes - 1,
+                ..engine_consent(a)
+            };
+            let other = Consent {
+                model: "llama.cpp-b0-linux-x86_64-vulkan".into(),
+                ..engine_consent(a)
+            };
+            for consent in [short, other] {
+                let got = engine_install::install(a, &consent, &dir).await;
+                assert_eq!(got, Err(DownloadError::NoConsent));
+            }
+            assert!(r.requests(b, "resolve").is_empty(), "nothing asked");
+            assert_eq!(engine_install::installed(b, a, &dir), None);
 
-        let exe = engine_install::install(a, &engine_consent(a), &dir)
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read(&exe).unwrap(), SERVER);
-        let mode = std::fs::metadata(&exe).unwrap().permissions().mode();
-        assert_eq!(mode & 0o111, 0o111, "llama-server runs: {mode:o}");
-        assert_eq!(engine_install::installed(a, &dir), Some(exe));
-        assert!(dir.join("bin/llama-b1/libllama.so").is_file());
-        assert!(
-            !dir.join("engine.tar.gz").exists() && !dir.join("engine.tar.gz.part").exists(),
-            "the archive goes once unpacked"
-        );
+            let exe = engine_install::install(a, &engine_consent(a), &dir)
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(&exe).unwrap(), SERVER);
+            let mode = std::fs::metadata(&exe).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "llama-server runs: {mode:o}");
+            assert_eq!(engine_install::installed(b, a, &dir), Some(exe));
+            assert!(dir.join("bin/llama-b1/libllama.so").is_file());
+            assert!(
+                !dir.join("engine.tar.gz").exists() && !dir.join("engine.tar.gz.part").exists(),
+                "the archive goes once unpacked"
+            );
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn archive_entry_outside_dir_is_refused() {
-    saman::block_on_current(async move {
-        let r = rig(&[]);
-        let a = asset(
-            &r,
-            &tgz(&[
-                ("llama-b1/llama-server", SERVER, 0o755),
-                ("../evil", b"escaped", 0o644),
-            ]),
-        );
-        let engines = r.root.path().join("engines");
-        let dir = engines.join(a.id());
-        let got = engine_install::install(a, &engine_consent(a), &dir).await;
-        assert!(
-            matches!(&got, Err(DownloadError::Archive(why)) if why.contains("../evil")),
-            "{got:?}"
-        );
-        let mut landed = Vec::new();
-        for d in [r.root.path(), &engines, &dir, &dir.join("bin")] {
-            if d.join("evil").exists() {
-                landed.push(d.display().to_string());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &[]);
+            let a = asset(
+                b,
+                &r,
+                &tgz(&[
+                    ("llama-b1/llama-server", SERVER, 0o755),
+                    ("../evil", b"escaped", 0o644),
+                ]),
+            );
+            let engines = r.root.path().join("engines");
+            let dir = engines.join(a.id());
+            let got = engine_install::install(a, &engine_consent(a), &dir).await;
+            assert!(
+                matches!(&got, Err(DownloadError::Archive(why)) if why.contains("../evil")),
+                "{got:?}"
+            );
+            let mut landed = Vec::new();
+            for d in [r.root.path(), &engines, &dir, &dir.join("bin")] {
+                if d.join("evil").exists() {
+                    landed.push(d.display().to_string());
+                }
             }
-        }
-        assert_eq!(landed, Vec::<String>::new(), "nothing outside its folder");
-        assert_eq!(engine_install::installed(a, &dir), None);
+            assert_eq!(landed, Vec::<String>::new(), "nothing outside its folder");
+            assert_eq!(engine_install::installed(b, a, &dir), None);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn wrong_sum_keeps_part_and_says_so() {
-    saman::block_on_current(async move {
-        let r = rig(&["--bad", "engine.tar.gz"]);
-        let a = asset(&r, &release());
-        let dir = r.root.path().join("engines").join(a.id());
-        let got = engine_install::install(a, &engine_consent(a), &dir).await;
-        let part = dir.join("engine.tar.gz.part");
-        match &got {
-            Err(DownloadError::Corrupt(why)) => {
-                assert!(
-                    why.contains("engine.tar.gz") && why.contains(&part.display().to_string()),
-                    "it names the file and where it is kept: {why}"
-                );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b, &["--bad", "engine.tar.gz"]);
+            let a = asset(b, &r, &release());
+            let dir = r.root.path().join("engines").join(a.id());
+            let got = engine_install::install(a, &engine_consent(a), &dir).await;
+            let part = dir.join("engine.tar.gz.part");
+            match &got {
+                Err(DownloadError::Corrupt(why)) => {
+                    assert!(
+                        why.contains("engine.tar.gz") && why.contains(&part.display().to_string()),
+                        "it names the file and where it is kept: {why}"
+                    );
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(
-            std::fs::metadata(&part).unwrap().len(),
-            a.bytes,
-            "kept whole"
-        );
-        assert_eq!(engine_install::installed(a, &dir), None);
-        assert!(!dir.join("bin").exists(), "nothing unpacked");
+            assert_eq!(
+                std::fs::metadata(&part).unwrap().len(),
+                a.bytes,
+                "kept whole"
+            );
+            assert_eq!(engine_install::installed(b, a, &dir), None);
+            assert!(!dir.join("bin").exists(), "nothing unpacked");
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. With the shipped `embed` role (the engine) and no engine installed, tier 2 runs on the built-in model and
 /// settles: nothing is fetched from the model host (the mirror is the test host) and no engine folder appears.
 #[test]
 fn no_download_on_an_idle_path() {
-    let r = rig(&[]);
-    let root = support::Root::new();
-    let conf = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.toml");
-    eitri::fs::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let proj = root.dir.path().join("h/proj");
-    std::fs::create_dir_all(&proj).unwrap();
-    eitri::fs::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
-    for args in [
-        &["init", "-q"][..],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "one"],
-    ] {
-        let st = ratatoskr::proc::Command::new("git")
-            .arg("-C")
-            .arg(&proj)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(st.success(), "git {args:?}");
-    }
-    let mut hub = support::Hub::start(&root, 1);
-    let socket = root.socket();
-    hub.wait_ready(&socket);
-    let mut c = support::Client::open(&socket);
-    c.hello(&socket);
-    c.import_builtin(800);
-    let mut id = 1;
-    c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
-    assert_eq!(c.answer(id).0["result"]["started"], true);
-    let s = skuld::wait_until(
-        "every chunk has its vector and tier 2 has settled",
-        FAILED_AFTER.as_secs() * 10,
-        || {
-            id += 1;
-            c.send(json!({"id": id, "method": "search/status", "params": {"root": proj}}));
-            let s = c.answer(id).0["result"].clone();
-            (s["lag"]["chunks_behind"] == 0
-                && s["lag"]["chunks_total"].as_u64() > Some(0)
-                && (s["tier2"] == "idle" || s["tier2"] == "failed"))
-                .then_some(s)
-        },
-    );
-    assert_eq!(s["tier2"], "idle", "{s}");
-    assert_eq!(r.requests("resolve"), Vec::<Value>::new(), "no transfer");
-    assert!(
-        !root.dir.path().join("h/xk/drgnx/engines").exists(),
-        "no engine folder"
-    );
+    saman::entry(|b| {
+        let r = rig(b, &[]);
+        let root = support::Root::new(b);
+        let conf = root.dir.path().join("h/c");
+        std::fs::create_dir_all(&conf).unwrap();
+        let file = conf.join("settings.toml");
+        eitri::fs::write(b, &file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let proj = root.dir.path().join("h/proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        eitri::fs::write(
+            b,
+            proj.join("a.el"),
+            "(defun a-thing ()\n  \"Do a thing.\")\n",
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "one"],
+        ] {
+            let st = ratatoskr::proc::Command::new("git")
+                .arg("-C")
+                .arg(&proj)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+        let mut hub = support::Hub::start(&root, 1);
+        let socket = root.socket();
+        hub.wait_ready(b, &socket);
+        let mut c = support::Client::open(&socket);
+        c.hello(&socket);
+        c.import_builtin(800);
+        let mut id = 1;
+        c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
+        assert_eq!(c.answer(id).0["result"]["started"], true);
+        let s = skuld::wait_until(
+            "every chunk has its vector and tier 2 has settled",
+            FAILED_AFTER.as_secs() * 10,
+            || {
+                id += 1;
+                c.send(json!({"id": id, "method": "search/status", "params": {"root": proj}}));
+                let s = c.answer(id).0["result"].clone();
+                (s["lag"]["chunks_behind"] == 0
+                    && s["lag"]["chunks_total"].as_u64() > Some(0)
+                    && (s["tier2"] == "idle" || s["tier2"] == "failed"))
+                    .then_some(s)
+            },
+        );
+        assert_eq!(s["tier2"], "idle", "{s}");
+        assert_eq!(r.requests(b, "resolve"), Vec::<Value>::new(), "no transfer");
+        assert!(
+            !root.dir.path().join("h/xk/drgnx/engines").exists(),
+            "no engine folder"
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern C. An install's end reopens the open projects at once: the download drops them (their embedders are
@@ -622,88 +686,97 @@ fn no_download_on_an_idle_path() {
 /// anything, so the root stays open for more samples than the drop and the reopen take.
 #[test]
 fn an_install_end_reopens_the_open_projects() {
-    let served =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
-    let tiny = &ratatoskr::search::TEST_TINY;
-    let mut mock = Command::new(support::mock_binary())
-        .arg("hf")
-        .arg("--dir")
-        .arg(&served)
-        .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
-        .unwrap();
-    let mut lines = BufReader::new(mock.stdout.take().unwrap()).lines();
-    let first = lines.next().unwrap().unwrap();
-    let port = first.strip_prefix("MOCK-HF-PORT ").unwrap().to_owned();
-    let _mock = Kill(mock);
-    let root = support::Root::new();
-    let conf = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.toml");
-    eitri::fs::write(
-        &file,
-        format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let proj = root.dir.path().join("h/proj");
-    std::fs::create_dir_all(&proj).unwrap();
-    eitri::fs::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
-    for args in [
-        &["init", "-q"][..],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "one"],
-    ] {
-        let st = Command::new("git")
-            .arg("-C")
-            .arg(&proj)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .status()
+    saman::entry(|b| {
+        let served = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../test/fixtures/test-tiny");
+        let tiny = &ratatoskr::search::TEST_TINY;
+        let mut mock = Command::new(support::mock_binary())
+            .arg("hf")
+            .arg("--dir")
+            .arg(&served)
+            .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
-        assert!(st.success(), "git {args:?}");
-    }
-    let mut hub = support::Hub::start(&root, 1);
-    let socket = root.socket();
-    hub.wait_ready(&socket);
-    let mut c = support::Client::open(&socket);
-    c.hello(&socket);
-    let mut id = 1u64;
-    c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
-    assert_eq!(c.answer(id).0["result"]["started"], true);
-    let open = |c: &mut support::Client, id: &mut u64| {
-        *id += 1;
-        c.send(json!({"id": *id, "method": "search/list", "params": {}}));
-        c.answer(*id).0["result"]["roots"][0]["open"] == true
-    };
-    assert!(
-        open(&mut c, &mut id),
-        "the project is open before the install"
-    );
-    id += 1;
-    c.send(
-        json!({"id": id, "method": "search/model-download", "params": {
+        let mut lines = BufReader::new(mock.stdout.take().unwrap()).lines();
+        let first = lines.next().unwrap().unwrap();
+        let port = first.strip_prefix("MOCK-HF-PORT ").unwrap().to_owned();
+        let _mock = Kill(mock);
+        let root = support::Root::new(b);
+        let conf = root.dir.path().join("h/c");
+        std::fs::create_dir_all(&conf).unwrap();
+        let file = conf.join("settings.toml");
+        eitri::fs::write(
+            b,
+            &file,
+            format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let proj = root.dir.path().join("h/proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        eitri::fs::write(
+            b,
+            proj.join("a.el"),
+            "(defun a-thing ()\n  \"Do a thing.\")\n",
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "one"],
+        ] {
+            let st = Command::new("git")
+                .arg("-C")
+                .arg(&proj)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+        let mut hub = support::Hub::start(&root, 1);
+        let socket = root.socket();
+        hub.wait_ready(b, &socket);
+        let mut c = support::Client::open(&socket);
+        c.hello(&socket);
+        let mut id = 1u64;
+        c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
+        assert_eq!(c.answer(id).0["result"]["started"], true);
+        let open = |c: &mut support::Client, id: &mut u64| {
+            *id += 1;
+            c.send(json!({"id": *id, "method": "search/list", "params": {}}));
+            c.answer(*id).0["result"]["roots"][0]["open"] == true
+        };
+        assert!(
+            open(&mut c, &mut id),
+            "the project is open before the install"
+        );
+        id += 1;
+        c.send(
+            json!({"id": id, "method": "search/model-download", "params": {
         "model": tiny.id, "consent": {"bytes": download_bytes(tiny)}}}),
-    );
-    assert_eq!(c.answer(id).0["result"]["started"], true);
-    let models = model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny);
-    skuld::wait_until(
-        "the model is installed",
-        FAILED_AFTER.as_secs() * 10,
-        || (cache::state(tiny, &models) == ModelState::Ready).then_some(()),
-    );
-    let mut streak = 0;
-    skuld::wait_until(
-        "the project stays open after the install",
-        FAILED_AFTER.as_secs() * 10,
-        || {
-            streak = if open(&mut c, &mut id) { streak + 1 } else { 0 };
-            (streak >= 30).then_some(())
-        },
-    );
-    // the reopen ended the old project (its store closed and awaited) before it opened the root again
-    id += 1;
-    c.send(json!({"id": id, "method": "__test_projects_ended"}));
-    assert_eq!(c.answer(id).0["result"]["ended"], 1, "one project ended");
+        );
+        assert_eq!(c.answer(id).0["result"]["started"], true);
+        let models = model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny);
+        skuld::wait_until(
+            "the model is installed",
+            FAILED_AFTER.as_secs() * 10,
+            || (cache::state(tiny, &models) == ModelState::Ready).then_some(()),
+        );
+        let mut streak = 0;
+        skuld::wait_until(
+            "the project stays open after the install",
+            FAILED_AFTER.as_secs() * 10,
+            || {
+                streak = if open(&mut c, &mut id) { streak + 1 } else { 0 };
+                (streak >= 30).then_some(())
+            },
+        );
+        // the reopen ended the old project (its store closed and awaited) before it opened the root again
+        id += 1;
+        c.send(json!({"id": id, "method": "__test_projects_ended"}));
+        assert_eq!(c.answer(id).0["result"]["ended"], 1, "one project ended");
+    })
+    .unwrap();
 }
 
 /// Pattern D. One install of a model at a time, through its row: while a download of `test-tiny` runs (its host takes
@@ -711,62 +784,66 @@ fn an_install_end_reopens_the_open_projects() {
 /// nothing is installed twice.
 #[test]
 fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = silent.local_addr().unwrap().port();
-    let (held_tx, held) = std::sync::mpsc::channel();
-    saman::spawn_thread("silent-host", move || {
-        for sock in silent.incoming().flatten() {
-            // kept open, never answered
-            if held_tx.send(sock).is_err() {
-                return;
+    saman::entry(|b| {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let (held_tx, held) = std::sync::mpsc::channel();
+        saman::spawn_thread("silent-host", move |_b| {
+            for sock in silent.incoming().flatten() {
+                // kept open, never answered
+                if held_tx.send(sock).is_err() {
+                    return;
+                }
             }
-        }
+        })
+        .unwrap();
+        let root = support::Root::new(b);
+        let conf = root.dir.path().join("h/c");
+        std::fs::create_dir_all(&conf).unwrap();
+        let file = conf.join("settings.toml");
+        eitri::fs::write(
+            b,
+            &file,
+            format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut hub = support::Hub::start(&root, 1);
+        let socket = root.socket();
+        hub.wait_ready(b, &socket);
+        let mut c = support::Client::open(&socket);
+        c.hello(&socket);
+        let tiny = &ratatoskr::search::TEST_TINY;
+        let download = json!({"model": tiny.id, "consent": {"bytes": download_bytes(tiny)}});
+        c.send(json!({"id": 1, "method": "search/model-download", "params": download}));
+        assert_eq!(c.answer(1).0["result"]["started"], true);
+        // the download has reached the host: it runs
+        let _first = held
+            .recv_timeout(FAILED_AFTER)
+            .expect("the download connects to its host");
+        c.send(json!({"id": 2, "method": "search/model-download", "params": download}));
+        assert_eq!(c.answer(2).0["result"]["started"], false, "joined");
+        let served = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../test/fixtures/test-tiny");
+        c.send(json!({"id": 3, "method": "search/model-import", "params": {
+        "model": tiny.id, "from": served}}));
+        let (a, _) = c.answer(3);
+        assert_eq!(a["error"]["code"], "not-allowed", "{a}");
+        assert_eq!(a["error"]["path"], "model", "{a}");
+        assert!(
+            a["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("its download runs")),
+            "{a}"
+        );
+        assert!(
+            !model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny)
+                .join("model.safetensors")
+                .exists(),
+            "nothing imported beside the download"
+        );
     })
     .unwrap();
-    let root = support::Root::new();
-    let conf = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.toml");
-    eitri::fs::write(
-        &file,
-        format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut hub = support::Hub::start(&root, 1);
-    let socket = root.socket();
-    hub.wait_ready(&socket);
-    let mut c = support::Client::open(&socket);
-    c.hello(&socket);
-    let tiny = &ratatoskr::search::TEST_TINY;
-    let download = json!({"model": tiny.id, "consent": {"bytes": download_bytes(tiny)}});
-    c.send(json!({"id": 1, "method": "search/model-download", "params": download}));
-    assert_eq!(c.answer(1).0["result"]["started"], true);
-    // the download has reached the host: it runs
-    let _first = held
-        .recv_timeout(FAILED_AFTER)
-        .expect("the download connects to its host");
-    c.send(json!({"id": 2, "method": "search/model-download", "params": download}));
-    assert_eq!(c.answer(2).0["result"]["started"], false, "joined");
-    let served =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
-    c.send(json!({"id": 3, "method": "search/model-import", "params": {
-        "model": tiny.id, "from": served}}));
-    let (a, _) = c.answer(3);
-    assert_eq!(a["error"]["code"], "not-allowed", "{a}");
-    assert_eq!(a["error"]["path"], "model", "{a}");
-    assert!(
-        a["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("its download runs")),
-        "{a}"
-    );
-    assert!(
-        !model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny)
-            .join("model.safetensors")
-            .exists(),
-        "nothing imported beside the download"
-    );
 }
 
 /// What happens to one model's install in the proptest.
@@ -859,7 +936,7 @@ fn an_installed_model_stays_installed_across_an_update_that_rebuilds_runtime_db(
 /// blocking stop on the runtime).
 async fn end(stores: (urdr::Store, urdr::Store)) {
     for store in [stores.0, stores.1] {
-        saman::spawn_blocking("test: a store ends", move || store.shutdown())
+        saman::spawn_blocking("test: a store ends", move |_b| store.shutdown())
             .await
             .unwrap();
     }
@@ -880,12 +957,12 @@ fn run_installs(evs: Vec<InstallEv>) {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("weights");
-            eitri::fs::write(&file, b"w").unwrap();
+            eitri::fs::write_async(&file, b"w").await.unwrap();
             let files = |_: &[String]| vec![(file.clone(), Some(1))];
             // runtime.db (the hub's recovery state) and the file the installs' rows are in
             let open = || {
-                let (runtime, _) = vitni::runtime_db::open(dir.path()).unwrap();
-                let (kept, db) = ratatoskr::search::kept::spawn(dir.path()).unwrap();
+                let (runtime, _) = vitni::runtime_db::open(b, dir.path()).unwrap();
+                let (kept, db) = ratatoskr::search::kept::spawn(b, dir.path()).unwrap();
                 ((runtime, kept), Installs::new(db))
             };
             let (mut store, mut i) = open();
@@ -970,7 +1047,7 @@ fn run_installs(evs: Vec<InstallEv>) {
                         }
                     }
                     InstallEv::PutBack => {
-                        eitri::fs::write(&file, b"w").unwrap();
+                        eitri::fs::write_async(&file, b"w").await.unwrap();
                         let ready = i.ready("m", files).await.is_some();
                         assert_eq!(
                             ready,

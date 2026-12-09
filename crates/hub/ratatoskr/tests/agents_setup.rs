@@ -12,17 +12,17 @@ use std::path::{Path, PathBuf};
 
 const BIN: &str = "/opt/drgnx/bin/ratatoskr";
 
-fn read(p: &Path) -> String {
-    eitri::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+fn read(b: &saman::Blocking, p: &Path) -> String {
+    eitri::fs::read_to_string(b, p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-fn json_of(p: &Path) -> Value {
-    serde_json::from_str(&read(p)).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+fn json_of(b: &saman::Blocking, p: &Path) -> Value {
+    serde_json::from_str(&read(b, p)).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-fn write(p: &Path, text: &str) {
+fn write(b: &saman::Blocking, p: &Path, text: &str) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(p, text).unwrap();
+    eitri::fs::write(b, p, text).unwrap();
 }
 
 struct Place {
@@ -58,21 +58,21 @@ fn project(p: &Place, kind: Kind, bin: &str) -> Setup {
     }
 }
 
-fn run(s: &Setup) {
-    let changes = setup::plan(s).unwrap();
+fn run(b: &saman::Blocking, s: &Setup) {
+    let changes = setup::plan(b, s).unwrap();
     assert!(!changes.is_empty(), "a first setup writes something");
-    setup::apply(&changes).unwrap();
+    setup::apply(b, &changes).unwrap();
     assert_eq!(
-        setup::plan(s).unwrap(),
+        setup::plan(b, s).unwrap(),
         [],
         "a second setup changes nothing"
     );
 }
 
-fn remove(s: &Setup) {
-    setup::apply(&setup::plan_remove(s).unwrap()).unwrap();
+fn remove(b: &saman::Blocking, s: &Setup) {
+    setup::apply(b, &setup::plan_remove(b, s).unwrap()).unwrap();
     assert_eq!(
-        setup::plan_remove(s).unwrap(),
+        setup::plan_remove(b, s).unwrap(),
         [],
         "a second remove changes nothing"
     );
@@ -88,29 +88,30 @@ fn block(text: &str) -> &str {
 
 #[test]
 fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
+    saman::entry(|b| {
     let p = place();
     let mcp = p.proj.join(".mcp.json");
     let settings = p.proj.join(".claude/settings.json");
     let claude_md = p.proj.join("CLAUDE.md");
     let mine = p.proj.join(".claude/skills/mine/SKILL.md");
-    write(&mcp, r#"{"mcpServers": {"mine": {"command": "x"}}}"#);
-    write(
+    write(b, &mcp, r#"{"mcpServers": {"mine": {"command": "x"}}}"#);
+    write(b,
         &settings,
         r#"{"permissions": {"allow": ["Bash(ls:*)"]},
             "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-hook"}]}]}}"#,
     );
-    write(&claude_md, "# My project\n\nMy own rules.\n");
-    write(&mine, "my skill\n");
+    write(b, &claude_md, "# My project\n\nMy own rules.\n");
+    write(b, &mine, "my skill\n");
     let s = project(&p, Kind::Claude, BIN);
-    let shown = setup::render(&setup::plan(&s).unwrap());
+    let shown = setup::render(&setup::plan(b, &s).unwrap());
     assert!(
         shown.contains(".mcp.json")
             && shown.contains("drgnx-search")
             && shown.contains("CLAUDE.md"),
         "the plan names each file and what changes: {shown}"
     );
-    run(&s);
-    let m = json_of(&mcp);
+    run(b, &s);
+    let m = json_of(b, &mcp);
     assert_eq!(m["mcpServers"]["mine"], json!({"command": "x"}));
     let proj = p.proj.display().to_string();
     let app = p.proj.join("app").display().to_string();
@@ -126,7 +127,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
         m["mcpServers"]["drgnx-work"],
         json!({"command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "claude"]})
     );
-    let st = json_of(&settings);
+    let st = json_of(b, &settings);
     assert_eq!(st["permissions"], json!({"allow": ["Bash(ls:*)"]}));
     let hooks: Vec<String> = st["hooks"]["PreToolUse"]
         .as_array()
@@ -183,118 +184,127 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
         );
     }
     // the check reports a hook that was removed (drift), and a re-run restores it
-    let mut cut = json_of(&settings);
+    let mut cut = json_of(b, &settings);
     cut["hooks"]["SessionEnd"] = json!([]);
-    write(&settings, &cut.to_string());
-    let drift = setup::render(&setup::plan(&s).unwrap());
+    write(b, &settings, &cut.to_string());
+    let drift = setup::render(&setup::plan(b, &s).unwrap());
     assert!(
         drift.contains("add the shell hooks of SessionEnd"),
         "{drift}"
     );
-    run(&s);
+    run(b, &s);
     assert!(
-        json_of(&settings)["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
+        json_of(b, &settings)["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap()
             .contains("agents hook session-end")
     );
     for t in TEXTS {
         let f = p.proj.join(format!(".claude/skills/{}/SKILL.md", t.name));
-        assert_eq!(read(&f), t.source, "{}", t.name);
+        assert_eq!(read(b, &f), t.source, "{}", t.name);
     }
-    assert_eq!(read(&mine), "my skill\n");
-    let md = read(&claude_md);
+    assert_eq!(read(b, &mine), "my skill\n");
+    let md = read(b, &claude_md);
     assert!(md.starts_with("# My project\n\nMy own rules.\n"), "{md}");
     assert!(block(&md).contains("drgnx-search-and-read"), "{md}");
     // a moved binary: the check names it
     let moved = project(&p, Kind::Claude, "/new/bin/ratatoskr");
-    let again = setup::plan(&moved).unwrap();
+    let again = setup::plan(b, &moved).unwrap();
     assert!(
         setup::render(&again).contains("drgnx-search"),
         "{}",
         setup::render(&again)
     );
-    remove(&s);
+    remove(b, &s);
     assert_eq!(
-        json_of(&mcp),
+        json_of(b, &mcp),
         json!({"mcpServers": {"mine": {"command": "x"}}})
     );
-    let st = json_of(&settings);
+    let st = json_of(b, &settings);
     assert_eq!(st["permissions"], json!({"allow": ["Bash(ls:*)"]}));
     assert_eq!(
         st["hooks"],
         json!({"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-hook"}]}]})
     );
     assert!(!p.proj.join(".claude/skills/drgnx-edit").exists());
-    assert_eq!(read(&mine), "my skill\n");
-    assert_eq!(read(&claude_md), "# My project\n\nMy own rules.\n");
+    assert_eq!(read(b, &mine), "my skill\n");
+    assert_eq!(read(b, &claude_md), "# My project\n\nMy own rules.\n");
+}).unwrap();
 }
 
 #[test]
 fn a_project_with_nothing_of_its_own_is_left_with_nothing() {
-    let p = place();
-    let s = project(&p, Kind::Claude, BIN);
-    run(&s);
-    remove(&s);
-    for f in [".mcp.json", ".claude/settings.json", "CLAUDE.md"] {
-        assert!(!p.proj.join(f).exists(), "{f} held only drgnx's entries");
-    }
+    saman::entry(|b| {
+        let p = place();
+        let s = project(&p, Kind::Claude, BIN);
+        run(b, &s);
+        remove(b, &s);
+        for f in [".mcp.json", ".claude/settings.json", "CLAUDE.md"] {
+            assert!(!p.proj.join(f).exists(), "{f} held only drgnx's entries");
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_user_scope_serves_every_folder() {
-    let p = place();
-    let state = p.home.join(".claude.json");
-    write(
-        &state,
-        r#"{"numStartups": 3, "mcpServers": {"mine": {"command": "x"}}}"#,
-    );
-    let s = Setup {
-        kind: Kind::Claude,
-        scope: Scope::User,
-        home: p.home.clone(),
-        bin: BIN.into(),
-        code: Vec::new(),
-    };
-    run(&s);
-    let m = json_of(&state);
-    assert_eq!(m["numStartups"], 3);
-    assert_eq!(m["mcpServers"]["mine"], json!({"command": "x"}));
-    assert_eq!(
-        m["mcpServers"]["drgnx-search"],
-        json!({"command": BIN, "args": ["search", "mcp"]}),
-        "the folder the agent starts in"
-    );
-    assert!(m["mcpServers"].get("drgnx-code").is_none());
-    let st = json_of(&p.home.join(".claude/settings.json"));
-    assert_eq!(
-        st["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        format!("{BIN} agents hook pre-bash --kind claude")
-    );
-    assert_eq!(
-        st["hooks"]["Stop"][0]["hooks"][0]["command"],
-        format!("{BIN} agents hook stop --kind claude")
-    );
-    assert!(p.home.join(".claude/skills/drgnx-wait/SKILL.md").exists());
-    assert!(block(&read(&p.home.join(".claude/CLAUDE.md"))).contains("drgnx-wait"));
-    remove(&s);
-    assert_eq!(
-        json_of(&state),
-        json!({"numStartups": 3, "mcpServers": {"mine": {"command": "x"}}})
-    );
+    saman::entry(|b| {
+        let p = place();
+        let state = p.home.join(".claude.json");
+        write(
+            b,
+            &state,
+            r#"{"numStartups": 3, "mcpServers": {"mine": {"command": "x"}}}"#,
+        );
+        let s = Setup {
+            kind: Kind::Claude,
+            scope: Scope::User,
+            home: p.home.clone(),
+            bin: BIN.into(),
+            code: Vec::new(),
+        };
+        run(b, &s);
+        let m = json_of(b, &state);
+        assert_eq!(m["numStartups"], 3);
+        assert_eq!(m["mcpServers"]["mine"], json!({"command": "x"}));
+        assert_eq!(
+            m["mcpServers"]["drgnx-search"],
+            json!({"command": BIN, "args": ["search", "mcp"]}),
+            "the folder the agent starts in"
+        );
+        assert!(m["mcpServers"].get("drgnx-code").is_none());
+        let st = json_of(b, &p.home.join(".claude/settings.json"));
+        assert_eq!(
+            st["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            format!("{BIN} agents hook pre-bash --kind claude")
+        );
+        assert_eq!(
+            st["hooks"]["Stop"][0]["hooks"][0]["command"],
+            format!("{BIN} agents hook stop --kind claude")
+        );
+        assert!(p.home.join(".claude/skills/drgnx-wait/SKILL.md").exists());
+        assert!(block(&read(b, &p.home.join(".claude/CLAUDE.md"))).contains("drgnx-wait"));
+        remove(b, &s);
+        assert_eq!(
+            json_of(b, &state),
+            json!({"numStartups": 3, "mcpServers": {"mine": {"command": "x"}}})
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn opencode_gets_its_servers_plugin_and_instructions() {
+    saman::entry(|b2| {
     let p = place();
     let conf = p.proj.join("opencode.json");
-    write(
+    write(b2,
         &conf,
         r#"{"model": "x/y", "mcp": {"mine": {"type": "local", "command": ["x"]}}, "instructions": ["docs/mine.md"]}"#,
     );
     let s = project(&p, Kind::Opencode, BIN);
-    run(&s);
-    let c = json_of(&conf);
+    run(b2, &s);
+    let c = json_of(b2, &conf);
     assert_eq!(c["model"], "x/y");
     assert_eq!(c["mcp"]["mine"], json!({"type": "local", "command": ["x"]}));
     let proj = p.proj.display().to_string();
@@ -303,7 +313,7 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
         json!({"type": "local", "command": [BIN, "search", "mcp", proj], "enabled": true})
     );
     assert_eq!(c["instructions"], json!(["docs/mine.md"]), "the user's own");
-    let plugin = read(&p.proj.join(".opencode/plugin/drgnx-hook.js"));
+    let plugin = read(b2, &p.proj.join(".opencode/plugin/drgnx-hook.js"));
     for event in ["pre-bash", "post-bash", "pre-edit", "post-edit"] {
         assert!(
             plugin.contains(&format!("agents hook {event} --kind opencode")),
@@ -315,7 +325,7 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
         !plugin.contains("session-end"),
         "opencode has no such event"
     );
-    let agents = read(&p.proj.join("AGENTS.md"));
+    let agents = read(b2, &p.proj.join("AGENTS.md"));
     let b = block(&agents);
     for t in TEXTS {
         assert!(
@@ -329,224 +339,246 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
             t.name
         );
     }
-    remove(&s);
+    remove(b2, &s);
     assert!(!p.proj.join("AGENTS.md").exists());
     assert!(!p.proj.join(".agents/skills/drgnx-next").exists());
     assert_eq!(
-        json_of(&conf),
+        json_of(b2, &conf),
         json!({"model": "x/y", "mcp": {"mine": {"type": "local", "command": ["x"]}}, "instructions": ["docs/mine.md"]})
     );
     assert!(!p.proj.join(".opencode/plugin/drgnx-hook.js").exists());
+}).unwrap();
 }
 
 #[test]
 fn zed_gets_its_context_servers_and_the_rules_in_its_instructions() {
-    let p = place();
-    let conf = p.proj.join(".zed/settings.json");
-    write(&conf, r#"{"theme": "One Dark"}"#);
-    let s = project(&p, Kind::Zed, BIN);
-    run(&s);
-    let c = json_of(&conf);
-    assert_eq!(c["theme"], "One Dark");
-    let proj = p.proj.display().to_string();
-    assert_eq!(
-        c["context_servers"]["drgnx-search"],
-        json!({"source": "custom", "command": BIN, "args": ["search", "mcp", proj]})
-    );
-    let agents = read(&p.proj.join("AGENTS.md"));
-    let b = block(&agents);
-    for t in TEXTS {
-        assert!(
-            b.contains(&format!("`{}`", t.name)),
-            "the block lists {}",
-            t.name
+    saman::entry(|b2| {
+        let p = place();
+        let conf = p.proj.join(".zed/settings.json");
+        write(b2, &conf, r#"{"theme": "One Dark"}"#);
+        let s = project(&p, Kind::Zed, BIN);
+        run(b2, &s);
+        let c = json_of(b2, &conf);
+        assert_eq!(c["theme"], "One Dark");
+        let proj = p.proj.display().to_string();
+        assert_eq!(
+            c["context_servers"]["drgnx-search"],
+            json!({"source": "custom", "command": BIN, "args": ["search", "mcp", proj]})
         );
-    }
-    assert!(!p.proj.join(".zed/hooks").exists());
-    remove(&s);
-    assert_eq!(json_of(&conf), json!({"theme": "One Dark"}));
-    assert!(!p.proj.join("AGENTS.md").exists());
+        let agents = read(b2, &p.proj.join("AGENTS.md"));
+        let b = block(&agents);
+        for t in TEXTS {
+            assert!(
+                b.contains(&format!("`{}`", t.name)),
+                "the block lists {}",
+                t.name
+            );
+        }
+        assert!(!p.proj.join(".zed/hooks").exists());
+        remove(b2, &s);
+        assert_eq!(json_of(b2, &conf), json!({"theme": "One Dark"}));
+        assert!(!p.proj.join("AGENTS.md").exists());
+    })
+    .unwrap();
 }
 
 /// opencode and Zed both read `AGENTS.md`: one block serves both, written by the first setup and kept by the other's,
 /// and a removal leaves it while the other is still set up.
 #[test]
 fn opencode_and_zed_share_one_block_in_agents_md() {
-    let p = place();
-    let agents = p.proj.join("AGENTS.md");
-    write(&agents, "# Mine\n");
-    let open = project(&p, Kind::Opencode, BIN);
-    let zed = project(&p, Kind::Zed, BIN);
-    run(&open);
-    let first = read(&agents);
-    run(&zed);
-    assert_eq!(
-        read(&agents),
-        first,
-        "Zed's setup keeps the block opencode wrote"
-    );
-    assert_eq!(setup::plan(&open).unwrap(), [], "opencode stays set up");
-    let b = block(&first);
-    for t in TEXTS {
-        assert!(
-            b.contains(&format!("`{}`", t.name)),
-            "the block lists {}",
-            t.name
+    saman::entry(|b2| {
+        let p = place();
+        let agents = p.proj.join("AGENTS.md");
+        write(b2, &agents, "# Mine\n");
+        let open = project(&p, Kind::Opencode, BIN);
+        let zed = project(&p, Kind::Zed, BIN);
+        run(b2, &open);
+        let first = read(b2, &agents);
+        run(b2, &zed);
+        assert_eq!(
+            read(b2, &agents),
+            first,
+            "Zed's setup keeps the block opencode wrote"
         );
-    }
-    remove(&open);
-    assert_eq!(read(&agents), first, "Zed still reads the block");
-    assert_eq!(setup::plan(&zed).unwrap(), [], "Zed stays set up");
-    assert!(
-        p.proj.join(".agents/skills/drgnx-next/SKILL.md").is_file(),
-        "Zed still reads the skills opencode shared"
-    );
-    remove(&zed);
-    assert_eq!(read(&agents), "# Mine\n");
-    assert!(!p.proj.join(".agents/skills/drgnx-next").exists());
+        assert_eq!(setup::plan(b2, &open).unwrap(), [], "opencode stays set up");
+        let b = block(&first);
+        for t in TEXTS {
+            assert!(
+                b.contains(&format!("`{}`", t.name)),
+                "the block lists {}",
+                t.name
+            );
+        }
+        remove(b2, &open);
+        assert_eq!(read(b2, &agents), first, "Zed still reads the block");
+        assert_eq!(setup::plan(b2, &zed).unwrap(), [], "Zed stays set up");
+        assert!(
+            p.proj.join(".agents/skills/drgnx-next/SKILL.md").is_file(),
+            "Zed still reads the skills opencode shared"
+        );
+        remove(b2, &zed);
+        assert_eq!(read(b2, &agents), "# Mine\n");
+        assert!(!p.proj.join(".agents/skills/drgnx-next").exists());
+    })
+    .unwrap();
 }
 
 /// opencode and Zed read `.agents/skills`: each gets the kit's texts and the eight process skills there, and the
 /// block lists them by name and description, with no body pasted.
 #[test]
 fn opencode_and_zed_get_skills_in_agents_skills_and_a_listing_block() {
-    use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
-    for kind in [Kind::Opencode, Kind::Zed] {
-        let p = place();
-        let s = project(&p, kind, BIN);
-        run(&s);
-        let skills = p.proj.join(".agents/skills");
-        for t in TEXTS.iter().chain(PROCESS) {
-            assert_eq!(
-                read(&skills.join(t.name).join("SKILL.md")),
-                t.source,
-                "{kind:?} {}",
-                t.name
-            );
+    saman::entry(|b2| {
+        use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
+        for kind in [Kind::Opencode, Kind::Zed] {
+            let p = place();
+            let s = project(&p, kind, BIN);
+            run(b2, &s);
+            let skills = p.proj.join(".agents/skills");
+            for t in TEXTS.iter().chain(PROCESS) {
+                assert_eq!(
+                    read(b2, &skills.join(t.name).join("SKILL.md")),
+                    t.source,
+                    "{kind:?} {}",
+                    t.name
+                );
+            }
+            for (skill, file, text) in EXTRAS {
+                assert_eq!(read(b2, &skills.join(skill).join(file)), *text);
+            }
+            let agents = read(b2, &p.proj.join("AGENTS.md"));
+            let b = block(&agents);
+            for t in PROCESS {
+                assert!(
+                    b.contains(&format!("`{}`: {}", t.name, t.description())),
+                    "{b}"
+                );
+                assert!(
+                    !b.contains(t.body().trim()),
+                    "{} is listed, not pasted",
+                    t.name
+                );
+            }
         }
-        for (skill, file, text) in EXTRAS {
-            assert_eq!(read(&skills.join(skill).join(file)), *text);
-        }
-        let agents = read(&p.proj.join("AGENTS.md"));
-        let b = block(&agents);
-        for t in PROCESS {
-            assert!(
-                b.contains(&format!("`{}`: {}", t.name, t.description())),
-                "{b}"
-            );
-            assert!(
-                !b.contains(t.body().trim()),
-                "{} is listed, not pasted",
-                t.name
-            );
-        }
-    }
+    })
+    .unwrap();
 }
 
 /// `setups apply drgnx-process --outside` runs the kit's plan for a kind: the eight process skills and the files beside
 /// two of them land under the kind's skills folder, and a second apply plans nothing.
 #[test]
 fn setups_apply_outside_writes_the_eight_skills_and_a_second_apply_changes_nothing() {
-    use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
-    let p = place();
-    let s = project(&p, Kind::Claude, BIN);
-    run(&s);
-    let skills = p.proj.join(".claude/skills");
-    assert_eq!(PROCESS.len(), 8);
-    for t in PROCESS {
-        assert_eq!(
-            read(&skills.join(t.name).join("SKILL.md")),
-            t.source,
-            "{}",
-            t.name
-        );
-    }
-    for (skill, file, text) in EXTRAS {
-        assert_eq!(read(&skills.join(skill).join(file)), *text);
-    }
-    let claude_md = read(&p.proj.join("CLAUDE.md"));
-    for t in PROCESS {
-        assert!(
-            block(&claude_md).contains(&format!("`{}`", t.name)),
-            "{}",
-            t.name
-        );
-    }
-    // the hook entries carry the session and compaction events
-    let hooks = json_of(&p.proj.join(".claude/settings.json"));
-    for event in ["SessionStart", "PreCompact", "UserPromptSubmit", "Stop"] {
-        assert!(hooks["hooks"][event].is_array(), "{event} in {hooks}");
-    }
-    assert_eq!(setup::plan(&s).unwrap(), []);
+    saman::entry(|b| {
+        use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
+        let p = place();
+        let s = project(&p, Kind::Claude, BIN);
+        run(b, &s);
+        let skills = p.proj.join(".claude/skills");
+        assert_eq!(PROCESS.len(), 8);
+        for t in PROCESS {
+            assert_eq!(
+                read(b, &skills.join(t.name).join("SKILL.md")),
+                t.source,
+                "{}",
+                t.name
+            );
+        }
+        for (skill, file, text) in EXTRAS {
+            assert_eq!(read(b, &skills.join(skill).join(file)), *text);
+        }
+        let claude_md = read(b, &p.proj.join("CLAUDE.md"));
+        for t in PROCESS {
+            assert!(
+                block(&claude_md).contains(&format!("`{}`", t.name)),
+                "{}",
+                t.name
+            );
+        }
+        // the hook entries carry the session and compaction events
+        let hooks = json_of(b, &p.proj.join(".claude/settings.json"));
+        for event in ["SessionStart", "PreCompact", "UserPromptSubmit", "Stop"] {
+            assert!(hooks["hooks"][event].is_array(), "{event} in {hooks}");
+        }
+        assert_eq!(setup::plan(b, &s).unwrap(), []);
+    })
+    .unwrap();
 }
 
 /// The design text (one owner per state, fresh over cached, stop patching) ships in the kit: a Claude Code setup's dry
 /// run lists its skill and names it in the block, and the shared `AGENTS.md` block of an opencode setup holds its body.
 #[test]
 fn the_design_text_is_in_the_kit() {
-    let p = place();
-    let claude = setup::plan(&project(&p, Kind::Claude, BIN)).unwrap();
-    let shown = setup::render(&claude);
-    assert!(
-        shown.contains(".claude/skills/drgnx-design/SKILL.md"),
-        "{shown}"
-    );
-    let md = claude
-        .iter()
-        .find(|c| c.path.ends_with("CLAUDE.md"))
-        .and_then(|c| c.text.clone())
-        .unwrap();
-    assert!(block(&md).contains("`drgnx-design`"), "{md}");
-    let open = setup::plan(&project(&p, Kind::Opencode, BIN)).unwrap();
-    let agents = open
-        .iter()
-        .find(|c| c.path.ends_with(".agents/skills/drgnx-design/SKILL.md"))
-        .and_then(|c| c.text.clone())
-        .unwrap();
-    let b = agents.as_str();
-    for want in [
-        "# Design: one owner per state, fresh over cached, stop patching",
-        "## One owner, one writer",
-        "## Fresh over cached",
-        "## Stop patching",
-    ] {
-        assert!(b.contains(want), "{want:?} in {agents}");
-    }
+    saman::entry(|b2| {
+        let p = place();
+        let claude = setup::plan(b2, &project(&p, Kind::Claude, BIN)).unwrap();
+        let shown = setup::render(&claude);
+        assert!(
+            shown.contains(".claude/skills/drgnx-design/SKILL.md"),
+            "{shown}"
+        );
+        let md = claude
+            .iter()
+            .find(|c| c.path.ends_with("CLAUDE.md"))
+            .and_then(|c| c.text.clone())
+            .unwrap();
+        assert!(block(&md).contains("`drgnx-design`"), "{md}");
+        let open = setup::plan(b2, &project(&p, Kind::Opencode, BIN)).unwrap();
+        let agents = open
+            .iter()
+            .find(|c| c.path.ends_with(".agents/skills/drgnx-design/SKILL.md"))
+            .and_then(|c| c.text.clone())
+            .unwrap();
+        let b = agents.as_str();
+        for want in [
+            "# Design: one owner per state, fresh over cached, stop patching",
+            "## One owner, one writer",
+            "## Fresh over cached",
+            "## Stop patching",
+        ] {
+            assert!(b.contains(want), "{want:?} in {agents}");
+        }
+    })
+    .unwrap();
 }
 
 /// `ratatoskr doctor`'s lines: none set up, current, then out of date after the binary moved.
 #[test]
 fn the_doctor_says_whether_the_kit_is_current() {
-    let p = place();
-    let none = setup::report(&p.home, Some(&p.proj), Path::new(BIN));
-    assert!(
-        none.iter().any(|l| l.contains("ratatoskr agents setup")),
-        "{none:?}"
-    );
-    let s = project(&p, Kind::Claude, BIN);
-    setup::apply(&setup::plan(&s).unwrap()).unwrap();
-    let now = setup::report(&p.home, Some(&p.proj), Path::new(BIN));
-    assert!(
-        now.iter()
-            .any(|l| l.contains("claude") && l.contains("current")),
-        "{now:?}"
-    );
-    let moved = setup::report(&p.home, Some(&p.proj), Path::new("/new/bin/ratatoskr"));
-    assert!(
-        moved
-            .iter()
-            .any(|l| l.contains("claude") && l.contains("out of date") && l.contains("--check")),
-        "{moved:?}"
-    );
+    saman::entry(|b| {
+        let p = place();
+        let none = setup::report(b, &p.home, Some(&p.proj), Path::new(BIN));
+        assert!(
+            none.iter().any(|l| l.contains("ratatoskr agents setup")),
+            "{none:?}"
+        );
+        let s = project(&p, Kind::Claude, BIN);
+        setup::apply(b, &setup::plan(b, &s).unwrap()).unwrap();
+        let now = setup::report(b, &p.home, Some(&p.proj), Path::new(BIN));
+        assert!(
+            now.iter()
+                .any(|l| l.contains("claude") && l.contains("current")),
+            "{now:?}"
+        );
+        let moved = setup::report(b, &p.home, Some(&p.proj), Path::new("/new/bin/ratatoskr"));
+        assert!(
+            moved.iter().any(|l| l.contains("claude")
+                && l.contains("out of date")
+                && l.contains("--check")),
+            "{moved:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_file_that_does_not_read_stops_the_setup_before_anything_is_written() {
-    let p = place();
-    write(&p.proj.join(".mcp.json"), "{ not json");
-    let s = project(&p, Kind::Claude, BIN);
-    let e = setup::plan(&s).unwrap_err();
-    assert!(e.to_string().contains(".mcp.json"), "{e}");
-    assert!(!p.proj.join("CLAUDE.md").exists());
-    assert!(!p.proj.join(".claude").exists());
+    saman::entry(|b| {
+        let p = place();
+        write(b, &p.proj.join(".mcp.json"), "{ not json");
+        let s = project(&p, Kind::Claude, BIN);
+        let e = setup::plan(b, &s).unwrap_err();
+        assert!(e.to_string().contains(".mcp.json"), "{e}");
+        assert!(!p.proj.join("CLAUDE.md").exists());
+        assert!(!p.proj.join(".claude").exists());
+    })
+    .unwrap();
 }

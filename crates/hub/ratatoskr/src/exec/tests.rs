@@ -33,12 +33,7 @@ fn spec(starter: Starter, cwd: &Path, script: &str, timebox: Duration) -> ExecSp
 fn a_projects_own_runner_settings_reach_its_jobs_only() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let f = crate::front::Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            d.path().join("hub-x.sock"),
-            crate::store::WorkDb::spawn(d.path().join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(d.path().join("work.db")),
-        );
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
         for p in ["alpha", "beta"] {
             let at = d.path().join(p);
             std::fs::create_dir(&at).unwrap();
@@ -88,12 +83,7 @@ fn a_projects_own_runner_settings_reach_its_jobs_only() {
 fn a_mac_job_needs_its_projects_homebrew_packages() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let f = crate::front::Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            d.path().join("hub-x.sock"),
-            crate::store::WorkDb::spawn(d.path().join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(d.path().join("work.db")),
-        );
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
         let at = d.path().join("alpha");
         std::fs::create_dir(&at).unwrap();
         let ok = crate::proc::Command::new("git")

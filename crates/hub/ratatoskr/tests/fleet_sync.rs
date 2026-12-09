@@ -45,11 +45,11 @@ fn ssh_config() -> String {
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
-fn sh(runner: &str, script: &str) -> String {
+fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
-        .output()
+        .output(b)
         .expect("ssh");
     assert!(
         out.status.success(),
@@ -60,16 +60,17 @@ fn sh(runner: &str, script: &str) -> String {
 }
 
 /// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
-fn root(runner: &str, name: &str) -> String {
+fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
         PathBuf::from(&share).join("sleipnir").exists(),
         "fleet.sh test puts sleipnir in the share"
     );
-    let home = sh(runner, "echo $HOME");
+    let home = sh(b, runner, "echo $HOME");
     let root = format!("{home}/{name}");
     sh(
+        b,
         runner,
         &format!(
             "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
@@ -80,8 +81,9 @@ fn root(runner: &str, name: &str) -> String {
 }
 
 /// The fake runner's base image, by digest.
-fn image(runner: &str) -> String {
+fn image(b: &saman::Blocking, runner: &str) -> String {
     let d = sh(
+        b,
         runner,
         "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
     );
@@ -140,7 +142,7 @@ async fn drive<T>(
 }
 
 /// The user's git in DIR: no system or global config, a fixed identity.
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = ratatoskr::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -154,7 +156,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
             "init.defaultBranch=main",
         ])
         .args(args)
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -176,7 +178,7 @@ fn harness_addr(runner: &str) -> IpAddr {
 fn origin_server(root: PathBuf) -> u16 {
     let l = TcpListener::bind("0.0.0.0:0").unwrap();
     let port = l.local_addr().unwrap().port();
-    saman::spawn_thread("origin-server", move || {
+    saman::spawn_thread("origin-server", move |_b| {
         for s in l.incoming().flatten() {
             serve_one(s, &root);
         }
@@ -289,49 +291,51 @@ struct Project {
 }
 
 impl Project {
-    fn new(dir: &Path, runner: &str) -> Project {
+    fn new(b: &saman::Blocking, dir: &Path, runner: &str) -> Project {
         let served = dir.join("served");
         std::fs::create_dir_all(&served).unwrap();
         let origin = served.join("origin.git");
-        git(dir, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(b, dir, &["init", "-q", "--bare", origin.to_str().unwrap()]);
         let work = dir.join("work");
         std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q"]);
+        git(b, &work, &["init", "-q"]);
         let port = origin_server(served);
         let url = format!("http://{}:{port}/origin.git", harness_addr(runner));
-        git(&work, &["remote", "add", "origin", &url]);
+        git(b, &work, &["remote", "add", "origin", &url]);
         let p = Project {
             origin,
             work,
             blobs: dir.join("blobs"),
         };
-        p.commit("hello.txt", "hello from origin\n");
-        p.push();
+        p.commit(b, "hello.txt", "hello from origin\n");
+        p.push(b);
         p
     }
 
-    fn commit(&self, file: &str, text: &str) {
+    fn commit(&self, b: &saman::Blocking, file: &str, text: &str) {
         let path = self.work.join(file);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
-        eitri::fs::write(path, text).unwrap();
-        git(&self.work, &["add", "-A"]);
-        git(&self.work, &["commit", "-qm", file]);
+        eitri::fs::write(b, path, text).unwrap();
+        git(b, &self.work, &["add", "-A"]);
+        git(b, &self.work, &["commit", "-qm", file]);
     }
 
     /// Pushes to the origin, and the worktree's refs/remotes/origin follow, as after a `git push`.
-    fn push(&self) {
+    fn push(&self, b: &saman::Blocking) {
         let o = self.origin.to_str().unwrap();
-        git(&self.work, &["push", "-q", o, "HEAD:main"]);
+        git(b, &self.work, &["push", "-q", o, "HEAD:main"]);
         git(
+            b,
             &self.work,
             &["fetch", "-q", o, "+refs/heads/*:refs/remotes/origin/*"],
         );
     }
 
-    fn freeze(&self, shared_overlay: bool) -> Frozen {
+    fn freeze(&self, b: &saman::Blocking, shared_overlay: bool) -> Frozen {
         sync::freeze(
+            b,
             &self.work,
             &[],
             Visibility::Public,
@@ -552,8 +556,9 @@ mod sync_rows {
             q.submit_on_owner(job("xorigin", "cat hello.txt", f, &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xorigin").await;
             assert_eq!(r["verdict"], "Pass", "{r}");
-            let log =
-                eitri::fs::read_to_string(dir.path().join("exec/xorigin/log")).unwrap_or_default();
+            let log = eitri::fs::read_to_string_async(dir.path().join("exec/xorigin/log"))
+                .await
+                .unwrap_or_default();
             assert!(log.contains("hello from origin"), "{log}");
             let refs = sh(
                 "r1",
@@ -579,7 +584,9 @@ mod sync_rows {
             let img = image("r1");
             let dir = tempfile::tempdir().unwrap();
             let p = Project::new(dir.path(), "r1");
-            eitri::fs::write(p.work.join("note.txt"), "overlay!\n").unwrap();
+            eitri::fs::write_async(p.work.join("note.txt"), "overlay!\n")
+                .await
+                .unwrap();
             let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
@@ -587,10 +594,11 @@ mod sync_rows {
             stays_here(&q, "xoff", "runners.shared-overlay");
             // split, so the repository's own secret check passes this file
             let key = concat!("AKIA", "IOSFODNN7EXAMPLE");
-            eitri::fs::write(
+            eitri::fs::write_async(
                 p.work.join("leak.txt"),
                 format!("aws_access_key_id = {key}\n"),
             )
+            .await
             .unwrap();
             q.submit_on_owner(job("xleak", "cat note.txt", p.freeze(true), &img), now());
             stays_here(&q, "xleak", "leak.txt");
@@ -605,8 +613,9 @@ mod sync_rows {
                 _ => None,
             });
             assert_eq!(shared, Some(Some("r1".to_string())), "{outcomes:?}");
-            let log =
-                eitri::fs::read_to_string(dir.path().join("exec/xon/log")).unwrap_or_default();
+            let log = eitri::fs::read_to_string_async(dir.path().join("exec/xon/log"))
+                .await
+                .unwrap_or_default();
             assert!(log.contains("overlay!"), "{log}");
             stays_here(&q, "xoff", "runners.shared-overlay");
         })
@@ -646,8 +655,9 @@ mod sync_rows {
             };
             assert_eq!(result["verdict"], "Pass", "{result}");
             let job_dir = dir.path().join("exec/xret");
-            let patch =
-                eitri::fs::read_to_string(job_dir.join("returned.patch")).unwrap_or_default();
+            let patch = eitri::fs::read_to_string_async(job_dir.join("returned.patch"))
+                .await
+                .unwrap_or_default();
             assert!(patch.contains("+from the runner"), "{patch:?}");
             assert!(job_dir.join("returned.outputs").exists());
             let back = back.expect("what came back");
@@ -663,11 +673,15 @@ mod sync_rows {
                 ]
             );
             assert_eq!(
-                eitri::fs::read_to_string(p.work.join("hello.txt")).unwrap(),
+                eitri::fs::read_to_string_async(p.work.join("hello.txt"))
+                    .await
+                    .unwrap(),
                 "hello from origin\nfrom the runner\n"
             );
             assert_eq!(
-                eitri::fs::read_to_string(job_dir.join("outputs/dist/out.txt")).unwrap(),
+                eitri::fs::read_to_string_async(job_dir.join("outputs/dist/out.txt"))
+                    .await
+                    .unwrap(),
                 "built\n"
             );
         })
@@ -876,13 +890,13 @@ mod pool_rows {
     /// A stage job like [`pooled`] whose pass is recorded per unit: its units are the two folders `u1` and `u2`, listed
     /// by the runner in the job's container as `lines`, and its "tool" counts its own runs in `$OUT/log` (it expects
     /// N earlier ones).
-    fn recorded(id: &str, n: u32, frozen: Frozen, img: &str) -> Submit {
+    fn recorded(b: &saman::Blocking, id: &str, n: u32, frozen: Frozen, img: &str) -> Submit {
         use ratatoskr::runners::check::PackJob;
         use ratatoskr::runners::frozen::FrozenFiles;
         use ratatoskr::runners::unitcache::UnitCache;
         let script =
             format!("[ \"$(cat $OUT/log 2>/dev/null | wc -l)\" = {n} ] && echo ran >> $OUT/log");
-        let files = FrozenFiles::new(&frozen).unwrap().listing().to_vec();
+        let files = FrozenFiles::new(b, &frozen).unwrap().listing().to_vec();
         let mut s = pooled(id, &script, frozen.clone(), img, "/src/a", Reuse::Always);
         s.place.pack = Some(PackJob {
             stage: "units".into(),
@@ -942,11 +956,11 @@ mod pool_rows {
 
     /// A stage job like [`recorded`] whose stage has `key-paths` (one claimed folder per unit, `g1` and `g2`) and a
     /// selector dialect: SCRIPT gets the names of the units that run as its arguments.
-    fn grouped(id: &str, script: &str, frozen: Frozen, img: &str) -> Submit {
+    fn grouped(b: &saman::Blocking, id: &str, script: &str, frozen: Frozen, img: &str) -> Submit {
         use ratatoskr::runners::check::PackJob;
         use ratatoskr::runners::frozen::FrozenFiles;
         use ratatoskr::runners::unitcache::UnitCache;
-        let files = FrozenFiles::new(&frozen).unwrap().listing().to_vec();
+        let files = FrozenFiles::new(b, &frozen).unwrap().listing().to_vec();
         let mut s = pooled(id, script, frozen.clone(), img, "/src/a", Reuse::Always);
         let template: Vec<String> = ["sh", "-c", script, "sh", "{rows}"]
             .map(String::from)

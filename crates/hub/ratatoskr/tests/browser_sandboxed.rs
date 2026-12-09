@@ -71,140 +71,145 @@ impl Hub {
 #[test]
 #[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
 fn the_host_starts_under_its_layer() {
-    let abi = gleipnir::landlock::kernel_abi();
-    assert!(
-        abi >= 9,
-        "the kernel's Landlock ABI is {abi}: the browser needs 9"
-    );
-    let dir = tempfile::Builder::new()
-        .prefix("glp-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let b = std::fs::canonicalize(dir.path()).unwrap();
-    for d in ["home", "wt", "run", "t"] {
-        std::fs::create_dir_all(b.join(d)).unwrap();
-    }
-    let s = |rel: &str| b.join(rel).to_str().unwrap().to_owned();
-    let env = Env::new(
-        &[
-            (stig::HOME_VAR, &s("home")),
-            (stig::SYSTEM_RUNTIME_VAR, &s("run")),
-            ("TMPDIR", &s("t")),
-            ("PATH", "/usr/bin:/bin"),
-        ],
-        rustix::process::geteuid().as_raw(),
-    );
-    let plan = LaunchPlan {
-        argv: vec!["/bin/bash".into(), "-c".into(), "sleep 60".into()],
-        env: vec![],
-        session_meta: None,
-        protected_ro: vec![],
-        login_dir: None,
-        enforced: Enforced::Yes,
-        gateway: false,
-        trace: None,
-        ro_files: Vec::new(),
-        gateway_url_env: Vec::new(),
-        secrets_bus: false,
-    };
-    let data = data_dir();
-    let shape = SessionShape {
-        sid: "S1".into(),
-        cwd: b.join("wt"),
-        write: vec![b.join("wt")],
-        read: vec![data.clone()],
-        net: NetCell::ProviderOnly,
-        sockets: vec![],
-        browser: None,
-        resume: None,
-    };
-    let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
-        .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
-    let target = sb.target().unwrap();
-    let ctx = sandbox::context(&env);
-    let scratch = scratch_dir(&env, "S1").unwrap();
-    let built = saman::entry(|t| {
-        let on = sandbox::On {
-            b: t,
-            tier: sb.tier(),
-            target,
-        };
-        sandbox::session_spec(on, &env, &ctx, &plan, &shape, &scratch)
-    })
-    .unwrap()
-    .unwrap_or_else(|r| panic!("refused: {r}"));
-    let mut spec = built.spec;
-    if let Net::Isolated { relay, .. } = &mut spec.net {
-        let socket = relay[0].socket.with_file_name("web.sock");
-        relay.push(RelayPort { port: 3130, socket });
-    }
-    spec.browser = Some(SpecBrowser {
-        program: data.join("fake-chromium.sh"),
-        own_dir: BROWSER_DIR_FULL.into(),
-        web_port: 3130,
-        local_ports: vec![],
-        extra_read: vec![data],
-        host_args: vec!["--full".into(), "--max-message".into(), "1048576".into()],
-    });
-    let valid = gleipnir::validate(spec, &ctx, target).unwrap_or_else(|r| panic!("refused: {r}"));
-    let (hub, end) = UnixStream::pair().unwrap();
-    let command = vec![
-        built.program.to_string_lossy().into_owned(),
-        "-c".into(),
-        "sleep 60".into(),
-    ];
-    let prepared = sb
-        .prepare(
-            valid,
-            command,
-            Some(end.into()),
-            #[cfg(feature = "test-hooks")]
-            gleipnir::TestHooks::default(),
-        )
-        .unwrap_or_else(|r| panic!("refused: {r}"));
-    saman::block_on_current(async {
-        let mut child = draugr::spawn_pinned(sandbox::to_draugr(prepared.invocation))
-            .await
-            .expect("spawn");
-        let status = prepared.status.expect("a status pipe");
-        let layers = gleipnir::inner::read_status_for(
-            status,
-            &|| child.stderr_tail(),
-            Duration::from_secs(20),
-            prepared.browser,
-        )
-        .unwrap_or_else(|r| panic!("the sandbox did not start: {r}\n{}", child.stderr_tail()));
-        assert!(layers.browser, "{layers:?}");
-        let talk = saman::spawn_blocking("browser_sandboxed", move || {
-            let mut hub = Hub {
-                s: hub,
-                dec: FrameDecoder::new((1 << 20) + 64),
-                backlog: vec![],
-            };
-            hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
-            let started = hub.event("started");
-            assert!(started["pid"].as_i64().is_some_and(|p| p > 0), "{started}");
-            hub.send(KIND_CDP, r#"{"id":1,"method":"Browser.getVersion"}"#);
-            let reply = hub.wait("the reply", Duration::from_secs(10), |f| f.kind == KIND_CDP);
-            let reply: Value = serde_json::from_slice(&reply.payload).unwrap();
-            assert_eq!(reply["id"], 1, "{reply}");
-            assert_eq!(hub.event("stderr")["line"], "fake-chromium: up");
-            hub.send(
-                KIND_CONTROL,
-                &json!({"op": "stop", "why": "idle"}).to_string(),
-            );
-            hub.event("exited")
-        });
-        let exited = talk.await;
-        // SAFETY: the sandbox's own process group, which draugr made.
-        unsafe { libc::kill(-child.id(), libc::SIGKILL) };
-        annall::done(child.wait().await, "browser_sandboxed");
-        let exited = exited.unwrap_or_else(|e| panic!("{e}\n{}", child.stderr_tail()));
+    saman::entry(|b2| {
+        let abi = gleipnir::landlock::kernel_abi();
         assert!(
-            exited["code"].is_number() || exited["signal"].is_number(),
-            "{exited}"
+            abi >= 9,
+            "the kernel's Landlock ABI is {abi}: the browser needs 9"
         );
-    });
+        let dir = tempfile::Builder::new()
+            .prefix("glp-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let b = std::fs::canonicalize(dir.path()).unwrap();
+        for d in ["home", "wt", "run", "t"] {
+            std::fs::create_dir_all(b.join(d)).unwrap();
+        }
+        let s = |rel: &str| b.join(rel).to_str().unwrap().to_owned();
+        let env = Env::new(
+            &[
+                (stig::HOME_VAR, &s("home")),
+                (stig::SYSTEM_RUNTIME_VAR, &s("run")),
+                ("TMPDIR", &s("t")),
+                ("PATH", "/usr/bin:/bin"),
+            ],
+            rustix::process::geteuid().as_raw(),
+        );
+        let plan = LaunchPlan {
+            argv: vec!["/bin/bash".into(), "-c".into(), "sleep 60".into()],
+            env: vec![],
+            session_meta: None,
+            protected_ro: vec![],
+            login_dir: None,
+            enforced: Enforced::Yes,
+            gateway: false,
+            trace: None,
+            ro_files: Vec::new(),
+            gateway_url_env: Vec::new(),
+            secrets_bus: false,
+        };
+        let data = data_dir();
+        let shape = SessionShape {
+            sid: "S1".into(),
+            cwd: b.join("wt"),
+            write: vec![b.join("wt")],
+            read: vec![data.clone()],
+            net: NetCell::ProviderOnly,
+            sockets: vec![],
+            browser: None,
+            resume: None,
+        };
+        let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
+            .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
+        let target = sb.target().unwrap();
+        let ctx = sandbox::context(&env);
+        let scratch = scratch_dir(&env, "S1").unwrap();
+        let built = saman::entry(|t| {
+            let on = sandbox::On {
+                b: t,
+                tier: sb.tier(),
+                target,
+            };
+            sandbox::session_spec(on, &env, &ctx, &plan, &shape, &scratch)
+        })
+        .unwrap()
+        .unwrap_or_else(|r| panic!("refused: {r}"));
+        let mut spec = built.spec;
+        if let Net::Isolated { relay, .. } = &mut spec.net {
+            let socket = relay[0].socket.with_file_name("web.sock");
+            relay.push(RelayPort { port: 3130, socket });
+        }
+        spec.browser = Some(SpecBrowser {
+            program: data.join("fake-chromium.sh"),
+            own_dir: BROWSER_DIR_FULL.into(),
+            web_port: 3130,
+            local_ports: vec![],
+            extra_read: vec![data],
+            host_args: vec!["--full".into(), "--max-message".into(), "1048576".into()],
+        });
+        let valid =
+            gleipnir::validate(spec, &ctx, target).unwrap_or_else(|r| panic!("refused: {r}"));
+        let (hub, end) = UnixStream::pair().unwrap();
+        let command = vec![
+            built.program.to_string_lossy().into_owned(),
+            "-c".into(),
+            "sleep 60".into(),
+        ];
+        let prepared = sb
+            .prepare(
+                b2,
+                valid,
+                command,
+                Some(end.into()),
+                #[cfg(feature = "test-hooks")]
+                gleipnir::TestHooks::default(),
+            )
+            .unwrap_or_else(|r| panic!("refused: {r}"));
+        saman::block_on_current(async {
+            let mut child = draugr::spawn_pinned(sandbox::to_draugr(prepared.invocation))
+                .await
+                .expect("spawn");
+            let status = prepared.status.expect("a status pipe");
+            let layers = gleipnir::inner::read_status_for(
+                status,
+                &|| child.stderr_tail(),
+                Duration::from_secs(20),
+                prepared.browser,
+            )
+            .unwrap_or_else(|r| panic!("the sandbox did not start: {r}\n{}", child.stderr_tail()));
+            assert!(layers.browser, "{layers:?}");
+            let talk = saman::spawn_blocking("browser_sandboxed", move |_b| {
+                let mut hub = Hub {
+                    s: hub,
+                    dec: FrameDecoder::new((1 << 20) + 64),
+                    backlog: vec![],
+                };
+                hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
+                let started = hub.event("started");
+                assert!(started["pid"].as_i64().is_some_and(|p| p > 0), "{started}");
+                hub.send(KIND_CDP, r#"{"id":1,"method":"Browser.getVersion"}"#);
+                let reply = hub.wait("the reply", Duration::from_secs(10), |f| f.kind == KIND_CDP);
+                let reply: Value = serde_json::from_slice(&reply.payload).unwrap();
+                assert_eq!(reply["id"], 1, "{reply}");
+                assert_eq!(hub.event("stderr")["line"], "fake-chromium: up");
+                hub.send(
+                    KIND_CONTROL,
+                    &json!({"op": "stop", "why": "idle"}).to_string(),
+                );
+                hub.event("exited")
+            });
+            let exited = talk.await;
+            // SAFETY: the sandbox's own process group, which draugr made.
+            unsafe { libc::kill(-child.id(), libc::SIGKILL) };
+            annall::done(child.wait().await, "browser_sandboxed");
+            let exited = exited.unwrap_or_else(|e| panic!("{e}\n{}", child.stderr_tail()));
+            assert!(
+                exited["code"].is_number() || exited["signal"].is_number(),
+                "{exited}"
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// A worker session's launch with the browser, as the hub makes it (`launch_on` with a `BrowserShape`: the relays,
@@ -217,11 +222,11 @@ struct Launched {
     launch: ratatoskr::agents::launch::Launch,
 }
 
-fn launch_with_browser(agent: &str) -> Launched {
-    launch_with(agent, false)
+fn launch_with_browser(b: &saman::Blocking, agent: &str) -> Launched {
+    launch_with(b, agent, false)
 }
 
-fn launch_with(agent: &str, probe: bool) -> Launched {
+fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
     let abi = gleipnir::landlock::kernel_abi();
     assert!(
         abi >= 9,
@@ -291,7 +296,7 @@ fn launch_with(agent: &str, probe: bool) -> Launched {
     };
     let sb = Sandbox::detect(Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
-    let launch = ratatoskr::agents::launch::launch_on(&env, &sb, &plan, &shape)
+    let launch = ratatoskr::agents::launch::launch_on(b2, &env, &sb, &plan, &shape)
         .unwrap_or_else(|r| panic!("refused: {r}"));
     assert!(launch.browser.is_some(), "the hub's end of the socketpair");
     Launched {
@@ -302,19 +307,19 @@ fn launch_with(agent: &str, probe: bool) -> Launched {
 }
 
 /// The processes under PID (its descendants, PID included) whose command line names the stand-in Chromium.
-fn chromiums_under(pid: i32) -> Vec<i32> {
-    procs_under(pid, "fake-chromium")
+fn chromiums_under(b: &saman::Blocking, pid: i32) -> Vec<i32> {
+    procs_under(b, pid, "fake-chromium")
 }
 
 /// The processes under PID (PID included) whose command line holds NAME ("" for every one), zombies left out.
-fn procs_under(pid: i32, name: &str) -> Vec<i32> {
+fn procs_under(b: &saman::Blocking, pid: i32, name: &str) -> Vec<i32> {
     let mut parent = std::collections::HashMap::new();
     let mut named = Vec::new();
     for e in std::fs::read_dir("/proc").unwrap().flatten() {
         let Some(p) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
             continue;
         };
-        let Ok(stat) = eitri::fs::read_to_string(format!("/proc/{p}/stat")) else {
+        let Ok(stat) = eitri::fs::read_to_string(b, format!("/proc/{p}/stat")) else {
             continue;
         };
         // the field after the command's closing parenthesis: state, then the parent's pid
@@ -363,55 +368,63 @@ fn until(what: &str, within: Duration, f: impl Fn() -> bool) {
 #[test]
 #[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
 fn a_hub_restart_leaves_no_chromium() {
-    let mut l = launch_with_browser("sleep 60");
-    let hub_end = l.launch.browser.take().unwrap();
-    let status = l.launch.status.take().expect("a status pipe");
-    let spec = std::mem::replace(
-        &mut l.launch.spec,
-        draugr::Spec {
-            program: PathBuf::new(),
-            args: vec![],
-            env: vec![],
-            cwd: None,
-            stdin_null: true,
-            pass_fds: vec![],
-            new_session: false,
-        },
-    );
-    saman::block_on_current(async {
-        let mut child = draugr::spawn_pinned(spec).await.expect("spawn");
-        gleipnir::inner::read_status_for(
-            status,
-            &|| child.stderr_tail(),
-            Duration::from_secs(20),
-            true,
-        )
-        .unwrap_or_else(|r| panic!("the sandbox did not start: {r}\n{}", child.stderr_tail()));
-        let pid = child.id();
-        let mut hub = Hub {
-            s: hub_end,
-            dec: FrameDecoder::new((1 << 20) + 64),
-            backlog: vec![],
-        };
-        hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
-        let started = hub.event("started");
-        assert!(started["pid"].as_i64().is_some_and(|p| p > 0), "{started}");
-        assert!(!chromiums_under(pid).is_empty(), "the stand-in runs");
-        // the hub goes: its end of the socketpair closes with it
-        drop(hub);
-        until("no Chromium left", Duration::from_secs(15), || {
-            chromiums_under(pid).is_empty()
-        });
-        // the agent is not the browser's: it runs on until its session ends
-        assert!(
-            std::fs::metadata(format!("/proc/{pid}")).is_ok(),
-            "the sandbox ended with the browser"
+    saman::entry(|b| {
+        let mut l = launch_with_browser(b, "sleep 60");
+        let hub_end = l.launch.browser.take().unwrap();
+        let status = l.launch.status.take().expect("a status pipe");
+        let spec = std::mem::replace(
+            &mut l.launch.spec,
+            draugr::Spec {
+                program: PathBuf::new(),
+                args: vec![],
+                env: vec![],
+                cwd: None,
+                stdin_null: true,
+                pass_fds: vec![],
+                new_session: false,
+            },
         );
-        // SAFETY: the sandbox's own process group, which draugr made.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-        annall::done(child.wait().await, "browser_sandboxed");
-    });
-    drop(l);
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let mut child = draugr::spawn_pinned(spec).await.expect("spawn");
+                gleipnir::inner::read_status_for(
+                    status,
+                    &|| child.stderr_tail(),
+                    Duration::from_secs(20),
+                    true,
+                )
+                .unwrap_or_else(|r| {
+                    panic!("the sandbox did not start: {r}\n{}", child.stderr_tail())
+                });
+                let pid = child.id();
+                let mut hub = Hub {
+                    s: hub_end,
+                    dec: FrameDecoder::new((1 << 20) + 64),
+                    backlog: vec![],
+                };
+                hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
+                let started = hub.event("started");
+                assert!(started["pid"].as_i64().is_some_and(|p| p > 0), "{started}");
+                assert!(!chromiums_under(b, pid).is_empty(), "the stand-in runs");
+                // the hub goes: its end of the socketpair closes with it
+                drop(hub);
+                until("no Chromium left", Duration::from_secs(15), || {
+                    chromiums_under(b, pid).is_empty()
+                });
+                // the agent is not the browser's: it runs on until its session ends
+                assert!(
+                    std::fs::metadata(format!("/proc/{pid}")).is_ok(),
+                    "the sandbox ended with the browser"
+                );
+                // SAFETY: the sandbox's own process group, which draugr made.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                annall::done(child.wait().await, "browser_sandboxed");
+            })
+        })
+        .unwrap();
+        drop(l);
+    })
+    .unwrap();
 }
 
 /// No CDP port listens inside the session but the relay's 9222: with the browser started, the netns's TCP listeners
@@ -419,7 +432,8 @@ fn a_hub_restart_leaves_no_chromium() {
 #[test]
 #[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
 fn there_is_no_listening_cdp_port_inside() {
-    let mut l = launch_with_browser(
+    saman::entry(|b| {
+    let mut l = launch_with_browser(b,
         "while [ ! -e go ]; do sleep 0.05; done; cat /proc/net/tcp /proc/net/tcp6 > tcp.tmp; mv tcp.tmp tcp; sleep 60",
     );
     let wt = l.b.join("wt");
@@ -453,13 +467,13 @@ fn there_is_no_listening_cdp_port_inside() {
         };
         hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
         hub.event("started");
-        eitri::fs::write(wt.join("go"), "").unwrap();
+        eitri::fs::write_async(wt.join("go"), "").await.unwrap();
         until(
             "the agent's look at its listeners",
             Duration::from_secs(10),
             || wt.join("tcp").exists(),
         );
-        let text = eitri::fs::read_to_string(wt.join("tcp")).unwrap();
+        let text = eitri::fs::read_to_string_async(wt.join("tcp")).await.unwrap();
         let mut listening: Vec<u16> = text
             .lines()
             .filter_map(|line| {
@@ -478,6 +492,7 @@ fn there_is_no_listening_cdp_port_inside() {
         unsafe { libc::kill(-child.id(), libc::SIGKILL) };
         annall::done(child.wait().await, "browser_sandboxed");
     });
+}).unwrap();
 }
 
 /// The doctor's check, for real: a hub in a fixture environment runs `browser/check` with the stand-in that returns a
@@ -486,78 +501,85 @@ fn there_is_no_listening_cdp_port_inside() {
 #[test]
 #[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
 fn the_check_takes_a_screenshot() {
-    use ratatoskr::client::Client;
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::Builder::new()
-        .prefix("glp-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let b = std::fs::canonicalize(dir.path()).unwrap();
-    for d in ["home", "run", "t"] {
-        std::fs::create_dir_all(b.join(d)).unwrap();
-    }
-    std::fs::set_permissions(b.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let env = Env::new(
-        &[
-            (stig::HOME_VAR, b.join("home").to_str().unwrap()),
-            (stig::SYSTEM_RUNTIME_VAR, b.join("run").to_str().unwrap()),
-            ("TMPDIR", b.join("t").to_str().unwrap()),
-            ("PATH", "/usr/bin:/bin"),
-        ],
-        rustix::process::geteuid().as_raw(),
-    );
-    let me = std::process::id();
-    let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
-        .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
-        .env_clear()
-        .envs([
-            (stig::HOME_VAR, b.join("home")),
-            (stig::SYSTEM_RUNTIME_VAR, b.join("run")),
-            ("TMPDIR", b.join("t")),
-            ("PATH", PathBuf::from("/usr/bin:/bin")),
-            ("RATATOSKR_SUPERVISOR", PathBuf::from("none")),
-        ])
-        .current_dir(&b)
-        .spawn(
-            ratatoskr::proc::Io::Null,
-            ratatoskr::proc::Io::Null,
-            ratatoskr::proc::Io::file(eitri::create_exclusive(&b.join("hub.err"), 0o666).unwrap()),
-        )
-        .expect("the hub");
-    // the hub's stderr says why when it never answers
-    let mut c = skuld::wait_until(
-        &format!("the hub: {}", b.join("hub.err").display()),
-        30,
-        || Client::user(&env, Duration::from_secs(2)).ok(),
-    );
-    let program = data_dir().join("fake-chromium-png.sh");
-    c.call(
-        "config/settings",
-        json!({"overrides": [{"name": "agents.browser-program", "source": "row",
+    saman::entry(|b2| {
+        use ratatoskr::client::Client;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new()
+            .prefix("glp-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let b = std::fs::canonicalize(dir.path()).unwrap();
+        for d in ["home", "run", "t"] {
+            std::fs::create_dir_all(b.join(d)).unwrap();
+        }
+        std::fs::set_permissions(b.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let env = Env::new(
+            &[
+                (stig::HOME_VAR, b.join("home").to_str().unwrap()),
+                (stig::SYSTEM_RUNTIME_VAR, b.join("run").to_str().unwrap()),
+                ("TMPDIR", b.join("t").to_str().unwrap()),
+                ("PATH", "/usr/bin:/bin"),
+            ],
+            rustix::process::geteuid().as_raw(),
+        );
+        let me = std::process::id();
+        let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
+            .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
+            .env_clear()
+            .envs([
+                (stig::HOME_VAR, b.join("home")),
+                (stig::SYSTEM_RUNTIME_VAR, b.join("run")),
+                ("TMPDIR", b.join("t")),
+                ("PATH", PathBuf::from("/usr/bin:/bin")),
+                ("RATATOSKR_SUPERVISOR", PathBuf::from("none")),
+            ])
+            .current_dir(&b)
+            .spawn(
+                ratatoskr::proc::Io::Null,
+                ratatoskr::proc::Io::Null,
+                ratatoskr::proc::Io::file(
+                    eitri::create_exclusive(&b.join("hub.err"), 0o666).unwrap(),
+                ),
+            )
+            .expect("the hub");
+        // the hub's stderr says why when it never answers
+        let mut c = skuld::wait_until(
+            &format!("the hub: {}", b.join("hub.err").display()),
+            30,
+            || Client::user(&env, Duration::from_secs(2)).ok(),
+        );
+        let program = data_dir().join("fake-chromium-png.sh");
+        c.call(
+            "config/settings",
+            json!({"overrides": [{"name": "agents.browser-program", "source": "row",
                               "value": program.to_str().unwrap()}]}),
-        Duration::from_secs(10),
-    )
-    .expect("the browser program setting");
-    let r = c.call("browser/check", json!({}), Duration::from_secs(60));
-    let kept =
-        eitri::fs::read_to_string(runstav::paths::state_dir(&env).join("hub/browser-check.json"));
-    drop(c);
-    annall::done(hub.kill(), "browser_sandboxed");
-    annall::done(hub.wait(), "browser_sandboxed");
-    let r = r.unwrap_or_else(|e| {
-        panic!(
-            "browser/check: {e}: {}",
-            eitri::fs::read_to_string(b.join("hub.err")).unwrap_or_default()
+            Duration::from_secs(10),
         )
-    });
-    assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(r["screenshot_bytes"], 70, "{r}");
-    assert_eq!(r["sys_missed"], false, "{r}");
-    assert!(r["start_ms"].as_u64().is_some_and(|ms| ms > 0), "{r}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&kept.expect("the result is kept")).unwrap(),
-        r
-    );
+        .expect("the browser program setting");
+        let r = c.call("browser/check", json!({}), Duration::from_secs(60));
+        let kept = eitri::fs::read_to_string(
+            b2,
+            runstav::paths::state_dir(&env).join("hub/browser-check.json"),
+        );
+        drop(c);
+        annall::done(hub.kill(), "browser_sandboxed");
+        annall::done(hub.wait(), "browser_sandboxed");
+        let r = r.unwrap_or_else(|e| {
+            panic!(
+                "browser/check: {e}: {}",
+                eitri::fs::read_to_string(b2, b.join("hub.err")).unwrap_or_default()
+            )
+        });
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["screenshot_bytes"], 70, "{r}");
+        assert_eq!(r["sys_missed"], false, "{r}");
+        assert!(r["start_ms"].as_u64().is_some_and(|ms| ms > 0), "{r}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&kept.expect("the result is kept")).unwrap(),
+            r
+        );
+    })
+    .unwrap();
 }
 
 /// L's launch spawned, its status read (it must say the browser host is ready), the host's end in a `Hub` and the
@@ -602,14 +624,15 @@ async fn spawn_and_start(l: &mut Launched) -> (draugr::Child, Hub) {
 #[test]
 #[ignore = "needs bwrap, user namespaces, Landlock ABI 9 and gleipnir-probe next to ratatoskr (the VM)"]
 fn a_browser_session_starts_and_reaches_its_dev_server() {
-    let mut l = launch_with(
+    saman::entry(|b2| {
+    let mut l = launch_with(b2,
         "../bin/gleipnir-probe serve-http 3000 1 dev-ok > served.tmp; mv served.tmp served; sleep 60",
         true,
     );
     let wt = l.b.join("wt");
     saman::block_on_current(async {
         let (mut child, mut hub) = spawn_and_start(&mut l).await;
-        let nav = saman::spawn_blocking("browser_sandboxed", move || {
+        let nav = saman::spawn_blocking("browser_sandboxed", move |_b| {
             hub.send(
                 KIND_CDP,
                 r#"{"id":7,"method":"Page.navigate","params":{"url":"http://127.0.0.1:3000/app"}}"#,
@@ -628,7 +651,7 @@ fn a_browser_session_starts_and_reaches_its_dev_server() {
         until("the dev server's report", Duration::from_secs(10), || {
             wt.join("served").exists()
         });
-        let served = eitri::fs::read_to_string(wt.join("served")).unwrap();
+        let served = eitri::fs::read_to_string_async(wt.join("served")).await.unwrap();
         assert!(
             served.contains("\"result\":\"reached\"") && served.contains("served 1"),
             "{served}"
@@ -637,6 +660,7 @@ fn a_browser_session_starts_and_reaches_its_dev_server() {
         unsafe { libc::kill(-child.id(), libc::SIGKILL) };
         annall::done(child.wait().await, "browser_sandboxed");
     });
+}).unwrap();
 }
 
 /// The session ends (its agent exits) while its browser runs: nothing of it is left. No process of the sandbox runs
@@ -646,51 +670,60 @@ fn a_browser_session_starts_and_reaches_its_dev_server() {
 #[test]
 #[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
 fn everything_is_gone_after_the_session() {
-    let mut l = launch_with_browser("while [ ! -e go ]; do sleep 0.05; done; exit 0");
-    let wt = l.b.join("wt");
-    saman::block_on_current(async {
-        let (mut child, hub) = spawn_and_start(&mut l).await;
-        let pid = child.id();
-        assert!(!chromiums_under(pid).is_empty(), "the stand-in runs");
-        let ran = procs_under(pid, "");
-        assert!(
-            ran.len() >= 3,
-            "the sandbox, the browser host, Chromium: {ran:?}"
-        );
-        // the agent ends: so does its session
-        eitri::fs::write(wt.join("go"), "").unwrap();
-        let status = stund::real::timeout(Duration::from_secs(20), child.wait())
-            .await
-            .unwrap_or_else(|_| {
-                panic!("the agent's exit ended no sandbox\n{}", child.stderr_tail())
-            });
-        assert!(status.is_ok(), "{status:?}");
-        until(
-            "no process of the session left",
-            Duration::from_secs(10),
-            || {
-                ran.iter().all(
-                    |p| match eitri::fs::read_to_string(format!("/proc/{p}/stat")) {
-                        Err(_) => true,
-                        Ok(s) => {
-                            s.rsplit_once(')')
-                                .and_then(|(_, rest)| rest.split_whitespace().next())
-                                == Some("Z")
-                        }
+    saman::entry(|b2| {
+        let mut l = launch_with_browser(b2, "while [ ! -e go ]; do sleep 0.05; done; exit 0");
+        let wt = l.b.join("wt");
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (mut child, hub) = spawn_and_start(&mut l).await;
+                let pid = child.id();
+                assert!(!chromiums_under(b, pid).is_empty(), "the stand-in runs");
+                let ran = procs_under(b, pid, "");
+                assert!(
+                    ran.len() >= 3,
+                    "the sandbox, the browser host, Chromium: {ran:?}"
+                );
+                // the agent ends: so does its session
+                eitri::fs::write_async(wt.join("go"), "").await.unwrap();
+                let status = stund::real::timeout(Duration::from_secs(20), child.wait())
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("the agent's exit ended no sandbox\n{}", child.stderr_tail())
+                    });
+                assert!(status.is_ok(), "{status:?}");
+                until(
+                    "no process of the session left",
+                    Duration::from_secs(10),
+                    || {
+                        ran.iter().all(|p| {
+                            match eitri::fs::read_to_string(b, format!("/proc/{p}/stat")) {
+                                Err(_) => true,
+                                Ok(s) => {
+                                    s.rsplit_once(')')
+                                        .and_then(|(_, rest)| rest.split_whitespace().next())
+                                        == Some("Z")
+                                }
+                            }
+                        })
                     },
-                )
-            },
-        );
-        assert!(chromiums_under(1).is_empty(), "a stand-in Chromium is left");
-        let mut s = hub.s;
-        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let mut b = [0u8; 4096];
-        loop {
-            match s.read(&mut b) {
-                Ok(0) => break,
-                Ok(_) => continue,
-                Err(e) => panic!("the hub's end did not read EOF: {e}"),
-            }
-        }
-    });
+                );
+                assert!(
+                    chromiums_under(b, 1).is_empty(),
+                    "a stand-in Chromium is left"
+                );
+                let mut s = hub.s;
+                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut b = [0u8; 4096];
+                loop {
+                    match s.read(&mut b) {
+                        Ok(0) => break,
+                        Ok(_) => continue,
+                        Err(e) => panic!("the hub's end did not read EOF: {e}"),
+                    }
+                }
+            })
+        })
+        .unwrap();
+    })
+    .unwrap();
 }

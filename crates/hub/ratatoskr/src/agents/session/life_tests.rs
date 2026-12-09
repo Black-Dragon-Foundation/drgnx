@@ -58,7 +58,7 @@ async fn until_logged(fx: &Fx, key: &'static str, n: usize) -> usize {
 #[test]
 fn two_resumes_of_a_closed_session_launch_one_agent() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.find_process(&sid).unwrap().close_now().await;
@@ -68,9 +68,7 @@ fn two_resumes_of_a_closed_session_launch_one_agent() {
         );
         let (a, b) = (a.expect("the first resume"), b.expect("the second resume"));
         assert!(std::sync::Arc::ptr_eq(&a, &b), "one session for the sid");
-        let resumes =
-            fx.logged("a.log", "session/resume").len() + fx.logged("a.log", "session/load").len();
-        assert_eq!(resumes, 1, "one agent launched");
+        assert_eq!(resumes(&fx).await, 1, "one agent launched");
         fx.front.end_now().await;
     })
 }
@@ -80,7 +78,7 @@ fn two_resumes_of_a_closed_session_launch_one_agent() {
 #[test]
 fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.send(&sid, "crash boom".into()).unwrap();
@@ -111,7 +109,7 @@ fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
 #[test]
 fn a_kill_leaves_a_tombstone_and_no_live_session() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.kill(&sid).await.unwrap();
@@ -142,7 +140,7 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
 #[test]
 fn a_sessions_snapshot_says_since_from_its_row() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let s = fx.front.core.agents.find_process(&sid).unwrap();
         s.close_now().await;
@@ -197,7 +195,7 @@ where
 #[test]
 fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let (agents, id) = (&fx.front.core.agents, sid.as_str());
         let resumed = during_resume(&fx, &sid, move |_| async move {
@@ -226,7 +224,7 @@ fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
 #[test]
 fn a_stop_during_a_resume_ends_the_session() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let (agents, id) = (&fx.front.core.agents, sid.as_str());
         let resumed = during_resume(&fx, &sid, move |_| async move {
@@ -260,7 +258,7 @@ fn a_stop_during_a_resume_ends_the_session() {
 #[test]
 fn a_kill_during_a_resume_leaves_no_process() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let (agents, id) = (&fx.front.core.agents, sid.as_str());
         let resumed = during_resume(&fx, &sid, move |_| async move {
@@ -286,8 +284,9 @@ fn a_kill_during_a_resume_leaves_no_process() {
 }
 
 /// How many agents the mock resumed or loaded (each a launch on a recorded conversation).
-fn resumes(b: &saman::Blocking, fx: &Fx) -> usize {
-    fx.logged(b, "a.log", "session/resume").len() + fx.logged(b, "a.log", "session/load").len()
+async fn resumes(fx: &Fx) -> usize {
+    fx.logged("a.log", "session/resume").await.len()
+        + fx.logged("a.log", "session/load").await.len()
 }
 
 /// Until the mock's log says TEXT (a prompt it was given).
@@ -310,7 +309,7 @@ async fn until_said(fx: &Fx, text: &'static str) {
 #[test]
 fn two_wakes_after_a_restart_launch_one_agent() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         fx.front
             .core
@@ -329,14 +328,18 @@ fn two_wakes_after_a_restart_launch_one_agent() {
             "{:?}",
             cell.life()
         );
-        assert_eq!(resumes(&fx), 0, "a restart launches no closed session");
+        assert_eq!(
+            resumes(&fx).await,
+            0,
+            "a restart launches no closed session"
+        );
         let (a, b) = tokio::join!(
             agents.wake(&fx.front, &sid, "[job a done]".into(), "wake:a".into()),
             agents.wake(&fx.front, &sid, "[job b done]".into(), "wake:b".into())
         );
         assert!(a.is_ok() && b.is_ok(), "both wakes delivered: {a:?} {b:?}");
         until_said(&fx, "job b done").await;
-        assert_eq!(resumes(&fx), 1, "one agent launched");
+        assert_eq!(resumes(&fx).await, 1, "one agent launched");
         fx.front.end_now().await;
     })
 }
@@ -346,7 +349,7 @@ fn two_wakes_after_a_restart_launch_one_agent() {
 #[test]
 fn a_send_to_an_exited_session_after_a_restart_is_delivered_by_one_relaunch() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         fx.front
             .core
@@ -364,12 +367,16 @@ fn a_send_to_an_exited_session_after_a_restart_is_delivered_by_one_relaunch() {
             "{:?}",
             cell.life()
         );
-        assert_eq!(resumes(&fx), 0, "a restart launches no exited session");
+        assert_eq!(
+            resumes(&fx).await,
+            0,
+            "a restart launches no exited session"
+        );
         agents
             .send(&sid, "after the restart".into())
             .expect("the send is taken");
         until_said(&fx, "after the restart").await;
-        assert_eq!(resumes(&fx), 1, "one relaunch");
+        assert_eq!(resumes(&fx).await, 1, "one relaunch");
         fx.front.end_now().await;
     })
 }
@@ -379,7 +386,7 @@ fn a_send_to_an_exited_session_after_a_restart_is_delivered_by_one_relaunch() {
 #[test]
 fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         // the next hub's agent cannot start: its command is not there
         let file = fx.dir.path().join("config/settings.toml");
@@ -418,7 +425,7 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
 #[test]
 fn failed_resume_attempt_keeps_the_socket() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         // the hub's MCP sessions need their store (the fixture's front has none): the session's socket is minted at
         // its first launch
         let tmp = fx.dir.path().to_str().unwrap().to_owned();
@@ -444,7 +451,7 @@ fn failed_resume_attempt_keeps_the_socket() {
             .send(&sid, "after the refused resume".into())
             .expect("the send is taken");
         until_said(&fx, "after the refused resume").await;
-        assert_eq!(resumes(&fx), 1, "the resume was tried once");
+        assert_eq!(resumes(&fx).await, 1, "the resume was tried once");
         assert_eq!(
             fx.front.mcp.socket_of(&sid).as_ref(),
             Some(&socket),
@@ -464,7 +471,7 @@ fn failed_resume_attempt_keeps_the_socket() {
 #[test]
 fn the_always_grants_read_back_from_their_records() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let g = Grant {
             id: "always:s1:execute-1".into(),
             session: "s1".into(),

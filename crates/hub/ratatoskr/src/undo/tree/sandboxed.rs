@@ -42,16 +42,43 @@ impl Fx {
         )
     }
 
-    /// A repository at REL with `a.txt` committed.
-    fn repo(&self, b: &saman::Blocking, rel: &str) -> PathBuf {
+    /// A repository at REL with `a.txt` committed (one blocking hop).
+    async fn repo(&self, rel: &str) -> PathBuf {
         let d = self.p(rel);
-        std::fs::create_dir_all(&d).unwrap();
-        git(b, &d, &["init", "-q", "-b", "main"]);
-        eitri::fs::write(b, d.join("a.txt"), "one").unwrap();
-        git(b, &d, &["add", "a.txt"]);
-        git(b, &d, &["commit", "-q", "-m", "base"]);
-        d
+        crate::clock::blocking(move |b| {
+            std::fs::create_dir_all(&d).unwrap();
+            git(b, &d, &["init", "-q", "-b", "main"]);
+            eitri::fs::write(b, d.join("a.txt"), "one").unwrap();
+            git(b, &d, &["add", "a.txt"]);
+            git(b, &d, &["commit", "-q", "-m", "base"]);
+            d
+        })
+        .await
+        .unwrap()
     }
+}
+
+/// [`git`] from async code: one blocking hop.
+async fn git_on(dir: &Path, args: &[&str]) -> String {
+    let dir = dir.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        git(
+            b,
+            &dir,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+/// The commit WT's `HEAD` names (one blocking hop: it reads the ref files).
+async fn head_at(wt: &Path) -> Option<String> {
+    let wt = wt.to_owned();
+    crate::clock::blocking(move |b| snapshot::head_of(b, &wt))
+        .await
+        .unwrap()
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
@@ -85,12 +112,12 @@ fn sandbox() -> Sandbox {
 fn commit_runs_inside_the_sandbox() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new();
-        let wt = fx.repo("wt");
+        let wt = fx.repo("wt").await;
         eitri::fs::write_async(wt.join("a.txt"), "two")
             .await
             .unwrap();
         let (sb, env) = (sandbox(), fx.env());
-        let before = snapshot::head_of(&wt);
+        let before = head_at(&wt).await;
         let made = commit_with(
             Some((&sb, &env)),
             "S1",
@@ -101,11 +128,14 @@ fn commit_runs_inside_the_sandbox() {
         .await
         .unwrap();
         assert!(made.is_some() && made != before, "{made:?}");
-        assert_eq!(made, snapshot::head_of(&wt));
-        assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "revert to step 3");
+        assert_eq!(made, head_at(&wt).await);
+        assert_eq!(
+            git_on(&wt, &["log", "-1", "--format=%s"]).await,
+            "revert to step 3"
+        );
         // the worktree's own index matches the commit, the placeholders the sandbox made to pin the absent protected
         // files (`.envrc`, `mise.toml`) went with it, and the commit's index is gone
-        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+        assert_eq!(git_on(&wt, &["status", "--porcelain"]).await, "");
         assert!(!wt.join(".envrc").exists() && !wt.join("mise.toml").exists());
         assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
         let dir =
@@ -120,7 +150,7 @@ fn commit_runs_inside_the_sandbox() {
 fn commit_for_a_finished_worker_uses_its_entity() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new();
-        let wt = fx.repo("wt");
+        let wt = fx.repo("wt").await;
         std::fs::remove_file(wt.join("a.txt")).unwrap();
         eitri::fs::write_async(wt.join("b.txt"), "new")
             .await
@@ -131,8 +161,8 @@ fn commit_for_a_finished_worker_uses_its_entity() {
             .await
             .unwrap();
         assert!(made.is_some());
-        assert_eq!(git(&wt, &["ls-files"]), "b.txt");
-        assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+        assert_eq!(git_on(&wt, &["ls-files"]).await, "b.txt");
+        assert_eq!(git_on(&wt, &["status", "--porcelain"]).await, "");
         // again after a crash: the deletion is committed already, so neither side has a.txt; nothing to commit, quiet
         let again = commit_with(Some((&sb, &env)), "S2", &wt, &paths, "revert").await;
         assert_eq!(again, Ok(None));
@@ -146,17 +176,18 @@ fn commit_for_a_finished_worker_uses_its_entity() {
 fn commit_in_a_linked_worktree_is_reported_not_fatal() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new();
-        let main = fx.repo("main");
+        let main = fx.repo("main").await;
         let lw = fx.p("lw");
-        git(
+        git_on(
             &main,
             &["worktree", "add", "-q", "-b", "side", lw.to_str().unwrap()],
-        );
+        )
+        .await;
         eitri::fs::write_async(lw.join("a.txt"), "changed")
             .await
             .unwrap();
         let (sb, env) = (sandbox(), fx.env());
-        let before = snapshot::head_of(&lw);
+        let before = head_at(&lw).await;
         let r = commit_with(
             Some((&sb, &env)),
             "S3",
@@ -166,7 +197,7 @@ fn commit_in_a_linked_worktree_is_reported_not_fatal() {
         )
         .await;
         assert!(r.is_err(), "{r:?}");
-        assert_eq!(snapshot::head_of(&lw), before);
+        assert_eq!(head_at(&lw).await, before);
         assert_eq!(
             eitri::fs::read_to_string_async(lw.join("a.txt"))
                 .await
@@ -185,7 +216,7 @@ fn commit_failure_is_reported_not_fatal() {
         let fx = Fx::new();
         let wt = fx.p("wt");
         std::fs::create_dir_all(&wt).unwrap();
-        git(&wt, &["init", "-q", "-b", "main"]);
+        git_on(&wt, &["init", "-q", "-b", "main"]).await;
         eitri::fs::write_async(wt.join("a.txt"), "two")
             .await
             .unwrap();
@@ -200,7 +231,7 @@ fn commit_failure_is_reported_not_fatal() {
         .await;
         let e = r.unwrap_err();
         assert!(e.contains("HEAD"), "{e}");
-        assert_eq!(snapshot::head_of(&wt), None);
+        assert_eq!(head_at(&wt).await, None);
         assert_eq!(
             eitri::fs::read_to_string_async(wt.join("a.txt"))
                 .await

@@ -73,7 +73,7 @@ impl Machine {
     /// The repo store `<state>/code/ID.db`, tier 1 over FILES only.
     async fn repo(&self, id: &str, files: &[(&str, &str)]) -> CodeStore {
         std::fs::create_dir_all(self.dir.path().join("code")).unwrap();
-        let s = CodeStore::open(&self.dir.path().join(format!("code/{id}.db"))).unwrap();
+        let s = CodeStore::open(b, &self.dir.path().join(format!("code/{id}.db"))).unwrap();
         let texts: HashMap<String, String> = files
             .iter()
             .map(|(p, t)| (p.to_string(), t.to_string()))
@@ -328,7 +328,7 @@ fn unknown_fingerprint_is_refused() {
         assert_eq!(taken.kept, taken.keys_in_pack);
         // and a pack that is not one is refused as such
         let junk = b.dir.path().join("junk");
-        eitri::fs::write(&junk, b"nothing").unwrap();
+        eitri::fs::write_async(&junk, b"nothing").await.unwrap();
         assert!(matches!(
             import(&b, &junk, &[], &[tiny().fp], false).await,
             Err(PackError::Store(_)) | Err(PackError::Refused(_))
@@ -348,7 +348,7 @@ fn closed_repo_on_disk_counts_as_possession() {
         let b = Machine::new();
         let closed = b.repo("closed", &[Y]).await;
         let wanted = key_count(&closed).await as u64;
-        saman::spawn_blocking("close-machine", move || closed.shutdown())
+        saman::spawn_blocking("close-machine", move |_b| closed.shutdown())
             .await
             .unwrap();
         let got = import(&b, &pack, &[], &[tiny().fp], false).await.unwrap();

@@ -23,28 +23,28 @@ fn model() -> String {
         .hex()
 }
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
 
 /// A git repository at DIR holding FILES.
-fn repo(dir: &Path, files: &[(&str, &str)]) {
+fn repo(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
     std::fs::create_dir_all(dir).unwrap();
-    git(dir, &["init", "-q"]);
+    git(b, dir, &["init", "-q"]);
     for (p, text) in files {
         let f = dir.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        eitri::fs::write(f, text).unwrap();
+        eitri::fs::write(b, f, text).unwrap();
     }
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", "one"]);
+    git(b, dir, &["add", "-A"]);
+    git(b, dir, &["commit", "-q", "-m", "one"]);
 }
 
 /// Ten files, one definition each, on ten different subjects.
@@ -116,28 +116,28 @@ fn topic_files() -> Vec<(String, String)> {
 }
 
 /// A project at `<home>/NAME` of the topic files.
-fn project(root: &Root, name: &str) -> PathBuf {
+fn project(b: &saman::Blocking, root: &Root, name: &str) -> PathBuf {
     let dir = root.dir.path().join("h").join(name);
     let files = topic_files();
     let refs: Vec<(&str, &str)> = files
         .iter()
         .map(|(p, t)| (p.as_str(), t.as_str()))
         .collect();
-    repo(&dir, &refs);
+    repo(b, &dir, &refs);
     dir
 }
 
 /// The hub's `settings.toml`.
-fn settings(root: &Root, body: &str) {
+fn settings(b: &saman::Blocking, root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
     std::fs::create_dir_all(&dir).unwrap();
-    eitri::fs::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
+    eitri::fs::write(b, dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
-fn ready(root: &Root, n: usize) -> (Hub, Client) {
+fn ready(b: &saman::Blocking, root: &Root, n: usize) -> (Hub, Client) {
     let mut hub = Hub::start(root, n);
     let socket = root.socket();
-    hub.wait_ready(&socket);
+    hub.wait_ready(b, &socket);
     let mut c = Client::open(&socket);
     c.hello(&socket);
     (hub, c)
@@ -214,73 +214,78 @@ fn agent_class_reaches_no_search_method() {
 /// never waits for a download.
 #[test]
 fn mcp_search_answers_with_lag_line() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let proj = project(&root, "proj");
-        let (_hub, mut c) = ready(&root, 1);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let search_sock = sock.with_file_name("search.sock");
-        assert!(search_sock.exists(), "{}", search_sock.display());
-        let client = mcp!(&search_sock);
-        let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(
-            tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
-            [
-                "commit",
-                "commits",
-                "files",
-                "find_usages",
-                "index_list",
-                "index_status",
-                "outline",
-                "repo_map",
-                "scope_bases",
-                "search",
-                "searches",
-                "symbol_at",
-                "symbols",
-                "why"
-            ]
-        );
-        let r = client
-            .call_tool(
-                CallToolRequestParams::new("search")
-                    .with_arguments(args(json!({"query": "drgnx-hub-call"}))),
-            )
-            .await
-            .unwrap();
-        assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
-        let text = text_of(&r);
-        assert!(text.starts_with("core/hub.el:"), "{text}");
-        let last = text.trim_end().lines().last().unwrap();
-        assert!(
-            last.starts_with("vectors: not used (the engine waits: the engine is not installed"),
-            "{last}"
-        );
-        assert!(!last.contains("results are current"), "{last}");
-        assert!(text.contains("; exact\n"), "the view line: {text}");
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let proj = project(b, &root, "proj");
+            let (_hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let search_sock = sock.with_file_name("search.sock");
+            assert!(search_sock.exists(), "{}", search_sock.display());
+            let client = mcp!(&search_sock);
+            let tools = client.list_all_tools().await.unwrap();
+            assert_eq!(
+                tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
+                [
+                    "commit",
+                    "commits",
+                    "files",
+                    "find_usages",
+                    "index_list",
+                    "index_status",
+                    "outline",
+                    "repo_map",
+                    "scope_bases",
+                    "search",
+                    "searches",
+                    "symbol_at",
+                    "symbols",
+                    "why"
+                ]
+            );
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("search")
+                        .with_arguments(args(json!({"query": "drgnx-hub-call"}))),
+                )
+                .await
+                .unwrap();
+            assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
+            let text = text_of(&r);
+            assert!(text.starts_with("core/hub.el:"), "{text}");
+            let last = text.trim_end().lines().last().unwrap();
+            assert!(
+                last.starts_with(
+                    "vectors: not used (the engine waits: the engine is not installed"
+                ),
+                "{last}"
+            );
+            assert!(!last.contains("results are current"), "{last}");
+            assert!(text.contains("; exact\n"), "the view line: {text}");
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. The tool is pinned to the session's working folder: a name that only another project has finds nothing, and
 /// the tool takes no root of its own.
 #[test]
 fn mcp_search_is_pinned_to_the_jobs_root() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-    let root = Root::new();
-    settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-    let mine = project(&root, "mine");
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    let root = Root::new(b);
+    settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+    let mine = project(b, &root, "mine");
     let other = root.dir.path().join("h/other");
-    repo(
+    repo(b,
         &other,
         &[(
             "core/secret.el",
             ";;; secret.el\n\n(defun other-only-function (x)\n  \"Only the other project has this.\"\n  x)\n",
         )],
     );
-    let (_hub, mut c) = ready(&root, 1);
+    let (_hub, mut c) = ready(b, &root, 1);
     let (_sid, sock) = session(&mut c, 1, &mine);
     let client = mcp!(&sock.with_file_name("search.sock"));
     let tools = client.list_all_tools().await.unwrap();
@@ -334,96 +339,105 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         text_of(&refused)
     );
     client.cancel().await.unwrap();
-})
+})).unwrap()
 }
 
 /// Pattern C. The session has the search server from `mcp/session` on, and when the hub stops and starts again it is bound
 /// again at the same path and answers.
 #[test]
 fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let proj = project(&root, "proj");
-        let (mut hub, mut c) = ready(&root, 1);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let search_sock = sock.with_file_name("search.sock");
-        assert!(search_sock.exists());
-        drop(c);
-        hub.term();
-        assert!(hub.wait_exit().success());
-        assert!(!search_sock.exists(), "a stop unbinds the socket");
-        let mut second = Hub::start(&root, 2);
-        second.wait_ready(&root.socket());
-        skuld::wait_until(
-            "the session's search.sock is bound again",
-            FAILED_AFTER.as_secs(),
-            || search_sock.exists().then_some(()),
-        );
-        let client = mcp!(&search_sock);
-        let r = client
-            .call_tool(
-                CallToolRequestParams::new("search")
-                    .with_arguments(args(json!({"query": "drgnx-json-parse"}))),
-            )
-            .await
-            .unwrap();
-        assert!(text_of(&r).starts_with("core/json.el:"), "{}", text_of(&r));
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let proj = project(b, &root, "proj");
+            let (mut hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let search_sock = sock.with_file_name("search.sock");
+            assert!(search_sock.exists());
+            drop(c);
+            hub.term();
+            assert!(hub.wait_exit().success());
+            assert!(!search_sock.exists(), "a stop unbinds the socket");
+            let mut second = Hub::start(&root, 2);
+            second.wait_ready(b, &root.socket());
+            skuld::wait_until(
+                "the session's search.sock is bound again",
+                FAILED_AFTER.as_secs(),
+                || search_sock.exists().then_some(()),
+            );
+            let client = mcp!(&search_sock);
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("search")
+                        .with_arguments(args(json!({"query": "drgnx-json-parse"}))),
+                )
+                .await
+                .unwrap();
+            assert!(text_of(&r).starts_with("core/json.el:"), "{}", text_of(&r));
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. With `search` not in `agents.mcp` (the default is the coordination tools alone), the session has no
 /// search socket, so the agent's MCP servers do not list one.
 #[test]
 fn agents_mcp_without_search_leaves_it_out() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        let proj = project(&root, "proj");
-        let (_hub, mut c) = ready(&root, 1);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        assert!(sock.exists(), "the coordination tools are there");
-        assert!(!sock.with_file_name("search.sock").exists());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            let proj = project(b, &root, "proj");
+            let (_hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            assert!(sock.exists(), "the coordination tools are there");
+            assert!(!sock.with_file_name("search.sock").exists());
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. The editor's typing signal holds the vectors back between requests: tier 2 (the real built-in model, on
 /// the CPU path, with more keys than one request holds) is seen waiting while chunks still lack vectors.
 #[test]
 fn typing_method_holds_tier2() {
-    let root = Root::new();
-    let proj = project(&root, "proj");
-    let (_hub, mut c) = ready(&root, 1);
-    c.import_builtin(800);
-    let started = call(&mut c, 1, "search/index", json!({"root": proj}));
-    assert_eq!(started["result"]["started"], true, "{started}");
-    let mut id = 1;
-    let mut status = |c: &mut Client| {
-        id += 1;
-        call(c, id, "search/status", json!({"root": proj}))["result"].clone()
-    };
-    // a request is in flight or about to be, and it is not the last: more keys lack vectors than one request holds
-    skuld::wait_until("tier 2 is running", FAILED_AFTER.as_secs() * 6, || {
-        let s = status(&mut c);
-        (s["tier2"] == "running"
-            && s["lag"]["chunks_behind"].as_u64().unwrap_or(0) > u64::from(REQUEST_KEYS))
-        .then_some(())
-    });
-    let typed = call(&mut c, 900, "search/typing", json!({}));
-    assert_eq!(typed["result"], json!({}), "{typed}");
-    // typing holds the next request: tier 2 reaches `typing` with chunks still lacking vectors (or, on a machine slow
-    // enough that the hold ended inside that request, is already idle with none lacking)
-    let s = skuld::wait_until(
-        "tier 2 holds or is done",
-        FAILED_AFTER.as_secs() * 6,
-        || {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let proj = project(b, &root, "proj");
+        let (_hub, mut c) = ready(b, &root, 1);
+        c.import_builtin(800);
+        let started = call(&mut c, 1, "search/index", json!({"root": proj}));
+        assert_eq!(started["result"]["started"], true, "{started}");
+        let mut id = 1;
+        let mut status = |c: &mut Client| {
+            id += 1;
+            call(c, id, "search/status", json!({"root": proj}))["result"].clone()
+        };
+        // a request is in flight or about to be, and it is not the last: more keys lack vectors than one request holds
+        skuld::wait_until("tier 2 is running", FAILED_AFTER.as_secs() * 6, || {
             let s = status(&mut c);
-            (s["tier2"] == "typing" || s["tier2"] == "idle").then_some(s)
-        },
-    );
-    if s["tier2"] == "typing" {
-        assert!(s["lag"]["chunks_behind"].as_u64().unwrap() > 0, "{s}");
-    }
+            (s["tier2"] == "running"
+                && s["lag"]["chunks_behind"].as_u64().unwrap_or(0) > u64::from(REQUEST_KEYS))
+            .then_some(())
+        });
+        let typed = call(&mut c, 900, "search/typing", json!({}));
+        assert_eq!(typed["result"], json!({}), "{typed}");
+        // typing holds the next request: tier 2 reaches `typing` with chunks still lacking vectors (or, on a machine slow
+        // enough that the hold ended inside that request, is already idle with none lacking)
+        let s = skuld::wait_until(
+            "tier 2 holds or is done",
+            FAILED_AFTER.as_secs() * 6,
+            || {
+                let s = status(&mut c);
+                (s["tier2"] == "typing" || s["tier2"] == "idle").then_some(s)
+            },
+        );
+        if s["tier2"] == "typing" {
+            assert!(s["lag"]["chunks_behind"].as_u64().unwrap() > 0, "{s}");
+        }
+    })
+    .unwrap();
 }
 
 /// Pattern C. The hub tests run on a stand-in machine (`DRGNX_TEST_POWER_ROOT`, `support::Root`), never on the build
@@ -431,29 +445,33 @@ fn typing_method_holds_tier2() {
 /// (A full desktop disk paused tier 2 in five tests at once, 2026-11-24, because the hub read the real one.)
 #[test]
 fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
-    let root = Root::new();
-    // a source to hold: the default `embed` chain names only the engine, so with nothing installed tier 2 has no
-    // source and ends idle before it reads the disk
-    eitri::fs::write(
-        root.dir.path().join("q/statvfs"),
-        "1000000000 2199023255552\n",
-    )
+    saman::entry(|b| {
+        let root = Root::new(b);
+        // a source to hold: the default `embed` chain names only the engine, so with nothing installed tier 2 has no
+        // source and ends idle before it reads the disk
+        eitri::fs::write(
+            b,
+            root.dir.path().join("q/statvfs"),
+            "1000000000 2199023255552\n",
+        )
+        .unwrap();
+        let proj = project(b, &root, "proj");
+        let (_hub, mut c) = ready(b, &root, 1);
+        c.import_builtin(800);
+        let started = call(&mut c, 1, "search/index", json!({"root": proj}));
+        assert_eq!(started["result"]["started"], true, "{started}");
+        let mut id = 1;
+        skuld::wait_until(
+            "tier 2 waits for disk space",
+            FAILED_AFTER.as_secs() * 6,
+            || {
+                id += 1;
+                let s = call(&mut c, id, "search/status", json!({"root": proj}));
+                (s["result"]["tier2"] == "disk-floor").then_some(())
+            },
+        );
+    })
     .unwrap();
-    let proj = project(&root, "proj");
-    let (_hub, mut c) = ready(&root, 1);
-    c.import_builtin(800);
-    let started = call(&mut c, 1, "search/index", json!({"root": proj}));
-    assert_eq!(started["result"]["started"], true, "{started}");
-    let mut id = 1;
-    skuld::wait_until(
-        "tier 2 waits for disk space",
-        FAILED_AFTER.as_secs() * 6,
-        || {
-            id += 1;
-            let s = call(&mut c, id, "search/status", json!({"root": proj}));
-            (s["result"]["tier2"] == "disk-floor").then_some(())
-        },
-    );
 }
 
 /// Pattern C. Hrafn Task 34 through the hub: tier 2 is held (the stand-in disk is under its floor), so only the query
@@ -461,55 +479,59 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
 /// than the vectors.
 #[test]
 fn a_query_names_the_edits_it_could_not_embed_in_time() {
-    let root = Root::new();
-    eitri::fs::write(
-        root.dir.path().join("q/statvfs"),
-        "1000000000 2199023255552\n",
-    )
+    saman::entry(|b| {
+        let root = Root::new(b);
+        eitri::fs::write(
+            b,
+            root.dir.path().join("q/statvfs"),
+            "1000000000 2199023255552\n",
+        )
+        .unwrap();
+        settings(b, &root, "[search]\nfresh-ms = 1");
+        let proj = project(b, &root, "proj");
+        let (_hub, mut c) = ready(b, &root, 1);
+        c.import_builtin(800);
+        let started = call(&mut c, 1, "search/index", json!({"root": proj}));
+        assert_eq!(started["result"]["started"], true, "{started}");
+        let mut id = 1;
+        skuld::wait_until(
+            "tier 1 built, tier 2 held",
+            FAILED_AFTER.as_secs() * 6,
+            || {
+                id += 1;
+                let s = call(&mut c, id, "search/status", json!({"root": proj}));
+                (s["result"]["tier2"] == "disk-floor").then_some(())
+            },
+        );
+        let mut text = eitri::fs::read_to_string(b, proj.join("core/timer.el")).unwrap();
+        text.push_str(
+            "\n(defun drgnx-suitcase-pack ()\n  \"Pack the suitcase for the trip.\"\n  nil)\n",
+        );
+        eitri::fs::write(b, proj.join("core/timer.el"), text).unwrap();
+        let a = skuld::wait_until(
+            "the edit is searched, its vector named as behind",
+            FAILED_AFTER.as_secs() * 6,
+            || {
+                id += 1;
+                let a = call(
+                    &mut c,
+                    id,
+                    "search/query",
+                    json!({"root": proj, "text": "drgnx-suitcase-pack"}),
+                );
+                let found = a["result"]["hits"]
+                    .as_array()
+                    .is_some_and(|h| h.iter().any(|h| h["path"] == "core/timer.el"));
+                (found
+                    && a["result"]["lag_line"]
+                        .as_str()
+                        .is_some_and(|l| l.contains("newer than the vectors")))
+                .then_some(a)
+            },
+        );
+        assert!(a["result"]["model"].is_string(), "{a}");
+    })
     .unwrap();
-    settings(&root, "[search]\nfresh-ms = 1");
-    let proj = project(&root, "proj");
-    let (_hub, mut c) = ready(&root, 1);
-    c.import_builtin(800);
-    let started = call(&mut c, 1, "search/index", json!({"root": proj}));
-    assert_eq!(started["result"]["started"], true, "{started}");
-    let mut id = 1;
-    skuld::wait_until(
-        "tier 1 built, tier 2 held",
-        FAILED_AFTER.as_secs() * 6,
-        || {
-            id += 1;
-            let s = call(&mut c, id, "search/status", json!({"root": proj}));
-            (s["result"]["tier2"] == "disk-floor").then_some(())
-        },
-    );
-    let mut text = eitri::fs::read_to_string(proj.join("core/timer.el")).unwrap();
-    text.push_str(
-        "\n(defun drgnx-suitcase-pack ()\n  \"Pack the suitcase for the trip.\"\n  nil)\n",
-    );
-    eitri::fs::write(proj.join("core/timer.el"), text).unwrap();
-    let a = skuld::wait_until(
-        "the edit is searched, its vector named as behind",
-        FAILED_AFTER.as_secs() * 6,
-        || {
-            id += 1;
-            let a = call(
-                &mut c,
-                id,
-                "search/query",
-                json!({"root": proj, "text": "drgnx-suitcase-pack"}),
-            );
-            let found = a["result"]["hits"]
-                .as_array()
-                .is_some_and(|h| h.iter().any(|h| h["path"] == "core/timer.el"));
-            (found
-                && a["result"]["lag_line"]
-                    .as_str()
-                    .is_some_and(|l| l.contains("newer than the vectors")))
-            .then_some(a)
-        },
-    );
-    assert!(a["result"]["model"].is_string(), "{a}");
 }
 
 /// Pattern C. With the default settings, whose `embed` role names the TEI server at 127.0.0.1:8080 (nothing serves it
@@ -517,31 +539,34 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
 /// not answer is not one of its embedders, so it neither gets a request nor marks tier 2 failed.
 #[test]
 fn tier2_is_idle_when_the_default_server_does_not_answer() {
-    let root = Root::new();
-    let proj = project(&root, "proj");
-    let (_hub, mut c) = ready(&root, 1);
-    c.import_builtin(800);
-    let started = call(&mut c, 1, "search/index", json!({"root": proj}));
-    assert_eq!(started["result"]["started"], true, "{started}");
-    let mut id = 1;
-    let s = skuld::wait_until(
-        "every chunk has its vector and tier 2 has settled",
-        FAILED_AFTER.as_secs() * 10,
-        || {
-            id += 1;
-            let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
-            (s["lag"]["chunks_behind"] == 0
-                && s["lag"]["chunks_total"].as_u64() > Some(0)
-                && (s["tier2"] == "idle" || s["tier2"] == "failed"))
-                .then_some(s)
-        },
-    );
-    assert_eq!(s["tier2"], "idle", "{s}");
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let proj = project(b, &root, "proj");
+        let (_hub, mut c) = ready(b, &root, 1);
+        c.import_builtin(800);
+        let started = call(&mut c, 1, "search/index", json!({"root": proj}));
+        assert_eq!(started["result"]["started"], true, "{started}");
+        let mut id = 1;
+        let s = skuld::wait_until(
+            "every chunk has its vector and tier 2 has settled",
+            FAILED_AFTER.as_secs() * 10,
+            || {
+                id += 1;
+                let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
+                (s["lag"]["chunks_behind"] == 0
+                    && s["lag"]["chunks_total"].as_u64() > Some(0)
+                    && (s["tier2"] == "idle" || s["tier2"] == "failed"))
+                    .then_some(s)
+            },
+        );
+        assert_eq!(s["tier2"], "idle", "{s}");
+    })
+    .unwrap();
 }
 
 /// The local engine's files in ROOT's cache, put there by hand (no install row), its `llama-server` only marking that it
 /// ran (in the file it gives back): the GGUF at its size (sparse) and the engine folder with its marker.
-fn plant_engine(root: &Root) -> PathBuf {
+fn plant_engine(b: &saman::Blocking, root: &Root) -> PathBuf {
     use ratatoskr::search::engine_install;
     let cache = root.dir.path().join("h/xk/drgnx");
     let gguf = hrafn_embed::default_gguf();
@@ -558,12 +583,13 @@ fn plant_engine(root: &Root) -> PathBuf {
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     let ran = root.dir.path().join("engine-ran");
     eitri::fs::write(
+        b,
         &exe,
         format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", ran.display()),
     )
     .unwrap();
     std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    eitri::fs::write(dir.join(engine_install::MARKER), asset.sha256).unwrap();
+    eitri::fs::write(b, dir.join(engine_install::MARKER), asset.sha256).unwrap();
     ran
 }
 
@@ -571,134 +597,145 @@ fn plant_engine(root: &Root) -> PathBuf {
 /// consent, the engine is never started: tier 2 runs on the built-in model and settles idle.
 #[test]
 fn engine_not_started_without_consent() {
-    let root = Root::new();
-    let ran = plant_engine(&root);
-    let proj = project(&root, "proj");
-    let (_hub, mut c) = ready(&root, 1);
-    c.import_builtin(800);
-    let started = call(&mut c, 1, "search/index", json!({"root": proj}));
-    assert_eq!(started["result"]["started"], true, "{started}");
-    let mut id = 1;
-    let s = skuld::wait_until(
-        "every chunk has its vector and tier 2 has settled",
-        FAILED_AFTER.as_secs() * 10,
-        || {
-            id += 1;
-            let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
-            (s["lag"]["chunks_behind"] == 0
-                && s["lag"]["chunks_total"].as_u64() > Some(0)
-                && (s["tier2"] == "idle" || s["tier2"] == "failed"))
-                .then_some(s)
-        },
-    );
-    assert_eq!(s["tier2"], "idle", "{s}");
-    assert_eq!(
-        s["lag"]["model"],
-        model(),
-        "the built-in model's vectors: {s}"
-    );
-    id += 1;
-    let a = call(
-        &mut c,
-        id,
-        "search/query",
-        json!({"root": proj, "text": "divide the window", "k": 5}),
-    );
-    assert_eq!(a["result"]["model"], model(), "{a}");
-    assert!(
-        !ran.exists(),
-        "the engine never ran: {:?}",
-        eitri::fs::read_to_string(&ran)
-    );
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let ran = plant_engine(b, &root);
+        let proj = project(b, &root, "proj");
+        let (_hub, mut c) = ready(b, &root, 1);
+        c.import_builtin(800);
+        let started = call(&mut c, 1, "search/index", json!({"root": proj}));
+        assert_eq!(started["result"]["started"], true, "{started}");
+        let mut id = 1;
+        let s = skuld::wait_until(
+            "every chunk has its vector and tier 2 has settled",
+            FAILED_AFTER.as_secs() * 10,
+            || {
+                id += 1;
+                let s = call(&mut c, id, "search/status", json!({"root": proj}))["result"].clone();
+                (s["lag"]["chunks_behind"] == 0
+                    && s["lag"]["chunks_total"].as_u64() > Some(0)
+                    && (s["tier2"] == "idle" || s["tier2"] == "failed"))
+                    .then_some(s)
+            },
+        );
+        assert_eq!(s["tier2"], "idle", "{s}");
+        assert_eq!(
+            s["lag"]["model"],
+            model(),
+            "the built-in model's vectors: {s}"
+        );
+        id += 1;
+        let a = call(
+            &mut c,
+            id,
+            "search/query",
+            json!({"root": proj, "text": "divide the window", "k": 5}),
+        );
+        assert_eq!(a["result"]["model"], model(), "{a}");
+        assert!(
+            !ran.exists(),
+            "the engine never ran: {:?}",
+            eitri::fs::read_to_string(b, &ran)
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. The podman wizard is gone: its three methods are unknown to the hub.
 #[test]
 fn server_methods_are_gone() {
-    let root = Root::new();
-    let (_hub, mut c) = ready(&root, 1);
-    for (id, m) in [
-        (1, "search/server-plan"),
-        (2, "search/server-start"),
-        (3, "search/server-stop"),
-    ] {
-        let a = call(&mut c, id, m, json!({"kind": "tei"}));
-        assert_eq!(a["error"]["code"], "no-method", "{m}: {a}");
-    }
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (_hub, mut c) = ready(b, &root, 1);
+        for (id, m) in [
+            (1, "search/server-plan"),
+            (2, "search/server-start"),
+            (3, "search/server-stop"),
+        ] {
+            let a = call(&mut c, id, m, json!({"kind": "tei"}));
+            assert_eq!(a["error"]["code"], "no-method", "{m}: {a}");
+        }
+    })
+    .unwrap();
 }
 
 /// Pattern C. With the real built-in model, each of ten questions finds its file in the top five, and the answer says the
 /// model took part.
 #[test]
 fn end_to_end_builtin_top5() {
-    let root = Root::new();
-    let proj = project(&root, "proj");
-    let (_hub, mut c) = ready(&root, 1);
-    c.import_builtin(800);
-    assert_eq!(
-        call(&mut c, 1, "search/index", json!({"root": proj}))["result"]["started"],
-        true
-    );
-    let mut id = 1;
-    skuld::wait_until(
-        "every chunk has its vector",
-        FAILED_AFTER.as_secs() * 10,
-        || {
-            id += 1;
-            let s = call(&mut c, id, "search/status", json!({"root": proj}));
-            let lag = &s["result"]["lag"];
-            (lag["model"] == model()
-                && lag["chunks_behind"] == 0
-                && lag["chunks_total"].as_u64() > Some(0))
-            .then_some(())
-        },
-    );
-    let questions = [
-        ("when does a timer run", "core/timer.el"),
-        ("send a request to the hub", "core/hub.el"),
-        ("turn texts into vectors", "core/embed.el"),
-        ("read a JSON document", "core/json.el"),
-        ("close a buffer without losing edits", "core/buffer.el"),
-        ("divide the window", "core/window.el"),
-        ("who wrote this line", "core/blame.el"),
-        ("run a command isolated from the network", "core/sandbox.el"),
-        ("assign a shortcut to a command", "core/keys.el"),
-        ("change the colours of the editor", "core/theme.el"),
-    ];
-    for (q, want) in questions {
-        id += 1;
-        let a = call(
-            &mut c,
-            id,
-            "search/query",
-            json!({"root": proj, "text": q, "k": 5}),
-        );
-        assert_eq!(a["result"]["model"], model(), "{q}: {a}");
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let proj = project(b, &root, "proj");
+        let (_hub, mut c) = ready(b, &root, 1);
+        c.import_builtin(800);
         assert_eq!(
-            a["result"]["label"],
-            hrafn_embed::default_model().id,
-            "{q}: {a}"
+            call(&mut c, 1, "search/index", json!({"root": proj}))["result"]["started"],
+            true
         );
-        let paths: Vec<&str> = a["result"]["hits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|h| h["path"].as_str().unwrap())
-            .collect();
-        assert!(paths.contains(&want), "{q}: {want} not in {paths:?}");
-    }
+        let mut id = 1;
+        skuld::wait_until(
+            "every chunk has its vector",
+            FAILED_AFTER.as_secs() * 10,
+            || {
+                id += 1;
+                let s = call(&mut c, id, "search/status", json!({"root": proj}));
+                let lag = &s["result"]["lag"];
+                (lag["model"] == model()
+                    && lag["chunks_behind"] == 0
+                    && lag["chunks_total"].as_u64() > Some(0))
+                .then_some(())
+            },
+        );
+        let questions = [
+            ("when does a timer run", "core/timer.el"),
+            ("send a request to the hub", "core/hub.el"),
+            ("turn texts into vectors", "core/embed.el"),
+            ("read a JSON document", "core/json.el"),
+            ("close a buffer without losing edits", "core/buffer.el"),
+            ("divide the window", "core/window.el"),
+            ("who wrote this line", "core/blame.el"),
+            ("run a command isolated from the network", "core/sandbox.el"),
+            ("assign a shortcut to a command", "core/keys.el"),
+            ("change the colours of the editor", "core/theme.el"),
+        ];
+        for (q, want) in questions {
+            id += 1;
+            let a = call(
+                &mut c,
+                id,
+                "search/query",
+                json!({"root": proj, "text": q, "k": 5}),
+            );
+            assert_eq!(a["result"]["model"], model(), "{q}: {a}");
+            assert_eq!(
+                a["result"]["label"],
+                hrafn_embed::default_model().id,
+                "{q}: {a}"
+            );
+            let paths: Vec<&str> = a["result"]["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["path"].as_str().unwrap())
+                .collect();
+            assert!(paths.contains(&want), "{q}: {want} not in {paths:?}");
+        }
+    })
+    .unwrap();
 }
 
 /// The project `proj` and a linked worktree of it, `proj-wt` on branch `topic`, where `core/branch.el` is new and
 /// untracked.
-fn project_with_tree(root: &Root) -> (PathBuf, PathBuf) {
-    let proj = project(root, "proj");
+fn project_with_tree(b: &saman::Blocking, root: &Root) -> (PathBuf, PathBuf) {
+    let proj = project(b, root, "proj");
     let wt = root.dir.path().join("h/proj-wt");
     git(
+        b,
         &proj,
         &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
     );
     eitri::fs::write(
+        b,
         wt.join("core/branch.el"),
         ";;; branch.el\n\n(defun drgnx-branch-only (x)\n  \"Only the branch has this.\"\n  x)\n",
     )
@@ -744,60 +781,66 @@ fn hit_paths(a: &Value) -> Vec<String> {
 /// is found; `base: true` asks for the base, which has no such file.
 #[test]
 fn query_in_a_worktree_answers_from_its_view() {
-    let root = Root::new();
-    let (proj, wt) = project_with_tree(&root);
-    let (_hub, mut c) = ready(&root, 1);
-    let first = query(&mut c, 1, &wt, json!({}));
-    assert!(first["result"]["view"]["worktree"].is_string(), "{first}");
-    let a = seeded_answer(&mut c, &wt);
-    let view = &a["result"]["view"];
-    assert_eq!(view["differing_files"], 1, "{a}");
-    assert_eq!(
-        hit_paths(&a).first().map(String::as_str),
-        Some("core/branch.el"),
-        "{a}"
-    );
-    let line = a["result"]["lag_line"].as_str().unwrap();
-    assert!(line.contains("worktree: 1 files differ"), "{line}");
-    for (id, b) in [
-        (2, query(&mut c, 2, &wt, json!({"base": true}))),
-        (3, query(&mut c, 3, &proj, json!({}))),
-    ] {
-        assert_eq!(b["result"]["view"]["state"], "base", "{id}: {b}");
-        assert!(b["result"]["view"].get("worktree").is_none(), "{id}: {b}");
-        assert!(
-            !hit_paths(&b).contains(&"core/branch.el".to_string()),
-            "{id}: {b}"
+    saman::entry(|b2| {
+        let root = Root::new(b2);
+        let (proj, wt) = project_with_tree(b2, &root);
+        let (_hub, mut c) = ready(b2, &root, 1);
+        let first = query(&mut c, 1, &wt, json!({}));
+        assert!(first["result"]["view"]["worktree"].is_string(), "{first}");
+        let a = seeded_answer(&mut c, &wt);
+        let view = &a["result"]["view"];
+        assert_eq!(view["differing_files"], 1, "{a}");
+        assert_eq!(
+            hit_paths(&a).first().map(String::as_str),
+            Some("core/branch.el"),
+            "{a}"
         );
-    }
+        let line = a["result"]["lag_line"].as_str().unwrap();
+        assert!(line.contains("worktree: 1 files differ"), "{line}");
+        for (id, b) in [
+            (2, query(&mut c, 2, &wt, json!({"base": true}))),
+            (3, query(&mut c, 3, &proj, json!({}))),
+        ] {
+            assert_eq!(b["result"]["view"]["state"], "base", "{id}: {b}");
+            assert!(b["result"]["view"].get("worktree").is_none(), "{id}: {b}");
+            assert!(
+                !hit_paths(&b).contains(&"core/branch.el".to_string()),
+                "{id}: {b}"
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// Pattern C (conformance `search/status-trees`). `search/status` lists the project's worktree overlays and the watch
 /// budget.
 #[test]
 fn status_lists_the_trees() {
-    let root = Root::new();
-    let (proj, wt) = project_with_tree(&root);
-    let (_hub, mut c) = ready(&root, 1);
-    seeded_answer(&mut c, &wt);
-    let s = call(&mut c, 2, "search/status", json!({"root": proj}));
-    let trees = s["result"]["trees"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{s}"));
-    assert_eq!(trees.len(), 1, "{s}");
-    let t = &trees[0];
-    assert!(t["worktree"].is_string(), "{s}");
-    // the tree's true path: a temp root reached through a link (macOS's /var) is listed as /private/var
-    let true_root = std::fs::canonicalize(&wt).unwrap();
-    assert_eq!(t["root"], true_root.to_str().unwrap(), "{s}");
-    assert_eq!(t["door"], "cli", "{s}");
-    assert_eq!(t["differing_files"], 1, "{s}");
-    assert!(t["watched"].is_boolean(), "{s}");
-    assert!(t["state"].is_string(), "{s}");
-    let w = &s["result"]["watch"];
-    for k in ["used", "unwatched"] {
-        assert!(w[k].is_u64(), "{k}: {s}");
-    }
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, wt) = project_with_tree(b, &root);
+        let (_hub, mut c) = ready(b, &root, 1);
+        seeded_answer(&mut c, &wt);
+        let s = call(&mut c, 2, "search/status", json!({"root": proj}));
+        let trees = s["result"]["trees"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{s}"));
+        assert_eq!(trees.len(), 1, "{s}");
+        let t = &trees[0];
+        assert!(t["worktree"].is_string(), "{s}");
+        // the tree's true path: a temp root reached through a link (macOS's /var) is listed as /private/var
+        let true_root = std::fs::canonicalize(&wt).unwrap();
+        assert_eq!(t["root"], true_root.to_str().unwrap(), "{s}");
+        assert_eq!(t["door"], "cli", "{s}");
+        assert_eq!(t["differing_files"], 1, "{s}");
+        assert!(t["watched"].is_boolean(), "{s}");
+        assert!(t["state"].is_string(), "{s}");
+        let w = &s["result"]["watch"];
+        for k in ["used", "unwatched"] {
+            assert!(w[k].is_u64(), "{k}: {s}");
+        }
+    })
+    .unwrap();
 }
 
 /// One MCP tool call: whether it failed, and its text.
@@ -815,61 +858,64 @@ macro_rules! tool {
 /// answered from that worktree's view (its new file is found, a base file it deleted is not), and the lag line says so.
 #[test]
 fn an_mcp_query_with_a_worktree_answers_from_its_view() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, wt) = project_with_tree(&root);
-        std::fs::remove_file(wt.join("core/hub.el")).unwrap();
-        let (_hub, mut c) = ready(&root, 1);
-        seeded_answer(&mut c, &wt);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let client = mcp!(&sock.with_file_name("search.sock"));
-        let wt = wt.to_string_lossy().into_owned();
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "drgnx-branch-only", "scope": "all", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.starts_with("core/branch.el:"), "{text}");
-        assert!(
-            text.contains("worktree: 2 files differ from the base"),
-            "{text}"
-        );
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "drgnx-hub-call", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(!text.contains("core/hub.el"), "{text}");
-        let (failed, text) = tool!(
-            client,
-            "symbols",
-            json!({"name": "drgnx-branch-only", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.contains("core/branch.el"), "{text}");
-        assert!(text.contains("worktree: 2 files differ"), "{text}");
-        let (failed, text) = tool!(
-            client,
-            "outline",
-            json!({"path": "core/branch.el", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.contains("drgnx-branch-only"), "{text}");
-        let (failed, text) = tool!(
-            client,
-            "find_usages",
-            json!({"name": "drgnx-branch-only", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.contains("worktree: 2 files differ"), "{text}");
-        let (failed, text) = tool!(client, "repo_map", json!({"worktree": wt}));
-        assert!(!failed, "{text}");
-        assert!(text.contains("worktree: 2 files differ"), "{text}");
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let (proj, wt) = project_with_tree(b, &root);
+            std::fs::remove_file(wt.join("core/hub.el")).unwrap();
+            let (_hub, mut c) = ready(b, &root, 1);
+            seeded_answer(&mut c, &wt);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let wt = wt.to_string_lossy().into_owned();
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "drgnx-branch-only", "scope": "all", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.starts_with("core/branch.el:"), "{text}");
+            assert!(
+                text.contains("worktree: 2 files differ from the base"),
+                "{text}"
+            );
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "drgnx-hub-call", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(!text.contains("core/hub.el"), "{text}");
+            let (failed, text) = tool!(
+                client,
+                "symbols",
+                json!({"name": "drgnx-branch-only", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.contains("core/branch.el"), "{text}");
+            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            let (failed, text) = tool!(
+                client,
+                "outline",
+                json!({"path": "core/branch.el", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.contains("drgnx-branch-only"), "{text}");
+            let (failed, text) = tool!(
+                client,
+                "find_usages",
+                json!({"name": "drgnx-branch-only", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            let (failed, text) = tool!(client, "repo_map", json!({"worktree": wt}));
+            assert!(!failed, "{text}");
+            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C (conformance `search/mcp-worktree-view`). A `worktree` that `git worktree list` of the pinned root does not
@@ -877,12 +923,12 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
 /// cannot ask about another project.
 #[test]
 fn an_mcp_worktree_outside_the_repository_is_refused() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, wt) = project_with_tree(&root);
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new(b);
+        settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+        let (proj, wt) = project_with_tree(b, &root);
         let other = root.dir.path().join("h/other");
-        repo(
+        repo(b,
             &other,
             &[(
                 "core/secret.el",
@@ -891,7 +937,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
         );
         let plain = root.dir.path().join("h/plain");
         std::fs::create_dir_all(&plain).unwrap();
-        let (_hub, mut c) = ready(&root, 1);
+        let (_hub, mut c) = ready(b, &root, 1);
         let (_sid, sock) = session(&mut c, 1, &proj);
         let client = mcp!(&sock.with_file_name("search.sock"));
         let dotdot = format!("{}/../proj-wt", proj.display());
@@ -921,232 +967,256 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
         );
         assert!(failed && text.contains("git worktree list"), "{text}");
         client.cancel().await.unwrap();
-    })
+    })).unwrap()
 }
 
 /// Pattern C. Without `worktree` the tools answer as before: from the pinned root's own view, so the worktree's new
 /// file is not found and the lag line names no worktree.
 #[test]
 fn an_mcp_query_without_a_worktree_answers_as_before() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, wt) = project_with_tree(&root);
-        let (_hub, mut c) = ready(&root, 1);
-        seeded_answer(&mut c, &wt);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let client = mcp!(&sock.with_file_name("search.sock"));
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "drgnx-branch-only", "scope": "all"})
-        );
-        assert!(!failed, "{text}");
-        assert!(!text.contains("core/branch.el"), "{text}");
-        assert!(!text.contains("worktree:"), "{text}");
-        let (failed, text) = tool!(client, "search", json!({"query": "drgnx-hub-call"}));
-        assert!(!failed, "{text}");
-        assert!(text.starts_with("core/hub.el:"), "{text}");
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let (proj, wt) = project_with_tree(b, &root);
+            let (_hub, mut c) = ready(b, &root, 1);
+            seeded_answer(&mut c, &wt);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "drgnx-branch-only", "scope": "all"})
+            );
+            assert!(!failed, "{text}");
+            assert!(!text.contains("core/branch.el"), "{text}");
+            assert!(!text.contains("worktree:"), "{text}");
+            let (failed, text) = tool!(client, "search", json!({"query": "drgnx-hub-call"}));
+            assert!(!failed, "{text}");
+            assert!(text.starts_with("core/hub.el:"), "{text}");
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C (h6 T5). A query whose text is a path the view holds answers that file first (the repo's `docs/index.md`
 /// was ranked out by vector noise before).
 #[test]
 fn a_path_query_answers_that_file_first() {
-    let root = Root::new();
-    let dir = root.dir.path().join("h/proj");
-    let mut files = topic_files();
-    files.push((
-        "docs/index.md".into(),
-        "# The documentation\n\n## Goals\n".into(),
-    ));
-    let refs: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(p, t)| (p.as_str(), t.as_str()))
-        .collect();
-    repo(&dir, &refs);
-    let (_hub, mut c) = ready(&root, 1);
-    let a = call(
-        &mut c,
-        1,
-        "search/query",
-        json!({"root": dir, "text": "docs/index.md", "scope": "all"}),
-    );
-    assert_eq!(
-        hit_paths(&a).first().map(String::as_str),
-        Some("docs/index.md"),
-        "{a}"
-    );
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let dir = root.dir.path().join("h/proj");
+        let mut files = topic_files();
+        files.push((
+            "docs/index.md".into(),
+            "# The documentation\n\n## Goals\n".into(),
+        ));
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        repo(b, &dir, &refs);
+        let (_hub, mut c) = ready(b, &root, 1);
+        let a = call(
+            &mut c,
+            1,
+            "search/query",
+            json!({"root": dir, "text": "docs/index.md", "scope": "all"}),
+        );
+        assert_eq!(
+            hit_paths(&a).first().map(String::as_str),
+            Some("docs/index.md"),
+            "{a}"
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern C (h6 T1, T5). Every answer says its epoch and whether it is complete: while a worktree's diff is not yet
 /// applied (it is seeding, the base answers) the answer is not complete, and once it is seeded it is.
 #[test]
 fn an_answer_over_a_pending_tree_diff_is_incomplete() {
-    let root = Root::new();
-    let (_proj, wt) = project_with_tree(&root);
-    let (_hub, mut c) = ready(&root, 1);
-    let first = query(&mut c, 1, &wt, json!({"mode": "text"}));
-    assert_eq!(first["result"]["view"]["state"], "seeding", "{first}");
-    assert_eq!(first["result"]["complete"], false, "{first}");
-    assert!(first["result"]["epoch"].is_u64(), "{first}");
-    let a = seeded_answer(&mut c, &wt);
-    let b = query(&mut c, 2, &wt, json!({"mode": "text"}));
-    assert_eq!(b["result"]["complete"], true, "{a}\n{b}");
-    assert_eq!(
-        b["result"]["exact"][0]["path"], "core/branch.el",
-        "the tree's own file: {b}"
-    );
-    assert!(
-        b["result"]["epoch"].as_u64() >= first["result"]["epoch"].as_u64(),
-        "{b}"
-    );
+    saman::entry(|b2| {
+        let root = Root::new(b2);
+        let (_proj, wt) = project_with_tree(b2, &root);
+        let (_hub, mut c) = ready(b2, &root, 1);
+        let first = query(&mut c, 1, &wt, json!({"mode": "text"}));
+        assert_eq!(first["result"]["view"]["state"], "seeding", "{first}");
+        assert_eq!(first["result"]["complete"], false, "{first}");
+        assert!(first["result"]["epoch"].is_u64(), "{first}");
+        let a = seeded_answer(&mut c, &wt);
+        let b = query(&mut c, 2, &wt, json!({"mode": "text"}));
+        assert_eq!(b["result"]["complete"], true, "{a}\n{b}");
+        assert_eq!(
+            b["result"]["exact"][0]["path"], "core/branch.el",
+            "the tree's own file: {b}"
+        );
+        assert!(
+            b["result"]["epoch"].as_u64() >= first["result"]["epoch"].as_u64(),
+            "{b}"
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern C (h6 T5). `search/usages` pages by a cursor of the epoch it was read at: each page goes on where the last
 /// ended, and a cursor of an older epoch (the store moved) is refused rather than answered from other rows.
 #[test]
 fn usages_page_by_an_epoch_cursor() {
-    let root = Root::new();
-    let dir = root.dir.path().join("h/proj");
-    let mut files = topic_files();
-    for f in ["a", "b", "c"] {
-        files.push((
-            format!("use/{f}.el"),
-            format!(";;; {f}.el\n\n(defun use-{f} ()\n  (drgnx-hub-call 1))\n"),
-        ));
-    }
-    let refs: Vec<(&str, &str)> = files
-        .iter()
-        .map(|(p, t)| (p.as_str(), t.as_str()))
-        .collect();
-    repo(&dir, &refs);
-    let (_hub, mut c) = ready(&root, 1);
-    let page = |c: &mut Client, id: u64, cursor: Option<&str>| {
-        let mut p = json!({"root": dir, "name": "drgnx-hub-call", "k": 1});
-        if let Some(cur) = cursor {
-            p["cursor"] = json!(cur);
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let dir = root.dir.path().join("h/proj");
+        let mut files = topic_files();
+        for f in ["a", "b", "c"] {
+            files.push((
+                format!("use/{f}.el"),
+                format!(";;; {f}.el\n\n(defun use-{f} ()\n  (drgnx-hub-call 1))\n"),
+            ));
         }
-        call(c, id, "search/usages", p)
-    };
-    let one = page(&mut c, 1, None);
-    let cur = one["result"]["next"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a next page: {one}"))
-        .to_string();
-    let two = page(&mut c, 2, Some(&cur));
-    let (p1, p2) = (
-        &one["result"]["usages"][0]["path"],
-        &two["result"]["usages"][0]["path"],
-    );
-    assert!(p1.is_string() && p2.is_string() && p1 != p2, "{one}\n{two}");
-    // the store moves on: a cursor of the old epoch is refused
-    eitri::fs::write(dir.join("use/d.el"), "(drgnx-hub-call 2)\n").unwrap();
-    git(&dir, &["add", "-A"]);
-    git(&dir, &["commit", "-q", "-m", "two"]);
-    // the watch refreshes the base: the new file is in a later snapshot
-    let mut id = 2;
-    skuld::wait_until("the commit is indexed", FAILED_AFTER.as_secs(), || {
-        id += 1;
-        let a = call(
-            &mut c,
-            id,
-            "search/query",
-            json!({"root": dir, "text": "drgnx-hub-call", "mode": "text"}),
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        repo(b, &dir, &refs);
+        let (_hub, mut c) = ready(b, &root, 1);
+        let page = |c: &mut Client, id: u64, cursor: Option<&str>| {
+            let mut p = json!({"root": dir, "name": "drgnx-hub-call", "k": 1});
+            if let Some(cur) = cursor {
+                p["cursor"] = json!(cur);
+            }
+            call(c, id, "search/usages", p)
+        };
+        let one = page(&mut c, 1, None);
+        let cur = one["result"]["next"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a next page: {one}"))
+            .to_string();
+        let two = page(&mut c, 2, Some(&cur));
+        let (p1, p2) = (
+            &one["result"]["usages"][0]["path"],
+            &two["result"]["usages"][0]["path"],
         );
-        a["result"]["exact"]
-            .as_array()
-            .is_some_and(|x| x.iter().any(|h| h["path"] == "use/d.el"))
-            .then_some(())
-    });
-    let old = page(&mut c, id + 1, Some(&cur));
-    assert_eq!(old["error"]["code"], "invalid-params", "{old}");
-    assert_eq!(old["error"]["path"], "cursor", "{old}");
+        assert!(p1.is_string() && p2.is_string() && p1 != p2, "{one}\n{two}");
+        // the store moves on: a cursor of the old epoch is refused
+        eitri::fs::write(b, dir.join("use/d.el"), "(drgnx-hub-call 2)\n").unwrap();
+        git(b, &dir, &["add", "-A"]);
+        git(b, &dir, &["commit", "-q", "-m", "two"]);
+        // the watch refreshes the base: the new file is in a later snapshot
+        let mut id = 2;
+        skuld::wait_until("the commit is indexed", FAILED_AFTER.as_secs(), || {
+            id += 1;
+            let a = call(
+                &mut c,
+                id,
+                "search/query",
+                json!({"root": dir, "text": "drgnx-hub-call", "mode": "text"}),
+            );
+            a["result"]["exact"]
+                .as_array()
+                .is_some_and(|x| x.iter().any(|h| h["path"] == "use/d.el"))
+                .then_some(())
+        });
+        let old = page(&mut c, id + 1, Some(&cur));
+        assert_eq!(old["error"]["code"], "invalid-params", "{old}");
+        assert_eq!(old["error"]["path"], "cursor", "{old}");
+    })
+    .unwrap();
 }
 
 /// Pattern C (h6b, one-engine design §3a rule 2). `include_ignored` brings in the files git ignores, but never one the
 /// hub's deny-list refuses: neither `search/query` nor the MCP `search` tool answers from it.
 #[test]
 fn an_ignored_file_on_the_deny_list_never_answers() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let dir = root.dir.path().join("h/proj");
-        repo(
-            &dir,
-            &[
-                (".gitignore", "build/\n"),
-                ("core/a.el", ";;; a.el\n(defun a () 1)\n"),
-            ],
-        );
-        std::fs::create_dir_all(dir.join("build")).unwrap();
-        eitri::fs::write(dir.join("build/ok.txt"), "zebrafinch kept\n").unwrap();
-        let denied = dir.join("build/notes.txt");
-        eitri::fs::write(&denied, "zebrafinch private\n").unwrap();
-        eitri::fs::write(
-            root.dir.path().join("h/c/personal-notes-deny.json"),
-            json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),
-        )
-        .unwrap();
-        let (_hub, mut c) = ready(&root, 1);
-        let a = call(
-            &mut c,
-            1,
-            "search/query",
-            json!({"root": dir, "text": "zebrafinch", "mode": "text", "include_ignored": true}),
-        );
-        let paths: Vec<&str> = a["result"]["exact"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{a}"))
-            .iter()
-            .map(|h| h["path"].as_str().unwrap())
-            .collect();
-        assert_eq!(paths, ["build/ok.txt"], "{a}");
-        let (_sid, sock) = session(&mut c, 2, &dir);
-        let client = mcp!(&sock.with_file_name("search.sock"));
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "zebrafinch", "mode": "text", "include_ignored": true})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.contains("build/ok.txt:1:"), "{text}");
-        assert!(
-            !text.contains("notes.txt") && !text.contains("private"),
-            "{text}"
-        );
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let dir = root.dir.path().join("h/proj");
+            repo(
+                b,
+                &dir,
+                &[
+                    (".gitignore", "build/\n"),
+                    ("core/a.el", ";;; a.el\n(defun a () 1)\n"),
+                ],
+            );
+            std::fs::create_dir_all(dir.join("build")).unwrap();
+            eitri::fs::write_async(dir.join("build/ok.txt"), "zebrafinch kept\n")
+                .await
+                .unwrap();
+            let denied = dir.join("build/notes.txt");
+            eitri::fs::write_async(&denied, "zebrafinch private\n")
+                .await
+                .unwrap();
+            eitri::fs::write_async(
+                root.dir.path().join("h/c/personal-notes-deny.json"),
+                json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),
+            )
+            .await
+            .unwrap();
+            let (_hub, mut c) = ready(b, &root, 1);
+            let a = call(
+                &mut c,
+                1,
+                "search/query",
+                json!({"root": dir, "text": "zebrafinch", "mode": "text", "include_ignored": true}),
+            );
+            let paths: Vec<&str> = a["result"]["exact"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{a}"))
+                .iter()
+                .map(|h| h["path"].as_str().unwrap())
+                .collect();
+            assert_eq!(paths, ["build/ok.txt"], "{a}");
+            let (_sid, sock) = session(&mut c, 2, &dir);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "zebrafinch", "mode": "text", "include_ignored": true})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.contains("build/ok.txt:1:"), "{text}");
+            assert!(
+                !text.contains("notes.txt") && !text.contains("private"),
+                "{text}"
+            );
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C (h6 T5). The MCP `search` tool takes the modes too: `text` lists the exact hits as `path:line: text`, in
 /// path and line order, before anything ranked.
 #[test]
 fn the_mcp_search_tool_takes_a_mode() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let proj = project(&root, "proj");
-        let (_hub, mut c) = ready(&root, 1);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let client = mcp!(&sock.with_file_name("search.sock"));
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "drgnx-hub-call", "mode": "text"})
-        );
-        assert!(!failed, "{text}");
-        let lines: Vec<&str> = text.lines().take(2).collect();
-        assert_eq!(
-            lines,
-            [
-                "core/hub.el:1: ;;; core/hub.el --- drgnx-hub-call",
-                "core/hub.el:3: (defun drgnx-hub-call (arg)"
-            ],
-            "{text}"
-        );
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let proj = project(b, &root, "proj");
+            let (_hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "drgnx-hub-call", "mode": "text"})
+            );
+            assert!(!failed, "{text}");
+            let lines: Vec<&str> = text.lines().take(2).collect();
+            assert_eq!(
+                lines,
+                [
+                    "core/hub.el:1: ;;; core/hub.el --- drgnx-hub-call",
+                    "core/hub.el:3: (defun drgnx-hub-call (arg)"
+                ],
+                "{text}"
+            );
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }

@@ -655,11 +655,11 @@ fn updates_refuse_other_fields() {
 
 #[test]
 fn record_with_collected_is_idempotent() {
-    saman::block_on_current(async {
+    saman::entry(|b| saman::block_on_current(async {
         let f = fx();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work.db");
-        let db = CoordDb::spawn(&path);
+        let db = CoordDb::spawn(b, &path);
         let w = db.graph_writer().unwrap().clone();
         let deny = Arc::new(f.deny);
         let p = f.file.clone();
@@ -733,7 +733,7 @@ fn record_with_collected_is_idempotent() {
             count(&c, "select count(*) from meta where key = 'job j1'"),
             1
         );
-    })
+    })).unwrap()
 }
 
 #[test]

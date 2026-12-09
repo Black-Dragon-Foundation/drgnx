@@ -40,27 +40,30 @@ fn keys(text: &str) -> Vec<String> {
 
 #[test]
 fn no_workspace_crate_depends_on_verdandi_or_loro() {
-    let root = root();
-    let mut found = Vec::new();
-    for top in ["crates", "app", "xtask", "test"] {
-        manifests(&root.join(top), &mut found);
-    }
-    found.push(root.join("Cargo.toml"));
-    let mut bad = Vec::new();
-    for m in &found {
-        let text = eitri::fs::read_to_string(m).unwrap_or_default();
-        for k in keys(&text) {
-            if k == "verdandi" || k == "loro" || k.starts_with("loro-") {
-                bad.push(format!(
-                    "{} names {k}",
-                    m.strip_prefix(&root).unwrap_or(m).display()
-                ));
+    saman::entry(|b| {
+        let root = root();
+        let mut found = Vec::new();
+        for top in ["crates", "app", "xtask", "test"] {
+            manifests(&root.join(top), &mut found);
+        }
+        found.push(root.join("Cargo.toml"));
+        let mut bad = Vec::new();
+        for m in &found {
+            let text = eitri::fs::read_to_string(b, m).unwrap_or_default();
+            for k in keys(&text) {
+                if k == "verdandi" || k == "loro" || k.starts_with("loro-") {
+                    bad.push(format!(
+                        "{} names {k}",
+                        m.strip_prefix(&root).unwrap_or(m).display()
+                    ));
+                }
             }
         }
-    }
-    assert!(bad.is_empty(), "{bad:#?}");
-    assert!(
-        !root.join("crates/hub/verdandi").exists(),
-        "the crate verdandi is still in the tree"
-    );
+        assert!(bad.is_empty(), "{bad:#?}");
+        assert!(
+            !root.join("crates/hub/verdandi").exists(),
+            "the crate verdandi is still in the tree"
+        );
+    })
+    .unwrap();
 }

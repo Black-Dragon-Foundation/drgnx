@@ -33,10 +33,10 @@ fn host() -> String {
 }
 
 /// SCRIPT's stdout as the runner account; panics when it fails.
-fn sh(script: &str) -> String {
+fn sh(b: &saman::Blocking, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-o", "BatchMode=yes", &host(), script])
-        .output()
+        .output(b)
         .expect("ssh");
     assert!(
         out.status.success(),
@@ -47,10 +47,10 @@ fn sh(script: &str) -> String {
 }
 
 /// SCRIPT's output as the runner account, whatever its exit (for a report written while a row fails).
-fn sh_lossy(script: &str) -> String {
+fn sh_lossy(b: &saman::Blocking, script: &str) -> String {
     match ratatoskr::proc::Command::new("ssh")
         .args(["-o", "BatchMode=yes", &host(), script])
-        .output()
+        .output(b)
     {
         Ok(out) => format!(
             "{}{}",
@@ -83,7 +83,7 @@ impl Drop for Report {
         ));
         for id in &self.ids {
             annall::err_line(&format!("-- {id}: {:?}", self.q.row_on_owner(id)));
-            annall::err_line(&format!("-- {id}'s hub log: {}", log(&self.dir, id)));
+            annall::err_line(&format!("-- {id}'s hub log: {}", log(b, &self.dir, id)));
         }
         {
             let said = saman::lock(&self.said);
@@ -93,8 +93,10 @@ impl Drop for Report {
             }
         }
         if let Some(root) = &self.root {
-            annall::err_line(&sh_lossy(&format!(
-                "cd '{root}' || exit 0; echo '-- the root'; ls -la . run jobs 2>&1; \
+            annall::err_line(&sh_lossy(
+                b,
+                &format!(
+                    "cd '{root}' || exit 0; echo '-- the root'; ls -la . run jobs 2>&1; \
                      for d in $(find jobs -mindepth 1 -maxdepth 1 -type d 2>/dev/null); do d=\"$d/\"; \
                        echo \"== $d\"; ls -la \"$d\"; \
                        for f in job-exec.log log result.json meta.json job.json job.sb; do \
@@ -102,7 +104,8 @@ impl Drop for Report {
                      echo '-- other logs'; find . -maxdepth 3 -name '*.log' ! -path './jobs/*' \
                        -exec sh -c 'echo \"== $1\"; tail -c 4000 \"$1\"' _ {{}} \\; ; \
                      echo '-- processes'; ps -axo pid,ppid,pgid,etime,command | grep -E 'sleipnir|sandbox-exec' | grep -v grep"
-            )));
+                ),
+            ));
         }
         annall::err_line("==== end of the report");
     }
@@ -272,22 +275,22 @@ impl Hub {
 }
 
 /// A private project in DIR with one committed file.
-fn project(dir: &Path) -> (PathBuf, PathBuf) {
+fn project(b: &saman::Blocking, dir: &Path) -> (PathBuf, PathBuf) {
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
-    git(&work, &["init", "-q"]);
-    eitri::fs::write(work.join("hello.txt"), "hello from the hub\n").unwrap();
-    git(&work, &["add", "-A"]);
-    git(&work, &["commit", "-qm", "hello"]);
+    git(b, &work, &["init", "-q"]);
+    eitri::fs::write(b, work.join("hello.txt"), "hello from the hub\n").unwrap();
+    git(b, &work, &["add", "-A"]);
+    git(b, &work, &["commit", "-qm", "hello"]);
     (work, dir.join("blobs"))
 }
 
-fn freeze(work: &Path, blobs: &Path) -> Frozen {
-    sync::freeze(work, &[], Visibility::Private, false, blobs).expect("the inputs freeze")
+fn freeze(b: &saman::Blocking, work: &Path, blobs: &Path) -> Frozen {
+    sync::freeze(b, work, &[], Visibility::Private, false, blobs).expect("the inputs freeze")
 }
 
 /// The user's git in DIR: no system or global config, a fixed identity.
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = ratatoskr::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -301,7 +304,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
             "init.defaultBranch=main",
         ])
         .args(args)
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -370,15 +373,15 @@ fn job(id: &str, script: &str, frozen: Frozen, mem_mib: u64) -> Submit {
     }
 }
 
-fn log(dir: &Path, id: &str) -> String {
-    eitri::fs::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
+fn log(b: &saman::Blocking, dir: &Path, id: &str) -> String {
+    eitri::fs::read_to_string(b, dir.join("exec").join(id).join("log")).unwrap_or_default()
 }
 
 /// The account's home, and a root of the row's own under it.
-fn root(name: &str) -> String {
-    let home = sh("printf %s \"$HOME\"");
+fn root(b: &saman::Blocking, name: &str) -> String {
+    let home = sh(b, "printf %s \"$HOME\"");
     let root = format!("{home}/.drgnx-mr-{name}.noindex");
-    sh(&format!("rm -rf '{root}'"));
+    sh(b, &format!("rm -rf '{root}'"));
     root
 }
 
@@ -391,38 +394,41 @@ mod mac_runner {
     #[test]
     #[ignore = "macos-runner"]
     fn add_a_host_job_and_remove() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let root = root("e2e");
-            let mut hub = Hub::new(dir.path());
-            let view = hub.add("mac", &root).await;
-            assert!(view.to_string().contains("macos"), "{view}");
-            assert!(!sh(&format!("ls '{root}/bin'")).is_empty());
-            let (work, blobs) = project(dir.path());
-            hub.submit(job(
-                "xhello",
-                "uname -s; cat hello.txt; brew --prefix --installed mise",
-                freeze(&work, &blobs),
-                512,
-            ));
-            let r = hub.result("xhello").await;
-            let log = log(dir.path(), "xhello");
-            assert_eq!(r["verdict"], "Pass", "{r} {log}");
-            for want in ["Darwin", "hello from the hub", "/opt/homebrew/opt/mise"] {
-                assert!(log.contains(want), "{want}: {log}");
-            }
-            hub.reg.remove("mac").await.expect("removed");
-            assert_eq!(
-                sh(&format!("test -e '{root}' && echo left || echo gone")),
-                "gone"
-            );
-            // serve ends at its link's end, which remove closed
-            skuld::wait_until_async("no serve or job-exec left", WAIT, || {
-                let left = sh("pgrep -fl 'sleipnir (serve|job-exec)' || true");
-                std::future::ready(left.is_empty().then_some(()))
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let root = root(b, "e2e");
+                let mut hub = Hub::new(dir.path());
+                let view = hub.add("mac", &root).await;
+                assert!(view.to_string().contains("macos"), "{view}");
+                assert!(!sh(b, &format!("ls '{root}/bin'")).is_empty());
+                let (work, blobs) = project(b, dir.path());
+                hub.submit(job(
+                    "xhello",
+                    "uname -s; cat hello.txt; brew --prefix --installed mise",
+                    freeze(b, &work, &blobs),
+                    512,
+                ));
+                let r = hub.result("xhello").await;
+                let log = log(b, dir.path(), "xhello");
+                assert_eq!(r["verdict"], "Pass", "{r} {log}");
+                for want in ["Darwin", "hello from the hub", "/opt/homebrew/opt/mise"] {
+                    assert!(log.contains(want), "{want}: {log}");
+                }
+                hub.reg.remove("mac").await.expect("removed");
+                assert_eq!(
+                    sh(b, &format!("test -e '{root}' && echo left || echo gone")),
+                    "gone"
+                );
+                // serve ends at its link's end, which remove closed
+                skuld::wait_until_async("no serve or job-exec left", WAIT, || {
+                    let left = sh(b, "pgrep -fl 'sleipnir (serve|job-exec)' || true");
+                    std::future::ready(left.is_empty().then_some(()))
+                })
+                .await;
             })
-            .await;
         })
+        .unwrap()
     }
 
     /// [C] A job past its 512 MiB grant, with a double-forked child holding as much in a session of its own (found by
@@ -431,22 +437,27 @@ mod mac_runner {
     #[test]
     #[ignore = "macos-runner"]
     fn the_watchdog_kills_a_job_past_its_grant_and_its_escapee() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let root = root("oom");
-            let mut hub = Hub::new(dir.path());
-            hub.add("mac", &root).await;
-            let (work, blobs) = project(dir.path());
-            let hog = |pre: &str| {
-                format!("/usr/bin/perl -MPOSIX -e '{pre}$x = q(a) x (400*1024*1024); sleep 300'")
-            };
-            let script = format!("( {} & ) ; {}", hog("POSIX::setsid(); "), hog(""));
-            hub.submit(job("xhog", &script, freeze(&work, &blobs), 512));
-            let r = hub.result("xhog").await;
-            assert_eq!(r["verdict"], "Oom", "{r} {}", log(dir.path(), "xhog"));
-            assert_eq!(sh("pgrep -fl 'q\\(a\\) x' || true"), "");
-            hub.reg.remove("mac").await.expect("removed");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let root = root(b, "oom");
+                let mut hub = Hub::new(dir.path());
+                hub.add("mac", &root).await;
+                let (work, blobs) = project(b, dir.path());
+                let hog = |pre: &str| {
+                    format!(
+                        "/usr/bin/perl -MPOSIX -e '{pre}$x = q(a) x (400*1024*1024); sleep 300'"
+                    )
+                };
+                let script = format!("( {} & ) ; {}", hog("POSIX::setsid(); "), hog(""));
+                hub.submit(job("xhog", &script, freeze(b, &work, &blobs), 512));
+                let r = hub.result("xhog").await;
+                assert_eq!(r["verdict"], "Oom", "{r} {}", log(b, dir.path(), "xhog"));
+                assert_eq!(sh(b, "pgrep -fl 'q\\(a\\) x' || true"), "");
+                hub.reg.remove("mac").await.expect("removed");
+            })
         })
+        .unwrap()
     }
 
     /// [C] A running job outlives its link: the ssh master killed, then `serve` killed; each time
@@ -454,19 +465,19 @@ mod mac_runner {
     #[test]
     #[ignore = "macos-runner"]
     fn a_job_survives_the_link_stopped_and_serve_killed() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let root = root("link");
+            let root = root(b, "link");
             let mut hub = Hub::new(dir.path());
             hub.add("mac", &root).await;
-            let (work, blobs) = project(dir.path());
+            let (work, blobs) = project(b, dir.path());
             // the job runs until the row writes `go` into its TMPDIR (a job writes nothing else of its attempt folder)
             let script = "touch \"$TMPDIR/started\"; while [ ! -e \"$TMPDIR/go\" ]; do /bin/sleep 0.2; done; echo survived";
-            hub.submit(job("xlink", script, freeze(&work, &blobs), 512));
+            hub.submit(job("xlink", script, freeze(b, &work, &blobs), 512));
             hub.running("xlink", "mac").await;
             // `find`, not a glob: the account's shell is zsh, where a glob that matches nothing is an error
             let started = |root: &str| {
-                sh(&format!(
+                sh(b, &format!(
                     "find '{root}/jobs' -path '*/tmp/started' 2>/dev/null | head -n 1"
                 ))
             };
@@ -482,7 +493,8 @@ mod mac_runner {
             let run = dir.path().join("run");
             let killed = ratatoskr::proc::Command::new("pkill")
                 .args(["-KILL", "-f", &run.display().to_string()])
-                .status()
+                .status_async()
+                .await
                 .expect("pkill");
             assert!(killed.success(), "no ssh master under {}", run.display());
             hub.drive_lost("the link lost", true, |q, _| {
@@ -495,7 +507,7 @@ mod mac_runner {
             hub.running("xlink", "mac").await;
 
             // serve killed: the link is lost again, the job still runs
-            sh("pkill -f 'sleipnir serve' || true");
+            sh(b, "pkill -f 'sleipnir serve' || true");
             hub.drive_lost("the link lost again", true, |q, _| {
                 q.runner_on_owner("mac")
                     .filter(|r| !r.state.is_ready())
@@ -505,13 +517,13 @@ mod mac_runner {
             hub.reg.check("mac").await.expect("linked again");
             let s = started(&root);
             let tmp = Path::new(&s).parent().unwrap().display().to_string();
-            sh(&format!("touch '{tmp}/go'"));
+            sh(b, &format!("touch '{tmp}/go'"));
             let r = hub.result("xlink").await;
-            let log = log(dir.path(), "xlink");
+            let log = log(b, dir.path(), "xlink");
             assert_eq!(r["verdict"], "Pass", "{r} {log}");
             assert!(log.contains("survived"), "{log}");
             hub.reg.remove("mac").await.expect("removed");
-        })
+        })).unwrap()
     }
 
     /// [C] A job granted a host reaches it through its proxy (the port its proxy variables name), and only it: another
@@ -519,15 +531,16 @@ mod mac_runner {
     #[test]
     #[ignore = "macos-runner"]
     fn a_networked_job_reaches_only_its_hosts() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let root = root("net");
-            let mut hub = Hub::new(dir.path());
-            hub.add("mac", &root).await;
-            let (work, blobs) = project(dir.path());
-            // a /bin/sh here-document in a job that doesn't write its tree: bash 3.2 makes it in /tmp (the build addition's
-            // `sh-thd*` rule)
-            let script = r#"/usr/bin/perl - github.com:443 example.org:443 <<'EOF'
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let root = root(b, "net");
+                let mut hub = Hub::new(dir.path());
+                hub.add("mac", &root).await;
+                let (work, blobs) = project(b, dir.path());
+                // a /bin/sh here-document in a job that doesn't write its tree: bash 3.2 makes it in /tmp (the build addition's
+                // `sh-thd*` rule)
+                let script = r#"/usr/bin/perl - github.com:443 example.org:443 <<'EOF'
 use IO::Socket::INET;
 my ($h, $p) = $ENV{HTTPS_PROXY} =~ m{//([^:/]+):(\d+)} or die "no HTTPS_PROXY\n";
 for my $t (@ARGV) {
@@ -540,20 +553,22 @@ for my $t (@ARGV) {
 my $d = IO::Socket::INET->new(PeerAddr => "1.1.1.1", PeerPort => 443, Timeout => 10);
 print $d ? "direct: open\n" : "direct: refused\n";
 EOF"#;
-            let mut s = job("xnet", script, freeze(&work, &blobs), 512);
-            s.place.net_hosts = vec!["github.com:443".into()];
-            hub.submit(s);
-            let r = hub.result("xnet").await;
-            let log = log(dir.path(), "xnet");
-            assert_eq!(r["verdict"], "Pass", "{r} {log}");
-            for want in [
-                "github.com:443: HTTP/1.1 200",
-                "example.org:443: HTTP/1.1 403",
-                "direct: refused",
-            ] {
-                assert!(log.contains(want), "{want}: {log}");
-            }
-            hub.reg.remove("mac").await.expect("removed");
+                let mut s = job("xnet", script, freeze(b, &work, &blobs), 512);
+                s.place.net_hosts = vec!["github.com:443".into()];
+                hub.submit(s);
+                let r = hub.result("xnet").await;
+                let log = log(b, dir.path(), "xnet");
+                assert_eq!(r["verdict"], "Pass", "{r} {log}");
+                for want in [
+                    "github.com:443: HTTP/1.1 200",
+                    "example.org:443: HTTP/1.1 403",
+                    "direct: refused",
+                ] {
+                    assert!(log.contains(want), "{want}: {log}");
+                }
+                hub.reg.remove("mac").await.expect("removed");
+            })
         })
+        .unwrap()
     }
 }

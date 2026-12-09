@@ -7,7 +7,7 @@ use super::*;
 use crate::agents::session::attach_tests::Fx;
 use crate::undo::revert::apply;
 use crate::undo::revert::live::{
-    FIVE, Live, git, prompted, row_acp, streams_on, turn, turn_end, user,
+    FIVE, Live, base_repo, git_on, head, prompted, row_acp, streams_on, turn, turn_end, user,
 };
 use runstav::methods::agents::StartParams;
 use runstav::methods::history::RestoreLevel;
@@ -33,13 +33,9 @@ async fn start_in(fx: &Fx, profile: &str, role: Option<&str>) -> String {
 }
 
 /// A repository with `a.txt` at its first commit, and the fixture's streams started (the sessions write into them).
-fn repo(b: &saman::Blocking, fx: &Fx) {
-    streams_on(b, fx);
-    let wt = fx.work();
-    git(b, &wt, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(b, wt.join("a.txt"), FIVE).unwrap();
-    git(b, &wt, &["add", "-A"]);
-    git(b, &wt, &["commit", "-q", "-m", "base"]);
+async fn repo(fx: &Fx) {
+    streams_on(fx).await;
+    base_repo(fx).await;
 }
 
 async fn fork_at(fx: &Fx, sid: &str, seq: i64, message: &str) -> w::Forked {
@@ -73,46 +69,50 @@ async fn steps(fx: &Fx, sid: &str) -> Vec<(i64, Option<String>, f64, Option<f64>
 
 /// The takes of the trunk of `branch` that session `sid` caused (not the undo's), as `(list index, step, writer name)`;
 /// none while the branch has no stream.
-fn takes_of(fx: &Fx, branch: &str, sid: &str) -> Vec<(usize, Option<String>, String)> {
+async fn takes_of(fx: &Fx, branch: &str, sid: &str) -> Vec<(usize, Option<String>, String)> {
     let svc = crate::streams::service_of(&fx.front).unwrap();
     let (branch, sid) = (branch.to_owned(), sid.to_owned());
-    svc.call_sync(move |b, st| -> villa::Result<_> {
-        let Some(s) = st
-            .streams()?
-            .into_iter()
-            .find(|s| s.branch.as_deref() == Some(branch.as_str()))
-        else {
-            return Ok(Vec::new());
-        };
-        let mut out = Vec::new();
-        for t in st.takes(s.id)? {
-            if t.cause.session.as_deref() == Some(sid.as_str())
-                && t.cause.step.as_deref() != Some("undo")
-            {
-                let who = st
-                    .writer_at(s.id, t.index)?
-                    .and_then(|w| st.writer_of(w))
-                    .map(|spec| spec.name)
-                    .unwrap_or_default();
-                out.push((t.index, t.cause.step, who));
+    svc.call(
+        move |b, st| -> villa::Result<Vec<(usize, Option<String>, String)>> {
+            let Some(s) = st
+                .streams()?
+                .into_iter()
+                .find(|s| s.branch.as_deref() == Some(branch.as_str()))
+            else {
+                return Ok(Vec::new());
+            };
+            let mut out = Vec::new();
+            for t in st.takes(b, s.id)? {
+                if t.cause.session.as_deref() == Some(sid.as_str())
+                    && t.cause.step.as_deref() != Some("undo")
+                {
+                    let who = st
+                        .writer_at(b, s.id, t.index)?
+                        .and_then(|w| st.writer_of(w))
+                        .map(|spec| spec.name)
+                        .unwrap_or_default();
+                    out.push((t.index, t.cause.step, who));
+                }
             }
-        }
-        Ok(out)
-    })
+            Ok(out)
+        },
+    )
+    .await
     .unwrap()
     .unwrap()
 }
 
 /// The text of `rel` in the trunk of `branch`.
-fn stream_text(fx: &Fx, branch: &str, rel: &str) -> Option<String> {
+async fn stream_text(fx: &Fx, branch: &str, rel: &str) -> Option<String> {
     let svc = crate::streams::service_of(&fx.front).unwrap();
     let (branch, rel) = (branch.to_owned(), rel.to_owned());
-    svc.call_sync(move |b, st| -> villa::Result<_> {
+    svc.call(move |b, st| -> villa::Result<Option<String>> {
         let s = st.trunk(&branch)?;
         Ok(st
-            .text(s, Path::new(&rel))?
-            .map(|b| String::from_utf8_lossy(&b).into_owned()))
+            .text(b, s, Path::new(&rel))?
+            .map(|t| String::from_utf8_lossy(&t).into_owned()))
     })
+    .await
     .unwrap()
     .unwrap()
 }
@@ -123,7 +123,7 @@ fn stream_text(fx: &Fx, branch: &str, rel: &str) -> Option<String> {
 fn second_agent_runs_from_the_checkpoint() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let l = Live::new().await;
-        let edited = l.fx.read("a.txt");
+        let edited = l.fx.read("a.txt").await;
         let src_acp = row_acp(&l.fx, &l.sid).await.unwrap();
         let f = fork_at(&l.fx, &l.sid, l.target, "try it the other way").await;
         assert_ne!(f.id, l.sid);
@@ -135,7 +135,7 @@ fn second_agent_runs_from_the_checkpoint() {
                 .unwrap(),
             FIVE
         );
-        assert_eq!(l.fx.read("a.txt"), edited, "the source's files stay");
+        assert_eq!(l.fx.read("a.txt").await, edited, "the source's files stay");
         // the cut: the last message at or before the step
         let cut = steps(&l.fx, &l.sid)
             .await
@@ -143,7 +143,7 @@ fn second_agent_runs_from_the_checkpoint() {
             .filter(|s| s.0 <= l.target)
             .filter_map(|s| s.1)
             .next_back();
-        let forks = l.fx.logged("a.log", "session/fork");
+        let forks = l.fx.logged("a.log", "session/fork").await;
         assert_eq!(forks.len(), 1, "{forks:?}");
         assert_eq!(
             (&forks[0]["from"], &forks[0]["messageId"]),
@@ -168,7 +168,7 @@ fn second_agent_runs_from_the_checkpoint() {
         let known = svc
             .call({
                 let branch = f.branch.clone();
-                move |st| -> villa::Result<bool> {
+                move |_b, st| -> villa::Result<bool> {
                     Ok(st
                         .streams()?
                         .iter()
@@ -189,13 +189,13 @@ fn second_agent_runs_from_the_checkpoint() {
 #[test]
 fn codex_new_cwd_is_marked_untrusted() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
-        repo(&fx);
+        let fx = Fx::open().await;
+        repo(&fx).await;
         let sid = start_as(&fx, "mock-codex").await;
         turn(&fx.front, &sid, "zero").await;
         let target = turn(&fx.front, &sid, "one").await;
         let f = fork_at(&fx, &sid, target, "go on").await;
-        let configs = fx.logged("c.log", "codex_config");
+        let configs = fx.logged("c.log", "codex_config").await;
         assert_eq!(
             configs
                 .last()
@@ -275,11 +275,11 @@ struct Two {
 /// it; the fork's agent wrote "one\nthree\n" in its tree in its first turn.  Every write is the agent's own
 /// `fs/write_text_file`, served and recorded by the session's handler.
 async fn two() -> Two {
-    let fx = Fx::new();
-    repo(&fx);
+    let fx = Fx::open().await;
+    repo(&fx).await;
     let sid = start_in(&fx, "mock-claude", Some("worker")).await;
     turn(&fx.front, &sid, "fs:write b.txt one\\n").await;
-    assert_eq!(fx.read("b.txt"), "one\n", "the handler wrote it");
+    assert_eq!(fx.read("b.txt").await, "one\n", "the handler wrote it");
     let target = turn(&fx.front, &sid, "one").await;
     turn(&fx.front, &sid, "fs:write b.txt one\\ntwo\\n").await;
     let mut steps = fx.front.core.agents.subscribe_steps();
@@ -301,10 +301,10 @@ async fn two() -> Two {
 fn the_handlers_writes_are_the_agents_records() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let t = two().await;
-        let mine = takes_of(&t.fx, "main", &t.sid);
+        let mine = takes_of(&t.fx, "main", &t.sid).await;
         assert_eq!(mine.len(), 2, "{mine:?}");
         assert_eq!(
-            stream_text(&t.fx, "main", "b.txt").as_deref(),
+            stream_text(&t.fx, "main", "b.txt").await.as_deref(),
             Some("one\ntwo\n")
         );
         assert_eq!(mine[0].2, t.sid, "the writer is the agent's session");
@@ -376,11 +376,11 @@ fn drop_frees_the_tree_and_keeps_compare() {
             matches!(life, Some(crate::agents::session::life::Life::Ended { .. })),
             "the fork's agent ended, its row a tombstone: {life:?}"
         );
-        let listed = git(&t.fx.work(), &["worktree", "list", "--porcelain"]);
+        let listed = git_on(&t.fx.work(), &["worktree", "list", "--porcelain"]).await;
         assert!(!listed.contains(&t.f.path), "{listed}");
         assert_eq!(compared(&t, &t.f.source_branch, &t.f.branch).await, before);
         assert_eq!(
-            stream_text(&t.fx, &t.f.branch, "b.txt").as_deref(),
+            stream_text(&t.fx, &t.f.branch, "b.txt").await.as_deref(),
             Some("one\nthree\n"),
             "the fork's stream is kept for compare"
         );
@@ -433,7 +433,7 @@ fn take_writes_whole_hunks_into_the_worktree() {
             r.as_ref().is_err_and(|e| e.message.contains("stale")),
             "{r:?}"
         );
-        assert_eq!(t.fx.read("b.txt"), "mine\n");
+        assert_eq!(t.fx.read("b.txt").await, "mine\n");
         eitri::fs::write_async(wt.join("b.txt"), "one\ntwo\n")
             .await
             .unwrap();
@@ -441,18 +441,19 @@ fn take_writes_whole_hunks_into_the_worktree() {
             .await
             .unwrap();
         assert_eq!(r.written, ["b.txt"]);
-        assert_eq!(t.fx.read("b.txt"), "one\nthree\n");
+        assert_eq!(t.fx.read("b.txt").await, "one\nthree\n");
         // the take is one take of the user in the source's trunk, named by the branch it came from, at the record `r.op`
         let svc = crate::streams::service_of(&t.fx.front).unwrap();
         let (op, from) = (usize::try_from(r.op).unwrap(), t.f.branch.clone());
         let found = svc
-            .call_sync(move |b, st| -> villa::Result<bool> {
+            .call(move |b, st| -> villa::Result<bool> {
                 let s = st.trunk("main")?;
-                Ok(st.takes(s)?.iter().any(|k| {
+                Ok(st.takes(b, s)?.iter().any(|k| {
                     k.index == op
                         && k.cause.step.as_deref() == Some(format!("take:{from}").as_str())
                 }))
             })
+            .await
             .unwrap()
             .unwrap();
         assert!(found, "no take {op} of the trunk is the take across");
@@ -495,17 +496,17 @@ async fn redone(l: &Live, op: i64) -> w::Redone {
 fn redo_puts_back_what_the_revert_undid() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let l = Live::new().await;
-        let edited = l.fx.read("a.txt");
+        let edited = l.fx.read("a.txt").await;
         let a = reverted(&l).await;
-        assert_eq!(l.fx.read("a.txt"), FIVE);
+        assert_eq!(l.fx.read("a.txt").await, FIVE);
         eitri::fs::write_async(l.wt().join("a.txt"), FIVE.replace("l1", "L1"))
             .await
             .unwrap();
-        let head = crate::timeline::snapshot::head_of(&l.wt());
+        let head_was = head(l.wt()).await;
         let r = redone(&l, a.op).await;
-        assert_eq!(l.fx.read("a.txt"), edited.replace("l1", "L1"));
+        assert_eq!(l.fx.read("a.txt").await, edited.replace("l1", "L1"));
         assert_eq!(r.written, ["a.txt"]);
-        assert!(r.commit.is_some() && crate::timeline::snapshot::head_of(&l.wt()) != head);
+        assert!(r.commit.is_some() && head(l.wt()).await != head_was);
         // the redo is takes of the streams with the cause `redo:<row id>`, the first at the record `r.op`
         let key = a.undone.replace("refs/drgnx/undone/", "redo:");
         let svc = crate::streams::service_of(&l.fx.front).unwrap();
@@ -547,7 +548,7 @@ fn redo_keeps_the_users_conflicting_edit() {
             .await
             .unwrap();
         let r = redone(&l, a.op).await;
-        assert_eq!(l.fx.read("a.txt"), mine);
+        assert_eq!(l.fx.read("a.txt").await, mine);
         assert!(r.written.is_empty(), "{r:?}");
         assert_eq!(
             r.skipped,

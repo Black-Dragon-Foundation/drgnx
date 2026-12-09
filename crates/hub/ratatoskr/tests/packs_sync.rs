@@ -10,7 +10,7 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_ratatoskr")
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = ratatoskr::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -24,7 +24,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
             "commit.gpgsign=false",
         ])
         .args(args)
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}");
     String::from_utf8(out.stdout).unwrap().trim().to_string()
@@ -44,24 +44,31 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// The fixture repository: (folder, commit).
-fn repo(root: &Path) -> (PathBuf, String) {
+fn repo(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
     let repo = root.join("repo");
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../skald/tests/fixtures/json-grammar"),
         &repo.join("src"),
     );
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "json"]);
-    let commit = git(&repo, &["rev-parse", "HEAD"]);
+    git(b, &repo, &["init", "-q"]);
+    git(b, &repo, &["add", "."]);
+    git(b, &repo, &["commit", "-q", "-m", "json"]);
+    let commit = git(b, &repo, &["rev-parse", "HEAD"]);
     (repo, commit)
 }
 
-fn plan(root: &Path, repo: &Path, commit: &str, tree: &str, query: &str) -> PathBuf {
+fn plan(
+    b: &saman::Blocking,
+    root: &Path,
+    repo: &Path,
+    commit: &str,
+    tree: &str,
+    query: &str,
+) -> PathBuf {
     let q = root.join("tags.scm");
-    eitri::fs::write(&q, query).unwrap();
+    eitri::fs::write(b, &q, query).unwrap();
     let p = root.join("plan.eld");
-    eitri::fs::write(
+    eitri::fs::write(b,
         &p,
         format!(
             "(:version 1 :staging \"{}\" :min-abi 14\n :units ((:name \"json\" :repo \"{}\" :commit \"{commit}\" :tree-sha256 \"{tree}\"))\n :queries ((:grammar \"json\" :file \"queries/tags.scm\" :path \"{}\")))",
@@ -74,18 +81,18 @@ fn plan(root: &Path, repo: &Path, commit: &str, tree: &str, query: &str) -> Path
     p
 }
 
-fn sync(plan: &Path) -> (i32, String) {
+fn sync(b: &saman::Blocking, plan: &Path) -> (i32, String) {
     let out = plan.with_extension("out");
     let status = ratatoskr::proc::Command::new(bin())
         .args(["packs", "sync", "--plan"])
         .arg(plan)
         .arg("--out")
         .arg(&out)
-        .status()
+        .status(b)
         .unwrap();
     (
         status.code().unwrap(),
-        eitri::fs::read_to_string(out).unwrap(),
+        eitri::fs::read_to_string(b, out).unwrap(),
     )
 }
 
@@ -96,136 +103,159 @@ fn tree(repo: &Path) -> String {
 
 #[test]
 fn a_plan_stages_the_grammar_and_answers_in_eld() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit) = repo(d.path());
-    let (code, answer) = sync(&plan(
-        d.path(),
-        &repo,
-        &commit,
-        &tree(&repo),
-        "(object) @definition.module",
-    ));
-    assert_eq!(code, 0, "{answer}");
-    assert!(
-        answer.starts_with("(:ok t :staged ((:name \"json\""),
-        "{answer}"
-    );
-    assert!(
-        answer.contains(&format!(
-            "grammars/json/{commit}/libtree-sitter-json.{}",
-            skald::job::LIB_EXT
-        )),
-        "{answer}"
-    );
-    assert!(answer.contains(":abi 14"), "{answer}");
-    assert!(
-        d.path()
-            .join(format!("staging/grammars/json/{commit}"))
-            .is_dir()
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit) = repo(b, d.path());
+        let (code, answer) = sync(
+            b,
+            &plan(
+                b,
+                d.path(),
+                &repo,
+                &commit,
+                &tree(&repo),
+                "(object) @definition.module",
+            ),
+        );
+        assert_eq!(code, 0, "{answer}");
+        assert!(
+            answer.starts_with("(:ok t :staged ((:name \"json\""),
+            "{answer}"
+        );
+        assert!(
+            answer.contains(&format!(
+                "grammars/json/{commit}/libtree-sitter-json.{}",
+                skald::job::LIB_EXT
+            )),
+            "{answer}"
+        );
+        assert!(answer.contains(":abi 14"), "{answer}");
+        assert!(
+            d.path()
+                .join(format!("staging/grammars/json/{commit}"))
+                .is_dir()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_wrong_hash_or_query_answers_not_ok_and_stages_nothing() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit) = repo(d.path());
-    let (code, answer) = sync(&plan(d.path(), &repo, &commit, &"0".repeat(64), ""));
-    assert_eq!(code, 1);
-    assert!(
-        answer.starts_with("(:ok nil :error \"the json tree hash"),
-        "{answer}"
-    );
-    assert!(!d.path().join("staging/grammars").exists());
-    let (code, answer) = sync(&plan(
-        d.path(),
-        &repo,
-        &commit,
-        &tree(&repo),
-        "(no_such_node) @x",
-    ));
-    assert_eq!(code, 1);
-    assert!(
-        answer.contains("queries/tags.scm") && answer.contains("no_such_node"),
-        "{answer}"
-    );
-    assert!(!d.path().join("staging/grammars").exists());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit) = repo(b, d.path());
+        let (code, answer) = sync(b, &plan(b, d.path(), &repo, &commit, &"0".repeat(64), ""));
+        assert_eq!(code, 1);
+        assert!(
+            answer.starts_with("(:ok nil :error \"the json tree hash"),
+            "{answer}"
+        );
+        assert!(!d.path().join("staging/grammars").exists());
+        let (code, answer) = sync(
+            b,
+            &plan(
+                b,
+                d.path(),
+                &repo,
+                &commit,
+                &tree(&repo),
+                "(no_such_node) @x",
+            ),
+        );
+        assert_eq!(code, 1);
+        assert!(
+            answer.contains("queries/tags.scm") && answer.contains("no_such_node"),
+            "{answer}"
+        );
+        assert!(!d.path().join("staging/grammars").exists());
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_bad_plan_is_an_error_answer() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("plan.eld");
-    eitri::fs::write(&p, "(:version 1 :staging \"/x\" :bogus 1)").unwrap();
-    let (code, answer) = sync(&p);
-    assert_eq!(code, 1);
-    assert!(answer.contains("bogus"), "{answer}");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("plan.eld");
+        eitri::fs::write(b, &p, "(:version 1 :staging \"/x\" :bogus 1)").unwrap();
+        let (code, answer) = sync(b, &p);
+        assert_eq!(code, 1);
+        assert!(answer.contains("bogus"), "{answer}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn load_check_answers_one_line_and_a_crash_is_the_childs() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit) = repo(d.path());
-    let (code, _) = sync(&plan(d.path(), &repo, &commit, &tree(&repo), ""));
-    assert_eq!(code, 0);
-    let lib = d.path().join(format!(
-        "staging/grammars/json/{commit}/libtree-sitter-json.{}",
-        skald::job::LIB_EXT
-    ));
-    let out = ratatoskr::proc::Command::new(bin())
-        .args(["packs", "load-check"])
-        .arg(&lib)
-        .args(["json", "14"])
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok 14");
-    let out = ratatoskr::proc::Command::new(bin())
-        .args(["packs", "load-check"])
-        .arg(&lib)
-        .args(["json", "15"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "abi 14 15");
-    // a file that is no library is a load answer, not a crash
-    let junk = d.path().join("junk.so");
-    eitri::fs::write(&junk, "not a library").unwrap();
-    let out = ratatoskr::proc::Command::new(bin())
-        .args(["packs", "load-check"])
-        .arg(&junk)
-        .args(["json", "14"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(4));
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("load "));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit) = repo(b, d.path());
+        let (code, _) = sync(b, &plan(b, d.path(), &repo, &commit, &tree(&repo), ""));
+        assert_eq!(code, 0);
+        let lib = d.path().join(format!(
+            "staging/grammars/json/{commit}/libtree-sitter-json.{}",
+            skald::job::LIB_EXT
+        ));
+        let out = ratatoskr::proc::Command::new(bin())
+            .args(["packs", "load-check"])
+            .arg(&lib)
+            .args(["json", "14"])
+            .output(b)
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok 14");
+        let out = ratatoskr::proc::Command::new(bin())
+            .args(["packs", "load-check"])
+            .arg(&lib)
+            .args(["json", "15"])
+            .output(b)
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "abi 14 15");
+        // a file that is no library is a load answer, not a crash
+        let junk = d.path().join("junk.so");
+        eitri::fs::write(b, &junk, "not a library").unwrap();
+        let out = ratatoskr::proc::Command::new(bin())
+            .args(["packs", "load-check"])
+            .arg(&junk)
+            .args(["json", "14"])
+            .output(b)
+            .unwrap();
+        assert_eq!(out.status.code(), Some(4));
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("load "));
+    })
+    .unwrap();
 }
 
 #[test]
 fn pin_prints_a_grammar_entry_and_refuses_a_commit_without_a_parser() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit) = repo(d.path());
-    let out = ratatoskr::proc::Command::new(bin())
-        .args(["packs", "pin"])
-        .arg(&repo)
-        .arg(&commit)
-        .output()
-        .unwrap();
-    let line = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(out.status.success(), "{line}");
-    assert!(
-        line.contains(&format!(
-            ":commit \"{commit}\" :tree-sha256 \"{}\"",
-            tree(&repo)
-        )),
-        "{line}"
-    );
-    assert!(line.trim_end().ends_with("; ABI 14"), "{line}");
-    let out = ratatoskr::proc::Command::new(bin())
-        .args(["packs", "pin"])
-        .arg(&repo)
-        .arg(&commit)
-        .args(["--src", "elsewhere"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("parser.c"));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit) = repo(b, d.path());
+        let out = ratatoskr::proc::Command::new(bin())
+            .args(["packs", "pin"])
+            .arg(&repo)
+            .arg(&commit)
+            .output(b)
+            .unwrap();
+        let line = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(out.status.success(), "{line}");
+        assert!(
+            line.contains(&format!(
+                ":commit \"{commit}\" :tree-sha256 \"{}\"",
+                tree(&repo)
+            )),
+            "{line}"
+        );
+        assert!(line.trim_end().ends_with("; ABI 14"), "{line}");
+        let out = ratatoskr::proc::Command::new(bin())
+            .args(["packs", "pin"])
+            .arg(&repo)
+            .arg(&commit)
+            .args(["--src", "elsewhere"])
+            .output(b)
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("parser.c"));
+    })
+    .unwrap();
 }

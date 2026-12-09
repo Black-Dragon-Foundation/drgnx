@@ -40,11 +40,11 @@ fn ssh_config() -> String {
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
-fn sh(runner: &str, script: &str) -> String {
+fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
-        .output()
+        .output(b)
         .expect("ssh");
     assert!(
         out.status.success(),
@@ -56,7 +56,7 @@ fn sh(runner: &str, script: &str) -> String {
 
 /// A fresh runner root at ~/NAME on RUNNER: the shared bundle (`sleipnir`, `drgnx-key` and the static relay sidecar
 /// `serve` builds a job's proxy image from) as bundle `test`, and the quiet machine.
-fn root(runner: &str, name: &str) -> String {
+fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
@@ -68,9 +68,10 @@ fn root(runner: &str, name: &str) -> String {
         );
     }
     let from: Vec<String> = bundle.iter().map(|b| format!("/fleet/share/{b}")).collect();
-    let home = sh(runner, "echo $HOME");
+    let home = sh(b2, runner, "echo $HOME");
     let root = format!("{home}/{name}");
     sh(
+        b2,
         runner,
         &format!(
             "rm -rf {root} && mkdir -p {root}/bin/test && cp {} {root}/bin/test/ && printf %s '{QUIET_MACHINE}' > \
@@ -82,8 +83,9 @@ fn root(runner: &str, name: &str) -> String {
 }
 
 /// The fake runner's base image, by digest.
-fn image(runner: &str) -> String {
+fn image(b: &saman::Blocking, runner: &str) -> String {
     let d = sh(
+        b,
         runner,
         "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
     );
@@ -370,12 +372,13 @@ fn hold(q: &Queue, pairs: &[(&str, &str)]) {
 
 /// Result R with what its attempt's folder on r1 says: the job's log (job-exec writes a setup refusal's reason there)
 /// and the job helper's log. For a row's failure message.
-fn with_runner_logs(r: &serde_json::Value) -> String {
+fn with_runner_logs(b: &saman::Blocking, r: &serde_json::Value) -> String {
     let Some(log) = r["log"].as_str() else {
         return r.to_string();
     };
     let dir = Path::new(log).parent().unwrap_or(Path::new("/"));
     let said = sh(
+        b,
         "r1",
         &format!(
             "for f in {log} {}/helper.log; do echo \"== $f\"; cat \"$f\" 2>&1; done; true",
@@ -386,8 +389,8 @@ fn with_runner_logs(r: &serde_json::Value) -> String {
 }
 
 /// The hub's copy of job ID's log.
-fn hub_log(dir: &Path, id: &str) -> String {
-    eitri::fs::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
+fn hub_log(b: &saman::Blocking, dir: &Path, id: &str) -> String {
+    eitri::fs::read_to_string(b, dir.join("exec").join(id).join("log")).unwrap_or_default()
 }
 
 /// The sha256 of V as `sha256sum` prints it.

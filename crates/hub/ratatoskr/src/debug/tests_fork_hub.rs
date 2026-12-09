@@ -293,6 +293,12 @@ fn ask(change: Change) -> Ask {
     }
 }
 
+/// [`Forks::fork`] from async code: one blocking hop.
+async fn fork(f: &Forks, a: Ask) -> villa::Result<Made> {
+    let f = f.clone();
+    crate::clock::blocking(move |b| f.fork(b, a)).await?
+}
+
 async fn until(mut cond: impl FnMut() -> bool) {
     for _ in 0..10_000 {
         if cond() {
@@ -309,11 +315,23 @@ fn what_is_refused_and_what_asks() {
         let (f, ev, _, _) = setup(vec![]);
         let mut a = ask(Change::Nothing);
         a.run = "nope".into();
-        assert!(f.fork(a).unwrap_err().message().contains("no recorded run"));
+        assert!(
+            fork(&f, a)
+                .await
+                .unwrap_err()
+                .message()
+                .contains("no recorded run")
+        );
         // the configuration resolves differently now: refused
         let mut a = ask(Change::Nothing);
         a.resolved["program"] = json!("/p/other.py");
-        assert!(f.fork(a).unwrap_err().message().contains("differently"));
+        assert!(
+            fork(&f, a)
+                .await
+                .unwrap_err()
+                .message()
+                .contains("differently")
+        );
         assert!(ev.forks().is_empty());
     })
 }
@@ -332,7 +350,7 @@ fn a_slow_point_asks_before_anything_is_made() {
             Arc::new(MockSealer::default()),
             true,
         );
-        let Made::Ask(q) = f.fork(ask(Change::Nothing)).unwrap() else {
+        let Made::Ask(q) = fork(&f, ask(Change::Nothing)).await.unwrap() else {
             panic!("made");
         };
         assert!(q.contains("90 s"), "{q}");
@@ -344,7 +362,7 @@ fn a_slow_point_asks_before_anything_is_made() {
 fn a_fork_goes_from_preparing_to_done_with_its_comparison() {
     saman::block_on_paused(async move {
         let (f, ev, _, sealer) = setup(vec![script()]);
-        let Made::Fork(id) = f.fork(ask(Change::Nothing)).unwrap() else {
+        let Made::Fork(id) = fork(&f, ask(Change::Nothing)).await.unwrap() else {
             panic!("asked");
         };
         assert_eq!(id, "f1");
@@ -402,7 +420,7 @@ fn a_fork_sends_its_launchers_own_request() {
             sealer.clone(),
             true,
         );
-        let Made::Fork(_) = f.fork(ask(Change::Nothing)).unwrap() else {
+        let Made::Fork(_) = fork(&f, ask(Change::Nothing)).await.unwrap() else {
             panic!("asked");
         };
         until(|| ev.states().last().map(String::as_str) == Some("done")).await;
@@ -418,7 +436,7 @@ fn a_fork_sends_its_launchers_own_request() {
 fn a_code_what_if_waits_for_its_edit_then_runs() {
     saman::block_on_paused(async move {
         let (f, ev, trees, sealer) = setup(vec![script()]);
-        let Made::Fork(id) = f.fork(ask(Change::Code)).unwrap() else {
+        let Made::Fork(id) = fork(&f, ask(Change::Code)).await.unwrap() else {
             panic!("asked");
         };
         until(|| ev.states().last().map(String::as_str) == Some("editing")).await;
@@ -803,7 +821,7 @@ fn a_forks_view_names_the_agent_that_made_it() {
     saman::block_on_paused(async move {
         let (f, _, _, _) = setup(vec![]);
         assert!(f.view("f9").unwrap_err().message().contains("no fork f9"));
-        let Made::Fork(id) = f.fork(ask(Change::Nothing)).unwrap() else {
+        let Made::Fork(id) = fork(&f, ask(Change::Nothing)).await.unwrap() else {
             panic!("no fork")
         };
         f.mark(&id, "s1");

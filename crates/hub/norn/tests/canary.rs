@@ -203,7 +203,7 @@ fn line(id: &str, kind: &str, title: &str, data: Value, source: Option<&str>) ->
 
 async fn run_doors(fx: &Fx) -> Ran {
     fx.fresh();
-    let db = CoordDb::spawn(fx.db());
+    let db = CoordDb::spawn(b, fx.db());
     db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
         .await
         .unwrap();

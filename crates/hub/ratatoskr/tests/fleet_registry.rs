@@ -32,11 +32,11 @@ fn ssh_config() -> String {
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
-fn sh(runner: &str, script: &str) -> String {
+fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
-        .output()
+        .output(b)
         .expect("ssh");
     assert!(
         out.status.success(),
@@ -47,18 +47,19 @@ fn sh(runner: &str, script: &str) -> String {
 }
 
 /// Whether SCRIPT succeeds on RUNNER.
-fn ok(runner: &str, script: &str) -> bool {
+fn ok(b: &saman::Blocking, runner: &str, script: &str) -> bool {
     ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
-        .status()
+        .status(b)
         .expect("ssh")
         .success()
 }
 
 /// The fake runner's base image, by digest.
-fn image(runner: &str) -> String {
+fn image(b: &saman::Blocking, runner: &str) -> String {
     let d = sh(
+        b,
         runner,
         "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
     );
@@ -127,8 +128,8 @@ fn add_params(name: &str, root: &str) -> AddParams {
 }
 
 /// The runner's home folder.
-fn home() -> String {
-    sh("r1", "echo $HOME")
+fn home(b: &saman::Blocking) -> String {
+    sh(b, "r1", "echo $HOME")
 }
 
 mod registry {

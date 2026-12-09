@@ -33,6 +33,11 @@ impl Fx {
         fx
     }
 
+    /// [`Fx::new`] from async code: one blocking hop.
+    pub async fn open() -> Fx {
+        crate::clock::blocking(Fx::new).await.unwrap()
+    }
+
     /// The hub ends and a new one starts on the same folder (its settings as they are): the sessions its rows keep
     /// come back as a restart brings them ([`crate::agents::Hub::resume_all`]).
     pub async fn restart(self) -> Fx {
@@ -45,7 +50,9 @@ impl Fx {
             _store,
         } = self;
         drop((front, runtime, _store));
-        let fx = Fx::at(dir);
+        let fx = crate::clock::blocking(move |b| Fx::at(b, dir))
+            .await
+            .unwrap();
         fx.front.refresh_settings().await;
         fx.front.core.agents.resume_all(&fx.front).await;
         fx
@@ -87,6 +94,20 @@ impl Fx {
 
     /// The settings file with every mock profile but WITHOUT.
     pub fn write_settings(&self, b: &saman::Blocking, without: Option<&str>) {
+        let (file, text) = self.settings(without);
+        settings_file(b, &file, text);
+    }
+
+    /// [`Fx::write_settings`] from async code: one blocking hop.
+    pub async fn rewrite_settings(&self, without: Option<&str>) {
+        let (file, text) = self.settings(without);
+        crate::clock::blocking(move |b| settings_file(b, &file, text))
+            .await
+            .unwrap();
+    }
+
+    /// The settings file's path and its text with every mock profile but WITHOUT.
+    fn settings(&self, without: Option<&str>) -> (PathBuf, String) {
         let p = |s: &str| self.dir.path().join(s);
         let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
@@ -124,9 +145,10 @@ impl Fx {
                 )
             })
             .collect();
-        let file = p("config").join("settings.toml");
-        eitri::fs::write(b, &file, format!("{}\n", list.join("\n"))).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        (
+            p("config").join("settings.toml"),
+            format!("{}\n", list.join("\n")),
+        )
     }
 
     pub fn work(&self) -> PathBuf {
@@ -159,14 +181,21 @@ impl Fx {
     }
 
     /// The values of KEY in the mock's LOG, in order.
-    pub fn logged(&self, b: &saman::Blocking, log: &str, key: &str) -> Vec<Value> {
-        eitri::fs::read_to_string(b, self.dir.path().join(log))
+    pub async fn logged(&self, log: &str, key: &str) -> Vec<Value> {
+        eitri::fs::read_to_string_async(self.dir.path().join(log))
+            .await
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|v| v.get(key).cloned())
             .collect()
     }
+}
+
+/// The settings FILE with TEXT, readable by its owner only.
+fn settings_file(b: &saman::Blocking, file: &std::path::Path, text: String) {
+    eitri::fs::write(b, file, text).unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 fn fork_of(source: &str, at: Option<&str>) -> Attach {
@@ -182,7 +211,7 @@ fn fork_of(source: &str, at: Option<&str>) -> Attach {
 #[test]
 fn fork_keeps_the_lock() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let (src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
         let source = src.acp.0.to_string();
         let (l, _rx2) = fx
@@ -191,7 +220,7 @@ fn fork_keeps_the_lock() {
             .expect("a fork");
         assert_eq!(l.level, Some(RestoreLevel::Message));
         assert_ne!(&*l.acp.0, source.as_str());
-        let fork = fx.logged("a.log", "session/fork");
+        let fork = fx.logged("a.log", "session/fork").await;
         assert_eq!(fork.len(), 1, "{fork:?}");
         assert_eq!(fork[0]["from"], json!(source));
         assert!(
@@ -206,7 +235,11 @@ fn fork_keeps_the_lock() {
             panic!("a fork whose lock does not hold launched")
         };
         assert!(e.message.contains("refused"), "{}", e.message);
-        assert_eq!(fx.logged("b.log", "session/fork").len(), 1, "it was a fork");
+        assert_eq!(
+            fx.logged("b.log", "session/fork").await.len(),
+            1,
+            "it was a fork"
+        );
         fx.front.end_now().await;
     })
 }
@@ -214,7 +247,7 @@ fn fork_keeps_the_lock() {
 #[test]
 fn fork_failure_falls_back_to_summary() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let (src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
         let source = src.acp.0.to_string();
         // the provider's transcript is gone
@@ -226,8 +259,8 @@ fn fork_failure_falls_back_to_summary() {
             .expect("the session lands though its fork does not");
         assert_eq!(l.level, Some(RestoreLevel::Summary));
         assert!(l.level_why.is_some(), "the reason is returned");
-        assert!(fx.logged("a.log", "session/fork").is_empty());
-        let new: Vec<Value> = fx.logged("a.log", "session/new");
+        assert!(fx.logged("a.log", "session/fork").await.is_empty());
+        let new: Vec<Value> = fx.logged("a.log", "session/new").await;
         assert!(
             new.iter().any(|n| n["sessionId"] == json!(&*l.acp.0)),
             "a new conversation: {new:?}"
@@ -244,14 +277,14 @@ fn fork_failure_falls_back_to_summary() {
 #[test]
 fn gemini_lands_as_summary() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let (l, _rx) = fx
             .launch("mock-gemini", &fork_of("s1", None))
             .await
             .expect("a session");
         assert_eq!(l.level, Some(RestoreLevel::Summary));
         assert!(l.level_why.is_some());
-        assert_eq!(fx.logged("g.log", "session/new").len(), 1);
+        assert_eq!(fx.logged("g.log", "session/new").await.len(), 1);
         fx.front.end_now().await;
     })
 }
@@ -261,7 +294,7 @@ fn gemini_lands_as_summary() {
 #[test]
 fn the_queue_is_kept_in_the_sessions_row() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let p: runstav::methods::agents::StartParams =
             serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
         let agents = &fx.front.core.agents;
@@ -304,7 +337,7 @@ fn the_queue_is_kept_in_the_sessions_row() {
 #[test]
 fn the_status_names_the_busy_sessions() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let p: runstav::methods::agents::StartParams =
             serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
         let sid = fx
@@ -317,11 +350,12 @@ fn the_status_names_the_busy_sessions() {
             .id;
         let s = fx.front.core.agents.find_process(&sid).unwrap();
         s.steps_written().await;
-        assert!(fx.front.status().busy.is_empty(), "an idle session");
+        let busy = || fx.front.status().busy;
+        assert!(busy().is_empty(), "an idle session");
         s.flow.sent.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(fx.front.status().busy, vec![sid.clone()]);
+        assert_eq!(busy(), vec![sid.clone()]);
         s.flow.written.send_modify(|w| *w += 1);
-        assert!(fx.front.status().busy.is_empty(), "written: idle again");
+        assert!(busy().is_empty(), "written: idle again");
         fx.front.end_now().await;
     })
 }
@@ -332,7 +366,7 @@ fn the_status_names_the_busy_sessions() {
 #[test]
 fn a_session_is_busy_until_its_last_step_is_written() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let p: runstav::methods::agents::StartParams =
             serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
         let agents = &fx.front.core.agents;

@@ -111,83 +111,92 @@ fn the_rows_are_the_live_groups_minus_the_rows_already_written() {
 
 #[test]
 fn a_childs_row_is_there_while_it_runs_and_goes_when_it_ends() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = runtime_db::open(dir.path()).unwrap();
-        let mut rec = start(db.clone());
-        let mut child = spawn(sleeper()).await.unwrap();
-        let pid = child.id();
-        let _g = Group(pid);
-        until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
-        let written = db
-            .read(move |c| {
-                Ok(c.query_row(
-                    "select start_time, pgid, boot_id from proc where pid = ?1",
-                    [pid],
-                    |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, i32>(1)?,
-                            r.get::<_, String>(2)?,
-                        ))
-                    },
-                )?)
-            })
-            .await
-            .unwrap();
-        assert_eq!(
-            written,
-            (
-                i64::try_from(start_time(pid).unwrap()).unwrap(),
-                pid,
-                boot_id().unwrap()
-            ),
-            "the row names the process by pid, start time, group and boot"
-        );
-        // SAFETY: SIGKILL to the group this test started.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-        child.wait().await.unwrap();
-        until_rows(&db, &mut rec.synced, <[i32]>::is_empty).await;
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (_store, db) = runtime_db::open(b, dir.path()).unwrap();
+            let mut rec = start(db.clone());
+            let mut child = spawn(sleeper()).await.unwrap();
+            let pid = child.id();
+            let _g = Group(pid);
+            until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+            let written = db
+                .read(move |c| {
+                    Ok(c.query_row(
+                        "select start_time, pgid, boot_id from proc where pid = ?1",
+                        [pid],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i32>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        },
+                    )?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                written,
+                (
+                    i64::try_from(start_time(pid).unwrap()).unwrap(),
+                    pid,
+                    boot_id().unwrap()
+                ),
+                "the row names the process by pid, start time, group and boot"
+            );
+            // SAFETY: SIGKILL to the group this test started.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            child.wait().await.unwrap();
+            until_rows(&db, &mut rec.synced, <[i32]>::is_empty).await;
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_clean_stop_leaves_no_row_for_a_child_that_ended() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = runtime_db::open(dir.path()).unwrap();
-        let mut rec = start(db.clone());
-        let mut child = spawn(sleeper()).await.unwrap();
-        let pid = child.id();
-        let _g = Group(pid);
-        until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
-        // SAFETY: SIGKILL to the group this test started.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-        child.wait().await.unwrap();
-        // no wait for the writer's own sync: the stop makes the last one, and returns once it is written
-        timeout(LIMIT, rec.stop())
-            .await
-            .expect("the writer did not stop");
-        assert!(
-            rows(&db).await.is_empty(),
-            "a clean stop leaves no row of an ended child"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (_store, db) = runtime_db::open(b, dir.path()).unwrap();
+            let mut rec = start(db.clone());
+            let mut child = spawn(sleeper()).await.unwrap();
+            let pid = child.id();
+            let _g = Group(pid);
+            until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+            // SAFETY: SIGKILL to the group this test started.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            child.wait().await.unwrap();
+            // no wait for the writer's own sync: the stop makes the last one, and returns once it is written
+            timeout(LIMIT, rec.stop())
+                .await
+                .expect("the writer did not stop");
+            assert!(
+                rows(&db).await.is_empty(),
+                "a clean stop leaves no row of an ended child"
+            );
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_child_spawned_before_the_writer_starts_has_its_row() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = runtime_db::open(dir.path()).unwrap();
-        // the start path: the old rows are reaped, the writer starts, and a child spawned between the two is not lost
-        reap_recorded(&db).await.unwrap();
-        let child = spawn(sleeper()).await.unwrap();
-        let pid = child.id();
-        let _g = Group(pid);
-        let mut rec = start(db.clone());
-        until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (_store, db) = runtime_db::open(b, dir.path()).unwrap();
+            // the start path: the old rows are reaped, the writer starts, and a child spawned between the two is not lost
+            reap_recorded(&db).await.unwrap();
+            let child = spawn(sleeper()).await.unwrap();
+            let pid = child.id();
+            let _g = Group(pid);
+            let mut rec = start(db.clone());
+            until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+        })
     })
+    .unwrap()
 }
 
 #[test]
@@ -233,7 +242,7 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
             );
             // the spawn path: many registers and forgets while the writer is held; none may wait for it
             let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let t = saman::spawn_thread("proc-record-test-spawns", move || {
+            let t = saman::spawn_thread("proc-record-test-spawns", move |_b| {
                 for _ in 0..5000 {
                     draugr::groups::register(group);
                     draugr::groups::forget(group);
@@ -275,19 +284,22 @@ fn drill_hub() {
         return;
     };
     let dir = Path::new(&dir);
-    saman::block_on_current(async {
-        let (_store, db) = runtime_db::open(dir).unwrap();
-        reap_recorded(&db).await.unwrap();
-        let mut rec = start(db.clone());
-        let child = spawn(sleeper()).await.unwrap();
-        let pid = child.id();
-        until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
-        hlaup::write(&dir.join("child.pid"), pid.to_string()).unwrap();
-        // killed by the parent test; a parent that died closes this stdin, which ends the drill too
-        let mut stdin = tokio::io::stdin();
-        let mut one = [0u8; 1];
-        drop(tokio::io::AsyncReadExt::read(&mut stdin, &mut one).await);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let (_store, db) = runtime_db::open(b, dir).unwrap();
+            reap_recorded(&db).await.unwrap();
+            let mut rec = start(db.clone());
+            let child = spawn(sleeper()).await.unwrap();
+            let pid = child.id();
+            until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+            hlaup::write(&dir.join("child.pid"), pid.to_string()).unwrap();
+            // killed by the parent test; a parent that died closes this stdin, which ends the drill too
+            let mut stdin = tokio::io::stdin();
+            let mut one = [0u8; 1];
+            drop(tokio::io::AsyncReadExt::read(&mut stdin, &mut one).await);
+        })
     })
+    .unwrap()
 }
 
 /// The pid file the drill's hub writes once its child has a row. The wait ends on that file or on the hub's own end (a
@@ -295,12 +307,12 @@ fn drill_hub() {
 async fn child_pid_file(hub: &mut Child, p: &Path) -> String {
     let stderr = hub.stderr();
     let file = skuld::wait_until_async("the drill's pid file", LIMIT.as_secs(), || async {
-        eitri::fs::read_to_string(p).ok()
+        eitri::fs::read_to_string_async(p).await.ok()
     });
     let ended = async {
         let status = hub.wait().await;
         // the file may be written and the hub ended between two looks of the wait above: one look at the end
-        if let Ok(pid) = eitri::fs::read_to_string(p) {
+        if let Ok(pid) = eitri::fs::read_to_string_async(p).await {
             return pid;
         }
         panic!(
@@ -320,59 +332,65 @@ async fn child_pid_file(hub: &mut Child, p: &Path) -> String {
 
 #[test]
 fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = std::env::current_exe().unwrap();
-        let mut hub: Child = spawn(Spec {
-            program: exe,
-            args: vec![
-                "proc_record::drill_hub".into(),
-                "--exact".into(),
-                "--nocapture".into(),
-            ],
-            env: env::build(&["PATH"], &[], &[("DRILL_DIR", OsStr::new(dir.path()))]),
-            cwd: None,
-            // a pipe: the drill's hub waits on it, and a parent that died closes it
-            stdin_null: false,
-            pass_fds: vec![],
-            new_session: false,
-        })
-        .await
-        .unwrap();
-        // the drill's stdin is held until the kill: `Child::wait` closes the stdin it still holds, and the drill ends at
-        // once on a closed stdin (the wait below starts before the drill wrote its pid file)
-        let _drill_stdin = hub.take_stdin();
-        let hub_group = Group(hub.id());
-        let pid: i32 = child_pid_file(&mut hub, &dir.path().join("child.pid"))
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let mut hub: Child = spawn(Spec {
+                program: exe,
+                args: vec![
+                    "proc_record::drill_hub".into(),
+                    "--exact".into(),
+                    "--nocapture".into(),
+                ],
+                env: env::build(&["PATH"], &[], &[("DRILL_DIR", OsStr::new(dir.path()))]),
+                cwd: None,
+                // a pipe: the drill's hub waits on it, and a parent that died closes it
+                stdin_null: false,
+                pass_fds: vec![],
+                new_session: false,
+            })
             .await
-            .parse()
             .unwrap();
-        let _child = Group(pid);
-        assert!(group_exists(pid), "the hub's child runs");
-        // the hub dies hard: nothing of its end runs
-        // SAFETY: SIGKILL to the drill's hub, a process this test started.
-        unsafe { libc::kill(hub.id(), libc::SIGKILL) };
-        hub.wait().await.unwrap();
-        drop(hub_group);
-        assert!(group_exists(pid), "the child outlives its hub");
+            // the drill's stdin is held until the kill: `Child::wait` closes the stdin it still holds, and the drill ends at
+            // once on a closed stdin (the wait below starts before the drill wrote its pid file)
+            let _drill_stdin = hub.take_stdin();
+            let hub_group = Group(hub.id());
+            let pid: i32 = child_pid_file(&mut hub, &dir.path().join("child.pid"))
+                .await
+                .parse()
+                .unwrap();
+            let _child = Group(pid);
+            assert!(group_exists(pid), "the hub's child runs");
+            // the hub dies hard: nothing of its end runs
+            // SAFETY: SIGKILL to the drill's hub, a process this test started.
+            unsafe { libc::kill(hub.id(), libc::SIGKILL) };
+            hub.wait().await.unwrap();
+            drop(hub_group);
+            assert!(group_exists(pid), "the child outlives its hub");
 
-        // the next start
-        let (_store, db) = runtime_db::open(dir.path()).unwrap();
-        assert_eq!(rows(&db).await, vec![pid], "the dead hub's row is there");
-        let killed = timeout(LIMIT, reap_recorded(&db)).await.unwrap().unwrap();
-        assert_eq!(killed, 1, "one group reaped, logged once");
-        assert!(!group_exists(pid), "the group is gone");
-        assert!(rows(&db).await.is_empty(), "the rows are cleared");
+            // the next start
+            let (_store, db) = runtime_db::open(b, dir.path()).unwrap();
+            assert_eq!(rows(&db).await, vec![pid], "the dead hub's row is there");
+            let killed = timeout(LIMIT, reap_recorded(&db)).await.unwrap().unwrap();
+            assert_eq!(killed, 1, "one group reaped, logged once");
+            assert!(!group_exists(pid), "the group is gone");
+            assert!(rows(&db).await.is_empty(), "the rows are cleared");
+        })
     })
+    .unwrap()
 }
 
 /// The pids in the `proc` table of the `runtime.db` in DIR, read on a read-only connection of its own.
-fn proc_pids(dir: &Path) -> Vec<i32> {
-    let file = urdr::open_store(&urdr::StoreSpec {
-        path: dir.join("runtime.db"),
-        mode: urdr::Mode::ReadOnly,
-        schema: Some(&runtime_db::SCHEMA),
-    })
+fn proc_pids(b: &saman::Blocking, dir: &Path) -> Vec<i32> {
+    let file = urdr::open_store(
+        b,
+        &urdr::StoreSpec {
+            path: dir.join("runtime.db"),
+            mode: urdr::Mode::ReadOnly,
+            schema: Some(&runtime_db::SCHEMA),
+        },
+    )
     .unwrap();
     let mut st = file.prepare("select pid from proc order by pid").unwrap();
     st.query_map([], |r| r.get::<_, i32>(0))
@@ -382,8 +400,8 @@ fn proc_pids(dir: &Path) -> Vec<i32> {
 }
 
 /// The parent of process PID, from `/proc` (none when it is gone).
-fn parent_of(pid: i32) -> Option<i32> {
-    let stat = eitri::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+fn parent_of(b: &saman::Blocking, pid: i32) -> Option<i32> {
+    let stat = eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).ok()?;
     // after the last `)`: the state, then the parent
     stat.rsplit_once(')')?
         .1
@@ -399,46 +417,51 @@ fn parent_of(pid: i32) -> Option<i32> {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
-    use crate::support::{FAILED_AFTER, Hub, Root};
-    let root = Root::new();
-    let mut hub = Hub::start_with(&root, 1, &["--test-owned-child"]);
-    let socket = root.socket();
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub.wait_ready(&socket))).is_err() {
-        let mut said = hub.stderr_text();
-        for f in std::fs::read_dir(root.log_dir()).unwrap().flatten() {
-            said.push_str(&eitri::fs::read_to_string(f.path()).unwrap_or_default());
+    saman::entry(|b| {
+        use crate::support::{FAILED_AFTER, Hub, Root};
+        let root = Root::new(b);
+        let mut hub = Hub::start_with(&root, 1, &["--test-owned-child"]);
+        let socket = root.socket();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub.wait_ready(b, &socket)))
+            .is_err()
+        {
+            let mut said = hub.stderr_text(b);
+            for f in std::fs::read_dir(root.log_dir()).unwrap().flatten() {
+                said.push_str(&eitri::fs::read_to_string(b, f.path()).unwrap_or_default());
+            }
+            let stalls = eitri::fs::read_to_string(b, root.stall_file()).unwrap_or_default();
+            panic!("the hub did not answer: {said}\nstalls: {stalls}");
         }
-        let stalls = eitri::fs::read_to_string(root.stall_file()).unwrap_or_default();
-        panic!("the hub did not answer: {said}\nstalls: {stalls}");
-    }
-    let dir = root.dir.path().join("s/drgnx/hub");
-    let hub_pid = i32::try_from(hub.pid()).unwrap();
-    let owned = skuld::wait_until(
-        "a row for a child the hub owns",
-        FAILED_AFTER.as_secs(),
-        || {
-            let mine: Vec<i32> = proc_pids(&dir)
-                .into_iter()
-                .filter(|p| parent_of(*p) == Some(hub_pid))
-                .collect();
-            (!mine.is_empty()).then_some(mine)
-        },
-    );
-    assert!(!owned.is_empty());
-    hub.term();
-    assert!(hub.wait_exit().success(), "{}", hub.stderr_text());
-    assert_eq!(
-        proc_pids(&dir),
-        Vec::<i32>::new(),
-        "a clean end leaves no row"
-    );
+        let dir = root.dir.path().join("s/drgnx/hub");
+        let hub_pid = i32::try_from(hub.pid()).unwrap();
+        let owned = skuld::wait_until(
+            "a row for a child the hub owns",
+            FAILED_AFTER.as_secs(),
+            || {
+                let mine: Vec<i32> = proc_pids(b, &dir)
+                    .into_iter()
+                    .filter(|p| parent_of(b, *p) == Some(hub_pid))
+                    .collect();
+                (!mine.is_empty()).then_some(mine)
+            },
+        );
+        assert!(!owned.is_empty());
+        hub.term();
+        assert!(hub.wait_exit().success(), "{}", hub.stderr_text(b));
+        assert_eq!(
+            proc_pids(b, &dir),
+            Vec::<i32>::new(),
+            "a clean end leaves no row"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_row_of_a_reused_pid_is_never_killed() {
-    saman::block_on_current(async {
+    saman::entry(|b| saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = runtime_db::open(dir.path()).unwrap();
+        let (_store, db) = runtime_db::open(b, dir.path()).unwrap();
         let child = spawn(sleeper()).await.unwrap();
         let pid = child.id();
         let _g = Group(pid);
@@ -459,5 +482,5 @@ fn a_row_of_a_reused_pid_is_never_killed() {
         assert_eq!(killed, 0);
         assert!(group_exists(pid), "a reused pid is left alone");
         assert!(rows(&db).await.is_empty());
-    })
+    })).unwrap()
 }

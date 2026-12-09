@@ -69,8 +69,11 @@ async fn next(rx: &mut Events) -> Option<FeedEvent> {
 fn a_plain_local_jobs_chunk_arrives_before_the_job_ends() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        open(&r, d.path());
+        let r = Arc::new(Runner::default());
+        let (r2, at) = (r.clone(), d.path().to_owned());
+        crate::clock::blocking(move |b| open(b, &r2, &at))
+            .await
+            .unwrap();
         let go = d.path().join("go");
         let id = r
             .start(spec(
@@ -114,13 +117,11 @@ fn a_plain_local_jobs_chunk_arrives_before_the_job_ends() {
 fn a_subscription_ends_when_its_connection_closes() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let f = crate::front::Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            d.path().join("hub-x.sock"),
-            crate::store::WorkDb::spawn(d.path().join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(d.path().join("work.db")),
-        );
-        open(&f.core.exec, d.path());
+        let f = Arc::new(crate::runner::graph_plan_tests::front(d.path()).await);
+        let (f2, at) = (f.clone(), d.path().to_owned());
+        crate::clock::blocking(move |b| open(b, &f2.core.exec, &at))
+            .await
+            .unwrap();
         let go = d.path().join("go");
         let id = f
             .core

@@ -27,6 +27,42 @@ fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// [`sh`] from async code: one blocking hop.
+async fn sh_on(dir: &Path, args: &[&str]) -> String {
+    let dir = dir.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        sh(
+            b,
+            &dir,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+/// The commit WT's `HEAD` names (one blocking hop: it reads the ref files).
+async fn head_at(wt: &Path) -> Option<String> {
+    let wt = wt.to_owned();
+    crate::clock::blocking(move |b| snapshot::head_of(b, &wt))
+        .await
+        .unwrap()
+}
+
+/// A repository at WT on `main` with `a.txt` ("one") at its first commit (one blocking hop).
+async fn base_repo(wt: &Path) {
+    let wt = wt.to_owned();
+    crate::clock::blocking(move |b| {
+        sh(b, &wt, &["init", "-q", "-b", "main"]);
+        eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
+        sh(b, &wt, &["add", "a.txt"]);
+        sh(b, &wt, &["commit", "-q", "-m", "base"]);
+    })
+    .await
+    .unwrap();
+}
+
 /// A temp folder with a checkpoint root `cp` and a worktree `wt`.
 fn trees() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let d = tempfile::tempdir().unwrap();
@@ -215,13 +251,8 @@ fn gitlink_is_skipped_and_listed() {
 fn commit_nothing_is_none() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let (d, _root, wt) = trees();
-        let f = crate::runner::graph_plan_tests::front(d.path());
-        sh(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write_async(wt.join("a.txt"), "one")
-            .await
-            .unwrap();
-        sh(&wt, &["add", "a.txt"]);
-        sh(&wt, &["commit", "-q", "-m", "base"]);
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
+        base_repo(&wt).await;
         let paths = [PathBuf::from("a.txt")];
         // an untouched folder of a session with no sandbox: plain git, and nothing to commit is quiet
         assert_eq!(
@@ -238,9 +269,9 @@ fn commit_nothing_is_none() {
         let made = commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
             .await
             .unwrap();
-        assert_eq!(made, snapshot::head_of(&wt));
+        assert_eq!(made, head_at(&wt).await);
         assert!(made.is_some());
-        assert_eq!(sh(&wt, &["log", "-1", "--format=%s"]), "revert");
+        assert_eq!(sh_on(&wt, &["log", "-1", "--format=%s"]).await, "revert");
         // again after a crash: quiet
         assert_eq!(
             commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
@@ -256,17 +287,12 @@ fn commit_nothing_is_none() {
 fn commit_takes_only_its_paths() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let (d, _root, wt) = trees();
-        let f = crate::runner::graph_plan_tests::front(d.path());
-        sh(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write_async(wt.join("a.txt"), "one")
-            .await
-            .unwrap();
-        sh(&wt, &["add", "a.txt"]);
-        sh(&wt, &["commit", "-q", "-m", "base"]);
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
+        base_repo(&wt).await;
         eitri::fs::write_async(wt.join("other.txt"), "staged")
             .await
             .unwrap();
-        sh(&wt, &["add", "other.txt"]);
+        sh_on(&wt, &["add", "other.txt"]).await;
         eitri::fs::write_async(wt.join("a.txt"), "two")
             .await
             .unwrap();
@@ -276,11 +302,14 @@ fn commit_takes_only_its_paths() {
             .unwrap();
         assert!(made.is_some());
         assert_eq!(
-            sh(&wt, &["show", "--name-only", "--format=", "HEAD"]),
+            sh_on(&wt, &["show", "--name-only", "--format=", "HEAD"]).await,
             "a.txt"
         );
-        assert_eq!(sh(&wt, &["diff", "--cached", "--name-only"]), "other.txt");
-        assert_eq!(sh(&wt, &["diff", "--name-only"]), "");
+        assert_eq!(
+            sh_on(&wt, &["diff", "--cached", "--name-only"]).await,
+            "other.txt"
+        );
+        assert_eq!(sh_on(&wt, &["diff", "--name-only"]).await, "");
         assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
         f.end_now().await;
     })
@@ -290,35 +319,29 @@ fn commit_takes_only_its_paths() {
 /// `gone.txt` removed) and the commit HEAD at both.  With BOGUS_HEAD the steps record a head the repository does not
 /// have, and the worktree's base row names HEAD instead.
 async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String, String) {
-    sh(wt, &["init", "-q", "-b", "main"]);
-    eitri::fs::write_async(wt.join("a.txt"), "one")
-        .await
-        .unwrap();
-    eitri::fs::write_async(wt.join("gone.txt"), "x")
-        .await
-        .unwrap();
-    sh(wt, &["add", "-A"]);
-    sh(wt, &["commit", "-q", "-m", "base"]);
-    let head = sh(wt, &["rev-parse", "HEAD"]);
-    eitri::fs::write_async(wt.join("a.txt"), "two")
-        .await
-        .unwrap();
-    eitri::fs::write_async(wt.join("new.txt"), "n")
-        .await
-        .unwrap();
-    std::fs::remove_file(wt.join("gone.txt")).unwrap();
-    let cp = snapshot::take(root, wt, "s1", 2, &[]).unwrap();
+    let cwd = wt.to_string_lossy().into_owned();
+    let (root, wt) = (root.to_owned(), wt.to_owned());
+    let (head, cp) = crate::clock::blocking(move |b| {
+        sh(b, &wt, &["init", "-q", "-b", "main"]);
+        eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
+        eitri::fs::write(b, wt.join("gone.txt"), "x").unwrap();
+        sh(b, &wt, &["add", "-A"]);
+        sh(b, &wt, &["commit", "-q", "-m", "base"]);
+        let head = sh(b, &wt, &["rev-parse", "HEAD"]);
+        eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
+        eitri::fs::write(b, wt.join("new.txt"), "n").unwrap();
+        std::fs::remove_file(wt.join("gone.txt")).unwrap();
+        let cp = snapshot::take(b, &root, &wt, "s1", 2, &[]).unwrap();
+        (head, cp)
+    })
+    .await
+    .unwrap();
     let recorded = if bogus_head {
         "0123456789abcdef0123456789abcdef01234567".to_string()
     } else {
         head.clone()
     };
-    let (cwd, h, c, real) = (
-        wt.to_string_lossy().into_owned(),
-        recorded,
-        cp.clone(),
-        head.clone(),
-    );
+    let (cwd, h, c, real) = (cwd, recorded, cp.clone(), head.clone());
     f.writer
         .db
         .write(
@@ -369,8 +392,8 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
 }
 
 /// A front with its store's folders set, so the checkpoints live under `hub/checkpoints`.
-fn front_with_dirs(b: &saman::Blocking, d: &Path) -> (Front, PathBuf) {
-    let f = crate::runner::graph_plan_tests::front(b, d);
+async fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
+    let f = crate::runner::graph_plan_tests::front(d).await;
     for s in ["home", "config", "hub"] {
         std::fs::create_dir_all(d.join(s)).unwrap();
     }
@@ -385,27 +408,33 @@ fn front_with_dirs(b: &saman::Blocking, d: &Path) -> (Front, PathBuf) {
     (f, d.join("hub").join("checkpoints"))
 }
 
-fn listing(b: &saman::Blocking, dir: &Path) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = std::fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.file_name() != ".git")
-        .map(|e| {
-            (
-                e.file_name().to_string_lossy().into_owned(),
-                eitri::fs::read_to_string(b, e.path()).unwrap_or_default(),
-            )
-        })
-        .collect();
-    v.sort();
-    v
+/// The files in DIR (not `.git`) and their text, by name (one blocking hop).
+async fn listing(dir: &Path) -> Vec<(String, String)> {
+    let dir = dir.to_owned();
+    crate::clock::blocking(move |b| {
+        let mut v: Vec<(String, String)> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name() != ".git")
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    eitri::fs::read_to_string(b, e.path()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    })
+    .await
+    .unwrap()
 }
 
 #[test]
 fn fork_tree_equals_the_checkpoint() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
-        let (f, root) = front_with_dirs(d.path());
+        let (f, root) = front_with_dirs(d.path()).await;
         let wt = d.path().join("wt");
         std::fs::create_dir_all(&wt).unwrap();
         let (head, _cp) = source(&f, &root, &wt, false).await;
@@ -416,7 +445,7 @@ fn fork_tree_equals_the_checkpoint() {
         let tree = fork_tree(&f, &t, "s9abcdef12").await.unwrap();
         assert_eq!(tree.base, head);
         assert_eq!(
-            listing(&tree.path),
+            listing(&tree.path).await,
             [
                 ("a.txt".into(), "two".into()),
                 ("new.txt".into(), "n".into())
@@ -464,16 +493,11 @@ impl crate::runner::git::GatePolicy for NoGate {
 fn fork_of_a_snapshot_task_imports_through_the_bundle() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
-        let (f, root) = front_with_dirs(d.path());
+        let (f, root) = front_with_dirs(d.path()).await;
         let repo = d.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        sh(&repo, &["init", "-q", "-b", "main"]);
-        eitri::fs::write_async(repo.join("a.txt"), "one")
-            .await
-            .unwrap();
-        sh(&repo, &["add", "-A"]);
-        sh(&repo, &["commit", "-q", "-m", "base"]);
-        let base = sh(&repo, &["rev-parse", "HEAD"]);
+        base_repo(&repo).await;
+        let base = sh_on(&repo, &["rev-parse", "HEAD"]).await;
         let git = crate::runner::git::HubGit::new(
             d.path().join("runs"),
             crate::runner::TreeMode::Snapshot,
@@ -495,9 +519,9 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
         eitri::fs::write_async(src.path.join("a.txt"), "two")
             .await
             .unwrap();
-        sh(&src.path, &["add", "-A"]);
-        sh(&src.path, &["commit", "-q", "-m", "agent"]);
-        let head = sh(&src.path, &["rev-parse", "HEAD"]);
+        sh_on(&src.path, &["add", "-A"]).await;
+        sh_on(&src.path, &["commit", "-q", "-m", "agent"]).await;
+        let head = sh_on(&src.path, &["rev-parse", "HEAD"]).await;
         assert!(
             crate::proc::Command::new("git")
                 .args(["cat-file", "-e", &format!("{head}^{{commit}}")])
@@ -506,7 +530,11 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
                 .await
                 .is_ok_and(|s| !s.success())
         );
-        let cp = snapshot::take(&root, &src.path, "s1", 2, &[]).unwrap();
+        let (r, p) = (root.clone(), src.path.clone());
+        let cp = crate::clock::blocking(move |b| snapshot::take(b, &r, &p, "s1", 2, &[]))
+            .await
+            .unwrap()
+            .unwrap();
         let (cwd, h, c, r, b) = (
             src.path.to_string_lossy().into_owned(),
             head.clone(),
@@ -563,7 +591,7 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
         };
         let tree = fork_tree(&f, &t, "s9abcdef12").await.unwrap();
         assert_eq!(tree.base, head, "the fork starts at the task's own commit");
-        assert_eq!(listing(&tree.path), [("a.txt".into(), "two".into())]);
+        assert_eq!(listing(&tree.path).await, [("a.txt".into(), "two".into())]);
         f.end_now().await;
     })
 }
@@ -572,7 +600,7 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
 fn fork_tree_falls_back_to_the_worktree_base() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
-        let (f, root) = front_with_dirs(d.path());
+        let (f, root) = front_with_dirs(d.path()).await;
         let wt = d.path().join("wt");
         std::fs::create_dir_all(&wt).unwrap();
         // the step's recorded head does not verify in the repository: the worktree's recorded base is the fork's
@@ -584,7 +612,7 @@ fn fork_tree_falls_back_to_the_worktree_base() {
         let tree = fork_tree(&f, &t, "s9abcdef12").await.unwrap();
         assert_eq!(tree.base, head);
         assert_eq!(
-            listing(&tree.path),
+            listing(&tree.path).await,
             [
                 ("a.txt".into(), "two".into()),
                 ("new.txt".into(), "n".into())

@@ -33,7 +33,8 @@ fn editor(socket: &std::path::Path) -> Client {
 /// while held still waiting, and a give then lifts the hold.
 #[test]
 fn restart_while_held_stays_held() {
-    let root = Root::new();
+    saman::entry(|b| {
+    let root = Root::new(b);
     let socket = root.socket();
     let config = root.dir.path().join("h/c");
     std::fs::create_dir_all(&config).unwrap();
@@ -41,7 +42,7 @@ fn restart_while_held_stays_held() {
     // `--state`: the mock keeps its sessions on disk, so the second hub's mock can resume the first one's (a Claude-kind
     // mock without it answers a resume of an unknown conversation with -32002, as Claude Code does)
     let state = root.dir.path().join("h/mock-state");
-    eitri::fs::write(
+    eitri::fs::write(b,
         &settings,
         format!(
             "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\", \"--state\", {:?}]\n",
@@ -55,7 +56,7 @@ fn restart_while_held_stays_held() {
     std::fs::create_dir_all(&work).unwrap();
 
     let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&socket);
+    hub.wait_ready(b, &socket);
     let mut e = editor(&socket);
     let mut c = Client::open(&socket);
     c.hello(&socket);
@@ -64,7 +65,7 @@ fn restart_while_held_stays_held() {
     let (started, _) = c.answer(1);
     let sid = started["result"]["id"]
         .as_str()
-        .unwrap_or_else(|| panic!("{started}: {}", hub.stderr_text()))
+        .unwrap_or_else(|| panic!("{started}: {}", hub.stderr_text(b)))
         .to_string();
     c.send(json!({"id": 2, "method": "agents/wheel/take", "params": {"id": sid}}));
     let (took, _) = c.answer(2);
@@ -81,10 +82,10 @@ fn restart_while_held_stays_held() {
     assert_eq!(c.answer(3).0["result"], json!(true));
     drop((c, e));
     hub.term();
-    assert!(hub.wait_exit().success(), "{}", hub.stderr_text());
+    assert!(hub.wait_exit().success(), "{}", hub.stderr_text(b));
 
     let mut hub2 = Hub::start(&root, 2);
-    hub2.wait_ready(&socket);
+    hub2.wait_ready(b, &socket);
     let mut c = Client::open(&socket);
     c.hello(&socket);
     // the session is resumed by the second hub: still held, paused, its queue kept
@@ -106,7 +107,7 @@ fn restart_while_held_stays_held() {
         ),
         (json!("user"), json!(true), json!(["kept while held"])),
         "{got}: {}",
-        hub2.stderr_text()
+        hub2.stderr_text(b)
     );
     // no editor is connected: nothing can be unsaved, so the give goes on without asking
     c.send(json!({"id": 5, "method": "agents/wheel/give", "params": {"id": sid}}));
@@ -114,4 +115,5 @@ fn restart_while_held_stays_held() {
     c.send(json!({"id": 6, "method": "agents/get", "params": {"id": sid}}));
     let (a, _) = c.answer(6);
     assert!(a["result"]["session"].get("held_by").is_none(), "{a}");
+}).unwrap();
 }

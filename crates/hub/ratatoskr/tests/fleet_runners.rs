@@ -46,8 +46,8 @@ fn ssh(runner: &str) -> Command {
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
-fn sh_bytes(runner: &str, script: &str) -> Vec<u8> {
-    let out = ssh(runner).arg(script).output().expect("ssh");
+fn sh_bytes(b: &saman::Blocking, runner: &str, script: &str) -> Vec<u8> {
+    let out = ssh(runner).arg(script).output(b).expect("ssh");
     assert!(
         out.status.success(),
         "{runner}: {script}: {}",
@@ -56,23 +56,24 @@ fn sh_bytes(runner: &str, script: &str) -> Vec<u8> {
     out.stdout
 }
 
-fn sh(runner: &str, script: &str) -> String {
-    String::from_utf8_lossy(&sh_bytes(runner, script))
+fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
+    String::from_utf8_lossy(&sh_bytes(b, runner, script))
         .trim()
         .to_string()
 }
 
 /// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
-fn root(runner: &str, name: &str) -> String {
+fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
         PathBuf::from(&share).join("sleipnir").exists(),
         "fleet.sh test puts sleipnir in the share"
     );
-    let home = sh(runner, "echo $HOME");
+    let home = sh(b, runner, "echo $HOME");
     let root = format!("{home}/{name}");
     sh(
+        b,
         runner,
         &format!(
             "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
@@ -83,8 +84,9 @@ fn root(runner: &str, name: &str) -> String {
 }
 
 /// The fake runner's base image, by digest.
-fn image(runner: &str) -> String {
+fn image(b: &saman::Blocking, runner: &str) -> String {
     let d = sh(
+        b,
         runner,
         "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
     );
@@ -590,7 +592,9 @@ mod queue {
                 light.waiting.as_deref().is_some_and(|w| !w.is_empty()),
                 "{light:?}"
             );
-            let log = eitri::fs::read_to_string(dir.path().join("xheavy/log")).unwrap_or_default();
+            let log = eitri::fs::read_to_string_async(dir.path().join("xheavy/log"))
+                .await
+                .unwrap_or_default();
             assert!(log.contains("heavy"), "{log}");
         })
     }
@@ -736,8 +740,12 @@ mod drill {
                     .map(String::from)
                     .collect()
             };
-            let first = rows(&eitri::fs::read_to_string(dir.path().join("xdrill/log.1")).unwrap());
-            let second = rows(&eitri::fs::read_to_string(&log).unwrap());
+            let first = rows(
+                &eitri::fs::read_to_string_async(dir.path().join("xdrill/log.1"))
+                    .await
+                    .unwrap(),
+            );
+            let second = rows(&eitri::fs::read_to_string_async(&log).await.unwrap());
             assert_eq!(first.len(), 150, "{first:?}");
             assert_eq!(
                 second.len(),

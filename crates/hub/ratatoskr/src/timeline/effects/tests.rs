@@ -13,8 +13,8 @@ use std::path::Path;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
-fn front_in(b: &saman::Blocking, dir: &Path) -> Front {
-    crate::runner::graph_plan_tests::front(b, dir)
+async fn front_in(dir: &Path) -> Front {
+    crate::runner::graph_plan_tests::front(dir).await
 }
 
 fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
@@ -39,18 +39,43 @@ fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn repo(b: &saman::Blocking) -> tempfile::TempDir {
+/// [`sh`] from async code: one blocking hop.
+async fn sh_on(dir: &Path, args: &[&str]) -> String {
+    let dir = dir.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        sh(
+            b,
+            &dir,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+async fn repo() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    sh(b, d.path(), &["init", "-q", "-b", "main"]);
+    sh_on(d.path(), &["init", "-q", "-b", "main"]).await;
     d
 }
 
-/// Commit TEXT as FILE in DIR; its sha.
-fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str, subject: &str) -> String {
-    eitri::fs::write(b, dir.join(file), text).unwrap();
-    sh(b, dir, &["add", file]);
-    sh(b, dir, &["commit", "-q", "-m", subject]);
-    sh(b, dir, &["rev-parse", "HEAD"])
+/// Commit TEXT as FILE in DIR; its sha (one blocking hop).
+async fn commit(dir: &Path, file: &str, text: &str, subject: &str) -> String {
+    let (dir, file, text, subject) = (
+        dir.to_owned(),
+        file.to_owned(),
+        text.to_owned(),
+        subject.to_owned(),
+    );
+    crate::clock::blocking(move |b| {
+        eitri::fs::write(b, dir.join(&file), text).unwrap();
+        sh(b, &dir, &["add", &file]);
+        sh(b, &dir, &["commit", "-q", "-m", &subject]);
+        sh(b, &dir, &["rev-parse", "HEAD"])
+    })
+    .await
+    .unwrap()
 }
 
 /// A tx of session SID (none: the hub's) through TOOL.
@@ -198,21 +223,22 @@ fn lists_a_pushed_commit() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let (dir, d, remote) = (
             tempfile::tempdir().unwrap(),
-            repo(),
+            repo().await,
             tempfile::tempdir().unwrap(),
         );
-        let f = front_in(dir.path());
-        sh(remote.path(), &["init", "-q", "--bare"]);
-        commit(d.path(), "a.txt", "base\n", "base");
-        sh(
+        let f = front_in(dir.path()).await;
+        sh_on(remote.path(), &["init", "-q", "--bare"]).await;
+        commit(d.path(), "a.txt", "base\n", "base").await;
+        sh_on(
             d.path(),
             &["remote", "add", "origin", &remote.path().to_string_lossy()],
-        );
-        sh(d.path(), &["push", "-q", "origin", "main"]);
+        )
+        .await;
+        sh_on(d.path(), &["push", "-q", "origin", "main"]).await;
         step(&f, "s1", 1, 0.0, None, 0).await;
-        let c1 = commit(d.path(), "a.txt", "one\n", "c1");
-        sh(d.path(), &["push", "-q", "origin", "main"]);
-        let c2 = commit(d.path(), "a.txt", "two\n", "c2");
+        let c1 = commit(d.path(), "a.txt", "one\n", "c1").await;
+        sh_on(d.path(), &["push", "-q", "origin", "main"]).await;
+        let c2 = commit(d.path(), "a.txt", "two\n", "c2").await;
         commit_entity(&f, &c1, "s1", d.path()).await;
         commit_entity(&f, &c2, "s1", d.path()).await;
         let e = of(&f, &target("s1", 1)).await.unwrap();
@@ -233,7 +259,7 @@ fn lists_a_pushed_commit() {
 fn lists_read_messages_only() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front_in(dir.path());
+        let f = front_in(dir.path()).await;
         step(&f, "s1", 1, 100.0, None, 0).await;
         let ids = f
             .writer
@@ -274,7 +300,7 @@ fn lists_read_messages_only() {
 fn lists_filed_tasks_and_spend_after_the_step() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front_in(dir.path());
+        let f = front_in(dir.path()).await;
         made(&f, "s1", "mcp:task_write", "task:early", "task").await;
         let start = last_at(&f).await;
         step(&f, "s1", 1, start, Some((2.0, "usd")), 100).await;
@@ -310,7 +336,7 @@ fn lists_filed_tasks_and_spend_after_the_step() {
 fn lists_running_jobs() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front_in(dir.path());
+        let f = front_in(dir.path()).await;
         step(&f, "s1", 1, 0.0, None, 0).await;
         let live = f.core.exec.live();
         live.started("j1", "s1");
@@ -324,10 +350,10 @@ fn lists_running_jobs() {
 /// Session S1's decision with a commit on line 3 of a file, and a later commit by AUTHOR on the same line, with its
 /// own decision, both on the repository's branch: the second depends on the first.
 async fn dependent_on_top(f: &Front, d: &Path, author: &str) -> (i64, i64, String) {
-    commit(d, "a.txt", "1\n2\n3\n4\n", "base");
+    commit(d, "a.txt", "1\n2\n3\n4\n", "base").await;
     step(f, "s1", 1, 0.0, None, 0).await;
-    let c1 = commit(d, "a.txt", "1\n2\nA\n4\n", "c1");
-    let c2 = commit(d, "a.txt", "1\n2\nB\n4\n", "c2");
+    let c1 = commit(d, "a.txt", "1\n2\nA\n4\n", "c1").await;
+    let c2 = commit(d, "a.txt", "1\n2\nB\n4\n", "c2").await;
     let n1 = commit_entity(f, &c1, "s1", d).await;
     let n2 = commit_entity(f, &c2, author, d).await;
     let d1 = decision(f, "s1", "d1", n1).await;
@@ -338,8 +364,8 @@ async fn dependent_on_top(f: &Front, d: &Path, author: &str) -> (i64, i64, Strin
 #[test]
 fn blocked_when_a_dependent_merged_on_top() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let (dir, d) = (tempfile::tempdir().unwrap(), repo());
-        let f = front_in(dir.path());
+        let (dir, d) = (tempfile::tempdir().unwrap(), repo().await);
+        let f = front_in(dir.path()).await;
         let (d1, d2, c2) = dependent_on_top(&f, d.path(), "s2").await;
         let deps = crate::runner::effects::dependents(&f, d1).await.unwrap();
         assert_eq!(deps.decisions, [d2]);
@@ -363,8 +389,8 @@ fn blocked_when_a_dependent_merged_on_top() {
 #[test]
 fn not_blocked_by_the_sessions_own_merge() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let (dir, d) = (tempfile::tempdir().unwrap(), repo());
-        let f = front_in(dir.path());
+        let (dir, d) = (tempfile::tempdir().unwrap(), repo().await);
+        let f = front_in(dir.path()).await;
         let (d1, d2, _c2) = dependent_on_top(&f, d.path(), "s1").await;
         let deps = crate::runner::effects::dependents(&f, d1).await.unwrap();
         assert_eq!(deps.decisions, [d2]);

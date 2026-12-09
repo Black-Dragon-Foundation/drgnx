@@ -9,7 +9,7 @@ use runstav::methods::past::PastRoute;
 /// cwd, and the mock, which resumes only a conversation that is where Claude Code reads it, starts the session.
 async fn resume_through_the_mock(route: PastRoute) {
     use crate::agents::session::attach_tests::Fx;
-    let fx = Fx::new();
+    let fx = Fx::open().await;
     let id = "5f0c1e2a-0000-4000-8000-0000000000aa";
     let cwd = fx.work();
     // where claude-agent-acp's Claude Code reads it: the config dir's projects/<cwd as a folder name>/<id>.jsonl
@@ -55,7 +55,7 @@ async fn resume_through_the_mock(route: PastRoute) {
     .await
     .expect("the resume starts a session");
     assert_ne!(done.session, id, "the drgnx id is not the CLI's");
-    let logged = fx.logged("a.log", "session/resume");
+    let logged = fx.logged("a.log", "session/resume").await;
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert_eq!(logged[0]["sessionId"], json!(id), "the CLI's own id");
     assert_eq!(
@@ -64,7 +64,7 @@ async fn resume_through_the_mock(route: PastRoute) {
         "the session's cwd"
     );
     assert!(
-        fx.logged("a.log", "session/new").is_empty(),
+        fx.logged("a.log", "session/new").await.is_empty(),
         "never a fresh session"
     );
     saman::block_on_current(fx.front.end_now());

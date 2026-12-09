@@ -82,13 +82,14 @@ const APART: &[&str] = &[
 /// line above, or (process of its own) a `[[test]]` in Cargo.toml and a name in `APART`.
 #[test]
 fn every_test_file_is_a_module_here_or_a_declared_binary() {
+    saman::entry(|b| {
     let main = include_str!("main.rs");
     let manifest = include_str!("../Cargo.toml");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     // the group binaries' roots (tests/groups/*.rs) name their member files by `#[path = "../<file>.rs"]`
     let groups: String = std::fs::read_dir(dir.join("groups"))
         .unwrap()
-        .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap())
+        .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
         .collect();
     let mut unlisted = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -115,4 +116,5 @@ fn every_test_file_is_a_module_here_or_a_declared_binary() {
         unlisted.is_empty(),
         "no `mod` line in tests/main.rs (or no [[test]] or groups/ root for an APART file): {unlisted:?}"
     );
+}).unwrap();
 }
