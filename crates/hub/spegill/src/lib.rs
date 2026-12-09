@@ -58,9 +58,21 @@ struct Replay {
     roots: String,
     speed: String,
     strict: bool,
-    /// The LLM replayer's process: ended and read by [`stop`].
-    child: Mutex<Option<std::process::Child>>,
+    /// The LLM replayer's reaper: ended and joined by [`stop`].
+    child: Mutex<Option<Reaper>>,
 }
+
+/// The LLM replayer's process, owned by a thread that waits for it as soon as it ends (it also ends with this hub:
+/// `--parent`), so a replayer that dies first leaves no zombie. [`stop`] kills it and joins the thread.
+struct Reaper {
+    pid: u32,
+    /// Set by the thread once the process was waited for: its pid is then free, and [`stop`] signals nothing.
+    exited: Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// SIGKILL on every platform the hub runs on.
+const SIGKILL: i32 = 9;
 
 static MODE: OnceLock<Mode> = OnceLock::new();
 
@@ -151,6 +163,17 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
                 .await
                 .map_err(|e| villa::Error::invalid(format!("the replayer did not start: {e}")))?
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let (pid, exited) = (
+                child.id(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            );
+            let done = exited.clone();
+            let thread = saman::spawn_thread("ratatoskr:recording", move |_b| {
+                let mut child = child;
+                annall::done(child.wait(), "recording");
+                done.store(true, Ordering::SeqCst);
+            })
+            .map_err(|e| villa::Error::invalid(format!("no reaper thread: {}", e.message())))?;
             tracing::info!(dir = %dir.display(), port, "replaying a recorded run (DRGNX_REPLAY)");
             annall::done(
                 MODE.set(Mode::Replay(Replay {
@@ -161,7 +184,11 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
                     roots: Roots::of_env(env).to_json().to_string(),
                     speed: var(env, "DRGNX_REPLAY_SPEED").unwrap_or("0").to_owned(),
                     strict: var(env, "DRGNX_REPLAY_STRICT") == Some("1"),
-                    child: Mutex::new(Some(child)),
+                    child: Mutex::new(Some(Reaper {
+                        pid,
+                        exited,
+                        thread,
+                    })),
                 })),
                 "recording",
             );
@@ -178,9 +205,16 @@ pub fn stop() {
     match MODE.get() {
         Some(Mode::Record(r)) => r.finish(),
         Some(Mode::Replay(r)) => {
-            if let Some(mut child) = lock(&r.child).take() {
-                annall::done(child.kill(), "recording");
-                annall::done(child.wait(), "recording");
+            if let Some(reaper) = lock(&r.child).take() {
+                // a replayer that ended before the stop was waited for already: its pid is free, nothing is signalled
+                if !reaper.exited.load(Ordering::SeqCst) {
+                    use draugr::reap::Signaller;
+                    let pid = i32::try_from(reaper.pid).unwrap_or(-1);
+                    annall::done(draugr::reap::RealSignaller.kill(pid, SIGKILL), "recording");
+                }
+                if reaper.thread.join().is_err() {
+                    tracing::error!("the replayer's reaper thread ended in a panic");
+                }
             }
         }
         None => {}
