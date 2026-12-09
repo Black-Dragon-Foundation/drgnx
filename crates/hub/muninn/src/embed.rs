@@ -1128,6 +1128,16 @@ pub(crate) mod tests {
     // the rows through the gateway (a provider never started, a denied source never sent, the batches) are
     // `ratatoskr::embed::gate_tests`: the gateway is the hub's
 
+    /// The project table in DIR (`work.db`), opened on a thread of its own, which gives the open its token: the async
+    /// tests call it inside their `block_on`.
+    fn coord_db(dir: &Path) -> CoordDb {
+        let path = dir.join("work.db");
+        saman::spawn_thread("muninn-test-db", move |b| CoordDb::spawn(b, path))
+            .expect("the open's thread")
+            .join()
+            .expect("the open ended")
+    }
+
     async fn put(db: &CoordDb, id: &str, source: Option<&str>, title: &str, data: Value) {
         let (id, source, title) = (id.to_owned(), source.map(str::to_owned), title.to_owned());
         db.write(meta(), move |tx| {
@@ -1276,7 +1286,7 @@ pub(crate) mod tests {
     fn a_text_changed_while_the_provider_answers_gets_no_old_vector() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             put(&db, "task:keep", None, "kept as it is", json!({})).await;
             put(&db, "task:gone", None, "a text to excise now", json!({})).await;
             put(&db, "task:moved", None, "the first text", json!({})).await;
@@ -1325,7 +1335,7 @@ pub(crate) mod tests {
     fn an_edited_text_is_embedded_again() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             put(&db, "task:note", None, "the old words", json!({})).await;
             let e = Fake::new(false);
             let deny = allow_all(dir.path());
@@ -1453,7 +1463,7 @@ pub(crate) mod tests {
     fn housekeeping_every_minute_still_lets_a_round_start() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             claimed_job(&db).await;
             let t0 = Instant::ORIGIN;
             let mut t = Timer::new(t0);
@@ -1495,7 +1505,7 @@ pub(crate) mod tests {
     fn a_content_write_restarts_the_quiet_minute() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             claimed_job(&db).await;
             let t0 = Instant::ORIGIN;
             let mut t = Timer::new(t0);
@@ -1647,7 +1657,7 @@ pub(crate) mod tests {
     fn a_down_provider_falls_through_to_the_next_in_the_users_order() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             for (id, title) in [("task:a", "one"), ("task:b", "two"), ("task:c", "three")] {
                 put(&db, id, None, title, json!({})).await;
             }
@@ -1781,7 +1791,7 @@ pub(crate) mod tests {
     fn backoff_is_1_5_30_min_then_6_h_on_the_virtual_clock() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             put(&db, "task:a", None, "one", json!({})).await;
             let tei = Toy::new("tei:tei", false);
             let t0 = Instant::ORIGIN;
@@ -1807,7 +1817,7 @@ pub(crate) mod tests {
     fn an_answer_resets_the_backoff_and_the_preferred_model_takes_over() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             put(&db, "task:a", None, "one", json!({})).await;
             put(&db, "task:b", None, "two", json!({})).await;
             let (tei, builtin) = (Toy::new("tei:tei", false), Toy::new("builtin", true));
@@ -1863,7 +1873,7 @@ pub(crate) mod tests {
     fn all_down_does_no_record_work() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             for i in 0..10 {
                 put(
                     &db,
@@ -1896,7 +1906,7 @@ pub(crate) mod tests {
     fn one_log_line_per_state_change() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             put(&db, "task:a", None, "one", json!({})).await;
             let tei = Toy::new("tei:tei", false);
             let t0 = Instant::ORIGIN;
@@ -1923,7 +1933,7 @@ pub(crate) mod tests {
     fn retry_now_probes_at_once() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path());
             put(&db, "task:a", None, "one", json!({})).await;
             let tei = Toy::new("tei:tei", false);
             let t0 = Instant::ORIGIN;
