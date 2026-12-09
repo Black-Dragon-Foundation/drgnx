@@ -25,7 +25,7 @@ pub const VERSION_DEADLINE: Duration = Duration::from_secs(5);
 /// The `notice` event's id (the editor's notices replace by id).
 pub const NOTICE_ID: &str = "restart-when-idle";
 
-pub use stofn::exe::{resolve_exe, start_exe};
+pub use kvedja::idle::{resolve_exe, stable_path, start_exe, watch_path, watch_target};
 
 /// What identifies a file's content for the watch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,27 +260,6 @@ impl Source for Real {
     async fn busy(&self) -> Option<u64> {
         Some(self.front.core.agents.busy_count())
     }
-}
-
-/// The path whose file the idle watch compares. EXE is the running binary as resolved at start
-/// (`versions/<id>/bin/ratatoskr`); when the install's stable path STABLE (`bin/ratatoskr`, a link through `current`)
-/// leads to it, the watch takes STABLE, so a swap of `current` is a changed file (design §6.3). Any other binary (a
-/// development build) is watched at its own path.
-pub fn watch_path(exe: &Path, stable: &Path) -> PathBuf {
-    match std::fs::canonicalize(stable) {
-        Ok(real) if real == exe => stable.to_path_buf(),
-        _ => exe.to_path_buf(),
-    }
-}
-
-/// The install's stable path in the data folder DATA: `bin/ratatoskr`, the link through `current`.
-pub fn stable_path(data: &Path) -> PathBuf {
-    data.join("bin").join("ratatoskr")
-}
-
-/// What the idle watch of the hub that runs EXE (resolved at start) looks at, with its data folder DATA.
-pub fn watch_target(exe: &Path, data: &Path) -> PathBuf {
-    watch_path(exe, &stable_path(data))
 }
 
 /// The task: every TICK, look; send the notice; ask the front for a restart when idle.  Ends when it has.

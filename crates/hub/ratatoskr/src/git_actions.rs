@@ -4,7 +4,7 @@
 //! status it wants.
 
 pub mod blob;
-pub mod run;
+pub use stofn::git as run;
 #[cfg(test)]
 mod tests;
 pub mod views;
