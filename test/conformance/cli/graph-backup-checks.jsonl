@@ -9,6 +9,6 @@
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"store": {"backup_ok": true, "last_backup": "$string"}}}}
 {"do": "run", "args": ["graph", "backup"], "expect_code": 0, "expect_stdout": "checked"}
-{"do": "run", "args": ["graph", "scrub", "--json"], "expect_code": 0, "expect_stdout": {"vacuumed": true}}
+{"do": "run", "args": ["graph", "scrub", "--json"], "expect_code": 0, "expect_stdout": {"wal_truncated": true}}
 {"do": "run", "args": ["graph", "compact", "--dry-run", "--json"], "expect_code": 0, "expect_stdout": {"dry_run": true, "versions": "$number", "link_stats": "$number"}}
 {"do": "run", "args": ["graph", "excise", "task:nothing", "--reason", "no terminal and no --yes"], "expect_code": 2, "expect_stderr": "--yes"}

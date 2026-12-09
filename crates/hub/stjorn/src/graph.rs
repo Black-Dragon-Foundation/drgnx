@@ -814,7 +814,8 @@ fn blocker(b: Option<Blocker>) -> Option<String> {
     })
 }
 
-/// `graph/scrub`: `VACUUM` and a TRUNCATE checkpoint as a writer request (what an excise ends with, on its own).
+/// `graph/scrub`: a TRUNCATE checkpoint as a writer request (what an excise ends with, on its own). No `VACUUM`: deleted
+/// text is zeroed when it is deleted, and a start gives free space back.
 async fn scrub_of(w: &Writer) -> Result<Value, Error> {
     let writer =
         w.db.graph_writer()
@@ -822,7 +823,6 @@ async fn scrub_of(w: &Writer) -> Result<Value, Error> {
             .ok_or_else(|| internal("the graph store is not open"))?;
     let s = excise::scrub(&writer).await.map_err(fail)?;
     Ok(json!(api::ScrubAnswer {
-        vacuumed: s.vacuumed,
         wal_truncated: s.wal_truncated,
         blocked_by: blocker(s.blocked_by),
     }))
@@ -896,7 +896,6 @@ async fn excise_of(
     };
     match excise::scrub(&writer).await {
         Ok(s) => {
-            a.vacuumed = s.vacuumed;
             a.wal_truncated = s.wal_truncated;
             a.blocked_by = blocker(s.blocked_by);
         }

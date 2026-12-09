@@ -120,15 +120,6 @@ pub struct Written<R> {
     pub replayed: bool,
 }
 
-/// Work the writer thread runs between batches, outside a transaction (never a second write connection).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Maintenance {
-    /// `VACUUM`, then `wal_checkpoint(TRUNCATE)` (Task 8's `scrub`).
-    Scrub,
-    /// `wal_checkpoint(TRUNCATE)` only.
-    Checkpoint,
-}
-
 /// What kept a `TRUNCATE` checkpoint from completing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -137,10 +128,10 @@ pub enum Blocker {
     Writer,
 }
 
-/// What a [`Maintenance`] run did.
+/// What a [`WriterHandle::checkpoint`] did. A deleted cell is zeroed when it is deleted (`secure_delete=ON`), so a
+/// truncated WAL leaves no deleted text in the file or beside it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrubReport {
-    pub vacuumed: bool,
     pub wal_truncated: bool,
     pub blocked_by: Option<Blocker>,
 }
@@ -195,13 +186,19 @@ pub struct Hooks {
     pub before_commit: Option<Arc<dyn Fn(usize) + Send + Sync>>,
     /// Runs on the writer thread right after `COMMIT` returned, before any answer is sent.
     pub after_commit: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Runs on the writer thread when maintenance (`VACUUM`, the checkpoint) is about to begin, with the beat's
-    /// state as it is then.
+    /// Runs on the writer thread when a checkpoint or the start's `VACUUM` is about to begin, with the beat's state as
+    /// it is then.
     pub before_maintain: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Replaces [`VACUUM_FREE_MIN`]: the free bytes from which a start gives the space back.
+    pub vacuum_free_min: Option<u64>,
 }
 
 /// The bounded channel's size.
 const QUEUE: usize = 256;
+/// A start runs `VACUUM` when the file holds at least this many free bytes and they are a fifth of the file or more: the
+/// space goes back before the writer serves, never while it serves. Deleted text is not in the free pages: it was zeroed
+/// when it was deleted (`secure_delete=ON`).
+pub const VACUUM_FREE_MIN: u64 = 256 << 20;
 /// SQLite's busy timeout on the write connection.
 const BUSY: Duration = Duration::from_secs(5);
 /// A stored answer above this many bytes is kept as [`TRUNCATED`] (call 3).
@@ -306,6 +303,7 @@ fn spawn(
         // a panic reads as `Dead`
         let _alive = mine.guard();
         state.open();
+        state.give_back_space(&mine);
         state.serve(rx, &mine);
         // the connection closes with the state; the stop is seen only after that
         drop(state);
@@ -367,13 +365,14 @@ impl WriterHandle {
         answer.await.map_err(|_| WriteError::Closed)?
     }
 
-    /// Run M on the writer thread between batches, outside a transaction.
-    pub async fn maintain(&self, m: Maintenance) -> Result<ScrubReport, WriteError> {
+    /// `wal_checkpoint(TRUNCATE)` on the writer thread between batches, outside a transaction. Never a `VACUUM`: that
+    /// rewrites the whole file and holds every queued write ([`VACUUM_FREE_MIN`]).
+    pub async fn checkpoint(&self) -> Result<ScrubReport, WriteError> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
         let (reply, answer) = oneshot::channel();
         self.tx
-            .send(Msg::Maintain(m, reply))
+            .send(Msg::Checkpoint(reply))
             .map_err(|_| WriteError::Closed)?;
         answer.await.map_err(|_| WriteError::Closed)?
     }
@@ -407,10 +406,7 @@ enum Msg {
         /// Released when the writer thread takes the request off the channel.
         _permit: OwnedSemaphorePermit,
     },
-    Maintain(
-        Maintenance,
-        oneshot::Sender<Result<ScrubReport, WriteError>>,
-    ),
+    Checkpoint(oneshot::Sender<Result<ScrubReport, WriteError>>),
     Tick(oneshot::Sender<()>),
     Stop,
 }
@@ -565,11 +561,6 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
         .map(|s| s.to_string())
         .or_else(|| p.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "a panic without a message".into())
-}
-
-fn is_busy(e: &rusqlite::Error) -> bool {
-    matches!(e, rusqlite::Error::SqliteFailure(f, _)
-        if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
 }
 
 /// `max(now, previous at)`: a clock stepping back never reorders time.
@@ -835,8 +826,8 @@ impl State {
                     self.tick();
                     saman::delivered(reply.send(()), "urdr writer reply");
                 }
-                Msg::Maintain(m, reply) => {
-                    saman::delivered(reply.send(self.maintain(m, beat)), "urdr maintenance reply");
+                Msg::Checkpoint(reply) => {
+                    saman::delivered(reply.send(self.checkpoint(beat)), "urdr checkpoint reply");
                 }
                 Msg::Write {
                     meta,
@@ -997,15 +988,11 @@ impl State {
         }
     }
 
-    /// `VACUUM` (Scrub only), then `wal_checkpoint(TRUNCATE)`, outside any transaction.
-    fn maintain(
-        &mut self,
-        m: Maintenance,
-        beat: &saman::beat::Beat,
-    ) -> Result<ScrubReport, WriteError> {
+    /// `wal_checkpoint(TRUNCATE)`, outside any transaction.
+    fn checkpoint(&mut self, beat: &saman::beat::Beat) -> Result<ScrubReport, WriteError> {
         self.writable()?;
-        // `VACUUM` and the checkpoint take as long as the disk and the readers take: no stall, whatever their age; the
-        // serve loop sets the beat again when the thread takes its next message
+        // the checkpoint takes as long as the disk and the readers take: no stall, whatever its age; the serve loop sets
+        // the beat again when the thread takes its next message
         beat.slow(crate::thread::MAINTAIN);
         if let Some(h) = &self.hooks.before_maintain {
             h();
@@ -1013,26 +1000,43 @@ impl State {
         let Some(conn) = self.conn.as_ref() else {
             return Err(WriteError::NotReady("the store is not open".into()));
         };
-        let mut vacuumed = false;
-        let mut blocked_by = None;
-        if m == Maintenance::Scrub {
-            match conn.execute_batch("VACUUM") {
-                Ok(()) => vacuumed = true,
-                // VACUUM needs the write lock: another process's writer holds it.
-                Err(e) if is_busy(&e) => blocked_by = Some(Blocker::Writer),
-                Err(e) => return Err(e.into()),
-            }
-        }
         let busy: i64 = conn.query_row("pragma wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
         let wal_truncated = busy == 0;
-        if !wal_truncated && blocked_by.is_none() {
-            blocked_by = Some(Blocker::Readers);
-        }
         Ok(ScrubReport {
-            vacuumed,
             wal_truncated,
-            blocked_by,
+            blocked_by: (!wal_truncated).then_some(Blocker::Readers),
         })
+    }
+
+    /// The space of a file with many free pages goes back to the disk: `VACUUM`, once, at the writer's start before it
+    /// serves its first request ([`VACUUM_FREE_MIN`]); never on a serving writer, where it would hold every queued write.
+    /// A refusal (another process's writer, a full disk) leaves the file as it was and is logged: the next start asks again.
+    fn give_back_space(&mut self, beat: &saman::beat::Beat) {
+        let Some(conn) = self.conn.as_ref() else {
+            return;
+        };
+        let min = self.hooks.vacuum_free_min.unwrap_or(VACUUM_FREE_MIN);
+        let pages = |name: &str| -> i64 {
+            conn.query_row(&format!("pragma {name}"), [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        let (free, total, size) = (
+            pages("freelist_count"),
+            pages("page_count"),
+            pages("page_size"),
+        );
+        let free_bytes = u64::try_from(free.saturating_mul(size)).unwrap_or(0);
+        if free_bytes == 0 || free_bytes < min || free.saturating_mul(5) < total {
+            return;
+        }
+        beat.slow(crate::thread::MAINTAIN);
+        if let Some(h) = &self.hooks.before_maintain {
+            h();
+        }
+        match conn.execute_batch("VACUUM") {
+            Ok(()) => tracing::info!("the store gave back {free_bytes} free bytes at its start"),
+            Err(e) => tracing::warn!("the start's VACUUM did not run: {e}"),
+        }
     }
 }
 
@@ -1244,7 +1248,7 @@ pub(crate) mod tests {
             h.write(meta(), put(1)).await.unwrap();
             let run = saman::spawn("urdr-test", {
                 let h = h.clone();
-                async move { h.maintain(Maintenance::Scrub).await }
+                async move { h.checkpoint().await }
             });
             reached(held).await;
             let now = w.beat().now();
@@ -1774,35 +1778,119 @@ pub(crate) mod tests {
             reached(at_commit).await;
             let scrub = saman::spawn("urdr-test", {
                 let h = h.clone();
-                async move { h.maintain(Maintenance::Scrub).await }
+                async move { h.checkpoint().await }
             });
             settle().await;
             assert!(!scrub.is_finished(), "maintenance waits for the open batch");
             release.send(()).unwrap();
             first.await.unwrap().unwrap();
-            // VACUUM fails inside a transaction: vacuumed means it ran between batches.
+            // a TRUNCATE checkpoint fails inside a transaction: truncated means it ran between batches
             assert_eq!(
                 scrub.await.unwrap().unwrap(),
                 ScrubReport {
-                    vacuumed: true,
                     wal_truncated: true,
                     blocked_by: None
                 }
             );
             assert_eq!(values(&path), vec![0]);
-            // A checkpoint alone vacuums nothing. (A reader blocking TRUNCATE is Task 8's
-            // `a_reader_blocks_truncate_and_the_report_says_so`: it waits out the 5 s busy timeout.)
+            // (A reader blocking TRUNCATE is Task 8's `a_reader_blocks_truncate_and_the_report_says_so`: it waits out the
+            // 5 s busy timeout.)
             h.write(meta(), put(1)).await.unwrap();
             assert_eq!(
-                h.maintain(Maintenance::Checkpoint).await.unwrap(),
+                h.checkpoint().await.unwrap(),
                 ScrubReport {
-                    vacuumed: false,
                     wal_truncated: true,
                     blocked_by: None
                 }
             );
             assert_eq!(values(&path), vec![0, 1]);
             stop(w).await;
+        })
+    }
+
+    /// `ROWS` rows into `t` in one request.
+    fn fill(
+        rows: i64,
+    ) -> impl for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<i64, WriteError> + Send + 'static {
+        move |tx: &mut Tx<'_>| {
+            tx.sql().execute(
+                "with recursive c(x) as (select 1 union all select x + 1 from c where x < ?1) \
+                 insert into t (v, tx) select x, 0 from c",
+                params![rows],
+            )?;
+            Ok(rows)
+        }
+    }
+
+    fn drop_all()
+    -> impl for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<i64, WriteError> + Send + 'static {
+        |tx: &mut Tx<'_>| {
+            tx.sql().execute("delete from t", [])?;
+            Ok(0)
+        }
+    }
+
+    /// A file whose rows were all deleted: many free pages. Its writer is stopped. The file's size and free pages.
+    async fn file_with_free_pages(dir: &tempfile::TempDir) -> (PathBuf, u64, i64) {
+        let (w, h, path) = spawn_at(dir, opts(256, 5), Hooks::default());
+        h.write(meta(), fill(200_000)).await.unwrap();
+        h.write(meta(), drop_all()).await.unwrap();
+        assert_eq!(h.checkpoint().await.unwrap().blocked_by, None);
+        stop(w).await;
+        let size = std::fs::metadata(&path).unwrap().len();
+        (path.clone(), size, count(&path, "pragma freelist_count"))
+    }
+
+    /// A scrub (a checkpoint) on a serving writer never runs `VACUUM`: the file keeps its size and its free pages.
+    #[test]
+    fn a_checkpoint_on_a_serving_writer_never_vacuums() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (w, h, path) = spawn_at(&dir, opts(256, 5), Hooks::default());
+            h.write(meta(), fill(200_000)).await.unwrap();
+            h.checkpoint().await.unwrap();
+            let big = std::fs::metadata(&path).unwrap().len();
+            h.write(meta(), drop_all()).await.unwrap();
+            h.checkpoint().await.unwrap();
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().len(),
+                big,
+                "the file did not shrink: no VACUUM ran"
+            );
+            assert!(count(&path, "pragma freelist_count") > 0);
+            stop(w).await;
+        })
+    }
+
+    /// A start gives the space of a file with many free pages back, before the writer serves.
+    #[test]
+    fn a_start_gives_back_the_space_of_many_free_pages() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, big, free) = file_with_free_pages(&dir).await;
+            assert!(free > 0);
+            let hooks = Hooks {
+                vacuum_free_min: Some(64 << 10),
+                ..Hooks::default()
+            };
+            let (w, _h, _) = spawn_at(&dir, opts(256, 5), hooks);
+            // the stop is queued behind the thread's start, and joined: the start's work is done when it returns
+            stop(w).await;
+            assert_eq!(count(&path, "pragma freelist_count"), 0);
+            assert!(std::fs::metadata(&path).unwrap().len() < big);
+        })
+    }
+
+    /// A file with few free pages is left as it is at the start.
+    #[test]
+    fn a_start_leaves_a_file_with_few_free_pages() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, big, free) = file_with_free_pages(&dir).await;
+            let (w, _h, _) = spawn_at(&dir, opts(256, 5), Hooks::default());
+            stop(w).await;
+            assert_eq!(count(&path, "pragma freelist_count"), free);
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), big);
         })
     }
 
@@ -1828,10 +1916,7 @@ pub(crate) mod tests {
                 h.tick().await;
             }
             assert_eq!(calls.load(Ordering::SeqCst), 1, "Failed is never re-tried");
-            assert!(matches!(
-                h.maintain(Maintenance::Checkpoint).await,
-                Err(WriteError::NotReady(_))
-            ));
+            assert!(matches!(h.checkpoint().await, Err(WriteError::NotReady(_))));
             let st = h.status();
             assert!(!st.open);
             assert_eq!(
@@ -1926,10 +2011,7 @@ pub(crate) mod tests {
             let (w, h, _path) = spawn_at(&dir, opts(256, 1), Hooks::default());
             stop(w).await;
             assert_eq!(h.write(meta(), put(1)).await, Err(WriteError::Closed));
-            assert_eq!(
-                h.maintain(Maintenance::Checkpoint).await,
-                Err(WriteError::Closed)
-            );
+            assert_eq!(h.checkpoint().await, Err(WriteError::Closed));
         })
     }
 

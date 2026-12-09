@@ -1076,11 +1076,7 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
             }
         }
         Sub::Scrub => {
-            out.push_str(&format!(
-                "vacuumed: {}, WAL truncated: {}\n",
-                a["vacuumed"] == true,
-                a["wal_truncated"] == true
-            ));
+            out.push_str(&format!("WAL truncated: {}\n", a["wal_truncated"] == true));
             if let Some(w) = wal_line(a) {
                 ok = false;
                 out.push_str(&format!("{w}\n"));
@@ -1744,7 +1740,7 @@ mod tests {
                 transcripts: false,
                 yes: true,
             },
-            &json!({"tx": 9, "entities": 1, "versions": 3, "txs_blanked": 2, "blanked": 0, "vacuumed": true,
+            &json!({"tx": 9, "entities": 1, "versions": 3, "txs_blanked": 2, "blanked": 0,
                     "wal_truncated": false, "blocked_by": "readers", "backups_holding": ["/d/backup/work-1.db"]}),
         );
         assert!(ok);

@@ -69,9 +69,12 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
   - The same key twice in one batch writes once: the second finds the first's row in the same transaction.
   - Without a key, `tx.req` and `tx.answer` stay null: a key nobody can repeat would protect nothing.
   - The unique index `tx_req (actor, req)` is the second guard.
-- **Maintenance** (`maintain(Scrub | Checkpoint)`) runs on the writer thread between batches, outside any
-  transaction: `Scrub` is `VACUUM` then `wal_checkpoint(TRUNCATE)`, `Checkpoint` the checkpoint only. The report
-  says whether the WAL was truncated and, if not, whether readers or another writer kept it.
+- **Maintenance** (`checkpoint()`) runs on the writer thread between batches, outside any transaction:
+  `wal_checkpoint(TRUNCATE)`. The report says whether the WAL was truncated and, if not, that readers kept it. The
+  serving writer never runs `VACUUM`: it rewrites the whole file and holds every queued write. Deleted text does not
+  need it (`secure_delete=ON` zeroes a cell when it is deleted). A start gives free space back instead: when the file
+  holds at least `VACUUM_FREE_MIN` free bytes (256 MiB) and they are a fifth of the file or more, the writer runs
+  `VACUUM` once before it takes its first request (the beat reads `slow` meanwhile).
 - **Tests** reach the thread through `Writer::spawn_with_hooks` (`test-hooks`): a clock, and hooks right before and
   right after `COMMIT`. `writer::crash::kill_between_commit_and_answer` re-runs the test binary as a child that is
   `SIGKILL`ed between `COMMIT` and its answer; the parent's repeat of the same key gets the first answer and writes
@@ -300,7 +303,7 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
   500 `link_stat` rows of retired `session` entities that point at a `file` fold into a `<kind>_total` row whose
   `src` and `dst` are both the file. Other origins and kinds are never read for deletion. A batch with nothing to do
   writes nothing, not even a `tx`. `dry_run` counts on a pool connection.
-- **`graph/scrub`** is `Maintenance::Scrub` on its own (what an excise ends with).
+- **`graph/scrub`** is the writer's `checkpoint()` on its own (what an excise ends with).
 
 **The backups on the disk register.** The hub's `records` source (`R/records/disk.rs`) reports each nightly
 `<data>/backup/work-YYYYMMDD.db` as a `store-backup` item and each records backup
@@ -366,9 +369,10 @@ own daily and weekly copies; the register only removes what is old and unneeded 
 - **`ExciseReport { tx, entities, versions, txs_blanked, blanked }`**, plus `needles` (in memory only, never
   serialized): every value removed of at least 12 bytes (`MIN_NEEDLE`; shorter ones would match unrelated text), as
   stored and JSON-escaped, and the blanked notes.
-- **`scrub(writer)`** is the writer's `maintain(Scrub)` (see "The writer"), run after the excise's commit, never on a
-  second connection: `secure_delete` has zeroed the cells, `VACUUM` rewrites the file without the free pages and
-  FTS5's old segments, and `wal_checkpoint(TRUNCATE)` empties the WAL. A reader's open transaction keeps the WAL
+- **`scrub(writer)`** is the writer's `checkpoint()` (see "The writer"), run after the excise's commit, never on a
+  second connection: `secure_delete` has zeroed the cells (and the excise's `optimize` rewrote FTS5's old segments, so
+  their old pages are zeroed too), and `wal_checkpoint(TRUNCATE)` empties the WAL. No `VACUUM`: the excised text is not
+  in the free pages, and the space goes back at the next start. A reader's open transaction keeps the WAL
   (`wal_truncated: false`, `blocked_by: "readers"`, after the 5 s busy timeout); `scrub` can be run again once
   the readers are gone.
 - **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (the dated
@@ -900,7 +904,7 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   settles proposed txs the same way (`hist::settle_proposed`). Both are the user's (as scrub, compact, excise,
   grants and import are).
 - **`graph/excise {target: tx | id, fields?, reason, rotate_backups?, transcripts?}`** → the excise report, the
-  scrub's (`vacuumed`, `wal_truncated`, `blocked_by`), and the copies outside `work.db` that hold an excised value:
+  scrub's (`wal_truncated`, `blocked_by`), and the copies outside `work.db` that hold an excised value:
   `backups_holding` (or `backups_removed` with `rotate_backups`) and `transcripts_holding` (or `transcripts_redacted`:
   the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). Exports are listed with the backups, not
   made again.
