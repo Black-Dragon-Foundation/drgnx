@@ -857,7 +857,11 @@ impl Queue {
                         job,
                         eff,
                         &exp,
-                        (&running, st.last_local_start, now),
+                        crate::runners::local::MachineNow {
+                            running: &running,
+                            last: st.last_local_start,
+                            now,
+                        },
                         Some(&basis),
                     ) {
                         Ok(g) => break Placed::Here(g, e),
@@ -888,8 +892,13 @@ impl Queue {
             Placed::Wait(_) => None,
         };
         let placed_why = chosen.map(|on| {
-            let learned = &st.learned;
-            why_placed(job, &place, &all, &ctx, learned, &warmth, on, &dropped)
+            let survey = Survey {
+                cands: &all,
+                ctx: &ctx,
+                learned: &st.learned,
+                warmth: &warmth,
+            };
+            why_placed(job, &place, &survey, on, &dropped)
         });
         // the head is placed: nothing is held for it any more
         if !matches!(placed, Placed::Wait(_))
@@ -1140,23 +1149,32 @@ struct Offer<'a> {
     warm: bool,
 }
 
-/// Where a placement put a job: here with its grant, or on a runner, each with the time it is expected to take there
-/// (and on a runner whether the start is warm); or not yet, and why.
+/// What a placement looked at: the candidate machines CANDS, its context, what it learned of jobs' times, and each
+/// candidate's warmth.
+struct Survey<'a> {
+    cands: &'a [Candidate],
+    ctx: &'a PlaceCtx,
+    learned: &'a Learned,
+    warmth: &'a dyn Fn(&Candidate) -> Option<Warmth>,
+}
+
 /// Why JOB (placed as PLACE says) went to CHOSEN and not elsewhere, in words: "pinned by you" (or "pinned by its
-/// starter") when its machine was named. Otherwise CHOSEN's estimate first, then each other machine of CANDS: why it
-/// was passed over (DROPPED: held for the head or refused by admission; else its filter's refusal), or its estimate
-/// ("r1: about 4 min, warm cache; local: every job slot of the machine is in use").
-#[allow(clippy::too_many_arguments)]
+/// starter") when its machine was named. Otherwise CHOSEN's estimate first, then each other machine of the survey's
+/// CANDS: why it was passed over (DROPPED: held for the head or refused by admission; else its filter's refusal), or
+/// its estimate ("r1: about 4 min, warm cache; local: every job slot of the machine is in use").
 fn why_placed(
     job: &Job,
     place: &Placement,
-    cands: &[Candidate],
-    ctx: &PlaceCtx,
-    learned: &Learned,
-    warmth: &dyn Fn(&Candidate) -> Option<Warmth>,
+    s: &Survey<'_>,
     chosen: &str,
     dropped: &[(String, String)],
 ) -> String {
+    let Survey {
+        cands,
+        ctx,
+        learned,
+        warmth,
+    } = *s;
     if place.machine != Machine::Auto {
         return if place.by_user {
             "pinned by you"
@@ -1197,6 +1215,8 @@ fn why_placed(
     parts.join("; ")
 }
 
+/// Where a placement put a job: here with its grant, or on a runner, each with the time it is expected to take there
+/// (and on a runner whether the start is warm); or not yet, and why.
 enum Placed {
     Here(forseti::Grant, f64),
     There(String, f64, bool),

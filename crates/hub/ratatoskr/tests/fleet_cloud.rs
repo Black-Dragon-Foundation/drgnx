@@ -462,7 +462,7 @@ mod cloud {
     use super::*;
     use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
     use ratatoskr::runners::cloud::CloudError;
-    use ratatoskr::runners::cloud::meter::{CapState, Meter, Rates, needs_login_text};
+    use ratatoskr::runners::cloud::meter::{CapState, Meter, Rates, StartCost, needs_login_text};
     use ratatoskr::runners::cloud::sweep::{Bounds, Ended, Pass, Sweeper};
     use ratatoskr::runners::link::{LinkEvent, Session};
     use ratatoskr::runners::local::{Admission, LocalRunner};
@@ -851,8 +851,14 @@ mod cloud {
                         panic!("a start with expired credentials must ask for a login: {other:?}")
                     }
                 };
+                let small = StartCost {
+                    size: "m7g.large",
+                    price_h: 0.1,
+                    busy_s: 600,
+                    idle_s: 900,
+                };
                 let card = Meter::new(Rates::default(), 0.0)
-                    .gate(now(), 50.0, "m7g.large", 0.1, 600, 900, &[], Some(&cmd))
+                    .gate(now(), 50.0, small, &[], Some(&cmd))
                     .expect_err("the gate refuses every start while the credentials need a login");
                 assert_eq!(card.message(), needs_login_text(&cmd));
                 assert!(

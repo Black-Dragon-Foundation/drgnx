@@ -133,6 +133,14 @@ pub fn needs_login_text(cmd: &str) -> String {
     format!("Run `{cmd}`, then Runners: Retry Cloud")
 }
 
+/// A start [`Meter::gate`] weighs: a SIZE at PRICE_H, busy for BUSY_S and then idle for IDLE_S.
+pub struct StartCost<'a> {
+    pub size: &'a str,
+    pub price_h: f64,
+    pub busy_s: u64,
+    pub idle_s: u64,
+}
+
 impl Meter {
     /// A month's meter with RATES, its records so far adding up to MONTH_SPENT.
     pub fn new(rates: Rates, month_spent: f64) -> Meter {
@@ -255,20 +263,22 @@ impl Meter {
         Some(rec)
     }
 
-    /// Whether a start may go ahead: a SIZE at PRICE_H, busy for BUSY_S and then idle for IDLE_S, with RUNNING's
-    /// machines going on until their idle stops; never with NEEDS_LOGIN (the command the card names).
-    #[allow(clippy::too_many_arguments)]
+    /// Whether start S may go ahead under CAP, with RUNNING's machines going on until their idle stops; never with
+    /// NEEDS_LOGIN (the command the card names).
     pub fn gate(
         &self,
         now: u64,
         cap: f64,
-        size: &str,
-        price_h: f64,
-        busy_s: u64,
-        idle_s: u64,
+        s: StartCost<'_>,
         running: &[RunningCost],
         needs_login: Option<&str>,
     ) -> villa::Result<()> {
+        let StartCost {
+            size,
+            price_h,
+            busy_s,
+            idle_s,
+        } = s;
         if let Some(cmd) = needs_login {
             return Err(villa::Error::unavailable(needs_login_text(cmd)));
         }
@@ -343,19 +353,29 @@ mod tests {
         }
     }
 
+    /// A start of SIZE at PRICE_H, busy for BUSY_S, then idle for 15 min.
+    fn start(size: &str, price_h: f64, busy_s: u64) -> StartCost<'_> {
+        StartCost {
+            size,
+            price_h,
+            busy_s,
+            idle_s: 900,
+        }
+    }
+
     // [D] pure
     #[test]
     fn the_reason_text_is_the_designs() {
         let m = Meter::new(NO_EXTRAS, 41.0);
         // $15/h for 25 min busy and 15 min idle is $10 more: past $50
         assert_eq!(
-            m.gate(0, 50.0, "c7a.4xlarge", 15.0, 1500, 900, &[], None),
+            m.gate(0, 50.0, start("c7a.4xlarge", 15.0, 1500), &[], None),
             Err(villa::Error::invalid(
                 "cloud cap: $41 of $50 used; a c7a.4xlarge for ~40 min would pass it"
             ))
         );
         assert_eq!(
-            m.gate(0, 50.0, "c7a.4xlarge", 1.2, 1500, 900, &[], None),
+            m.gate(0, 50.0, start("c7a.4xlarge", 1.2, 1500), &[], None),
             Ok(())
         );
         // what already runs until its idle stop counts too
@@ -364,13 +384,13 @@ mod tests {
             remaining_s: 3600,
         }];
         assert!(
-            m.gate(0, 50.0, "c7a.4xlarge", 1.2, 1500, 900, &running, None)
+            m.gate(0, 50.0, start("c7a.4xlarge", 1.2, 1500), &running, None)
                 .is_err()
         );
         // at the cap: no new cloud work
         let at = Meter::new(NO_EXTRAS, 50.0);
         assert_eq!(
-            at.gate(0, 50.0, "m7g.large", 0.01, 60, 900, &[], None),
+            at.gate(0, 50.0, start("m7g.large", 0.01, 60), &[], None),
             Err(villa::Error::invalid(
                 "cloud cap: $50 of $50 used; no new cloud work"
             ))
@@ -378,7 +398,7 @@ mod tests {
         // small sums in cents
         let low = Meter::new(NO_EXTRAS, 3.1);
         assert_eq!(
-            low.gate(0, 3.5, "m7g.large", 1.0, 1500, 900, &[], None),
+            low.gate(0, 3.5, start("m7g.large", 1.0, 1500), &[], None),
             Err(villa::Error::invalid(
                 "cloud cap: $3.10 of $3.50 used; a m7g.large for ~40 min would pass it"
             ))
@@ -388,10 +408,7 @@ mod tests {
             m.gate(
                 0,
                 50.0,
-                "m7g.large",
-                0.01,
-                60,
-                900,
+                start("m7g.large", 0.01, 60),
                 &[],
                 Some("aws sso login")
             ),

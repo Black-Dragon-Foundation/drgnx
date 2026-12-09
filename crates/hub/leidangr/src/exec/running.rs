@@ -153,23 +153,23 @@ impl Inner {
                 .px_dir
                 .clone()
                 .ok_or_else(|| setup("the relay's binaries were not found next to the hub"))?;
-            let (mut jn, job_net) = net::prepare_net(
-                id,
-                &shell,
-                &podman,
-                &px_dir,
-                &owner,
-                n,
-                &caps.net_hosts,
-                &caps.pins,
-                &reference,
-                &dir.join("log"),
-                net::job_web(self.hooks.nevers.as_ref()).await,
-                keyed.map(|k| {
+            let at = net::RelayHost {
+                shell: &shell,
+                podman: &podman,
+                px_dir: &px_dir,
+                owner_tag: &owner,
+            };
+            let grant = net::RelayGrant {
+                net: n,
+                hosts: &caps.net_hosts,
+                pins: &caps.pins,
+                web: net::job_web(self.hooks.nevers.as_ref()).await,
+                keys: keyed.map(|k| {
                     Arc::new(keys::Source(k.keys.clone())) as Arc<dyn ferja::owner::KeySource>
                 }),
-            )
-            .await?;
+            };
+            let (mut jn, job_net) =
+                net::prepare_net(id, at, grant, &reference, &dir.join("log")).await?;
             caps.proxy = Some(job_net);
             // a session's job asks for a host port on a card; the session's grants apply live
             if let (Some(_), Starter::Session(sid), Some(cards), Some(events)) =

@@ -504,13 +504,15 @@ impl Queue {
                     job,
                     error: verdict,
                 };
-                self.end_for_input(b, st, q, m, &i.view.name, why, now, out);
+                let name = &i.view.name;
+                self.end_for_input(b, st, q, Unmade { m, name, why }, now, out);
                 return vec![];
             }
             match c {
                 Cost::Ready => continue,
                 Cost::Never(u) if matches!(q.phase, Phase::Held(_)) => {
-                    self.end_for_input(b, st, q, m, &i.view.name, u, now, out);
+                    let (name, why) = (&i.view.name, u);
+                    self.end_for_input(b, st, q, Unmade { m, name, why }, now, out);
                     return vec![];
                 }
                 Cost::Never(_) => {}
@@ -521,20 +523,18 @@ impl Queue {
         waits
     }
 
-    /// Held consumer Q's input NAME can't be made on M (WHY): it is placed again and refused there, which ends it when no
-    /// other machine may take it.
-    #[allow(clippy::too_many_arguments)]
+    /// Held consumer Q's input U can't be made: it is placed again and refused there, which ends it when no other machine
+    /// may take it.
     fn end_for_input(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
         q: &QJob,
-        m: &str,
-        name: &str,
-        why: Unreach,
+        u: Unmade<'_>,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
+        let Unmade { m, name, why } = u;
         let class = unreach_class(&why);
         let each = vec![refusal(
             m,
@@ -1112,6 +1112,13 @@ impl Queue {
             }
         }
     }
+}
+
+/// Input NAME that can't be made on machine M, and WHY: what [`Queue::end_for_input`] ends a held consumer for.
+struct Unmade<'a> {
+    m: &'a str,
+    name: &'a str,
+    why: Unreach,
 }
 
 /// Copy K and the way W that makes it (a build, a copy from another machine, a wait on a source): what

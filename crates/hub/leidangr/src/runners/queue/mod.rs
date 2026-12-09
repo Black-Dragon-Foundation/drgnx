@@ -1882,7 +1882,13 @@ impl Queue {
             }
         }
         let link = |f: Frame| rr.session.send(f);
-        let out = keys::send(&link, &runner, rr.r.trust, &[], &r, &want, &self.keys, now);
+        let to = keys::KeysTo {
+            link: &link,
+            runner: &runner,
+            trust: rr.r.trust,
+            allowed: &[],
+        };
+        let out = keys::send(to, &r, &want, &self.keys, now);
         if let Some(why) = out.refused {
             tracing::warn!("runners: {job}: {why}");
         }

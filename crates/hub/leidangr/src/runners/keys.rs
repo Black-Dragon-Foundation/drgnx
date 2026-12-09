@@ -209,20 +209,23 @@ pub struct Sent {
     pub refused: Option<String>,
 }
 
-/// Sends the started attempt R the job keys NAMES through LINK (one `key` frame each), to RUNNER of TRUST whose list
-/// is ALLOWED, only where [`trust_ok`]; each one sent is recorded as `key_sent` at NOW. Keys the hub doesn't hold are
-/// asked for.
-#[allow(clippy::too_many_arguments)]
-pub fn send(
-    link: &dyn Fn(Frame) -> bool,
-    runner: &str,
-    trust: RunnerTrust,
-    allowed: &[String],
-    r: &JobRef,
-    names: &[String],
-    keys: &Keys,
-    now: u64,
-) -> Sent {
+/// The runner keys go to: RUNNER of TRUST whose list is ALLOWED, reached through LINK.
+pub struct KeysTo<'a> {
+    pub link: &'a dyn Fn(Frame) -> bool,
+    pub runner: &'a str,
+    pub trust: RunnerTrust,
+    pub allowed: &'a [String],
+}
+
+/// Sends the started attempt R the job keys NAMES through the link of TO (one `key` frame each), only where
+/// [`trust_ok`]; each one sent is recorded as `key_sent` at NOW. Keys the hub doesn't hold are asked for.
+pub fn send(to: KeysTo<'_>, r: &JobRef, names: &[String], keys: &Keys, now: u64) -> Sent {
+    let KeysTo {
+        link,
+        runner,
+        trust,
+        allowed,
+    } = to;
     let mut out = Sent::default();
     if !trust_ok(names, trust, allowed) {
         out.refused = Some(format!(
@@ -362,11 +365,21 @@ mod tests {
             frames.borrow_mut().push(f);
             true
         };
+        fn to<'a>(
+            link: &'a dyn Fn(Frame) -> bool,
+            runner: &'a str,
+            trust: RunnerTrust,
+            allowed: &'a [String],
+        ) -> KeysTo<'a> {
+            KeysTo {
+                link,
+                runner,
+                trust,
+                allowed,
+            }
+        }
         let s = send(
-            &link,
-            "desk",
-            RunnerTrust::Mine,
-            &[],
+            to(&link, "desk", RunnerTrust::Mine, &[]),
             &r,
             &names(&["A", "B", "C"]),
             &keys,
@@ -409,10 +422,7 @@ mod tests {
             (RunnerTrust::MyCloud, names(&["B"])),
         ] {
             let s = send(
-                &link,
-                "other",
-                trust,
-                &allowed,
+                to(&link, "other", trust, &allowed),
                 &r,
                 &names(&["A"]),
                 &keys,
@@ -423,11 +433,9 @@ mod tests {
         assert!(frames.borrow().is_empty(), "no key frame went");
         assert_eq!(keys.audit(None, None).len(), 2, "and nothing was recorded");
         // my-cloud with the key on its list gets it
+        let mine = names(&["A"]);
         let s = send(
-            &link,
-            "cloud",
-            RunnerTrust::MyCloud,
-            &names(&["A"]),
+            to(&link, "cloud", RunnerTrust::MyCloud, &mine),
             &r,
             &names(&["A"]),
             &keys,

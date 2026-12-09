@@ -206,6 +206,14 @@ pub struct LocalRunner {
     released: std::sync::Mutex<Vec<String>>,
 }
 
+/// This machine's jobs at NOW, as admission reads them: the RUNNING ones, the last started at LAST.
+#[derive(Clone, Copy)]
+pub struct MachineNow<'a> {
+    pub running: &'a [RunningJob],
+    pub last: LastStart,
+    pub now: u64,
+}
+
 impl LocalRunner {
     /// Job ID starts here on M under LIMITS: when that is on battery, because `battery_ok` allows it, the run is
     /// flagged ([`LocalRunner::ran_on_battery`]; its record and `jobs why` say so).
@@ -443,20 +451,21 @@ impl LocalRunner {
         last: LastStart,
         now: u64,
     ) -> Result<Grant, WaitReason> {
-        self.admit_with(job, eff, exp, (running, last, now), None)
+        let at = MachineNow { running, last, now };
+        self.admit_with(job, eff, exp, at, None)
     }
 
-    /// [`LocalRunner::admit`] with what the hub knows of the job's key (BASIS; none: no history); AT is the running
-    /// jobs, their last start and the time.
+    /// [`LocalRunner::admit`] with what the hub knows of the job's key (BASIS; none: no history), the machine as AT
+    /// says.
     pub fn admit_with(
         &self,
         job: &Job,
         eff: Priority,
         exp: &Expected,
-        at: (&[RunningJob], LastStart, u64),
+        at: MachineNow<'_>,
         basis: Option<&forseti::Basis>,
     ) -> Result<Grant, WaitReason> {
-        let (running, last, now) = at;
+        let MachineNow { running, last, now } = at;
         if let Admission::Fixed(n) = self.admission {
             return admit_on_with(
                 job,
@@ -469,7 +478,7 @@ impl LocalRunner {
         }
         #[cfg(target_os = "linux")]
         if let Some(p) = &self.probe {
-            match self.live(p, job, eff, exp, running, last, now, basis) {
+            match self.live(p, job, eff, exp, at, basis) {
                 Ok(r) => {
                     self.degraded.store(false, Ordering::Relaxed);
                     return r;
@@ -507,18 +516,16 @@ impl LocalRunner {
 
     /// Admission on the live machine, and the job's reservation once admitted, under the admission lock.
     #[cfg(target_os = "linux")]
-    #[allow(clippy::too_many_arguments)]
     fn live(
         &self,
         p: &sleipnir::linux::probe::Probe,
         job: &Job,
         eff: Priority,
         exp: &Expected,
-        running: &[RunningJob],
-        last: LastStart,
-        now: u64,
+        at: MachineNow<'_>,
         basis: Option<&forseti::Basis>,
     ) -> std::io::Result<Result<Grant, WaitReason>> {
+        let MachineNow { running, last, now } = at;
         let cores = p.cpus_usable().map(|c| c.len() as u32).unwrap_or(1);
         let reservations = p.reservations();
         reservations.with_admit_lock(|| {

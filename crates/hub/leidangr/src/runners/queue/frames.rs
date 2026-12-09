@@ -661,7 +661,12 @@ impl Queue {
                 refs,
             } => {
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
-                    self.sync_need(b, st, runner, &r, &blobs, commit, &refs, now);
+                    let ask = SyncAsk {
+                        blobs: &blobs,
+                        commit,
+                        refs: &refs,
+                    };
+                    self.sync_need(b, st, runner, &r, ask, now);
                 }
                 return;
             }
@@ -1606,20 +1611,22 @@ impl Queue {
         }
     }
 
-    /// RUNNER's answer for attempt R: it lacks the commit (an origin fetch, or a bundle), or these BLOBS of the
+    /// RUNNER's answer ASK for attempt R: it lacks the commit (an origin fetch, or a bundle), or these BLOBS of the
     /// overlay (sent, then asked again), or nothing (the attempt starts). Its mirror holds REFS.
-    #[allow(clippy::too_many_arguments)]
     fn sync_need(
         &self,
         b2: &saman::Blocking,
         st: &mut Core,
         runner: &str,
         r: &JobRef,
-        blobs: &[Sha256],
-        commit: bool,
-        refs: &[String],
+        ask: SyncAsk<'_>,
         now: u64,
     ) {
+        let SyncAsk {
+            blobs,
+            commit,
+            refs,
+        } = ask;
         let Some(f) = st.frozen_of(&r.job) else {
             return;
         };
@@ -2162,6 +2169,14 @@ impl Queue {
             }
         }
     }
+}
+
+/// What a runner's `sync_need` frame says it lacks: these BLOBS of the overlay, the COMMIT or not; its mirror holds
+/// REFS. What [`Queue::sync_need`] answers.
+struct SyncAsk<'a> {
+    blobs: &'a [Sha256],
+    commit: bool,
+    refs: &'a [String],
 }
 
 /// A requeue of JOB's attempt N, whose SUITE reads rows, for WHY: what [`Queue::requeued_with_rows`] records.

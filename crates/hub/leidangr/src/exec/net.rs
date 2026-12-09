@@ -219,27 +219,50 @@ impl JobNetwork {
     }
 }
 
+/// Where a job's relay runs: the SHELL environment, PODMAN, the relay's binaries in PX_DIR and the OWNER_TAG of its
+/// containers.
+pub struct RelayHost<'a> {
+    pub shell: &'a ShellEnv,
+    pub podman: &'a Path,
+    pub px_dir: &'a Path,
+    pub owner_tag: &'a str,
+}
+
+/// What a job's relay lets through: NET's allow-list under HOSTS, the pins PINS, the job's WEB state and its KEYS.
+pub struct RelayGrant<'a> {
+    pub net: Option<NetCell>,
+    pub hosts: &'a [(String, Vec<String>)],
+    pub pins: &'a [(String, IpAddr)],
+    pub web: std::sync::Arc<gleipnir::net::proxy::WebState>,
+    pub keys: Option<std::sync::Arc<dyn owner::KeySource>>,
+}
+
 /// Starts job ID's relay before the job (design §5.2, under Q8): the sidecar's image, then the sidecar **joined with**
 /// the host checks (`check_limits`, `net_ready`) and the job's image REFERENCE, then the sidecar's `READY`, then the
-/// proxy on its streams with NET's allow-list under HOSTS and the pins PINS.  The sidecar's relay lines go to LOG (the
-/// job's log).  Answers the relay and what the job's argv needs of it; a check that fails refuses the job with §6's
-/// text, and nothing is left running.
-#[allow(clippy::too_many_arguments)]
+/// proxy on its streams with the grant's allow-list and pins.  The sidecar's relay lines go to LOG (the job's log).
+/// Answers the relay and what the job's argv needs of it; a check that fails refuses the job with §6's text, and
+/// nothing is left running.
 pub async fn prepare_net(
     id: &str,
-    shell: &ShellEnv,
-    podman: &Path,
-    px_dir: &Path,
-    owner_tag: &str,
-    net: Option<NetCell>,
-    hosts: &[(String, Vec<String>)],
-    pins: &[(String, IpAddr)],
+    at: RelayHost<'_>,
+    grant: RelayGrant<'_>,
     reference: &str,
     log: &Path,
-    web: std::sync::Arc<gleipnir::net::proxy::WebState>,
-    keys: Option<std::sync::Arc<dyn owner::KeySource>>,
 ) -> Result<(JobNetwork, container::JobNet), Refusal> {
     use gleipnir::net::{host, proxy};
+    let RelayHost {
+        shell,
+        podman,
+        px_dir,
+        owner_tag,
+    } = at;
+    let RelayGrant {
+        net,
+        hosts,
+        pins,
+        web,
+        keys,
+    } = grant;
     let allow = net
         .map(|n| crate::sandbox::allowed_hosts(n, hosts))
         .unwrap_or_default()

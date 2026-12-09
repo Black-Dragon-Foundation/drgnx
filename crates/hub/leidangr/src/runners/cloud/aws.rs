@@ -189,10 +189,12 @@ impl Aws {
             url,
             &headers,
             &body,
-            &creds,
-            region,
-            service,
-            crate::clock::wall(),
+            SignAs {
+                creds: &creds,
+                region,
+                service,
+                time: crate::clock::wall(),
+            },
         )?;
         let mut req = http::Request::post(uri);
         for (k, v) in headers.iter() {
@@ -662,19 +664,29 @@ pub(super) fn iso(t: SystemTime) -> String {
     )
 }
 
+/// Who signs a request, and as what: CREDS, as SERVICE in REGION at TIME.
+pub struct SignAs<'a> {
+    pub creds: &'a AwsCredentials,
+    pub region: &'a str,
+    pub service: &'a str,
+    pub time: SystemTime,
+}
+
 /// The SigV4 headers (`authorization`, `x-amz-date`, `x-amz-security-token`) for a request: METHOD on URL with
-/// HEADERS (which must include `host`) and BODY, as SERVICE in REGION at TIME.
-#[allow(clippy::too_many_arguments)]
+/// HEADERS (which must include `host`) and BODY, signed as WHO says.
 pub fn sign(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
     body: &[u8],
-    creds: &AwsCredentials,
-    region: &str,
-    service: &str,
-    time: SystemTime,
+    who: SignAs<'_>,
 ) -> Result<Vec<(&'static str, String)>, CloudError> {
+    let SignAs {
+        creds,
+        region,
+        service,
+        time,
+    } = who;
     let identity = aws_credential_types::Credentials::new(
         creds.access_key_id.expose_secret(),
         creds.secret_access_key.expose_secret(),
@@ -1031,10 +1043,12 @@ pub(super) mod tests {
             "https://example.amazonaws.com/",
             &[("host", "example.amazonaws.com")],
             b"",
-            &example_creds(),
-            "us-east-1",
-            "service",
-            t,
+            SignAs {
+                creds: &example_creds(),
+                region: "us-east-1",
+                service: "service",
+                time: t,
+            },
         )
         .unwrap();
         let get = |n: &str| h.iter().find(|(k, _)| *k == n).map(|(_, v)| v.as_str());
