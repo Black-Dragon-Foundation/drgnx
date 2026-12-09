@@ -22,6 +22,9 @@ use super::types::Types;
 /// How long one formula's Luau may run: the thread's CPU time, as it bounds CPU work, never a wait.
 pub(crate) const BUDGET: Duration = Duration::from_millis(8);
 
+/// How many proxies are made before the first sweep of the slots; a sweep sets the next at twice the proxies alive.
+const SWEEP_FROM: usize = 256;
+
 /// The registry key of the reader of the formula being run.
 const READER: &str = "drgnx.reader";
 
@@ -51,7 +54,7 @@ pub(crate) enum Handle {
     State(StateH),
 }
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 enum HKey {
     Obj(Key, &'static str),
     List(AnyList),
@@ -62,8 +65,16 @@ enum HKey {
 pub(crate) struct Ctx {
     pub vm: Vm,
     pub types: Rc<RefCell<Types>>,
-    handles: RefCell<Vec<Handle>>,
+    /// The slots: a freed one is `None` and waits in `free`.
+    handles: RefCell<Vec<Option<(HKey, Handle)>>>,
+    free: RefCell<Vec<usize>>,
     slots: RefCell<HashMap<HKey, usize>>,
+    /// The proxies that are alive in Luau (weak keys: a collected proxy leaves it), so a sweep knows which slots are
+    /// named.
+    live: Table,
+    /// How many proxies were made since the last sweep, and how many make the next one.
+    made: Cell<usize>,
+    next_sweep: Cell<usize>,
     /// The thread CPU time at which the running formula's budget ends (none outside a formula).
     deadline: Rc<Cell<Option<Duration>>>,
     /// The proxies' metamethods: made once.
@@ -109,11 +120,19 @@ impl Ctx {
             })?;
             vm.globals().set(raw, guard)?;
         }
+        let live = vm.create_table()?;
+        let weak = vm.create_table()?;
+        weak.raw_set("__mode", "k")?;
+        live.set_metatable(Some(weak))?;
         Ok(Rc::new(Ctx {
             vm,
             types,
             handles: RefCell::new(Vec::new()),
+            free: RefCell::new(Vec::new()),
             slots: RefCell::new(HashMap::new()),
+            live,
+            made: Cell::new(0),
+            next_sweep: Cell::new(SWEEP_FROM),
             deadline,
             index,
             newindex,
@@ -127,10 +146,58 @@ impl Ctx {
             return *s;
         }
         let mut hs = self.handles.borrow_mut();
-        hs.push(h);
-        let s = hs.len() - 1;
+        let s = match self.free.borrow_mut().pop() {
+            Some(s) => {
+                hs[s] = Some((k.clone(), h));
+                s
+            }
+            None => {
+                hs.push(Some((k.clone(), h)));
+                hs.len() - 1
+            }
+        };
         self.slots.borrow_mut().insert(k, s);
         s
+    }
+
+    /// The slots in use now: how many handles the proxies alive in Luau name.
+    pub fn live_handles(&self) -> usize {
+        self.handles.borrow().iter().flatten().count()
+    }
+
+    /// Frees every slot that no proxy alive in Luau names. It runs after a full collection, so a proxy that is gone is
+    /// gone from `live`. The caller has registered the proxy that asked for the sweep, and every slot taken by `slot`
+    /// is named by a proxy before the next sweep (a sweep runs only when a proxy is registered).
+    pub fn sweep(&self) -> mlua::Result<()> {
+        self.vm.gc_collect()?;
+        let mut named = std::collections::HashSet::new();
+        let mut alive = 0usize;
+        for pair in self.live.pairs::<Table, bool>() {
+            let (t, _) = pair?;
+            alive += 1;
+            let Some(mt) = t.metatable() else { continue };
+            if let Some(s) = mt.raw_get::<Option<usize>>("__slot")? {
+                named.insert(s);
+            }
+            if let Some(f) = mt.raw_get::<Option<Table>>("__fields")? {
+                for pair in f.pairs::<String, usize>() {
+                    named.insert(pair?.1);
+                }
+            }
+        }
+        let mut hs = self.handles.borrow_mut();
+        let (mut slots, mut free) = (self.slots.borrow_mut(), self.free.borrow_mut());
+        for (s, h) in hs.iter_mut().enumerate() {
+            if h.is_some() && !named.contains(&s) {
+                if let Some((k, _)) = h.take() {
+                    slots.remove(&k);
+                }
+                free.push(s);
+            }
+        }
+        self.made.set(alive);
+        self.next_sweep.set((alive * 2).max(SWEEP_FROM));
+        Ok(())
     }
 
     fn proxy(&self, kind: &str, slot: Option<usize>, fields: Option<Table>) -> mlua::Result<Table> {
@@ -148,6 +215,11 @@ impl Ctx {
         mt.raw_set("__len", self.len.clone())?;
         mt.raw_set("__metatable", "locked")?;
         t.set_metatable(Some(mt))?;
+        self.live.raw_set(t.clone(), true)?;
+        self.made.set(self.made.get() + 1);
+        if self.made.get() >= self.next_sweep.get() {
+            self.sweep()?;
+        }
         Ok(t)
     }
 
@@ -185,7 +257,14 @@ impl Ctx {
                 .ok()?,
             None => mt.raw_get("__slot").ok()?,
         };
-        slot.and_then(|s| self.handles.borrow().get(s).copied())
+        slot.and_then(|s| {
+            self.handles
+                .borrow()
+                .get(s)
+                .copied()
+                .flatten()
+                .map(|(_, h)| h)
+        })
     }
 
     /// Dyn D as a Luau value.

@@ -23,3 +23,45 @@ models.write(engine, &snap, &changes)      // one write transaction
 ```
 
 `sim` runs random intents through this path in `app/tests/models.rs`, and W1–W10 hold after every step.
+
+More state, each with one owner:
+
+| State | Store | Writer |
+|---|---|---|
+| the chrome's view objects (title row, status bar, breadcrumb, dock headers) | `models::chrome::Chrome` | `Chrome::sync` |
+| each window's view (regions, widths, the centre's tree) | `models::view::Views` | `Views::sync` |
+| an override part's source | the user's file in the `chrome` folder | the user, and `chrome.reset` (it moves the file aside) |
+
+A centre tree is a slab of its own in the engine. When the tree is replaced, its slab is dropped with it, so a long
+session does not grow the engine's cells.
+
+## One drawing path
+
+`App` has one `mynd::Documents`. Each OS window has a `window` document (Luau, `app/chrome/window.luau`) and a
+`notices` document. A frame is `Documents::frame` for those two; there is no second drawing path, and `drgnx scene` calls
+the same function. The parts of the chrome are Luau files in `app/chrome/`, compiled into the binary
+(`app::chrome::PARTS`). Two Luau states hold them: `Builtin` runs the shipped sources, and `User` runs the override files
+of the user's `chrome` folder ([customising the window](../guide/customising.md)). A part that `User` defines replaces the
+shipped part of the same name. `ChromeDocs` is the one owner of which definition a part has.
+
+## Clicks and drags
+
+A button in a document carries a `bod` command and an object. A click is `Documents::hit`, then the command of the hit
+button, run as the user. There is no table of chrome elements.
+
+A drag (`app/src/drag.rs`) starts at a press. `App` builds what is under the pointer from the documents' last frame
+(`smidja::Over`: group, tab, zone) and where the cards are (`smidja::Cards`). `smidja::Drag` holds the rules and gives
+one command at the end (`DropCommand`); a divider resize applies live, once per move. The command runs as one intent.
+
+## Work off the UI thread
+
+The UI thread never waits for the disk. The recent list, the render plan's cost model and the update notice are read or
+written by jobs on the engine's work pool (`app::background::Background`). A job's result reaches the UI thread as a
+message (`Msg`) or a notice. The pool has one worker, so jobs run in the order they were sent. Tests hold the worker with
+a latch and check that the call returns (`app/tests/pool_io.rs`).
+
+## Proxies in Luau
+
+A model object, a list and a state reach Luau as proxies. The Luau state keeps a slot for each object a proxy names. A
+sweep frees the slots that no live proxy names: it runs after a full collection, when the proxies made since the last
+sweep reach twice the proxies alive. So touching many objects one after the other does not grow the state.

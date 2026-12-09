@@ -171,6 +171,19 @@ impl Lua {
         self.trust
     }
 
+    /// How many model objects, lists and states the proxies of this state name now (a slot is freed when no proxy names
+    /// it; the freeing runs when the proxies made double, after a full collection).
+    pub fn live_handles(&self) -> usize {
+        self.ctx.live_handles()
+    }
+
+    /// Frees the slots no proxy names, after a full collection (the test's way to ask what a sweep leaves).
+    pub fn sweep_handles(&self) -> villa::Result<()> {
+        self.ctx
+            .sweep()
+            .map_err(|e| lua_err("The proxies' sweep", &e))
+    }
+
     /// Run the module at PATH: its documents and presentations are registered. A module loaded again is a reload: every
     /// instance is rebuilt, its states kept by name. A load error keeps the old definitions, and is kept beside the
     /// source ([`Lua::errors`]).
