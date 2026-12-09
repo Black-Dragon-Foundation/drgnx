@@ -206,9 +206,11 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
                 .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
             // the machine a session is moved to is kept with its row, in the sessions' store
             if let Some(db) = f.core.agents.db().cloned() {
+                // one owner of the hub's tree for every write, ended before the store's thread: none queues behind its stop
+                let shots = crate::clock::Shots::new(&f.tree, "exec:keep-machine");
                 q.keep_machines_with(Arc::new(move |sid: &str, machine: &str| {
                     let (db, sid, machine) = (db.clone(), sid.to_owned(), machine.to_owned());
-                    crate::clock::spawn("exec:keep-machine", async move {
+                    shots.spawn("exec:keep-machine", async move {
                         if let Err(e) =
                             einherjar::session::store::set_machine(&db, &sid, &machine).await
                         {

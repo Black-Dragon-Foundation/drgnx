@@ -290,6 +290,9 @@ struct Inner {
     tx: mpsc::UnboundedSender<Note>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<Note>>>,
     db: std::sync::OnceLock<urdr::Handle>,
+    /// The saves in flight, one owner of the hub's stop tree: ended before the store's thread, so no save queues a write
+    /// behind its stop. Set with `db`.
+    saves: std::sync::OnceLock<crate::clock::Shots>,
 }
 
 /// The budgets, their spend and the meters.  A handle: clones share one state.
@@ -304,6 +307,7 @@ impl Default for Budgets {
             tx,
             rx: Mutex::new(Some(rx)),
             db: std::sync::OnceLock::new(),
+            saves: std::sync::OnceLock::new(),
         }))
     }
 }
@@ -460,7 +464,13 @@ impl Budgets {
 
     /// `decisions.db` (once): what it kept is read back. The state an older hub kept in RUNTIME's `kv` (`runtime.db`)
     /// moves there first, once: only when `decisions.db` holds none, in one write, and then leaves `kv`.
-    pub async fn open_store(&self, runtime: urdr::Handle, kept: urdr::Handle) {
+    /// Its saves are owned by TREE (the hub's stop tree), one owner for all of them.
+    pub async fn open_store(
+        &self,
+        runtime: urdr::Handle,
+        kept: urdr::Handle,
+        tree: &saman::tree::Tree,
+    ) {
         if !decisions_db::holds(&kept, decisions_db::BUDGET).await
             && let Some(old) = vitni::kv::kv_get(&runtime, KV).await
             && decisions_db::put(&kept, decisions_db::BUDGET, ROW, &old).await
@@ -475,6 +485,13 @@ impl Budgets {
                 Err(e) => tracing::warn!("the saved budgets do not read: {e}"),
             }
         }
+        annall::done(
+            self.0
+                .saves
+                .set(crate::clock::Shots::new(tree, "budget:save"))
+                .map_err(|_| "set"),
+            "budget",
+        );
         annall::done(self.0.db.set(kept), "budget");
     }
 
@@ -584,11 +601,12 @@ impl Budgets {
 
     /// Write the state to `decisions.db` in the background (a hub with no store keeps it in memory).
     pub fn save(&self) {
-        if self.0.db.get().is_none() {
+        // `db` is set after `saves`: a store that is open has its owner
+        let (Some(_), Some(saves)) = (self.0.db.get(), self.0.saves.get()) else {
             return;
-        }
+        };
         let me = self.clone();
-        crate::clock::spawn_untracked(module_path!(), async move { me.write().await });
+        saves.spawn("budget:save", async move { me.write().await });
     }
 
     /// The state as it is now, written to `decisions.db` and awaited ([`Budgets::save`] does it in the background).

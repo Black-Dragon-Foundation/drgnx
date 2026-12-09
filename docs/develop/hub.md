@@ -5174,8 +5174,10 @@ rebuild itself panics, the old state stays and the error is logged. The owner ma
 at most three rebuilds in a minute (the hub's clock): the fourth stops it with an error in the log, and every ask is
 then cancelled.
 
-The owner ends on `Stop` (`Queue::stop_soon`; `Queue::shutdown` also joins the thread, and `Drop` does that unless it
-runs on the owner thread itself). A `Stop` in a batch ends the batch's work: no tick runs, a submit that had entered the
+The owner ends on `Stop`. The hub's stop tree (`saman::tree`) calls `Queue::end` (`Queue::stop` is the job-stop ask): it ends the runner task, sends the
+`Stop`, joins the owner thread and the files thread, and returns the `jb::Ended` that the owner minted after its writer
+ended. The next queue on the same file opens through `Queue::open_after(cfg, &ended)`; `Store::open_writer_after` refuses
+the end of another file. The owner thread holds the queue itself, and `Queue` has no `Drop` that joins. A `Stop` in a batch ends the batch's work: no tick runs, a submit that had entered the
 store is answered "it waits" (the store holds it; the job layer treats a `Cancelled` submit whose job the store holds as
 entered), every ask behind the stop gets `Cancelled`, and so does an ask made after the end. A `Stop` is taken before
 the restore too, so a queue that never restored leaves no thread.

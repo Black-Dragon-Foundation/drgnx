@@ -760,7 +760,7 @@ impl Drill {
         self.unlink().await;
         self.t.stop(&self.runner).await;
         let q = self.q.clone();
-        saman::spawn_blocking("shut-queue", move || q.shutdown())
+        saman::spawn_blocking("shut-queue", move || q.end())
             .await
             .unwrap();
     }
@@ -1017,7 +1017,7 @@ mod drill {
         d.unlink().await;
         d.q.flush().await;
         let old = d.q.clone();
-        saman::spawn_blocking("shut-queue", move || old.shutdown())
+        saman::spawn_blocking("shut-queue", move || old.end())
             .await
             .unwrap();
         let masters = d.masters();

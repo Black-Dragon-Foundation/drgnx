@@ -117,6 +117,9 @@ pub struct Front {
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
+    /// The hub's stop tree: every long-lived owner the hub starts is started through it and ends with the hub's stop, last
+    /// started first (`docs/develop/hub.md`, "The stop"). A front that tests make has its own, never stopped.
+    pub tree: saman::tree::Tree,
     refusals: Mutex<Refusals>,
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
@@ -277,6 +280,7 @@ impl Front {
             tool_hub,
             tool_list,
             ref_watches: stjorn::refs::RefWatches::default(),
+            tree: saman::tree::Tree::new("hub", saman::tree::Mode::InOrder),
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
@@ -369,6 +373,13 @@ impl Front {
     /// The front's stop request is STOP, the one the control thread watches (the server's start, before any connection).
     pub fn with_stop(mut self, stop: Arc<crate::control::Stop>) -> Front {
         self.stop = stop;
+        self
+    }
+
+    /// The front's stop tree is TREE: the server's own, made at its start so the owners that start before the front (the
+    /// stores) are in it too.
+    pub fn with_tree(mut self, tree: saman::tree::Tree) -> Front {
+        self.tree = tree;
         self
     }
 
