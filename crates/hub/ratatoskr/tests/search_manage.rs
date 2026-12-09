@@ -243,7 +243,7 @@ fn no_power() -> PathBuf {
 #[test]
 fn pause_finishes_the_batch_then_holds() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path(), "a", 20, false);
             let id = ident("main");
@@ -284,7 +284,7 @@ fn pause_finishes_the_batch_then_holds() {
 #[test]
 fn pause_survives_a_hub_restart() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path(), "a", 5, false);
             let id = ident("main");
@@ -351,7 +351,7 @@ fn pause_survives_a_hub_restart() {
 #[test]
 fn resume_redoes_nothing() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path(), "a", 20, false);
             let id = ident("main");
@@ -403,7 +403,7 @@ fn resume_redoes_nothing() {
 #[test]
 fn stop_keeps_the_done_part_and_the_watcher() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path(), "a", 20, false);
             let id = ident("main");
@@ -463,7 +463,7 @@ fn stop_keeps_the_done_part_and_the_watcher() {
 /// holds stays, as does the other root's own.
 #[test]
 fn delete_frees_the_root_and_keeps_shared_vectors() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
         let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (ra, rb) = (
             repo(b, home.path(), "a", 3, true),
@@ -576,7 +576,7 @@ fn power(b: &saman::Blocking, dir: &Path, online: bool) -> PathBuf {
 #[test]
 fn a_waiting_engine_is_the_pause_reason() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state, sys) = (
                 tempfile::tempdir().unwrap(),
                 tempfile::tempdir().unwrap(),
@@ -636,7 +636,7 @@ fn the_no_vectors_notice_names_the_engine_wait() {
 #[test]
 fn an_auto_pause_never_clears_a_user_pause() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state, sys) = (
                 tempfile::tempdir().unwrap(),
                 tempfile::tempdir().unwrap(),
@@ -714,7 +714,7 @@ const GB: u64 = 1 << 30;
 #[test]
 fn load_pauses_until_the_machine_is_quiet() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state, sys) = (
                 tempfile::tempdir().unwrap(),
                 tempfile::tempdir().unwrap(),
@@ -754,7 +754,7 @@ fn load_pauses_until_the_machine_is_quiet() {
 #[test]
 fn index_now_goes_through_the_load() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state, sys) = (
                 tempfile::tempdir().unwrap(),
                 tempfile::tempdir().unwrap(),
@@ -790,7 +790,7 @@ fn index_now_goes_through_the_load() {
 #[test]
 fn the_disk_floor_pauses_even_index_now() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state, sys) = (
                 tempfile::tempdir().unwrap(),
                 tempfile::tempdir().unwrap(),
@@ -837,7 +837,7 @@ fn the_disk_floor_pauses_even_index_now() {
 #[test]
 fn status_names_why_it_waits() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             for (why, words) in [
                 (PauseWhy::User, "paused by the user"),
                 (PauseWhy::Battery, "on battery"),
@@ -964,7 +964,7 @@ proptest::proptest! {
     /// restart is idempotent (opened twice, the same state and the same keys missing).
     #[test]
     fn tier2_ends_or_waits_and_stop_and_restart_hold(evs in proptest::collection::vec(t2_ev(), 1..12)) {
-        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+        saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path(), "a", 12, false);
             let id = ident("main");
@@ -1074,7 +1074,7 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
         })
         .unwrap()
     })
-    .block_on(f)
+    .drive(f)
 }
 
 /// Pattern C (the first real run, Wave 10). An index that waits because no source answers its probe goes on when one
@@ -1126,7 +1126,7 @@ fn no_embedder_waits_then_resumes_when_one_answers() {
 #[test]
 fn a_pause_publishes_one_change_and_a_resume_another() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path(), "a", 3, false);
             let permits = Arc::new(Semaphore::new(100));

@@ -127,7 +127,19 @@ fn hub_with_open_project(
     let mut c = crate::support::Client::open(&socket);
     c.hello(&socket);
     c.send(serde_json::json!({"id": 1, "method": "search/index", "params": {"root": proj}}));
-    assert_eq!(c.answer(1).0["result"]["started"], true);
+    let (a, _) = c.answer(1);
+    assert_eq!(
+        a["result"]["started"],
+        true,
+        "{a}\nthe hub's stderr:\n{}\nits log:\n{}",
+        hub.stderr_text(b),
+        std::fs::read_dir(root.dir.path().join("s/drgnx/hub/log"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| eitri::fs::read_to_string(b, e.path()).unwrap_or_default())
+            .collect::<String>()
+    );
     (hub, c)
 }
 

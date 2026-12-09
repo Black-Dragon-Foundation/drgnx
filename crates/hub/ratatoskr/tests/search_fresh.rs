@@ -45,7 +45,7 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
         })
         .unwrap()
     })
-    .block_on(f)
+    .drive(f)
 }
 
 /// F, or none once LIMIT of real time has passed (the virtual clock does not move by itself).

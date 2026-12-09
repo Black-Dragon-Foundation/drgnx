@@ -75,7 +75,7 @@ async fn status(link: &Link, proj: &Path) -> StatusAnswer {
 #[test]
 fn erindi_follows_a_bus_change_of_the_real_hub() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async {
+        saman::Executor::new(2).unwrap().drive(async {
             let (root, proj, hub) = machine(b);
             let link = Link::open_at(
                 root.socket(),
@@ -130,7 +130,7 @@ fn erindi_follows_a_bus_change_of_the_real_hub() {
 #[test]
 fn the_link_waits_in_backoff_while_the_real_hub_is_down_and_dials_it_again() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async {
+        saman::Executor::new(2).unwrap().drive(async {
             let (root, proj, mut hub) = machine(b);
             let link = Link::open_at(
                 root.socket(),

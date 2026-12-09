@@ -262,7 +262,7 @@ impl Fixture {
 #[test]
 fn swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             server.set_model(b, "model-a");
@@ -319,7 +319,7 @@ fn swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay() {
 #[test]
 fn sent_text_hashes_to_its_key() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             server.set_model(b, "model-a");
@@ -382,7 +382,7 @@ fn sent_text_hashes_to_its_key() {
 #[test]
 fn wrong_dims_are_refused_on_write() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             server.set_model(b, "model-a 8 5"); // the probe sees 8, every other text gets 5
@@ -427,7 +427,7 @@ fn wrong_dims_are_refused_on_write() {
 #[test]
 fn ollama_requests_set_truncate_false_and_num_ctx() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             server.set_model(b, "qwen3-embedding:0.6b");
@@ -475,7 +475,7 @@ fn ollama_requests_set_truncate_false_and_num_ctx() {
 #[test]
 fn no_label_reaches_the_store() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(

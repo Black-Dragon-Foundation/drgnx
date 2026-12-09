@@ -31,7 +31,7 @@ async fn next(
 #[test]
 fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async {
+        saman::Executor::new(2).unwrap().drive(async {
             let root = Root::new(b);
             let proj: PathBuf = root.dir.path().join("h").join("proj");
             std::fs::create_dir_all(&proj).unwrap();

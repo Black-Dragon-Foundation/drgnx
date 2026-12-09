@@ -584,7 +584,7 @@ fn a_worktree_root_answers_from_its_view() {
 /// with none; the same for usages; the MCP tools say "not found" for it.
 #[test]
 fn symbols_takes_a_list_of_names() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
         let root = Root::new(b);
         settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, _wt) = project(b, &root, "proj");
@@ -769,7 +769,7 @@ const TOOLS: [&str; 14] = [
 /// Pattern C. A session's search socket serves the three tools; their text answers; refusals are tool errors.
 #[test]
 fn the_session_socket_serves_symbols_and_outline() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
     let root = Root::new(b);
     settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
     let (proj, _wt) = project(b, &root, "proj");
@@ -902,7 +902,7 @@ fn the_session_socket_serves_symbols_and_outline() {
 /// `symbol_at`, `scope_bases`, `searches`, `find_usages` with a glob, and `search` with globs.
 #[test]
 fn the_wave_b_tools_answer_through_the_hub() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
         let root = Root::new(b);
         settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, _wt) = project(b, &root, "proj");
@@ -1058,7 +1058,7 @@ fn a_git_scope_narrows_a_worktree_query() {
 #[test]
 fn stdio_serves_the_same_tools() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let root = Root::new(b);
             let (proj, _wt) = project(b, &root, "proj");
             let (hub, _c) = ready(b, &root);

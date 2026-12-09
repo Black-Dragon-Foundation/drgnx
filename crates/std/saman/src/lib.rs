@@ -167,6 +167,16 @@ impl Executor {
         self.rt.block_on(fut)
     }
 
+    /// Run FUT to its end on this thread, the pool's handle entered (its tasks, timers and sockets work in FUT) but the
+    /// thread not made a thread of the pool: a test body under [`entry`] whose sync steps take the token. Such a step
+    /// may block this thread or start a runtime of its own (`draugr::run`), which [`Executor::block_on`] forbids, since
+    /// that one makes the thread the runtime's. The pool's own threads run what FUT spawns; a sync step never runs
+    /// inside a spawned task. Never from a runtime's thread nor the UI thread.
+    pub fn drive<F: Future>(&self, fut: F) -> F::Output {
+        let _pool = self.rt.enter();
+        park_on(fut)
+    }
+
     /// A [`Handle`] to this pool, for code that spawns on it from another runtime's thread.
     pub fn handle(&self) -> Handle {
         Handle(self.rt.handle().clone())
@@ -182,6 +192,28 @@ impl Executor {
     /// for a test that must see the pool's threads gone.
     pub fn shutdown_timeout(self, within: std::time::Duration) {
         self.rt.shutdown_timeout(within);
+    }
+}
+
+/// FUT polled on this thread until it is ready, the thread parked between polls: its waker unparks it.
+fn park_on<F: Future>(fut: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+        fn wake_by_ref(self: &std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut fut = std::pin::pin!(fut);
+    let waker = std::task::Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::park();
     }
 }
 

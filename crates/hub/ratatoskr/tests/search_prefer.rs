@@ -237,7 +237,7 @@ fn builtin_off_server_only() {
 #[test]
 fn server_query_carries_the_instruction() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(
@@ -276,7 +276,7 @@ fn server_query_carries_the_instruction() {
 #[test]
 fn a_tei_provider_is_an_embedder_only_when_the_chain_names_it() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let g = gate(b, dir.path(), json!([tei("http://127.0.0.1:9")])).await;
             let llama = [ChainStep {
@@ -296,7 +296,7 @@ fn a_tei_provider_is_an_embedder_only_when_the_chain_names_it() {
 #[test]
 fn ollama_embed_through_gateway_counts_spend() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(
@@ -351,7 +351,7 @@ fn ollama_embed_through_gateway_counts_spend() {
 #[test]
 fn localhost_resolves_to_127() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let base = format!("http://localhost:{}", server.port);
@@ -441,7 +441,7 @@ async fn models_of_vectors(db: &CoordDb) -> Vec<(String, i64)> {
 #[test]
 fn entity_vectors_fill_with_builtin() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let g = gate(
                 b,
@@ -487,7 +487,7 @@ fn entity_vectors_fill_with_builtin() {
 #[test]
 fn entity_round_writes_fingerprint_hex() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             server.set_model(b, "model-a");
@@ -525,7 +525,7 @@ fn entity_round_writes_fingerprint_hex() {
 #[test]
 fn f6_a_denied_entity_is_recorded_and_not_listed_again() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(

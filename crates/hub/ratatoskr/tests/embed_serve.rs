@@ -192,7 +192,7 @@ impl Machine {
 #[test]
 fn info_lists_fingerprints() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let m = Machine::start(b, true, false).await;
             let (status, info) = m.call("GET", "/v1/info", Some(&m.token), None).await;
             assert_eq!(status, 200, "{info}");
@@ -219,7 +219,7 @@ fn info_lists_fingerprints() {
 /// answer, and nothing reaches the embedder.
 #[test]
 fn lookup_never_needs_text() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
     let m = Machine::start(b, true, false).await;
     let (held, lacking) = (hrafn::chunk_key("held"), hrafn::chunk_key("not here"));
     let (status, a) = m
@@ -251,7 +251,7 @@ fn lookup_never_needs_text() {
 /// request is embedded or written; a request whose keys are right is embedded and kept.
 #[test]
 fn embed_key_mismatch_is_refused() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
     let m = Machine::start(b, true, false).await;
     let (a, lie) = (
         hrafn::chunk_key("alpha"),
@@ -300,7 +300,7 @@ fn embed_key_mismatch_is_refused() {
 #[test]
 fn no_token_is_401_wrong_token_is_401() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let m = Machine::start(b, true, false).await;
             let lookup = json!({"fingerprint": m.id.fp.hex(), "kind": "chunk", "keys": []});
             for (method, path, body) in [
@@ -430,7 +430,7 @@ fn plain_http_refused_on_a_public_address() {
 #[test]
 fn new_token_revokes_old() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let m = Machine::start(b, true, false).await;
             let kept = m.state.path().join("embed-serve/token.sha256");
             let at_rest = eitri::fs::read_to_string_async(&kept).await.unwrap();
@@ -460,7 +460,7 @@ fn new_token_revokes_old() {
 /// Pattern C. `--no-embed`: `/v1/info` says so and `/v1/embed` is refused; lookups still answer.
 #[test]
 fn no_embed_flag_refuses_embed() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
     let m = Machine::start(b, true, true).await;
     let (_, info) = m.call("GET", "/v1/info", Some(&m.token), None).await;
     assert_eq!(info["embed"], false, "{info}");
@@ -516,7 +516,7 @@ fn items(texts: &[&str]) -> Vec<Item> {
 #[test]
 fn untrusted_remote_gets_lookups_only() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let m = Machine::start(b, true, false).await;
             let remote = client(&m, false, Arc::default());
             assert_eq!(
@@ -560,7 +560,7 @@ fn untrusted_remote_gets_lookups_only() {
 #[test]
 fn trusted_remote_gets_text_after_lookup_misses() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let m = Machine::start(b, true, false).await;
             let remote = client(&m, true, Arc::default());
             assert_eq!(
@@ -603,7 +603,7 @@ fn trusted_remote_gets_text_after_lookup_misses() {
 #[test]
 fn pin_on_first_use_then_refuse_a_changed_cert() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let pins = Arc::new(MemPins::default());
             let first = Machine::start(b, false, false).await;
             assert!(first.running().url().starts_with("https://"));
@@ -642,7 +642,7 @@ fn pin_on_first_use_then_refuse_a_changed_cert() {
 #[test]
 fn remote_not_gated_by_battery() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let m = Machine::start(b, true, false).await;
             let remote = client(&m, true, Arc::default());
             let id = remote.probe().await.unwrap();
@@ -671,7 +671,7 @@ fn remote_not_gated_by_battery() {
 #[test]
 fn served_and_trusted_remote_embeds_count_as_spend() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let m = Machine::start(b, true, false).await;
             let mine = Arc::new(Spent::default());
             // each fill into a cache of its own, so every key is missing here

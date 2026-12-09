@@ -240,7 +240,7 @@ impl Source for Gated {
 #[test]
 fn a_moved_ref_indexes_only_new_commits() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             for i in 0..3 {
@@ -270,7 +270,7 @@ fn a_moved_ref_indexes_only_new_commits() {
 #[test]
 fn a_closed_history_answers_no_more() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             r.file(b, "a.txt", "version 0\n", "edit 0");
@@ -292,7 +292,7 @@ fn a_closed_history_answers_no_more() {
 #[test]
 fn ignored_files_have_no_hunk_vectors() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let caches = Caches::shared(state.path());
             let r = Repo::new(b);
@@ -335,7 +335,7 @@ fn ignored_files_have_no_hunk_vectors() {
 #[test]
 fn a_wide_commit_keeps_its_file_list_and_says_it_cut() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             for i in 0..300 {
@@ -370,7 +370,7 @@ fn nws(text: &str) -> usize {
 #[test]
 fn an_oversized_hunk_and_message_are_split_under_the_budget() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let caches = Caches::shared(state.path());
             let r = Repo::new(b);
@@ -423,7 +423,7 @@ fn an_oversized_hunk_and_message_are_split_under_the_budget() {
 #[test]
 fn a_merge_indexes_its_conflict_resolution() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             r.file(b, "a.txt", "line1\nbase\nline3\n", "base");
@@ -462,7 +462,7 @@ fn a_merge_indexes_its_conflict_resolution() {
 #[test]
 fn a_cherry_pick_reuses_the_hunk_vector() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let caches = Caches::shared(state.path());
             let r = Repo::new(b);
@@ -516,7 +516,7 @@ fn a_cherry_pick_reuses_the_hunk_vector() {
 #[test]
 fn a_rewritten_commit_drops_after_its_grace() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             r.file(b, "a.txt", "one\n", "keep");
@@ -545,7 +545,7 @@ fn a_rewritten_commit_drops_after_its_grace() {
 #[test]
 fn a_symbol_life_names_its_add_change_and_remove() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
         let state = tempfile::tempdir().unwrap();
         let r = Repo::new(b);
         let body = |t: i32, o: i32| {
@@ -598,7 +598,7 @@ fn a_symbol_life_names_its_add_change_and_remove() {
 #[test]
 fn a_renamed_file_keeps_its_symbol_life() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
@@ -654,7 +654,7 @@ fn a_renamed_file_keeps_its_symbol_life() {
 #[test]
 fn history_hits_the_commit_that_changed_a_phrase() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             r.file(
@@ -694,7 +694,7 @@ fn history_hits_the_commit_that_changed_a_phrase() {
 #[test]
 fn commits_of_one_second_keep_their_order() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             let shas: Vec<String> = (0..6)
@@ -764,7 +764,7 @@ fn commits_of_one_second_keep_their_order() {
 #[test]
 fn changed_since_answers_for_a_path_and_a_symbol() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
@@ -794,7 +794,7 @@ fn changed_since_answers_for_a_path_and_a_symbol() {
 #[test]
 fn changed_since_and_a_move_follow_the_parents_not_the_dates() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
@@ -859,7 +859,7 @@ fn changed_since_and_a_move_follow_the_parents_not_the_dates() {
 #[test]
 fn an_exact_symbol_history_caps_at_fifty() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let r = Repo::new(b);
             for i in 0..60 {
@@ -1013,7 +1013,7 @@ fn machine(b: &saman::Blocking, dir: &Path, load: f64) -> PathBuf {
 #[test]
 fn history_backfill_waits_with_the_file_index() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let permits = Arc::new(Semaphore::new(100));
             let p = project(
@@ -1048,7 +1048,7 @@ fn history_backfill_waits_with_the_file_index() {
 #[test]
 fn history_backfill_runs_on_the_cpu_the_user_chose() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (home, state, sys) = (
                 tempfile::tempdir().unwrap(),
                 tempfile::tempdir().unwrap(),
@@ -1090,7 +1090,7 @@ fn history_backfill_runs_on_the_cpu_the_user_chose() {
 #[test]
 fn history_embeds_through_a_tei_provider_the_chain_names() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let permits = Arc::new(Semaphore::new(1000));
             let id = ident("tei");
             let tei = Gated::new(SourceKind::Embed, &id);
@@ -1137,7 +1137,7 @@ fn history_embeds_through_a_tei_provider_the_chain_names() {
 #[test]
 fn history_vectors_count_as_written() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let permits = Arc::new(Semaphore::new(1000));
             let tei = Gated::new(SourceKind::Embed, &ident("tei"));
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1234,7 +1234,7 @@ async fn one_file_store(b: &saman::Blocking, state: &Path, caches: &Caches) -> h
 fn history_is_out_of_a_pack_unless_asked() {
     use ratatoskr::search::packs;
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let caches = Caches::shared(state.path());
             let r = Repo::new(b);
@@ -1289,7 +1289,7 @@ fn history_is_out_of_a_pack_unless_asked() {
 fn an_imported_pack_drops_unknown_shas() {
     use ratatoskr::search::packs;
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (sa, sb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let a_caches = Caches::shared(sa.path());
             let r = Repo::new(b);
@@ -1383,7 +1383,7 @@ fn an_imported_pack_drops_unknown_shas() {
 #[test]
 fn a_released_history_holds_its_keys_again_at_its_next_report() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
             let caches = Caches::shared(state.path());
             let r = Repo::new(b);

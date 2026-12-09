@@ -38,7 +38,7 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
         })
         .unwrap()
     })
-    .block_on(f)
+    .drive(f)
 }
 
 fn mock_bin() -> PathBuf {
