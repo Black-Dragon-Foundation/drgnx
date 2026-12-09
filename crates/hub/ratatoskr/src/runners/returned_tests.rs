@@ -47,10 +47,10 @@ fn back(tree: &Path) -> Back {
 /// wrote, recorded before the files change.
 #[test]
 fn an_applied_patch_is_one_history_version() {
-    saman::block_on_current(async move {
-        let (t, tree, job) = returned(|c| {
-            eitri::fs::write(c.join("README"), "one\ntwo\n").unwrap();
-            eitri::fs::write(c.join("src/b.rs"), "fn b() {}\n").unwrap();
+    saman::entry(|b| {
+        let (t, tree, job) = returned(b, |c| {
+            eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+            eitri::fs::write(b, c.join("src/b.rs"), "fn b() {}\n").unwrap();
         });
         let git = |args: &[&str]| {
             let ok = crate::proc::Command::new("git")
@@ -66,7 +66,7 @@ fn an_applied_patch_is_one_history_version() {
                 .current_dir(&tree)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .status()
+                .status(b)
                 .unwrap()
                 .success();
             assert!(ok, "git {args:?}");
@@ -75,14 +75,19 @@ fn an_applied_patch_is_one_history_version() {
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
         let svc = crate::streams::Service::open(
+            b,
             &t.path().join("streams"),
             straumr::Bus::new(straumr::Limits::default()),
         )
         .unwrap();
-        svc.open_project(&tree, "main").await.unwrap();
+        // the one await: a runtime of the test's own
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(svc.open_project(&tree, "main"))
+            .unwrap();
         let record = |at: &Path, w: &Writes| {
             let (root, w) = (at.to_path_buf(), w.to_vec());
-            svc.call_sync(move |b, st| {
+            svc.call_sync(b, move |b, st| {
                 crate::streams::returned::record_returned(
                     b,
                     st,
@@ -97,10 +102,10 @@ fn an_applied_patch_is_one_history_version() {
             .map(|_| ())
             .map_err(|e| e.to_string())
         };
-        let lines = take_back(&job, &back(&tree), false, &record);
+        let lines = take_back(b, &job, &back(&tree), false, &record);
         assert_eq!(lines, vec!["runner desk's changes were applied to 2 files"]);
         let (texts, returned) = svc
-            .call(|b, st| -> villa::Result<_> {
+            .call_sync(b, |b, st| -> villa::Result<_> {
                 let s = st.trunk("main")?;
                 let text = |st: &mut spor::Store, p: &str| {
                     st.text(b, s, Path::new(p))
@@ -121,7 +126,6 @@ fn an_applied_patch_is_one_history_version() {
                 }
                 Ok((texts, returned))
             })
-            .await
             .unwrap()
             .unwrap();
         assert_eq!(texts.0.as_deref(), Some("one\ntwo\n"));
@@ -135,4 +139,5 @@ fn an_applied_patch_is_one_history_version() {
             "one take of both files, the starting session's"
         );
     })
+    .unwrap();
 }

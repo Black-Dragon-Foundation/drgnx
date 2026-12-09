@@ -139,7 +139,7 @@ fn a_session_keeps_one_writer_across_epochs() {
         assert_eq!(writers.len(), 1, "one writer for the whole session");
         let who = *writers.iter().next().unwrap();
         let spec = svc
-            .call(move |b, st| st.writer_of(who))
+            .call(move |_b, st| st.writer_of(who))
             .await
             .unwrap()
             .unwrap();

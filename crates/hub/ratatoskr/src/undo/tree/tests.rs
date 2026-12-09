@@ -319,6 +319,7 @@ fn commit_takes_only_its_paths() {
 /// `gone.txt` removed) and the commit HEAD at both.  With BOGUS_HEAD the steps record a head the repository does not
 /// have, and the worktree's base row names HEAD instead.
 async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String, String) {
+    let cwd = wt.to_string_lossy().into_owned();
     let (root, wt) = (root.to_owned(), wt.to_owned());
     let (head, cp) = crate::clock::blocking(move |b| {
         sh(b, &wt, &["init", "-q", "-b", "main"]);
@@ -340,12 +341,7 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
     } else {
         head.clone()
     };
-    let (cwd, h, c, real) = (
-        wt.to_string_lossy().into_owned(),
-        recorded,
-        cp.clone(),
-        head.clone(),
-    );
+    let (cwd, h, c, real) = (cwd, recorded, cp.clone(), head.clone());
     f.writer
         .db
         .write(

@@ -27,8 +27,16 @@ impl Drop for Mock {
 }
 
 impl Mock {
+    /// [`Mock::start_in`] from async code: one blocking hop.
+    async fn start(dir: &Path, script: &Value) -> Mock {
+        let (dir, script) = (dir.to_owned(), script.clone());
+        crate::clock::blocking(move |b| Mock::start_in(b, &dir, &script))
+            .await
+            .unwrap()
+    }
+
     /// `ratatoskr-mock llm` with SCRIPT (the answers), logging to a file in DIR.
-    fn start(b: &saman::Blocking, dir: &Path, script: &Value) -> Mock {
+    fn start_in(b: &saman::Blocking, dir: &Path, script: &Value) -> Mock {
         let file = dir.join("script.json");
         eitri::fs::write(b, &file, script.to_string()).unwrap();
         let log = dir.join("mock.log");
@@ -60,8 +68,10 @@ impl Mock {
     }
 
     /// The texts of each request that reached `/embed`, in order.
-    fn requests(&self, b: &saman::Blocking) -> Vec<Vec<String>> {
-        let text = eitri::fs::read_to_string(b, &self.log).unwrap_or_default();
+    async fn requests(&self) -> Vec<Vec<String>> {
+        let text = eitri::fs::read_to_string_async(self.log.clone())
+            .await
+            .unwrap_or_default();
         text.lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|v| v.get("request").cloned())
@@ -81,7 +91,7 @@ impl Mock {
 
 /// A gateway listening, with the `tei` provider at PORT; and its embedder.
 async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder, saman::tree::Tree) {
-    let gate = Gate::new(CoordDb::spawn(dir.join("gw.db")));
+    let gate = Gate::new(crate::runner::graph_plan_tests::coord(dir.join("gw.db")).await);
     let table: Vec<ProviderConfig> = serde_json::from_value(json!([
         {"id": "tei", "kind": "tei", "base": format!("http://127.0.0.1:{port}"), "auth": "none",
          "messages": false, "caps": ["embed"]}]))
@@ -162,7 +172,7 @@ fn never_starts_the_provider() {
             l.local_addr().unwrap().port()
         };
         let (gate, e, tree) = tei(dir.path(), port).await;
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:a", None, "alpha", json!({})).await;
         let out = fill(&db, &e, &allow_all(dir.path())).await;
         assert!(
@@ -186,9 +196,9 @@ fn a_denied_source_is_never_sent() {
         // the canary is random bytes made here, never a real note
         let canary = runstav::proof::nonce().unwrap();
         let notes = home.join("org/notes.org");
-        let mock = Mock::start(dir.path(), &json!([{"path": "/embed", "body": vecs(2)}]));
+        let mock = Mock::start(dir.path(), &json!([{"path": "/embed", "body": vecs(2)}])).await;
         let (_gate, e, tree) = tei(dir.path(), mock.port).await;
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:ok1", None, "fine one", json!({})).await;
         put(
             &db,
@@ -232,7 +242,7 @@ fn a_denied_source_is_never_sent() {
                 denied: 4
             }
         );
-        let sent = mock.requests();
+        let sent = mock.requests().await;
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0], ["fine one", "fine two"]);
         let log = eitri::fs::read_to_string_async(&mock.log).await.unwrap();
@@ -252,9 +262,9 @@ fn fills_stale_vectors_in_batches() {
             {"path": "/embed", "match": "text 064", "body": vecs(64)},
             {"path": "/embed", "match": "text 128", "body": vecs(2)},
         ]);
-        let mock = Mock::start(dir.path(), &script);
+        let mock = Mock::start(dir.path(), &script).await;
         let (_gate, e, tree) = tei(dir.path(), mock.port).await;
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         for i in 0..130 {
             put(
                 &db,
@@ -273,7 +283,7 @@ fn fills_stale_vectors_in_batches() {
                 denied: 0
             }
         );
-        let sizes: Vec<usize> = mock.requests().iter().map(Vec::len).collect();
+        let sizes: Vec<usize> = mock.requests().await.iter().map(Vec::len).collect();
         assert_eq!(sizes, [64, 64, 2]);
         assert_eq!(vectors(&db).await, 130);
         let model = Embedder::model(&e);
@@ -288,7 +298,7 @@ fn fills_stale_vectors_in_batches() {
             fill(&db, &e, &allow_all(dir.path())).await,
             Outcome::Nothing
         );
-        assert_eq!(mock.requests().len(), 3);
+        assert_eq!(mock.requests().await.len(), 3);
         tree.stop(&saman::Cancel::new()).await;
     })
 }
@@ -310,7 +320,7 @@ fn embed_idle_dead_provider() {
             l.local_addr().unwrap().port()
         };
         let (_gate, e, tree) = tei(dir.path(), port).await;
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         for i in 0..300 {
             put(
                 &db,

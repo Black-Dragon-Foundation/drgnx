@@ -45,8 +45,16 @@ fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     std::fs::canonicalize(r).unwrap()
 }
 
+/// [`on_branch_in`] from async code: one blocking hop.
+async fn on_branch(r: &Path, file: &str) -> String {
+    let (r, file) = (r.to_owned(), file.to_owned());
+    crate::clock::blocking(move |b| on_branch_in(b, &r, &file))
+        .await
+        .unwrap()
+}
+
 /// A commit on `task/a` that changes FILE: its sha (`main` stays checked out).
-fn on_branch(b: &saman::Blocking, r: &Path, file: &str) -> String {
+fn on_branch_in(b: &saman::Blocking, r: &Path, file: &str) -> String {
     git(b, r, &["switch", "-q", "task/a"]);
     let p = r.join(file);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -65,7 +73,12 @@ struct World {
     repo: PathBuf,
 }
 
-fn world(b: &saman::Blocking) -> World {
+/// [`world_in`] from async code: one blocking hop.
+async fn world() -> World {
+    crate::clock::blocking(world_in).await.unwrap()
+}
+
+fn world_in(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
     std::fs::create_dir_all(&hub).unwrap();
@@ -143,10 +156,13 @@ impl World {
     }
 }
 
-fn facts(b: &saman::Blocking, tree: &str, selector: &str) -> Facts {
+/// The facts of a run on TREE with SELECTOR here (the environment's stamp is read in one blocking hop).
+async fn facts(tree: &str, selector: &str) -> Facts {
     Facts {
         tree_key: tree.into(),
-        env_stamp: leidangr::exec::env_stamp(b),
+        env_stamp: crate::clock::blocking(|b| leidangr::exec::env_stamp(b))
+            .await
+            .unwrap(),
         platform: leidangr::exec::local_platform(),
         selector: selector.into(),
     }
@@ -172,13 +188,13 @@ fn evidence(task: &str, job: &str, facts: Facts, rows: &str, at: f64) -> Evidenc
 #[test]
 fn a_recorded_runs_untouched_failure_opens_a_flake() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        on_branch(&w.repo, "crates/hub/hrafn/src/lib.rs");
+        let w = world().await;
+        on_branch(&w.repo, "crates/hub/hrafn/src/lib.rs").await;
         w.lane_on("task:/p#1").await;
         let e = evidence(
             "task:/p#1",
             "j1",
-            facts("t1", "s"),
+            facts("t1", "s").await,
             "test norn::x::y ... FAILED\ntest hrafn::w::z ... FAILED\n",
             10.0,
         );
@@ -196,7 +212,7 @@ fn a_recorded_runs_untouched_failure_opens_a_flake() {
 #[test]
 fn records_edited_links_the_lane_and_notes_it() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
+        let w = world().await;
         w.lane_on("task:/p#1").await;
         let file = w.repo.join("src/a.rs").to_string_lossy().into_owned();
         let p = serde_json::from_value(json!({"paths": [file], "tool": "script", "agent": "claude:s1",
@@ -244,7 +260,7 @@ fn records_edited_links_the_lane_and_notes_it() {
 #[test]
 fn the_followers_pass_renders_a_status_change_and_the_decisions() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
+        let w = world().await;
         let org = w._dir.path().join("org");
         std::fs::create_dir_all(org.join("docs/plans/drgnx")).unwrap();
         let org = std::fs::canonicalize(org).unwrap();
@@ -314,16 +330,16 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
 #[test]
 fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let tip = on_branch(&w.repo, "src/a.rs");
+        let w = world().await;
+        let tip = on_branch(&w.repo, "src/a.rs").await;
         let batch = vec![vordr::batch::Ready {
             task: "task:/p#1".into(),
             tip,
             at: 1.0,
         }];
-        let (r, b) = (w.repo.clone(), batch.clone());
+        let (r, ready) = (w.repo.clone(), batch.clone());
         let (_, _, tree) =
-            crate::clock::blocking(move |b| stjorn::orch::groups::combined(b, &r, &b))
+            crate::clock::blocking(move |b| stjorn::orch::groups::combined(b, &r, &ready))
                 .await
                 .unwrap()
                 .unwrap();
@@ -334,7 +350,7 @@ fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
         };
         w.f.groups().seed(&tree, vec![group.clone()]);
         let key = format!("batch:j1@{tree}");
-        let f = facts(&tree, &vordr::gates::selector_of(&group));
+        let f = facts(&tree, &vordr::gates::selector_of(&group)).await;
         let runs = [
             evidence(&key, "g1", f.clone(), "test norn::x::y ... FAILED\n", 20.0),
             evidence(&key, "g2", f, "test norn::x::y ... ok\n", 21.0),
