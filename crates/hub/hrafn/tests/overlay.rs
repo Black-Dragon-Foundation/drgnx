@@ -827,6 +827,77 @@ fn a_vanished_temporary_name_is_a_gone_path_not_a_failed_batch() {
     })
 }
 
+/// A door that runs HOOK once, at its first question about HEAD: after the seed read the base's rows and before it writes
+/// its own (the one fixed point of the seed between them).
+struct Between<'a> {
+    inner: &'a (dyn TreeGit + Sync),
+    hook: &'a (dyn Fn() + Sync),
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl TreeGit for Between<'_> {
+    fn kind(&self) -> DoorKind {
+        self.inner.kind()
+    }
+    fn head(&self, root: &Path) -> std::io::Result<hrafn::Head> {
+        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            (self.hook)();
+        }
+        self.inner.head(root)
+    }
+    fn tree_diff(&self, root: &Path, a: &str, b: &str) -> std::io::Result<Vec<hrafn::TreeChange>> {
+        self.inner.tree_diff(root, a, b)
+    }
+    fn stat_status(&self, root: &Path) -> std::io::Result<hrafn::Status> {
+        self.inner.stat_status(root)
+    }
+    fn ls_tree(&self, root: &Path, commit: &str) -> std::io::Result<Vec<hrafn::TreeEntry>> {
+        self.inner.ls_tree(root, commit)
+    }
+    fn blobs(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<hrafn::Blob>> {
+        self.inner.blobs(root, paths)
+    }
+    fn filtered(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<String>> {
+        self.inner.filtered(root, paths)
+    }
+    fn as_git(&self) -> &dyn hrafn::Git {
+        self.inner.as_git()
+    }
+}
+
+/// Pattern D. The seeding race with a base save: the base moves a path (tier 1 writes its new blob) after the seed read the
+/// base's rows and before the seed writes. The tree equals the base's old blob there, so it needs a row for that path: a
+/// seed that wrote none leaves the tree seeing the base's new bytes as its own. The order is forced by the door (it
+/// runs the base's write at the seed's first question about HEAD), not by time.
+#[test]
+fn a_base_save_between_the_seeds_read_and_write_leaves_the_tree_its_own_bytes() {
+    saman::block_on_current(async {
+        let f = fixture().await;
+        let hook = || {
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    saman::block_on_current(async {
+                        write(&f.main, &[("b.txt", "beta-moved-in-the-base\n")]);
+                        f.refresh_base().await;
+                    });
+                });
+            });
+        };
+        let door = Between {
+            inner: &GitCli,
+            hook: &hook,
+            done: false.into(),
+        };
+        overlay::seed(&f.cx(&door)).await.unwrap();
+        let rows = f.rows().await;
+        assert!(
+            rows.get("b.txt").is_some_and(Option::is_some),
+            "the tree keeps its own b.txt: {rows:?}"
+        );
+        f.at_invariant().await.unwrap();
+    })
+}
+
 /// Pattern D. The view stamp: a seed and a re-diff store the commit HEAD named and the status of the tree's index file
 /// as they were when the diff began, so a query that reads them again knows whether the rows are the tree's.
 #[test]
