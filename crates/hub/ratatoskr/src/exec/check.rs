@@ -505,6 +505,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             check.clone(),
         );
         let (fresh, image) = (p.fresh, p.image.as_ref().map(|i| i.as_str().to_owned()));
+        let tree_key = tree_key.clone();
         crate::clock::blocking(move |b| -> Result<_, Error> {
             let found = jobpack::discover(b, role, &texts)
                 .map_err(villa_err)?
