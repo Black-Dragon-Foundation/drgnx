@@ -480,6 +480,52 @@ fn a_blocking_ask_past_its_bound_gets_store_too_slow() {
     })
 }
 
+// [D] pure: the queue's stop (the hub's stop joins it before it lets the hub's lock go) returns only once the job store's
+// writer has ended, even past the close bound: a held writer keeps the stop waiting, and when it ends the next writer
+// opens `jobs.db` with the job written. A writer left alive after the stop would hold the file beside the next hub's.
+#[test]
+fn the_queues_stop_waits_for_its_writer_past_the_close_bound() {
+    let (clock, _on) = clock();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    q.submit_on_owner(job("xs", Priority::P4, T0), T0);
+    let hold = q.pause_writer();
+    // the owner's clock moves a second each few real milliseconds while the stop waits: far past the close bound
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let mover = clock.clone();
+    let moving = saman::spawn_thread("test-clock", move || {
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            stopped.recv_timeout(std::time::Duration::from_millis(5))
+        {
+            mover.advance(std::time::Duration::from_secs(1));
+        }
+    })
+    .unwrap();
+    let (tx, done) = std::sync::mpsc::channel::<()>();
+    let q2 = q.clone();
+    let stopper = saman::spawn_thread("test-stop", move || {
+        q2.shutdown();
+        saman::delivered(tx.send(()), "test stop");
+    })
+    .unwrap();
+    // 400 ms of real time is some 80 s on the owner's clock, four times the close bound
+    assert!(
+        done.recv_timeout(std::time::Duration::from_millis(400))
+            .is_err(),
+        "the stop returned while the writer lives"
+    );
+    hold.release();
+    assert!(
+        done.recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok(),
+        "the stop returns once the writer ended"
+    );
+    drop(stop);
+    assert!(moving.join().is_ok() && stopper.join().is_ok());
+    let next = jb::Store::open_writer(&dir.path().join("jobs.db")).expect("the next writer opens");
+    assert!(next.get("xs").is_some(), "the job is on the file");
+}
+
 // [D] pure (M12): a writer with no ack past the stall bound while a batch waits is reported once per episode, with a
 // notice, and the owner's report names how far it is behind; the ack clears the notice.
 #[test]

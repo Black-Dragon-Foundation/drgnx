@@ -1883,7 +1883,7 @@ fn left_starting(root: &Path, id: &str, keys: &[&str]) -> Arc<Queue> {
 
 /// The last hub stopped between a launch here and its record: the store holds the job `Starting` with no process. The
 /// restart looks its unit up by the unit's fixed name, and the kind of job is the row's: a plain one with a live unit is
-/// adopted, its process kept; a keyed one with a live unit ends with the keyed restart's reason and its process goes; one
+/// adopted, its process kept; a keyed one with a live unit ends with the keyed restart's reason, as a keyed job that ran; one
 /// with no unit takes the store's restart (a server ends: it never started; a queued job goes back to the queue,
 /// `owner_end::a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart`).
 #[test]
@@ -1929,10 +1929,6 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
             "the keyed restart's reason ({KEYED_RESTART}), never plain: {}",
             end_text(&r, "xkeyed").await
         );
-        assert!(
-            !unit::same_process(kpid, kstart),
-            "the keyed unit's process is gone"
-        );
         assert_eq!(r.get("xfound").await.unwrap().status, ExecStatus::Running);
         let found = r.queue().unwrap().job("xfound").await.unwrap().unwrap();
         assert!(
@@ -1960,7 +1956,8 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
     });
     annall::done(unit.kill(), "tests");
     annall::done(unit.wait(), "tests");
-    // the keyed one was killed by the restart: only its exit is collected
+    // the keyed one is not a group leader here, so the restart's group kill does not reach it: the test ends it
+    annall::done(keyed_unit.kill(), "tests");
     annall::done(keyed_unit.wait(), "tests");
 }
 
@@ -2002,6 +1999,12 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
         let r = open(d.path());
         assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
         assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
+        // one restart story for a keyed job: the same reason as a keyed `Starting` one whose unit is found
+        assert!(
+            end_text(&r, "xkeyed").await.contains("key socket"),
+            "{}",
+            end_text(&r, "xkeyed").await
+        );
         assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
     });
     annall::done(alive.kill(), "tests");

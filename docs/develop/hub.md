@@ -4968,7 +4968,11 @@ state.
     the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer.
   - No ack for more than 2 s while a batch waits is a stall of "jobs.db's writer": one warning in the log and one
     `notice` (key `jobs-writer-stall`) for the episode; the ack clears it.
-  - The stop and the rebuild wait for the writer at most 20 s on the hub's clock (`CLOSE_BOUND`).
+  - The stop and the rebuild wait for the writer to end (`Store::close_fully`): past 20 s on the hub's clock
+    (`CLOSE_BOUND`) the log names the slow writer, and the wait goes on. `jobs.db` has one writing connection at every
+    moment: the rebuild opens its new writer only after the old one ended, and the queue owner ends only after its
+    writer, so the hub's stop (which joins the owner before it lets the hub's lock go) never lets a next hub open
+    `jobs.db` beside the last writer.
   - The owner's report has a second wait figure, `head_wait_ms`: how long the message at the head of its mailbox
     waits now.
 - **The start and the restart story.** A placing is stored as `Starting {site, attempt, since, unit}` before its launch

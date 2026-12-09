@@ -578,6 +578,19 @@ impl Store {
         done
     }
 
+    /// The writer ends after every batch sent so far and its connection is closed, however long it takes: a writer that
+    /// does not end within BOUND is named in the log, then waited for. Nothing opens `jobs.db` for writing again (the
+    /// rebuild, the next hub once the hub's lock goes) while it lives.
+    pub fn close_fully(&mut self, bound: std::time::Duration) {
+        if !self.close(bound) {
+            tracing::error!(
+                "runners: the job store's writer did not end within {bound:?}; waiting for it to end"
+            );
+            self.sink.join();
+            self.publish_acked();
+        }
+    }
+
     /// The writer takes no batch until the guard is dropped.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pause_writer(&self) -> Pause {

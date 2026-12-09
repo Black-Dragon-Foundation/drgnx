@@ -429,8 +429,10 @@ fn run(
     }
     core.end_turn(q);
     if stop {
-        // the owner ends: what the writer has is acknowledged and carried out, and what it has not is dropped
-        core.store.close(jb::CLOSE_BOUND);
+        // the owner ends: what the writer has is acknowledged and carried out, and what it has not is dropped. The owner
+        // ends only after the writer ended, so the hub's stop (which joins the owner before it lets the hub's lock go)
+        // never lets a next hub open `jobs.db` beside this writer
+        core.store.close_fully(jb::CLOSE_BOUND);
         core.end_turn(q);
         core.gate.drop_all();
     }
@@ -632,11 +634,7 @@ impl Queue {
         // the old writer ends after it has committed every batch sent: `jobs.db` has one writing connection at every
         // moment, never the old and the fresh one side by side. What waited for those batches is carried out over the
         // old state, once, and what is left is dropped.
-        if !st.store.close(jb::CLOSE_BOUND) {
-            tracing::error!(
-                "runners: the job store's writer did not end in time; the queue builds its state again"
-            );
-        }
+        st.store.close_fully(jb::CLOSE_BOUND);
         st.end_turn(self);
         st.gate.drop_all();
         let mut store = match jb::Store::open_writer(&self.store_file) {

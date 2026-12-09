@@ -206,7 +206,7 @@ impl Writer {
     }
 
     /// The writer ends after every batch sent before this call, and the thread is joined; false when it did not end within
-    /// BOUND (the thread is left to end by itself).
+    /// BOUND (it was told to end, and [`Writer::join`] waits for it).
     pub fn close(&mut self, bound: std::time::Duration) -> bool {
         let Some(thread) = self.thread.take() else {
             return true;
@@ -214,12 +214,22 @@ impl Writer {
         let (done, wait) = mpsc::channel();
         let sent = self.tx.send(Wmsg::Close(done)).is_ok();
         if sent && recv_within(&wait, bound).is_none() {
+            self.thread = Some(thread);
             return false;
         }
         if thread.join().is_err() {
             tracing::error!("runners: the job store's writer thread ended in a panic");
         }
         true
+    }
+
+    /// The writer told to end ([`Writer::close`]) has ended and its connection is closed, however long that takes.
+    pub fn join(&mut self) {
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("runners: the job store's writer thread ended in a panic");
+        }
     }
 }
 
@@ -392,6 +402,15 @@ impl Sink {
             Sink::Thread(w) => w.close(bound),
             #[cfg(any(test, feature = "test-support"))]
             Sink::Inline { .. } => true,
+        }
+    }
+
+    /// The thread told to end has ended (the inline sink has none).
+    pub(super) fn join(&mut self) {
+        match self {
+            Sink::Thread(w) => w.join(),
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { .. } => {}
         }
     }
 
