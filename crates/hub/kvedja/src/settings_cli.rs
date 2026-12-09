@@ -177,10 +177,10 @@ fn text(sub: &Sub, a: &Value) -> String {
 }
 
 /// `settings …`: the exit code.
-pub fn run(env: &Env, cmd: SettingsCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: SettingsCommand) -> i32 {
     let cwd = std::env::current_dir().unwrap_or_default();
     let (method, params) = cmd.call(&cwd);
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }

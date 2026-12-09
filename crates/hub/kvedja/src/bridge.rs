@@ -251,7 +251,7 @@ mod tests {
     fn stub(dir: &Path, answer: Value) -> (PathBuf, std::thread::JoinHandle<Vec<Value>>) {
         let socket = dir.join("hub-x.sock");
         let listener = UnixListener::bind(&socket).unwrap();
-        let hub = saman::spawn_thread("ratatoskr:bridge", move || {
+        let hub = saman::spawn_thread("ratatoskr:bridge", move |_b| {
             let (s, _) = listener.accept().unwrap();
             let mut w = s.try_clone().unwrap();
             writeln!(
@@ -419,13 +419,16 @@ mod tests {
 
     #[test]
     fn the_socket_must_be_a_socket() {
-        let root = private_dir();
-        let file = root.path().join("mcp.sock");
-        eitri::fs::write(&file, "").unwrap();
-        assert!(is_socket(&file).unwrap_err().ends_with("is not a socket"));
-        assert!(is_socket(&root.path().join("none")).is_err());
-        let socket = root.path().join("real.sock");
-        let _l = UnixListener::bind(&socket).unwrap();
-        assert_eq!(is_socket(&socket), Ok(()));
+        saman::entry(|b| {
+            let root = private_dir();
+            let file = root.path().join("mcp.sock");
+            eitri::fs::write(b, &file, "").unwrap();
+            assert!(is_socket(&file).unwrap_err().ends_with("is not a socket"));
+            assert!(is_socket(&root.path().join("none")).is_err());
+            let socket = root.path().join("real.sock");
+            let _l = UnixListener::bind(&socket).unwrap();
+            assert_eq!(is_socket(&socket), Ok(()));
+        })
+        .unwrap();
     }
 }

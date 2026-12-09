@@ -97,20 +97,20 @@ impl MachinesCommand {
     }
 }
 
-fn read_slots(from: &str) -> Result<String, String> {
+fn read_slots(b: &saman::Blocking, from: &str) -> Result<String, String> {
     let mut text = String::new();
     if from == "-" {
         std::io::stdin()
             .read_to_string(&mut text)
             .map_err(|e| format!("standard input: {e}"))?;
     } else {
-        text = eitri::fs::read_to_string(from).map_err(|e| format!("{from}: {e}"))?;
+        text = eitri::fs::read_to_string(b, from).map_err(|e| format!("{from}: {e}"))?;
     }
     Ok(text)
 }
 
 /// `machines report`: the exit code.
-pub fn run(env: &Env, cmd: &MachinesCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: &MachinesCommand) -> i32 {
     let params = match cmd.slots_from.as_deref().map(read_slots).transpose() {
         Ok(text) => match cmd.params(text.as_deref()) {
             Ok(p) => p,
@@ -124,7 +124,7 @@ pub fn run(env: &Env, cmd: &MachinesCommand) -> i32 {
             return 2;
         }
     };
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }

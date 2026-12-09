@@ -98,7 +98,8 @@ async fn stacks(ctl: &Path) -> Value {
     let looks = DUMP_WITHIN.as_millis() / LOOK_EVERY.as_millis();
     for _ in 0..looks {
         let p = path.clone();
-        if let Ok(Ok(dump)) = eykt::clock::blocking(move || eitri::read_string(&p, DUMP_CAP)).await
+        if let Ok(Ok(dump)) =
+            eykt::clock::blocking(move |_b| eitri::read_string(&p, DUMP_CAP)).await
         {
             return text(format!("{}\n\n{dump}", path.display()), false);
         }

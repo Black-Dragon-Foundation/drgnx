@@ -245,23 +245,23 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<AgentsCo
 }
 
 /// `agents …`: the exit code.
-pub fn run(env: &Env, cmd: AgentsCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: AgentsCommand) -> i32 {
     match cmd {
         AgentsCommand::Hook {
             event,
             kind,
             project,
             record,
-        } => hook_call(env, event, &kind, project.as_deref(), record.as_deref()),
-        AgentsCommand::Run(args) => crate::agents_run::run(env, args),
-        AgentsCommand::Stats { since, json } => stats(env, since.as_deref(), json),
+        } => hook_call(b, env, event, &kind, project.as_deref(), record.as_deref()),
+        AgentsCommand::Run(args) => crate::agents_run::run(b, env, args),
+        AgentsCommand::Stats { since, json } => stats(b, env, since.as_deref(), json),
         AgentsCommand::Setup {
             kind,
             project,
             check,
             remove,
             yes,
-        } => run_setup(env, kind, project.as_deref(), check, remove, yes),
+        } => run_setup(b, env, kind, project.as_deref(), check, remove, yes),
     }
 }
 
@@ -309,6 +309,7 @@ impl Done {
 
 /// `hook EVENT`: always exit 0 (a hook that fails must not block the agent); a refusal is printed.
 fn hook_call(
+    b: &saman::Blocking,
     env: &Env,
     event: HookEvent,
     kind: &str,
@@ -327,7 +328,7 @@ fn hook_call(
             event.word().to_owned()
         };
         annall::done(
-            record_payload(dir, kind, &word, &text),
+            record_payload(b, dir, kind, &word, &text),
             "the hook's recorded payload",
         );
     }
@@ -359,7 +360,7 @@ fn hook_call(
     let project = project
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from(&cwd));
-    match handle(env, event, kind, &project, &input) {
+    match handle(b, env, event, kind, &project, &input) {
         Ok(d) => {
             entry.rule = d.rule;
             entry.fired = d.fired;
@@ -381,7 +382,7 @@ fn hook_call(
         }
     }
     annall::done(
-        log::append(&log::path(&runstav::paths::state_dir(env)), &entry),
+        log::append(b, &log::path(&runstav::paths::state_dir(env)), &entry),
         "the hook's log line",
     );
     0
@@ -443,6 +444,7 @@ fn home_of(env: &Env) -> PathBuf {
 
 /// One hook call: what EVENT decides from INPUT and the hub's answers.
 fn handle(
+    b: &saman::Blocking,
     env: &Env,
     event: HookEvent,
     kind: &str,
@@ -450,11 +452,12 @@ fn handle(
     input: &Value,
 ) -> villa::Result<Done> {
     let mut c = Client::user(env, HOOK_WAIT)?;
-    handle_with(&mut c, env, event, kind, project, input)
+    handle_with(b, &mut c, env, event, kind, project, input)
 }
 
 /// [`handle`] over the hub C.
 fn handle_with(
+    b: &saman::Blocking,
     c: &mut dyn Calls,
     env: &Env,
     event: HookEvent,
@@ -469,7 +472,7 @@ fn handle_with(
     let agent = events::agent_id(kind, input);
     match event {
         HookEvent::PreBash => {
-            let cx = context(c, env, kind, project)?;
+            let cx = context(b, c, env, kind, project)?;
             let (v, out) = hook::decide(input, &cx);
             let mut done = Done::of(v, out);
             // the command will run: the mirrors it names are claimed before it does
@@ -512,7 +515,7 @@ fn handle_with(
                 }
             }
             let stamp = events::stamp_path(&state, "edit", session);
-            let changed = events::changed_since(Path::new(cwd), &stamp);
+            let changed = events::changed_since(b, Path::new(cwd), &stamp);
             if let Some(r) = events::bash_report(cmd, &changed, &generators, &cx) {
                 let mut params = json!({"paths": r.paths, "tool": r.tool});
                 if let Some(a) = &agent {
@@ -527,7 +530,7 @@ fn handle_with(
                         Err(_) => "report-dropped".into(),
                     });
             }
-            annall::done(events::touch(&stamp), "the hook's edit stamp");
+            annall::done(events::touch(b, &stamp), "the hook's edit stamp");
             Ok(done)
         }
         HookEvent::PreEdit => {
@@ -610,7 +613,7 @@ fn handle_with(
             let entries = input["transcript_path"]
                 .as_str()
                 .filter(|p| !p.is_empty())
-                .and_then(|p| eitri::fs::read_to_string(p).ok())
+                .and_then(|p| eitri::fs::read_to_string(b, p).ok())
                 .map_or(0, |t| t.lines().count() as u64);
             let fired = match c.call(
                 "memory/write",
@@ -647,7 +650,7 @@ fn handle_with(
                         Err(_) => "report-dropped".into(),
                     });
             }
-            annall::done(events::touch(&stamp), "the hook's edit stamp");
+            annall::done(events::touch(b, &stamp), "the hook's edit stamp");
             Ok(done)
         }
         HookEvent::PreMonitor => {
@@ -661,10 +664,10 @@ fn handle_with(
             if session.is_empty() || transcript.is_empty() || !events::stop_asked(input, &listed) {
                 return Ok(Done::allow());
             }
-            let text = eitri::fs::read_to_string(transcript)?;
+            let text = eitri::fs::read_to_string(b, transcript)?;
             let counted = |kind: &str| -> (PathBuf, u64) {
                 let stamp = events::stamp_path(&state, kind, session);
-                let n = eitri::fs::read_to_string(&stamp)
+                let n = eitri::fs::read_to_string(b, &stamp)
                     .ok()
                     .and_then(|t| t.trim().parse().ok())
                     .unwrap_or(0);
@@ -686,7 +689,7 @@ fn handle_with(
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir)?;
                     }
-                    eitri::fs::write(path, n.to_string())?;
+                    eitri::fs::write(b, path, n.to_string())?;
                     fired.push(word.to_owned());
                 }
             }
@@ -718,6 +721,7 @@ fn handle_with(
 /// where. NNNNNN is the first number whose marker `KIND/.NNNNNN` this call could create (`eitri::create_new` is
 /// atomic): two hooks at once never share one.
 pub(crate) fn record_payload(
+    b: &saman::Blocking,
     dir: &Path,
     kind: &str,
     event: &str,
@@ -740,7 +744,7 @@ pub(crate) fn record_payload(
         }
     }
     let at = folder.join(format!("{n:06}-{}.json", word(event)));
-    eitri::fs::write(&at, runstav::recording::Scrub::default().payload(raw))?;
+    eitri::fs::write(b, &at, runstav::recording::Scrub::default().payload(raw))?;
     Ok(at)
 }
 
@@ -759,7 +763,13 @@ fn payload_event(input: &Value) -> String {
 
 /// What the hook knows, from the running hub: the roots it serves (with their worktrees), the exempt paths and the
 /// settings of the shell rules.
-fn context(c: &mut dyn Calls, env: &Env, kind: &str, project: &Path) -> villa::Result<Context> {
+fn context(
+    b: &saman::Blocking,
+    c: &mut dyn Calls,
+    env: &Env,
+    kind: &str,
+    project: &Path,
+) -> villa::Result<Context> {
     let roots = roots_of(c)?;
     let globs: Vec<String> = setting(c, "agents.hook-exempt", project)?;
     let relaxed: String = setting(c, "agents.hook-search", project)?;
@@ -769,7 +779,7 @@ fn context(c: &mut dyn Calls, env: &Env, kind: &str, project: &Path) -> villa::R
     let worktrees: Vec<Served> = served
         .iter()
         .flat_map(|s| {
-            hook::worktrees_of(&s.root)
+            hook::worktrees_of(b, &s.root)
                 .into_iter()
                 .filter(|w| w != &s.root)
                 .map(|w| Served {
@@ -807,7 +817,7 @@ fn roots_of(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
 }
 
 /// `hook stats`.
-fn stats(env: &Env, since: Option<&str>, as_json: bool) -> i32 {
+fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> i32 {
     let since_ms = match since.map(|s| log::since(s, now_ms())).transpose() {
         Ok(t) => t,
         Err(e) => {
@@ -816,7 +826,7 @@ fn stats(env: &Env, since: Option<&str>, as_json: bool) -> i32 {
         }
     };
     let path = log::path(&runstav::paths::state_dir(env));
-    let text = match eitri::fs::read_to_string(&path) {
+    let text = match eitri::fs::read_to_string(b, &path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
@@ -835,6 +845,7 @@ fn stats(env: &Env, since: Option<&str>, as_json: bool) -> i32 {
 
 /// `setup`: the plan shown, asked, then written; `--check` only says whether it is current (exit 1 when not).
 pub(crate) fn run_setup(
+    b2: &saman::Blocking,
     env: &Env,
     kind: Kind,
     project: Option<&Path>,
@@ -860,7 +871,7 @@ pub(crate) fn run_setup(
             let code = if remove {
                 Vec::new()
             } else {
-                code_roots(env, &p)
+                code_roots(b2, env, &p)
             };
             (Scope::Project(p), code)
         }
@@ -873,9 +884,9 @@ pub(crate) fn run_setup(
         code,
     };
     let planned = if remove {
-        setup::plan_remove(&s)
+        setup::plan_remove(b2, &s)
     } else {
-        setup::plan(&s)
+        setup::plan(b2, &s)
     };
     let changes = match planned {
         Ok(c) => c,
@@ -914,7 +925,7 @@ pub(crate) fn run_setup(
             }
         }
     }
-    match setup::apply(&changes) {
+    match setup::apply(b2, &changes) {
         Ok(()) => {
             annall::out_line("done");
             0
@@ -925,8 +936,8 @@ pub(crate) fn run_setup(
 
 /// The repositories inside PROJECT the hub serves, each with its server; none, with a note, when the hub does not
 /// answer.
-fn code_roots(env: &Env, project: &Path) -> Vec<Served> {
-    let roots = match crate::supervise::ensure_quiet(env, crate::supervise::ENSURE_TIMEOUT) {
+fn code_roots(b: &saman::Blocking, env: &Env, project: &Path) -> Vec<Served> {
+    let roots = match crate::supervise::ensure_quiet(b, env, crate::supervise::ENSURE_TIMEOUT) {
         0 => Client::user(env, Duration::from_secs(5)).and_then(|mut c| roots_of(&mut c)),
         _ => Err(villa::Error::unavailable("the hub did not start")),
     };
@@ -1117,57 +1128,63 @@ mod tests {
     // authorization value, and the recording lint finds nothing in the folder.
     #[test]
     fn a_recorded_payload_is_scrubbed_before_it_is_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let bearer = fake("Bearer ", &"aB3dE6gH9k".repeat(4));
-        let raw = json!({
-            "hook_event_name": "PreToolUse",
-            "tool_input": {
-                "command": format!("curl -H 'Authorization: {bearer}' https://example.com"),
-                "env": {"PATH": "/usr/bin", "MY_PRIVATE_THING": "hunter2hunter2hunter2"},
-            },
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let bearer = fake("Bearer ", &"aB3dE6gH9k".repeat(4));
+            let raw = json!({
+                "hook_event_name": "PreToolUse",
+                "tool_input": {
+                    "command": format!("curl -H 'Authorization: {bearer}' https://example.com"),
+                    "env": {"PATH": "/usr/bin", "MY_PRIVATE_THING": "hunter2hunter2hunter2"},
+                },
+            })
+            .to_string();
+            let at = record_payload(b, dir.path(), "kimi", "pre-bash", &raw).unwrap();
+            assert_eq!(at, dir.path().join("kimi").join("000001-pre-bash.json"));
+            let text = eitri::fs::read_to_string(b, &at).unwrap();
+            assert!(text.contains("$SECRET"), "{text}");
+            assert!(!text.contains("aB3dE6gH9k"), "{text}");
+            assert!(!text.contains("hunter2"), "{text}");
+            let v: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["tool_input"]["env"]["PATH"], "/usr/bin");
+            let found = runstav::recording::lint_run(dir.path()).unwrap();
+            assert!(found.is_empty(), "{found:?}");
         })
-        .to_string();
-        let at = record_payload(dir.path(), "kimi", "pre-bash", &raw).unwrap();
-        assert_eq!(at, dir.path().join("kimi").join("000001-pre-bash.json"));
-        let text = eitri::fs::read_to_string(&at).unwrap();
-        assert!(text.contains("$SECRET"), "{text}");
-        assert!(!text.contains("aB3dE6gH9k"), "{text}");
-        assert!(!text.contains("hunter2"), "{text}");
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["tool_input"]["env"]["PATH"], "/usr/bin");
-        let found = runstav::recording::lint_run(dir.path()).unwrap();
-        assert!(found.is_empty(), "{found:?}");
+        .unwrap();
     }
 
     // Pattern D (files in a temp dir): a folder that cannot be written is an error of the recorder; the hook itself
     // goes on and exits 0 (an agent's hook never fails the agent).
     #[test]
     fn a_hook_that_cannot_record_still_judges_and_exits_0() {
-        let dir = tempfile::tempdir().unwrap();
-        // a file where the folder should be: no folder can be made under it, whoever runs the test
-        let ro = dir.path().join("hooks");
-        eitri::fs::write(&ro, "not a folder").unwrap();
-        assert!(
-            record_payload(&ro, "kimi", "stop", "{}").is_err(),
-            "a folder that cannot be made is refused"
-        );
-        let home = dir.path().join("home");
-        let state = dir.path().join("state");
-        let env = Env::new(
-            &[
-                (stig::HOME_VAR, home.to_str().unwrap()),
-                (stig::Xdg::State.var(), state.to_str().unwrap()),
-            ],
-            1000,
-        );
-        assert_eq!(
-            hook_call(&env, HookEvent::PreBash, "claude", None, Some(&ro)),
-            0
-        );
-        assert_eq!(
-            hook_call(&env, HookEvent::RecordOnly, "kimi", None, Some(&ro)),
-            0
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            // a file where the folder should be: no folder can be made under it, whoever runs the test
+            let ro = dir.path().join("hooks");
+            eitri::fs::write(b, &ro, "not a folder").unwrap();
+            assert!(
+                record_payload(b, &ro, "kimi", "stop", "{}").is_err(),
+                "a folder that cannot be made is refused"
+            );
+            let home = dir.path().join("home");
+            let state = dir.path().join("state");
+            let env = Env::new(
+                &[
+                    (stig::HOME_VAR, home.to_str().unwrap()),
+                    (stig::Xdg::State.var(), state.to_str().unwrap()),
+                ],
+                1000,
+            );
+            assert_eq!(
+                hook_call(b, &env, HookEvent::PreBash, "claude", None, Some(&ro)),
+                0
+            );
+            assert_eq!(
+                hook_call(b, &env, HookEvent::RecordOnly, "kimi", None, Some(&ro)),
+                0
+            );
+        })
+        .unwrap();
     }
 
     // Pattern D (two threads): hooks that run at the same moment each get a number of their own.
@@ -1178,9 +1195,9 @@ mod tests {
         let workers: Vec<_> = (0..2)
             .map(|w| {
                 let root = root.clone();
-                saman::spawn_thread(&format!("rec-hook-{w}"), move || {
+                saman::spawn_thread(&format!("rec-hook-{w}"), move |b| {
                     (0..20)
-                        .map(|_| record_payload(&root, "codex", "stop", "{}").unwrap())
+                        .map(|_| record_payload(b, &root, "codex", "stop", "{}").unwrap())
                         .collect::<Vec<_>>()
                 })
                 .unwrap()

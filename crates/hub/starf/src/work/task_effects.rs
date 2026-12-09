@@ -334,11 +334,11 @@ async fn live(f: &dyn Host, files: bool) -> Result<Vec<Live>, Error> {
 
 /// The text of git object FROM (a blob id) in the repository DOC is in, read in its main checkout (never in an agent's
 /// tree).
-fn old_text(doc: &Path, from: &str) -> Result<String, Error> {
+fn old_text(b2: &saman::Blocking, doc: &Path, from: &str) -> Result<String, Error> {
     if !(from.len() == 40 || from.len() == 64) || !from.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid("from", "a git blob id (40 or 64 hex digits)"));
     }
-    let main = stjorn::checkout::main_checkout(doc)
+    let main = stjorn::checkout::main_checkout(b2, doc)
         .ok_or_else(|| invalid("doc", "the document is not in a git repository"))?;
     let out = crate::proc::Command::new("git")
         .args(["cat-file", "blob", from])
@@ -346,7 +346,7 @@ fn old_text(doc: &Path, from: &str) -> Result<String, Error> {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+        .output(b2)
         .map_err(|e| internal(format!("git: {e}")))?;
     if !out.status.success() {
         return Err(invalid("from", "no such blob in the document's repository"));
@@ -402,7 +402,7 @@ pub async fn effects(f: &dyn Host, _: &Caller, p: EffectsParams) -> Result<Vec<T
             }
             let doc = true_path(&d.doc);
             let old = old_text(&doc, &d.from)?;
-            let new = eitri::fs::read_to_string(&doc).ok();
+            let new = eitri::fs::read_to_string_async(&doc).await.ok();
             let tasks = live(f, false).await?;
             let of_plan = |plan: &Path| -> Vec<Live> {
                 tasks

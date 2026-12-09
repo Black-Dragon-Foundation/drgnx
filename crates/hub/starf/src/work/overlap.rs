@@ -167,7 +167,7 @@ async fn touches(db: &CoordDb, side: &Side) -> villa::Result<Vec<Touch>> {
     match side {
         Side::Branch { repo, name } => {
             let (r, n) = (repo.clone(), name.clone());
-            crate::clock::blocking(move || now_of(&r, "HEAD", &n, None))
+            crate::clock::blocking(move |b| now_of(b, &r, "HEAD", &n, None))
                 .await
                 .map_err(|e| villa::Error::internal(format!("git: {e}")))
         }
@@ -200,9 +200,9 @@ async fn touches(db: &CoordDb, side: &Side) -> villa::Result<Vec<Touch>> {
                 })
                 .collect();
             let l = lane.clone();
-            let now = crate::clock::blocking(move || {
+            let now = crate::clock::blocking(move |b| {
                 let wt = PathBuf::from(&l.worktree);
-                now_of(&wt, &l.base, &l.branch, Some(&l.worktree))
+                now_of(b, &wt, &l.base, &l.branch, Some(&l.worktree))
             })
             .await
             .map_err(|e| villa::Error::internal(format!("git: {e}")))?;
@@ -224,9 +224,9 @@ async fn touches(db: &CoordDb, side: &Side) -> villa::Result<Vec<Touch>> {
                 })
                 .collect();
             for l in lanes {
-                let now = crate::clock::blocking(move || {
+                let now = crate::clock::blocking(move |b| {
                     let wt = PathBuf::from(&l.worktree);
-                    now_of(&wt, &l.base, &l.branch, Some(&l.worktree))
+                    now_of(b, &wt, &l.base, &l.branch, Some(&l.worktree))
                 })
                 .await
                 .map_err(|e| villa::Error::internal(format!("git: {e}")))?;
@@ -238,8 +238,14 @@ async fn touches(db: &CoordDb, side: &Side) -> villa::Result<Vec<Touch>> {
 }
 
 /// What BRANCH changed against BASE in REPO, and (WORKTREE) what is uncommitted there.
-fn now_of(repo: &Path, base: &str, branch: &str, worktree: Option<&str>) -> Vec<Touch> {
-    let mut out: Vec<Touch> = stjorn::lanes::changed(repo, base, branch)
+fn now_of(
+    b: &saman::Blocking,
+    repo: &Path,
+    base: &str,
+    branch: &str,
+    worktree: Option<&str>,
+) -> Vec<Touch> {
+    let mut out: Vec<Touch> = stjorn::lanes::changed(b, repo, base, branch)
         .unwrap_or_default()
         .into_iter()
         .map(|path| Touch {
@@ -252,7 +258,7 @@ fn now_of(repo: &Path, base: &str, branch: &str, worktree: Option<&str>) -> Vec<
         .collect();
     if let Some(wt) = worktree {
         out.extend(
-            stjorn::lanes::uncommitted(repo)
+            stjorn::lanes::uncommitted(b, repo)
                 .into_iter()
                 .map(|path| Touch {
                     path,
@@ -300,9 +306,9 @@ fn moved(t: Touch, moves: &[MoveRec]) -> Touch {
 }
 
 /// Whether the change to PATH on the branch of NOW is `mod` lines only.
-fn mod_lines_only(path: &str, now: &(PathBuf, String, String)) -> bool {
+fn mod_lines_only(b: &saman::Blocking, path: &str, now: &(PathBuf, String, String)) -> bool {
     let (repo, base, branch) = now;
-    let Some(diff) = stjorn::lanes::diff_of(repo, base, branch, path) else {
+    let Some(diff) = stjorn::lanes::diff_of(b, repo, base, branch, path) else {
         return false;
     };
     diff.lines()
@@ -320,15 +326,15 @@ fn mod_lines_only(path: &str, now: &(PathBuf, String, String)) -> bool {
         })
 }
 
-fn verdict(path: &str, a: &Touch, b: &Touch) -> Verdict {
+fn verdict(b2: &saman::Blocking, path: &str, a: &Touch, b: &Touch) -> Verdict {
     let name = path.rsplit('/').next().unwrap_or(path);
     if TRIVIAL.contains(&name) {
         return Verdict::Trivial;
     }
     if name == "lib.rs"
         && let (Some(na), Some(nb)) = (&a.now, &b.now)
-        && mod_lines_only(path, na)
-        && mod_lines_only(path, nb)
+        && mod_lines_only(b2, path, na)
+        && mod_lines_only(b2, path, nb)
     {
         return Verdict::Trivial;
     }

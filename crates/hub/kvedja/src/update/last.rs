@@ -49,10 +49,15 @@ fn step_name(s: Step) -> String {
 
 /// The end of an update written to DATA's file. The caller says it and goes on when this fails: an update that worked is
 /// not undone by a file that could not be written.
-pub fn write(data: &Path, version: Option<&str>, end: &UpdateEnd) -> villa::Result<()> {
+pub fn write(
+    b: &saman::Blocking,
+    data: &Path,
+    version: Option<&str>,
+    end: &UpdateEnd,
+) -> villa::Result<()> {
     std::fs::create_dir_all(data)
         .map_err(|e| villa::Error::io(format!("{}: {e}", data.display())))?;
     let file = path(data);
-    eitri::fs::write_atomic(&file, &text(version, end))
+    eitri::fs::write_atomic(b, &file, &text(version, end))
         .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))
 }

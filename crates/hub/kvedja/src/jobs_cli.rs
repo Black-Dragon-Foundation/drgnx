@@ -948,6 +948,7 @@ pub fn render_why(w: &Why) -> String {
 /// Each stage of STATE that has ended (no longer queued or running) and not yet in WRITTEN: its log copied to
 /// `OUT/<stage>.log` now, so a red stage's log is there while the check goes on (and if it is stopped).
 fn write_ended_logs(
+    b: &saman::Blocking,
     state: &CheckState,
     out: &Path,
     written: &mut Vec<String>,
@@ -959,11 +960,11 @@ fn write_ended_logs(
         {
             continue;
         }
-        let Some(bytes) = st.log.as_ref().and_then(|l| eitri::fs::read(l).ok()) else {
+        let Some(bytes) = st.log.as_ref().and_then(|l| eitri::fs::read(b, l).ok()) else {
             continue;
         };
         std::fs::create_dir_all(out)?;
-        eitri::fs::write(out.join(format!("{}.log", st.stage)), bytes)?;
+        eitri::fs::write(b, out.join(format!("{}.log", st.stage)), bytes)?;
         written.push(st.stage.clone());
     }
     Ok(())
@@ -1078,12 +1079,12 @@ pub fn pack_lint(text: &str, file: &str) -> Vec<String> {
 
 /// `git worktree remove` of PATH without `--force`: a worktree with changes (or untracked files) is refused with git's
 /// words.
-pub fn remove_worktree(path: &Path) -> villa::Result<()> {
+pub fn remove_worktree(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
     let git = |dir: &Path, args: &[&OsString]| {
         stofn::proc::Command::new("git")
             .args(args)
             .current_dir(dir)
-            .output()
+            .output(b)
     };
     let abs = std::fs::canonicalize(path)
         .map_err(|e| villa::Error::not_found(format!("{}: {e}", path.display())))?;
@@ -1108,7 +1109,7 @@ pub fn remove_worktree(path: &Path) -> villa::Result<()> {
         .arg(format!("--git-dir={gitdir}"))
         .args(["worktree", "remove"])
         .arg(&abs)
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::io(format!("git: {e}")))?;
     if out.status.success() {
         Ok(())
@@ -1181,6 +1182,7 @@ fn decode<T: serde::de::DeserializeOwned>(v: Value) -> villa::Result<T> {
 
 /// A check followed to its end: its stages' state printed as it changes, then `summary.txt` and the logs in OUT.
 fn follow_check(
+    b: &saman::Blocking,
     client: &mut Client,
     started: &CheckStarted,
     tag: &str,
@@ -1263,7 +1265,7 @@ fn follow_check(
                 said.push(line);
             }
         }
-        write_ended_logs(&s, out, &mut logs_written)?;
+        write_ended_logs(b, &s, out, &mut logs_written)?;
         if s.done {
             break s;
         }
@@ -1274,22 +1276,22 @@ fn follow_check(
         if let Some(log) = &st.log
             && let Ok(bytes) = std::fs::read(log)
         {
-            eitri::fs::write(out.join(format!("{}.log", st.stage)), bytes)?;
+            eitri::fs::write(b, out.join(format!("{}.log", st.stage)), bytes)?;
         }
     }
     let (summary, code) = summary_of(&state);
-    eitri::fs::write(out.join("summary.txt"), &summary)?;
+    eitri::fs::write(b, out.join("summary.txt"), &summary)?;
     annall::out_text(&summary);
     say(&format!("check {tag}: {}", out.display()));
     Ok(code)
 }
 
-fn retire(names: &[String], cwd: &Path, client: &mut Client) -> i32 {
+fn retire(b: &saman::Blocking, names: &[String], cwd: &Path, client: &mut Client) -> i32 {
     let mut gone = vec![];
     let mut code = 0;
     for n in names {
         let path = cwd.join(n);
-        match remove_worktree(&path) {
+        match remove_worktree(b, &path) {
             Ok(()) => {
                 say(&format!("removed {n}"));
                 gone.push(absolute(cwd, Path::new(n)));
@@ -1310,7 +1312,7 @@ fn retire(names: &[String], cwd: &Path, client: &mut Client) -> i32 {
 }
 
 /// `jobs`: the exit code.
-pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => return fail("no working directory", e),
@@ -1319,7 +1321,7 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
     match &cmd.sub {
         Sub::PackLint { file } => {
             let path = cwd.join(file);
-            let text = match eitri::fs::read_to_string(&path) {
+            let text = match eitri::fs::read_to_string(b, &path) {
                 Ok(t) => t,
                 Err(e) => return fail(&path.display().to_string(), e),
             };
@@ -1330,11 +1332,11 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
             return i32::from(!lines.is_empty());
         }
         Sub::PackShow { worktree, overlay } => {
-            return pack_show_cmd(&cwd, worktree.as_deref(), overlay.as_deref(), cmd.json);
+            return pack_show_cmd(b, &cwd, worktree.as_deref(), overlay.as_deref(), cmd.json);
         }
         _ => {}
     }
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }
@@ -1343,7 +1345,7 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
         Err(e) => return fail("the hub", e),
     };
     if let Sub::Retire { names } = &cmd.sub {
-        return retire(names, &cwd, &mut client);
+        return retire(b, names, &cwd, &mut client);
     }
     let Some((method, params)) = cmd.request(&cwd) else {
         return 2;
@@ -1402,7 +1404,7 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
                 .clone()
                 .map(|o| cwd.join(o))
                 .unwrap_or_else(|| cwd.join(".claude/tmp/check").join(&tag));
-            match follow_check(&mut client, &started, &tag, &out) {
+            match follow_check(b, &mut client, &started, &tag, &out) {
                 Ok(code) => code,
                 Err(e) => fail("the check", e),
             }
@@ -1617,22 +1619,28 @@ fn log_flow(client: &mut Client, id: &str, follow: bool, tail: &Value) -> i32 {
     }
 }
 
-fn pack_show_cmd(cwd: &Path, worktree: Option<&Path>, overlay: Option<&Path>, json: bool) -> i32 {
+fn pack_show_cmd(
+    b2: &saman::Blocking,
+    cwd: &Path,
+    worktree: Option<&Path>,
+    overlay: Option<&Path>,
+    json: bool,
+) -> i32 {
     use leidangr::runners::jobpack::{self, Source};
     struct Files {
         tree: PathBuf,
         overlay: Option<PathBuf>,
     }
     impl Source for Files {
-        fn tree(&self) -> villa::Result<Option<String>> {
-            read_opt(&self.tree.join(vordr::jobs::FILE))
+        fn tree(&self, b: &saman::Blocking) -> villa::Result<Option<String>> {
+            read_opt(b, &self.tree.join(vordr::jobs::FILE))
         }
-        fn base(&self) -> villa::Result<Option<String>> {
-            self.tree()
+        fn base(&self, b: &saman::Blocking) -> villa::Result<Option<String>> {
+            self.tree(b)
         }
-        fn overlay(&self) -> villa::Result<Option<String>> {
+        fn overlay(&self, b: &saman::Blocking) -> villa::Result<Option<String>> {
             match &self.overlay {
-                Some(d) => read_opt(&d.join("jobs.toml")),
+                Some(d) => read_opt(b, &d.join("jobs.toml")),
                 None => Ok(None),
             }
         }
@@ -1640,8 +1648,8 @@ fn pack_show_cmd(cwd: &Path, worktree: Option<&Path>, overlay: Option<&Path>, js
             Ok(Vec::new())
         }
     }
-    fn read_opt(p: &Path) -> villa::Result<Option<String>> {
-        match eitri::fs::read_to_string(p) {
+    fn read_opt(b: &saman::Blocking, p: &Path) -> villa::Result<Option<String>> {
+        match eitri::fs::read_to_string(b, p) {
             Ok(t) => Ok(Some(t)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -1651,7 +1659,7 @@ fn pack_show_cmd(cwd: &Path, worktree: Option<&Path>, overlay: Option<&Path>, js
         tree: cwd.join(worktree.unwrap_or(Path::new("."))),
         overlay: overlay.map(|o| cwd.join(o)),
     };
-    match jobpack::discover(forseti::Role::Author, &src) {
+    match jobpack::discover(b2, forseti::Role::Author, &src) {
         Ok(Some(found)) if json => {
             let names =
                 |l: &[vordr::jobs::Entry]| l.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
@@ -2112,22 +2120,25 @@ mod tests {
     /// log reaches OUT once the stage ends, before the check does; a stage still queued or running has none yet
     #[test]
     fn a_red_stages_log_is_in_out_while_the_check_goes_on() {
-        let d = tempfile::tempdir().unwrap();
-        let log = d.path().join("build-log");
-        eitri::fs::write(&log, "error: failed to write /work/Cargo.lock\n").unwrap();
-        let mut s = state(&[("build", "fail", Some("101")), ("lint", "queued", None)]);
-        s.done = false;
-        s.stages[0].log = Some(log.display().to_string());
-        s.stages[1].log = Some(log.display().to_string());
-        let out = d.path().join("out");
-        let mut written = vec![];
-        write_ended_logs(&s, &out, &mut written).unwrap();
-        let got = eitri::fs::read_to_string(out.join("build.log")).unwrap_or_default();
-        assert!(got.contains("Cargo.lock"), "the red stage's log: {got:?}");
-        assert!(
-            !out.join("lint.log").exists(),
-            "a queued stage has no log yet"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("build-log");
+            eitri::fs::write(b, &log, "error: failed to write /work/Cargo.lock\n").unwrap();
+            let mut s = state(&[("build", "fail", Some("101")), ("lint", "queued", None)]);
+            s.done = false;
+            s.stages[0].log = Some(log.display().to_string());
+            s.stages[1].log = Some(log.display().to_string());
+            let out = d.path().join("out");
+            let mut written = vec![];
+            write_ended_logs(b, &s, &out, &mut written).unwrap();
+            let got = eitri::fs::read_to_string(b, out.join("build.log")).unwrap_or_default();
+            assert!(got.contains("Cargo.lock"), "the red stage's log: {got:?}");
+            assert!(
+                !out.join("lint.log").exists(),
+                "a queued stage has no log yet"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure
@@ -2549,24 +2560,25 @@ host = true
     /// [D] pure
     #[test]
     fn pack_show_marks_overlay_replacements() {
-        use forseti::Role;
-        use leidangr::runners::jobpack::{self, Source};
-        struct S(&'static str, &'static str);
-        impl Source for S {
-            fn tree(&self) -> villa::Result<Option<String>> {
-                Ok(Some(self.0.into()))
+        saman::entry(|b2| {
+            use forseti::Role;
+            use leidangr::runners::jobpack::{self, Source};
+            struct S(&'static str, &'static str);
+            impl Source for S {
+                fn tree(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
+                    Ok(Some(self.0.into()))
+                }
+                fn base(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
+                    Ok(Some(self.0.into()))
+                }
+                fn overlay(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
+                    Ok(Some(self.1.into()))
+                }
+                fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
+                    Ok(vec![])
+                }
             }
-            fn base(&self) -> villa::Result<Option<String>> {
-                Ok(Some(self.0.into()))
-            }
-            fn overlay(&self) -> villa::Result<Option<String>> {
-                Ok(Some(self.1.into()))
-            }
-            fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
-                Ok(vec![])
-            }
-        }
-        let overlay = r#"jobs = 1
+            let overlay = r#"jobs = 1
 project = "hello"
 
 [[stage]]
@@ -2580,37 +2592,43 @@ run = ["true"]
 host = true
 lane = "timing"
 "#;
-        let found = jobpack::discover(Role::Author, &S(PACK, overlay))
+            let found = jobpack::discover(b2, Role::Author, &S(PACK, overlay))
+                .unwrap()
+                .unwrap();
+            let text = pack_show(&found);
+            let line = |name: &str| {
+                text.lines()
+                    .find(|l| l.contains(name))
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            assert!(
+                line("stage lint").contains("replaced by the overlay"),
+                "{text}"
+            );
+            assert!(
+                line("stage island").contains("added by the overlay"),
+                "{text}"
+            );
+            assert!(text.contains("project hello"), "{text}");
+            // an entry nobody touched is unmarked
+            let plain = jobpack::discover(
+                b2,
+                Role::Author,
+                &S(PACK, "jobs = 1\nproject = \"hello\"\n"),
+            )
             .unwrap()
             .unwrap();
-        let text = pack_show(&found);
-        let line = |name: &str| {
-            text.lines()
-                .find(|l| l.contains(name))
-                .unwrap_or_default()
-                .to_string()
-        };
-        assert!(
-            line("stage lint").contains("replaced by the overlay"),
-            "{text}"
-        );
-        assert!(
-            line("stage island").contains("added by the overlay"),
-            "{text}"
-        );
-        assert!(text.contains("project hello"), "{text}");
-        // an entry nobody touched is unmarked
-        let plain = jobpack::discover(Role::Author, &S(PACK, "jobs = 1\nproject = \"hello\"\n"))
-            .unwrap()
-            .unwrap();
-        assert!(
-            !pack_show(&plain).contains("overlay"),
-            "{}",
-            pack_show(&plain)
-        );
+            assert!(
+                !pack_show(&plain).contains("overlay"),
+                "{}",
+                pack_show(&plain)
+            );
+        })
+        .unwrap();
     }
 
-    fn git(dir: &Path, args: &[&str]) {
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
         let out = stofn::proc::Command::new("git")
             .args([
                 "-c",
@@ -2624,7 +2642,7 @@ lane = "timing"
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             out.status.success(),
@@ -2636,34 +2654,39 @@ lane = "timing"
     /// [D] pure (a temp repository)
     #[test]
     fn retire_refuses_a_dirty_worktree() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
-        eitri::fs::write(repo.join("a.txt"), "a").unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-q", "-m", "one"]);
-        let clean = dir.path().join("clean");
-        let dirty = dir.path().join("dirty");
-        git(
-            &repo,
-            &["worktree", "add", "-q", "-b", "c", clean.to_str().unwrap()],
-        );
-        git(
-            &repo,
-            &["worktree", "add", "-q", "-b", "d", dirty.to_str().unwrap()],
-        );
-        eitri::fs::write(dirty.join("new.txt"), "unsaved").unwrap();
-        let e = remove_worktree(&dirty).unwrap_err().to_string();
-        assert!(
-            dirty.join("new.txt").exists(),
-            "a dirty worktree is left alone: {e}"
-        );
-        assert!(
-            e.contains("untracked") || e.contains("modified") || e.contains("changes"),
-            "{e}"
-        );
-        remove_worktree(&clean).unwrap();
-        assert!(!clean.exists());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = dir.path().join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            git(b, &repo, &["init", "-q", "-b", "main"]);
+            eitri::fs::write(b, repo.join("a.txt"), "a").unwrap();
+            git(b, &repo, &["add", "."]);
+            git(b, &repo, &["commit", "-q", "-m", "one"]);
+            let clean = dir.path().join("clean");
+            let dirty = dir.path().join("dirty");
+            git(
+                b,
+                &repo,
+                &["worktree", "add", "-q", "-b", "c", clean.to_str().unwrap()],
+            );
+            git(
+                b,
+                &repo,
+                &["worktree", "add", "-q", "-b", "d", dirty.to_str().unwrap()],
+            );
+            eitri::fs::write(b, dirty.join("new.txt"), "unsaved").unwrap();
+            let e = remove_worktree(b, &dirty).unwrap_err().to_string();
+            assert!(
+                dirty.join("new.txt").exists(),
+                "a dirty worktree is left alone: {e}"
+            );
+            assert!(
+                e.contains("untracked") || e.contains("modified") || e.contains("changes"),
+                "{e}"
+            );
+            remove_worktree(b, &clean).unwrap();
+            assert!(!clean.exists());
+        })
+        .unwrap();
     }
 }

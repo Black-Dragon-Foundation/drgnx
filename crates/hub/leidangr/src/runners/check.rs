@@ -1181,13 +1181,13 @@ full = ["after", "unit", "perf"]
     struct Text(String);
 
     impl Source for Text {
-        fn tree(&self) -> villa::Result<Option<String>> {
+        fn tree(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(Some(self.0.clone()))
         }
-        fn base(&self) -> villa::Result<Option<String>> {
+        fn base(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(Some(self.0.clone()))
         }
-        fn overlay(&self) -> villa::Result<Option<String>> {
+        fn overlay(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(None)
         }
         fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
@@ -1203,8 +1203,8 @@ full = ["after", "unit", "perf"]
         }
     }
 
-    fn found(digest: &str) -> Found {
-        jobpack::discover(Role::Author, &Text(pack_text(digest)))
+    fn found(b: &saman::Blocking, digest: &str) -> Found {
+        jobpack::discover(b, Role::Author, &Text(pack_text(digest)))
             .unwrap()
             .unwrap()
     }
@@ -1301,7 +1301,7 @@ full = ["after", "unit", "perf"]
     #[test]
     fn an_image_override_replaces_the_stage_toolchain_and_changes_its_identity() {
         saman::entry(|b| {
-            let f = found(D);
+            let f = found(b, D);
             let by = format!("ci-x@sha256:{E}");
             let o = plan_image(b, &f, &by, &["unit"]).unwrap();
             let base = plan(b, &["unit"]);
@@ -1350,7 +1350,7 @@ run = ["true"]
     #[test]
     fn a_from_digest_is_a_pull_input() {
         saman::entry(|b2| {
-        let f = jobpack::discover(Role::Author, &Text(IMAGE_PACK.into()))
+        let f = jobpack::discover(b2, Role::Author, &Text(IMAGE_PACK.into()))
             .unwrap()
             .unwrap();
         let cf = format!(
@@ -1433,7 +1433,7 @@ run = ["true"]
                     "run = [\"true\"]\nclass = \"light\"",
                     &format!("run = [\"true\"]\nclass = \"light\"\nenv = {{ A = \"{env}\" }}"),
                 );
-                let f = jobpack::discover(role, &Text(text)).unwrap().unwrap();
+                let f = jobpack::discover(b, role, &Text(text)).unwrap().unwrap();
                 plan_with(b, &f, role, false, stamp, &["lint"]).unwrap()[0]
                     .job
                     .stage_id
@@ -1452,7 +1452,7 @@ run = ["true"]
     }
 
     fn plan(b: &saman::Blocking, w: &[&str]) -> Vec<Planned> {
-        plan_with(b, &found(D), Role::Author, false, "stamp-a", w).unwrap()
+        plan_with(b, &found(b, D), Role::Author, false, "stamp-a", w).unwrap()
     }
 
     fn names(p: &[Planned]) -> Vec<&str> {
@@ -1469,7 +1469,7 @@ run = ["true"]
             "[pipelines]",
             "[[stage]]\nname = \"py\"\npreset = \"python\"\ntoolchain = \"gcc\"\nrun = [\"pytest\"]\n\n[pipelines]",
         );
-        let f = jobpack::discover(Role::Author, &Text(text))
+        let f = jobpack::discover(b, Role::Author, &Text(text))
             .unwrap()
             .unwrap();
         let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["py", "lint"]).unwrap();
@@ -1507,7 +1507,7 @@ run = ["true"]
             "[caches.sccache]\nkind = \"compiler\"\n\n[[stage]]\nname = \"rs\"\npreset = \"cargo\"\ntoolchain = \"gcc\"\n\
              caches = [\"sccache\", \"ccache\"]\nrun = [\"true\"]\n\n[pipelines]",
         );
-        let f = jobpack::discover(Role::Author, &Text(text))
+        let f = jobpack::discover(b, Role::Author, &Text(text))
             .unwrap()
             .unwrap();
         let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["rs"]).unwrap();
@@ -1542,7 +1542,7 @@ run = ["true"]
             "[[stage]]\nname = \"there\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nmachine = \"rone\"\n\n\
              [[stage]]\nname = \"here\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nmachine = \"local\"\n\n[pipelines]",
         );
-        let f = jobpack::discover(Role::Author, &Text(text))
+        let f = jobpack::discover(b, Role::Author, &Text(text))
             .unwrap()
             .unwrap();
         let p = plan_with(b,
@@ -1582,22 +1582,28 @@ run = ["true"]
     /// [D] pure
     #[test]
     fn pipelines_expand_and_needs_come_first_once_each() {
-        let f = found(D);
-        let got = expand(&f.pack, &words(&["full", "lint"])).unwrap();
-        let stages: Vec<&str> = got.iter().map(|w| w.stage.as_str()).collect();
-        // `after` needs `lint`; `lint` is named again and runs once
-        assert_eq!(stages, ["lint", "after", "unit", "perf"]);
+        saman::entry(|b| {
+            let f = found(b, D);
+            let got = expand(&f.pack, &words(&["full", "lint"])).unwrap();
+            let stages: Vec<&str> = got.iter().map(|w| w.stage.as_str()).collect();
+            // `after` needs `lint`; `lint` is named again and runs once
+            assert_eq!(stages, ["lint", "after", "unit", "perf"]);
+        })
+        .unwrap();
     }
 
     /// [D] pure
     #[test]
     fn an_unknown_word_names_the_stages_there_are() {
-        let f = found(D);
-        let e = expand(&f.pack, &words(&["nope"])).unwrap_err().to_string();
-        assert!(
-            e.contains("nope") && e.contains("unit") && e.contains("quick"),
-            "{e}"
-        );
+        saman::entry(|b| {
+            let f = found(b, D);
+            let e = expand(&f.pack, &words(&["nope"])).unwrap_err().to_string();
+            assert!(
+                e.contains("nope") && e.contains("unit") && e.contains("quick"),
+                "{e}"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure
@@ -1644,7 +1650,7 @@ run = ["true"]
     #[test]
     fn a_selection_a_dialect_refuses_is_refused_at_submit() {
         saman::entry(|b| {
-            let f = found(D);
+            let f = found(b, D);
             let e = plan_with(b, &f, Role::Author, false, "s", &["unit=--exact"])
                 .unwrap_err()
                 .to_string();
@@ -1687,8 +1693,8 @@ run = ["true"]
     #[test]
     fn a_changed_toolchain_digest_changes_the_stages_identity_and_its_keys() {
         saman::entry(|b2| {
-            let a = plan_with(b2, &found(D), Role::Author, false, "s", &["unit"]).unwrap();
-            let b = plan_with(b2, &found(E), Role::Author, false, "s", &["unit"]).unwrap();
+            let a = plan_with(b2, &found(b2, D), Role::Author, false, "s", &["unit"]).unwrap();
+            let b = plan_with(b2, &found(b2, E), Role::Author, false, "s", &["unit"]).unwrap();
             assert_ne!(a[0].job.identity, b[0].job.identity);
             assert_ne!(a[0].job.artifacts[0].key, b[0].job.artifacts[0].key);
             assert_eq!(
@@ -1722,7 +1728,9 @@ run = ["true"]
                 "{}\n[gate]\nstages = [\"lint\"]\nmax-age = {{ lint = \"24h\" }}\n",
                 pack_text(D)
             );
-            let f = jobpack::discover(Role::Gate, &Text(text)).unwrap().unwrap();
+            let f = jobpack::discover(b, Role::Gate, &Text(text))
+                .unwrap()
+                .unwrap();
             let g = plan_with(b, &f, Role::Gate, false, "s", &["lint"]).unwrap();
             assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
             let a = plan_with(b, &f, Role::Author, false, "s", &["lint"]).unwrap();
@@ -1738,7 +1746,7 @@ run = ["true"]
     #[test]
     fn a_gate_submission_marks_its_jobs_gate() {
         saman::entry(|b| {
-            let f = found(D);
+            let f = found(b, D);
             let g = plan_with(b, &f, Role::Gate, false, "s", &["unit"]).unwrap();
             assert_eq!(g[0].job.role, Role::Gate);
             assert_eq!(
@@ -1757,7 +1765,7 @@ run = ["true"]
     #[test]
     fn fresh_artifacts_rebuilds_each_used_key() {
         saman::entry(|b| {
-            let f = found(D);
+            let f = found(b, D);
             let p = plan_with(b, &f, Role::Author, true, "s", &["unit"]).unwrap();
             assert!(p[0].job.fresh);
             assert!(
@@ -1791,7 +1799,7 @@ run = ["true"]
     #[test]
     fn a_selection_and_another_tree_never_join() {
         saman::entry(|b| {
-            let f = found(D);
+            let f = found(b, D);
             let id = |tree: &str, sel: &[&str]| {
                 let ws: Vec<Word> = sel.iter().map(|w| parse_word(w)).collect();
                 let files = MapTree(BTreeMap::from([(
@@ -1966,13 +1974,13 @@ run = ["true"]
     }
 
     impl Source for Split {
-        fn tree(&self) -> villa::Result<Option<String>> {
+        fn tree(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(Some(self.tree.clone()))
         }
-        fn base(&self) -> villa::Result<Option<String>> {
+        fn base(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(self.base.clone())
         }
-        fn overlay(&self) -> villa::Result<Option<String>> {
+        fn overlay(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(None)
         }
         fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
@@ -1989,7 +1997,7 @@ run = ["true"]
     }
 
     fn plan_of(b: &saman::Blocking, src: &Split, role: Role, w: &[&str]) -> Vec<Planned> {
-        let f = jobpack::discover(role, src).unwrap().unwrap();
+        let f = jobpack::discover(b, role, src).unwrap().unwrap();
         plan_with(b, &f, role, false, "stamp-a", w).unwrap()
     }
 

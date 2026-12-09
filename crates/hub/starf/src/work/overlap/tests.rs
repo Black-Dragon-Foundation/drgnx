@@ -6,7 +6,7 @@
 use super::*;
 use stjorn::records::fixture::{Fix, fix};
 
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -22,24 +22,24 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn put(dir: &Path, rel: &str, text: &str) {
+fn put(b: &saman::Blocking, dir: &Path, rel: &str, text: &str) {
     let p = dir.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(p, text).unwrap();
+    eitri::fs::write(b, p, text).unwrap();
 }
 
-fn commit(r: &Path, files: &[(&str, &str)]) {
+fn commit(b: &saman::Blocking, r: &Path, files: &[(&str, &str)]) {
     for (rel, text) in files {
-        put(r, rel, text);
+        put(b, r, rel, text);
     }
-    git(r, &["add", "-A"]);
-    git(r, &["commit", "-q", "-m", "c"]);
+    git(b, r, &["add", "-A"]);
+    git(b, r, &["commit", "-q", "-m", "c"]);
 }
 
 const LIB: &str = "crates/hub/ratatoskr/src/lib.rs";
@@ -48,11 +48,12 @@ const RUNNERS: &str = "crates/hub/leidangr/src/runners/q.rs";
 
 /// The repository, on `rel/0.1.0`: `task/split-w3` changes lib.rs's code, the lock and hub.md; `task/runners-a` adds a
 /// `mod` line to lib.rs and changes the lock, hub.md, the runners and the settings.
-fn repo(dir: &Path) -> PathBuf {
+fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let r = dir.join("repo");
     std::fs::create_dir_all(&r).unwrap();
-    git(&r, &["init", "-q", "-b", "rel/0.1.0"]);
+    git(b, &r, &["init", "-q", "-b", "rel/0.1.0"]);
     commit(
+        b,
         &r,
         &[
             (LIB, "mod a;\npub use a::x;\n"),
@@ -62,8 +63,9 @@ fn repo(dir: &Path) -> PathBuf {
             (RUNNERS, "q\n"),
         ],
     );
-    git(&r, &["checkout", "-q", "-b", "task/split-w3"]);
+    git(b, &r, &["checkout", "-q", "-b", "task/split-w3"]);
     commit(
+        b,
         &r,
         &[
             (LIB, "mod a;\npub use eykt::x;\n"),
@@ -72,9 +74,10 @@ fn repo(dir: &Path) -> PathBuf {
             ("crates/hub/eykt/src/clock.rs", "c\n"),
         ],
     );
-    git(&r, &["checkout", "-q", "rel/0.1.0"]);
-    git(&r, &["checkout", "-q", "-b", "task/runners-a"]);
+    git(b, &r, &["checkout", "-q", "rel/0.1.0"]);
+    git(b, &r, &["checkout", "-q", "-b", "task/runners-a"]);
     commit(
+        b,
         &r,
         &[
             (LIB, "mod a;\nmod runners;\npub use a::x;\n"),
@@ -84,7 +87,7 @@ fn repo(dir: &Path) -> PathBuf {
             (SETTINGS, "s2\n"),
         ],
     );
-    git(&r, &["checkout", "-q", "rel/0.1.0"]);
+    git(b, &r, &["checkout", "-q", "rel/0.1.0"]);
     r
 }
 

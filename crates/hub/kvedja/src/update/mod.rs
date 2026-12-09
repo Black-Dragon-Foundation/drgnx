@@ -162,8 +162,8 @@ pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> vill
 
 /// `version --manifest DIR`: write DIR/manifest.json from this binary's numbers and the files under `DIR/bin` and
 /// `DIR/bundle`. BUILD_ID is the binary's. Exit 0, or 1 with the reason.
-pub fn run_manifest(dir: &Path, build_id: &str) -> i32 {
-    match manifest::Manifest::compute(dir, build_id).and_then(|m| m.write(dir)) {
+pub fn run_manifest(b: &saman::Blocking, dir: &Path, build_id: &str) -> i32 {
+    match manifest::Manifest::compute(dir, build_id).and_then(|m| m.write(b, dir)) {
         Ok(()) => 0,
         Err(e) => {
             annall::err_line(&format!("ratatoskr version --manifest: {e}"));
@@ -195,15 +195,20 @@ pub trait Host {
     /// The tip of `main`, when there is a repository to ask.
     fn default_commit(&self) -> villa::Result<String>;
     /// Does `ratatoskr jobs green COMMIT` call it green?
-    fn green(&self, commit: &str) -> villa::Result<bool>;
+    fn green(&self, b: &saman::Blocking, commit: &str) -> villa::Result<bool>;
     /// A build of COMMIT made through the hub's runners, in the layout `--from` takes.
     fn build(&self, commit: &str) -> villa::Result<PathBuf>;
     /// `BIN version --json`.
-    fn version_of(&self, bin: &Path) -> villa::Result<Value>;
+    fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value>;
     /// `BIN store plan --json`, EXTRA_BYTES being what the new version takes on the data folder.
-    fn plan(&self, bin: &Path, extra_bytes: u64) -> villa::Result<StorePlan>;
+    fn plan(&self, b: &saman::Blocking, bin: &Path, extra_bytes: u64) -> villa::Result<StorePlan>;
     /// `BIN store apply --json`: every store file opened by the new build, the user's answer being ACCEPT_LOSS.
-    fn apply(&self, bin: &Path, accept_loss: bool) -> villa::Result<Vec<plan::Applied>>;
+    fn apply(
+        &self,
+        b: &saman::Blocking,
+        bin: &Path,
+        accept_loss: bool,
+    ) -> villa::Result<Vec<plan::Applied>>;
     /// The running hub; none when no hub runs.
     fn hub(&self) -> Option<HubNow>;
     /// Whether the hub's lock stands free (no hub process holds it).
@@ -215,15 +220,16 @@ pub trait Host {
     /// Ask the hub to stop and wait until it serves no more.
     fn stop(&self) -> villa::Result<()>;
     /// `ratatoskr ensure` through the stable path.
-    fn start(&self, layout: &Layout) -> villa::Result<()>;
+    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()>;
     /// The new hub's `status` and `doctor`, against the PLAN.
     fn check(&self, layout: &Layout, plan: &StorePlan) -> villa::Result<Checked>;
     /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error names what failed.
-    fn editor_check(&self, layout: &Layout) -> villa::Result<()>;
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()>;
     /// The names of the registered runners.
-    fn runners(&self, layout: &Layout) -> villa::Result<Vec<String>>;
+    fn runners(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Vec<String>>;
     /// `runner upgrade NAME`: the drain, the copy and the canary.
-    fn upgrade_runner(&self, layout: &Layout, name: &str) -> villa::Result<()>;
+    fn upgrade_runner(&self, b: &saman::Blocking, layout: &Layout, name: &str)
+    -> villa::Result<()>;
     /// Can the user be asked (a terminal, and no `--json`)?
     fn terminal(&self) -> bool;
     /// The user's yes or no.
@@ -254,15 +260,21 @@ fn refused(at: Step, code: i32, why: impl Into<String>) -> UpdateEnd {
 }
 
 /// The first update's pid, from the lock file's text (`"PID START"`).
-fn pid_in(lock: &Path) -> String {
-    eitri::fs::read_to_string(lock)
+fn pid_in(b: &saman::Blocking, lock: &Path) -> String {
+    eitri::fs::read_to_string(b, lock)
         .ok()
         .and_then(|t| t.split_whitespace().next().map(str::to_owned))
         .unwrap_or_else(|| "unknown".into())
 }
 
 /// A snapshot of every backed up row's file in `backup/pre-COMMIT/`.
-fn back_up(host: &dyn Host, plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result<u32> {
+fn back_up(
+    b: &saman::Blocking,
+    host: &dyn Host,
+    plan: &StorePlan,
+    layout: &Layout,
+    commit: &str,
+) -> villa::Result<u32> {
     let schemas = host.schemas();
     let mut n = 0;
     for r in plan.backups() {
@@ -278,7 +290,7 @@ fn back_up(host: &dyn Host, plan: &StorePlan, layout: &Layout, commit: &str) -> 
         };
         let conn = urdr::open_readonly(&r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
-        urdr::schema::backup_at(&conn, s, &r.path, &layout.backup_root(), commit)
+        urdr::schema::backup_at(b, &conn, s, &r.path, &layout.backup_root(), commit)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         n += 1;
     }
@@ -317,7 +329,12 @@ fn allow_to_carry(
 /// allow-lists are not lost: the rows of the current files are read before one is put back and written into the file
 /// that comes back, when that file has the table ([`carry_allow`]; `runtime.db`'s own table went to `jobs.db` at its
 /// step 12, and a `runtime.db` put back at a number below it has the table again).
-fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result<Vec<String>> {
+fn restore_all(
+    b: &saman::Blocking,
+    plan: &StorePlan,
+    layout: &Layout,
+    commit: &str,
+) -> villa::Result<Vec<String>> {
     let mut lines = Vec::new();
     for r in plan.backups() {
         let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), commit);
@@ -325,7 +342,7 @@ fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result
             continue;
         }
         let kept = allow_to_carry(&r.file, &r.path);
-        urdr::schema::restore(&snap, &r.path)
+        urdr::schema::restore(b, &snap, &r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         lines.push(format!(
             "WARNING: {} is put back from {}: every write made to it since the update is lost",
@@ -335,7 +352,7 @@ fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result
         if let Some(kept) = kept
             && leidangr::runners::job::Store::holds_allow_at(&r.path)
         {
-            carry_allow(&r.path, kept, &mut lines);
+            carry_allow(b, &r.path, kept, &mut lines);
         }
     }
     Ok(lines)
@@ -345,6 +362,7 @@ fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result
 /// PATH, whatever number it has. A list in both wins from KEPT; a list only in the backup stays. Each list that is not
 /// written is named in a WARNING line.
 fn carry_allow(
+    b: &saman::Blocking,
     path: &Path,
     kept: villa::Result<Vec<leidangr::runners::job::tables::AllowRow>>,
     lines: &mut Vec<String>,
@@ -361,7 +379,7 @@ fn carry_allow(
     if rows.is_empty() {
         return;
     }
-    match leidangr::runners::job::Store::carry_allow_at(path, &rows) {
+    match leidangr::runners::job::Store::carry_allow_at(b, path, &rows) {
         Ok(failed) => {
             for (project, class, e) in &failed {
                 lines.push(format!(
@@ -384,7 +402,13 @@ fn carry_allow(
 }
 
 /// The update. Returns how it ended; the lines it said went to HOST.
-pub fn run(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEnd {
+pub fn run(
+    b: &saman::Blocking,
+    host: &dyn Host,
+    env: &Env,
+    layout: &Layout,
+    args: &Args,
+) -> UpdateEnd {
     if let Err(e) = std::fs::create_dir_all(&layout.root) {
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
     }
@@ -395,7 +419,7 @@ pub fn run(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
             return refused(
                 Step::Lock,
                 3,
-                format!("another update runs (pid {})", pid_in(&layout.lock())),
+                format!("another update runs (pid {})", pid_in(b, &layout.lock())),
             );
         }
         Err(_) => return refused(Step::Lock, 1, "the update lock cannot be taken"),
@@ -404,25 +428,25 @@ pub fn run(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
         return refused(Step::Lock, 130, "interrupted");
     }
     let end = if args.back {
-        back(host, env, layout, args)
+        back(b, host, env, layout, args)
     } else {
-        forward(host, env, layout, args)
+        forward(b, host, env, layout, args)
     };
-    record(host, env, args, &end);
+    record(b, host, env, args, &end);
     end
 }
 
 /// How this update ended, in `<data>/last-update.toml` for the editor to read. The one writer of that file; a file that
 /// cannot be written is said, and changes nothing about the update.
-fn record(host: &dyn Host, env: &Env, args: &Args, end: &UpdateEnd) {
+fn record(b: &saman::Blocking, host: &dyn Host, env: &Env, args: &Args, end: &UpdateEnd) {
     let version = args
         .from
         .as_deref()
-        .and_then(|d| manifest::Manifest::read(d).ok())
+        .and_then(|d| manifest::Manifest::read(b, d).ok())
         .map(|m| m.commit)
         .or_else(|| args.commit.clone());
     let data = runstav::paths::data_dir(env);
-    if let Err(e) = last::write(&data, version.as_deref(), end) {
+    if let Err(e) = last::write(b, &data, version.as_deref(), end) {
         host.say(&format!("WARNING: {} was not written: {e}", last::FILE));
     }
 }
@@ -433,13 +457,19 @@ fn early(host: &dyn Host, at: Step) -> Option<UpdateEnd> {
         .then(|| refused(at, 130, "interrupted; nothing changed"))
 }
 
-fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEnd {
+fn forward(
+    b: &saman::Blocking,
+    host: &dyn Host,
+    env: &Env,
+    layout: &Layout,
+    args: &Args,
+) -> UpdateEnd {
     // step 2: choose
     if let Some(end) = early(host, Step::Choose) {
         return end;
     }
     let from_manifest = match &args.from {
-        Some(dir) => match manifest::Manifest::read(dir) {
+        Some(dir) => match manifest::Manifest::read(b, dir) {
             Ok(m) => Some(m),
             Err(e) => return refused(Step::Choose, 2, e.to_string()),
         },
@@ -460,7 +490,7 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
         },
     };
     let mut warnings = 0;
-    match host.green(&commit) {
+    match host.green(b, &commit) {
         Ok(true) => {}
         Ok(false) if args.force => {
             warnings += 1;
@@ -506,7 +536,7 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
     if let Some(end) = early(host, Step::Stage) {
         return end;
     }
-    let staged = match stage::stage(layout, &from, &|bin| host.version_of(bin)) {
+    let staged = match stage::stage(b, layout, &from, &|bin| host.version_of(b, bin)) {
         Ok(s) => s,
         Err(e) => return refused(Step::Stage, 1, e.to_string()),
     };
@@ -520,7 +550,7 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
     if let Some(end) = early(host, Step::Plan) {
         return end;
     }
-    let plan = match host.plan(&new_bin, staged.bytes) {
+    let plan = match host.plan(b, &new_bin, staged.bytes) {
         Ok(p) => p,
         Err(e) => return refused(Step::Plan, 1, e.to_string()),
     };
@@ -582,18 +612,18 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
         was_running,
     };
     if !wait_lock_free(host) {
-        return after.unwind(Step::Stop, 1, "the hub's lock is still held");
+        return after.unwind(b, Step::Stop, 1, "the hub's lock is still held");
     }
     // step 9: back up, then let the new build open every file (a migration, or the rebuild the user accepted)
-    match back_up(host, &plan, layout, &commit) {
+    match back_up(b, host, &plan, layout, &commit) {
         Ok(n) if n > 0 => host.say(&format!(
             "  backed up {n} store(s) to {}",
             layout.backup_root().join(format!("pre-{commit}")).display()
         )),
         Ok(_) => {}
-        Err(e) => return after.unwind(Step::Backup, 5, &e.to_string()),
+        Err(e) => return after.unwind(b, Step::Backup, 5, &e.to_string()),
     }
-    match host.apply(&new_bin, args.accept_loss) {
+    match host.apply(b, &new_bin, args.accept_loss) {
         Ok(done) => {
             if let Some(bad) = done
                 .iter()
@@ -604,27 +634,28 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
                     bad.file,
                     bad.why.clone().unwrap_or_default()
                 );
-                return after.unwind(Step::Backup, 5, &why);
+                return after.unwind(b, Step::Backup, 5, &why);
             }
         }
-        Err(e) => return after.unwind(Step::Backup, 5, &e.to_string()),
+        Err(e) => return after.unwind(b, Step::Backup, 5, &e.to_string()),
     }
     // step 10: swap; an install made before `versions/` first keeps its binary and bundle as a version, so that the
     // swap makes it `previous` (`--back` and a roll back need one)
-    let old_id = match stage::adopt_flat(layout, &|bin| host.version_of(bin)) {
+    let old_id = match stage::adopt_flat(b, layout, &|bin| host.version_of(b, bin)) {
         Ok(Some(id)) => {
             host.say(&format!("  the install before this update is kept as {id}"));
             Some(id)
         }
         Ok(None) => old_id,
-        Err(e) => return after.unwind(Step::Swap, 1, &e.to_string()),
+        Err(e) => return after.unwind(b, Step::Swap, 1, &e.to_string()),
     };
-    if let Err(e) = swap::swap(layout, &staged.id) {
-        return after.unwind(Step::Swap, 1, &e.to_string());
+    if let Err(e) = swap::swap(b, layout, &staged.id) {
+        return after.unwind(b, Step::Swap, 1, &e.to_string());
     }
     // step 11: start
-    if let Err(e) = host.start(layout) {
+    if let Err(e) = host.start(b, layout) {
         return after.roll_back(
+            b,
             old_id.as_deref(),
             &format!("the new hub did not start: {e}"),
         );
@@ -632,13 +663,13 @@ fn forward(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEn
     // step 12: check
     match judged(host.check(layout, &plan), &commit, &staged.id) {
         Ok(line) => host.say(&line),
-        Err(why) => return after.roll_back(old_id.as_deref(), &why),
+        Err(why) => return after.roll_back(b, old_id.as_deref(), &why),
     }
     // the editor of the new version runs its own check after the hub's: a failure rolls back as a hub's does
-    if let Err(e) = host.editor_check(layout) {
-        return after.roll_back(old_id.as_deref(), &e.to_string());
+    if let Err(e) = host.editor_check(b, layout) {
+        return after.roll_back(b, old_id.as_deref(), &e.to_string());
     }
-    finish(host, env, layout, args, warnings)
+    finish(b, host, env, layout, args, warnings)
 }
 
 /// What the check says of the new hub: the line for the user, or why it is not the build that was installed.
@@ -743,15 +774,15 @@ struct After<'a> {
 impl After<'_> {
     /// A failure after the stop and before the swap: the files put back (when a backup was made), the old hub started
     /// again.
-    fn unwind(&self, at: Step, code: i32, why: &str) -> UpdateEnd {
-        match restore_all(self.plan, self.layout, self.commit) {
+    fn unwind(&self, b: &saman::Blocking, at: Step, code: i32, why: &str) -> UpdateEnd {
+        match restore_all(b, self.plan, self.layout, self.commit) {
             Ok(lines) => lines.iter().for_each(|l| self.host.say(l)),
             Err(e) => self
                 .host
                 .say(&format!("WARNING: the files could not be put back: {e}")),
         }
         if self.was_running
-            && let Err(e) = self.host.start(self.layout)
+            && let Err(e) = self.host.start(b, self.layout)
         {
             self.host
                 .say(&format!("WARNING: the old hub did not start again: {e}"));
@@ -761,7 +792,7 @@ impl After<'_> {
 
     /// The new build failed after the swap: the new hub stopped, `previous` made current again, the files put back, the
     /// old hub started (step 13). OLD_ID is the version that was current before the update.
-    fn roll_back(&self, old_id: Option<&str>, why: &str) -> UpdateEnd {
+    fn roll_back(&self, b: &saman::Blocking, old_id: Option<&str>, why: &str) -> UpdateEnd {
         let host = self.host;
         host.say(&format!(
             "update: the new build failed ({why}); rolling back"
@@ -785,18 +816,18 @@ impl After<'_> {
                 format!("{why}; there was no earlier version to go back to"),
             );
         }
-        if let Err(e) = swap::swap_back(self.layout) {
+        if let Err(e) = swap::swap_back(b, self.layout) {
             return refused(
                 Step::RollBack,
                 1,
                 format!("{why}; and the old version cannot be made current: {e}"),
             );
         }
-        match restore_all(self.plan, self.layout, self.commit) {
+        match restore_all(b, self.plan, self.layout, self.commit) {
             Ok(lines) => lines.iter().for_each(|l| host.say(l)),
             Err(e) => host.say(&format!("WARNING: the files could not be put back: {e}")),
         }
-        if let Err(e) = host.start(self.layout) {
+        if let Err(e) = host.start(b, self.layout) {
             host.say(&format!("WARNING: the old hub did not start again: {e}"));
         }
         UpdateEnd::RolledBack {
@@ -807,6 +838,7 @@ impl After<'_> {
 
 /// Steps 14 to 16: the runners, the clean-up, the report.
 fn finish(
+    b: &saman::Blocking,
     host: &dyn Host,
     env: &Env,
     layout: &Layout,
@@ -814,7 +846,7 @@ fn finish(
     mut warnings: u32,
 ) -> UpdateEnd {
     // the desktop entry and the icons point at `current`: written once the new version has passed its checks
-    match editor::install_entries(env, layout) {
+    match editor::install_entries(b, env, layout) {
         Ok(written) if !written.is_empty() => host.say(&format!(
             "  the editor's desktop entry and icons: {} file(s) written",
             written.len()
@@ -828,10 +860,10 @@ fn finish(
         }
     }
     if args.runners == RunnersMode::Now {
-        match host.runners(layout) {
+        match host.runners(b, layout) {
             Ok(names) => {
                 for name in names {
-                    match host.upgrade_runner(layout, &name) {
+                    match host.upgrade_runner(b, layout, &name) {
                         Ok(()) => {
                             host.say(&format!("  runner {name}: bundle copied, canary passed"))
                         }
@@ -854,7 +886,7 @@ fn finish(
     }
     let state = runstav::paths::state_dir(env);
     let mut say = |l: &str| host.say(&format!("  {l}"));
-    if let Err(e) = clean::clean(layout, &state, &mut say) {
+    if let Err(e) = clean::clean(b, layout, &state, &mut say) {
         warnings += 1;
         host.say(&format!("WARNING: the clean-up failed: {e}"));
     }
@@ -867,7 +899,13 @@ fn finish(
 }
 
 /// `update --back`: `previous` becomes current, the files the update migrated are put back from its backups.
-fn back(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEnd {
+fn back(
+    b: &saman::Blocking,
+    host: &dyn Host,
+    env: &Env,
+    layout: &Layout,
+    args: &Args,
+) -> UpdateEnd {
     if let Some(end) = early(host, Step::Choose) {
         return end;
     }
@@ -879,8 +917,8 @@ fn back(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEnd {
         );
     };
     let (cur_m, prev_m) = (
-        manifest::Manifest::read(&layout.version(&cur)),
-        manifest::Manifest::read(&layout.version(&prev)),
+        manifest::Manifest::read(b, &layout.version(&cur)),
+        manifest::Manifest::read(b, &layout.version(&prev)),
     );
     let (Ok(cur_m), Ok(prev_m)) = (cur_m, prev_m) else {
         return refused(Step::Choose, 2, "a version has no readable manifest.json");
@@ -951,19 +989,19 @@ fn back(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEnd {
     if !wait_lock_free(host) {
         return refused(Step::Stop, 1, "the hub's lock is still held");
     }
-    match restore_all(&plan, layout, &cur_m.commit) {
+    match restore_all(b, &plan, layout, &cur_m.commit) {
         Ok(lines) => lines.iter().for_each(|l| host.say(l)),
         Err(e) => {
             if was_running {
-                annall::done(host.start(layout), "start again");
+                annall::done(host.start(b, layout), "start again");
             }
             return refused(Step::Backup, 5, e.to_string());
         }
     }
-    if let Err(e) = swap::swap_back(layout) {
+    if let Err(e) = swap::swap_back(b, layout) {
         return refused(Step::Swap, 1, e.to_string());
     }
-    if let Err(e) = host.start(layout) {
+    if let Err(e) = host.start(b, layout) {
         return refused(Step::Start, 1, format!("the old hub did not start: {e}"));
     }
     match host.check(layout, &plan) {
@@ -979,5 +1017,5 @@ fn back(host: &dyn Host, env: &Env, layout: &Layout, args: &Args) -> UpdateEnd {
         }
         Err(e) => return refused(Step::Check, 1, format!("the check failed: {e}")),
     }
-    finish(host, env, layout, args, 0)
+    finish(b, host, env, layout, args, 0)
 }

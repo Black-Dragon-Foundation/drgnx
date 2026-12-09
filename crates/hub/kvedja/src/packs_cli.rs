@@ -205,22 +205,24 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
 }
 
 /// `packs …`: the exit code.
-pub fn run(cmd: PacksCommand) -> i32 {
+pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
     let (dir, builtin, others) = match cmd {
         PacksCommand::Check {
             dir,
             builtin,
             others,
         } => (dir, builtin, others),
-        PacksCommand::Sync { plan, out } => return sync(&plan, out.as_deref()),
+        PacksCommand::Sync { plan, out } => return sync(b, &plan, out.as_deref()),
         PacksCommand::SyncBuiltin {
             out,
             packs,
             sources,
-        } => return sync_builtin(&out, &packs, sources.as_deref()),
-        PacksCommand::Install { packs } => return install(&runstav::paths::Env::process(), &packs),
+        } => return sync_builtin(b, &out, &packs, sources.as_deref()),
+        PacksCommand::Install { packs } => {
+            return install(b, &runstav::paths::Env::process(), &packs);
+        }
         PacksCommand::Pin { repo, commit, src } => {
-            return match skald::job::pin(&repo, &commit, &src) {
+            return match skald::job::pin(b, &repo, &commit, &src) {
                 Ok((tree, abi)) => {
                     annall::out_line(&format!(
                         "(:repo {} :commit {} :tree-sha256 {} :src {})  ; ABI {}",
@@ -243,7 +245,7 @@ pub fn run(cmd: PacksCommand) -> i32 {
             name,
             min_abi,
             queries,
-        } => return load_check(&lib, &name, min_abi, &queries),
+        } => return load_check(b, &lib, &name, min_abi, &queries),
     };
     let source = if builtin {
         Source::Builtin
@@ -275,10 +277,16 @@ pub fn run(cmd: PacksCommand) -> i32 {
 }
 
 /// The child of a sync: one answer line, and an exit code the parent does not need (it reads the line).
-fn load_check(lib: &Path, name: &str, min_abi: u32, queries: &[(String, PathBuf)]) -> i32 {
+fn load_check(
+    b: &saman::Blocking,
+    lib: &Path,
+    name: &str,
+    min_abi: u32,
+    queries: &[(String, PathBuf)],
+) -> i32 {
     let mut texts = Vec::new();
     for (file, path) in queries {
-        match eitri::fs::read_to_string(path) {
+        match eitri::fs::read_to_string(b, path) {
             Ok(t) => texts.push((file.clone(), t)),
             Err(e) => {
                 annall::out_line(&format!("load {file}: {e}"));
@@ -362,7 +370,7 @@ fn read_plan(path: &Path) -> villa::Result<Plan> {
 }
 
 /// `packs sync --plan`: the answer is `(:ok t :staged …)` or `(:ok nil :error …)`.
-fn sync(plan_path: &Path, out: Option<&Path>) -> i32 {
+fn sync(b: &saman::Blocking, plan_path: &Path, out: Option<&Path>) -> i32 {
     let answer = (|| -> villa::Result<String> {
         let plan = read_plan(plan_path)?;
         let units: Vec<skald::job::Unit> = plan
@@ -378,7 +386,7 @@ fn sync(plan_path: &Path, out: Option<&Path>) -> i32 {
             .collect();
         let mut queries = Vec::new();
         for q in plan.queries {
-            let text = eitri::fs::read_to_string(&q.path)
+            let text = eitri::fs::read_to_string(b, &q.path)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", q.path.display())))?;
             queries.push(skald::job::Query {
                 grammar: q.grammar,
@@ -388,7 +396,7 @@ fn sync(plan_path: &Path, out: Option<&Path>) -> i32 {
         }
         let mut opts = skald::job::Options::new(plan.staging, plan.min_abi);
         opts.checker = Some(std::env::current_exe().map_err(|e| villa::Error::io(e.to_string()))?);
-        let staged = skald::job::run(&units, &queries, &opts)
+        let staged = skald::job::run(b, &units, &queries, &opts)
             .map_err(|e| villa::Error::internal(e.to_string()))?;
         let rows: Vec<String> = staged
             .iter()
@@ -415,7 +423,7 @@ fn sync(plan_path: &Path, out: Option<&Path>) -> i32 {
     };
     match out {
         Some(p) => {
-            if let Err(e) = eitri::fs::write(p, &text) {
+            if let Err(e) = eitri::fs::write(b, p, &text) {
                 annall::err_line(&format!("{}: {e}", p.display()));
                 return 1;
             }
@@ -444,16 +452,23 @@ const HUB_PACKS: [&str; 11] = [
 /// is named) with the pack job, lays them out as `OUT/grammars/NAME/COMMIT/` and writes `OUT/drgnx.lock.eld`, a lock
 /// whose `:grammars` are what the hub's registry reads (`skald::registry`). The tests of every crate that parses
 /// code run against this; its key is the packs' pins (`test/packs/hub-grammars.sh`).
-fn sync_builtin(out: &Path, packs: &[String], sources: Option<&Path>) -> i32 {
+fn sync_builtin(b: &saman::Blocking, out: &Path, packs: &[String], sources: Option<&Path>) -> i32 {
     let run = || -> villa::Result<()> {
         let names: Vec<String> = if packs.is_empty() {
             HUB_PACKS.iter().map(|s| (*s).to_owned()).collect()
         } else {
             packs.to_vec()
         };
-        let rows = build_builtin(&out.join("grammars"), &out.join("staging"), &names, sources)?;
+        let rows = build_builtin(
+            b,
+            &out.join("grammars"),
+            &out.join("staging"),
+            &names,
+            sources,
+        )?;
         let rows: Vec<String> = rows.into_iter().map(|(_, r)| r).collect();
         eitri::fs::write(
+            b,
             out.join("drgnx.lock.eld"),
             format!(
                 "(:version 1 :packages nil :grammars ({}))\n",
@@ -476,6 +491,7 @@ fn sync_builtin(out: &Path, packs: &[String], sources: Option<&Path>) -> i32 {
 /// library out as `GRAMMARS/NAME/COMMIT/`. The answer is the lock rows, `(NAME :commit C :lib-sha256 S)`, by grammar
 /// name.
 fn build_builtin(
+    b: &saman::Blocking,
     grammars: &Path,
     staging: &Path,
     names: &[String],
@@ -505,8 +521,8 @@ fn build_builtin(
     let mut opts = skald::job::Options::new(staging.to_path_buf(), 14);
     opts.checker = Some(std::env::current_exe().map_err(|e| villa::Error::io(e.to_string()))?);
     opts.sources = sources.map(Path::to_path_buf);
-    let staged =
-        skald::job::run(&units, &[], &opts).map_err(|e| villa::Error::internal(e.to_string()))?;
+    let staged = skald::job::run(b, &units, &[], &opts)
+        .map_err(|e| villa::Error::internal(e.to_string()))?;
     let mut rows = Vec::new();
     for s in &staged {
         let dir = grammars.join(&s.name).join(&s.commit);
@@ -537,7 +553,7 @@ fn build_builtin(
 /// `<config>/drgnx.lock.eld` written with them ([`merged_lock`]). It needs git, the network and a C compiler, as the
 /// job does. A running hub is then told to read the packs again (`search/packs-reload`); one not running reads the lock
 /// when it starts. Either way the code index parses its files again (its language stamp moved).
-fn install(env: &runstav::paths::Env, packs: &[String]) -> i32 {
+fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) -> i32 {
     let run = || -> villa::Result<(usize, PathBuf)> {
         let grammars = runstav::paths::data_dir(env).join("grammars");
         let config = runstav::paths::config_dir(env);
@@ -560,11 +576,11 @@ fn install(env: &runstav::paths::Env, packs: &[String]) -> i32 {
             packs.to_vec()
         };
         let staging = grammars.join(format!(".staging-{}", std::process::id()));
-        let rows = build_builtin(&grammars, &staging, &names, None)?;
+        let rows = build_builtin(b2, &grammars, &staging, &names, None)?;
         let text = merged_lock(&old, &grammars, &rows, packs)?;
         std::fs::create_dir_all(&config)
             .map_err(|e| villa::Error::io(format!("{}: {e}", config.display())))?;
-        eitri::fs::write(&lock_file, text).map_err(|e| villa::Error::io(e.to_string()))?;
+        eitri::fs::write(b2, &lock_file, text).map_err(|e| villa::Error::io(e.to_string()))?;
         Ok((rows.len(), lock_file))
     };
     match run() {
@@ -836,20 +852,23 @@ mod tests {
 
     #[test]
     fn a_missing_pack_fails_and_a_good_one_passes() {
-        let d = std::env::temp_dir().join(format!("packs-cli-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let cmd = |dir: &std::path::Path| PacksCommand::Check {
-            dir: dir.into(),
-            builtin: false,
-            others: vec![],
-        };
-        assert_eq!(run(cmd(&d)), 1);
-        eitri::fs::write(
+        saman::entry(|b| {
+            let d = std::env::temp_dir().join(format!("packs-cli-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            let cmd = |dir: &std::path::Path| PacksCommand::Check {
+                dir: dir.into(),
+                builtin: false,
+                others: vec![],
+            };
+            assert_eq!(run(b, cmd(&d)), 1);
+            eitri::fs::write(b,
             d.join("pack.eld"),
             r#"(:pack "scala" :schema 1 :version "1" :name "Scala" :summary "s" :license "MIT")"#,
         )
         .unwrap();
-        assert_eq!(run(cmd(&d)), 0);
-        std::fs::remove_dir_all(&d).unwrap();
+            assert_eq!(run(b, cmd(&d)), 0);
+            std::fs::remove_dir_all(&d).unwrap();
+        })
+        .unwrap();
     }
 }

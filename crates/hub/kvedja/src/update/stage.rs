@@ -37,11 +37,12 @@ fn made(path: &Path) -> villa::Result<()> {
 ///
 /// A version of that name that is there already and passes the checks is kept as it is (an update that ran twice).
 pub fn stage(
+    b: &saman::Blocking,
     layout: &Layout,
     from: &Path,
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<Staged> {
-    let manifest = Manifest::read(from)?;
+    let manifest = Manifest::read(b, from)?;
     // the files of FROM are the build the manifest names, whatever else FROM holds
     manifest.verify(from)?;
     let id = version_id(&manifest.commit, &manifest.build_id);
@@ -85,6 +86,7 @@ pub fn stage(
 ///
 /// ASK is `<bin> version --json`: the old build's own answer names its version, and a build that cannot say is `flat`.
 pub fn adopt_flat(
+    b: &saman::Blocking,
     layout: &Layout,
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<Option<String>> {
@@ -115,7 +117,7 @@ pub fn adopt_flat(
         if let Some(p) = said.get("runner_proto").and_then(Value::as_u64) {
             m.runner_proto = u32::try_from(p).unwrap_or(m.runner_proto);
         }
-        m.write(&new)
+        m.write(b, &new)
     });
     if let Err(e) = copied {
         annall::done(std::fs::remove_dir_all(&new), "adopt cleanup");
@@ -126,7 +128,7 @@ pub fn adopt_flat(
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(&new, &dest)?;
-    super::swap::swap(layout, &id)?;
+    super::swap::swap(b, layout, &id)?;
     Ok(Some(id))
 }
 

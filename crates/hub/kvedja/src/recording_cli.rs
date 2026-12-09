@@ -279,16 +279,16 @@ pub(crate) fn render(rows: &[Listing], sizes: bool) -> String {
 }
 
 /// The command; the exit status.
-pub fn run(cmd: &RecordingCommand) -> i32 {
+pub fn run(b: &saman::Blocking, cmd: &RecordingCommand) -> i32 {
     let env = Env::process();
     match cmd {
         RecordingCommand::Lint { dirs } => lint(dirs),
-        RecordingCommand::List { root, sizes, json } => list(root, *sizes, *json),
+        RecordingCommand::List { root, sizes, json } => list(b, root, *sizes, *json),
         RecordingCommand::Pin { name, on } => pin(name, *on),
-        RecordingCommand::Start { .. } => hub::start(&env, cmd),
-        RecordingCommand::Stop { name } => hub::stop(&env, name),
+        RecordingCommand::Start { .. } => hub::start(b, &env, cmd),
+        RecordingCommand::Stop { name } => hub::stop(b, &env, name),
         RecordingCommand::Export { name, to, hooks } => {
-            export::run(&env, name, to, hooks.as_deref())
+            export::run(b, &env, name, to, hooks.as_deref())
         }
     }
 }
@@ -323,12 +323,12 @@ fn dated(name: &str) -> bool {
 
 /// The run whose hub was started on ROOT (its `root.txt` names it; the newest by name), when there is one:
 /// `agents run --root ROOT` adds its line to that run's `runs.jsonl`.
-pub fn run_of_root(root: &Path, env: &Env) -> Option<PathBuf> {
+pub fn run_of_root(b: &saman::Blocking, root: &Path, env: &Env) -> Option<PathBuf> {
     std::fs::read_dir(recordings_dir(env))
         .ok()?
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|d| run_root(d).is_ok_and(|r| r == root))
+        .filter(|d| run_root(b, d).is_ok_and(|r| r == root))
         .max()
 }
 
@@ -359,8 +359,8 @@ pub fn find_run(name: &str, env: &Env) -> Option<PathBuf> {
 }
 
 /// `DIR`'s `root.txt`: the hub root a run was started on.
-fn run_root(run: &Path) -> villa::Result<PathBuf> {
-    let text = eitri::fs::read_to_string(run.join("root.txt")).map_err(villa::Error::from)?;
+fn run_root(b: &saman::Blocking, run: &Path) -> villa::Result<PathBuf> {
+    let text = eitri::fs::read_to_string(b, run.join("root.txt")).map_err(villa::Error::from)?;
     let root = PathBuf::from(text.trim());
     if root.is_absolute() {
         Ok(root)
@@ -400,14 +400,14 @@ fn pins_file() -> PathBuf {
         .join("recording-pins")
 }
 
-fn list(root: &std::path::Path, sizes: bool, json: bool) -> i32 {
+fn list(b: &saman::Blocking, root: &std::path::Path, sizes: bool, json: bool) -> i32 {
     let root = root.to_path_buf();
     let source = RecordingsSource::new(
         Box::new(move || Some(root.clone())),
         Box::new(|| None),
         pins_file(),
     );
-    match source.list(eykt::clock::wall_secs() as u64) {
+    match source.list(b, eykt::clock::wall_secs() as u64) {
         Ok(rows) => {
             if json {
                 let v: Vec<serde_json::Value> = rows
@@ -580,31 +580,34 @@ mod tests {
     // Pattern D (files in a temp dir): `stop` and `export` find a run by its name, with or without the date.
     #[test]
     fn a_run_is_found_by_its_name_without_the_date() {
-        let dir = tempfile::tempdir().unwrap();
-        let rec = dir.path().to_str().unwrap();
-        let env = Env::new(&[("DRGNX_RECORDINGS", rec), (stig::HOME_VAR, "/hm")], 1);
-        for d in [
-            "2026-12-05-kimi",
-            "2026-12-06-kimi",
-            "2026-12-06-kimi-two",
-            "plain",
-        ] {
-            std::fs::create_dir_all(dir.path().join(d)).unwrap();
-            eitri::fs::write(dir.path().join(d).join("manifest.json"), "{}").unwrap();
-        }
-        assert_eq!(
-            find_run("kimi", &env),
-            Some(dir.path().join("2026-12-06-kimi")),
-            "the newest date"
-        );
-        assert_eq!(
-            find_run("2026-12-05-kimi", &env),
-            Some(dir.path().join("2026-12-05-kimi"))
-        );
-        assert_eq!(find_run("plain", &env), Some(dir.path().join("plain")));
-        assert_eq!(find_run("none", &env), None);
-        let abs = dir.path().join("plain");
-        assert_eq!(find_run(abs.to_str().unwrap(), &env), Some(abs));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let rec = dir.path().to_str().unwrap();
+            let env = Env::new(&[("DRGNX_RECORDINGS", rec), (stig::HOME_VAR, "/hm")], 1);
+            for d in [
+                "2026-12-05-kimi",
+                "2026-12-06-kimi",
+                "2026-12-06-kimi-two",
+                "plain",
+            ] {
+                std::fs::create_dir_all(dir.path().join(d)).unwrap();
+                eitri::fs::write(b, dir.path().join(d).join("manifest.json"), "{}").unwrap();
+            }
+            assert_eq!(
+                find_run("kimi", &env),
+                Some(dir.path().join("2026-12-06-kimi")),
+                "the newest date"
+            );
+            assert_eq!(
+                find_run("2026-12-05-kimi", &env),
+                Some(dir.path().join("2026-12-05-kimi"))
+            );
+            assert_eq!(find_run("plain", &env), Some(dir.path().join("plain")));
+            assert_eq!(find_run("none", &env), None);
+            let abs = dir.path().join("plain");
+            assert_eq!(find_run(abs.to_str().unwrap(), &env), Some(abs));
+        })
+        .unwrap();
     }
 
     // Pattern D (pure).

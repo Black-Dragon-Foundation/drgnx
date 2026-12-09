@@ -43,6 +43,7 @@ impl RealHost<'_> {
 
     fn output(
         &self,
+        b: &saman::Blocking,
         bin: &Path,
         args: &[&str],
         deadline: Duration,
@@ -50,18 +51,19 @@ impl RealHost<'_> {
         stofn::proc::Command::new(bin)
             .args(args)
             .deadline(deadline)
-            .output()
+            .output(b)
             .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))
     }
 
     fn json_of(
         &self,
+        b: &saman::Blocking,
         bin: &Path,
         args: &[&str],
         deadline: Duration,
         ok: &[i32],
     ) -> villa::Result<Value> {
-        let out = self.output(bin, args, deadline)?;
+        let out = self.output(b, bin, args, deadline)?;
         if !out.status.code().is_some_and(|c| ok.contains(&c)) {
             return Err(villa::Error::invalid(format!(
                 "{} {} failed: {}",
@@ -76,8 +78,9 @@ impl RealHost<'_> {
     }
 
     /// `ratatoskr jobs green TARGET` (a commit or a worktree folder): the answer, or why the hub could not say.
-    fn ask_green(&self, target: &str) -> villa::Result<bool> {
+    fn ask_green(&self, b: &saman::Blocking, target: &str) -> villa::Result<bool> {
         let out = self.output(
+            b,
             &self.me(None),
             &["jobs", "green", target],
             Duration::from_secs(120),
@@ -106,8 +109,8 @@ impl Host for RealHost<'_> {
         ))
     }
 
-    fn green(&self, commit: &str) -> villa::Result<bool> {
-        let first = match self.ask_green(commit) {
+    fn green(&self, b: &saman::Blocking, commit: &str) -> villa::Result<bool> {
+        let first = match self.ask_green(b, commit) {
             Ok(green) => return Ok(green),
             Err(e) => e,
         };
@@ -115,13 +118,13 @@ impl Host for RealHost<'_> {
         // runs in answers for the commit when it holds exactly that commit.
         let Some(top) = std::env::current_dir()
             .ok()
-            .and_then(|cwd| clean_worktree_at(&cwd, commit))
+            .and_then(|cwd| clean_worktree_at(b, &cwd, commit))
         else {
             return Err(villa::Error::invalid(format!(
                 "{first}; an older hub answers for a worktree only: run the update in a clean worktree at {commit}"
             )));
         };
-        self.ask_green(&top.to_string_lossy())
+        self.ask_green(b, &top.to_string_lossy())
     }
 
     fn build(&self, commit: &str) -> villa::Result<PathBuf> {
@@ -130,12 +133,19 @@ impl Host for RealHost<'_> {
         )))
     }
 
-    fn version_of(&self, bin: &Path) -> villa::Result<Value> {
-        self.json_of(bin, &["version", "--json"], Duration::from_secs(10), &[0])
+    fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value> {
+        self.json_of(
+            b,
+            bin,
+            &["version", "--json"],
+            Duration::from_secs(10),
+            &[0],
+        )
     }
 
-    fn plan(&self, bin: &Path, extra_bytes: u64) -> villa::Result<StorePlan> {
+    fn plan(&self, b: &saman::Blocking, bin: &Path, extra_bytes: u64) -> villa::Result<StorePlan> {
         let v = self.json_of(
+            b,
             bin,
             &["store", "plan", "--json"],
             Duration::from_secs(120),
@@ -151,7 +161,12 @@ impl Host for RealHost<'_> {
         Ok(plan)
     }
 
-    fn apply(&self, bin: &Path, accept_loss: bool) -> villa::Result<Vec<Applied>> {
+    fn apply(
+        &self,
+        b: &saman::Blocking,
+        bin: &Path,
+        accept_loss: bool,
+    ) -> villa::Result<Vec<Applied>> {
         let lock_fd = LOCK_FD.to_string();
         let mut args = vec!["store", "apply", "--json", "--held-lock-fd", &lock_fd];
         if accept_loss {
@@ -171,7 +186,7 @@ impl Host for RealHost<'_> {
             .deadline(Duration::from_secs(3600))
             .pass_fd(std::sync::Arc::new(held), LOCK_FD);
         let out = cmd
-            .output()
+            .output(b)
             .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
         if !out.status.success() {
             return Err(villa::Error::invalid(format!(
@@ -214,10 +229,11 @@ impl Host for RealHost<'_> {
         }
     }
 
-    fn start(&self, layout: &Layout) -> villa::Result<()> {
+    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
         // the files are final: the lock goes, so the hub that starts can take it
         saman::lock(&self.held).take();
         let out = self.output(
+            b,
             &self.me(Some(layout)),
             &["ensure", "--timeout", &START.as_secs().to_string()],
             START + Duration::from_secs(10),
@@ -256,12 +272,13 @@ impl Host for RealHost<'_> {
         })
     }
 
-    fn editor_check(&self, layout: &Layout) -> villa::Result<()> {
-        super::editor::check(layout)
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+        super::editor::check(b, layout)
     }
 
-    fn runners(&self, layout: &Layout) -> villa::Result<Vec<String>> {
+    fn runners(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Vec<String>> {
         let v = self.json_of(
+            b,
             &self.me(Some(layout)),
             &["runner", "list", "--json"],
             Duration::from_secs(60),
@@ -277,8 +294,14 @@ impl Host for RealHost<'_> {
             .unwrap_or_default())
     }
 
-    fn upgrade_runner(&self, layout: &Layout, name: &str) -> villa::Result<()> {
+    fn upgrade_runner(
+        &self,
+        b: &saman::Blocking,
+        layout: &Layout,
+        name: &str,
+    ) -> villa::Result<()> {
         let out = self.output(
+            b,
             &self.me(Some(layout)),
             &["runner", "upgrade", name],
             UPGRADE,
@@ -349,9 +372,10 @@ pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
 /// The worktree that holds exactly COMMIT, found from CWD: CWD's repository top, when its HEAD is COMMIT and no file
 /// differs from it. A hub older than the by-commit answer of `jobs green` freezes a worktree only, and a worktree
 /// that holds exactly the commit says the same thing about it.
-pub fn clean_worktree_at(cwd: &Path, commit: &str) -> Option<PathBuf> {
+pub fn clean_worktree_at(b: &saman::Blocking, cwd: &Path, commit: &str) -> Option<PathBuf> {
     let git = |args: &[&str]| {
         stofn::git::git(
+            b,
             cwd,
             stofn::git::As::Reader,
             args,
@@ -370,14 +394,14 @@ pub fn clean_worktree_at(cwd: &Path, commit: &str) -> Option<PathBuf> {
 }
 
 /// `update`: the exit code.
-pub fn run(env: &Env, args: &Args) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, args: &Args) -> i32 {
     let layout = Layout::new(&paths::data_dir(env));
     let host = RealHost {
         env,
         json: args.json,
         held: Default::default(),
     };
-    let end = super::run(&host, env, &layout, args);
+    let end = super::run(b, &host, env, &layout, args);
     if args.json {
         let doc = match &end {
             UpdateEnd::Done { warnings } => json!({"ok": true, "warnings": warnings}),

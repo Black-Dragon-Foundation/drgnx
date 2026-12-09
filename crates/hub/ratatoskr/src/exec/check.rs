@@ -33,13 +33,13 @@ struct Texts {
 }
 
 impl Source for Texts {
-    fn tree(&self) -> villa::Result<Option<String>> {
+    fn tree(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
         Ok(self.tree.clone())
     }
-    fn base(&self) -> villa::Result<Option<String>> {
+    fn base(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
         Ok(self.base.clone())
     }
-    fn overlay(&self) -> villa::Result<Option<String>> {
+    fn overlay(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
         Ok(self.overlay.clone())
     }
     fn presets(&self, role: forseti::Role) -> villa::Result<Vec<(String, String)>> {

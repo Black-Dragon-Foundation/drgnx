@@ -4,8 +4,8 @@
 pub use muninn::embed_serve::*;
 
 /// One call to the running hub; prints what it answered (the token only when it is new).
-pub fn run(env: &runstav::paths::Env, cmd: EmbedCommand) -> i32 {
-    let hub = crate::supervise::ensure_quiet(env, crate::supervise::ENSURE_TIMEOUT);
+pub fn run(b: &saman::Blocking, env: &runstav::paths::Env, cmd: EmbedCommand) -> i32 {
+    let hub = crate::supervise::ensure_quiet(b, env, crate::supervise::ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }

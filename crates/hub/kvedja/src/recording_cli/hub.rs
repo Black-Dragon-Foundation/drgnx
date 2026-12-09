@@ -30,8 +30,8 @@ pub(super) fn status_of(hub_clean: bool, runs: &[RunLine]) -> &'static str {
 }
 
 /// The lines of RUN's `runs.jsonl` (none when there is no file); a line that does not parse is a failed run.
-pub(super) fn read_runs(run: &Path) -> Vec<RunLine> {
-    let Ok(text) = eitri::fs::read_to_string(run.join("runs.jsonl")) else {
+pub(super) fn read_runs(b: &saman::Blocking, run: &Path) -> Vec<RunLine> {
+    let Ok(text) = eitri::fs::read_to_string(b, run.join("runs.jsonl")) else {
         return Vec::new();
     };
     text.lines()
@@ -55,6 +55,7 @@ pub(super) fn read_runs(run: &Path) -> Vec<RunLine> {
 /// writes the manifest too while it runs; so this is only for a hub that has stopped (HUB_STOPPED), and the manifest
 /// stays as it is otherwise.
 pub(super) fn finish_manifest(
+    b: &saman::Blocking,
     run: &Path,
     hub_stopped: bool,
     status: &str,
@@ -74,8 +75,8 @@ pub(super) fn finish_manifest(
         .map_err(|e| villa::Error::invalid(e.to_string()).with_source(e))?
         + "\n";
     let tmp = run.join("manifest.json.tmp");
-    eitri::fs::write(&tmp, text)?;
-    eitri::fs::rename(&tmp, run.join("manifest.json"))?;
+    eitri::fs::write(b, &tmp, text)?;
+    eitri::fs::rename(b, &tmp, run.join("manifest.json"))?;
     Ok(m)
 }
 
@@ -113,7 +114,7 @@ fn fail(what: &str, why: impl std::fmt::Display) -> i32 {
 }
 
 /// `recording start`: the exit code.
-pub(super) fn start(env: &Env, cmd: &RecordingCommand) -> i32 {
+pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i32 {
     let RecordingCommand::Start {
         name,
         cap_usd,
@@ -144,7 +145,7 @@ pub(super) fn start(env: &Env, cmd: &RecordingCommand) -> i32 {
     if let Err(e) = std::fs::create_dir_all(&run)
         .map_err(|e| e.to_string())
         .and_then(|()| {
-            eitri::fs::write(run.join("root.txt"), format!("{}\n", root.display()))
+            eitri::fs::write(b, run.join("root.txt"), format!("{}\n", root.display()))
                 .map_err(|e| e.to_string())
         })
     {
@@ -188,7 +189,7 @@ pub(super) fn start(env: &Env, cmd: &RecordingCommand) -> i32 {
         Ok(c) => c,
         Err(e) => return fail("start", format!("the hub did not start: {e}")),
     };
-    if let Err(e) = eitri::fs::write(run.join("hub.pid"), format!("{}\n", child.id())) {
+    if let Err(e) = eitri::fs::write(b, run.join("hub.pid"), format!("{}\n", child.id())) {
         return fail("start", e);
     }
     let socket = runstav::paths::socket_path(&hub_env);
@@ -210,11 +211,11 @@ pub(super) fn start(env: &Env, cmd: &RecordingCommand) -> i32 {
 }
 
 /// `recording stop NAME`: the exit code.
-pub(super) fn stop(env: &Env, name: &str) -> i32 {
+pub(super) fn stop(b: &saman::Blocking, env: &Env, name: &str) -> i32 {
     let Some(run) = super::find_run(name, env) else {
         return fail("stop", format!("no recording named {name}"));
     };
-    let root = match super::run_root(&run) {
+    let root = match super::run_root(b, &run) {
         Ok(r) => r,
         Err(e) => return fail("stop", e),
     };
@@ -234,17 +235,17 @@ pub(super) fn stop(env: &Env, name: &str) -> i32 {
         .flatten()
         .and_then(|v| v["cost"].as_f64());
     let stopped = crate::supervise::stop(&hub_env, Duration::from_secs(30));
-    let runs = read_runs(&run);
+    let runs = read_runs(b, &run);
     let status = status_of(answered && stopped == 0, &runs);
     let lint: Vec<String> = match runstav::recording::lint_run(&run) {
         Ok(f) => f.iter().map(ToString::to_string).collect(),
         Err(e) => return fail("stop", e),
     };
     let ended = stund::rfc3339(eykt::clock::wall_secs() as u64);
-    if let Err(e) = finish_manifest(&run, stopped == 0, status, &ended, &lint) {
+    if let Err(e) = finish_manifest(b, &run, stopped == 0, status, &ended, &lint) {
         return fail("stop", e);
     }
-    let mut facts = super::report::gather(&run);
+    let mut facts = super::report::gather(b, &run);
     facts.name = run
         .file_name()
         .map_or_else(|| name.to_owned(), |n| n.to_string_lossy().into_owned());
@@ -255,7 +256,7 @@ pub(super) fn stop(env: &Env, name: &str) -> i32 {
         .map(|r| json!({"script": r.script, "exit": r.exit, "session": r.session}))
         .collect();
     facts.lint = lint.clone();
-    if let Err(e) = eitri::fs::write(run.join("report.md"), super::report::render(&facts)) {
+    if let Err(e) = eitri::fs::write(b, run.join("report.md"), super::report::render(&facts)) {
         return fail("stop", e);
     }
     for f in &lint {
@@ -288,30 +289,35 @@ mod tests {
     // Pattern D (files in a temp dir): the lines come from the file; a bad line is a failed run.
     #[test]
     fn the_run_lines_are_read_and_a_bad_one_is_a_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_runs(dir.path()), vec![]);
-        eitri::fs::write(
-            dir.path().join("runs.jsonl"),
-            "{\"script\":\"a.toml\",\"exit\":0,\"session\":\"s1\"}\nnot json\n",
-        )
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(read_runs(b, dir.path()), vec![]);
+            eitri::fs::write(
+                b,
+                dir.path().join("runs.jsonl"),
+                "{\"script\":\"a.toml\",\"exit\":0,\"session\":\"s1\"}\nnot json\n",
+            )
+            .unwrap();
+            let runs = read_runs(b, dir.path());
+            assert_eq!(runs.len(), 2);
+            assert_eq!(runs[0].script, "a.toml");
+            assert_eq!(runs[0].session.as_deref(), Some("s1"));
+            assert_eq!(runs[1].exit, 1, "{runs:?}");
+        })
         .unwrap();
-        let runs = read_runs(dir.path());
-        assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0].script, "a.toml");
-        assert_eq!(runs[0].session.as_deref(), Some("s1"));
-        assert_eq!(runs[1].exit, 1, "{runs:?}");
     }
 
     // Pattern D (files in a temp dir): stop fills what the hub left open, and keeps the rest of the manifest.
     #[test]
     fn stop_fills_status_ended_and_lint_in_the_manifest() {
+        saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        eitri::fs::write(
+        eitri::fs::write(b,
             dir.path().join("manifest.json"),
             r#"{"format":"drgnx-recording","version":1,"status":"incomplete","started":"2026-12-06T10:00:00Z","provenance":"mock"}"#,
         )
         .unwrap();
-        let m = finish_manifest(
+        let m = finish_manifest(b,
             dir.path(),
             true,
             "complete",
@@ -324,24 +330,35 @@ mod tests {
         assert_eq!(m["lint"][0], "llm.jsonl:1: key-prefix (sk-o…)");
         assert_eq!(m["provenance"], "mock");
         let read: Value = serde_json::from_str(
-            &eitri::fs::read_to_string(dir.path().join("manifest.json")).unwrap(),
+            &eitri::fs::read_to_string(b, dir.path().join("manifest.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(read, m);
+    }).unwrap();
     }
 
     // Pattern D (files in a temp dir): the hub writes the manifest while it runs. When it did not stop, `stop` does not
     // write it as well: that would be two writers of one file in two processes.
     #[test]
     fn stop_leaves_the_manifest_to_a_hub_that_did_not_stop() {
-        let dir = tempfile::tempdir().unwrap();
-        let text = r#"{"format":"drgnx-recording","version":1,"status":"incomplete"}"#;
-        let file = dir.path().join("manifest.json");
-        eitri::fs::write(&file, text).unwrap();
-        let e = finish_manifest(dir.path(), false, "complete", "2026-12-06T10:05:00Z", &[])
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let text = r#"{"format":"drgnx-recording","version":1,"status":"incomplete"}"#;
+            let file = dir.path().join("manifest.json");
+            eitri::fs::write(b, &file, text).unwrap();
+            let e = finish_manifest(
+                b,
+                dir.path(),
+                false,
+                "complete",
+                "2026-12-06T10:05:00Z",
+                &[],
+            )
             .expect_err("the hub still runs");
-        assert!(e.to_string().contains("still runs"), "{e}");
-        assert_eq!(eitri::fs::read_to_string(&file).unwrap(), text);
-        assert!(!dir.path().join("manifest.json.tmp").exists());
+            assert!(e.to_string().contains("still runs"), "{e}");
+            assert_eq!(eitri::fs::read_to_string(b, &file).unwrap(), text);
+            assert!(!dir.path().join("manifest.json.tmp").exists());
+        })
+        .unwrap();
     }
 }

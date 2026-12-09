@@ -125,7 +125,7 @@ fn check_ignore(root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
     }
     // written from a thread: git answers as it reads, and a full stdout pipe would stop it
     let stdin = child.stdin.take();
-    let writer = saman::spawn_thread("ratatoskr:shell", move || {
+    let writer = saman::spawn_thread("ratatoskr:shell", move |_b| {
         if let Some(mut s) = stdin {
             annall::done(s.write_all(&input), "shell");
         }
@@ -239,7 +239,7 @@ impl Traces {
             return;
         }
         annall::done(
-            crate::clock::blocking(move || st.apply(TraceEv::StepClosed { step, command, at }))
+            crate::clock::blocking(move |_b| st.apply(TraceEv::StepClosed { step, command, at }))
                 .await,
             "crate::clock::blocking",
         );
@@ -257,7 +257,7 @@ async fn serve(listener: tokio::net::UnixListener, st: Arc<SessionTrace>) {
         };
         let open = st.open_command();
         let me = st.clone();
-        saman::spawn_blocking("trace:offer", move || {
+        saman::spawn_blocking("trace:offer", move |_b| {
             if stream.set_nonblocking(false).is_ok() {
                 me.offered(stream, open);
             }

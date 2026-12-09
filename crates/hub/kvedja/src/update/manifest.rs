@@ -99,19 +99,19 @@ impl Manifest {
     }
 
     /// The manifest in DIR.
-    pub fn read(dir: &Path) -> villa::Result<Manifest> {
+    pub fn read(b: &saman::Blocking, dir: &Path) -> villa::Result<Manifest> {
         let file = dir.join(FILE);
-        let text = eitri::fs::read_to_string(&file)
+        let text = eitri::fs::read_to_string(b, &file)
             .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))?;
         serde_json::from_str(&text)
             .map_err(|e| villa::Error::invalid(format!("{}: {e}", file.display())))
     }
 
     /// The manifest written in DIR.
-    pub fn write(&self, dir: &Path) -> villa::Result<()> {
+    pub fn write(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
         let text =
             serde_json::to_string_pretty(self).map_err(|e| villa::Error::invalid(e.to_string()))?;
-        eitri::fs::write(dir.join(FILE), text)
+        eitri::fs::write(b, dir.join(FILE), text)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.join(FILE).display())))
     }
 
@@ -169,9 +169,9 @@ pub struct BundleSet {
     pub foreign: Option<String>,
 }
 
-pub fn bundle_set(exe: &Path, commit: &str, runner_proto: u32) -> BundleSet {
+pub fn bundle_set(b: &saman::Blocking, exe: &Path, commit: &str, runner_proto: u32) -> BundleSet {
     let dir = bundle_beside(exe);
-    let manifest = dir.parent().and_then(|d| Manifest::read(d).ok());
+    let manifest = dir.parent().and_then(|d| Manifest::read(b, d).ok());
     BundleSet {
         foreign: foreign_reason(manifest.as_ref(), commit, runner_proto),
         dir,
@@ -179,12 +179,17 @@ pub fn bundle_set(exe: &Path, commit: &str, runner_proto: u32) -> BundleSet {
 }
 
 /// [`bundle_set`] for this process.
-pub fn own_bundle_set(exe: &Path) -> BundleSet {
-    bundle_set(exe, crate::version::COMMIT, sleipnir::proto::PROTO_VERSION)
+pub fn own_bundle_set(b: &saman::Blocking, exe: &Path) -> BundleSet {
+    bundle_set(
+        b,
+        exe,
+        crate::version::COMMIT,
+        sleipnir::proto::PROTO_VERSION,
+    )
 }
 
 /// [`foreign_reason`] for this process: the manifest beside the running binary.
-pub fn own_bundle_reason() -> Option<String> {
+pub fn own_bundle_reason(b: &saman::Blocking) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
-    own_bundle_set(&exe).foreign
+    own_bundle_set(b, &exe).foreign
 }

@@ -160,6 +160,7 @@ fn word(a: Answer) -> &'static str {
 
 /// One line of RUN's `runs.jsonl`: the script, its exit and the session.
 pub fn append_run_line(
+    b: &saman::Blocking,
     run: &Path,
     script: &str,
     exit: i32,
@@ -167,13 +168,13 @@ pub fn append_run_line(
 ) -> villa::Result<()> {
     let file = run.join("runs.jsonl");
     let mut text = if file.exists() {
-        eitri::fs::read_to_string(&file)?
+        eitri::fs::read_to_string(b, &file)?
     } else {
         String::new()
     };
     text.push_str(&json!({"script": script, "exit": exit, "session": session}).to_string());
     text.push('\n');
-    eitri::fs::write(&file, text)?;
+    eitri::fs::write(b, &file, text)?;
     Ok(())
 }
 
@@ -490,8 +491,8 @@ fn keys_from_fd(n: i32) -> villa::Result<BTreeMap<String, Secret<String>>> {
 }
 
 /// `agents run`: the exit code.
-pub fn run(env: &Env, args: RunArgs) -> i32 {
-    match run_inner(env, &args) {
+pub fn run(b: &saman::Blocking, env: &Env, args: RunArgs) -> i32 {
+    match run_inner(b, env, &args) {
         Ok(code) => code,
         Err(e) => {
             say(&e.to_string());
@@ -500,9 +501,9 @@ pub fn run(env: &Env, args: RunArgs) -> i32 {
     }
 }
 
-fn run_inner(env: &Env, args: &RunArgs) -> villa::Result<i32> {
+fn run_inner(b: &saman::Blocking, env: &Env, args: &RunArgs) -> villa::Result<i32> {
     let script_path = crate::agents_cli::absolute(&args.script);
-    let text = eitri::fs::read_to_string(&script_path)?;
+    let text = eitri::fs::read_to_string(b, &script_path)?;
     let base = script_path
         .parent()
         .map(Path::to_path_buf)
@@ -525,14 +526,14 @@ fn run_inner(env: &Env, args: &RunArgs) -> villa::Result<i32> {
     let out = play(&mut client, &script, &profile, keys.as_ref());
     if let Some(root) = &args.root
         && let Some(run) =
-            crate::recording_cli::run_of_root(&crate::agents_cli::absolute(root), env)
+            crate::recording_cli::run_of_root(b, &crate::agents_cli::absolute(root), env)
     {
         let name = script_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         annall::done(
-            append_run_line(&run, &name, out.exit, out.session.as_deref()),
+            append_run_line(b, &run, &name, out.exit, out.session.as_deref()),
             "the run's line in runs.jsonl",
         );
     }
@@ -710,19 +711,22 @@ mod tests {
     // Pattern D (files in a temp dir): a line is added to the run's `runs.jsonl`, none lost.
     #[test]
     fn a_run_line_is_added_to_the_runs_file() {
-        let dir = tempfile::tempdir().unwrap();
-        append_run_line(dir.path(), "standard.toml", 0, Some("s1")).unwrap();
-        append_run_line(dir.path(), "again.toml", 1, None).unwrap();
-        let text = eitri::fs::read_to_string(dir.path().join("runs.jsonl")).unwrap();
-        let lines: Vec<Value> = text
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(lines.len(), 2, "{text}");
-        assert_eq!(lines[0]["script"], "standard.toml");
-        assert_eq!(lines[0]["exit"], 0);
-        assert_eq!(lines[0]["session"], "s1");
-        assert_eq!(lines[1]["exit"], 1);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            append_run_line(b, dir.path(), "standard.toml", 0, Some("s1")).unwrap();
+            append_run_line(b, dir.path(), "again.toml", 1, None).unwrap();
+            let text = eitri::fs::read_to_string(b, dir.path().join("runs.jsonl")).unwrap();
+            let lines: Vec<Value> = text
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(lines.len(), 2, "{text}");
+            assert_eq!(lines[0]["script"], "standard.toml");
+            assert_eq!(lines[0]["exit"], 0);
+            assert_eq!(lines[0]["session"], "s1");
+            assert_eq!(lines[1]["exit"], 1);
+        })
+        .unwrap();
     }
 
     // Pattern D (a scripted hub): the agent's exit in the middle of a turn ends the run then, with the exit 1: the

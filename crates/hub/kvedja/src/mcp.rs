@@ -258,13 +258,17 @@ const WORKTREE_RULE: &str =
 
 /// The worktree of PINNED that `git worktree list` names and GIVEN is, as git names it; None when it names none (another
 /// repository, a plain folder, a folder that is gone).
-fn listed_worktree(pinned: &Path, given: &Path) -> Result<Option<PathBuf>, String> {
+fn listed_worktree(
+    b: &saman::Blocking,
+    pinned: &Path,
+    given: &Path,
+) -> Result<Option<PathBuf>, String> {
     let out = stofn::proc::Command::new("git")
         .arg("-C")
         .arg(pinned)
         .args(["worktree", "list", "--porcelain"])
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
+        .output(b)
         .map_err(|e| format!("git worktree list: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -289,7 +293,7 @@ async fn view_root(ctx: &SearchCtx, worktree: Option<&str>) -> Result<PathBuf, S
         return Ok(ctx.root.clone());
     };
     let (pinned, given) = (ctx.root.clone(), PathBuf::from(w));
-    let listed = eykt::clock::blocking(move || listed_worktree(&pinned, &given))
+    let listed = eykt::clock::blocking(move |b| listed_worktree(b, &pinned, &given))
         .await
         .map_err(|e| e.to_string())??;
     listed.ok_or_else(|| arg_err("worktree", WORKTREE_RULE).to_string())

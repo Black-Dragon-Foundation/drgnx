@@ -695,7 +695,7 @@ impl Live {
                 // the `.git` entries are read on a file thread, never on the caller's worker
                 let at = path.to_path_buf();
                 let f = saman::blocking::FS
-                    .run("presence:checkout", move || checkout_top(&at))
+                    .run("presence:checkout", move |b| checkout_top(b, &at))
                     .await
                     .ok()?;
                 let mut all = lock(&self.checkouts);

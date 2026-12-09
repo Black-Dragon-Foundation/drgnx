@@ -329,6 +329,7 @@ pub struct Applied {
 /// Open every file of SCHEMAS under ENV as the update does, the backups in `<data>/backup/pre-COMMIT/`: the user's answer
 /// is ACCEPT_LOSS. A refused file is left as it is.
 pub fn apply_with(
+    b: &saman::Blocking,
     env: &Env,
     schemas: &[&Schema],
     commit: &'static str,
@@ -346,7 +347,7 @@ pub fn apply_with(
             if !path.exists() {
                 continue;
             }
-            let (conn, opened) = urdr::schema::open(s, &path, &install)
+            let (conn, opened) = urdr::schema::open(b, s, &path, &install)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
             drop(conn);
             // the hub is down and this is the one connection: a migrated file is compacted (a step's deletes free its
@@ -381,9 +382,9 @@ pub fn apply_with(
 }
 
 /// `store apply [--accept-loss] [--json]`: the update's step between the backup and the swap.
-pub fn run_apply(env: &Env, accept_loss: bool, json: bool) -> i32 {
+pub fn run_apply(b: &saman::Blocking, env: &Env, accept_loss: bool, json: bool) -> i32 {
     let all: Vec<&Schema> = urdr::schema::all().collect();
-    match apply_with(env, &all, crate::version::COMMIT, accept_loss) {
+    match apply_with(b, env, &all, crate::version::COMMIT, accept_loss) {
         Ok(done) => {
             if json {
                 annall::out_line(&serde_json::to_string(&done).unwrap_or_default());

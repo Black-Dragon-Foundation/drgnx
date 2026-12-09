@@ -197,6 +197,7 @@ pub const EDIT_TEXT_MAX: u64 = 8 << 20;
 /// or the file is larger than [`EDIT_TEXT_MAX`]). The one function here that reads a file: call it off the async
 /// threads.
 pub fn edit_lines_now(
+    b: &saman::Blocking,
     d: &mut StepDetail,
     dir: &std::path::Path,
     diffs: Vec<(String, Option<String>, String)>,
@@ -216,7 +217,7 @@ pub fn edit_lines_now(
     }
     let text = match std::fs::metadata(&file) {
         Ok(m) if m.len() > EDIT_TEXT_MAX => return None,
-        Ok(_) => eitri::fs::read_to_string(&file).ok()?,
+        Ok(_) => eitri::fs::read_to_string(b, &file).ok()?,
         // not there yet: a new file
         Err(_) => String::new(),
     };

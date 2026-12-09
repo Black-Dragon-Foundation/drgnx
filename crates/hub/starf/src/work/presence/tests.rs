@@ -368,35 +368,38 @@ fn rebuild_equals_live() {
 /// its changes too.
 #[test]
 fn a_file_is_found_by_a_name_through_a_link() {
-    let dir = tempfile::tempdir().unwrap();
-    let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
-    std::fs::create_dir(&real).unwrap();
-    eitri::fs::write(real.join("a.txt"), "one\n").unwrap();
-    let link = real.with_file_name("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    let file = place(&link, "a.txt");
-    assert_eq!(file, real.join("a.txt").to_string_lossy());
-    let live = Arc::new(Live::default());
-    live.apply(step(
-        "s",
-        1,
-        T,
-        vec![touch(&file, Mode::Read, None, Source::Command)],
-    ));
-    let asked = link.join("a.txt").to_string_lossy().into_owned();
-    let got = saman::block_on_current(live.file_asked(&asked, T));
-    assert_eq!(got.file, asked);
-    assert_eq!(got.entries.len(), 1, "{got:?}");
-    let sub = Sub {
-        roots: vec![],
-        files: [true_name(&asked)].into(),
-    };
-    assert!(sub.wants(&file));
-    let root = Sub {
-        roots: vec![true_name(&link.to_string_lossy())],
-        files: BTreeSet::new(),
-    };
-    assert!(root.wants(&file));
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
+        std::fs::create_dir(&real).unwrap();
+        eitri::fs::write(b, real.join("a.txt"), "one\n").unwrap();
+        let link = real.with_file_name("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file = place(&link, "a.txt");
+        assert_eq!(file, real.join("a.txt").to_string_lossy());
+        let live = Arc::new(Live::default());
+        live.apply(step(
+            "s",
+            1,
+            T,
+            vec![touch(&file, Mode::Read, None, Source::Command)],
+        ));
+        let asked = link.join("a.txt").to_string_lossy().into_owned();
+        let got = saman::block_on_current(live.file_asked(&asked, T));
+        assert_eq!(got.file, asked);
+        assert_eq!(got.entries.len(), 1, "{got:?}");
+        let sub = Sub {
+            roots: vec![],
+            files: [true_name(&asked)].into(),
+        };
+        assert!(sub.wants(&file));
+        let root = Sub {
+            roots: vec![true_name(&link.to_string_lossy())],
+            files: BTreeSet::new(),
+        };
+        assert!(root.wants(&file));
+    })
+    .unwrap();
 }
 
 /// Pattern D. A file that does not exist (an agent read it before it was made, or after it was removed) under a folder
@@ -775,7 +778,7 @@ fn rebuild_after_restart_has_no_live_entries() {
     assert_eq!(rebuilt.files_under("/w", 13.0), ["/w/x.rs"]);
 }
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let out = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -789,7 +792,7 @@ fn git(dir: &Path, args: &[&str]) {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
@@ -798,75 +801,82 @@ fn git(dir: &Path, args: &[&str]) {
 /// top, and the repository key of the main checkout, the same as the user's own copy of the file.
 #[test]
 fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let main = root.join("main");
-    std::fs::create_dir_all(main.join("src")).unwrap();
-    eitri::fs::write(main.join("src/a.rs"), "fn a() {}\n").unwrap();
-    git(&main, &["init", "-q", "-b", "main"]);
-    git(&main, &["add", "-A"]);
-    git(&main, &["commit", "-q", "-m", "one"]);
-    let wt = root.join("wt");
-    git(
-        &main,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "agent",
-            &wt.to_string_lossy(),
-        ],
-    );
-    let live = Live::default();
-    live.bind_projects(norn::project::Door::in_dir(&root));
-    let (users, agents, loose) = saman::block_on_current(async {
-        (
-            live.rel_and_repo(&main.join("src/a.rs").to_string_lossy())
-                .await,
-            live.rel_and_repo(&wt.join("src/a.rs").to_string_lossy())
-                .await,
-            live.rel_and_repo(&root.join("loose.txt").to_string_lossy())
-                .await,
-        )
-    });
-    let (users, agents) = (users.unwrap(), agents.unwrap());
-    assert_eq!(users.0, "src/a.rs");
-    assert_eq!(agents, users, "the worktree's file is the user's file");
-    assert!(loose.is_none());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let main = root.join("main");
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git(b, &main, &["init", "-q", "-b", "main"]);
+        git(b, &main, &["add", "-A"]);
+        git(b, &main, &["commit", "-q", "-m", "one"]);
+        let wt = root.join("wt");
+        git(
+            b,
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "agent",
+                &wt.to_string_lossy(),
+            ],
+        );
+        let live = Live::default();
+        live.bind_projects(norn::project::Door::in_dir(b, &root));
+        let (users, agents, loose) = saman::block_on_current(async {
+            (
+                live.rel_and_repo(&main.join("src/a.rs").to_string_lossy())
+                    .await,
+                live.rel_and_repo(&wt.join("src/a.rs").to_string_lossy())
+                    .await,
+                live.rel_and_repo(&root.join("loose.txt").to_string_lossy())
+                    .await,
+            )
+        });
+        let (users, agents) = (users.unwrap(), agents.unwrap());
+        assert_eq!(users.0, "src/a.rs");
+        assert_eq!(agents, users, "the worktree's file is the user's file");
+        assert!(loose.is_none());
+    })
+    .unwrap();
 }
 
 /// Pattern D. A moved checkout is the same project: its presence and its `REPO:REL` file keys are the ones it had, since
 /// the repository key is the project's minted id (norn's table), never a hash of where the checkout is.
 #[test]
 fn a_moved_checkout_keeps_its_presence_and_file_keys() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let main = root.join("main");
-    std::fs::create_dir_all(main.join("src")).unwrap();
-    eitri::fs::write(main.join("src/a.rs"), "fn a() {}\n").unwrap();
-    git(&main, &["init", "-q", "-b", "main"]);
-    git(&main, &["add", "-A"]);
-    git(&main, &["commit", "-q", "-m", "one"]);
-    let live = Live::default();
-    live.bind_projects(norn::project::Door::in_dir(&root));
-    let before =
-        saman::block_on_current(live.rel_and_repo(&main.join("src/a.rs").to_string_lossy()))
-            .unwrap();
-    let moved = root.join("elsewhere");
-    eitri::fs::rename(&main, &moved).unwrap();
-    let after =
-        saman::block_on_current(live.rel_and_repo(&moved.join("src/a.rs").to_string_lossy()))
-            .unwrap();
-    assert_eq!(
-        after, before,
-        "the same repository key and the same path in it"
-    );
-    // the editors' key for the file in each place is one key
-    assert_eq!(
-        format!("{}:{}", after.1, after.0),
-        format!("{}:{}", before.1, before.0)
-    );
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let main = root.join("main");
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git(b, &main, &["init", "-q", "-b", "main"]);
+        git(b, &main, &["add", "-A"]);
+        git(b, &main, &["commit", "-q", "-m", "one"]);
+        let live = Live::default();
+        live.bind_projects(norn::project::Door::in_dir(b, &root));
+        let before =
+            saman::block_on_current(live.rel_and_repo(&main.join("src/a.rs").to_string_lossy()))
+                .unwrap();
+        let moved = root.join("elsewhere");
+        eitri::fs::rename(b, &main, &moved).unwrap();
+        let after =
+            saman::block_on_current(live.rel_and_repo(&moved.join("src/a.rs").to_string_lossy()))
+                .unwrap();
+        assert_eq!(
+            after, before,
+            "the same repository key and the same path in it"
+        );
+        // the editors' key for the file in each place is one key
+        assert_eq!(
+            format!("{}:{}", after.1, after.0),
+            format!("{}:{}", before.1, before.0)
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern C (handshake). `agents/presence/get` of a file in a checkout the project table has not seen asks git for the
@@ -874,34 +884,37 @@ fn a_moved_checkout_keeps_its_presence_and_file_keys() {
 /// of the pool runs another task meanwhile. A lookup that joined a thread on its worker would hold it.
 #[test]
 fn presence_get_never_joins_a_thread_on_a_worker() {
-    use saman::blocking::GIT;
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let main = root.join("main");
-    std::fs::create_dir_all(main.join("src")).unwrap();
-    eitri::fs::write(main.join("src/a.rs"), "fn a() {}\n").unwrap();
-    git(&main, &["init", "-q", "-b", "main"]);
-    git(&main, &["add", "-A"]);
-    git(&main, &["commit", "-q", "-m", "one"]);
-    let live = Arc::new(Live::default());
-    live.bind_projects(norn::project::Door::in_dir(&root));
-    let rt = saman::Executor::new(1).unwrap();
-    let held = raun::hold(&rt.handle(), &GIT);
-    let file = main.join("src/a.rs").to_string_lossy().into_owned();
-    let asked = {
-        let live = live.clone();
-        rt.spawn("test:presence-get", async move {
-            live.file_asked(&file, T).await
-        })
-    };
-    let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1);
-    assert!(waits, "the lookup waits for a git thread: {:?}", GIT.now());
-    let probe = rt.spawn("test:probe", async { 1 });
-    let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished());
-    assert!(free, "another task ran on the pool's only worker");
-    assert!(!asked.is_finished(), "the lookup went on without git");
-    held.release();
-    let got = rt.block_on(asked).expect("the lookup ended");
-    assert_eq!(got.rel.as_deref(), Some("src/a.rs"));
-    assert!(got.repo.is_some(), "{got:?}");
+    saman::entry(|b| {
+        use saman::blocking::GIT;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let main = root.join("main");
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git(b, &main, &["init", "-q", "-b", "main"]);
+        git(b, &main, &["add", "-A"]);
+        git(b, &main, &["commit", "-q", "-m", "one"]);
+        let live = Arc::new(Live::default());
+        live.bind_projects(norn::project::Door::in_dir(b, &root));
+        let rt = saman::Executor::new(1).unwrap();
+        let held = raun::hold(&rt.handle(), &GIT);
+        let file = main.join("src/a.rs").to_string_lossy().into_owned();
+        let asked = {
+            let live = live.clone();
+            rt.spawn("test:presence-get", async move {
+                live.file_asked(&file, T).await
+            })
+        };
+        let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1);
+        assert!(waits, "the lookup waits for a git thread: {:?}", GIT.now());
+        let probe = rt.spawn("test:probe", async { 1 });
+        let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished());
+        assert!(free, "another task ran on the pool's only worker");
+        assert!(!asked.is_finished(), "the lookup went on without git");
+        held.release();
+        let got = rt.block_on(asked).expect("the lookup ended");
+        assert_eq!(got.rel.as_deref(), Some("src/a.rs"));
+        assert!(got.repo.is_some(), "{got:?}");
+    })
+    .unwrap();
 }

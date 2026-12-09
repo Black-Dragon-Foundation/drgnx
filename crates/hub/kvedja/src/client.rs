@@ -256,21 +256,22 @@ mod tests {
     /// A stub hub on DIR/hub-x.sock: a challenge, then `ping` answers pid 7 and `hello` a proof of PROOF (`None`: the
     /// right one).  Each connection it takes is counted.
     fn stub(
+        b: &saman::Blocking,
         dir: &Path,
         proof: Option<&'static str>,
     ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
-        eitri::fs::write(dir.join("hub-x.cap"), &cap).unwrap();
+        eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
         let listener = UnixListener::bind(&socket).unwrap();
         let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = taken.clone();
-        saman::spawn_thread("ratatoskr:client", move || {
+        saman::spawn_thread("ratatoskr:client", move |_b| {
             for s in listener.incoming().flatten() {
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // a thread per connection: one that stays open must not hold up the accepts behind it
                 let cap = cap.clone();
-                saman::spawn_thread("ratatoskr:client", move || {
+                saman::spawn_thread("ratatoskr:client", move |_b| {
                     let mut w = s.try_clone().unwrap();
                     let hub_nonce = "c".repeat(32);
                     annall::done(
@@ -330,103 +331,113 @@ mod tests {
 
     #[test]
     fn every_client_path_refuses_a_socket_dir_open_to_others_before_it_connects() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("drgnx");
-        std::fs::create_dir(&dir).unwrap();
-        private(&dir);
-        let (socket, taken) = stub(&dir, None);
-        // a private directory: served
-        assert_eq!(ping(&socket, Duration::from_secs(2)), Some(7));
-        assert!(v0_call(&socket, "ping"));
-        let mut c = Client::user_at(&socket, Duration::from_secs(2)).unwrap();
-        assert_eq!(
-            c.call("status", json!({}), Duration::from_secs(2)).unwrap()["pid"],
-            7
-        );
-        assert_eq!(refused(&socket), None);
-        let own = std::cell::Cell::new(0);
-        let before = taken_by_the_code(&socket, &taken, &own);
-        // open to others: each path refuses and nothing connects
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(ping(&socket, Duration::from_secs(2)), None);
-        assert!(!v0_call(&socket, "shutdown"));
-        let e = Client::user_at(&socket, Duration::from_secs(2))
-            .err()
-            .unwrap();
-        assert!(
-            e.message().contains("is open to other users (mode 755"),
-            "{e}"
-        );
-        assert!(refused(&socket).is_some_and(|r| r.contains("open to other users")));
-        assert_eq!(
-            taken_by_the_code(&socket, &taken, &own),
-            before,
-            "a refused path connected"
-        );
-        // a link to the private directory is refused too
-        private(&dir);
-        let link = root.path().join("link");
-        std::os::unix::fs::symlink(&dir, &link).unwrap();
-        let via = link.join("hub-x.sock");
-        assert_eq!(ping(&via, Duration::from_secs(2)), None);
-        assert!(
-            Client::user_at(&via, Duration::from_secs(2))
-                .err()
-                .unwrap()
-                .message()
-                .contains("is not a directory")
-        );
-        // a missing directory is no hub, not a refusal
-        assert_eq!(refused(&root.path().join("gone/hub-x.sock")), None);
-        // a socket of another user's in a private directory (only root can make one here): not connected to
-        if rustix::process::geteuid().is_root() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            std::fs::create_dir(&dir).unwrap();
+            private(&dir);
+            let (socket, taken) = stub(b, &dir, None);
+            // a private directory: served
+            assert_eq!(ping(&socket, Duration::from_secs(2)), Some(7));
+            assert!(v0_call(&socket, "ping"));
+            let mut c = Client::user_at(&socket, Duration::from_secs(2)).unwrap();
+            assert_eq!(
+                c.call("status", json!({}), Duration::from_secs(2)).unwrap()["pid"],
+                7
+            );
+            assert_eq!(refused(&socket), None);
+            let own = std::cell::Cell::new(0);
             let before = taken_by_the_code(&socket, &taken, &own);
-            std::os::unix::fs::lchown(&socket, Some(65534), Some(65534)).unwrap();
+            // open to others: each path refuses and nothing connects
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(ping(&socket, Duration::from_secs(2)), None);
+            assert!(!v0_call(&socket, "shutdown"));
             let e = Client::user_at(&socket, Duration::from_secs(2))
                 .err()
                 .unwrap();
-            assert!(e.message().ends_with("belongs to another user"), "{e}");
-            // (root connects to the other user's socket for the count, whatever its mode)
-            assert_eq!(taken_by_the_code(&socket, &taken, &own), before);
-        }
+            assert!(
+                e.message().contains("is open to other users (mode 755"),
+                "{e}"
+            );
+            assert!(refused(&socket).is_some_and(|r| r.contains("open to other users")));
+            assert_eq!(
+                taken_by_the_code(&socket, &taken, &own),
+                before,
+                "a refused path connected"
+            );
+            // a link to the private directory is refused too
+            private(&dir);
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&dir, &link).unwrap();
+            let via = link.join("hub-x.sock");
+            assert_eq!(ping(&via, Duration::from_secs(2)), None);
+            assert!(
+                Client::user_at(&via, Duration::from_secs(2))
+                    .err()
+                    .unwrap()
+                    .message()
+                    .contains("is not a directory")
+            );
+            // a missing directory is no hub, not a refusal
+            assert_eq!(refused(&root.path().join("gone/hub-x.sock")), None);
+            // a socket of another user's in a private directory (only root can make one here): not connected to
+            if rustix::process::geteuid().is_root() {
+                let before = taken_by_the_code(&socket, &taken, &own);
+                std::os::unix::fs::lchown(&socket, Some(65534), Some(65534)).unwrap();
+                assert_eq!(ping(&socket, Duration::from_secs(2)), None);
+                let e = Client::user_at(&socket, Duration::from_secs(2))
+                    .err()
+                    .unwrap();
+                assert!(e.message().ends_with("belongs to another user"), "{e}");
+                // (root connects to the other user's socket for the count, whatever its mode)
+                assert_eq!(taken_by_the_code(&socket, &taken, &own), before);
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_cap_that_is_a_link_is_not_read() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("drgnx");
-        std::fs::create_dir(&dir).unwrap();
-        private(&dir);
-        let (socket, taken) = stub(&dir, None);
-        let elsewhere = root.path().join("elsewhere.cap");
-        eitri::fs::write(&elsewhere, "ab".repeat(32)).unwrap();
-        std::fs::remove_file(dir.join("hub-x.cap")).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, dir.join("hub-x.cap")).unwrap();
-        assert!(Client::user_at(&socket, Duration::from_secs(2)).is_err());
-        assert_eq!(
-            taken_by_the_code(&socket, &taken, &std::cell::Cell::new(0)),
-            0,
-            "connected without a cap"
-        );
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            std::fs::create_dir(&dir).unwrap();
+            private(&dir);
+            let (socket, taken) = stub(b, &dir, None);
+            let elsewhere = root.path().join("elsewhere.cap");
+            eitri::fs::write(b, &elsewhere, "ab".repeat(32)).unwrap();
+            std::fs::remove_file(dir.join("hub-x.cap")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir.join("hub-x.cap")).unwrap();
+            assert!(Client::user_at(&socket, Duration::from_secs(2)).is_err());
+            assert_eq!(
+                taken_by_the_code(&socket, &taken, &std::cell::Cell::new(0)),
+                0,
+                "connected without a cap"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_wrong_hub_proof_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("drgnx");
-        std::fs::create_dir(&dir).unwrap();
-        private(&dir);
-        let (socket, _) = stub(
-            &dir,
-            Some("0000000000000000000000000000000000000000000000000000000000000000"),
-        );
-        let e = Client::user_at(&socket, Duration::from_secs(2))
-            .err()
-            .unwrap();
-        assert!(
-            e.message().contains("did not prove it holds the cap"),
-            "{e}"
-        );
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            std::fs::create_dir(&dir).unwrap();
+            private(&dir);
+            let (socket, _) = stub(
+                b,
+                &dir,
+                Some("0000000000000000000000000000000000000000000000000000000000000000"),
+            );
+            let e = Client::user_at(&socket, Duration::from_secs(2))
+                .err()
+                .unwrap();
+            assert!(
+                e.message().contains("did not prove it holds the cap"),
+                "{e}"
+            );
+        })
+        .unwrap();
     }
 }

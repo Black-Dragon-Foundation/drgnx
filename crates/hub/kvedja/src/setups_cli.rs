@@ -76,7 +76,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SetupsCo
 }
 
 /// Runs the command: the exit status (the worst of the kinds').
-pub fn run(env: &Env, c: SetupsCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, c: SetupsCommand) -> i32 {
     let fail = |why: &str| {
         annall::err_line(&format!("ratatoskr setups: {why}"));
         1
@@ -92,7 +92,7 @@ pub fn run(env: &Env, c: SetupsCommand) -> i32 {
         None => Scope::User,
     };
     let kinds: Vec<Kind> = if c.kinds.is_empty() {
-        match setup::kinds_set_up(&PathBuf::from(home), &scope, &bin) {
+        match setup::kinds_set_up(b, &PathBuf::from(home), &scope, &bin) {
             Ok(k) => k,
             Err(e) => return fail(&e.to_string()),
         }
@@ -106,7 +106,7 @@ pub fn run(env: &Env, c: SetupsCommand) -> i32 {
     }
     kinds
         .into_iter()
-        .map(|k| crate::agents_cli::run_setup(env, k, c.project.as_deref(), false, false, c.yes))
+        .map(|k| crate::agents_cli::run_setup(b, env, k, c.project.as_deref(), false, false, c.yes))
         .max()
         .unwrap_or(0)
 }

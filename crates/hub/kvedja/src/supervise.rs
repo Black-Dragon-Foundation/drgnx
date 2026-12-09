@@ -190,7 +190,7 @@ pub fn launchd_plist(label: &str, exe: &Path, vars: &[(String, String)], log: &P
 }
 
 /// FILE replaced by TEXT atomically, mode 0600 from the start (a temporary file beside it, never a link).
-pub fn write_private(file: &Path, text: &str) -> io::Result<()> {
+pub fn write_private(b: &saman::Blocking, file: &Path, text: &str) -> io::Result<()> {
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
@@ -199,7 +199,7 @@ pub fn write_private(file: &Path, text: &str) -> io::Result<()> {
         let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
-        eitri::fs::rename(&tmp, file)
+        eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {
         annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
@@ -209,20 +209,20 @@ pub fn write_private(file: &Path, text: &str) -> io::Result<()> {
 
 /// `launchctl`, as far as `ensure` needs it: does a command succeed?
 pub trait Launchctl {
-    fn ok(&self, args: &[&str]) -> bool;
+    fn ok(&self, b: &saman::Blocking, args: &[&str]) -> bool;
 }
 
 /// The real `/bin/launchctl`.
 pub struct RealLaunchctl(pub PathBuf);
 
 impl Launchctl for RealLaunchctl {
-    fn ok(&self, args: &[&str]) -> bool {
+    fn ok(&self, b: &saman::Blocking, args: &[&str]) -> bool {
         stofn::proc::Command::new(&self.0)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .status(b)
             .is_ok_and(|s| s.success())
     }
 }
@@ -240,6 +240,7 @@ pub enum Launched {
 /// logging in again) is `bootout` first and bootstrapped again: `kickstart` would run it with the old arguments and
 /// environment until logout (review M8).
 pub fn launchd_start(
+    b: &saman::Blocking,
     ctl: &dyn Launchctl,
     uid: u32,
     label: &str,
@@ -247,14 +248,14 @@ pub fn launchd_start(
     changed: bool,
 ) -> villa::Result<Launched> {
     let domain = format!("gui/{uid}");
-    if !ctl.ok(&["print", &domain]) {
+    if !ctl.ok(b, &["print", &domain]) {
         return Ok(Launched::NoDomain);
     }
     let target = format!("{domain}/{label}");
-    let loaded = ctl.ok(&["print", &target]);
+    let loaded = ctl.ok(b, &["print", &target]);
     // a failed bootout leaves it loaded: the bootstrap below then fails and says so
     if loaded && changed {
-        ctl.ok(&["bootout", &target]);
+        ctl.ok(b, &["bootout", &target]);
     }
     let (verb, arg): (&str, String) = if loaded && !changed {
         ("kickstart", target)
@@ -266,7 +267,7 @@ pub fn launchd_start(
     } else {
         vec![verb, domain.as_str(), arg.as_str()]
     };
-    if ctl.ok(&first) {
+    if ctl.ok(b, &first) {
         Ok(Launched::Started)
     } else {
         Err(villa::Error::invalid(format!("launchctl {verb} failed")))
@@ -276,9 +277,9 @@ pub fn launchd_start(
 /// `systemd-run` and `systemctl`, as far as `ensure` needs them.
 pub trait Systemd {
     /// `systemd-run ARGS`: `Ok(Ok(()))` when it started the unit, `Ok(Err(stderr))` when it refused.
-    fn run(&self, args: &[OsString]) -> villa::Result<Result<(), String>>;
+    fn run(&self, b: &saman::Blocking, args: &[OsString]) -> villa::Result<Result<(), String>>;
     /// UNIT's `ActiveState` (`active`, `activating`, `deactivating`, `inactive`, `failed`; empty when not known).
-    fn state(&self, unit: &str) -> String;
+    fn state(&self, b: &saman::Blocking, unit: &str) -> String;
 }
 
 /// The real programs: `systemd-run`, and `systemctl` beside it when it is there.
@@ -288,11 +289,11 @@ pub struct RealSystemd {
 }
 
 impl Systemd for RealSystemd {
-    fn run(&self, args: &[OsString]) -> villa::Result<Result<(), String>> {
+    fn run(&self, b: &saman::Blocking, args: &[OsString]) -> villa::Result<Result<(), String>> {
         let out = stofn::proc::Command::new(&self.run)
             .args(args)
             .stdin(Stdio::null())
-            .output()
+            .output(b)
             .map_err(|e| villa::Error::invalid(format!("systemd-run: {e}")))?;
         if out.status.success() {
             Ok(Ok(()))
@@ -301,7 +302,7 @@ impl Systemd for RealSystemd {
         }
     }
 
-    fn state(&self, unit: &str) -> String {
+    fn state(&self, b: &saman::Blocking, unit: &str) -> String {
         let Some(ctl) = &self.ctl else {
             return String::new();
         };
@@ -309,7 +310,7 @@ impl Systemd for RealSystemd {
             .args(["--user", "show", "-p", "ActiveState", "--value", unit])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .output()
+            .output(b)
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default()
     }
@@ -321,6 +322,7 @@ impl Systemd for RealSystemd {
 /// until then.  It is waited for, calling PAUSE between looks, and `systemd-run` runs again, until DEADLINE.  A unit
 /// that stays says so: what `systemd-run` answered and the unit's state.
 pub fn systemd_start(
+    b: &saman::Blocking,
     sd: &dyn Systemd,
     unit: &str,
     args: &[OsString],
@@ -329,7 +331,7 @@ pub fn systemd_start(
     mut answers: impl FnMut() -> bool,
 ) -> villa::Result<()> {
     loop {
-        let said = match sd.run(args)? {
+        let said = match sd.run(b, args)? {
             Ok(()) => return Ok(()),
             Err(said) => said,
         };
@@ -342,7 +344,7 @@ pub fn systemd_start(
         if answers() {
             return Ok(());
         }
-        let state = sd.state(unit);
+        let state = sd.state(b, unit);
         if clock::real_now() >= deadline {
             return Err(villa::Error::invalid(format!(
                 "the unit {unit} of the last hub is still there ({}) and no hub answers; systemd-run said: {}",
@@ -458,6 +460,7 @@ fn quiet() -> draugr::Opts {
 
 /// What `ensure` runs once nothing answers, until DEADLINE.  Err is the reason it could not start one.
 fn start(
+    b: &saman::Blocking,
     env: &Env,
     socket: &Path,
     exe: &Path,
@@ -473,6 +476,7 @@ fn start(
                 ctl: program(&["/usr/bin/systemctl", "/bin/systemctl"]),
             };
             systemd_start(
+                b,
                 &sd,
                 &unit,
                 &args,
@@ -491,10 +495,18 @@ fn start(
                 .filter_map(|n| env.vars.get(n).map(|v| (n.to_string(), v.clone())))
                 .collect();
             let text = launchd_plist(&label(&h), exe, &vars, &state.join("launchd.log"));
-            let changed = eitri::fs::read_to_string(&plist).ok().as_deref() != Some(text.as_str());
-            write_private(&plist, &text)
+            let changed =
+                eitri::fs::read_to_string(b, &plist).ok().as_deref() != Some(text.as_str());
+            write_private(b, &plist, &text)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", plist.display())))?;
-            match launchd_start(&RealLaunchctl(prog), env.uid, &label(&h), &plist, changed)? {
+            match launchd_start(
+                b,
+                &RealLaunchctl(prog),
+                env.uid,
+                &label(&h),
+                &plist,
+                changed,
+            )? {
                 Launched::Started => Ok(None),
                 Launched::NoDomain => {
                     annall::err_line(&format!(
@@ -550,16 +562,16 @@ pub fn unit_exe(env: &Env, exe: &Path) -> PathBuf {
 }
 
 /// `ensure`: the exit code (0 running, 1 not started, 3 a Lisp hub serves).
-pub fn ensure(env: &Env, timeout: Duration) -> i32 {
-    ensure_say(env, timeout, true)
+pub fn ensure(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
+    ensure_say(b, env, timeout, true)
 }
 
 /// `ensure` for a command that has output of its own (`graph`): the socket path is not printed.
-pub fn ensure_quiet(env: &Env, timeout: Duration) -> i32 {
-    ensure_say(env, timeout, false)
+pub fn ensure_quiet(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
+    ensure_say(b, env, timeout, false)
 }
 
-fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
+fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i32 {
     let socket = paths::socket_path(env);
     // a socket directory that is not this user's private one: nothing there is trusted, and no hub could start there
     if let Some(why) = client::refused(&socket) {
@@ -600,7 +612,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
         }
     };
     let exe = unit_exe(env, exe);
-    let mut child = match start(env, &socket, &exe, deadline) {
+    let mut child = match start(b, env, &socket, &exe, deadline) {
         Ok(c) => c,
         Err(e) => {
             annall::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));
@@ -1019,32 +1031,35 @@ mod tests {
 
     #[test]
     fn launchd_plist_is_0600_and_names_the_label() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("launchd.plist");
-        let label = label("abcd1234");
-        assert_eq!(label, "org.blackdragonfoundation.ratatoskr.abcd1234");
-        let text = launchd_plist(
-            &label,
-            Path::new("/opt/r/ratatoskr"),
-            &[(stig::HOME_VAR.into(), "/srv/u & <x>".into())],
-            Path::new("/s/launchd.log"),
-        );
-        write_private(&file, &text).unwrap();
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let got = eitri::fs::read_to_string(&file).unwrap();
-        assert!(
-            got.contains(&format!("<key>Label</key><string>{label}</string>")),
-            "{got}"
-        );
-        assert!(got.contains("<key>SuccessfulExit</key><false/>"));
-        assert!(got.contains("<string>Background</string>"));
-        // values are escaped
-        assert!(got.contains("/srv/u &amp; &lt;x&gt;"), "{got}");
-        // no temporary file is left
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("launchd.plist");
+            let label = label("abcd1234");
+            assert_eq!(label, "org.blackdragonfoundation.ratatoskr.abcd1234");
+            let text = launchd_plist(
+                &label,
+                Path::new("/opt/r/ratatoskr"),
+                &[(stig::HOME_VAR.into(), "/srv/u & <x>".into())],
+                Path::new("/s/launchd.log"),
+            );
+            write_private(b, &file, &text).unwrap();
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let got = eitri::fs::read_to_string(b, &file).unwrap();
+            assert!(
+                got.contains(&format!("<key>Label</key><string>{label}</string>")),
+                "{got}"
+            );
+            assert!(got.contains("<key>SuccessfulExit</key><false/>"));
+            assert!(got.contains("<string>Background</string>"));
+            // values are escaped
+            assert!(got.contains("/srv/u &amp; &lt;x&gt;"), "{got}");
+            // no temporary file is left
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1072,7 +1087,7 @@ mod tests {
     }
 
     impl Launchctl for Stub {
-        fn ok(&self, args: &[&str]) -> bool {
+        fn ok(&self, _b: &saman::Blocking, args: &[&str]) -> bool {
             self.calls
                 .borrow_mut()
                 .push(args.iter().map(|a| a.to_string()).collect());
@@ -1086,67 +1101,70 @@ mod tests {
 
     #[test]
     fn a_loaded_label_is_kickstarted_not_bootstrapped() {
-        let stub = Stub {
-            calls: RefCell::new(vec![]),
-            loaded: true,
-            domain: true,
-        };
-        let r = launchd_start(&stub, 501, "L", Path::new("/p.plist"), false);
-        assert_eq!(r, Ok(Launched::Started));
-        let calls = stub.calls.borrow();
-        assert!(
-            calls
-                .iter()
-                .any(|c| c[0] == "kickstart" && c[1] == "gui/501/L"),
-            "{calls:?}"
-        );
-        assert!(calls.iter().all(|c| c[0] != "bootstrap"), "{calls:?}");
-        // loaded, but its plist changed: out and in again, never kickstarted with the old one
-        let stub = Stub {
-            calls: RefCell::new(vec![]),
-            loaded: true,
-            domain: true,
-        };
-        assert_eq!(
-            launchd_start(&stub, 501, "L", Path::new("/p.plist"), true),
-            Ok(Launched::Started)
-        );
-        let calls = stub.calls.borrow();
-        let at = |verb: &str| calls.iter().position(|c| c[0] == verb);
-        assert!(
-            at("bootout").is_some_and(|b| calls[b] == ["bootout", "gui/501/L"]),
-            "{calls:?}"
-        );
-        assert!(at("bootout") < at("bootstrap"), "{calls:?}");
-        assert!(at("kickstart").is_none(), "{calls:?}");
-        // not loaded: bootstrap into the domain with the plist
-        let stub = Stub {
-            calls: RefCell::new(vec![]),
-            loaded: false,
-            domain: true,
-        };
-        assert_eq!(
-            launchd_start(&stub, 501, "L", Path::new("/p.plist"), true),
-            Ok(Launched::Started)
-        );
-        let calls = stub.calls.borrow();
-        assert!(
-            calls
-                .iter()
-                .any(|c| c == &["bootstrap", "gui/501", "/p.plist"]),
-            "{calls:?}"
-        );
-        // no gui domain (ssh): nothing is loaded, the caller detaches
-        let stub = Stub {
-            calls: RefCell::new(vec![]),
-            loaded: false,
-            domain: false,
-        };
-        assert_eq!(
-            launchd_start(&stub, 501, "L", Path::new("/p"), true),
-            Ok(Launched::NoDomain)
-        );
-        assert!(stub.calls.borrow().iter().all(|c| c[0] == "print"));
+        saman::entry(|b| {
+            let stub = Stub {
+                calls: RefCell::new(vec![]),
+                loaded: true,
+                domain: true,
+            };
+            let r = launchd_start(b, &stub, 501, "L", Path::new("/p.plist"), false);
+            assert_eq!(r, Ok(Launched::Started));
+            let calls = stub.calls.borrow();
+            assert!(
+                calls
+                    .iter()
+                    .any(|c| c[0] == "kickstart" && c[1] == "gui/501/L"),
+                "{calls:?}"
+            );
+            assert!(calls.iter().all(|c| c[0] != "bootstrap"), "{calls:?}");
+            // loaded, but its plist changed: out and in again, never kickstarted with the old one
+            let stub = Stub {
+                calls: RefCell::new(vec![]),
+                loaded: true,
+                domain: true,
+            };
+            assert_eq!(
+                launchd_start(b, &stub, 501, "L", Path::new("/p.plist"), true),
+                Ok(Launched::Started)
+            );
+            let calls = stub.calls.borrow();
+            let at = |verb: &str| calls.iter().position(|c| c[0] == verb);
+            assert!(
+                at("bootout").is_some_and(|b| calls[b] == ["bootout", "gui/501/L"]),
+                "{calls:?}"
+            );
+            assert!(at("bootout") < at("bootstrap"), "{calls:?}");
+            assert!(at("kickstart").is_none(), "{calls:?}");
+            // not loaded: bootstrap into the domain with the plist
+            let stub = Stub {
+                calls: RefCell::new(vec![]),
+                loaded: false,
+                domain: true,
+            };
+            assert_eq!(
+                launchd_start(b, &stub, 501, "L", Path::new("/p.plist"), true),
+                Ok(Launched::Started)
+            );
+            let calls = stub.calls.borrow();
+            assert!(
+                calls
+                    .iter()
+                    .any(|c| c == &["bootstrap", "gui/501", "/p.plist"]),
+                "{calls:?}"
+            );
+            // no gui domain (ssh): nothing is loaded, the caller detaches
+            let stub = Stub {
+                calls: RefCell::new(vec![]),
+                loaded: false,
+                domain: false,
+            };
+            assert_eq!(
+                launchd_start(b, &stub, 501, "L", Path::new("/p"), true),
+                Ok(Launched::NoDomain)
+            );
+            assert!(stub.calls.borrow().iter().all(|c| c[0] == "print"));
+        })
+        .unwrap();
     }
 
     /// A `systemd` whose `systemd-run` answers SAID in turn (then starts) and whose unit is in STATE.
@@ -1157,7 +1175,11 @@ mod tests {
     }
 
     impl Systemd for FakeSystemd {
-        fn run(&self, _args: &[OsString]) -> villa::Result<Result<(), String>> {
+        fn run(
+            &self,
+            _b: &saman::Blocking,
+            _args: &[OsString],
+        ) -> villa::Result<Result<(), String>> {
             *self.runs.borrow_mut() += 1;
             let mut said = self.said.borrow_mut();
             if said.is_empty() {
@@ -1167,7 +1189,7 @@ mod tests {
             }
         }
 
-        fn state(&self, _unit: &str) -> String {
+        fn state(&self, _b: &saman::Blocking, _unit: &str) -> String {
             self.state.to_string()
         }
     }
@@ -1184,112 +1206,128 @@ mod tests {
     /// a second `ensure` was needed).
     #[test]
     fn an_ending_unit_is_waited_for_and_started_again() {
-        for state in ["deactivating", "inactive", "failed", ""] {
+        saman::entry(|b| {
+            for state in ["deactivating", "inactive", "failed", ""] {
+                let sd = FakeSystemd {
+                    said: RefCell::new(vec![EXISTS]),
+                    state,
+                    runs: RefCell::new(0),
+                };
+                let mut pauses = 0;
+                let r = systemd_start(
+                    b,
+                    &sd,
+                    "ratatoskr-0a1b2c3d",
+                    &[],
+                    later(),
+                    || pauses += 1,
+                    || false,
+                );
+                assert_eq!(r, Ok(()), "{state}");
+                assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
+                assert!(pauses >= 1, "{state}");
+            }
+            // past the deadline it says so, never a start it did not make
             let sd = FakeSystemd {
-                said: RefCell::new(vec![EXISTS]),
-                state,
+                said: RefCell::new(vec![EXISTS, EXISTS, EXISTS]),
+                state: "deactivating",
                 runs: RefCell::new(0),
             };
-            let mut pauses = 0;
             let r = systemd_start(
+                b,
                 &sd,
                 "ratatoskr-0a1b2c3d",
                 &[],
-                later(),
-                || pauses += 1,
+                stund::real::instant(),
+                || {},
                 || false,
             );
-            assert_eq!(r, Ok(()), "{state}");
-            assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
-            assert!(pauses >= 1, "{state}");
-        }
-        // past the deadline it says so, never a start it did not make
-        let sd = FakeSystemd {
-            said: RefCell::new(vec![EXISTS, EXISTS, EXISTS]),
-            state: "deactivating",
-            runs: RefCell::new(0),
-        };
-        let r = systemd_start(
-            &sd,
-            "ratatoskr-0a1b2c3d",
-            &[],
-            stund::real::instant(),
-            || {},
-            || false,
-        );
-        assert!(
-            r.as_ref().is_err_and(|e| e.to_string().contains("still")),
-            "{r:?}"
-        );
+            assert!(
+                r.as_ref().is_err_and(|e| e.to_string().contains("still")),
+                "{r:?}"
+            );
+        })
+        .unwrap();
     }
 
     /// A unit that runs when `systemd-run` says it exists and whose hub answers is a racing `ensure`'s: it is not
     /// started twice.
     #[test]
     fn an_answering_unit_is_a_racing_ensures() {
-        for state in ["active", "activating", "reloading"] {
-            let sd = FakeSystemd {
-                said: RefCell::new(vec![EXISTS]),
-                state,
-                runs: RefCell::new(0),
-            };
-            assert_eq!(
-                systemd_start(&sd, "ratatoskr-0a1b2c3d", &[], later(), || {}, || true),
-                Ok(())
-            );
-            assert_eq!(*sd.runs.borrow(), 1, "{state}");
-        }
+        saman::entry(|b| {
+            for state in ["active", "activating", "reloading"] {
+                let sd = FakeSystemd {
+                    said: RefCell::new(vec![EXISTS]),
+                    state,
+                    runs: RefCell::new(0),
+                };
+                assert_eq!(
+                    systemd_start(b, &sd, "ratatoskr-0a1b2c3d", &[], later(), || {}, || true),
+                    Ok(())
+                );
+                assert_eq!(*sd.runs.borrow(), 1, "{state}");
+            }
+        })
+        .unwrap();
     }
 
     /// `ensure` right after `stop`: the old hub let go of its lock but its process still ends, so its unit reads
     /// `active` and no hub answers. That is not a start: the unit is waited for, then `systemd-run` runs again.
     #[test]
     fn an_active_unit_without_an_answering_hub_is_started_again() {
-        for state in ["active", "activating", "reloading"] {
-            let sd = FakeSystemd {
-                said: RefCell::new(vec![EXISTS]),
-                state,
-                runs: RefCell::new(0),
-            };
-            let mut pauses = 0;
-            let r = systemd_start(
-                &sd,
-                "ratatoskr-0a1b2c3d",
-                &[],
-                later(),
-                || pauses += 1,
-                || false,
-            );
-            assert_eq!(r, Ok(()), "{state}");
-            assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
-            assert!(pauses >= 1, "{state}");
-        }
+        saman::entry(|b| {
+            for state in ["active", "activating", "reloading"] {
+                let sd = FakeSystemd {
+                    said: RefCell::new(vec![EXISTS]),
+                    state,
+                    runs: RefCell::new(0),
+                };
+                let mut pauses = 0;
+                let r = systemd_start(
+                    b,
+                    &sd,
+                    "ratatoskr-0a1b2c3d",
+                    &[],
+                    later(),
+                    || pauses += 1,
+                    || false,
+                );
+                assert_eq!(r, Ok(()), "{state}");
+                assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
+                assert!(pauses >= 1, "{state}");
+            }
+        })
+        .unwrap();
     }
 
     /// A unit that stays and never answers ends the wait at the deadline with an error that names what `systemd-run`
     /// said and the unit's state.
     #[test]
     fn a_unit_that_never_answers_is_named_at_the_deadline() {
-        let sd = FakeSystemd {
-            said: RefCell::new(vec![EXISTS, EXISTS]),
-            state: "active",
-            runs: RefCell::new(0),
-        };
-        let r = systemd_start(
-            &sd,
-            "ratatoskr-0a1b2c3d",
-            &[],
-            stund::real::instant(),
-            || {},
-            || false,
-        );
-        let text = r
-            .as_ref()
-            .map_or_else(|e| e.to_string(), |()| String::new());
-        assert!(
-            text.contains("already exists") && text.contains("active"),
-            "{r:?}"
-        );
+        saman::entry(|b| {
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS, EXISTS]),
+                state: "active",
+                runs: RefCell::new(0),
+            };
+            let r = systemd_start(
+                b,
+                &sd,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                stund::real::instant(),
+                || {},
+                || false,
+            );
+            let text = r
+                .as_ref()
+                .map_or_else(|e| e.to_string(), |()| String::new());
+            assert!(
+                text.contains("already exists") && text.contains("active"),
+                "{r:?}"
+            );
+        })
+        .unwrap();
     }
 
     /// Processes that stay alive for N looks.

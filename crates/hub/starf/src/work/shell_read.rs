@@ -1631,7 +1631,7 @@ mod tests {
         outside: PathBuf,
     }
 
-    fn tree() -> Tree {
+    fn tree(b: &saman::Blocking) -> Tree {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let ws = base.join("ws");
@@ -1640,12 +1640,12 @@ mod tests {
             std::fs::create_dir_all(d).unwrap();
         }
         for f in ["a.txt", "b.txt", "sub/c.txt"] {
-            eitri::fs::write(ws.join(f), "x").unwrap();
+            eitri::fs::write(b, ws.join(f), "x").unwrap();
         }
         for i in 0..250 {
-            eitri::fs::write(ws.join("many").join(format!("f{i:03}.txt")), "x").unwrap();
+            eitri::fs::write(b, ws.join("many").join(format!("f{i:03}.txt")), "x").unwrap();
         }
-        eitri::fs::write(outside.join("secret.txt"), "x").unwrap();
+        eitri::fs::write(b, outside.join("secret.txt"), "x").unwrap();
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
@@ -1660,67 +1660,76 @@ mod tests {
 
     #[test]
     fn dotdot_and_links_out_of_the_roots_are_dropped() {
-        let t = tree();
-        let roots = [t.ws.clone()];
-        let r = |cmd: &str| resolve_with_home(&parse(cmd), &t.ws, &roots, 200, None);
-        let got = r("cat ../outside/secret.txt link/secret.txt linkfile a.txt");
-        assert_eq!(got.reads, [t.ws.join("a.txt")]);
-        let moved = r("cd ../outside && cat secret.txt");
-        assert!(moved.reads.is_empty());
-        let inside = r("cd sub && cat ../a.txt c.txt");
-        assert_eq!(inside.reads, [t.ws.join("a.txt"), t.ws.join("sub/c.txt")]);
-        let abs = r(&format!(
-            "cat {}/secret.txt > {}/new.txt",
-            t.outside.display(),
-            t.outside.display()
-        ));
-        assert!(abs.reads.is_empty() && abs.writes.is_empty());
-        // a path that does not exist yet is still checked after its `..`
-        assert!(
-            r("echo x > nothere/../../outside/new.txt")
-                .writes
-                .is_empty()
-        );
+        saman::entry(|b| {
+            let t = tree(b);
+            let roots = [t.ws.clone()];
+            let r = |cmd: &str| resolve_with_home(&parse(cmd), &t.ws, &roots, 200, None);
+            let got = r("cat ../outside/secret.txt link/secret.txt linkfile a.txt");
+            assert_eq!(got.reads, [t.ws.join("a.txt")]);
+            let moved = r("cd ../outside && cat secret.txt");
+            assert!(moved.reads.is_empty());
+            let inside = r("cd sub && cat ../a.txt c.txt");
+            assert_eq!(inside.reads, [t.ws.join("a.txt"), t.ws.join("sub/c.txt")]);
+            let abs = r(&format!(
+                "cat {}/secret.txt > {}/new.txt",
+                t.outside.display(),
+                t.outside.display()
+            ));
+            assert!(abs.reads.is_empty() && abs.writes.is_empty());
+            // a path that does not exist yet is still checked after its `..`
+            assert!(
+                r("echo x > nothere/../../outside/new.txt")
+                    .writes
+                    .is_empty()
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn resolve_places_writes_directories_tilde_and_globs() {
-        let t = tree();
-        let roots = [t.ws.clone()];
-        let home = Some(t.ws.as_path());
-        let r = |cmd: &str, cap| resolve_with_home(&parse(cmd), &t.ws, &roots, cap, home);
-        assert_eq!(r("echo hi > new.txt", 200).writes, [t.ws.join("new.txt")]);
-        let d = r("cat sub", 200);
-        assert!(d.reads.is_empty());
-        assert_eq!(d.listed, [t.ws.join("sub")]);
-        assert_eq!(r("cat ~/a.txt", 200).reads, [t.ws.join("a.txt")]);
-        let g = r("cat *.txt sub/[c].txt", 200);
-        assert_eq!(
-            g.reads,
-            [
-                t.ws.join("a.txt"),
-                t.ws.join("b.txt"),
-                t.ws.join("sub/c.txt")
-            ]
-        );
-        assert!(g.patterns.is_empty());
-        assert_eq!(r("cat '*.txt'", 200).reads, Vec::<PathBuf>::new());
-        assert_eq!(r("cat nothing*", 200).patterns, ["nothing*"]);
+        saman::entry(|b| {
+            let t = tree(b);
+            let roots = [t.ws.clone()];
+            let home = Some(t.ws.as_path());
+            let r = |cmd: &str, cap| resolve_with_home(&parse(cmd), &t.ws, &roots, cap, home);
+            assert_eq!(r("echo hi > new.txt", 200).writes, [t.ws.join("new.txt")]);
+            let d = r("cat sub", 200);
+            assert!(d.reads.is_empty());
+            assert_eq!(d.listed, [t.ws.join("sub")]);
+            assert_eq!(r("cat ~/a.txt", 200).reads, [t.ws.join("a.txt")]);
+            let g = r("cat *.txt sub/[c].txt", 200);
+            assert_eq!(
+                g.reads,
+                [
+                    t.ws.join("a.txt"),
+                    t.ws.join("b.txt"),
+                    t.ws.join("sub/c.txt")
+                ]
+            );
+            assert!(g.patterns.is_empty());
+            assert_eq!(r("cat '*.txt'", 200).reads, Vec::<PathBuf>::new());
+            assert_eq!(r("cat nothing*", 200).patterns, ["nothing*"]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn glob_caps_at_200() {
-        let t = tree();
-        let got = resolve_with_home(
-            &parse("cat many/*.txt"),
-            &t.ws,
-            std::slice::from_ref(&t.ws),
-            200,
-            None,
-        );
-        assert_eq!(got.reads.len(), 200);
-        assert_eq!(got.patterns, ["many/*.txt"]);
-        assert_eq!(got.reads[0], t.ws.join("many/f000.txt"));
+        saman::entry(|b| {
+            let t = tree(b);
+            let got = resolve_with_home(
+                &parse("cat many/*.txt"),
+                &t.ws,
+                std::slice::from_ref(&t.ws),
+                200,
+                None,
+            );
+            assert_eq!(got.reads.len(), 200);
+            assert_eq!(got.patterns, ["many/*.txt"]);
+            assert_eq!(got.reads[0], t.ws.join("many/f000.txt"));
+        })
+        .unwrap();
     }
 
     #[test]

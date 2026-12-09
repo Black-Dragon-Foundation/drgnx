@@ -56,12 +56,12 @@ impl SnapState {
     }
 
     /// GONE's snapshots were removed at the cap.
-    fn pruned(&self, gone: &[String]) {
+    fn pruned(&self, b: &saman::Blocking, gone: &[String]) {
         saman::lock(&self.pruned).extend(gone.iter().cloned());
         for sid in gone {
             if let Some(m) = self.marker(sid) {
                 let made = m.parent().map(std::fs::create_dir_all).transpose();
-                if let Err(e) = made.and_then(|_| eitri::fs::write(&m, b"")) {
+                if let Err(e) = made.and_then(|_| eitri::fs::write(b, &m, b"")) {
                     tracing::warn!(sid, "the pruned mark was not kept: {e}");
                 }
             }
@@ -175,7 +175,7 @@ impl Snap {
             return None;
         }
         let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
-        crate::clock::blocking(move || snapshot::turn_tree(&root, &wt, &sid_))
+        crate::clock::blocking(move |b| snapshot::turn_tree(b, &root, &wt, &sid_))
             .await
             .ok()?
             .map_err(|e| tracing::warn!(sid, "turn snapshot not taken: {e}"))
@@ -197,8 +197,10 @@ impl Snap {
             }
             if tree.is_none() {
                 let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
-                match crate::clock::blocking(move || snapshot::write_tree_before(&root, &wt, &sid_))
-                    .await
+                match crate::clock::blocking(move |b| {
+                    snapshot::write_tree_before(b, &root, &wt, &sid_)
+                })
+                .await
                 {
                     Ok(Ok(t)) => tree = Some(t),
                     Ok(Err(e)) => {
@@ -245,10 +247,10 @@ impl Snap {
             sid.to_string(),
             turn.map(str::to_string),
         );
-        let tree = crate::clock::blocking(move || match (before, turn) {
-            (Some(t), _) => snapshot::put_write_tree(&root, &wt, &sid_, seq, &t).map(|()| t),
-            (None, Some(t)) => snapshot::put_turn_tree(&root, &wt, &sid_, seq, &t).map(|()| t),
-            (None, None) => snapshot::take(&root, &wt, &sid_, seq, &[]),
+        let tree = crate::clock::blocking(move |b| match (before, turn) {
+            (Some(t), _) => snapshot::put_write_tree(b, &root, &wt, &sid_, seq, &t).map(|()| t),
+            (None, Some(t)) => snapshot::put_turn_tree(b, &root, &wt, &sid_, seq, &t).map(|()| t),
+            (None, None) => snapshot::take(b, &root, &wt, &sid_, seq, &[]),
         })
         .await
         .ok()?
@@ -257,7 +259,7 @@ impl Snap {
         drop(held);
         let cap = self.settings.current().loaded.values.agents_checkpoint_cap;
         let (root, finished) = (self.root.clone(), saman::lock(&self.state.finished).clone());
-        let pruned = crate::clock::blocking(move || {
+        let pruned = crate::clock::blocking(move |b| {
             let repos: Vec<PathBuf> = std::fs::read_dir(&root)
                 .into_iter()
                 .flatten()
@@ -265,7 +267,7 @@ impl Snap {
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "git"))
                 .collect();
-            snapshot::prune(&repos, cap, &finished)
+            snapshot::prune(b, &repos, cap, &finished)
         })
         .await
         .ok()?;
@@ -290,7 +292,7 @@ impl Snap {
     /// The step snapshot of WORKTREE when the user's hold on SID's wheel began: the base the give measures from.
     pub async fn wheel_held(&self, sid: &str, worktree: &Path) -> Option<String> {
         let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
-        crate::clock::blocking(move || snapshot::take_held(&root, &wt, &sid_))
+        crate::clock::blocking(move |b| snapshot::take_held(b, &root, &wt, &sid_))
             .await
             .ok()?
             .map_err(|e| tracing::warn!(sid, "wheel snapshot not taken: {e}"))
@@ -305,7 +307,7 @@ impl Snap {
             sid.to_string(),
             base.to_string(),
         );
-        crate::clock::blocking(move || snapshot::diff_now(&root, &wt, &sid_, &base))
+        crate::clock::blocking(move |b| snapshot::diff_now(b, &root, &wt, &sid_, &base))
             .await
             .ok()?
             .map_err(|e| tracing::warn!(sid, "the changes since the hold not read: {e}"))
@@ -537,54 +539,60 @@ mod tests {
     /// record is revertible until its session's checkpoints are pruned, and one without never is.
     #[test]
     fn step_carries_acp_head_and_revertible() {
-        let t = Timeline::default();
-        let w = t.wire(row(Some(5)));
-        assert_eq!(
-            (
-                w.acp.as_deref(),
-                w.head.as_deref(),
-                w.history_op,
-                w.undone_by,
-                w.revertible
-            ),
-            (Some("acp-2"), Some(HEAD), Some(5), Some(9), true)
-        );
-        let j = serde_json::to_value(&w).unwrap();
-        assert_eq!(
-            (&j["acp"], &j["head"], &j["revertible"]),
-            (
-                &serde_json::json!("acp-2"),
-                &serde_json::json!(HEAD),
-                &serde_json::json!(true)
-            )
-        );
-        // a step from before the history began
-        let old = t.wire(row(None));
-        assert!(!old.revertible);
-        assert!(
-            serde_json::to_value(&old)
-                .unwrap()
-                .get("history_op")
-                .is_none()
-        );
-        // the session's checkpoints were pruned at the cap
-        t.state.pruned(&["a1".to_string()]);
-        assert!(!t.wire(row(Some(5))).revertible);
+        saman::entry(|b| {
+            let t = Timeline::default();
+            let w = t.wire(row(Some(5)));
+            assert_eq!(
+                (
+                    w.acp.as_deref(),
+                    w.head.as_deref(),
+                    w.history_op,
+                    w.undone_by,
+                    w.revertible
+                ),
+                (Some("acp-2"), Some(HEAD), Some(5), Some(9), true)
+            );
+            let j = serde_json::to_value(&w).unwrap();
+            assert_eq!(
+                (&j["acp"], &j["head"], &j["revertible"]),
+                (
+                    &serde_json::json!("acp-2"),
+                    &serde_json::json!(HEAD),
+                    &serde_json::json!(true)
+                )
+            );
+            // a step from before the history began
+            let old = t.wire(row(None));
+            assert!(!old.revertible);
+            assert!(
+                serde_json::to_value(&old)
+                    .unwrap()
+                    .get("history_op")
+                    .is_none()
+            );
+            // the session's checkpoints were pruned at the cap
+            t.state.pruned(b, &["a1".to_string()]);
+            assert!(!t.wire(row(Some(5))).revertible);
+        })
+        .unwrap();
     }
 
     /// Pattern D: the sessions whose snapshots the cap removed are still unrevertible after the hub restarted.
     #[test]
     fn pruned_sessions_stay_pruned_across_a_restart() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("checkpoints");
-        let before = Timeline::default();
-        before.state.attach(&root);
-        before.state.pruned(&["a1".to_string()]);
-        let after = Timeline::default();
-        after.state.attach(&root);
-        assert!(!after.wire(row(Some(5))).revertible);
-        let other = Timeline::default();
-        other.state.attach(&d.path().join("elsewhere"));
-        assert!(other.wire(row(Some(5))).revertible);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("checkpoints");
+            let before = Timeline::default();
+            before.state.attach(&root);
+            before.state.pruned(b, &["a1".to_string()]);
+            let after = Timeline::default();
+            after.state.attach(&root);
+            assert!(!after.wire(row(Some(5))).revertible);
+            let other = Timeline::default();
+            other.state.attach(&d.path().join("elsewhere"));
+            assert!(other.wire(row(Some(5))).revertible);
+        })
+        .unwrap();
     }
 }

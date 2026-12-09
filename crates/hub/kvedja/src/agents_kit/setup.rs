@@ -297,7 +297,7 @@ impl Setup {
 
     /// The files this kind's setup shares with the other `.agents` reader (opencode and Zed), when that one is set up
     /// in the same scope: a removal keeps them.
-    fn files_kept_by_the_other(&self) -> villa::Result<Vec<PathBuf>> {
+    fn files_kept_by_the_other(&self, b: &saman::Blocking) -> villa::Result<Vec<PathBuf>> {
         let other = match self.kind {
             Kind::Opencode => Kind::Zed,
             Kind::Zed => Kind::Opencode,
@@ -307,7 +307,7 @@ impl Setup {
             kind: other,
             ..self.clone()
         };
-        if !serves(&o)? {
+        if !serves(b, &o)? {
             return Ok(Vec::new());
         }
         let ours = skill_files(&self.agents_skills());
@@ -320,7 +320,7 @@ impl Setup {
 
     /// The other kind that reads this one's block, when it is set up in the same scope: opencode and Zed share a
     /// project's `AGENTS.md`.
-    fn shares_block_with(&self) -> villa::Result<bool> {
+    fn shares_block_with(&self, b: &saman::Blocking) -> villa::Result<bool> {
         let other = match self.kind {
             Kind::Opencode => Kind::Zed,
             Kind::Zed => Kind::Opencode,
@@ -334,7 +334,7 @@ impl Setup {
         if file(o.wanted()) != file(self.wanted()) {
             return Ok(false);
         }
-        serves(&o)
+        serves(b, &o)
     }
 }
 
@@ -354,7 +354,12 @@ fn skill_files(dir: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// The kinds set up in SCOPE (HOME, BIN as a setup's): the ones whose servers file holds drgnx's search server.
-pub fn kinds_set_up(home: &Path, scope: &Scope, bin: &Path) -> villa::Result<Vec<Kind>> {
+pub fn kinds_set_up(
+    b: &saman::Blocking,
+    home: &Path,
+    scope: &Scope,
+    bin: &Path,
+) -> villa::Result<Vec<Kind>> {
     let mut out = Vec::new();
     for kind in [Kind::Claude, Kind::Opencode, Kind::Zed] {
         let s = Setup {
@@ -364,7 +369,7 @@ pub fn kinds_set_up(home: &Path, scope: &Scope, bin: &Path) -> villa::Result<Vec
             bin: bin.to_path_buf(),
             code: Vec::new(),
         };
-        if serves(&s)? {
+        if serves(b, &s)? {
             out.push(kind);
         }
     }
@@ -372,9 +377,9 @@ pub fn kinds_set_up(home: &Path, scope: &Scope, bin: &Path) -> villa::Result<Vec
 }
 
 /// Whether S's kind is set up in its scope: drgnx's search server is in the kind's servers file.
-fn serves(s: &Setup) -> villa::Result<bool> {
+fn serves(b: &saman::Blocking, s: &Setup) -> villa::Result<bool> {
     let w = s.wanted();
-    let (_, m) = read_json(&w.servers_file)?;
+    let (_, m) = read_json(b, &w.servers_file)?;
     Ok(m.get(w.servers_key)
         .and_then(|v| v.get("drgnx-search"))
         .is_some())
@@ -469,8 +474,8 @@ export const DrgnxHook = async ({ directory }) => ({
 // ---------------------------------------------------------------- reading what is there
 
 /// The file at P as text; none when it is not there. Another failure stops the plan, naming the file.
-fn read(p: &Path) -> villa::Result<Option<String>> {
-    match eitri::fs::read_to_string(p) {
+fn read(b: &saman::Blocking, p: &Path) -> villa::Result<Option<String>> {
+    match eitri::fs::read_to_string(b, p) {
         Ok(t) => Ok(Some(t)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(villa::Error::io(format!("{} does not read", p.display())).with_source(e)),
@@ -478,8 +483,8 @@ fn read(p: &Path) -> villa::Result<Option<String>> {
 }
 
 /// The JSON object at P (an empty one when the file is not there).
-fn read_json(p: &Path) -> villa::Result<(Option<String>, Map<String, Value>)> {
-    let Some(text) = read(p)? else {
+fn read_json(b: &saman::Blocking, p: &Path) -> villa::Result<(Option<String>, Map<String, Value>)> {
+    let Some(text) = read(b, p)? else {
         return Ok((None, Map::new()));
     };
     let not = |why: String| {
@@ -593,22 +598,22 @@ fn change(p: &Path, old: Option<&str>, new: Option<String>, what: Vec<String>) -
 // ---------------------------------------------------------------- the plans
 
 /// The changes a setup makes: none when everything is in place and current.
-pub fn plan(s: &Setup) -> villa::Result<Vec<Change>> {
+pub fn plan(b2: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>> {
     let w = s.wanted();
     let mut out = Vec::new();
     // every file is read before any change is planned: one that does not read stops the setup
-    let (old, mut m) = read_json(&w.servers_file)?;
+    let (old, mut m) = read_json(b2, &w.servers_file)?;
     let hook = match &w.hook {
-        Some((p, _)) => Some(read_json(p)?),
+        Some((p, _)) => Some(read_json(b2, p)?),
         None => None,
     };
     let block_old = match &w.block {
-        Some((p, _)) => read(p)?,
+        Some((p, _)) => read(b2, p)?,
         None => None,
     };
     let mut files_old = Vec::new();
     for (p, _) in &w.files {
-        files_old.push(read(p)?);
+        files_old.push(read(b2, p)?);
     }
 
     let mut what = Vec::new();
@@ -710,24 +715,24 @@ pub fn plan(s: &Setup) -> villa::Result<Vec<Change>> {
 }
 
 /// The changes `--remove` makes: drgnx's entries out, the user's own kept.
-pub fn plan_remove(s: &Setup) -> villa::Result<Vec<Change>> {
+pub fn plan_remove(b: &saman::Blocking, s: &Setup) -> villa::Result<Vec<Change>> {
     let w = s.wanted();
     let mut out = Vec::new();
-    let (old, mut m) = read_json(&w.servers_file)?;
+    let (old, mut m) = read_json(b, &w.servers_file)?;
     let hook = match &w.hook {
-        Some((p, _)) => Some(read_json(p)?),
+        Some((p, _)) => Some(read_json(b, p)?),
         None => None,
     };
     let block_old = match &w.block {
-        Some((p, _)) => read(p)?,
+        Some((p, _)) => read(b, p)?,
         None => None,
     };
     let mut files_old = Vec::new();
     for (p, _) in &w.files {
-        files_old.push(read(p)?);
+        files_old.push(read(b, p)?);
     }
     // the other kind still reads the shared block: it stays
-    let block_shared = s.shares_block_with()?;
+    let block_shared = s.shares_block_with(b)?;
 
     if let Some(old) = &old {
         let mut what = Vec::new();
@@ -780,7 +785,7 @@ pub fn plan_remove(s: &Setup) -> villa::Result<Vec<Change>> {
         }
     }
 
-    let kept = s.files_kept_by_the_other()?;
+    let kept = s.files_kept_by_the_other(b)?;
     for ((p, _), old) in w.files.iter().zip(&files_old) {
         if old.is_some() && !kept.contains(p) {
             let name = p
@@ -813,14 +818,14 @@ pub fn plan_remove(s: &Setup) -> villa::Result<Vec<Change>> {
 }
 
 /// Writes CHANGES (each file replaced whole, through a rename; a file with no text removed).
-pub fn apply(changes: &[Change]) -> villa::Result<()> {
+pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
     for c in changes {
         match &c.text {
             Some(t) => {
                 if let Some(dir) = c.path.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
-                eitri::fs::write_atomic(&c.path, t)?;
+                eitri::fs::write_atomic(b, &c.path, t)?;
             }
             None => {
                 match std::fs::remove_file(&c.path) {
@@ -857,7 +862,12 @@ pub fn render(changes: &[Change]) -> String {
 
 /// What `ratatoskr doctor` says of the kit: for each kind set up in the user scope or in PROJECT, whether it is
 /// current or what is out of date, and a hint when none is.
-pub fn report(home: &Path, project: Option<&Path>, bin: &Path) -> Vec<String> {
+pub fn report(
+    b2: &saman::Blocking,
+    home: &Path,
+    project: Option<&Path>,
+    bin: &Path,
+) -> Vec<String> {
     let mut scopes = vec![Scope::User];
     if let Some(p) = project {
         scopes.insert(0, Scope::Project(p.to_path_buf()));
@@ -882,7 +892,7 @@ pub fn report(home: &Path, project: Option<&Path>, bin: &Path) -> Vec<String> {
             };
             // set up = drgnx's search server is in the kind's file (opencode and Zed share AGENTS.md, so the block
             // says nothing); the code servers come from the hub, so only the rest is compared
-            let set_up = match serves(&s) {
+            let set_up = match serves(b2, &s) {
                 Ok(b) => b,
                 Err(_) => {
                     out.push(format!(
@@ -897,7 +907,7 @@ pub fn report(home: &Path, project: Option<&Path>, bin: &Path) -> Vec<String> {
             if !set_up {
                 continue;
             }
-            let stale = plan(&s).map(|c| {
+            let stale = plan(b2, &s).map(|c| {
                 c.into_iter()
                     .filter(|c| c.what.iter().any(|w| !w.starts_with("remove")))
                     .count()

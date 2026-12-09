@@ -1197,8 +1197,8 @@ fn task_answer(id: &str, status: &str, a: Value) -> (String, Value, bool) {
 }
 
 /// `card|message|task|plan|records …`: the exit code.
-pub fn run(env: &Env, cmd: DoorCommand) -> i32 {
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+pub fn run(b: &saman::Blocking, env: &Env, cmd: DoorCommand) -> i32 {
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }

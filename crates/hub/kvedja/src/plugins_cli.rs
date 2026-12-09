@@ -118,11 +118,11 @@ pub fn format_list(list: &Value) -> String {
 }
 
 /// `plugins …`: the exit code.
-pub fn run(env: &Env, cmd: PluginsCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
     let root = data_dir(env).join("plugins");
     match cmd {
         PluginsCommand::Install { path, replace } => {
-            match stjorn::plugins::install(&root, &path, replace) {
+            match stjorn::plugins::install(b, &root, &path, replace) {
                 Ok(i) => {
                     annall::out_line(&format!(
                         "installed {} {}\nhash {}\napprove it in drgnx (Extensions or Settings → Plugins)",
@@ -149,7 +149,7 @@ pub fn run(env: &Env, cmd: PluginsCommand) -> i32 {
             }
         },
         PluginsCommand::List { json: json_out } => {
-            let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+            let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
             if hub != 0 {
                 return hub;
             }

@@ -28,7 +28,7 @@ pub fn bin_of(layout: &Layout) -> PathBuf {
 
 /// `drgnx --self-check` of the current version: Ok when it exits 0, or when the version has no editor. The error names the
 /// line the editor said, so the user sees which part failed.
-pub fn check(layout: &Layout) -> villa::Result<()> {
+pub fn check(b2: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
     let bin = bin_of(layout);
     if !bin.is_file() {
         return Ok(());
@@ -36,7 +36,7 @@ pub fn check(layout: &Layout) -> villa::Result<()> {
     let out = stofn::proc::Command::new(&bin)
         .args(["--self-check"])
         .deadline(SELF_CHECK)
-        .output()
+        .output(b2)
         .map_err(|e| villa::Error::io(format!("the editor did not run: {}: {e}", bin.display())))?;
     if out.status.success() {
         return Ok(());
@@ -68,15 +68,15 @@ fn desktop_entry(bin: &Path) -> String {
 }
 
 /// BYTES at PATH, made only when the file is not so already: whether it wrote.
-fn put(path: &Path, bytes: &[u8]) -> villa::Result<bool> {
-    if eitri::fs::read(path).is_ok_and(|have| have == bytes) {
+fn put(b: &saman::Blocking, path: &Path, bytes: &[u8]) -> villa::Result<bool> {
+    if eitri::fs::read(b, path).is_ok_and(|have| have == bytes) {
         return Ok(false);
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     }
-    eitri::fs::write(path, bytes)
+    eitri::fs::write(b, path, bytes)
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     Ok(true)
 }
@@ -84,14 +84,18 @@ fn put(path: &Path, bytes: &[u8]) -> villa::Result<bool> {
 /// The desktop entry and the icons of the version `current` names, written to the user's XDG data folder: each file
 /// only when its content differs (so a second update of the same editor writes nothing). The files written, in order.
 /// Nothing for a version with no editor, or an environment with no data folder.
-pub fn install_entries(env: &Env, layout: &Layout) -> villa::Result<Vec<PathBuf>> {
+pub fn install_entries(
+    b: &saman::Blocking,
+    env: &Env,
+    layout: &Layout,
+) -> villa::Result<Vec<PathBuf>> {
     let bin = bin_of(layout);
     let (true, Some(data)) = (bin.is_file(), data_home(env)) else {
         return Ok(Vec::new());
     };
     let mut written = Vec::new();
     let entry = data.join("applications").join(DESKTOP);
-    if put(&entry, desktop_entry(&bin).as_bytes())? {
+    if put(b, &entry, desktop_entry(&bin).as_bytes())? {
         written.push(entry);
     }
     // eitri follows no link: the icons are read from the folder `current` names
@@ -103,7 +107,7 @@ pub fn install_entries(env: &Env, layout: &Layout) -> villa::Result<Vec<PathBuf>
         .unwrap_or_default();
     names.sort();
     for size in names {
-        let Ok(png) = eitri::fs::read(sizes.join(&size).join("apps").join("drgnx.png")) else {
+        let Ok(png) = eitri::fs::read(b, sizes.join(&size).join("apps").join("drgnx.png")) else {
             continue;
         };
         let dest = data
@@ -112,7 +116,7 @@ pub fn install_entries(env: &Env, layout: &Layout) -> villa::Result<Vec<PathBuf>
             .join(&size)
             .join("apps")
             .join("drgnx.png");
-        if put(&dest, &png)? {
+        if put(b, &dest, &png)? {
             written.push(dest);
         }
     }

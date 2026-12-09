@@ -1,7 +1,7 @@
 use super::*;
 
 /// Run the shell SCRIPT in DIR, panicking on failure.
-fn sh(dir: &Path, script: &str) {
+fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
     let out = stofn::proc::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
@@ -9,7 +9,7 @@ fn sh(dir: &Path, script: &str) {
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -53,32 +53,36 @@ fn a_held_lock_is_a_running_hub_whatever_its_status_says() {
 /// [D] A commit is asked by worktree when the folder the update runs in holds exactly that commit, unchanged.
 #[test]
 fn a_clean_worktree_at_the_commit_is_found_from_a_subfolder() {
-    let tmp = tempfile::tempdir().unwrap();
-    let top = tmp.path().join("app");
-    std::fs::create_dir_all(top.join("sub")).unwrap();
-    sh(
-        &top,
-        "git init -q -b main && git config user.name t && git config user.email t@example.com \
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = tmp.path().join("app");
+        std::fs::create_dir_all(top.join("sub")).unwrap();
+        sh(
+            b,
+            &top,
+            "git init -q -b main && git config user.name t && git config user.email t@example.com \
          && git config commit.gpgsign false && printf 'one\\n' > a.txt && git add . \
          && git commit -q -m init && git rev-parse HEAD > ../sha",
-    );
-    let sha = eitri::fs::read_to_string(tmp.path().join("sha")).unwrap();
-    let sha = sha.trim();
-    let found =
-        clean_worktree_at(&top.join("sub"), sha).expect("HEAD is the commit, nothing changed");
-    assert_eq!(
-        std::fs::canonicalize(found).unwrap(),
-        std::fs::canonicalize(&top).unwrap()
-    );
-    assert_eq!(
-        clean_worktree_at(&top, &"0".repeat(40)),
-        None,
-        "another commit"
-    );
-    eitri::fs::write(top.join("a.txt"), "two\n").unwrap();
-    assert_eq!(
-        clean_worktree_at(&top, sha),
-        None,
-        "a changed tree is not the commit"
-    );
+        );
+        let sha = eitri::fs::read_to_string(b, tmp.path().join("sha")).unwrap();
+        let sha = sha.trim();
+        let found = clean_worktree_at(b, &top.join("sub"), sha)
+            .expect("HEAD is the commit, nothing changed");
+        assert_eq!(
+            std::fs::canonicalize(found).unwrap(),
+            std::fs::canonicalize(&top).unwrap()
+        );
+        assert_eq!(
+            clean_worktree_at(b, &top, &"0".repeat(40)),
+            None,
+            "another commit"
+        );
+        eitri::fs::write(b, top.join("a.txt"), "two\n").unwrap();
+        assert_eq!(
+            clean_worktree_at(b, &top, sha),
+            None,
+            "a changed tree is not the commit"
+        );
+    })
+    .unwrap();
 }

@@ -508,50 +508,53 @@ mod tests {
 
     #[test]
     fn the_holder_is_probed_not_believed() {
-        let dir = tempfile::tempdir().unwrap();
-        // a socket directory is private (the holder refuses one that is not)
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.path().join("hub-x.sock.lock");
-        assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
-        // a file naming a live pid that nobody holds: no holder
-        eitri::fs::write(&path, "100 7\n").unwrap();
-        assert_eq!(
-            holder(&path, &Fake(vec![(100, false)])).unwrap(),
-            Holder::Nobody
-        );
-        // held: the file's pid and start time
-        let held = acquire(&path, &Fake(vec![])).unwrap();
-        let me = std::process::id();
-        match holder(&path, &Fake(vec![])).unwrap() {
-            Holder::Ratatoskr {
-                pid: Some(p),
-                start: Some(_),
-                stopping: false,
-            } => assert_eq!(p, me),
-            other => panic!("{other:?}"),
-        }
-        // marked: still held, by the same pid, now stopping
-        held.mark_stopping().unwrap();
-        match holder(&path, &Fake(vec![])).unwrap() {
-            Holder::Ratatoskr {
-                pid: Some(p),
-                start: Some(_),
-                stopping: true,
-            } => assert_eq!(p, me),
-            other => panic!("{other:?}"),
-        }
-        drop(held);
-        // the probe released what it took: the lock can be taken
-        drop(acquire(&path, &Fake(vec![])).unwrap());
-        std::fs::remove_file(&path).unwrap();
-        // a Lisp directory: respected while its hub lives, else nobody
-        std::fs::create_dir(&path).unwrap();
-        eitri::fs::write(path.join("pid"), "100").unwrap();
-        assert_eq!(
-            holder(&path, &Fake(vec![(100, true)])).unwrap(),
-            Holder::Lisp { pid: Some(100) }
-        );
-        assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            // a socket directory is private (the holder refuses one that is not)
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let path = dir.path().join("hub-x.sock.lock");
+            assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
+            // a file naming a live pid that nobody holds: no holder
+            eitri::fs::write(b, &path, "100 7\n").unwrap();
+            assert_eq!(
+                holder(&path, &Fake(vec![(100, false)])).unwrap(),
+                Holder::Nobody
+            );
+            // held: the file's pid and start time
+            let held = acquire(&path, &Fake(vec![])).unwrap();
+            let me = std::process::id();
+            match holder(&path, &Fake(vec![])).unwrap() {
+                Holder::Ratatoskr {
+                    pid: Some(p),
+                    start: Some(_),
+                    stopping: false,
+                } => assert_eq!(p, me),
+                other => panic!("{other:?}"),
+            }
+            // marked: still held, by the same pid, now stopping
+            held.mark_stopping().unwrap();
+            match holder(&path, &Fake(vec![])).unwrap() {
+                Holder::Ratatoskr {
+                    pid: Some(p),
+                    start: Some(_),
+                    stopping: true,
+                } => assert_eq!(p, me),
+                other => panic!("{other:?}"),
+            }
+            drop(held);
+            // the probe released what it took: the lock can be taken
+            drop(acquire(&path, &Fake(vec![])).unwrap());
+            std::fs::remove_file(&path).unwrap();
+            // a Lisp directory: respected while its hub lives, else nobody
+            std::fs::create_dir(&path).unwrap();
+            eitri::fs::write(b, path.join("pid"), "100").unwrap();
+            assert_eq!(
+                holder(&path, &Fake(vec![(100, true)])).unwrap(),
+                Holder::Lisp { pid: Some(100) }
+            );
+            assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -643,45 +646,48 @@ mod tests {
 
     #[test]
     fn the_holder_refuses_a_lock_in_a_directory_open_to_others() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("drgnx");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.join("hub-x.sock.lock");
-        // held, in a private directory: the holder
-        let held = acquire(&path, &Fake(vec![])).unwrap();
-        assert!(matches!(
-            holder(&path, &Fake(vec![])).unwrap(),
-            Holder::Ratatoskr { pid: Some(_), .. }
-        ));
-        // a held lock whose text names pid 0: no process
-        eitri::fs::write_in_place(&path, "0 5\n").unwrap();
-        assert_eq!(
-            holder(&path, &Fake(vec![])).unwrap(),
-            Holder::Ratatoskr {
-                pid: None,
-                start: Some(5),
-                stopping: false
-            }
-        );
-        // the same lock with the directory open to others: refused, never "held by" what the file names
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let e = holder(&path, &Fake(vec![])).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-        assert!(e.to_string().contains("is open to other users"), "{e}");
-        // a lock file that is a link is not followed (a private directory again)
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        drop(held);
-        std::fs::remove_file(&path).unwrap();
-        let elsewhere = root.path().join("elsewhere");
-        eitri::fs::write(&elsewhere, "1 1\n").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-        assert!(holder(&path, &Fake(vec![])).is_err());
-        // no directory: nobody
-        assert_eq!(
-            holder(&root.path().join("gone/hub-x.sock.lock"), &Fake(vec![])).unwrap(),
-            Holder::Nobody
-        );
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let path = dir.join("hub-x.sock.lock");
+            // held, in a private directory: the holder
+            let held = acquire(&path, &Fake(vec![])).unwrap();
+            assert!(matches!(
+                holder(&path, &Fake(vec![])).unwrap(),
+                Holder::Ratatoskr { pid: Some(_), .. }
+            ));
+            // a held lock whose text names pid 0: no process
+            eitri::fs::write_in_place(b, &path, "0 5\n").unwrap();
+            assert_eq!(
+                holder(&path, &Fake(vec![])).unwrap(),
+                Holder::Ratatoskr {
+                    pid: None,
+                    start: Some(5),
+                    stopping: false
+                }
+            );
+            // the same lock with the directory open to others: refused, never "held by" what the file names
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let e = holder(&path, &Fake(vec![])).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            assert!(e.to_string().contains("is open to other users"), "{e}");
+            // a lock file that is a link is not followed (a private directory again)
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            drop(held);
+            std::fs::remove_file(&path).unwrap();
+            let elsewhere = root.path().join("elsewhere");
+            eitri::fs::write(b, &elsewhere, "1 1\n").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+            assert!(holder(&path, &Fake(vec![])).is_err());
+            // no directory: nobody
+            assert_eq!(
+                holder(&root.path().join("gone/hub-x.sock.lock"), &Fake(vec![])).unwrap(),
+                Holder::Nobody
+            );
+        })
+        .unwrap();
     }
 
     /// A hub started by a restart waits a little for the lock its predecessor's exec released: the predecessor's
@@ -715,53 +721,59 @@ mod tests {
 
     #[test]
     fn a_held_lock_refuses_and_a_lisp_directory_is_judged() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hub-x.sock.lock");
-        let first = acquire(&path, &Fake(vec![])).unwrap();
-        assert!(matches!(
-            acquire(&path, &Fake(vec![])),
-            Err(LockError::Held)
-        ));
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        drop(first);
-        // released with the descriptor
-        let again = acquire(&path, &Fake(vec![])).unwrap();
-        drop(again);
-        std::fs::remove_file(&path).unwrap();
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("hub-x.sock.lock");
+            let first = acquire(&path, &Fake(vec![])).unwrap();
+            assert!(matches!(
+                acquire(&path, &Fake(vec![])),
+                Err(LockError::Held)
+            ));
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            drop(first);
+            // released with the descriptor
+            let again = acquire(&path, &Fake(vec![])).unwrap();
+            drop(again);
+            std::fs::remove_file(&path).unwrap();
 
-        // a live Lisp hub's directory: respected and left as it is
-        std::fs::create_dir(&path).unwrap();
-        eitri::fs::write(path.join("pid"), "100").unwrap();
-        assert!(matches!(
-            acquire(&path, &Fake(vec![(100, true)])),
-            Err(LockError::LispHub { pid: Some(100) })
-        ));
-        assert_eq!(eitri::fs::read_to_string(path.join("pid")).unwrap(), "100");
-        // its pid gone: taken over, the directory replaced by the lock file
-        let taken = acquire(&path, &Fake(vec![])).unwrap();
-        assert!(path.is_file());
-        drop(taken);
-        std::fs::remove_file(&path).unwrap();
+            // a live Lisp hub's directory: respected and left as it is
+            std::fs::create_dir(&path).unwrap();
+            eitri::fs::write(b, path.join("pid"), "100").unwrap();
+            assert!(matches!(
+                acquire(&path, &Fake(vec![(100, true)])),
+                Err(LockError::LispHub { pid: Some(100) })
+            ));
+            assert_eq!(
+                eitri::fs::read_to_string(b, path.join("pid")).unwrap(),
+                "100"
+            );
+            // its pid gone: taken over, the directory replaced by the lock file
+            let taken = acquire(&path, &Fake(vec![])).unwrap();
+            assert!(path.is_file());
+            drop(taken);
+            std::fs::remove_file(&path).unwrap();
 
-        // a fresh directory with no pid yet: a Lisp hub being made
-        std::fs::create_dir(&path).unwrap();
-        assert!(matches!(
-            acquire(&path, &Fake(vec![])),
-            Err(LockError::LispHub { pid: None })
-        ));
-        assert!(path.is_dir());
+            // a fresh directory with no pid yet: a Lisp hub being made
+            std::fs::create_dir(&path).unwrap();
+            assert!(matches!(
+                acquire(&path, &Fake(vec![])),
+                Err(LockError::LispHub { pid: None })
+            ));
+            assert!(path.is_dir());
 
-        // a link is never followed
-        std::fs::remove_dir(&path).unwrap();
-        let target = dir.path().join("elsewhere");
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-        assert!(matches!(
-            acquire(&path, &Fake(vec![])),
-            Err(LockError::Io(_))
-        ));
-        assert!(!target.exists());
+            // a link is never followed
+            std::fs::remove_dir(&path).unwrap();
+            let target = dir.path().join("elsewhere");
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            assert!(matches!(
+                acquire(&path, &Fake(vec![])),
+                Err(LockError::Io(_))
+            ));
+            assert!(!target.exists());
+        })
+        .unwrap();
     }
 }

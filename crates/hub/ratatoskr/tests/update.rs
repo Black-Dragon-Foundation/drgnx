@@ -248,7 +248,7 @@ impl Host for Fake {
         Err(villa::Error::invalid("no repository"))
     }
 
-    fn green(&self, _: &str) -> villa::Result<bool> {
+    fn green(&self, _b: &saman::Blocking, _: &str) -> villa::Result<bool> {
         Ok(self.green.get())
     }
 
@@ -256,7 +256,7 @@ impl Host for Fake {
         Err(villa::Error::invalid("no build"))
     }
 
-    fn version_of(&self, bin: &Path) -> villa::Result<Value> {
+    fn version_of(&self, _b: &saman::Blocking, bin: &Path) -> villa::Result<Value> {
         let dir = bin.parent().and_then(Path::parent).unwrap();
         if dir == self.layout.root {
             // the flat layout's binary: an older build, with no manifest
@@ -266,7 +266,7 @@ impl Host for Fake {
         Ok(json!({"commit": m.commit, "build_id": m.build_id, "runner_proto": m.runner_proto}))
     }
 
-    fn plan(&self, bin: &Path, extra: u64) -> villa::Result<StorePlan> {
+    fn plan(&self, _b: &saman::Blocking, bin: &Path, extra: u64) -> villa::Result<StorePlan> {
         self.note("plan");
         // the build being installed: its commit names the backups
         let dir = bin.parent().and_then(Path::parent).unwrap();
@@ -274,7 +274,12 @@ impl Host for Fake {
         plan::plan_with(&self.env, &self.schemas.borrow(), &plan::free_bytes, extra)
     }
 
-    fn apply(&self, _: &Path, accept_loss: bool) -> villa::Result<Vec<Applied>> {
+    fn apply(
+        &self,
+        _b: &saman::Blocking,
+        _: &Path,
+        accept_loss: bool,
+    ) -> villa::Result<Vec<Applied>> {
         // which install is current while the new build migrates the stores
         self.note(format!("apply current={:?}", self.layout.current_id()));
         self.note(format!("apply-holding={}", self.holding.get()));
@@ -326,7 +331,7 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn start(&self, layout: &Layout) -> villa::Result<()> {
+    fn start(&self, _b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
         self.note(format!("start {}", layout.current_id().unwrap_or_default()));
         self.note(format!("start-holding={}", self.holding.get()));
         self.holding.set(false);
@@ -350,18 +355,18 @@ impl Host for Fake {
         })
     }
 
-    fn editor_check(&self, layout: &Layout) -> villa::Result<()> {
+    fn editor_check(&self, _b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
         self.note("editor-check");
         // the real check: runs the new version's `bin/drgnx` when it has one
         ratatoskr::update::editor::check(layout)
     }
 
-    fn runners(&self, _: &Layout) -> villa::Result<Vec<String>> {
+    fn runners(&self, _b: &saman::Blocking, _: &Layout) -> villa::Result<Vec<String>> {
         self.note("runners");
         Ok(self.runners.clone())
     }
 
-    fn upgrade_runner(&self, _: &Layout, name: &str) -> villa::Result<()> {
+    fn upgrade_runner(&self, _b: &saman::Blocking, _: &Layout, name: &str) -> villa::Result<()> {
         self.note(format!("upgrade {name}"));
         if self.failing_runner.as_deref() == Some(name) {
             return Err(villa::Error::not_found("no link"));

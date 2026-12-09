@@ -616,7 +616,7 @@ impl Backend for ClientBackend {
     ) -> mimir::BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             let env = self.env.clone();
-            eykt::clock::blocking(move || {
+            eykt::clock::blocking(move |_b| {
                 let v = Client::user(&env, Duration::from_secs(5))
                     .and_then(|mut c| c.call("search/query", json!(p), CALL))
                     .map_err(|e| e.message().to_owned())?;
@@ -637,7 +637,7 @@ impl Backend for ClientBackend {
                 return Err(crate::mcp::not_for_mcp(method));
             }
             let env = self.env.clone();
-            eykt::clock::blocking(move || {
+            eykt::clock::blocking(move |_b| {
                 Client::user(&env, Duration::from_secs(5))
                     .and_then(|mut c| c.call(method, params, CALL))
             })
@@ -824,7 +824,7 @@ fn text(
     })
 }
 
-pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
+pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
@@ -833,9 +833,9 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
         }
     };
     if let SearchCommand::Eval(e) = cmd {
-        return muninn::eval_cli::run(env, e);
+        return muninn::eval_cli::run(b2, env, e);
     }
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    let hub = crate::supervise::ensure_quiet(b2, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }

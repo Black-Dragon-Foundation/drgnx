@@ -22,9 +22,9 @@ pub(super) struct Facts {
 
 /// The counts of the streams in RUN: `llm.jsonl` lines, `acp/*.jsonl` files and their lines; the caps and the stall from
 /// the manifest.  The rest of the facts are the caller's.
-pub(super) fn gather(run: &Path) -> Facts {
+pub(super) fn gather(b: &saman::Blocking, run: &Path) -> Facts {
     let lines = |p: &Path| {
-        eitri::fs::read_to_string(p)
+        eitri::fs::read_to_string(b, p)
             .map_or(0, |t| t.lines().filter(|l| !l.is_empty()).count() as u64)
     };
     let exchanges = lines(&run.join("llm.jsonl"));
@@ -38,7 +38,7 @@ pub(super) fn gather(run: &Path) -> Facts {
             }
         }
     }
-    let manifest: Value = eitri::fs::read_to_string(run.join("manifest.json"))
+    let manifest: Value = eitri::fs::read_to_string(b, run.join("manifest.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
@@ -142,24 +142,29 @@ mod tests {
     // Pattern D (files in a temp dir): the counts come from the streams.
     #[test]
     fn the_counts_come_from_the_streams() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path();
-        std::fs::create_dir_all(p.join("acp")).unwrap();
-        eitri::fs::write(p.join("llm.jsonl"), "{\"seq\":1}\n{\"seq\":2}\n").unwrap();
-        eitri::fs::write(
-            p.join("acp/1.jsonl"),
-            "{\"seq\":3}\n{\"seq\":4}\n{\"seq\":5}\n",
-        )
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path();
+            std::fs::create_dir_all(p.join("acp")).unwrap();
+            eitri::fs::write(b, p.join("llm.jsonl"), "{\"seq\":1}\n{\"seq\":2}\n").unwrap();
+            eitri::fs::write(
+                b,
+                p.join("acp/1.jsonl"),
+                "{\"seq\":3}\n{\"seq\":4}\n{\"seq\":5}\n",
+            )
+            .unwrap();
+            eitri::fs::write(b, p.join("acp/2.jsonl"), "{\"seq\":6}\n").unwrap();
+            eitri::fs::write(
+                b,
+                p.join("manifest.json"),
+                r#"{"caps":{"usd":2},"stats":{"worst_effects_stall_ms":7}}"#,
+            )
+            .unwrap();
+            let f = gather(b, p);
+            assert_eq!((f.exchanges, f.connections, f.lines), (2, 2, 4));
+            assert_eq!(f.worst_stall_ms, Some(7));
+            assert_eq!(f.caps, Some(json!({"usd": 2})));
+        })
         .unwrap();
-        eitri::fs::write(p.join("acp/2.jsonl"), "{\"seq\":6}\n").unwrap();
-        eitri::fs::write(
-            p.join("manifest.json"),
-            r#"{"caps":{"usd":2},"stats":{"worst_effects_stall_ms":7}}"#,
-        )
-        .unwrap();
-        let f = gather(p);
-        assert_eq!((f.exchanges, f.connections, f.lines), (2, 2, 4));
-        assert_eq!(f.worst_stall_ms, Some(7));
-        assert_eq!(f.caps, Some(json!({"usd": 2})));
     }
 }

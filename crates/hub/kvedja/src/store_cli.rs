@@ -150,7 +150,7 @@ fn hold_hub_lock(env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
 }
 
 /// Run COMMAND for ENV. TERMINAL is whether the user can be asked. Exit codes: 0 done, 1 refused or failed.
-pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
+pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
     let (name, yes) = match command {
         StoreCommand::Reset { name, yes } | StoreCommand::Restore { name, yes, .. } => (name, *yes),
         StoreCommand::Plan { json } => return crate::update::plan::run_plan(env, *json),
@@ -174,7 +174,7 @@ pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
                     Err(why) => return failed(&why),
                 },
             };
-            return crate::update::plan::run_apply(env, *accept_loss, *json);
+            return crate::update::plan::run_apply(b, env, *accept_loss, *json);
         }
     };
     let (schema, path) = match locate(env, name) {
@@ -201,7 +201,7 @@ pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
             if !agreed(yes, terminal, &question) {
                 return 1;
             }
-            match urdr::schema::reset(schema, &path, &install, cfg) {
+            match urdr::schema::reset(b, schema, &path, &install, cfg) {
                 Ok((conn, opened)) => {
                     drop(conn);
                     annall::out_line(&format!("{name}: {opened:?}"));
@@ -220,12 +220,12 @@ pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
             }
             if path.exists() {
                 let copied = urdr::open_readonly(&path)
-                    .and_then(|c| urdr::schema::backup(&c, schema, &path, &install));
+                    .and_then(|c| urdr::schema::backup(b, &c, schema, &path, &install));
                 if let Err(e) = copied {
                     return failed(&format!("{name}: the backup failed, nothing changed: {e}"));
                 }
             }
-            match urdr::schema::restore(file, &path) {
+            match urdr::schema::restore(b, file, &path) {
                 Ok(()) => {
                     annall::out_line(&format!("{name}: replaced with {}", file.display()));
                     0
@@ -241,8 +241,9 @@ pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
 }
 
 /// [`run_with`] on the process's own terminal.
-pub fn run(env: &Env, command: StoreCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, command: StoreCommand) -> i32 {
     run_with(
+        b,
         env,
         &command,
         std::io::IsTerminal::is_terminal(&std::io::stdin()),
@@ -339,31 +340,33 @@ mod tests {
 
     #[test]
     fn store_reset_backs_up_then_makes_the_store() {
-        let d = tempfile::tempdir().unwrap();
-        let env = data_env(d.path());
-        let file = work_db_at_19(&env);
-        let code = run_with(
-            &env,
-            &StoreCommand::Reset {
-                name: "work.db".into(),
-                yes: true,
-            },
-            false,
-        );
-        assert_eq!(code, 0);
-        let backups: Vec<_> = std::fs::read_dir(runstav::paths::data_dir(&env).join("backup"))
-            .unwrap()
-            .flatten()
-            .collect();
-        assert_eq!(backups.len(), 1, "one snapshot folder");
-        let copy = backups[0].path().join("work.db");
-        let old = urdr::Connection::open(&copy).unwrap();
-        let n: i64 = old
-            .query_row("select count(*) from event", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 1, "the backup holds the old rows");
-        let c = urdr::Connection::open(&file).unwrap();
-        let (n, schema, rebuilt): (i64, String, String) = c
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(&env);
+            let code = run_with(
+                b,
+                &env,
+                &StoreCommand::Reset {
+                    name: "work.db".into(),
+                    yes: true,
+                },
+                false,
+            );
+            assert_eq!(code, 0);
+            let backups: Vec<_> = std::fs::read_dir(runstav::paths::data_dir(&env).join("backup"))
+                .unwrap()
+                .flatten()
+                .collect();
+            assert_eq!(backups.len(), 1, "one snapshot folder");
+            let copy = backups[0].path().join("work.db");
+            let old = urdr::Connection::open(&copy).unwrap();
+            let n: i64 = old
+                .query_row("select count(*) from event", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1, "the backup holds the old rows");
+            let c = urdr::Connection::open(&file).unwrap();
+            let (n, schema, rebuilt): (i64, String, String) = c
             .query_row(
                 "select (select count(*) from event), (select value from kv where key = 'schema'), \
                  (select value from kv where key = 'rebuilt')",
@@ -371,111 +374,128 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(n, 0);
-        assert_eq!(schema, norn::schema::CHAIN.base.to_string());
-        assert!(rebuilt.contains("\"from\":19"), "{rebuilt}");
+            assert_eq!(n, 0);
+            assert_eq!(schema, norn::schema::CHAIN.base.to_string());
+            assert!(rebuilt.contains("\"from\":19"), "{rebuilt}");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_reset_without_yes_off_a_terminal_changes_nothing() {
-        let d = tempfile::tempdir().unwrap();
-        let env = data_env(d.path());
-        let file = work_db_at_19(&env);
-        let before = std::fs::read(&file).unwrap();
-        let code = run_with(
-            &env,
-            &StoreCommand::Reset {
-                name: "work.db".into(),
-                yes: false,
-            },
-            false,
-        );
-        assert_eq!(code, 1);
-        assert_eq!(std::fs::read(&file).unwrap(), before);
-        assert!(!runstav::paths::data_dir(&env).join("backup").exists());
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(&env);
+            let before = std::fs::read(&file).unwrap();
+            let code = run_with(
+                b,
+                &env,
+                &StoreCommand::Reset {
+                    name: "work.db".into(),
+                    yes: false,
+                },
+                false,
+            );
+            assert_eq!(code, 1);
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert!(!runstav::paths::data_dir(&env).join("backup").exists());
+        })
+        .unwrap();
     }
 
     #[test]
     fn store_restore_refuses_while_a_hub_runs() {
-        let d = tempfile::tempdir().unwrap();
-        let env = data_env(d.path());
-        let file = work_db_at_19(&env);
-        let copy = d.path().join("copy.db");
-        std::fs::copy(&file, &copy).unwrap();
-        let socket = runstav::paths::socket_path(&env);
-        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-        std::fs::set_permissions(
-            socket.parent().unwrap(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(&env);
+            let copy = d.path().join("copy.db");
+            std::fs::copy(&file, &copy).unwrap();
+            let socket = runstav::paths::socket_path(&env);
+            std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+            std::fs::set_permissions(
+                socket.parent().unwrap(),
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .unwrap();
+            let _hub =
+                crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+                    .expect("the lock of a running hub");
+            let before = std::fs::read(&file).unwrap();
+            let code = run_with(
+                b,
+                &env,
+                &StoreCommand::Restore {
+                    name: "work.db".into(),
+                    file: copy,
+                    yes: true,
+                },
+                false,
+            );
+            assert_eq!(code, 1);
+            assert_eq!(
+                std::fs::read(&file).unwrap(),
+                before,
+                "the file is untouched"
+            );
+            assert!(!runstav::paths::data_dir(&env).join("backup").exists());
+        })
         .unwrap();
-        let _hub = crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
-            .expect("the lock of a running hub");
-        let before = std::fs::read(&file).unwrap();
-        let code = run_with(
-            &env,
-            &StoreCommand::Restore {
-                name: "work.db".into(),
-                file: copy,
-                yes: true,
-            },
-            false,
-        );
-        assert_eq!(code, 1);
-        assert_eq!(
-            std::fs::read(&file).unwrap(),
-            before,
-            "the file is untouched"
-        );
-        assert!(!runstav::paths::data_dir(&env).join("backup").exists());
     }
 
     #[test]
     fn store_apply_refuses_while_a_hub_runs_and_holds_the_lock_while_it_runs() {
-        let d = tempfile::tempdir().unwrap();
-        let env = data_env(d.path());
-        let file = work_db_at_19(&env);
-        let socket = runstav::paths::socket_path(&env);
-        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-        std::fs::set_permissions(
-            socket.parent().unwrap(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
-        let hub = crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
-            .expect("the lock of a running hub");
-        let before = std::fs::read(&file).unwrap();
-        let code = run_with(
-            &env,
-            &StoreCommand::Apply {
-                accept_loss: true,
-                json: false,
-                held_lock_fd: None,
-            },
-            false,
-        );
-        assert_eq!(code, 1, "a hub runs");
-        assert_eq!(
-            std::fs::read(&file).unwrap(),
-            before,
-            "the file is untouched"
-        );
-        drop(hub);
-        // no hub: it runs, and lets the lock go at its end
-        assert_eq!(
-            run_with(
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(&env);
+            let socket = runstav::paths::socket_path(&env);
+            std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+            std::fs::set_permissions(
+                socket.parent().unwrap(),
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .unwrap();
+            let hub =
+                crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+                    .expect("the lock of a running hub");
+            let before = std::fs::read(&file).unwrap();
+            let code = run_with(
+                b,
                 &env,
                 &StoreCommand::Apply {
                     accept_loss: true,
                     json: false,
-                    held_lock_fd: None
+                    held_lock_fd: None,
                 },
-                false
-            ),
-            0
-        );
-        crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
-            .expect("the lock is free after the command");
+                false,
+            );
+            assert_eq!(code, 1, "a hub runs");
+            assert_eq!(
+                std::fs::read(&file).unwrap(),
+                before,
+                "the file is untouched"
+            );
+            drop(hub);
+            // no hub: it runs, and lets the lock go at its end
+            assert_eq!(
+                run_with(
+                    b,
+                    &env,
+                    &StoreCommand::Apply {
+                        accept_loss: true,
+                        json: false,
+                        held_lock_fd: None
+                    },
+                    false
+                ),
+                0
+            );
+            crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+                .expect("the lock is free after the command");
+        })
+        .unwrap();
     }
 
     fn lock_dir(env: &Env) -> PathBuf {
@@ -489,8 +509,9 @@ mod tests {
         runstav::paths::lock_path(&socket)
     }
 
-    fn apply_with_fd(env: &Env, fd: i32) -> i32 {
+    fn apply_with_fd(b: &saman::Blocking, env: &Env, fd: i32) -> i32 {
         run_with(
+            b,
             env,
             &StoreCommand::Apply {
                 accept_loss: true,
@@ -503,87 +524,102 @@ mod tests {
 
     #[test]
     fn an_apply_with_the_updates_lock_takes_none_and_lets_none_go() {
-        use std::os::fd::IntoRawFd;
-        let d = tempfile::tempdir().unwrap();
-        let env = data_env(d.path());
-        let file = work_db_at_19(&env);
-        let path = lock_dir(&env);
-        // the update's lock, held by the parent; the child gets a copy of the descriptor
-        let update = crate::lock::acquire(&path, &crate::lock::System).expect("the update's lock");
-        let fd = update.share().unwrap().into_raw_fd();
-        assert_eq!(apply_with_fd(&env, fd), 0, "the passed lock is the hub's");
-        let schema: String = urdr::Connection::open(&file)
-            .unwrap()
-            .query_row("select value from kv where key = 'schema'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_ne!(schema, "19", "the file went forward");
-        assert!(
-            matches!(
+        saman::entry(|b| {
+            use std::os::fd::IntoRawFd;
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(&env);
+            let path = lock_dir(&env);
+            // the update's lock, held by the parent; the child gets a copy of the descriptor
+            let update =
+                crate::lock::acquire(&path, &crate::lock::System).expect("the update's lock");
+            let fd = update.share().unwrap().into_raw_fd();
+            assert_eq!(
+                apply_with_fd(b, &env, fd),
+                0,
+                "the passed lock is the hub's"
+            );
+            let schema: String = urdr::Connection::open(&file)
+                .unwrap()
+                .query_row("select value from kv where key = 'schema'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_ne!(schema, "19", "the file went forward");
+            assert!(
+                matches!(
+                    crate::lock::holder(&path, &crate::lock::System).unwrap(),
+                    crate::lock::Holder::Ratatoskr { .. }
+                ),
+                "the command let the update's lock stay"
+            );
+            drop(update);
+            assert_eq!(
                 crate::lock::holder(&path, &crate::lock::System).unwrap(),
-                crate::lock::Holder::Ratatoskr { .. }
-            ),
-            "the command let the update's lock stay"
-        );
-        drop(update);
-        assert_eq!(
-            crate::lock::holder(&path, &crate::lock::System).unwrap(),
-            crate::lock::Holder::Nobody
-        );
+                crate::lock::Holder::Nobody
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn an_apply_refuses_a_passed_descriptor_that_is_not_the_held_hub_lock() {
-        use std::os::fd::IntoRawFd;
-        let d = tempfile::tempdir().unwrap();
-        let env = data_env(d.path());
-        let file = work_db_at_19(&env);
-        let path = lock_dir(&env);
-        let before = std::fs::read(&file).unwrap();
-        // a hub holds the lock; the descriptor is another file (nobody holds that one's lock: only the file check refuses)
-        let hub = crate::lock::acquire(&path, &crate::lock::System).unwrap();
-        let other = std::fs::File::open(&file).unwrap().into_raw_fd();
-        assert_eq!(apply_with_fd(&env, other), 1, "not the lock file");
-        // the lock file, open, while a hub holds it through another open file
-        let not_held = std::fs::File::open(&path).unwrap().into_raw_fd();
-        assert_eq!(apply_with_fd(&env, not_held), 1, "another file holds it");
-        // no such descriptor
-        assert_eq!(apply_with_fd(&env, 999), 1, "not open");
-        drop(hub);
-        // the lock file, open, but held by nobody
-        let unheld = std::fs::File::open(&path).unwrap().into_raw_fd();
-        assert_eq!(apply_with_fd(&env, unheld), 1, "nothing holds the lock");
-        assert_eq!(std::fs::read(&file).unwrap(), before, "nothing changed");
+        saman::entry(|b| {
+            use std::os::fd::IntoRawFd;
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(&env);
+            let path = lock_dir(&env);
+            let before = std::fs::read(&file).unwrap();
+            // a hub holds the lock; the descriptor is another file (nobody holds that one's lock: only the file check refuses)
+            let hub = crate::lock::acquire(&path, &crate::lock::System).unwrap();
+            let other = std::fs::File::open(&file).unwrap().into_raw_fd();
+            assert_eq!(apply_with_fd(b, &env, other), 1, "not the lock file");
+            // the lock file, open, while a hub holds it through another open file
+            let not_held = std::fs::File::open(&path).unwrap().into_raw_fd();
+            assert_eq!(apply_with_fd(b, &env, not_held), 1, "another file holds it");
+            // no such descriptor
+            assert_eq!(apply_with_fd(b, &env, 999), 1, "not open");
+            drop(hub);
+            // the lock file, open, but held by nobody
+            let unheld = std::fs::File::open(&path).unwrap().into_raw_fd();
+            assert_eq!(apply_with_fd(b, &env, unheld), 1, "nothing holds the lock");
+            assert_eq!(std::fs::read(&file).unwrap(), before, "nothing changed");
+        })
+        .unwrap();
     }
 
     #[test]
     fn store_restore_backs_up_then_puts_the_copy_in_place() {
-        let d = tempfile::tempdir().unwrap();
-        let env = data_env(d.path());
-        let file = work_db_at_19(&env);
-        let copy = d.path().join("copy.db");
-        std::fs::copy(&file, &copy).unwrap();
-        {
-            let c = urdr::Connection::open(&copy).unwrap();
-            c.execute("insert into event (at, kind) values (2.0, 'copy')", [])
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(&env);
+            let copy = d.path().join("copy.db");
+            std::fs::copy(&file, &copy).unwrap();
+            {
+                let c = urdr::Connection::open(&copy).unwrap();
+                c.execute("insert into event (at, kind) values (2.0, 'copy')", [])
+                    .unwrap();
+            }
+            let code = run_with(
+                b,
+                &env,
+                &StoreCommand::Restore {
+                    name: "work.db".into(),
+                    file: copy,
+                    yes: true,
+                },
+                false,
+            );
+            assert_eq!(code, 0);
+            let c = urdr::Connection::open(&file).unwrap();
+            let n: i64 = c
+                .query_row("select count(*) from event", [], |r| r.get(0))
                 .unwrap();
-        }
-        let code = run_with(
-            &env,
-            &StoreCommand::Restore {
-                name: "work.db".into(),
-                file: copy,
-                yes: true,
-            },
-            false,
-        );
-        assert_eq!(code, 0);
-        let c = urdr::Connection::open(&file).unwrap();
-        let n: i64 = c
-            .query_row("select count(*) from event", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 2, "the copy is in place");
-        assert!(runstav::paths::data_dir(&env).join("backup").exists());
+            assert_eq!(n, 2, "the copy is in place");
+            assert!(runstav::paths::data_dir(&env).join("backup").exists());
+        })
+        .unwrap();
     }
 }

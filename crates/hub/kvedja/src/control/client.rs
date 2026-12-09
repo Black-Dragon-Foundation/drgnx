@@ -33,7 +33,7 @@ pub fn ask(ctl: &Path, method: &str, within: Duration) -> villa::Result<Value> {
 /// [`ask`] from a task: the call runs on a blocking thread, so the runtime that awaits it is never held.
 pub async fn ask_async(ctl: &Path, method: &str, within: Duration) -> villa::Result<Value> {
     let (ctl, method) = (ctl.to_path_buf(), method.to_owned());
-    eykt::clock::blocking(move || ask(&ctl, &method, within)).await?
+    eykt::clock::blocking(move |_b| ask(&ctl, &method, within)).await?
 }
 
 /// [`ask`] for a command that has a fallback: none when there is no control socket to ask (no hub, an older hub, a socket

@@ -125,7 +125,12 @@ pub fn debris(layout: &Layout, state: &Path) -> Vec<PathBuf> {
 }
 
 /// The versions and backup sets that go, the old debris once. SAY is told each thing before it is removed.
-pub fn clean(layout: &Layout, state: &Path, say: &mut dyn FnMut(&str)) -> villa::Result<Cleaned> {
+pub fn clean(
+    b: &saman::Blocking,
+    layout: &Layout,
+    state: &Path,
+    say: &mut dyn FnMut(&str),
+) -> villa::Result<Cleaned> {
     let mut out = Cleaned::default();
     // versions: current, previous and the newest three others stay; a staging folder never does
     let keep_ids: Vec<String> = [layout.current_id(), layout.previous_id()]
@@ -178,8 +183,12 @@ pub fn clean(layout: &Layout, state: &Path, say: &mut dyn FnMut(&str)) -> villa:
         for p in &found {
             remove(p)?;
         }
-        eitri::fs::write(&done, "the debris of the old installs was removed once\n")
-            .map_err(|e| villa::Error::io(format!("{}: {e}", done.display())))?;
+        eitri::fs::write(
+            b,
+            &done,
+            "the debris of the old installs was removed once\n",
+        )
+        .map_err(|e| villa::Error::io(format!("{}: {e}", done.display())))?;
         out.debris = found;
     }
     Ok(out)

@@ -19,7 +19,7 @@ fn a_lane_brief_names_branch_worktree_last_run_and_next_step() {
         let f = fix();
         let p = f.root.join("docs/plans/drgnx/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(&p, PLAN).unwrap();
+        eitri::fs::write_async(&p, PLAN).await.unwrap();
         let r = stjorn::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,

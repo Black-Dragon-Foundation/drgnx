@@ -822,7 +822,7 @@ pub fn forget_call(picked: &[String]) -> Vec<Value> {
 }
 
 /// `graph forget`: list, pick, say what it will do, ask, then retire.  The exit code.
-fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
+fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
     let Sub::Forget {
         missing,
         paths,
@@ -841,7 +841,7 @@ fn forget_run(env: &Env, cmd: &GraphCommand) -> i32 {
             return 2;
         }
     };
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }
@@ -1178,7 +1178,7 @@ pub fn render(sub: &Sub, a: &Value) -> (String, bool) {
 }
 
 /// `graph …`: the exit code.
-pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: GraphCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
@@ -1188,7 +1188,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
     };
     let now = eykt::clock::wall_secs();
     if matches!(cmd.sub, Sub::Forget { .. }) {
-        return forget_run(env, &cmd);
+        return forget_run(b, env, &cmd);
     }
     let (method, params) = match cmd.request(&cwd, now) {
         Ok(r) => r,
@@ -1224,7 +1224,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
             }
         }
     }
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }
@@ -1609,6 +1609,7 @@ mod tests {
     /// file's own head and tasks are the records importer's: the scan puts none.)
     #[test]
     fn forgetting_a_moved_plan_retires_it_and_leaves_a_present_one() {
+        saman::entry(|b| {
         use norn::parsed::{self, PutParsed};
         use urdr::graph::guard::Guard;
         use urdr::graph::schema::GRAPH_DDL;
@@ -1620,7 +1621,7 @@ mod tests {
             format!("{root}/docs/plans/kept.md"),
         );
         std::fs::create_dir_all(dir.path().join("docs/plans")).unwrap();
-        eitri::fs::write(&kept, "# K\n").unwrap();
+        eitri::fs::write(b, &kept, "# K\n").unwrap();
         let mut c = urdr::Connection::open_in_memory().unwrap();
         c.execute_batch(GRAPH_DDL).unwrap();
         c.execute_batch(
@@ -1690,6 +1691,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(all, 2);
+    }).unwrap();
     }
 
     #[test]

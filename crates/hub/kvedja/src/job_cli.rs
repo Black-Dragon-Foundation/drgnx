@@ -393,7 +393,7 @@ fn render(sub: &Sub, answer: &Value) -> villa::Result<String> {
 }
 
 /// `job …`: the exit code.
-pub fn run(env: &Env, cmd: JobCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: JobCommand) -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
@@ -402,7 +402,7 @@ pub fn run(env: &Env, cmd: JobCommand) -> i32 {
         }
     };
     let (method, params) = cmd.request(&cwd);
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }

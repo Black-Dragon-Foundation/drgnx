@@ -45,7 +45,7 @@ pub struct Entry {
 pub const CMD_CHARS: usize = 400;
 
 /// Appends ENTRY to the log at PATH (its folder made when missing).
-pub fn append(path: &Path, entry: &Entry) -> villa::Result<()> {
+pub fn append(b: &saman::Blocking, path: &Path, entry: &Entry) -> villa::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -56,7 +56,7 @@ pub fn append(path: &Path, entry: &Entry) -> villa::Result<()> {
     let mut line = serde_json::to_string(&entry)
         .map_err(|e| villa::Error::internal("the hook's log line does not write").with_source(e))?;
     line.push('\n');
-    let mut f = eitri::fs::append(path, true)?;
+    let mut f = eitri::fs::append(b, path, true)?;
     f.write_all(line.as_bytes())?;
     Ok(())
 }

@@ -185,16 +185,19 @@ mod tests {
     // [D] the dumps this command waits for are the new `stacks-*.txt` files of the log folder, and nothing else
     #[test]
     fn only_new_stacks_files_count() {
-        let dir = tempfile::tempdir().unwrap();
-        eitri::fs::write(dir.path().join("hub.log"), b"x").unwrap();
-        eitri::fs::write(dir.path().join("stacks-1.txt"), b"old").unwrap();
-        let before = dumps_in(dir.path());
-        assert_eq!(before.len(), 1);
-        eitri::fs::write(dir.path().join("stacks-2.txt"), b"new").unwrap();
-        let after = dumps_in(dir.path());
-        let new: Vec<_> = after.difference(&before).collect();
-        assert_eq!(new.len(), 1);
-        assert!(new[0].ends_with("stacks-2.txt"));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            eitri::fs::write(b, dir.path().join("hub.log"), b"x").unwrap();
+            eitri::fs::write(b, dir.path().join("stacks-1.txt"), b"old").unwrap();
+            let before = dumps_in(dir.path());
+            assert_eq!(before.len(), 1);
+            eitri::fs::write(b, dir.path().join("stacks-2.txt"), b"new").unwrap();
+            let after = dumps_in(dir.path());
+            let new: Vec<_> = after.difference(&before).collect();
+            assert_eq!(new.len(), 1);
+            assert!(new[0].ends_with("stacks-2.txt"));
+        })
+        .unwrap();
     }
 
     // [D] a lock that names another process than the one with that pid now signals nothing

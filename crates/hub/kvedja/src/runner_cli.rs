@@ -1080,8 +1080,8 @@ pub fn format_history(v: &Value) -> String {
 
 /// `runner top`: subscribes to NAME's runner, slot and job levels and redraws [`format_top`] every EVERY_MS until
 /// the user ends it (or the hub goes); the first ready runner when NAME is none.
-fn top(env: &Env, name: Option<String>, every_ms: u64) -> i32 {
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i32 {
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }
@@ -1159,7 +1159,7 @@ fn top(env: &Env, name: Option<String>, every_ms: u64) -> i32 {
 }
 
 /// `runner …`: the exit code.
-pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     let (method, params, within, json_out) = match cmd {
         RunnerCommand::List { json } => ("runners/list", json!({}), CALL, json),
         RunnerCommand::Disk { name, json } => {
@@ -1169,7 +1169,7 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
             };
             ("runners/disk", params, CALL, json)
         }
-        RunnerCommand::Top { name, every_ms } => return top(env, name, every_ms),
+        RunnerCommand::Top { name, every_ms } => return top(b, env, name, every_ms),
         RunnerCommand::Telemetry {
             name,
             level,
@@ -1229,7 +1229,7 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
             return 0;
         }
     };
-    let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
+    let hub = crate::supervise::ensure_quiet(b, env, ENSURE_TIMEOUT);
     if hub != 0 {
         return hub;
     }

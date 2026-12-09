@@ -25,8 +25,8 @@ fn title_of(c: &urdr::Connection, id: &str) -> Result<String, CoordError> {
 }
 
 /// The wave of the plan file PATH that holds task NUMBER.
-fn wave_of(path: &str, number: &str) -> Option<String> {
-    let text = eitri::fs::read_to_string(std::path::Path::new(path)).ok()?;
+fn wave_of(b: &saman::Blocking, path: &str, number: &str) -> Option<String> {
+    let text = eitri::fs::read_to_string(b, std::path::Path::new(path)).ok()?;
     let plan = saga::record::parse_plan(&text, path).ok()?;
     plan.waves
         .into_iter()
@@ -84,7 +84,7 @@ async fn facts(db: &CoordDb, id: &str) -> villa::Result<Facts> {
         (t, _) => t,
     };
     let wave = match (path, number) {
-        (Some(p), Some(n)) => crate::clock::blocking(move || wave_of(&p, &n))
+        (Some(p), Some(n)) => crate::clock::blocking(move |b| wave_of(b, &p, &n))
             .await
             .ok()
             .flatten(),
