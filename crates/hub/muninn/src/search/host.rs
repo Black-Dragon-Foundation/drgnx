@@ -42,9 +42,6 @@ fn load(b: &saman::Blocking, root: &Path) -> Option<(f64, u32)> {
             .ok()?;
         return sysctl_load(&String::from_utf8_lossy(&o.stdout));
     }
-    // the reads below take no token yet: it is shown for them
-    #[cfg(not(target_os = "macos"))]
-    _ = b;
     let avg = if root == Path::new(super::power::SYS) {
         eitri::fs::read_to_string(b, "/proc/loadavg").ok()?
     } else {

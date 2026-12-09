@@ -536,16 +536,20 @@ fn a_held_scan_does_not_stop_the_calls_of_the_handlers() {
         let (done, answered) = std::sync::mpsc::channel();
         let held = h.history.hold_scan();
         std::thread::scope(|s| {
+            // the scoped thread takes its own token: the test thread's cannot cross to it
             s.spawn(|| {
-                let roots = h.history.roots().unwrap();
-                h.history.configure(h.state.join(DB), roots);
-                assert!(!h.history.dirs().is_empty());
-                assert_eq!(h.history.count(), 1);
-                assert_eq!(h.history.sessions().len(), 1);
-                let hits = h.history.search(b, "apples").unwrap();
-                let found = h.history.find(b, PastProvider::Claude, "5f0c").is_ok();
-                let drift = h.history.drift(b).is_ok();
-                done.send((hits.len(), found, drift)).unwrap();
+                saman::entry(|b| {
+                    let roots = h.history.roots().unwrap();
+                    h.history.configure(h.state.join(DB), roots);
+                    assert!(!h.history.dirs().is_empty());
+                    assert_eq!(h.history.count(), 1);
+                    assert_eq!(h.history.sessions().len(), 1);
+                    let hits = h.history.search(b, "apples").unwrap();
+                    let found = h.history.find(b, PastProvider::Claude, "5f0c").is_ok();
+                    let drift = h.history.drift(b).is_ok();
+                    done.send((hits.len(), found, drift)).unwrap();
+                })
+                .unwrap();
             });
             let got = answered.recv_timeout(std::time::Duration::from_secs(10));
             // released first, so that a call that waited ends and the scope can join it

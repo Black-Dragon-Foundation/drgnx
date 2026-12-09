@@ -1329,7 +1329,7 @@ mod tests {
     #[test]
     fn a_returned_patch_is_applied_and_told_once() {
         saman::entry(|b| {
-            let (_t, tree, job) = returned(|c| {
+            let (_t, tree, job) = returned(b, |c| {
                 eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
                 eitri::fs::write(b, c.join("src/b.rs"), "fn b() {}\n").unwrap();
                 fs::remove_file(c.join("src/a.rs")).unwrap();
@@ -1376,8 +1376,9 @@ mod tests {
     #[test]
     fn a_patch_against_a_file_changed_since_is_kept_for_review() {
         saman::entry(|b| {
-            let (_t, tree, job) =
-                returned(|c| eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap());
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap()
+            });
             eitri::fs::write(b, tree.join("README"), "mine\n").unwrap();
             let record =
                 |_: &Path, _: &Writes| -> Result<(), String> { panic!("nothing is applied") };
