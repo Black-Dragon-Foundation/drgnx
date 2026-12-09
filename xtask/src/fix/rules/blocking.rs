@@ -488,7 +488,7 @@ fn closure_arity(d: &Diag, file: &syn::File, lines: &Lines<'_>) -> Outcome {
         }
 
         /// The first closure with no parameters among the arguments of a callee where the span starts.
-        fn from_args<'e>(&mut self, callee: Range<usize>, args: impl Iterator<Item = &'e Expr>) {
+        fn closure_arg<'e>(&mut self, callee: Range<usize>, args: impl Iterator<Item = &'e Expr>) {
             if self.header.is_some() || !callee.contains(&self.at.start) {
                 return;
             }
@@ -504,13 +504,13 @@ fn closure_arity(d: &Diag, file: &syn::File, lines: &Lines<'_>) -> Outcome {
     impl<'ast> Visit<'ast> for Closures<'_> {
         fn visit_expr_call(&mut self, c: &'ast ExprCall) {
             let callee = self.lines.range(c.func.span());
-            self.from_args(callee, c.args.iter());
+            self.closure_arg(callee, c.args.iter());
             visit::visit_expr_call(self, c);
         }
 
         fn visit_expr_method_call(&mut self, m: &'ast ExprMethodCall) {
             let callee = self.lines.range(m.method.span());
-            self.from_args(callee, m.args.iter());
+            self.closure_arg(callee, m.args.iter());
             visit::visit_expr_method_call(self, m);
         }
 
