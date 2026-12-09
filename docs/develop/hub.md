@@ -91,6 +91,10 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
      server pins). It is a source store: an update moves it forward and never makes it again, so the rebuild of
      `runtime.db` above does not take these rows. The first hub that opens it moves in the rows an older hub kept in
      `runtime.db`'s `kv`.
+     `decisions.db` is opened with it, on a store thread of its own: what the user decided in the hub (the editor's
+     settings sets, the budgets, the plugin approvals). It is a source store too, so a rebuild of `runtime.db` does not
+     take these rows either. Each owner moves in, once, what an older hub kept in `runtime.db` (the `settings-override:*`
+     and `budgets` keys of `kv`, the approval columns of the `plugin` table).
   6. The process groups `runtime.db` recorded are reaped ([The reaper](#the-reaper): a crashed run's, or the Emacs
      child an older hub ran).
   7. The session sockets whose owners still run are bound again. No child Emacs is
@@ -101,7 +105,7 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   lock is still held. It then closes every connection, after what is queued for each is written (at most 1 s for all
   of them), and the outside bridges' connections `mcp/attach` handed to MCP, so its clients see the end before the hub
   waits on anything that can hang. Last, it stops its store
-  threads (runtime.db's, jobs.db's, search.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
+  threads (runtime.db's, jobs.db's, decisions.db's, search.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
   unless the user ends the wait (a second signal, below), and the wait has no time limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
   requests it still has queued, and for runtime.db's the request it runs now (where it was asked from, how long it has
   run). A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says
@@ -4216,8 +4220,8 @@ tei anthropic`, `auth` one of `bearer x-api-key none`). `base` follows the URL r
 left out with a settings problem (a `notice`). A keyed provider over `http` off loopback is applied
 with a warning, "ID's key travels in clear text over http://HOST; use https" (the user's answer 4): in
 `status`'s and the doctor's `gateway.warnings`, and in the hub log once per provider per start. A keyless one there
-has none. The last good table is the settings' (`settings-last-good` and `settings-override:*` in `runtime.db`'s
-`kv`; it holds no key), in effect again at start.
+has none. The last good table is the settings' (`settings-last-good` in `runtime.db`'s `kv` and the editor's sets in `decisions.db`;
+it holds no key), in effect again at start.
 
 ## Forwarding
 
@@ -4391,7 +4395,7 @@ TOML file and the `<area>.<rest>` key.
   global and security-bearing (profiles and their commands, providers and their URLs,
   `drgnx-agents-allow-unsandboxed`), so a project never changes it. A name that is not a runtime setting, a global one
   in a project's set, or a value that does not fit is `invalid-params` at `overrides[N].name` or
-  `overrides[N].value[.PATH]`, and nothing changes. Each set is kept as last good in `kv` (`settings-override:global`, `settings-override:<project>`) and read
+  `overrides[N].value[.PATH]`, and nothing changes. Each set is kept as last good in `decisions.db` (kind `override`, named `global` or the project; an older hub kept it in `runtime.db`'s `kv`, and the first start moves it) and read
   again at start, so a hub with no editor connected still has them. In effect, for a setting and a project
   (`Settings::effective(name, project) -> (value, seen)`): the project's override, else the global one, else
   `settings.el`, else the shipped default; `seen` is false when the project never sent a set. The global overrides are
@@ -6289,7 +6293,7 @@ plan's limit pauses every run under it, one card each. The saved state carries `
 
 **The week's pace** (`Forecast.pace`, one `PaceEffect` for each subscription meter a task of the plan runs on). A
 meter's readings are kept in a thinned history (`Budgets::history`): one for each quarter hour, none older than 8 days,
-at most 768 a provider, saved with the budgets in `runtime.db` (the `meters` field of the `budgets` row; a row saved
+at most 768 a provider, saved with the budgets in `decisions.db` (the `meters` field of the `budget` row; a row saved
 before has none) and replayed when the hub starts, so a restart keeps the pace. `pace/get`'s rate still reads only the
 last 24 hours. A fall in the meter is a reset, a new segment: only rises count (`budget::rise_total`).
 `share_per_usd` is the rises over the `usd-est` that the provider's steps booked since the first kept reading; the

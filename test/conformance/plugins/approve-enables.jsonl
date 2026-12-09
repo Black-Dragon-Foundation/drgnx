@@ -11,7 +11,7 @@
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "plugins/approve", "params": {"name": "alpha", "hash": "$h"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"name": "alpha", "state": "approved", "hash": "$h"}}, "within_ms": 10000}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'plugin' and state = 'open'", "rows": [[0]]}
-{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select approved_hash = hash, enabled from plugin where name = 'alpha'", "rows": [[1, 1]]}
+{"do": "sql_expect", "path": "$STATE/hub/decisions.db", "sql": "select json_extract(body, '$.approved_hash') is not null, json_extract(body, '$.enabled') from decision where kind = 'approval' and name = 'alpha'", "rows": [[1, 1]]}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "plugins/disable", "params": {"name": "alpha"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"name": "alpha", "state": "disabled"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "plugins/approve", "params": {"name": "alpha", "hash": "$h"}}}

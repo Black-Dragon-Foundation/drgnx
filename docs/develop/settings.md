@@ -18,7 +18,7 @@ of Emacs Lisp that `huginn` keeps. The user's side is [docs/guide/settings.md](.
 - **The store.** `hattr::Settings` holds the stack, serves a root (`serve`, which attaches the two project levels),
   keeps the last good values in `runtime.db` (kv) and answers `RuntimeValues`. A file that does not parse or a value of
   the wrong kind is a `Problem` (one notice, the last good value stays).
-- **Overrides.** `config/settings` sets the override level and persists it as `settings-override:*`.
+- **Overrides.** `config/settings` sets the override level and persists it in `decisions.db` (a source store that an update never makes again; `kv` of `runtime.db` held it before).
   `Settings::set_overrides` is the trusted internal path.
 - **Trust.** `hattr::trust::CLASSES` lists the keys a repository's project file may not set (Deny) and the ones that
   must stay inside the project (`search.base`); each skipped key gives one notice. norn's agent deny-list

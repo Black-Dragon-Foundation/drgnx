@@ -282,6 +282,7 @@ fn a_step_hooked_at_the_adapter_and_the_seam_shows_one_row() {
 struct Rig {
     _dir: tempfile::TempDir,
     _store: urdr::Store,
+    _decisions: urdr::Store,
     settings: Arc<Settings>,
     plugins: Plugins,
 }
@@ -289,14 +290,17 @@ struct Rig {
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+    let (decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
+    settings.keep_overrides(kept.clone());
     settings.refresh().await;
     let plugins = Plugins::default();
-    plugins.open(dir.path().join("plugins"), db, settings.clone());
+    plugins.open(dir.path().join("plugins"), db, kept, settings.clone());
     Rig {
         _dir: dir,
         _store: store,
+        _decisions: decisions,
         settings,
         plugins,
     }

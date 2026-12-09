@@ -8,3 +8,7 @@ mod runtime {
 mod jobs {
     urdr::schema_tests!(vitni::jobs_db::SCHEMA);
 }
+
+mod decisions {
+    urdr::schema_tests!(vitni::decisions_db::SCHEMA);
+}

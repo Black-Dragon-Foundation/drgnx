@@ -4,8 +4,9 @@
 //! - Installing is the CLI's ([`install`], `ratatoskr plugins install PATH`): it copies a folder into
 //!   `<data>/plugins/NAME/`. The hub reads that folder with `brokkr::scan` at start and at every `plugins/list`
 //!   ([`Plugins::sync`]); nothing else makes a plugin known.
-//! - Approval is a row of `runtime.db`'s `plugin` table: the hash the user was shown ([`Plugins::approve`]), kept with
-//!   the manifest's whole reach. A plugin whose files hash differently is `changed`: it stops being offered and a card
+//! - Approval is a row of `decisions.db` (`vitni::decisions_db`, kind `approval`, a source store an update never makes
+//!   again): the hash the user was shown ([`Plugins::approve`]), kept with the manifest's whole reach. `runtime.db`'s
+//!   `plugin` table holds only the hash of the files on disk. A plugin whose files hash differently is `changed`: it stops being offered and a card
 //!   asks again. Only the user's connection calls `plugins/approve` and `plugins/disable` (the method registry's
 //!   classes); no agent tool or manager tool reaches them.
 //! - Which approved plugins run for a project is the settings' ([`Plugins::enabled_for`], [`Plugins::rules_for`]): the
@@ -32,7 +33,9 @@ use runstav::methods::plugins::{
     ApproveParams, DisableParams, HookReach, PluginList, PluginRow, PluginState, Reach,
 };
 use runstav::wire::{Error, ErrorCode};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use vitni::decisions_db::{self, APPROVAL};
 
 use crate::dispatch::Caller;
 use crate::host::Host;
@@ -120,10 +123,11 @@ pub fn reach_of(m: &Manifest) -> Reach {
     }
 }
 
-/// What a plugin's row in `runtime.db` says.
-#[derive(Clone, Debug, PartialEq)]
+/// What a plugin's `approval` row in `decisions.db` says (its body, as JSON).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Stored {
     approved_hash: Option<String>,
+    approved_at: Option<f64>,
     enabled: bool,
     approved_reach: Option<Reach>,
 }
@@ -167,7 +171,10 @@ struct Snapshot {
 
 struct Open {
     root: PathBuf,
+    /// `runtime.db`: the hash of each plugin's files on disk, and the plugins' key-value stores.
     db: urdr::Handle,
+    /// `decisions.db`: the approvals.
+    kept: urdr::Handle,
     settings: Arc<Settings>,
 }
 
@@ -177,6 +184,8 @@ pub struct Plugins {
     /// The bus this is the owner of `plugins` on, once the hub made it so ([`Plugins::publish_to`]).
     bus: OnceLock<straumr::Volatile>,
     open: OnceLock<Open>,
+    /// The old approvals of `runtime.db` taken over, once ([`adopt`]).
+    adopted: tokio::sync::OnceCell<()>,
     snap: Mutex<Snapshot>,
     /// One look at a time: two racing syncs would each announce the same change.
     looking: tokio::sync::Mutex<()>,
@@ -318,9 +327,34 @@ impl Plugins {
         }
     }
 
-    /// The plugins under ROOT (`<data>/plugins`), their approvals in DB (`runtime.db`) and the lists in SETTINGS.
-    pub fn open(&self, root: PathBuf, db: urdr::Handle, settings: Arc<Settings>) {
-        annall::done(self.open.set(Open { root, db, settings }), "plugins");
+    /// The plugins under ROOT (`<data>/plugins`), the hashes of their files in DB (`runtime.db`), their approvals in KEPT
+    /// (`decisions.db`) and the lists in SETTINGS.
+    pub fn open(
+        &self,
+        root: PathBuf,
+        db: urdr::Handle,
+        kept: urdr::Handle,
+        settings: Arc<Settings>,
+    ) {
+        annall::done(
+            self.open.set(Open {
+                root,
+                db,
+                kept,
+                settings,
+            }),
+            "plugins",
+        );
+    }
+
+    /// [`Plugins::opened`], after the approvals an older hub kept in `runtime.db` moved to `decisions.db`: every read and
+    /// write of an approval goes through this.
+    async fn ready(&self) -> Result<&Open, Error> {
+        let o = self.opened()?;
+        self.adopted
+            .get_or_try_init(|| adopt(&o.db, &o.kept))
+            .await?;
+        Ok(o)
     }
 
     /// Every plugin's row and the names the user's setting turns on, as of the last [`Plugins::sync`]: memory only,
@@ -427,13 +461,14 @@ impl Plugins {
     /// The folder is read again: the list, and what changed since the last look (every plugin at the first).
     pub async fn sync(&self) -> Result<Synced, Error> {
         let _one = self.looking.lock().await;
-        let o = self.opened()?;
+        let o = self.ready().await?;
         let root = o.root.clone();
         let present = root.is_dir();
         let scanned = crate::clock::blocking(move || brokkr::scan(&root))
             .await
             .map_err(internal)?;
-        let stored = read_rows(&o.db).await?;
+        let stored = read_rows(&o.kept).await;
+        let on_disk = seen_names(&o.db).await?;
 
         // the hash on disk now, kept for the next approval check
         let seen: Vec<(String, String)> = scanned
@@ -444,6 +479,9 @@ impl Plugins {
         let gone: Vec<String> = if present {
             stored
                 .keys()
+                .chain(&on_disk)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
                 .filter(|n| {
                     !scanned.iter().any(|r| match r {
                         Ok(i) => i.manifest.name.as_str() == n.as_str(),
@@ -455,6 +493,9 @@ impl Plugins {
         } else {
             Vec::new()
         };
+        for name in &gone {
+            decisions_db::del(&o.kept, APPROVAL, name).await;
+        }
         if !seen.is_empty() || !gone.is_empty() {
             o.db.write(move |c| {
                 for (name, hash) in &seen {
@@ -545,39 +586,33 @@ impl Plugins {
                 Some("hash"),
             ));
         }
-        let reach = serde_json::to_string(&reach_of(&installed.manifest)).map_err(internal)?;
-        let (n, at) = (name.to_owned(), crate::clock::wall_secs());
-        let o = self.opened()?;
-        o.db.write(move |c| {
-            c.execute(
-                "insert into plugin(name, hash, approved_hash, approved_at, enabled, approved_reach) \
-                 values (?1, ?2, ?2, ?3, 1, ?4) \
-                 on conflict(name) do update set hash = excluded.hash, approved_hash = excluded.approved_hash, \
-                 approved_at = excluded.approved_at, enabled = 1, approved_reach = excluded.approved_reach",
-                (&n, &now, at, &reach),
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(internal)?;
+        let o = self.ready().await?;
+        keep(
+            &o.kept,
+            name,
+            &Stored {
+                approved_hash: Some(now),
+                approved_at: Some(crate::clock::wall_secs()),
+                enabled: true,
+                approved_reach: Some(reach_of(&installed.manifest)),
+            },
+        )
+        .await?;
         self.after(name).await
     }
 
     /// Switch the plugin NAME off until the user approves it again.
     pub async fn disable(&self, name: &str) -> Result<(PluginRow, Vec<Change>), Error> {
-        let installed = self.installed(name).await?;
-        let (n, h) = (name.to_owned(), hex(&installed.hash));
-        let o = self.opened()?;
-        o.db.write(move |c| {
-            c.execute(
-                "insert into plugin(name, hash, enabled) values (?1, ?2, 0) \
-                 on conflict(name) do update set enabled = 0",
-                (&n, &h),
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(internal)?;
+        self.installed(name).await?;
+        let o = self.ready().await?;
+        let mut stored = read_rows(&o.kept).await.remove(name).unwrap_or(Stored {
+            approved_hash: None,
+            approved_at: None,
+            enabled: true,
+            approved_reach: None,
+        });
+        stored.enabled = false;
+        keep(&o.kept, name, &stored).await?;
         self.after(name).await
     }
 
@@ -708,26 +743,95 @@ fn row_of(inst: &Installed, state: PluginState, approved_reach: Option<Reach>) -
     }
 }
 
-/// Every row of the `plugin` table.
-async fn read_rows(db: &urdr::Handle) -> Result<BTreeMap<String, Stored>, Error> {
+/// Every approval row of `decisions.db`. A row that does not read is left out: its plugin is unapproved, and the user
+/// is asked again (never the other way round).
+async fn read_rows(kept: &urdr::Handle) -> BTreeMap<String, Stored> {
+    decisions_db::all(kept, APPROVAL)
+        .await
+        .into_iter()
+        .filter_map(|(name, body)| match serde_json::from_str::<Stored>(&body) {
+            Ok(s) => Some((name, s)),
+            Err(e) => {
+                tracing::warn!("the approval of the plugin {name} does not read: {e}");
+                None
+            }
+        })
+        .collect()
+}
+
+/// NAME's approval, kept.
+async fn keep(kept: &urdr::Handle, name: &str, stored: &Stored) -> Result<(), Error> {
+    let body = serde_json::to_string(stored).map_err(internal)?;
+    if decisions_db::put(kept, APPROVAL, name, &body).await {
+        Ok(())
+    } else {
+        Err(internal(format!(
+            "the approval of {name} was not kept: decisions.db does not write"
+        )))
+    }
+}
+
+/// The names of the plugins `runtime.db`'s `plugin` table has a row for.
+async fn seen_names(db: &urdr::Handle) -> Result<Vec<String>, Error> {
     db.read(|c| {
-        let mut st = c.prepare(
-            "select name, approved_hash, enabled, approved_reach from plugin order by name",
-        )?;
+        let mut st = c.prepare("select name from plugin order by name")?;
         let rows = st
-            .query_map([], |r| {
-                let reach: Option<String> = r.get(3)?;
-                Ok((
-                    r.get::<_, String>(0)?,
-                    Stored {
-                        approved_hash: r.get(1)?,
-                        enabled: r.get::<_, i64>(2)? != 0,
-                        approved_reach: reach.and_then(|t| serde_json::from_str(&t).ok()),
-                    },
-                ))
-            })?
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    })
+    .await
+    .map_err(internal)
+}
+
+/// The first start of a hub with `decisions.db`: the approvals an older hub kept in `runtime.db`'s `plugin` table move
+/// to it (one transaction, only when it holds no approval yet), and the table's approval columns are cleared. A crash
+/// between the two leaves the old columns set and unread: the file has approvals by then, so they are never taken a
+/// second time.
+async fn adopt(db: &urdr::Handle, kept: &urdr::Handle) -> Result<(), Error> {
+    if decisions_db::holds(kept, APPROVAL).await {
+        return Ok(());
+    }
+    let old: Vec<(String, Stored)> = db
+        .read(|c| {
+            let mut st = c.prepare(
+                "select name, approved_hash, approved_at, enabled, approved_reach from plugin \
+                 where approved_hash is not null or enabled = 0 order by name",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    let reach: Option<String> = r.get(4)?;
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        Stored {
+                            approved_hash: r.get(1)?,
+                            approved_at: r.get(2)?,
+                            enabled: r.get::<_, i64>(3)? != 0,
+                            approved_reach: reach.and_then(|t| serde_json::from_str(&t).ok()),
+                        },
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .map_err(internal)?;
+    if old.is_empty() {
+        return Ok(());
+    }
+    let rows = old
+        .iter()
+        .map(|(n, s)| Ok((n.clone(), serde_json::to_string(s).map_err(internal)?)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    if !decisions_db::put_many(kept, APPROVAL, rows).await {
+        return Err(internal("decisions.db does not take the old approvals"));
+    }
+    db.write(|c| {
+        c.execute(
+            "update plugin set approved_hash = null, approved_at = null, approved_reach = null, enabled = 1",
+            [],
+        )?;
+        Ok(())
     })
     .await
     .map_err(internal)

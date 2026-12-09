@@ -253,6 +253,18 @@ pub async fn run(args: ServeArgs) -> Exit {
         remove(&socket, &cap_path);
         return Exit::CannotStart;
     }
+    // what the user decided in the hub (the settings overrides, the budgets, the plugin approvals): a source store beside
+    // runtime.db, which an update that changes its schema makes again; each owner takes over the rows runtime.db held
+    let (decisions_store, decisions) = match vitni::decisions_db::open(&hub_dir) {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::error!("cannot start: {e}");
+            drop(listener);
+            remove_all(&agent_paths);
+            remove(&socket, &cap_path);
+            return Exit::CannotStart;
+        }
+    };
     // Hrafn's kept decisions (the consents, the install rows, the server pins): a source store beside runtime.db, which
     // an update that changes its schema makes again; the first start takes the rows runtime.db's `kv` held
     let (kept_store, kept) = match crate::search::kept::open(&hub_dir, &runtime).await {
@@ -293,6 +305,10 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the forced end drains these three threads (the stores opened after the lock, so they are added now); jobs.db has no
     // thread of its own: the runners' queue owner holds its one connection and ends with the queue
     control.add_drain(control::Drain::new("runtime.db's thread", store.stopper()));
+    control.add_drain(control::Drain::new(
+        "decisions.db's thread",
+        decisions_store.stopper(),
+    ));
     control.add_drain(control::Drain::new(
         "search.db's thread",
         kept_store.stopper(),
@@ -437,6 +453,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the settings files and the shipped defaults, as data, before anything is served (its last good values in runtime.db)
     let config_dir = paths::config_dir(&env);
     front.settings.open(config_dir, runtime.clone());
+    front.settings.keep_overrides(decisions.clone());
     front.refresh_settings().await;
     crate::settings::watch(&front);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
@@ -515,6 +532,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.core.plugins.open(
         paths::data_dir(&env).join("plugins"),
         runtime.clone(),
+        decisions.clone(),
         front.settings.clone(),
     );
     crate::plugins::start(&front).await;
@@ -531,7 +549,11 @@ pub async fn run(args: ServeArgs) -> Exit {
         });
     }
     // the gateway: listening, then the registrations of live owners (and their sessions' sockets) kept
-    front.core.budgets.open_store(runtime.clone()).await;
+    front
+        .core
+        .budgets
+        .open_store(runtime.clone(), decisions.clone())
+        .await;
     if let Some(notes) = front.core.budgets.take_notes() {
         crate::clock::spawn("budget:run", crate::budget::run(front.clone(), notes));
         crate::clock::spawn(
@@ -744,6 +766,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends here
     let runners = front.clone();
     let (kept_queue, kept_now) = (kept.clone(), kept.clone());
+    let (decisions_queue, decisions_now) = (decisions.clone(), decisions.clone());
     stop_threads(
         vec![
             Stopping::start(
@@ -763,6 +786,12 @@ pub async fn run(args: ServeArgs) -> Exit {
                 move || kept_store.shutdown(),
             )
             .running(move || kept_now.running()),
+            Stopping::start(
+                "decisions.db's thread",
+                move || decisions_queue.queued(),
+                move || decisions_store.shutdown(),
+            )
+            .running(move || decisions_now.running()),
             Stopping::start(
                 "work.db's writer thread",
                 move || graph_queue.queued(),

@@ -20,6 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct Rig {
     dir: tempfile::TempDir,
     _store: urdr::Store,
+    _decisions: urdr::Store,
     f: Arc<Front>,
     overrides: std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>,
 }
@@ -35,12 +36,14 @@ async fn rig(names: &[&str]) -> Rig {
         crate::store::WorkDb::spawn(dir.path().join("work.db")).unwrap(),
         norn::store::CoordDb::spawn(dir.path().join("work.db")),
     ));
+    let (decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
     f.settings.open(dir.path().to_path_buf(), db.clone());
+    f.settings.keep_overrides(kept.clone());
     f.settings.refresh().await;
     let root = dir.path().join("plugins");
     f.core
         .plugins
-        .open(root.clone(), db.clone(), f.settings.clone());
+        .open(root.clone(), db.clone(), kept, f.settings.clone());
     let env = runstav::paths::Env::new(
         &[("TMPDIR", dir.path().to_str().unwrap())],
         rustix::process::geteuid().as_raw(),
@@ -50,6 +53,7 @@ async fn rig(names: &[&str]) -> Rig {
     let r = Rig {
         dir,
         _store: store,
+        _decisions: decisions,
         f,
         overrides: Default::default(),
     };

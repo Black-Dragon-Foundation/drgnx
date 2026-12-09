@@ -807,23 +807,25 @@ fn acp_v2_defaults_per_profile() {
     );
 }
 
-/// A set of overrides whose write to `runtime.db` fails is refused with an error: it is not applied, not published on the
-/// bus and not answered as applied. (The write fails here because the store's thread has ended, as it does at the hub's
-/// stop.)
+/// A set of overrides whose write to `decisions.db` fails is refused with an error: it is not applied, not published on
+/// the bus and not answered as applied. (The write fails here because the store's thread has ended, as it does at the
+/// hub's stop.)
 #[test]
 fn a_failed_write_of_the_overrides_is_an_error_and_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config");
     let db_dir = tempfile::tempdir().unwrap();
-    let (store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let (decisions, kept) = vitni::decisions_db::open(db_dir.path()).unwrap();
     let s = Settings::new();
     let bus = straumr::Bus::new(straumr::Limits::default());
     saman::block_on_current(async {
         s.open(config.clone(), db);
+        s.keep_overrides(kept);
         s.publish_to(bus.clone());
         s.refresh().await;
     });
-    store.shutdown();
+    decisions.shutdown();
     let id = straumr::StoreId::from(crate::BUS_STORE);
     let before = bus.head(&id).map(|c| c.version);
     let set = vec![overrides::Override {

@@ -781,6 +781,19 @@ migrations = ["crates/hub/muninn/src/search/kept.rs"]
 version = "the row's own body"
 restart = "read from the file; an install row of an earlier run that was cut off ends as failed at start"
 
+# decisions.db: what the user decided in the hub (the editor's settings sets, the budgets, the plugin approvals), kept across an
+# update that makes runtime.db again; each owner carries over once what runtime.db held
+[[store]]
+name = "decisions"
+owner = "vitni"
+class = "source"
+db = "decisions.db"
+tables = ["decision"]
+writers = ["crates/hub/vitni/src/decisions_db.rs"]
+migrations = ["crates/hub/vitni/src/decisions_db.rs"]
+version = "the row's own body"
+restart = "read from the file"
+
 # Raw graph writes (`entity::create`, `link::add`, `EntityNew`): only the graph and norn's typed writers make them
 [raw_graph]
 writers = ["crates/hub/urdr/", "crates/hub/norn/"]

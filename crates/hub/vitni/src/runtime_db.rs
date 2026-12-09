@@ -13,8 +13,9 @@
 //!   its tombstone, pruned after `agents.ended-days`), the job ends that must reach the session that started them, and
 //!   the cells a manager handed a worker ([`crate::agents`], [`crate::manager`]).
 //! - `op`: the touched-folder ledger (`kind = 'touched'`), so plain git never runs in a sandboxed agent's folder.
-//! - the plugins: `plugin` (hashes, the approval and the manifest's reach) and `plugin_kv`; approvals live here and in no
-//!   settings file. The project registry is norn's (the `project` entities of work.db): runtime.db has no table of it.
+//! - the plugins: `plugin` (the hash of each plugin's files on disk) and `plugin_kv`. The approvals are the user's
+//!   decisions, so they are in `decisions.db` ([`crate::decisions_db`]), not here (the `approved_*` columns of `plugin`
+//!   are the older hub's, read once by the carry-over). The project registry is norn's (the `project` entities of work.db): runtime.db has no table of it.
 //! - the general outbox (data-flow design §8.1), the `version` counters (one row per store of the file, §8.5) and `req`,
 //!   the kept outcomes of `(actor, req)` commands for the stores that have no table of their own (§8.2).
 //!
