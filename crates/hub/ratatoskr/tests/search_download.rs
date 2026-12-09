@@ -891,7 +891,7 @@ proptest::proptest! {
     /// by hand is no install. The row is checked against a model of it.
     #[test]
     fn an_install_ends_and_restarts_idempotently(evs in proptest::collection::vec(install_ev(), 1..24)) {
-        run_installs(b, evs);
+        saman::entry(|b| run_installs(b, evs)).unwrap();
     }
 }
 
@@ -901,41 +901,37 @@ proptest::proptest! {
 #[test]
 fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
     use ratatoskr::search::install::By;
-    run_installs(
-        b,
-        vec![
-            InstallEv::Restart { twice: false },
-            InstallEv::Fail,
-            InstallEv::Start(By::Download),
-            InstallEv::PutBack,
-            InstallEv::Restart { twice: true },
-            InstallEv::Restart { twice: true },
-            InstallEv::PutBack,
-            InstallEv::Fail,
-            InstallEv::Restart { twice: true },
-            InstallEv::Done,
-            InstallEv::Start(By::Download),
-            InstallEv::Delete,
-            InstallEv::PutBack,
-        ],
-    );
+    let evs = vec![
+        InstallEv::Restart { twice: false },
+        InstallEv::Fail,
+        InstallEv::Start(By::Download),
+        InstallEv::PutBack,
+        InstallEv::Restart { twice: true },
+        InstallEv::Restart { twice: true },
+        InstallEv::PutBack,
+        InstallEv::Fail,
+        InstallEv::Restart { twice: true },
+        InstallEv::Done,
+        InstallEv::Start(By::Download),
+        InstallEv::Delete,
+        InstallEv::PutBack,
+    ];
+    saman::entry(|b| run_installs(b, evs)).unwrap();
 }
 
 /// Pattern D. An installed model, then an update that makes runtime.db again: the row, and so the install, stay.
 #[test]
 fn an_installed_model_stays_installed_across_an_update_that_rebuilds_runtime_db() {
     use ratatoskr::search::install::By;
-    run_installs(
-        b,
-        vec![
-            InstallEv::Start(By::Download),
-            InstallEv::Done,
-            InstallEv::Update,
-            InstallEv::PutBack,
-            InstallEv::Update,
-            InstallEv::Delete,
-        ],
-    );
+    let evs = vec![
+        InstallEv::Start(By::Download),
+        InstallEv::Done,
+        InstallEv::Update,
+        InstallEv::PutBack,
+        InstallEv::Update,
+        InstallEv::Delete,
+    ];
+    saman::entry(|b| run_installs(b, evs)).unwrap();
 }
 
 /// The hub's end for STORE: its thread stopped and joined, so its connection is closed (on a blocking thread, never a

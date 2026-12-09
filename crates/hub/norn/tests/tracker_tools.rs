@@ -48,7 +48,7 @@ mod tools {
     }
 
     impl World {
-        async fn new() -> World {
+        async fn new(b: &saman::Blocking) -> World {
             World::with_closes(b, None).await
         }
 

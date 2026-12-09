@@ -274,6 +274,7 @@ async fn open_at(
 /// FX's project ended as a killed hub ends it (nothing of it runs on) and opened again over the same state, with
 /// SOURCES; BETWEEN runs while it is closed.
 async fn reopen(
+    b: &saman::Blocking,
     fx: Fx,
     sources: Vec<Arc<dyn Source>>,
     power_root: &Path,

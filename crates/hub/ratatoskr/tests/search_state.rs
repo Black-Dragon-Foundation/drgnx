@@ -450,7 +450,7 @@ proptest! {
     /// Property: tier 1 ends where the tree is, whatever the order of saves, deletes, git, cuts and restarts.
     #[test]
     fn tier1_ends_where_the_tree_is(events in proptest::collection::vec(ev(), 1..40)) {
-        saman::block_on_current(run(b, events));
+        saman::entry(|b| saman::block_on_current(run(b, events))).unwrap();
     }
 
     /// Property (h6 T1): whatever the order of base and worktree writes, drops and restarts, each view's snapshot is
@@ -458,6 +458,6 @@ proptest! {
     /// change, and no tree is in a state without its reason.
     #[test]
     fn snapshots_are_the_store_at_its_epoch(events in proptest::collection::vec(sev(), 1..40)) {
-        saman::block_on_current(run_snapshots(b, events));
+        saman::entry(|b| saman::block_on_current(run_snapshots(b, events))).unwrap();
     }
 }

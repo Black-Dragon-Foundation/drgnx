@@ -204,8 +204,9 @@ fn export_names_the_warning_and_the_fingerprint() {
                 packs::WARNING
             );
             // a tree with no vectors anywhere has nothing to export
+            let token = b;
             let b = Machine::new();
-            let t = b.repo(b, "t", &[X]).await;
+            let t = b.repo(token, "t", &[X]).await;
             let none = packs::export(
                 &b.caches,
                 &t,
@@ -230,6 +231,7 @@ fn import_without_the_code_keeps_nothing() {
             let s = a.repo(b, "a", &[X, Y]).await;
             a.embed(&s).await;
             let (pack, e) = a.pack(&s, "p.pack").await;
+            let token = b;
             let b = Machine::new();
             let got = import(&b, &pack, &[], &[tiny().fp], false).await.unwrap();
             assert_eq!(got.keys_in_pack, e.keys);
@@ -244,7 +246,7 @@ fn import_without_the_code_keeps_nothing() {
             // nothing of it is in the cache
             let c = b.caches.get(&tiny()).await.unwrap();
             assert!(c.get(KeyKind::Chunk, &[[0; 32]]).await.unwrap().is_empty());
-            let s2 = b.repo(b, "b", &[X]).await;
+            let s2 = b.repo(token, "b", &[X]).await;
             assert_eq!(b.have(&s2).await, 0);
         })
     })
@@ -261,8 +263,9 @@ fn import_keeps_only_referenced_keys() {
             let s = a.repo(b, "a", &[X, Y]).await;
             a.embed(&s).await;
             let (pack, e) = a.pack(&s, "p.pack").await;
+            let token = b;
             let b = Machine::new();
-            let only_x = b.repo(b, "b", &[X]).await;
+            let only_x = b.repo(token, "b", &[X]).await;
             let wanted = key_count(&only_x).await as u64;
             assert!(wanted > 1 && wanted < e.keys);
             let open = [HeldStore {
@@ -278,7 +281,7 @@ fn import_keeps_only_referenced_keys() {
             let again = import(&b, &pack, &open, &[tiny().fp], false).await.unwrap();
             assert_eq!((again.kept, again.already_had), (0, wanted));
             // y's keys are not there: a repo holding y finds all of its keys missing
-            let y_store = b.repo(b, "y", &[Y]).await;
+            let y_store = b.repo(token, "y", &[Y]).await;
             let c = b.caches.get(&tiny()).await.unwrap();
             let still = missing(&y_store, &c, 10_000).await.unwrap();
             assert!(
@@ -299,11 +302,12 @@ fn keep_all_keeps_everything() {
             let s = a.repo(b, "a", &[X, Y]).await;
             a.embed(&s).await;
             let (pack, e) = a.pack(&s, "p.pack").await;
+            let token = b;
             let b = Machine::new();
             let got = import(&b, &pack, &[], &[tiny().fp], true).await.unwrap();
             assert_eq!((got.kept, got.skipped_unreferenced), (e.keys, 0));
             // the repo that opens later finds every vector
-            let later = b.repo(b, "later", &[X, Y]).await;
+            let later = b.repo(token, "later", &[X, Y]).await;
             assert_eq!(b.have(&later).await as u64, e.keys);
         })
     })
@@ -320,8 +324,9 @@ fn unknown_fingerprint_is_refused() {
             let s = a.repo(b, "a", &[X]).await;
             a.embed(&s).await;
             let (pack, _) = a.pack(&s, "p.pack").await;
+            let token = b;
             let b = Machine::new();
-            let _repo = b.repo(b, "b", &[X]).await;
+            let _repo = b.repo(token, "b", &[X]).await;
             let other = {
                 let mut r = tiny().record;
                 r.model_id = "someone-elses-model".into();
@@ -361,8 +366,9 @@ fn closed_repo_on_disk_counts_as_possession() {
             let s = a.repo(b, "a", &[X, Y]).await;
             a.embed(&s).await;
             let (pack, e) = a.pack(&s, "p.pack").await;
+            let token = b;
             let b = Machine::new();
-            let closed = b.repo(b, "closed", &[Y]).await;
+            let closed = b.repo(token, "closed", &[Y]).await;
             let wanted = key_count(&closed).await as u64;
             saman::spawn_blocking("close-machine", move |_b| closed.shutdown())
                 .await
@@ -385,8 +391,9 @@ fn import_then_query_embeds_nothing() {
             let s = a.repo(b, "a", &[X, Y]).await;
             a.embed(&s).await;
             let (pack, _) = a.pack(&s, "p.pack").await;
+            let token = b;
             let b = Machine::new();
-            let fresh = b.repo(b, "b", &[X, Y]).await;
+            let fresh = b.repo(token, "b", &[X, Y]).await;
             let c = b.caches.get(&tiny()).await.unwrap();
             assert!(!missing(&fresh, &c, 10_000).await.unwrap().is_empty());
             let open = [HeldStore {

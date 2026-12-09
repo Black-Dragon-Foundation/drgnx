@@ -234,7 +234,7 @@ async fn ask(
     times
 }
 
-async fn query_row(chunks: usize, budget: Duration) {
+async fn query_row(b: &saman::Blocking, chunks: usize, budget: Duration) {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
     let (store, cache) = synthetic(b, dir.path(), chunks, false).await;

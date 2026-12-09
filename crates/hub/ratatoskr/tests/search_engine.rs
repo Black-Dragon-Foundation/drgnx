@@ -1786,7 +1786,7 @@ proptest::proptest! {
     fn the_engine_ends_absent_from_every_state(
         evs in proptest::collection::vec(0u8..5, 1..10)
     ) {
-        engine_events(b, evs);
+        saman::entry(|b| engine_events(b, evs)).unwrap();
     }
 }
 
@@ -1794,7 +1794,7 @@ proptest::proptest! {
 /// document answered, then the close, leaves the engine absent and no process behind.
 #[test]
 fn one_document_then_a_close_ends_absent() {
-    engine_events(b, vec![0]);
+    saman::entry(|b| engine_events(b, vec![0])).unwrap();
 }
 
 /// The engine property's run of EVS (see `the_engine_ends_absent_from_every_state`): 0 a document, 1 a question, 2 a
