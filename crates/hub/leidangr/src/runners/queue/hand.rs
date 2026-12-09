@@ -11,8 +11,11 @@ use std::future::Future;
 use std::task::{Context, Poll, Wake, Waker};
 
 /// FUT to its end on this thread, with no runtime: the thread parks while the owner works. The wait is bounded (30 s of
-/// parks): an owner that never answers fails the test with a message and does not hang it.
+/// parks): an owner that never answers fails the test with a message and does not hang it. FUT runs `unconstrained`:
+/// called inside a tokio task's poll, these polls would use up the task's cooperative budget (128), and every channel
+/// would then answer Pending though its reply is there.
 pub(super) fn block<F: Future>(fut: F) -> F::Output {
+    let fut = tokio::task::unconstrained(fut);
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {
         fn wake(self: Arc<Self>) {
