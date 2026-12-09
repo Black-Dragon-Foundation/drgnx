@@ -261,9 +261,8 @@ impl Ctx {
             self.handles
                 .borrow()
                 .get(s)
-                .copied()
-                .flatten()
-                .map(|(_, h)| h)
+                .and_then(|x| x.as_ref())
+                .map(|(_, h)| *h)
         })
     }
 
