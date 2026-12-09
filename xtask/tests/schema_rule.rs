@@ -6,12 +6,12 @@ use std::path::Path;
 
 use stofn::proc::Command;
 
-fn put(path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
+fn put(b: &saman::Blocking, path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
     let path = path.as_ref();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).unwrap();
     }
-    eitri::fs::write(path, text).unwrap();
+    eitri::fs::write(b, path, text).unwrap();
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -26,13 +26,13 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn run(dir: &Path, args: &[&str]) -> String {
+fn run(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("standards")
         .arg("--root")
         .arg(dir)
         .args(args)
-        .output()
+        .output(b)
         .unwrap();
     format!(
         "{}{}",
@@ -42,22 +42,23 @@ fn run(dir: &Path, args: &[&str]) -> String {
 }
 
 /// A fresh copy of the fixture workspace, its generated files written.
-fn fixture() -> tempfile::TempDir {
+fn fixture(b: &saman::Blocking) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     copy(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ws"),
         dir.path(),
     );
-    run(dir.path(), &["--write"]);
+    run(b, dir.path(), &["--write"]);
     dir
 }
 
 const OWNER: &str = "crates/hub/stately";
 
 /// A source file with one `Schema` literal: DB's file kind, BASE and STEPS as the text of those fields.
-fn chain(ws: &Path, name: &str, db: &str, base: &str, steps: &str) -> String {
+fn chain(b: &saman::Blocking, ws: &Path, name: &str, db: &str, base: &str, steps: &str) -> String {
     let rel = format!("{OWNER}/src/{name}.rs");
     put(
+        b,
         ws.join(&rel),
         format!(
             "//! A planted chain.\npub static CHAIN: urdr::Schema = urdr::Schema {{\n    file: \"{db}\",\n    base: {base},\n    steps: {steps},\n    create,\n}};\n"
@@ -67,8 +68,9 @@ fn chain(ws: &Path, name: &str, db: &str, base: &str, steps: &str) -> String {
 }
 
 /// The dump `N.sql` of DB, its header naming number AT.
-fn dump(ws: &Path, db: &str, n: u32, at: u32) {
+fn dump(b: &saman::Blocking, ws: &Path, db: &str, n: u32, at: u32) {
     put(
+        b,
         ws.join(OWNER)
             .join("schema")
             .join(db)
@@ -90,37 +92,46 @@ fn hits<'a>(out: &'a str, file: &str, rule: &str) -> Vec<&'a str> {
 
 #[test]
 fn a_chain_with_no_store_row_fails() {
-    let ws = fixture();
-    let rel = chain(ws.path(), "orphan", "nowhere.db", "1", "&[]");
-    dump(ws.path(), "nowhere.db", 1, 1);
-    let out = run(ws.path(), &[]);
-    assert_eq!(hits(&out, &rel, "schema-no-store-row").len(), 1, "{out}");
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let rel = chain(b, ws.path(), "orphan", "nowhere.db", "1", "&[]");
+        dump(b, ws.path(), "nowhere.db", 1, 1);
+        let out = run(b, ws.path(), &[]);
+        assert_eq!(hits(&out, &rel, "schema-no-store-row").len(), 1, "{out}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_chain_whose_target_has_no_dump_fails() {
-    let ws = fixture();
-    // `runtime.db` has store rows in the fixture; the chain's target is 3 and only 2 is committed
-    let rel = chain(
-        ws.path(),
-        "short",
-        "runtime.db",
-        "2",
-        "&[Step { to: 3, up: Up::Sql(\"x\"), foreign_keys_off: false }]",
-    );
-    dump(ws.path(), "runtime.db", 2, 2);
-    let out = run(ws.path(), &[]);
-    assert_eq!(hits(&out, &rel, "schema-dump-missing").len(), 1, "{out}");
-    assert!(
-        hits(&out, &rel, "schema-no-store-row").is_empty(),
-        "runtime.db has a store row: {out}"
-    );
+    saman::entry(|b| {
+        let ws = fixture(b);
+        // `runtime.db` has store rows in the fixture; the chain's target is 3 and only 2 is committed
+        let rel = chain(
+            b,
+            ws.path(),
+            "short",
+            "runtime.db",
+            "2",
+            "&[Step { to: 3, up: Up::Sql(\"x\"), foreign_keys_off: false }]",
+        );
+        dump(b, ws.path(), "runtime.db", 2, 2);
+        let out = run(b, ws.path(), &[]);
+        assert_eq!(hits(&out, &rel, "schema-dump-missing").len(), 1, "{out}");
+        assert!(
+            hits(&out, &rel, "schema-no-store-row").is_empty(),
+            "runtime.db has a store row: {out}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn steps_that_skip_a_number_fail() {
-    let ws = fixture();
+    saman::entry(|b| {
+    let ws = fixture(b);
     let rel = chain(
+        b,
         ws.path(),
         "gap",
         "runtime.db",
@@ -128,68 +139,83 @@ fn steps_that_skip_a_number_fail() {
         "&[Step { to: 2, up: Up::Sql(\"a\"), foreign_keys_off: false }, Step { to: 4, up: Up::Sql(\"b\"), foreign_keys_off: false }]",
     );
     for n in 1..=4 {
-        dump(ws.path(), "runtime.db", n, n);
+        dump(b, ws.path(), "runtime.db", n, n);
     }
-    let out = run(ws.path(), &[]);
+    let out = run(b, ws.path(), &[]);
     assert_eq!(hits(&out, &rel, "schema-step-gap").len(), 1, "{out}");
+}).unwrap();
 }
 
 #[test]
 fn a_dump_that_names_another_number_fails() {
-    let ws = fixture();
-    chain(ws.path(), "named", "runtime.db", "1", "&[]");
-    // the file is `1.sql`, its header says 2: edited by hand, or moved
-    dump(ws.path(), "runtime.db", 1, 2);
-    let out = run(ws.path(), &[]);
-    let rel = format!("{OWNER}/schema/runtime.db/1.sql");
-    assert_eq!(hits(&out, &rel, "schema-dump-differs").len(), 1, "{out}");
+    saman::entry(|b| {
+        let ws = fixture(b);
+        chain(b, ws.path(), "named", "runtime.db", "1", "&[]");
+        // the file is `1.sql`, its header says 2: edited by hand, or moved
+        dump(b, ws.path(), "runtime.db", 1, 2);
+        let out = run(b, ws.path(), &[]);
+        let rel = format!("{OWNER}/schema/runtime.db/1.sql");
+        assert_eq!(hits(&out, &rel, "schema-dump-differs").len(), 1, "{out}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_step_outside_the_stores_migration_modules_fails() {
-    let ws = fixture();
+    saman::entry(|b| {
+    let ws = fixture(b);
     let rel = format!("{OWNER}/src/elsewhere.rs");
     put(
+        b,
         ws.path().join(&rel),
         "//! Not a migration module of any store.\nfn step() -> Step {\n    Step { to: 9, up: Up::Sql(\"x\"), foreign_keys_off: true }\n}\n",
     );
-    let out = run(ws.path(), &[]);
+    let out = run(b, ws.path(), &[]);
     assert_eq!(
         hits(&out, &rel, "schema-step-outside-owner").len(),
         1,
         "{out}"
     );
+}).unwrap();
 }
 
 #[test]
 fn a_chain_with_steps_and_no_dump_of_its_base_fails() {
-    let ws = fixture();
-    // the steps start at 2 and the dump of the schema they start from (2) was never frozen
-    let rel = chain(
-        ws.path(),
-        "unfrozen",
-        "runtime.db",
-        "2",
-        "&[Step { to: 3, up: Up::Sql(\"x\"), foreign_keys_off: false }]",
-    );
-    dump(ws.path(), "runtime.db", 3, 3);
-    let out = run(ws.path(), &[]);
-    assert_eq!(
-        hits(&out, &rel, "schema-create-changed-without-step").len(),
-        1,
-        "{out}"
-    );
-    assert!(hits(&out, &rel, "schema-dump-missing").is_empty(), "{out}");
+    saman::entry(|b| {
+        let ws = fixture(b);
+        // the steps start at 2 and the dump of the schema they start from (2) was never frozen
+        let rel = chain(
+            b,
+            ws.path(),
+            "unfrozen",
+            "runtime.db",
+            "2",
+            "&[Step { to: 3, up: Up::Sql(\"x\"), foreign_keys_off: false }]",
+        );
+        dump(b, ws.path(), "runtime.db", 3, 3);
+        let out = run(b, ws.path(), &[]);
+        assert_eq!(
+            hits(&out, &rel, "schema-create-changed-without-step").len(),
+            1,
+            "{out}"
+        );
+        assert!(hits(&out, &rel, "schema-dump-missing").is_empty(), "{out}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn store_map_schema_column_is_generated() {
-    let ws = fixture();
-    dump(ws.path(), "runtime.db", 7, 7);
-    run(ws.path(), &["--write"]);
-    let page = eitri::fs::read_to_string(ws.path().join("docs/develop/store-map.md")).unwrap();
-    assert!(
-        page.contains("| `jobs` | `owner` | source | `runtime.db` | 7 | `job` |"),
-        "the column is the code's target, read from the dumps: {page}"
-    );
+    saman::entry(|b| {
+        let ws = fixture(b);
+        dump(b, ws.path(), "runtime.db", 7, 7);
+        run(b, ws.path(), &["--write"]);
+        let page =
+            eitri::fs::read_to_string(b, ws.path().join("docs/develop/store-map.md")).unwrap();
+        assert!(
+            page.contains("| `jobs` | `owner` | source | `runtime.db` | 7 | `job` |"),
+            "the column is the code's target, read from the dumps: {page}"
+        );
+    })
+    .unwrap();
 }

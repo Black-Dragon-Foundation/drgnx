@@ -131,11 +131,17 @@ fn system_program() -> PathBuf {
     fs::canonicalize("/usr/bin/env").unwrap()
 }
 
-fn prep(sb: &Sandbox, spec: ValidSpec, cmd: &[&str]) -> Result<Prepared, Refusal> {
-    prep_with(sb, spec, cmd, None)
+fn prep(
+    b: &saman::Blocking,
+    sb: &Sandbox,
+    spec: ValidSpec,
+    cmd: &[&str],
+) -> Result<Prepared, Refusal> {
+    prep_with(b, sb, spec, cmd, None)
 }
 
 fn prep_with(
+    b: &saman::Blocking,
     sb: &Sandbox,
     spec: ValidSpec,
     cmd: &[&str],
@@ -143,7 +149,7 @@ fn prep_with(
 ) -> Result<Prepared, Refusal> {
     let cmd = cmd.iter().map(|s| s.to_string()).collect();
     #[cfg(feature = "test-hooks")]
-    return sb.prepare(spec, cmd, hub, TestHooks::default());
+    return sb.prepare(b, spec, cmd, hub, TestHooks::default());
     #[cfg(not(feature = "test-hooks"))]
     sb.prepare(spec, cmd, hub)
 }
@@ -205,178 +211,198 @@ fn status_connected(p: &Prepared) {
 
 #[test]
 fn none_refuses() {
-    let fx = Fx::new();
-    let sb = fx.sandbox(BackendKind::None);
-    assert_eq!(sb.target(), None);
-    for t in [Target::LinuxBwrap, Target::LinuxReduced] {
-        let r = prep(&sb, fx.spec(t), &["/bin/true"]).unwrap_err();
-        assert_eq!(r.rule, Rule::Setup, "{}", r.message);
-        assert!(r.message.contains("no sandbox backend"), "{}", r.message);
-    }
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let sb = fx.sandbox(BackendKind::None);
+        assert_eq!(sb.target(), None);
+        for t in [Target::LinuxBwrap, Target::LinuxReduced] {
+            let r = prep(b, &sb, fx.spec(t), &["/bin/true"]).unwrap_err();
+            assert_eq!(r.rule, Rule::Setup, "{}", r.message);
+            assert!(r.message.contains("no sandbox backend"), "{}", r.message);
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn bwrap_invocation_has_spec_status_and_binds_at_3_4_6() {
-    let fx = Fx::new();
-    let sb = fx.sandbox(BackendKind::Bwrap);
-    let p = prep(
-        &sb,
-        fx.spec(Target::LinuxBwrap),
-        &["/bin/sh", "-c", "exit 0"],
-    )
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let sb = fx.sandbox(BackendKind::Bwrap);
+        let p = prep(
+            b,
+            &sb,
+            fx.spec(Target::LinuxBwrap),
+            &["/bin/sh", "-c", "exit 0"],
+        )
+        .unwrap();
+        let inv = &p.invocation;
+        assert_eq!(inv.program, system_program(), "bwrap's path");
+        assert!(inv.env.is_empty() && inv.cwd.is_none() && !inv.new_session);
+        // 3 = the spec, 4 = the status pipe, (5 = the browser's, unused here,) then the binds from 6 in argv order:
+        // read, write, run, the helper.
+        assert_eq!(targets(inv), with_host_resolver(vec![3, 4, 6, 7, 8, 9]));
+        let args = strings(&inv.args);
+        let helper_at = args
+            .windows(3)
+            .position(|w| w[0] == "--ro-bind-fd" && w[2] == HELPER_INSIDE)
+            .expect("the helper is bound");
+        assert_eq!(
+            args[helper_at + 1],
+            (9 + host_resolver()).to_string(),
+            "the helper's fd is the last"
+        );
+        let tail: Vec<&str> = args[args.len() - 9..args.len() - 1]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                "--",
+                HELPER_INSIDE,
+                "sandbox-inner",
+                "--spec-fd",
+                "3",
+                "--",
+                "/bin/sh",
+                "-c"
+            ]
+        );
+        assert_eq!(args.last().unwrap(), "exit 0");
+        assert!(!args.iter().any(|a| a.contains("PATH=")), "no env in argv");
+        // The inner spec: the full tier's plan, the spec's env, the relay run as the helper inside.
+        let inner = inner_spec(inv);
+        assert_eq!(inner.landlock.tier, Tier::Full);
+        assert!(!inner.new_session);
+        assert_eq!(inner.env, vec![("PATH".to_owned(), "/usr/bin".to_owned())]);
+        assert_eq!(
+            inner.relay.unwrap().argv,
+            [
+                HELPER_INSIDE,
+                "relay",
+                "--ready-fd",
+                "3",
+                "3128=/run/drgnx/proxy.sock"
+            ]
+        );
+        status_connected(&p);
+        assert!(p.layers.is_none());
+        assert!(!p.browser && inner.browser.is_none());
+    })
     .unwrap();
-    let inv = &p.invocation;
-    assert_eq!(inv.program, system_program(), "bwrap's path");
-    assert!(inv.env.is_empty() && inv.cwd.is_none() && !inv.new_session);
-    // 3 = the spec, 4 = the status pipe, (5 = the browser's, unused here,) then the binds from 6 in argv order:
-    // read, write, run, the helper.
-    assert_eq!(targets(inv), with_host_resolver(vec![3, 4, 6, 7, 8, 9]));
-    let args = strings(&inv.args);
-    let helper_at = args
-        .windows(3)
-        .position(|w| w[0] == "--ro-bind-fd" && w[2] == HELPER_INSIDE)
-        .expect("the helper is bound");
-    assert_eq!(
-        args[helper_at + 1],
-        (9 + host_resolver()).to_string(),
-        "the helper's fd is the last"
-    );
-    let tail: Vec<&str> = args[args.len() - 9..args.len() - 1]
-        .iter()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        tail,
-        [
-            "--",
-            HELPER_INSIDE,
-            "sandbox-inner",
-            "--spec-fd",
-            "3",
-            "--",
-            "/bin/sh",
-            "-c"
-        ]
-    );
-    assert_eq!(args.last().unwrap(), "exit 0");
-    assert!(!args.iter().any(|a| a.contains("PATH=")), "no env in argv");
-    // The inner spec: the full tier's plan, the spec's env, the relay run as the helper inside.
-    let inner = inner_spec(inv);
-    assert_eq!(inner.landlock.tier, Tier::Full);
-    assert!(!inner.new_session);
-    assert_eq!(inner.env, vec![("PATH".to_owned(), "/usr/bin".to_owned())]);
-    assert_eq!(
-        inner.relay.unwrap().argv,
-        [
-            HELPER_INSIDE,
-            "relay",
-            "--ready-fd",
-            "3",
-            "3128=/run/drgnx/proxy.sock"
-        ]
-    );
-    status_connected(&p);
-    assert!(p.layers.is_none());
-    assert!(!p.browser && inner.browser.is_none());
 }
 
 /// With the browser: the hub's end at 5 (the very socket passed), the binds from 6, the inner spec's browser plan
 /// naming fd 5, and `Prepared::browser` set so the status is read with the browser required.
 #[test]
 fn browser_fd_is_5_and_binds_start_at_6() {
-    use std::os::fd::AsFd;
-    let fx = Fx::new();
-    let sb = fx.sandbox(BackendKind::Bwrap);
-    let (ours, theirs) = hub_end();
-    let id = rustix::fs::fstat(theirs.as_fd()).unwrap().st_ino;
-    let p = prep_with(
-        &sb,
-        fx.browser_spec(Target::LinuxBwrap),
-        &["/bin/true"],
-        Some(theirs),
-    )
+    saman::entry(|b2| {
+        use std::os::fd::AsFd;
+        let fx = Fx::new();
+        let sb = fx.sandbox(BackendKind::Bwrap);
+        let (ours, theirs) = hub_end();
+        let id = rustix::fs::fstat(theirs.as_fd()).unwrap().st_ino;
+        let p = prep_with(
+            b2,
+            &sb,
+            fx.browser_spec(Target::LinuxBwrap),
+            &["/bin/true"],
+            Some(theirs),
+        )
+        .unwrap();
+        let inv = &p.invocation;
+        assert_eq!(targets(inv), with_host_resolver(vec![3, 4, 5, 6, 7, 8, 9]));
+        assert_eq!(rustix::fs::fstat(fd_at(inv, 5)).unwrap().st_ino, id);
+        let args = strings(&inv.args);
+        assert!(
+            args.windows(2)
+                .all(|w| !(w[0].ends_with("bind-fd") && w[1] == "5"))
+        );
+        assert!(p.browser);
+        let inner = inner_spec(inv);
+        let b = inner.browser.expect("the browser plan");
+        assert_eq!(inner.version, crate::inner::VERSION);
+        assert_eq!(b.hub_fd, 5);
+        assert_eq!(&b.argv[..2], [HELPER_INSIDE, "browser-host"]);
+        assert_eq!(b.landlock.min_abi, 9);
+        // The other end is still ours: what the host would write reaches it.
+        rustix::io::write(fd_at(inv, 5), b"x").unwrap();
+        let mut buf = [0u8; 1];
+        assert_eq!(rustix::io::read(&ours, &mut buf).unwrap(), 1);
+    })
     .unwrap();
-    let inv = &p.invocation;
-    assert_eq!(targets(inv), with_host_resolver(vec![3, 4, 5, 6, 7, 8, 9]));
-    assert_eq!(rustix::fs::fstat(fd_at(inv, 5)).unwrap().st_ino, id);
-    let args = strings(&inv.args);
-    assert!(
-        args.windows(2)
-            .all(|w| !(w[0].ends_with("bind-fd") && w[1] == "5"))
-    );
-    assert!(p.browser);
-    let inner = inner_spec(inv);
-    let b = inner.browser.expect("the browser plan");
-    assert_eq!(inner.version, crate::inner::VERSION);
-    assert_eq!(b.hub_fd, 5);
-    assert_eq!(&b.argv[..2], [HELPER_INSIDE, "browser-host"]);
-    assert_eq!(b.landlock.min_abi, 9);
-    // The other end is still ours: what the host would write reaches it.
-    rustix::io::write(fd_at(inv, 5), b"x").unwrap();
-    let mut buf = [0u8; 1];
-    assert_eq!(rustix::io::read(&ours, &mut buf).unwrap(), 1);
 }
 
 /// A spec with the browser and no socketpair end, or an end and no browser, is `Malformed`; the reduced tier has no
 /// browser host yet.
 #[test]
 fn browser_without_fd_is_malformed() {
-    let fx = Fx::new();
-    let sb = fx.sandbox(BackendKind::Bwrap);
-    let r = prep(&sb, fx.browser_spec(Target::LinuxBwrap), &["/bin/true"]).unwrap_err();
-    assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-    let r = prep_with(
-        &sb,
-        fx.spec(Target::LinuxBwrap),
-        &["/bin/true"],
-        Some(hub_end().1),
-    )
-    .unwrap_err();
-    assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-    let red = fx.sandbox(BackendKind::Reduced);
-    let r = prep_with(
-        &red,
-        fx.browser_spec(Target::LinuxReduced),
-        &["/bin/true"],
-        Some(hub_end().1),
-    )
-    .unwrap_err();
-    assert_eq!(r.rule, Rule::Browser, "{}", r.message);
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let sb = fx.sandbox(BackendKind::Bwrap);
+        let r = prep(b, &sb, fx.browser_spec(Target::LinuxBwrap), &["/bin/true"]).unwrap_err();
+        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+        let r = prep_with(
+            b,
+            &sb,
+            fx.spec(Target::LinuxBwrap),
+            &["/bin/true"],
+            Some(hub_end().1),
+        )
+        .unwrap_err();
+        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+        let red = fx.sandbox(BackendKind::Reduced);
+        let r = prep_with(
+            b,
+            &red,
+            fx.browser_spec(Target::LinuxReduced),
+            &["/bin/true"],
+            Some(hub_end().1),
+        )
+        .unwrap_err();
+        assert_eq!(r.rule, Rule::Browser, "{}", r.message);
+    })
+    .unwrap();
 }
 
 #[test]
 fn reduced_invocation_runs_the_helper_directly() {
-    let fx = Fx::new();
-    let sb = fx.sandbox(BackendKind::Reduced);
-    let p = prep(
-        &sb,
-        fx.spec(Target::LinuxReduced),
-        &["/bin/sh", "-c", "exit 0"],
-    )
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let sb = fx.sandbox(BackendKind::Reduced);
+        let p = prep(
+            b,
+            &sb,
+            fx.spec(Target::LinuxReduced),
+            &["/bin/sh", "-c", "exit 0"],
+        )
+        .unwrap();
+        let inv = &p.invocation;
+        assert_eq!(inv.program, fx.p("bin/ratatoskr"));
+        assert_eq!(
+            strings(&inv.args),
+            [
+                "sandbox-inner",
+                "--spec-fd",
+                "3",
+                "--",
+                "/bin/sh",
+                "-c",
+                "exit 0"
+            ]
+        );
+        assert_eq!(targets(inv), [3, 4]);
+        assert!(inv.env.is_empty() && inv.cwd.is_none());
+        assert!(inv.new_session, "spawned with setsid (GL-T8-1)");
+        let inner = inner_spec(inv);
+        assert_eq!(inner.landlock.tier, Tier::Reduced);
+        assert!(inner.new_session);
+        let relay = inner.relay.unwrap().argv;
+        assert_eq!(relay[0], fx.p("bin/ratatoskr").to_str().unwrap());
+        status_connected(&p);
+    })
     .unwrap();
-    let inv = &p.invocation;
-    assert_eq!(inv.program, fx.p("bin/ratatoskr"));
-    assert_eq!(
-        strings(&inv.args),
-        [
-            "sandbox-inner",
-            "--spec-fd",
-            "3",
-            "--",
-            "/bin/sh",
-            "-c",
-            "exit 0"
-        ]
-    );
-    assert_eq!(targets(inv), [3, 4]);
-    assert!(inv.env.is_empty() && inv.cwd.is_none());
-    assert!(inv.new_session, "spawned with setsid (GL-T8-1)");
-    let inner = inner_spec(inv);
-    assert_eq!(inner.landlock.tier, Tier::Reduced);
-    assert!(inner.new_session);
-    let relay = inner.relay.unwrap().argv;
-    assert_eq!(relay[0], fx.p("bin/ratatoskr").to_str().unwrap());
-    status_connected(&p);
 }
 
 #[test]
@@ -416,92 +442,104 @@ fn full_never_falls_back_to_reduced() {
 /// that drops it), the read end sees EOF, never a hang (review S6).
 #[test]
 fn status_write_end_moves_into_the_spawn() {
-    use std::os::fd::AsRawFd;
-    let fx = Fx::new();
-    for (kind, target) in [
-        (BackendKind::Bwrap, Target::LinuxBwrap),
-        (BackendKind::Reduced, Target::LinuxReduced),
-    ] {
-        let p = prep(&fx.sandbox(kind), fx.spec(target), &["/bin/true"]).unwrap();
-        let Prepared {
-            invocation, status, ..
-        } = p;
-        let status = status.unwrap();
-        drop(invocation);
-        // Another test's child (forked by a thread of this process, before its exec or until it exits) holds a copy
-        // of every fd, close-on-exec or not: wait for EOF first. A copy the invocation kept never closes, so the
-        // read below still finds the pipe open (ci/ci-gate run 39648804545; 15 of 40 local runs before this wait).
-        let mut pfd = libc::pollfd {
-            fd: status.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one pollfd naming a live fd this test owns.
-        unsafe { libc::poll(&mut pfd, 1, 10_000) };
-        rustix::fs::fcntl_setfl(&status, rustix::fs::OFlags::NONBLOCK).unwrap();
-        let mut b = [0u8; 1];
-        assert_eq!(
-            rustix::io::read(&status, &mut b),
-            Ok(0),
-            "{kind:?}: a copy of the write end is still open"
-        );
-    }
+    saman::entry(|b2| {
+        use std::os::fd::AsRawFd;
+        let fx = Fx::new();
+        for (kind, target) in [
+            (BackendKind::Bwrap, Target::LinuxBwrap),
+            (BackendKind::Reduced, Target::LinuxReduced),
+        ] {
+            let p = prep(b2, &fx.sandbox(kind), fx.spec(target), &["/bin/true"]).unwrap();
+            let Prepared {
+                invocation, status, ..
+            } = p;
+            let status = status.unwrap();
+            drop(invocation);
+            // Another test's child (forked by a thread of this process, before its exec or until it exits) holds a copy
+            // of every fd, close-on-exec or not: wait for EOF first. A copy the invocation kept never closes, so the
+            // read below still finds the pipe open (ci/ci-gate run 39648804545; 15 of 40 local runs before this wait).
+            let mut pfd = libc::pollfd {
+                fd: status.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one pollfd naming a live fd this test owns.
+            unsafe { libc::poll(&mut pfd, 1, 10_000) };
+            rustix::fs::fcntl_setfl(&status, rustix::fs::OFlags::NONBLOCK).unwrap();
+            let mut b = [0u8; 1];
+            assert_eq!(
+                rustix::io::read(&status, &mut b),
+                Ok(0),
+                "{kind:?}: a copy of the write end is still open"
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_spec_for_another_target_or_no_command_is_refused() {
-    let fx = Fx::new();
-    let r = prep(
-        &fx.sandbox(BackendKind::Reduced),
-        fx.spec(Target::LinuxBwrap),
-        &["/bin/true"],
-    )
-    .unwrap_err();
-    assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-    let r = prep(
-        &fx.sandbox(BackendKind::Bwrap),
-        fx.spec(Target::LinuxReduced),
-        &["/bin/true"],
-    )
-    .unwrap_err();
-    assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-    for cmd in [&[][..], &[""]] {
+    saman::entry(|b| {
+        let fx = Fx::new();
         let r = prep(
+            b,
             &fx.sandbox(BackendKind::Reduced),
-            fx.spec(Target::LinuxReduced),
-            cmd,
+            fx.spec(Target::LinuxBwrap),
+            &["/bin/true"],
         )
         .unwrap_err();
-        assert_eq!(r.rule, Rule::Malformed, "{cmd:?}");
-    }
+        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+        let r = prep(
+            b,
+            &fx.sandbox(BackendKind::Bwrap),
+            fx.spec(Target::LinuxReduced),
+            &["/bin/true"],
+        )
+        .unwrap_err();
+        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+        for cmd in [&[][..], &[""]] {
+            let r = prep(
+                b,
+                &fx.sandbox(BackendKind::Reduced),
+                fx.spec(Target::LinuxReduced),
+                cmd,
+            )
+            .unwrap_err();
+            assert_eq!(r.rule, Rule::Malformed, "{cmd:?}");
+        }
+    })
+    .unwrap();
 }
 
 /// Without a mount namespace nothing can be put over a file the reduced tier's Landlock grants: such a hide is
 /// refused, not silently left readable. A hide outside every granted root is unreachable anyway, and passes.
 #[test]
 fn reduced_cannot_hide_inside_a_granted_root() {
-    let fx = Fx::new();
-    let sb = fx.sandbox(BackendKind::Reduced);
-    let with_hide = |h: PathBuf| {
-        let mut s = fx.spec(Target::LinuxReduced).spec().clone();
-        s.hide = vec![h];
-        ValidSpec::assume_valid(s, Target::LinuxReduced)
-    };
-    let r = prep(&sb, with_hide(fx.p("w/.env")), &["/bin/true"]).unwrap_err();
-    assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-    assert!(r.message.contains("cannot be hidden"), "{}", r.message);
-    assert_eq!(r.path, Some(fx.p("w/.env")));
-    prep(&sb, with_hide(fx.p("elsewhere/x")), &["/bin/true"]).expect("unreachable anyway");
-    // The full tier hides it with a mount.
-    let mut s = fx.spec(Target::LinuxBwrap).spec().clone();
-    s.hide = vec![fx.p("w/.env")];
-    let spec = ValidSpec::assume_valid(s, Target::LinuxBwrap);
-    let p = prep(&fx.sandbox(BackendKind::Bwrap), spec, &["/bin/true"]).unwrap();
-    let args = strings(&p.invocation.args);
-    assert!(
-        args.windows(3)
-            .any(|w| w == ["--ro-bind", "/dev/null", fx.p("w/.env").to_str().unwrap()])
-    );
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let sb = fx.sandbox(BackendKind::Reduced);
+        let with_hide = |h: PathBuf| {
+            let mut s = fx.spec(Target::LinuxReduced).spec().clone();
+            s.hide = vec![h];
+            ValidSpec::assume_valid(s, Target::LinuxReduced)
+        };
+        let r = prep(b, &sb, with_hide(fx.p("w/.env")), &["/bin/true"]).unwrap_err();
+        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+        assert!(r.message.contains("cannot be hidden"), "{}", r.message);
+        assert_eq!(r.path, Some(fx.p("w/.env")));
+        prep(b, &sb, with_hide(fx.p("elsewhere/x")), &["/bin/true"]).expect("unreachable anyway");
+        // The full tier hides it with a mount.
+        let mut s = fx.spec(Target::LinuxBwrap).spec().clone();
+        s.hide = vec![fx.p("w/.env")];
+        let spec = ValidSpec::assume_valid(s, Target::LinuxBwrap);
+        let p = prep(b, &fx.sandbox(BackendKind::Bwrap), spec, &["/bin/true"]).unwrap();
+        let args = strings(&p.invocation.args);
+        assert!(
+            args.windows(3)
+                .any(|w| w == ["--ro-bind", "/dev/null", fx.p("w/.env").to_str().unwrap()])
+        );
+    })
+    .unwrap();
 }
 
 /// Task 9's hand-off: Seatbelt's run maps to an invocation with no fds and no status line, and its layers are known
@@ -571,43 +609,48 @@ fn relay_ports_per_tier() {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn test_hooks_reach_the_inner_spec() {
-    let fx = Fx::new();
-    let hooks = TestHooks {
-        landlock_omit: vec![fx.p("w")],
-        abi_cap: Some(8),
-        browser_argv: vec![],
-    };
-    for (kind, target) in [
-        (BackendKind::Bwrap, Target::LinuxBwrap),
-        (BackendKind::Reduced, Target::LinuxReduced),
-    ] {
+    saman::entry(|b2| {
+        let fx = Fx::new();
+        let hooks = TestHooks {
+            landlock_omit: vec![fx.p("w")],
+            abi_cap: Some(8),
+            browser_argv: vec![],
+        };
+        for (kind, target) in [
+            (BackendKind::Bwrap, Target::LinuxBwrap),
+            (BackendKind::Reduced, Target::LinuxReduced),
+        ] {
+            let p = fx
+                .sandbox(kind)
+                .prepare(
+                    b2,
+                    fx.spec(target),
+                    vec!["/bin/true".into()],
+                    None,
+                    hooks.clone(),
+                )
+                .unwrap();
+            let inner = inner_spec(&p.invocation);
+            assert_eq!(inner.landlock_omit, hooks.landlock_omit, "{kind:?}");
+            assert_eq!(inner.abi_cap, Some(8), "{kind:?}");
+        }
+        // The browser host's argv in place of the plan's (the escape probe); the rest of the plan stays.
+        let probe = vec!["/opt/probe".to_string(), "--as-browser".into()];
         let p = fx
-            .sandbox(kind)
+            .sandbox(BackendKind::Bwrap)
             .prepare(
-                fx.spec(target),
+                b2,
+                fx.browser_spec(Target::LinuxBwrap),
                 vec!["/bin/true".into()],
-                None,
-                hooks.clone(),
+                Some(hub_end().1),
+                TestHooks {
+                    browser_argv: probe.clone(),
+                    ..hooks
+                },
             )
             .unwrap();
-        let inner = inner_spec(&p.invocation);
-        assert_eq!(inner.landlock_omit, hooks.landlock_omit, "{kind:?}");
-        assert_eq!(inner.abi_cap, Some(8), "{kind:?}");
-    }
-    // The browser host's argv in place of the plan's (the escape probe); the rest of the plan stays.
-    let probe = vec!["/opt/probe".to_string(), "--as-browser".into()];
-    let p = fx
-        .sandbox(BackendKind::Bwrap)
-        .prepare(
-            fx.browser_spec(Target::LinuxBwrap),
-            vec!["/bin/true".into()],
-            Some(hub_end().1),
-            TestHooks {
-                browser_argv: probe.clone(),
-                ..hooks
-            },
-        )
-        .unwrap();
-    let b = inner_spec(&p.invocation).browser.expect("the browser plan");
-    assert_eq!((b.argv, b.hub_fd, b.landlock.min_abi), (probe, 5, 9));
+        let b = inner_spec(&p.invocation).browser.expect("the browser plan");
+        assert_eq!((b.argv, b.hub_fd, b.landlock.min_abi), (probe, 5, 9));
+    })
+    .unwrap();
 }

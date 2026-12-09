@@ -312,7 +312,7 @@ mod tests {
             let ports: Vec<u16> = (0..n).map(|_| free_port()).collect();
             let (mut r, w) = std::io::pipe().unwrap();
             let h = saman::spawn("relay", run(make(&ports), Some(OwnedFd::from(w))));
-            let line = saman::spawn_blocking("read-ready", move || {
+            let line = saman::spawn_blocking("read-ready", move |_b| {
                 let mut s = String::new();
                 r.read_to_string(&mut s).unwrap();
                 s
@@ -548,7 +548,7 @@ mod tests {
             let tl = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = tl.local_addr().unwrap();
             // the client: its head, then 32 MiB without reading (more than both sockets' buffers), then its answer
-            let client = saman::spawn_thread("flooding-client", move || {
+            let client = saman::spawn_thread("flooding-client", move |_b| {
                 let mut c = std::net::TcpStream::connect(addr).unwrap();
                 c.write_all(b"HEAD\n").unwrap();
                 let sent = c.write_all(&vec![b'x'; 32 << 20]).map_err(|e| e.kind());
@@ -566,7 +566,7 @@ mod tests {
             let (head_tx, head_rx) = tokio::sync::oneshot::channel();
             let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
             let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
-            let srv = saman::spawn_thread("closing-server", move || {
+            let srv = saman::spawn_thread("closing-server", move |_b| {
                 let mut head = [0u8; 5];
                 server.read_exact(&mut head).unwrap();
                 head_tx.send(()).unwrap();
@@ -611,52 +611,57 @@ mod tests {
     /// it does not start either.
     #[test]
     fn refuses_a_parent_it_was_not_given() {
-        let exe = std::env::current_exe().unwrap();
-        let port = free_port();
-        let pair = format!("{port}=/nonexistent/s.sock");
-        let run = |args: String| {
-            draugr::run(
-                draugr::Spec {
-                    program: exe.clone(),
-                    args: ["--exact", "net::relay::tests::child_entry", "--nocapture"]
-                        .map(OsString::from)
-                        .into_iter()
-                        .chain([OsString::from("--test-threads=1")])
-                        .collect(),
-                    env: draugr::env::build(
-                        &["PATH", "TMPDIR", "RUST_BACKTRACE"],
-                        &[],
-                        &[("GLEIPNIR_RELAY_CHILD", std::ffi::OsStr::new(&args))],
-                    ),
-                    cwd: None,
-                    stdin_null: true,
-                    pass_fds: Vec::new(),
-                    new_session: false,
-                },
-                Duration::from_secs(60),
-            )
-            .unwrap()
-        };
-        // The child's parent is this process; ours is someone else.
-        let out = run(format!(
-            "{pair} --parent-pid {}",
-            std::os::unix::process::parent_id()
-        ));
-        assert_eq!(out.status.code(), Some(1), "{}", out.stderr_text());
-        // "it has gone" is `adopt_parent`'s refusal, which `main` returns before it binds anything. (No connect to the
-        // port here: the child has exited, so nothing it bound could still listen, and another test of this process
-        // may hold that free port: ci/ci-gate, 1 of 60 local runs.)
-        assert!(out.stderr_text().contains("it has gone"));
-        let out = run(pair);
-        assert_eq!(out.status.code(), Some(2), "no --parent-pid: usage");
-        let parse = |a: &[&str]| parse_args(a.iter().map(OsString::from)).map(|a| a.pairs.len());
-        assert_eq!(parse(&["--parent-pid", "5", "1=/a"]), Ok(1), "the control");
-        assert!(parse(&["--parent-pid", "0", "1=/a"]).is_err());
-        assert!(parse(&["--parent-pid", "5"]).is_err(), "no pair");
-        assert!(
-            parse(&["--ready-fd", "-1", "--parent-pid", "5", "1=/a"]).is_err(),
-            "a negative fd is refused"
-        );
+        saman::entry(|b| {
+            let exe = std::env::current_exe().unwrap();
+            let port = free_port();
+            let pair = format!("{port}=/nonexistent/s.sock");
+            let run = |args: String| {
+                draugr::run(
+                    b,
+                    draugr::Spec {
+                        program: exe.clone(),
+                        args: ["--exact", "net::relay::tests::child_entry", "--nocapture"]
+                            .map(OsString::from)
+                            .into_iter()
+                            .chain([OsString::from("--test-threads=1")])
+                            .collect(),
+                        env: draugr::env::build(
+                            &["PATH", "TMPDIR", "RUST_BACKTRACE"],
+                            &[],
+                            &[("GLEIPNIR_RELAY_CHILD", std::ffi::OsStr::new(&args))],
+                        ),
+                        cwd: None,
+                        stdin_null: true,
+                        pass_fds: Vec::new(),
+                        new_session: false,
+                    },
+                    Duration::from_secs(60),
+                )
+                .unwrap()
+            };
+            // The child's parent is this process; ours is someone else.
+            let out = run(format!(
+                "{pair} --parent-pid {}",
+                std::os::unix::process::parent_id()
+            ));
+            assert_eq!(out.status.code(), Some(1), "{}", out.stderr_text());
+            // "it has gone" is `adopt_parent`'s refusal, which `main` returns before it binds anything. (No connect to the
+            // port here: the child has exited, so nothing it bound could still listen, and another test of this process
+            // may hold that free port: ci/ci-gate, 1 of 60 local runs.)
+            assert!(out.stderr_text().contains("it has gone"));
+            let out = run(pair);
+            assert_eq!(out.status.code(), Some(2), "no --parent-pid: usage");
+            let parse =
+                |a: &[&str]| parse_args(a.iter().map(OsString::from)).map(|a| a.pairs.len());
+            assert_eq!(parse(&["--parent-pid", "5", "1=/a"]), Ok(1), "the control");
+            assert!(parse(&["--parent-pid", "0", "1=/a"]).is_err());
+            assert!(parse(&["--parent-pid", "5"]).is_err(), "no pair");
+            assert!(
+                parse(&["--ready-fd", "-1", "--parent-pid", "5", "1=/a"]).is_err(),
+                "a negative fd is refused"
+            );
+        })
+        .unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))] // only the /proc liveness probe below uses it

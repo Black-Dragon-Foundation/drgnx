@@ -159,13 +159,13 @@ const FAILURE_LOG_LINES: usize = 60;
 /// What the hub's threads are doing (state letter, kernel wait channel, name) and the machine's load, for a failure
 /// that names a silent hub: an expect that sees nothing within its real time is either a hub that waits on something
 /// or a machine too busy to run it, and these lines tell which.  Best effort: nothing where `/proc` is not there.
-fn proc_waits(pid: u32) -> String {
+fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
     let mut out = String::new();
-    if let Ok(load) = eitri::fs::read_sys_to_string("/proc", "/proc/loadavg") {
+    if let Ok(load) = eitri::fs::read_sys_to_string(b, "/proc", "/proc/loadavg") {
         out.push_str(&format!("load average: {}\n", load.trim()));
     }
     let read = |p: String| {
-        eitri::fs::read_sys_to_string("/proc", p)
+        eitri::fs::read_sys_to_string(b, "/proc", p)
             .unwrap_or_default()
             .trim()
             .to_owned()
@@ -208,7 +208,7 @@ impl Runner<'_> {
     }
 
     /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure.
-    fn failure_notes(&self, timing: &[String]) -> String {
+    fn failure_notes(&self, b: &saman::Blocking, timing: &[String]) -> String {
         let mut notes = format!(
             "\nthe steps (from the scenario's start):\n{}",
             timing.join("\n")
@@ -233,7 +233,7 @@ impl Runner<'_> {
             let err = root
                 .as_ref()
                 .map(|r| r.path().join(format!("spawn-conn-{name}.err")))
-                .and_then(|p| eitri::fs::read_to_string(&p).ok())
+                .and_then(|p| eitri::fs::read_to_string(b, &p).ok())
                 .unwrap_or_default();
             let lines: Vec<&str> = err.lines().collect();
             let from = lines.len().saturating_sub(FAILURE_LOG_LINES);
@@ -387,14 +387,14 @@ fn signal_number(name: &str) -> R<i32> {
 }
 
 /// A process's start time as the system prints it (to tell a pid reused later from the process captured).
-pub fn start_time(pid: u32) -> Option<String> {
-    if let Ok(stat) = eitri::fs::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
+pub fn start_time(b: &saman::Blocking, pid: u32) -> Option<String> {
+    if let Ok(stat) = eitri::fs::read_sys_to_string(b, "/proc", format!("/proc/{pid}/stat")) {
         let after = stat.rsplit_once(')')?.1;
         return after.split_whitespace().nth(19).map(str::to_string);
     }
     let out = Command::new("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .output()
+        .output(b)
         .ok()?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!t.is_empty()).then_some(t)
@@ -439,7 +439,7 @@ fn query_rows(db: &urdr::Connection, sql: &str) -> urdr::Result<Value> {
 }
 
 /// PATH given to (UID, GID): root does it itself, anyone else through passwordless `$SUDO -n chown`.
-fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
+fn chown(b: &saman::Blocking, path: &str, (uid, gid): (u32, u32)) -> R {
     if unsafe { libc::geteuid() } == 0 {
         return std::os::unix::fs::chown(path, Some(uid), Some(gid))
             .map_err(|e| format!("chown {path}: {e}"));
@@ -447,7 +447,7 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
     let sudo = std::env::var("SUDO").unwrap_or_else(|_| "sudo".into());
     let ok = Command::new(&sudo)
         .args(["-n", "chown", &format!("{uid}:{gid}"), path])
-        .status()
+        .status(b)
         .is_ok_and(|s| s.success());
     if ok {
         Ok(())
@@ -456,15 +456,15 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
     }
 }
 
-fn is_zombie(pid: u32) -> bool {
-    if let Ok(stat) = eitri::fs::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
+fn is_zombie(b: &saman::Blocking, pid: u32) -> bool {
+    if let Ok(stat) = eitri::fs::read_sys_to_string(b, "/proc", format!("/proc/{pid}/stat")) {
         return stat
             .rsplit_once(')')
             .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'));
     }
     Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
+        .output(b)
         .is_ok_and(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .trim_start()
@@ -544,7 +544,7 @@ fn proc_strings(_pid: u32, _environ: bool) -> R<Vec<String>> {
 /// non-dumpable process looks like from outside (`PR_SET_DUMPABLE 0`).  Where the harness has the capability (root on
 /// a CI host), which sees through it, `cat` reads under `setpriv` without it, as `run`'s `drop_ptrace` does.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn environ_refused(pid: u32) -> R {
+fn environ_refused(b: &saman::Blocking, pid: u32) -> R {
     let path = format!("/proc/{pid}/environ");
     let read = if crate::scenario::ptrace_effective() {
         let out = Command::new("setpriv")
@@ -555,7 +555,7 @@ fn environ_refused(pid: u32) -> R {
                 "cat",
                 &path,
             ])
-            .output()
+            .output(b)
             .map_err(|e| format!("cannot run setpriv: {e}"))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if out.status.success() {
@@ -806,9 +806,9 @@ impl Runner<'_> {
         Ok(PathBuf::from(self.text(idx, step, key)?))
     }
 
-    fn rename(&mut self, step: &Step) -> R {
+    fn rename(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let (from, to) = (self.path_of(step, "from")?, self.path_of(step, "to")?);
-        eitri::fs::rename(&from, &to)
+        eitri::fs::rename(b, &from, &to)
             .map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))
     }
 
@@ -1059,6 +1059,7 @@ impl Runner<'_> {
     /// Run the program with ARGS in ROOT, COPIES at once, and wait for all (30 s): each one's exit code and output.
     fn run_copies(
         &mut self,
+        b: &saman::Blocking,
         bin: &Path,
         args: &[String],
         env: &BTreeMap<String, String>,
@@ -1107,8 +1108,8 @@ impl Runner<'_> {
             };
             done.push((
                 status.code(),
-                eitri::fs::read_to_string(&out_path).unwrap_or_default(),
-                eitri::fs::read_to_string(&err_path).unwrap_or_default(),
+                eitri::fs::read_to_string(b, &out_path).unwrap_or_default(),
+                eitri::fs::read_to_string(b, &err_path).unwrap_or_default(),
             ));
         }
         Ok(done)
@@ -1339,6 +1340,7 @@ impl Runner<'_> {
 
     /// The v1 hello macro: read the challenge, send `hello` with the proof, check the class and (for a valid proof) the hub's proof.
     fn do_hello(
+        b: &saman::Blocking,
         conn: &mut Conn,
         cap_file: &Path,
         spec: &HelloSpec,
@@ -1347,7 +1349,7 @@ impl Runner<'_> {
     ) -> R {
         let hub_nonce = conn.challenge(Duration::from_secs(5))?;
         let client_nonce = random_hex(16);
-        let cap = eitri::fs::read_to_string(cap_file)
+        let cap = eitri::fs::read_to_string(b, cap_file)
             .map(|t| t.trim().to_string())
             .unwrap_or_default();
         let id = conn.next_id;
@@ -1590,9 +1592,9 @@ impl Runner<'_> {
     /// `invalid-params` with a `path`: for `{}` one of the required keys, for the wrong type that key.  `hello`, which
     /// a connection says once, and a method whose classes leave out `user`, go on a fresh connection (no hello: the
     /// service class) each time.
-    fn bad_params(&mut self, step: &Step) -> R {
+    fn bad_params(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let file = self.text(None, step, "registry")?;
-        let text = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
         let reg: Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let methods = reg
             .get("methods")
@@ -1677,9 +1679,9 @@ impl Runner<'_> {
     /// table lists must not get `not-allowed`; any other must.  The hubs are the step's own (started with `args` and
     /// `env`): one for the table, and for each method of `last` (default `restart`, `shutdown`: a user call runs them)
     /// a fresh one per class, so the matrix never ends a hub it still tests.
-    fn class_matrix(&mut self, step: &Step) -> R {
+    fn class_matrix(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let file = self.text(None, step, "table")?;
-        let text = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
         let table: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let agent = str_of(&step.obj, "agent").map(str::to_string);
@@ -1885,7 +1887,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn file(&mut self, step: &Step) -> R {
+    fn file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let pattern = self.text(idx, step, "path")?;
         let want = step
@@ -1899,7 +1901,7 @@ impl Runner<'_> {
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for it
-            while !eitri::fs::read_to_string(glob_file(&pattern))
+            while !eitri::fs::read_to_string(b, glob_file(&pattern))
                 .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
             {
                 if Instant::now() > deadline {
@@ -1909,7 +1911,7 @@ impl Runner<'_> {
             }
             // "at_most" N: and no more than N times (a line logged once)
             if let Some(most) = step.obj.get("at_most").and_then(Value::as_u64) {
-                let n = eitri::fs::read_to_string(glob_file(&pattern))
+                let n = eitri::fs::read_to_string(b, glob_file(&pattern))
                     .map_or(0, |t| t.matches(text.as_str()).count());
                 if n > most as usize {
                     return Err(format!(
@@ -1930,7 +1932,7 @@ impl Runner<'_> {
         let meta = meta.map_err(|e| format!("{path}: {e}"))?;
         if step.obj.contains_key("lacks") {
             let text = self.text(idx, step, "lacks")?;
-            if eitri::fs::read_to_string(&path).is_ok_and(|t| t.contains(&text)) {
+            if eitri::fs::read_to_string(b, &path).is_ok_and(|t| t.contains(&text)) {
                 return Err(format!("{path} contains {text:?}"));
             }
         }
@@ -1959,7 +1961,7 @@ impl Runner<'_> {
         }
         if let Some(pattern) = step.obj.get("json") {
             let pattern = self.subst(idx, pattern, false);
-            let text = eitri::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            let text = eitri::fs::read_to_string(b, &path).map_err(|e| format!("{path}: {e}"))?;
             let got: Value =
                 serde_json::from_str(&text).map_err(|e| format!("{path} is not JSON: {e}"))?;
             matcher::matches(&pattern, &got, &mut self.caps).map_err(|e| format!("{path}: {e}"))?;
@@ -2024,7 +2026,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn write_file(&mut self, step: &Step) -> R {
+    fn write_file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(self.text(idx, step, "path")?);
         // "json" writes a JSON value (with `$repeat` expanded: a multi-megabyte answer without a multi-megabyte row)
@@ -2038,9 +2040,9 @@ impl Runner<'_> {
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
         // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
         let written = if path.exists() {
-            eitri::fs::write_in_place(&path, text)
+            eitri::fs::write_in_place(b, &path, text)
         } else {
-            eitri::fs::write(&path, text)
+            eitri::fs::write(b, &path, text)
         };
         written.map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(mode) = str_of(&step.obj, "mode") {
@@ -2331,7 +2333,7 @@ impl Runner<'_> {
         crate::http::file_grep_absent(&paths, absent.as_bytes())
     }
 
-    fn sqlite(&mut self, step: &Step) -> R {
+    fn sqlite(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(self.text(idx, step, "path")?);
         if let Some(parent) = path.parent() {
@@ -2341,7 +2343,7 @@ impl Runner<'_> {
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
         if step.obj.contains_key("sql_file") {
             let file = self.text(idx, step, "sql_file")?;
-            let sql = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+            let sql = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
             urdr::run_script(&db, &sql).map_err(|e| format!("{file}: {e}"))?;
         }
         for sql in self.strings(idx, step, "sql")? {
@@ -2513,7 +2515,7 @@ impl Runner<'_> {
 
     /// `capture_file`: read a JSON file (waiting up to `within_ms`, 5000, for it to exist and parse) and capture the
     /// value at `json_path` (dot-separated keys and array indexes; absent or `$` is the whole file).
-    fn capture_file(&mut self, step: &Step) -> R {
+    fn capture_file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = self.text(idx, step, "path")?;
         let name = str_of(&step.obj, "capture")
@@ -2522,7 +2524,7 @@ impl Runner<'_> {
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
         let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
         loop {
-            let got = eitri::fs::read_to_string(&path)
+            let got = eitri::fs::read_to_string(b, &path)
                 .map_err(|e| format!("{path}: {e}"))
                 .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| format!("{path}: {e}")))
                 .and_then(|v| {

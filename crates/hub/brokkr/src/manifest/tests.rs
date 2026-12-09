@@ -383,73 +383,82 @@ fn install(root: &std::path::Path, dir: &str, manifest: &Value, wasm: &[u8]) {
 
 #[test]
 fn scan_skips_a_link_out_of_root() {
-    let outside = tempfile::tempdir().unwrap();
-    install(outside.path(), "evil", &base(), b"\0asm");
-    let data = tempfile::tempdir().unwrap();
-    let root = data.path().join("plugins");
-    install(&root, "deny-rm", &base(), b"\0asm");
-    symlink(outside.path().join("evil"), root.join("evil")).unwrap();
-    symlink(outside.path().join("evil/plugin.wasm"), root.join("stray")).unwrap();
-    eitri::replace_file(&root.join("a-file"), b"x").unwrap();
+    saman::entry(|b| {
+        let outside = tempfile::tempdir().unwrap();
+        install(outside.path(), "evil", &base(), b"\0asm");
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("plugins");
+        install(&root, "deny-rm", &base(), b"\0asm");
+        symlink(outside.path().join("evil"), root.join("evil")).unwrap();
+        symlink(outside.path().join("evil/plugin.wasm"), root.join("stray")).unwrap();
+        eitri::replace_file(&root.join("a-file"), b"x").unwrap();
 
-    let found = scan(&root);
-    assert_eq!(found.len(), 1, "{found:?}");
-    let ok = found[0].as_ref().unwrap();
-    assert_eq!(ok.manifest.name.as_str(), "deny-rm");
-    assert_eq!(ok.dir, root.canonicalize().unwrap().join("deny-rm"));
-    let raw = bytes(&base());
-    assert_eq!(ok.hash, plugin_hash(&raw, b"\0asm"));
+        let found = scan(b, &root);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let ok = found[0].as_ref().unwrap();
+        assert_eq!(ok.manifest.name.as_str(), "deny-rm");
+        assert_eq!(ok.dir, root.canonicalize().unwrap().join("deny-rm"));
+        let raw = bytes(&base());
+        assert_eq!(ok.hash, plugin_hash(&raw, b"\0asm"));
+    })
+    .unwrap();
 }
 
 #[test]
 fn scan_reports_a_bad_manifest_by_name() {
-    let data = tempfile::tempdir().unwrap();
-    let root = data.path();
-    install(root, "deny-rm", &base(), b"\0asm");
-    let mut bad = base();
-    bad["hosts"] = json!(["*.example.com"]);
-    install(root, "bad", &bad, b"\0asm");
-    // a folder whose manifest names another plugin
-    install(root, "other", &base(), b"\0asm");
-    // no wasm, no manifest, a linked file inside the folder
-    fs::create_dir(root.join("empty")).unwrap();
-    let mut b = base();
-    b["name"] = json!("linked");
-    install(root, "linked", &b, b"\0asm");
-    fs::remove_file(root.join("linked/plugin.wasm")).unwrap();
-    symlink("/etc/hostname", root.join("linked/plugin.wasm")).unwrap();
+    saman::entry(|b2| {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path();
+        install(root, "deny-rm", &base(), b"\0asm");
+        let mut bad = base();
+        bad["hosts"] = json!(["*.example.com"]);
+        install(root, "bad", &bad, b"\0asm");
+        // a folder whose manifest names another plugin
+        install(root, "other", &base(), b"\0asm");
+        // no wasm, no manifest, a linked file inside the folder
+        fs::create_dir(root.join("empty")).unwrap();
+        let mut b = base();
+        b["name"] = json!("linked");
+        install(root, "linked", &b, b"\0asm");
+        fs::remove_file(root.join("linked/plugin.wasm")).unwrap();
+        symlink("/etc/hostname", root.join("linked/plugin.wasm")).unwrap();
 
-    let found = scan(root);
-    let mut names: Vec<(String, bool)> = found
-        .iter()
-        .map(|r| match r {
-            Ok(i) => (i.manifest.name.as_str().to_string(), true),
-            Err((n, _)) => (n.clone(), false),
-        })
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        [
-            ("bad".to_string(), false),
-            ("deny-rm".to_string(), true),
-            ("empty".to_string(), false),
-            ("linked".to_string(), false),
-            ("other".to_string(), false),
-        ]
-    );
-    let e = found
-        .iter()
-        .find_map(|r| match r {
-            Err((n, e)) if n == "bad" => Some(e),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(e.path, "hosts[0]");
+        let found = scan(b2, root);
+        let mut names: Vec<(String, bool)> = found
+            .iter()
+            .map(|r| match r {
+                Ok(i) => (i.manifest.name.as_str().to_string(), true),
+                Err((n, _)) => (n.clone(), false),
+            })
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                ("bad".to_string(), false),
+                ("deny-rm".to_string(), true),
+                ("empty".to_string(), false),
+                ("linked".to_string(), false),
+                ("other".to_string(), false),
+            ]
+        );
+        let e = found
+            .iter()
+            .find_map(|r| match r {
+                Err((n, e)) if n == "bad" => Some(e),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(e.path, "hosts[0]");
+    })
+    .unwrap();
 }
 
 #[test]
 fn scan_of_a_missing_root_is_empty() {
-    let data = tempfile::tempdir().unwrap();
-    assert!(scan(&data.path().join("nope")).is_empty());
+    saman::entry(|b| {
+        let data = tempfile::tempdir().unwrap();
+        assert!(scan(b, &data.path().join("nope")).is_empty());
+    })
+    .unwrap();
 }

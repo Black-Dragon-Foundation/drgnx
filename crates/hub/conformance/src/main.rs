@@ -86,10 +86,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 }
 
 /// Does the binary say `"test_hooks": true` in `version --json`?
-fn test_hooks(bin: &std::path::Path) -> bool {
+fn test_hooks(b: &saman::Blocking, bin: &std::path::Path) -> bool {
     Command::new(bin)
         .args(["version", "--json"])
-        .output()
+        .output(b)
         .ok()
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
         .is_some_and(|v| v["test_hooks"] == true)
@@ -97,13 +97,13 @@ fn test_hooks(bin: &std::path::Path) -> bool {
 
 /// Why a `real-sandbox` row cannot run against `bin`: a test-hooks hub starts its sessions unsandboxed, and a hub
 /// whose `sandbox check --json` does not say `ok` has no sandbox here.  `None`: it can.
-fn no_real_sandbox(bin: &std::path::Path) -> Option<String> {
+fn no_real_sandbox(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
     if test_hooks(bin) {
         return Some("the hub binary has test-hooks: its sessions start unsandboxed".into());
     }
     let out = Command::new(bin)
         .args(["sandbox", "check", "--json"])
-        .output();
+        .output(b);
     let check = out
         .ok()
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
@@ -118,13 +118,17 @@ fn no_real_sandbox(bin: &std::path::Path) -> Option<String> {
 }
 
 /// The JSON `bin ARGS` prints, run in a fresh root (nothing of `~` is read).
-fn hub_json(bin: &std::path::Path, args: &[&str]) -> Option<serde_json::Value> {
+fn hub_json(
+    b: &saman::Blocking,
+    bin: &std::path::Path,
+    args: &[&str],
+) -> Option<serde_json::Value> {
     let root = hub::Root::new().ok()?;
     let out = Command::new(bin)
         .args(args)
         .env_clear()
         .envs(root.base_env(vec![]))
-        .output()
+        .output(b)
         .ok()?;
     serde_json::from_slice(&out.stdout).ok()
 }
@@ -175,7 +179,7 @@ fn connect_as(argv: &[String]) -> Result<(), String> {
         .map_err(|e| format!("cannot connect to {path}: {e}"))?;
     let mut to_hub = sock.try_clone().map_err(|e| e.to_string())?;
     // detached: it ends with stdin
-    saman::spawn_thread("domr-relay", move || {
+    saman::spawn_thread("domr-relay", move |_b| {
         let mut buf = [0u8; 8192];
         let mut stdin = std::io::stdin();
         while let Ok(n) = stdin.read(&mut buf) {

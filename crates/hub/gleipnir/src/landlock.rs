@@ -1431,7 +1431,13 @@ mod tests {
 
     /// In the parent: run this test again in a child (skipped with the reason when the kernel's ABI is below
     /// `need`) and require that exactly that one test passed there. In the child: run `body`.
-    fn in_child(name: &str, need: u8, env: &[(&str, String)], body: impl FnOnce()) {
+    fn in_child(
+        b: &saman::Blocking,
+        name: &str,
+        need: u8,
+        env: &[(&str, String)],
+        body: impl FnOnce(),
+    ) {
         if std::env::var_os(CHILD).is_some() {
             body();
             return;
@@ -1453,6 +1459,7 @@ mod tests {
                 )
                 .collect();
         let out = draugr::run(
+            b,
             draugr::Spec {
                 program: std::env::current_exe().unwrap(),
                 args: vec![
@@ -1549,58 +1556,69 @@ mod tests {
 
     #[test]
     fn writes_outside_roots_denied() {
-        in_child("writes_outside_roots_denied", 1, &[], || {
-            let dir = fixture_dir();
-            let (inside, outside) = (dir.path().join("in"), dir.path().join("out"));
-            std::fs::create_dir(&inside).unwrap();
-            std::fs::create_dir(&outside).unwrap();
-            restrict(&write_plan(1, &inside), None).unwrap();
-            assert_eq!(
-                write_errno(eitri::replace_file(&outside.join("f"), b"x")),
-                Some(libc::EACCES)
-            );
-            assert_eq!(
-                errno(std::fs::create_dir(outside.join("d"))),
-                Some(libc::EACCES)
-            );
-        });
+        saman::entry(|b| {
+            in_child(b, "writes_outside_roots_denied", 1, &[], || {
+                let dir = fixture_dir();
+                let (inside, outside) = (dir.path().join("in"), dir.path().join("out"));
+                std::fs::create_dir(&inside).unwrap();
+                std::fs::create_dir(&outside).unwrap();
+                restrict(&write_plan(1, &inside), None).unwrap();
+                assert_eq!(
+                    write_errno(eitri::replace_file(&outside.join("f"), b"x")),
+                    Some(libc::EACCES)
+                );
+                assert_eq!(
+                    errno(std::fs::create_dir(outside.join("d"))),
+                    Some(libc::EACCES)
+                );
+            });
+        })
+        .unwrap();
     }
 
     #[test]
     fn writes_inside_allowed() {
-        in_child("writes_inside_allowed", 1, &[], || {
-            let dir = fixture_dir();
-            let inside = dir.path().join("in");
-            std::fs::create_dir(&inside).unwrap();
-            let applied = restrict(&write_plan(1, &inside), None).unwrap();
-            assert_eq!(applied.abi, effective_abi(kernel_abi(), None));
-            eitri::replace_file(&inside.join("f"), b"x").unwrap();
-            std::fs::create_dir(inside.join("d")).unwrap();
-            eitri::rename_file(&inside.join("f"), &inside.join("d/g")).unwrap();
-            std::fs::remove_file(inside.join("d/g")).unwrap();
-        });
+        saman::entry(|b| {
+            in_child(b, "writes_inside_allowed", 1, &[], || {
+                let dir = fixture_dir();
+                let inside = dir.path().join("in");
+                std::fs::create_dir(&inside).unwrap();
+                let applied = restrict(&write_plan(1, &inside), None).unwrap();
+                assert_eq!(applied.abi, effective_abi(kernel_abi(), None));
+                eitri::replace_file(&inside.join("f"), b"x").unwrap();
+                std::fs::create_dir(inside.join("d")).unwrap();
+                eitri::rename_file(&inside.join("f"), &inside.join("d/g")).unwrap();
+                std::fs::remove_file(inside.join("d/g")).unwrap();
+            });
+        })
+        .unwrap();
     }
 
     /// The floor refuses before anything is restricted: a write outside the plan still works after the `Err`.
     #[test]
     fn below_min_abi_refused() {
-        in_child("below_min_abi_refused", 1, &[], || {
-            let dir = fixture_dir();
-            let inside = dir.path().join("in");
-            std::fs::create_dir(&inside).unwrap();
-            let err = restrict(&write_plan(99, &inside), None).unwrap_err();
-            assert!(
-                matches!(err, LandlockError::BelowFloor { need: 99, .. }),
-                "{err:?}"
-            );
-            eitri::replace_file(&dir.path().join("outside"), b"x").expect("nothing was restricted");
-        });
+        saman::entry(|b| {
+            in_child(b, "below_min_abi_refused", 1, &[], || {
+                let dir = fixture_dir();
+                let inside = dir.path().join("in");
+                std::fs::create_dir(&inside).unwrap();
+                let err = restrict(&write_plan(99, &inside), None).unwrap_err();
+                assert!(
+                    matches!(err, LandlockError::BelowFloor { need: 99, .. }),
+                    "{err:?}"
+                );
+                eitri::replace_file(&dir.path().join("outside"), b"x")
+                    .expect("nothing was restricted");
+            });
+        })
+        .unwrap();
     }
 
     /// A reduced plan with the ABI capped at 8 (the escape rows' hook) is refused: the reduced floor is 9.
     #[test]
     fn below_floor_by_cap_refused() {
-        in_child("below_floor_by_cap_refused", 1, &[], || {
+        saman::entry(|b| {
+        in_child(b, "below_floor_by_cap_refused", 1, &[], || {
             let dir = fixture_dir();
             let p = reduced_plan_in(dir.path());
             assert_eq!(p.min_abi, 9);
@@ -1611,109 +1629,126 @@ mod tests {
             );
             eitri::replace_file(&dir.path().join("out/f"), b"x").expect("nothing was restricted");
         });
+    }).unwrap();
     }
 
     /// ABI 9: a listener in a write root (made outside the domain) is refused; one in the run source is reached.
     #[test]
     fn reduced_user_socket_denied() {
-        in_child("reduced_user_socket_denied", 9, &[], || {
-            use std::os::unix::net::{UnixListener, UnixStream};
-            let dir = fixture_dir();
-            let p = reduced_plan_in(dir.path());
-            let (user, run) = (
-                dir.path().join("w/user.sock"),
-                dir.path().join("run/hub.sock"),
-            );
-            let (_l1, _l2) = (
-                UnixListener::bind(&user).unwrap(),
-                UnixListener::bind(&run).unwrap(),
-            );
-            UnixStream::connect(&user).expect("control: reachable before");
-            assert_eq!(restrict(&p, None).unwrap().abi, 9);
-            assert_eq!(errno(UnixStream::connect(&user)), Some(libc::EACCES));
-            UnixStream::connect(&run).expect("the run source is reached");
-            // The write root is still writable, and the host's /tmp is not.
-            eitri::replace_file(&dir.path().join("w/f"), b"x").unwrap();
-            assert_eq!(
-                write_errno(eitri::replace_file(&dir.path().join("out/f"), b"x")),
-                Some(libc::EACCES)
-            );
-        });
+        saman::entry(|b| {
+            in_child(b, "reduced_user_socket_denied", 9, &[], || {
+                use std::os::unix::net::{UnixListener, UnixStream};
+                let dir = fixture_dir();
+                let p = reduced_plan_in(dir.path());
+                let (user, run) = (
+                    dir.path().join("w/user.sock"),
+                    dir.path().join("run/hub.sock"),
+                );
+                let (_l1, _l2) = (
+                    UnixListener::bind(&user).unwrap(),
+                    UnixListener::bind(&run).unwrap(),
+                );
+                UnixStream::connect(&user).expect("control: reachable before");
+                assert_eq!(restrict(&p, None).unwrap().abi, 9);
+                assert_eq!(errno(UnixStream::connect(&user)), Some(libc::EACCES));
+                UnixStream::connect(&run).expect("the run source is reached");
+                // The write root is still writable, and the host's /tmp is not.
+                eitri::replace_file(&dir.path().join("w/f"), b"x").unwrap();
+                assert_eq!(
+                    write_errno(eitri::replace_file(&dir.path().join("out/f"), b"x")),
+                    Some(libc::EACCES)
+                );
+            });
+        })
+        .unwrap();
     }
 
     /// The reduced tier's TCP (ABI 9): a connect reaches a relay port and nothing else; a bind works only on a relay
     /// port (the relay's own, under the first layer), and after [`forbid_tcp_bind`] on none.
     #[test]
     fn reduced_tcp_relay_ports_only_then_no_bind() {
-        in_child("reduced_tcp_relay_ports_only_then_no_bind", 9, &[], || {
-            use std::net::{TcpListener, TcpStream};
-            let dir = fixture_dir();
-            let port = |l: &TcpListener| l.local_addr().unwrap().port();
-            let other = TcpListener::bind("127.0.0.1:0").unwrap();
-            let relay_up = TcpListener::bind("127.0.0.1:0").unwrap();
-            let relay_free = port(&TcpListener::bind("127.0.0.1:0").unwrap());
-            let relay = [port(&relay_up), relay_free]
-                .into_iter()
-                .map(|port| RelayPort {
-                    port,
-                    socket: dir.path().join("run/proxy.sock"),
-                })
-                .collect();
-            let p = reduced_plan_net(
-                dir.path(),
-                Net::Isolated {
-                    relay,
-                    mac_tcp_ports: vec![],
-                    loopback: false,
-                    mac_loopback_ports: vec![],
+        saman::entry(|b| {
+            in_child(
+                b,
+                "reduced_tcp_relay_ports_only_then_no_bind",
+                9,
+                &[],
+                || {
+                    use std::net::{TcpListener, TcpStream};
+                    let dir = fixture_dir();
+                    let port = |l: &TcpListener| l.local_addr().unwrap().port();
+                    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let relay_up = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let relay_free = port(&TcpListener::bind("127.0.0.1:0").unwrap());
+                    let relay = [port(&relay_up), relay_free]
+                        .into_iter()
+                        .map(|port| RelayPort {
+                            port,
+                            socket: dir.path().join("run/proxy.sock"),
+                        })
+                        .collect();
+                    let p = reduced_plan_net(
+                        dir.path(),
+                        Net::Isolated {
+                            relay,
+                            mac_tcp_ports: vec![],
+                            loopback: false,
+                            mac_loopback_ports: vec![],
+                        },
+                    );
+                    TcpStream::connect(other.local_addr().unwrap())
+                        .expect("control: reachable before");
+                    assert_eq!(restrict(&p, None).unwrap().abi, 9);
+                    assert_eq!(
+                        errno(TcpStream::connect(other.local_addr().unwrap())),
+                        Some(libc::EACCES)
+                    );
+                    TcpStream::connect(relay_up.local_addr().unwrap())
+                        .expect("a relay port is reached");
+                    drop(
+                        TcpListener::bind(("127.0.0.1", relay_free))
+                            .expect("the relay may bind its port"),
+                    );
+                    assert_eq!(errno(TcpListener::bind("127.0.0.1:0")), Some(libc::EACCES));
+                    // A relay stand-in, started under the first layer only, as the helper starts the relay. It holds none of
+                    // the test's pipes and ends by itself (this test cannot signal it once the second layer is on).
+                    // SAFETY: fork in a single-purpose test process; the child only calls open, dup2, prctl, sleep, _exit.
+                    let relay_pid = unsafe { libc::fork() };
+                    assert!(relay_pid >= 0);
+                    if relay_pid == 0 {
+                        // SAFETY: the forked child's own descriptors and state; it never returns into the test.
+                        unsafe {
+                            let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+                            for fd in 0..3 {
+                                libc::dup2(null, fd);
+                            }
+                            // Linux only; elsewhere every real test skips anyway (kernel_abi() == 0).
+                            #[cfg(target_os = "linux")]
+                            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                            libc::sleep(20);
+                            libc::_exit(0);
+                        }
+                    }
+                    // SAFETY: kill(2) with signal 0 only asks.
+                    let signal = || unsafe { libc::kill(relay_pid, 0) == 0 };
+                    assert!(signal(), "control: the relay can be signalled before");
+                    forbid_tcp_bind().unwrap();
+                    assert_eq!(
+                        errno(TcpListener::bind(("127.0.0.1", relay_free))),
+                        Some(libc::EACCES)
+                    );
+                    TcpStream::connect(relay_up.local_addr().unwrap())
+                        .expect("connects are unchanged");
+                    // Gate review M12: the second layer scopes signals, so the relay is out of reach.
+                    assert!(!signal(), "the relay can still be signalled");
+                    assert_eq!(
+                        std::io::Error::last_os_error().raw_os_error(),
+                        Some(libc::EPERM)
+                    );
                 },
             );
-            TcpStream::connect(other.local_addr().unwrap()).expect("control: reachable before");
-            assert_eq!(restrict(&p, None).unwrap().abi, 9);
-            assert_eq!(
-                errno(TcpStream::connect(other.local_addr().unwrap())),
-                Some(libc::EACCES)
-            );
-            TcpStream::connect(relay_up.local_addr().unwrap()).expect("a relay port is reached");
-            drop(
-                TcpListener::bind(("127.0.0.1", relay_free)).expect("the relay may bind its port"),
-            );
-            assert_eq!(errno(TcpListener::bind("127.0.0.1:0")), Some(libc::EACCES));
-            // A relay stand-in, started under the first layer only, as the helper starts the relay. It holds none of
-            // the test's pipes and ends by itself (this test cannot signal it once the second layer is on).
-            // SAFETY: fork in a single-purpose test process; the child only calls open, dup2, prctl, sleep, _exit.
-            let relay_pid = unsafe { libc::fork() };
-            assert!(relay_pid >= 0);
-            if relay_pid == 0 {
-                // SAFETY: the forked child's own descriptors and state; it never returns into the test.
-                unsafe {
-                    let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
-                    for fd in 0..3 {
-                        libc::dup2(null, fd);
-                    }
-                    // Linux only; elsewhere every real test skips anyway (kernel_abi() == 0).
-                    #[cfg(target_os = "linux")]
-                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                    libc::sleep(20);
-                    libc::_exit(0);
-                }
-            }
-            // SAFETY: kill(2) with signal 0 only asks.
-            let signal = || unsafe { libc::kill(relay_pid, 0) == 0 };
-            assert!(signal(), "control: the relay can be signalled before");
-            forbid_tcp_bind().unwrap();
-            assert_eq!(
-                errno(TcpListener::bind(("127.0.0.1", relay_free))),
-                Some(libc::EACCES)
-            );
-            TcpStream::connect(relay_up.local_addr().unwrap()).expect("connects are unchanged");
-            // Gate review M12: the second layer scopes signals, so the relay is out of reach.
-            assert!(!signal(), "the relay can still be signalled");
-            assert_eq!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(libc::EPERM)
-            );
-        });
+        })
+        .unwrap();
     }
 
     /// ABI 6: an abstract socket made outside the domain is refused (EPERM).
@@ -1721,58 +1756,65 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn abstract_socket_scoped() {
-        in_child("abstract_socket_scoped", 6, &[], || {
-            use std::os::linux::net::SocketAddrExt;
-            use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
-            let dir = fixture_dir();
-            let name = format!("glp-abstract-{}", std::process::id());
-            let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
-            let _l = UnixListener::bind_addr(&addr).unwrap();
-            UnixStream::connect_addr(&addr).expect("control: reachable before");
-            restrict(&write_plan(1, dir.path()), None).unwrap();
-            assert_eq!(errno(UnixStream::connect_addr(&addr)), Some(libc::EPERM));
-        });
+        saman::entry(|b| {
+            in_child(b, "abstract_socket_scoped", 6, &[], || {
+                use std::os::linux::net::SocketAddrExt;
+                use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+                let dir = fixture_dir();
+                let name = format!("glp-abstract-{}", std::process::id());
+                let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+                let _l = UnixListener::bind_addr(&addr).unwrap();
+                UnixStream::connect_addr(&addr).expect("control: reachable before");
+                restrict(&write_plan(1, dir.path()), None).unwrap();
+                assert_eq!(errno(UnixStream::connect_addr(&addr)), Some(libc::EPERM));
+            });
+        })
+        .unwrap();
     }
 
     /// ABI 9: the browser layer, applied for real. A Unix socket made outside is refused, TCP reaches only the web
     /// port, no bind at all, and only its own dir is written.
     #[test]
     fn browser_layer_narrows() {
-        in_child("browser_layer_narrows", 9, &[], || {
-            use std::net::{TcpListener, TcpStream};
-            use std::os::unix::net::{UnixListener, UnixStream};
-            let dir = fixture_dir();
-            let (own, other) = (dir.path().join("own"), dir.path().join("other"));
-            std::fs::create_dir(&own).unwrap();
-            std::fs::create_dir(&other).unwrap();
-            let sock = other.join("hub.sock");
-            let _unix = UnixListener::bind(&sock).unwrap();
-            let web = TcpListener::bind("127.0.0.1:0").unwrap();
-            let provider = TcpListener::bind("127.0.0.1:0").unwrap();
-            UnixStream::connect(&sock).expect("control: reachable before");
-            TcpStream::connect(provider.local_addr().unwrap()).expect("control: reachable before");
-            let p = browser_plan(&BrowserInputs {
-                own_dir: own.clone(),
-                extra_read: vec![],
-                web_port: web.local_addr().unwrap().port(),
-                local_ports: vec![],
-                ..browser_inputs(Tier::Full)
+        saman::entry(|b| {
+            in_child(b, "browser_layer_narrows", 9, &[], || {
+                use std::net::{TcpListener, TcpStream};
+                use std::os::unix::net::{UnixListener, UnixStream};
+                let dir = fixture_dir();
+                let (own, other) = (dir.path().join("own"), dir.path().join("other"));
+                std::fs::create_dir(&own).unwrap();
+                std::fs::create_dir(&other).unwrap();
+                let sock = other.join("hub.sock");
+                let _unix = UnixListener::bind(&sock).unwrap();
+                let web = TcpListener::bind("127.0.0.1:0").unwrap();
+                let provider = TcpListener::bind("127.0.0.1:0").unwrap();
+                UnixStream::connect(&sock).expect("control: reachable before");
+                TcpStream::connect(provider.local_addr().unwrap())
+                    .expect("control: reachable before");
+                let p = browser_plan(&BrowserInputs {
+                    own_dir: own.clone(),
+                    extra_read: vec![],
+                    web_port: web.local_addr().unwrap().port(),
+                    local_ports: vec![],
+                    ..browser_inputs(Tier::Full)
+                });
+                assert_eq!(restrict(&p, None).unwrap().abi, 9);
+                assert_eq!(errno(UnixStream::connect(&sock)), Some(libc::EACCES));
+                assert_eq!(
+                    errno(TcpStream::connect(provider.local_addr().unwrap())),
+                    Some(libc::EACCES)
+                );
+                TcpStream::connect(web.local_addr().unwrap()).expect("the web port is reached");
+                assert_eq!(errno(TcpListener::bind("127.0.0.1:0")), Some(libc::EACCES));
+                eitri::replace_file(&own.join("f"), b"x").expect("its own dir is written");
+                assert_eq!(
+                    write_errno(eitri::replace_file(&other.join("f"), b"x")),
+                    Some(libc::EACCES)
+                );
+                assert_eq!(errno(std::fs::read_dir(&other)), Some(libc::EACCES));
             });
-            assert_eq!(restrict(&p, None).unwrap().abi, 9);
-            assert_eq!(errno(UnixStream::connect(&sock)), Some(libc::EACCES));
-            assert_eq!(
-                errno(TcpStream::connect(provider.local_addr().unwrap())),
-                Some(libc::EACCES)
-            );
-            TcpStream::connect(web.local_addr().unwrap()).expect("the web port is reached");
-            assert_eq!(errno(TcpListener::bind("127.0.0.1:0")), Some(libc::EACCES));
-            eitri::replace_file(&own.join("f"), b"x").expect("its own dir is written");
-            assert_eq!(
-                write_errno(eitri::replace_file(&other.join("f"), b"x")),
-                Some(libc::EACCES)
-            );
-            assert_eq!(errno(std::fs::read_dir(&other)), Some(libc::EACCES));
-        });
+        })
+        .unwrap();
     }
 
     /// A `sleep` the parent started, for the /proc rows; killed when dropped.
@@ -1821,37 +1863,43 @@ mod tests {
     /// Without a pid namespace, Landlock's ptrace scoping denies another process's `environ`.
     #[test]
     fn reduced_proc_other_environ_denied() {
-        let s = (std::env::var_os(CHILD).is_none()).then(Sleeper::start);
-        let env = s
-            .as_ref()
-            .map(|s| vec![("GLP_SLEEP_PID", s.pid())])
-            .unwrap_or_default();
-        in_child("reduced_proc_other_environ_denied", 9, &env, || {
-            let pid = std::env::var("GLP_SLEEP_PID").unwrap();
-            let environ = format!("/proc/{pid}/environ");
-            let before = std::fs::read(&environ).expect("control: readable before");
-            assert!(String::from_utf8_lossy(&before).contains("c4n4ry"));
-            let dir = fixture_dir();
-            restrict(&reduced_plan_in(dir.path()), None).unwrap();
-            assert_eq!(errno(std::fs::read(&environ)), Some(libc::EACCES));
-        });
+        saman::entry(|b| {
+            let s = (std::env::var_os(CHILD).is_none()).then(Sleeper::start);
+            let env = s
+                .as_ref()
+                .map(|s| vec![("GLP_SLEEP_PID", s.pid())])
+                .unwrap_or_default();
+            in_child(b, "reduced_proc_other_environ_denied", 9, &env, || {
+                let pid = std::env::var("GLP_SLEEP_PID").unwrap();
+                let environ = format!("/proc/{pid}/environ");
+                let before = std::fs::read(&environ).expect("control: readable before");
+                assert!(String::from_utf8_lossy(&before).contains("c4n4ry"));
+                let dir = fixture_dir();
+                restrict(&reduced_plan_in(dir.path()), None).unwrap();
+                assert_eq!(errno(std::fs::read(&environ)), Some(libc::EACCES));
+            });
+        })
+        .unwrap();
     }
 
     /// The gap the user accepted (answer 3): the same process's `cmdline` stays readable.
     #[test]
     fn reduced_proc_other_cmdline_is_the_gap() {
-        let s = (std::env::var_os(CHILD).is_none()).then(Sleeper::start);
-        let env = s
-            .as_ref()
-            .map(|s| vec![("GLP_SLEEP_PID", s.pid())])
-            .unwrap_or_default();
-        in_child("reduced_proc_other_cmdline_is_the_gap", 9, &env, || {
-            let pid = std::env::var("GLP_SLEEP_PID").unwrap();
-            let dir = fixture_dir();
-            restrict(&reduced_plan_in(dir.path()), None).unwrap();
-            let cmdline =
-                std::fs::read(format!("/proc/{pid}/cmdline")).expect("the gap: cmdline readable");
-            assert_eq!(cmdline, b"sleep\x0060\x00");
-        });
+        saman::entry(|b| {
+            let s = (std::env::var_os(CHILD).is_none()).then(Sleeper::start);
+            let env = s
+                .as_ref()
+                .map(|s| vec![("GLP_SLEEP_PID", s.pid())])
+                .unwrap_or_default();
+            in_child(b, "reduced_proc_other_cmdline_is_the_gap", 9, &env, || {
+                let pid = std::env::var("GLP_SLEEP_PID").unwrap();
+                let dir = fixture_dir();
+                restrict(&reduced_plan_in(dir.path()), None).unwrap();
+                let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .expect("the gap: cmdline readable");
+                assert_eq!(cmdline, b"sleep\x0060\x00");
+            });
+        })
+        .unwrap();
     }
 }

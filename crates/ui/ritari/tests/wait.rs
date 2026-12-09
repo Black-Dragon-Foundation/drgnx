@@ -11,7 +11,7 @@ fn wait_for_a_popup_answers_with_its_id() {
     let mut env = Env::new("sway", &[]);
     let (_top, xs, _t) = env.toplevel(200, 200);
     let path = env.rec.control_path();
-    let asker = saman::spawn_thread("ritari-test", move || {
+    let asker = saman::spawn_thread("ritari-test", move |_b| {
         send(
             &path,
             json!({"cmd": "wait", "for": "popup", "before": [], "timeout_ms": 5000}),

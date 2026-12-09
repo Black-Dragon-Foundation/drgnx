@@ -108,6 +108,7 @@ impl Root {
     /// [`Root::base_env`] with the caller's environment read through GET.
     fn base_env_from(
         &self,
+        b: &saman::Blocking,
         extra: Vec<(String, String)>,
         get: impl Fn(&str) -> Option<String>,
     ) -> BTreeMap<String, String> {
@@ -163,7 +164,7 @@ impl Root {
             ("statvfs", "1099511627776 2199023255552\n"),
         ] {
             annall::done(
-                eitri::fs::write(q.join(f), text),
+                eitri::fs::write(b, q.join(f), text),
                 "write a stand-in machine file",
             );
         }
@@ -175,7 +176,7 @@ impl Root {
     /// The hub's own machine facts (`test-machine.json` in the hub's exec folder, which a test-hooks hub reads): no
     /// pressure, room on the disk and in memory.  Without it admission reads the host's `/proc/pressure`, so a loaded
     /// build machine delays a row's job start (the sharded runs and the rel gate of 2026-12-07 lost rows to it).
-    fn quiet_machine(&self) {
+    fn quiet_machine(&self, b: &saman::Blocking) {
         let exec = self.path().join("state/drgnx/hub/exec");
         annall::done(
             std::fs::create_dir_all(&exec),
@@ -183,6 +184,7 @@ impl Root {
         );
         annall::done(
             eitri::fs::write(
+                b,
                 exec.join("test-machine.json"),
                 r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
 "disk_free_gb": 1000, "disk_total_gb": 2000, "mem_available_mib": 65536}"#,
@@ -194,8 +196,8 @@ impl Root {
 
 /// The first line of ROOT's stall file that says a stall (`stalled: …`): a hub of this root held a runtime thread with a
 /// task. None when no hub wrote one.
-pub fn stalls(root: &Root) -> Option<String> {
-    eitri::fs::read_to_string(root.path().join("stalls"))
+pub fn stalls(b: &saman::Blocking, root: &Root) -> Option<String> {
+    eitri::fs::read_to_string(b, root.path().join("stalls"))
         .ok()?
         .lines()
         .find(|l| l.contains("stalled:"))
@@ -247,7 +249,7 @@ fn layout_vars(root: &Root, env: &Env) -> BTreeMap<&'static str, String> {
 
 /// Stop what `ensure` started in ROOT, which no step of a scenario owns: the process named in each `*.sock.lock`
 /// under it, when it still has the start time the lock file recorded (SIGTERM, then SIGKILL after 3 s).
-pub fn stop_detached(root: &Root) {
+pub fn stop_detached(b: &saman::Blocking, root: &Root) {
     fn locks(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
@@ -265,7 +267,7 @@ pub fn stop_detached(root: &Root) {
     let mut files = Vec::new();
     locks(root.path(), 4, &mut files);
     for f in files {
-        let text = eitri::fs::read_to_string(&f).unwrap_or_default();
+        let text = eitri::fs::read_to_string(b, &f).unwrap_or_default();
         let mut it = text.split_whitespace();
         let (Some(pid), Some(start)) = (it.next(), it.next()) else {
             continue;
@@ -290,7 +292,7 @@ pub fn stop_detached(root: &Root) {
 /// Removes the containers a scenario left in ROOT's own podman store (its `XDG_DATA_HOME`): a row that fails before
 /// its last step leaves its fixtures running, and once the root is gone no podman can see them, so they keep their
 /// host ports and the next rows' fixtures can't bind them.
-pub fn remove_containers(root: &Root) {
+pub fn remove_containers(b: &saman::Blocking, root: &Root) {
     if !root.path().join("xdg-data/containers").is_dir() {
         return;
     }
@@ -300,7 +302,7 @@ pub fn remove_containers(root: &Root) {
             .args(["rm", "--all", "--force", "--time", "0"])
             .env_clear()
             .envs(root.base_env(vec![]))
-            .status(),
+            .status(b),
         "remove a scenario's containers",
     );
 }
@@ -399,7 +401,7 @@ impl Hub {
     }
 
     /// The last N lines of the hub's own log.
-    pub fn jsonl_tail_n(&self, n: usize) -> String {
+    pub fn jsonl_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
         let dir = self.state_dir().join("hub").join("log");
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
@@ -410,7 +412,7 @@ impl Hub {
         files.sort();
         let text = files
             .last()
-            .and_then(|f| eitri::fs::read_to_string(f).ok())
+            .and_then(|f| eitri::fs::read_to_string(b, f).ok())
             .unwrap_or_default();
         // loro's block diagnostics come by the dozen per export and would push the hub's own lines out
         let lines: Vec<&str> = text
@@ -425,8 +427,8 @@ impl Hub {
     }
 
     /// The last N lines of what the hub wrote to its stderr and stdout.
-    pub fn log_tail_n(&self, n: usize) -> String {
-        let text = eitri::fs::read_to_string(&self.log).unwrap_or_default();
+    pub fn log_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
+        let text = eitri::fs::read_to_string(b, &self.log).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(n);
         lines[from..].join("\n")
@@ -487,12 +489,12 @@ pub fn describe(status: std::process::ExitStatus) -> String {
 
 /// Whether any thread of process PID is in uninterruptible sleep (state `D`) now: blocked in the kernel on the disk,
 /// as a hub is while its writer waits on a busy disk's checkpoint.  Only Linux says so (`/proc`); elsewhere no.
-pub fn blocked_on_disk(pid: u32) -> bool {
+pub fn blocked_on_disk(b: &saman::Blocking, pid: u32) -> bool {
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
         return false;
     };
     tasks.flatten().any(|t| {
-        eitri::fs::read_to_string(t.path().join("stat")).is_ok_and(|s| {
+        eitri::fs::read_to_string(b, t.path().join("stat")).is_ok_and(|s| {
             // `pid (comm) S ...`: the state follows the last `)`, the name may hold one
             s.rsplit_once(')')
                 .is_some_and(|(_, rest)| rest.trim_start().starts_with('D'))
@@ -594,7 +596,7 @@ pub struct Conn {
 fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<AtomicBool>) -> Receiver<Msg> {
     let (tx, rx) = channel();
     // detached: it ends at the connection's end
-    saman::spawn_thread("domr-reader", move || {
+    saman::spawn_thread("domr-reader", move |_b| {
         let mut r = BufReader::new(r);
         let mut raw = Vec::new();
         loop {
@@ -668,7 +670,11 @@ impl Conn {
 
     /// Connect as another uid: `connect-as` of this program, run as `nobody` (setpriv as root, else `sudo -n -u nobody`),
     /// relays the connection over its stdio.  The program is copied into `dir` first, which must be reachable by that uid.
-    pub(crate) fn open_as_other_uid(path: &Path, dir: &Path) -> Result<Conn, String> {
+    pub(crate) fn open_as_other_uid(
+        b: &saman::Blocking,
+        path: &Path,
+        dir: &Path,
+    ) -> Result<Conn, String> {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let copy = dir.join("connect-as");
         // run at once: copied through hlaup, never held open for writing by another thread's fork
@@ -681,7 +687,7 @@ impl Conn {
         // setpriv is util-linux's (Fedora's util-linux-core has none): without it root goes through sudo too
         let setpriv = Command::new("setpriv")
             .arg("--version")
-            .status()
+            .status(b)
             .is_ok_and(|s| s.success());
         let mut cmd = if unsafe { libc::geteuid() } == 0 && setpriv {
             let mut c = Command::new("setpriv");

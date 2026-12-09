@@ -105,26 +105,26 @@ fn host() -> Arc<Host> {
 }
 
 /// The fixture `name` as `scan` reads it.
-fn installed(name: &str) -> Installed {
+fn installed(b: &saman::Blocking, name: &str) -> Installed {
     let root = fixture(name).parent().unwrap().to_path_buf();
-    find(&root, name)
+    find(b, &root, name)
 }
 
-fn find(root: &Path, name: &str) -> Installed {
-    scan(root)
+fn find(b: &saman::Blocking, root: &Path, name: &str) -> Installed {
+    scan(b, root)
         .into_iter()
         .filter_map(Result::ok)
         .find(|i| i.manifest.name.as_str() == name)
         .unwrap_or_else(|| panic!("no plugin {name} under {}", root.display()))
 }
 
-fn load(host: &Host, name: &str) -> Plugin {
-    let i = installed(name);
-    host.load(&i, i.hash).unwrap()
+fn load(b: &saman::Blocking, host: &Host, name: &str) -> Plugin {
+    let i = installed(b, name);
+    host.load(b, &i, i.hash).unwrap()
 }
 
 /// The fixture `name` installed again under `root` as `new`: a second plugin with the same code.
-fn renamed(name: &str, new: &str, root: &Path) -> Installed {
+fn renamed(b: &saman::Blocking, name: &str, new: &str, root: &Path) -> Installed {
     let from = fixture(name);
     let manifest = eitri::read_string(&from.join("plugin.json"), MANIFEST_CAP)
         .unwrap()
@@ -136,12 +136,18 @@ fn renamed(name: &str, new: &str, root: &Path) -> Installed {
     fs::create_dir_all(&dir).unwrap();
     eitri::replace_file(&dir.join("plugin.json"), manifest.as_bytes()).unwrap();
     fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
-    find(root, new)
+    find(b, root, new)
 }
 
 /// A plugin of component text: one ability, `echo`, whose `call` answers `{}`. Its core module's start function
 /// makes HANDLES handles of a resource the component defines; EXTRA is more component text.
-fn text_plugin(root: &Path, name: &str, handles: u32, extra: &str) -> Installed {
+fn text_plugin(
+    b: &saman::Blocking,
+    root: &Path,
+    name: &str,
+    handles: u32,
+    extra: &str,
+) -> Installed {
     let text = format!(
         r#"(component
   (type $r (resource (rep i32)))
@@ -175,7 +181,7 @@ fn text_plugin(root: &Path, name: &str, handles: u32, extra: &str) -> Installed 
         {"name": "echo", "description": "Answers {}.", "input_schema": {"type": "object"}}]});
     eitri::replace_file(&dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();
     eitri::replace_file(&dir.join("plugin.wasm"), &wasm).unwrap();
-    find(root, name)
+    find(b, root, name)
 }
 
 /// `http-ability`'s `fetch` with ARGS.
@@ -742,25 +748,29 @@ fn a_filesystem_import_finds_no_directory() {
 // Pattern D (pure): a load, no call.
 #[test]
 fn a_wasi_http_import_fails_to_load() {
+    saman::entry(|b| {
     let host = Host::new(Limits::default()).unwrap();
-    let i = installed("http-importer");
-    let got = host.load(&i, i.hash);
+    let i = installed(b, "http-importer");
+    let got = host.load(b, &i, i.hash);
     assert!(
         matches!(&got, Err(HostError::Import(m)) if m.contains("wasi:http/") && m.contains("which drgnx does not provide")),
         "{got:?}"
     );
+}).unwrap();
 }
 
 // Pattern D (pure).
 #[test]
 fn a_socket_import_fails_to_load() {
+    saman::entry(|b| {
     let host = Host::new(Limits::default()).unwrap();
-    let i = installed("socket-importer");
-    let got = host.load(&i, i.hash);
+    let i = installed(b, "socket-importer");
+    let got = host.load(b, &i, i.hash);
     assert!(
         matches!(&got, Err(HostError::Import(m)) if m.contains("wasi:sockets/") && m.contains("which drgnx does not provide")),
         "{got:?}"
     );
+}).unwrap();
 }
 
 // Pattern C (handshake): component text, loaded and called.
@@ -815,24 +825,28 @@ fn too_many_handles_trap() {
 // child's handler exits 42; without the chain the child would die by the signal.
 #[test]
 fn a_fault_outside_wasm_still_reaches_the_hubs_handler() {
-    if std::env::var_os("BROKKR_FAULT_CHILD").is_some() {
-        fault_child();
-    }
-    let out = run_self(
-        "a_fault_outside_wasm_still_reaches_the_hubs_handler",
-        "BROKKR_FAULT_CHILD",
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(42),
-        "{:?}\n{}",
-        out.status,
-        out.stderr_text()
-    );
+    saman::entry(|b| {
+        if std::env::var_os("BROKKR_FAULT_CHILD").is_some() {
+            fault_child();
+        }
+        let out = run_self(
+            b,
+            "a_fault_outside_wasm_still_reaches_the_hubs_handler",
+            "BROKKR_FAULT_CHILD",
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "{:?}\n{}",
+            out.status,
+            out.stderr_text()
+        );
+    })
+    .unwrap();
 }
 
 /// This test binary run again for the one test NAME with `CHILD_VAR` set, to its end.
-fn run_self(name: &str, child_var: &str) -> draugr::Output {
+fn run_self(b: &saman::Blocking, name: &str, child_var: &str) -> draugr::Output {
     let env = child_env(std::env::vars_os(), &[(child_var, OsStr::new("1"))]);
     let spec = draugr::Spec {
         program: std::env::current_exe().unwrap(),
@@ -845,7 +859,7 @@ fn run_self(name: &str, child_var: &str) -> draugr::Output {
         pass_fds: Vec::new(),
         new_session: false,
     };
-    draugr::run(spec, CHILD_DEADLINE).unwrap()
+    draugr::run(b, spec, CHILD_DEADLINE).unwrap()
 }
 
 fn fault_child() -> ! {

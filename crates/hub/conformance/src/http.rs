@@ -436,7 +436,7 @@ pub(crate) fn wait_capture(
     capture_line(pattern, "")?; // a bad pattern is an error now
     let (tx, rx) = std::sync::mpsc::channel();
     // detached: it ends with the child's stdout
-    saman::spawn_thread("domr-capture", move || {
+    saman::spawn_thread("domr-capture", move |_b| {
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             // once nobody listens the send fails; the loop keeps draining so the child never blocks on a full pipe
             saman::delivered(tx.send(line), "a captured stdout line");

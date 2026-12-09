@@ -204,13 +204,17 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
 /// Every `*.jsonl` under `dir`, parsed, in path order.  A file that does not parse is an error naming file and line.
 /// A folder holding a `REPLACED.md` is reference for a replaced part and not loaded: all of it, or only the paths
 /// (relative to the folder) that its `files:` line lists.
-pub(crate) fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
+pub(crate) fn load_dir(
+    b: &saman::Blocking,
+    dir: &std::path::Path,
+) -> Result<Vec<Scenario>, String> {
     fn walk(
+        b: &saman::Blocking,
         dir: &std::path::Path,
         skip: &mut Vec<std::path::PathBuf>,
         out: &mut Vec<std::path::PathBuf>,
     ) -> std::io::Result<()> {
-        if let Ok(text) = eitri::fs::read_to_string(dir.join("REPLACED.md")) {
+        if let Ok(text) = eitri::fs::read_to_string(b, dir.join("REPLACED.md")) {
             match text.lines().find_map(|l| l.strip_prefix("files:")) {
                 None => return Ok(()),
                 Some(list) => skip.extend(
@@ -241,7 +245,8 @@ pub(crate) fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
     files
         .iter()
         .map(|f| {
-            let text = eitri::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let text =
+                eitri::fs::read_to_string(b, f).map_err(|e| format!("{}: {e}", f.display()))?;
             parse(&text).map_err(|e| format!("{}:{}: {}", f.display(), e.line, e.msg))
         })
         .collect()
@@ -369,8 +374,8 @@ pub fn gate(s: &Scenario, h: &Host) -> Gate {
 
 /// Has this process `CAP_SYS_PTRACE` (bit 19 of `CapEff` in `/proc/self/status`)?  Linux only; on macOS (and Android,
 /// where the harness does not run) nothing to drop: false.
-pub fn ptrace_effective() -> bool {
-    eitri::fs::read_sys_to_string("/proc", "self/status")
+pub fn ptrace_effective(b: &saman::Blocking) -> bool {
+    eitri::fs::read_sys_to_string(b, "/proc", "self/status")
         .ok()
         .and_then(|s| {
             s.lines()
@@ -382,24 +387,24 @@ pub fn ptrace_effective() -> bool {
 
 /// Does this process run in SELinux's `user_t` (the type, third field of `/proc/self/attr/current`)?  False without
 /// SELinux.
-pub fn selinux_user_t() -> bool {
-    eitri::fs::read_sys_to_string("/proc", "self/attr/current")
+pub fn selinux_user_t(b: &saman::Blocking) -> bool {
+    eitri::fs::read_sys_to_string(b, "/proc", "self/attr/current")
         .is_ok_and(|c| c.trim_end_matches(['\0', '\n']).split(':').nth(2) == Some("user_t"))
 }
 
 /// Can `setpriv` run here?
-pub fn setpriv_available() -> bool {
+pub fn setpriv_available(b: &saman::Blocking) -> bool {
     stofn::proc::Command::new("setpriv")
         .arg("--version")
-        .status()
+        .status(b)
         .is_ok_and(|s| s.success())
 }
 
 /// Does `CMD -n true` succeed (passwordless sudo)?
-pub fn probe_sudo(cmd: &str) -> bool {
+pub fn probe_sudo(b: &saman::Blocking, cmd: &str) -> bool {
     stofn::proc::Command::new(cmd)
         .args(["-n", "true"])
-        .status()
+        .status(b)
         .is_ok_and(|s| s.success())
 }
 
@@ -410,10 +415,10 @@ pub fn podman_available() -> bool {
 }
 
 /// Why podman here is not rootless (`podman info`'s `host.security.rootless`), or `None` when it is.
-pub fn no_rootless() -> Option<String> {
+pub fn no_rootless(b: &saman::Blocking) -> Option<String> {
     let out = stofn::proc::Command::new("podman")
         .args(["info", "--format", "{{.Host.Security.Rootless}}"])
-        .output();
+        .output(b);
     match out {
         Ok(o) if o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true" => None,
         Ok(o) if o.status.success() => {

@@ -1277,7 +1277,7 @@ mod tests {
     #[test]
     fn a_second_thread_is_refused() {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let t = saman::spawn_thread("second-thread", move || rx.recv()).unwrap();
+        let t = saman::spawn_thread("second-thread", move |_b| rx.recv()).unwrap();
         let e = single_thread().unwrap_err();
         let n: u32 = e
             .strip_prefix("the inner helper must be single-threaded; it has ")
