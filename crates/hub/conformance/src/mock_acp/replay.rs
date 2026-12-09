@@ -143,14 +143,14 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     let term = block_sigterm();
     let (tx, rx) = std::sync::mpsc::channel();
     let on_term = tx.clone();
-    crate::go(move || {
+    crate::go(move |_b| {
         let mut sig = 0;
         // SAFETY: TERM is an initialised signal set, SIG a valid out-pointer
         if unsafe { libc::sigwait(&term, &mut sig) } == 0 {
             annall::done(on_term.send(None), "the end by SIGTERM");
         }
     });
-    crate::go(move || {
+    crate::go(move |_b| {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&line)

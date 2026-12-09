@@ -13,7 +13,7 @@ pub async fn detect() -> Result<Sandbox, Refusal> {
     // asked at every launch (fresh over cached: a bubblewrap installed or lost since is seen); the probe's status is read
     // blocking: on a thread and a runtime of its own, never a hub worker
     let tier = pick(|tier| async move {
-        clock::blocking(move || check_blocking(tier, None, CHECK_TIMEOUT))
+        clock::blocking(move |_b| check_blocking(tier, None, CHECK_TIMEOUT))
             .await
             .unwrap_or_else(|e| gleipnir::check::Check::failed(format!("the check: {e}"), None))
     })

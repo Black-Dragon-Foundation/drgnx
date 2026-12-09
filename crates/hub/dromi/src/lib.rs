@@ -319,7 +319,7 @@ pub async fn run_probe(prepared: Prepared, timeout: Duration) -> Ran {
         Some(fd) => {
             let tail = child.stderr();
             let within = left();
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 gleipnir::inner::read_status_for(fd, &|| tail.get(), within, browser)
             })
             .await
@@ -425,7 +425,7 @@ mod run {
     /// status line within its deadline, wait; then write `{"refused", "layers", "exit"}` to `--result`. Exits
     /// [`REFUSED`] when refused, else with the child's code. The child's stdout is passed through; its stderr tail is
     /// written to stderr once it has exited. Rows judge by the result file only: the child may exit 3 itself.
-    pub fn run(args: SandboxRunArgs) -> i32 {
+    pub fn run(b: &saman::Blocking, args: SandboxRunArgs) -> i32 {
         let runtime = saman::Executor::new(1);
         let outcome = match runtime {
             Ok(rt) => rt.block_on(run_in(&args)),
@@ -446,7 +446,7 @@ mod run {
             "layers": outcome.layers,
             "exit": outcome.exit,
         });
-        if let Err(e) = eitri::fs::write(&args.result, format!("{result}\n")) {
+        if let Err(e) = eitri::fs::write(b, &args.result, format!("{result}\n")) {
             annall::err_line(&format!(
                 "ratatoskr sandbox run: {}: {e}",
                 args.result.display()
@@ -476,7 +476,13 @@ mod run {
             .unwrap_or_default();
         #[cfg(not(target_os = "macos"))]
         let mac = gleipnir::sbpl::MacContext::default();
-        let (prepared, _hub) = match prepare(a, mac) {
+        // the spec is read and the sandbox prepared (files) on the FS class, never this task's thread
+        let args = a.clone();
+        let prepared = saman::blocking::FS
+            .run("dromi-sandbox-prepare", move |b| prepare(b, &args, mac))
+            .await
+            .unwrap_or_else(|e| Err(setup(format!("the prepare did not run: {e}"))));
+        let (prepared, _hub) = match prepared {
             Ok(p) => p,
             Err(r) => {
                 return Outcome {
@@ -573,13 +579,14 @@ mod run {
     /// `--browser-probe`, the browser host's argv is the probe's and the run makes the socketpair: the host's end goes
     /// to the sandbox, the hub's end is returned.
     fn prepare(
+        b: &saman::Blocking,
         a: &SandboxRunArgs,
         mac: gleipnir::sbpl::MacContext,
     ) -> Result<(Prepared, Option<std::os::unix::net::UnixStream>), Refusal> {
         let helper = helper().map_err(|e| setup(format!("the helper's own path: {e}")))?;
         // MAC: the macOS facts [`mac_context`] read (none elsewhere)
         let sandbox = Sandbox::detect(a.tier, helper, a.bwrap.clone())?.with_mac(mac);
-        let text = eitri::fs::read_to_string(&a.spec).map_err(|e| Refusal {
+        let text = eitri::fs::read_to_string(b, &a.spec).map_err(|e| Refusal {
             rule: Rule::Malformed,
             path: Some(a.spec.clone()),
             message: format!("{}: {e}", a.spec.display()),
@@ -615,7 +622,7 @@ mod run {
                 .map_err(|e| setup(format!("the browser's socketpair: {e}")))?;
             (Some(hub), Some(std::os::fd::OwnedFd::from(host)))
         };
-        let prepared = sandbox.prepare(valid, a.command.clone(), host, hooks)?;
+        let prepared = sandbox.prepare(b, valid, a.command.clone(), host, hooks)?;
         Ok((prepared, hub))
     }
 
@@ -664,6 +671,7 @@ pub fn allowed_hosts(net: crate::NetCell, hosts: &[(String, Vec<String>)]) -> Ve
 /// parent is a folder; one whose parent is none (`.git/hooks` in a linked worktree, where `.git` is a file; the hooks
 /// live outside the worktree, which is not writable) is left out.
 fn pin_protected(
+    b: &saman::Blocking,
     cwd: &Path,
     protected: &[PathBuf],
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Refusal> {
@@ -682,7 +690,7 @@ fn pin_protected(
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| las::PROTECTED_FILES.contains(&n));
             let made = if is_file {
-                eitri::fs::write(&p, b"")
+                eitri::fs::write(b, &p, b"")
             } else {
                 std::fs::create_dir(&p)
             };
@@ -706,40 +714,40 @@ fn stubs_file(scratch: &Path) -> PathBuf {
 /// Remove the stubs the hub made in a worktree for a session whose scratch is SCRATCH, when they are still empty and
 /// not in the git index (an agent's real file is never touched; a committed one is the merge gate's).  Called when
 /// the session ends, so an empty `.envrc` or `mise.toml` never lingers in a checkout.
-pub fn remove_stubs(scratch: &Path, worktree: &Path) {
+pub fn remove_stubs(b: &saman::Blocking, scratch: &Path, worktree: &Path) {
     let list = stubs_file(scratch);
-    let Ok(text) = eitri::fs::read_to_string(&list) else {
+    let Ok(text) = eitri::fs::read_to_string(b, &list) else {
         return;
     };
-    remove_listed(text.lines(), worktree);
+    remove_listed(b, text.lines(), worktree);
     annall::done(std::fs::remove_file(list), "std::fs::remove_file");
 }
 
 /// How many stubs SCRATCH's list names now: a one-shot run in the session's tree (a commit) takes this mark before its
 /// launch and removes what it added after it ([`remove_stubs_since`]).
-pub fn stubs_mark(scratch: &Path) -> usize {
-    eitri::fs::read_to_string(stubs_file(scratch)).map_or(0, |t| t.lines().count())
+pub fn stubs_mark(b: &saman::Blocking, scratch: &Path) -> usize {
+    eitri::fs::read_to_string(b, stubs_file(scratch)).map_or(0, |t| t.lines().count())
 }
 
 /// Remove the stubs SCRATCH's list names after its first MARK lines (those one run made), as [`remove_stubs`] does,
 /// and keep the first MARK in the list: a one-shot run never ends a session, so nothing else would remove them.  The
 /// session's own stubs, made at its launch, stay: its sandbox may still have them bound.
-pub fn remove_stubs_since(scratch: &Path, worktree: &Path, mark: usize) {
+pub fn remove_stubs_since(b: &saman::Blocking, scratch: &Path, worktree: &Path, mark: usize) {
     let list = stubs_file(scratch);
-    let Ok(text) = eitri::fs::read_to_string(&list) else {
+    let Ok(text) = eitri::fs::read_to_string(b, &list) else {
         return;
     };
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() <= mark {
         return;
     }
-    remove_listed(lines[mark..].iter().copied(), worktree);
+    remove_listed(b, lines[mark..].iter().copied(), worktree);
     let kept: String = lines[..mark].iter().map(|l| format!("{l}\n")).collect();
     annall::done(
         if kept.is_empty() {
             std::fs::remove_file(&list)
         } else {
-            eitri::fs::write(&list, kept)
+            eitri::fs::write(b, &list, kept)
         },
         "sandbox",
     );
@@ -748,7 +756,12 @@ pub fn remove_stubs_since(scratch: &Path, worktree: &Path, mark: usize) {
 /// The protected paths of PROTECTED missing now, which a launch pinning them in WORKTREE ([`pin_protected`]) would make
 /// empty: a job's sandbox writes them to LIST (WORKTREE first, then a path a line) before its launch, and its end
 /// removes them ([`remove_made`]), so a job leaves its tree as it found it.
-pub fn note_missing(list: &Path, worktree: &Path, protected: &[PathBuf]) -> std::io::Result<()> {
+pub fn note_missing(
+    b: &saman::Blocking,
+    list: &Path,
+    worktree: &Path,
+    protected: &[PathBuf],
+) -> std::io::Result<()> {
     let missing: Vec<String> = protected
         .iter()
         .filter(|p| p.symlink_metadata().is_err() && p.parent().is_some_and(Path::is_dir))
@@ -758,26 +771,27 @@ pub fn note_missing(list: &Path, worktree: &Path, protected: &[PathBuf]) -> std:
         return Ok(());
     }
     eitri::fs::write(
+        b,
         list,
         format!("{}\n{}", worktree.display(), missing.concat()),
     )
 }
 
 /// Remove what LIST ([`note_missing`]) names, as [`remove_stubs`] does (still empty, not in the git index), and LIST.
-pub fn remove_made(list: &Path) {
-    let Ok(text) = eitri::fs::read_to_string(list) else {
+pub fn remove_made(b: &saman::Blocking, list: &Path) {
+    let Ok(text) = eitri::fs::read_to_string(b, list) else {
         return;
     };
     let mut lines = text.lines();
     if let Some(worktree) = lines.next() {
-        remove_listed(lines, Path::new(worktree));
+        remove_listed(b, lines, Path::new(worktree));
     }
     annall::done(std::fs::remove_file(list), "std::fs::remove_file");
 }
 
 /// The stubs LINES name in WORKTREE removed, when still empty and not in the git index.
-fn remove_listed<'a>(lines: impl Iterator<Item = &'a str>, worktree: &Path) {
-    let index = git_dirs(worktree)
+fn remove_listed<'a>(b: &saman::Blocking, lines: impl Iterator<Item = &'a str>, worktree: &Path) {
+    let index = git_dirs(b, worktree)
         .and_then(|g| std::fs::read(g.gitdir.join("index")).ok())
         .unwrap_or_default();
     for line in lines {
@@ -818,7 +832,7 @@ pub struct GitDirs {
 
 /// The git folders of WORKTREE, as true names: `.git` is a folder (a plain checkout), or a file `gitdir: PATH` (a
 /// linked worktree) whose folder names the common one in `commondir`.  None: not a git worktree.
-pub fn git_dirs(worktree: &Path) -> Option<GitDirs> {
+pub fn git_dirs(b: &saman::Blocking, worktree: &Path) -> Option<GitDirs> {
     let dot = worktree.join(".git");
     let meta = dot.symlink_metadata().ok()?;
     if meta.is_dir() {
@@ -828,10 +842,10 @@ pub fn git_dirs(worktree: &Path) -> Option<GitDirs> {
             common: d,
         });
     }
-    let text = eitri::fs::read_to_string(&dot).ok()?;
+    let text = eitri::fs::read_to_string(b, &dot).ok()?;
     let path = text.lines().next()?.strip_prefix("gitdir:")?.trim();
     let gitdir = std::fs::canonicalize(worktree.join(path)).ok()?;
-    let common = match eitri::fs::read_to_string(gitdir.join("commondir")) {
+    let common = match eitri::fs::read_to_string(b, gitdir.join("commondir")) {
         Ok(c) => std::fs::canonicalize(gitdir.join(c.trim())).ok()?,
         Err(_) => gitdir.clone(),
     };
@@ -844,8 +858,8 @@ pub fn git_dirs(worktree: &Path) -> Option<GitDirs> {
 /// worktree is the agent's to write (a snapshot task has its own `.git`, a copy of the run's store); the common folder
 /// of a linked worktree is the user's repository and is not given to a sandboxed agent at all (it could rewrite
 /// the user's branches), so nothing there is pinned or opened.  Every pin exists (a missing `hooks` folder is made).
-pub fn git_access(worktree: &Path) -> Vec<PathBuf> {
-    let (Some(g), Ok(real)) = (git_dirs(worktree), std::fs::canonicalize(worktree)) else {
+pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
+    let (Some(g), Ok(real)) = (git_dirs(b, worktree), std::fs::canonicalize(worktree)) else {
         return vec![];
     };
     if !g.gitdir.starts_with(&real) || !g.common.starts_with(&real) {
@@ -1183,6 +1197,7 @@ struct LoginGrants {
 /// bound over it, and the other targets, which cannot bind, give it none (Claude Code then keeps no transcript of that
 /// chat).
 fn login_grants(
+    b: &saman::Blocking,
     dir: &Path,
     shape: &SessionShape,
     scratch: &Path,
@@ -1190,7 +1205,7 @@ fn login_grants(
 ) -> Result<LoginGrants, Refusal> {
     let mut g = login_grants_base(dir, shape, scratch, target)?;
     if let Some(r) = &shape.resume {
-        resume_grant(r, dir, shape, scratch, target, &mut g).map_err(|e| Refusal {
+        resume_grant(b, r, dir, shape, scratch, target, &mut g).map_err(|e| Refusal {
             rule: Rule::Setup,
             path: Some(r.file.clone()),
             message: e.message().to_owned(),
@@ -1205,6 +1220,7 @@ fn login_grants(
 /// `original`: that one file bound read-write at that place, over an empty one, and nothing beside it; without a
 /// mount namespace, that one path writable (where it is where the CLI looks).
 fn resume_grant(
+    b: &saman::Blocking,
     r: &Grant,
     dir: &Path,
     shape: &SessionShape,
@@ -1315,7 +1331,7 @@ fn resume_grant(
             if bwrap {
                 let stand_in = own.join(&rel);
                 made(&stand_in).map_err(|e| villa::Error::invalid(e.to_string()))?;
-                eitri::fs::append(&stand_in, true)
+                eitri::fs::append(b, &stand_in, true)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", stand_in.display())))?;
                 g.binds.push(gleipnir::Bind {
                     mode: gleipnir::Mode::Rw,
@@ -1543,6 +1559,7 @@ fn make_login_dir(p: &Path) -> Result<(), Refusal> {
 /// SCRATCH and bound read-only at its path, which only the full tier can do: on another target the launch is refused,
 /// since the lock would not hold.
 fn lock_files(
+    b: &saman::Blocking,
     plan: &las::LaunchPlan,
     run: &Path,
     scratch: &Path,
@@ -1559,8 +1576,8 @@ fn lock_files(
                 .map_err(|e| setup(parent, format!("{}: {e}", parent.display())))?;
         }
         let tmp = path.with_extension("tmp");
-        eitri::fs::write(&tmp, bytes)
-            .and_then(|()| eitri::fs::rename(&tmp, path))
+        eitri::fs::write(b, &tmp, bytes)
+            .and_then(|()| eitri::fs::rename(b, &tmp, path))
             .map_err(|e| setup(path, format!("{}: {e}", path.display())))
     };
     let mut binds = Vec::new();
@@ -1616,6 +1633,7 @@ pub struct SessionSpec {
 /// its secret, set by the hub alone (the lock's and an editor's are dropped); no `WAYLAND_DISPLAY`, `DISPLAY`,
 /// `XDG_RUNTIME_DIR` nor `/run/user` path; and `Spec.browser` (`--headless-shell` or `--full`, `--max-message N`).
 pub fn session_spec(
+    b2: &saman::Blocking,
     env: &Env,
     ctx: &Context,
     plan: &las::LaunchPlan,
@@ -1645,7 +1663,7 @@ pub fn session_spec(
     // What the CLI uses of its own login dir, for it alone (`login_grants`); never the dir itself, never the home.
     let mut login_binds = Vec::new();
     if let Some(dir) = plan.login_dir.as_ref().filter(|d| d.exists()) {
-        let g = login_grants(dir, shape, scratch, target)?;
+        let g = login_grants(b2, dir, shape, scratch, target)?;
         read.extend(g.read);
         write.extend(g.write);
         login_binds = g.binds;
@@ -1657,10 +1675,10 @@ pub fn session_spec(
         .unwrap_or_else(|| DEFAULT_PATH.into());
     let granted: Vec<PathBuf> = read.iter().chain(&write).cloned().collect();
     let tools = toolchain(env, ctx, &path, command, &granted, tier, target)?;
-    let (pinned, made_here) = pin_protected(&shape.cwd, &plan.protected_ro)?;
+    let (pinned, made_here) = pin_protected(b2, &shape.cwd, &plan.protected_ro)?;
     if !made_here.is_empty() {
         use std::io::Write;
-        let record = eitri::fs::append(stubs_file(scratch), true).and_then(|mut f| {
+        let record = eitri::fs::append(b2, stubs_file(scratch), true).and_then(|mut f| {
             made_here
                 .iter()
                 .try_for_each(|p| writeln!(f, "{}", p.display()))
@@ -1678,7 +1696,7 @@ pub fn session_spec(
         })
         .collect();
     // one bind per path: a lock's file in a hub-owned home replaces that entry's shared bind
-    let locks = lock_files(plan, &run, scratch, target)?;
+    let locks = lock_files(b2, plan, &run, scratch, target)?;
     login_binds.retain(|b| !locks.iter().any(|l| l.dest == b.dest));
     binds.extend(login_binds);
     binds.extend(locks);

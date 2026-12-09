@@ -227,7 +227,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
             .unwrap_or_else(|e| crate::die(&format!("cannot open the log {p}: {e}")))
     });
     let (tx, rx) = channel();
-    crate::go(move || {
+    crate::go(move |_b| {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&line)
@@ -1739,7 +1739,7 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = channel();
-    crate::go(move || {
+    crate::go(move |_b| {
         for l in std::io::BufReader::new(stdout)
             .lines()
             .map_while(Result::ok)
