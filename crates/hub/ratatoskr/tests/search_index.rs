@@ -1127,6 +1127,38 @@ fn a_commit_no_event_told_of_is_in_the_next_answer() {
     })
 }
 
+/// Pattern D. Files in directories that did not exist in the base (a new crate's source folder), committed in a watched
+/// tree that no event told of, are in the next answer, and so is a new directory that is not committed yet.
+#[test]
+fn files_in_new_directories_are_in_the_next_answer() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_f, p, trees) = with_trees(1).await;
+        let _tx = quiet_watch(&p);
+        let key = seeded(&p, &trees[0]).await;
+        edit_new(
+            &trees[0],
+            "tools/fix/rules/class.el",
+            "committed-in-a-new-directory",
+        );
+        git(&trees[0], &["add", "-A"]);
+        git(&trees[0], &["commit", "-q", "-m", "two"]);
+        edit_new(&trees[0], "tools/more/deep/form.el", "not-committed-yet");
+        let v = p.view_for(&trees[0], false).await.unwrap();
+        assert_eq!(
+            row_paths(&p, &key).await,
+            ["tools/fix/rules/class.el", "tools/more/deep/form.el"]
+        );
+        assert!(v.fresh.exact(), "{:?}", v.fresh);
+    })
+}
+
+/// A file ROOT/REL, its directories made.
+fn edit_new(root: &Path, rel: &str, name: &str) {
+    let dir = root.join(rel).parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(dir).unwrap();
+    edit(root, rel, name);
+}
+
 /// Pattern D. An edit whose event the watcher dropped is in the next answer: a watched tree is proved at query time, and
 /// without a proof it is checked.
 #[test]
