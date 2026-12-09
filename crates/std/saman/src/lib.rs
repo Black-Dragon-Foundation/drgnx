@@ -6,6 +6,8 @@
 //! - [`Handle`]: spawns on one pool from another runtime's thread.
 //! - [`Cancel`]: a cancellation token; [`Cancel::child`] is cancelled with its parent.
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
+//! - [`Blocking`] and [`entry`]: the token that a call which blocks its thread takes (the helpers of `eitri`, `draugr`
+//!   and `stofn`); an async caller awaits the helper's async form instead.
 //! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
@@ -21,7 +23,10 @@ pub mod blocking;
 pub mod owner;
 pub mod stall;
 pub mod supervise;
+mod token;
 pub mod wait;
+
+pub use token::{Blocking, entry};
 
 use std::future::Future;
 use std::pin::Pin;

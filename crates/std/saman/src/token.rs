@@ -1,0 +1,56 @@
+//! The blocking token (docs/develop/standards/concurrency.md, "The `&Blocking` token"): a call that blocks the thread it
+//! runs on (a file, a child process, a wait for a thread) takes a `&Blocking` as its first parameter. The token exists
+//! only on a thread where blocking is allowed:
+//! - [`entry`]: a `main`, a test, a thread that no runtime owns;
+//! - [`crate::spawn_thread`], [`crate::spawn_blocking`], [`crate::blocking::Class::run`] and [`crate::block_in_place`]: the
+//!   closure they run gets the token.
+//!
+//! An async function has no token, so it cannot call a blocking helper. It awaits the helper's async form, which runs
+//! the helper on a [`crate::blocking`] class. The token is not `Send`, so it cannot be held across an `.await` in a
+//! spawned future either, and a thread that is given the token never leaves its own thread with it.
+
+use std::marker::PhantomData;
+
+/// Proof that the thread this runs on may block. Never made by hand: [`entry`] and the functions of the module's text
+/// give one to a closure.
+pub struct Blocking {
+    /// A raw pointer makes the token neither `Send` nor `Sync`: it cannot cross a thread or an `.await` of a spawned
+    /// future.
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Blocking {
+    pub(crate) fn new() -> Blocking {
+        Blocking {
+            _not_send: PhantomData,
+        }
+    }
+}
+
+/// F with a token, on this thread: for a `main` and a test, where no runtime owns the thread.
+/// [`villa::Kind::Internal`] when a runtime owns it (a worker or a blocking thread of one): there, an async form or a
+/// [`crate::blocking::Class`] is the way, and a token made here would hide a stall.
+pub fn entry<T>(f: impl FnOnce(&Blocking) -> T) -> villa::Result<T> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err(villa::Error::internal(
+            "a blocking token was asked for on a thread that a runtime owns",
+        ));
+    }
+    Ok(f(&Blocking::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_thread_gets_a_token() {
+        assert_eq!(entry(|_| 7).unwrap(), 7);
+    }
+
+    #[test]
+    fn a_blocking_token_cannot_be_made_on_a_runtime_worker() {
+        let e = crate::block_on_current(async { entry(|_| ()) }).unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Internal);
+    }
+}

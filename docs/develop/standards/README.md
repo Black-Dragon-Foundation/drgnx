@@ -50,6 +50,29 @@ has `[lints] workspace = true`); the generated files; the layers; and, over ever
 and the ownership check. The scanner resolves `use … as`, `type` aliases and glob imports within a file and reads
 macro arguments; clippy, which resolves paths across files, covers the rest.
 
+## The fixer
+
+`cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]` rewrites the sites of a rule that the compiler
+finds, so that a rule that has thousands of sites is not fixed by hand. The compiler (clippy, with the rule's lints at
+`warn`) finds each site; the rule turns each diagnostic into text edits, with `syn` for the context; the engine applies
+the edits that do not overlap and checks the tree again.
+
+- **Rounds.** One round: check, edit, check. The run ends when a round applies nothing, or after 8 rounds (run it again
+  when a rule's fix goes up a call graph deeper than that). A rule that has a clippy fix of its own gets
+  `cargo clippy --fix` before the first round. `cargo fmt` runs on the changed packages at the end.
+- **The tree always compiles.** An edit that makes a new compile error is reverted, with the others that share its span,
+  and goes into the report. A run on a tree that does not compile (apart from the errors a rule is made for) stops.
+- **What it never edits.** A span that comes from a macro expansion, and code that this target does not compile
+  (`#[cfg(target_os = "macos")]`: clippy never sees it). Both are listed in the report with the rule's pattern's line.
+  A second run on the same tree changes nothing.
+- **The report.** `target/fix-report.json` and the same as text: for each site rewritten the rule, file and line, and
+  for each site left the rule, file, line and the reason. The exit code is 0 when the run ended, whatever is left.
+- **On the desktop.** `tooling/drgnx-check.sh WT tag=T fix=RULE` runs it in a check container on a clean, committed
+  worktree, and the rewritten files come back like those of any run; the report is `.claude/tmp/check/T/fix-report.json`.
+  `fix='RULE --dry-run'` changes nothing and gives the counts.
+- **Rules.** `blocking` (the `&Blocking` token, [concurrency](concurrency.md)). A new rule is one file in
+  `xtask/src/fix/rules/` and a fixture in `xtask/tests/fix/`; a rule never edits what it cannot prove, it reports.
+
 ## No allowlist
 
 `#[allow(...)]` or `#[expect(...)]` of a standard's lint, of a lint group that holds one (`clippy::all`, `style`,

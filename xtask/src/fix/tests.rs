@@ -1,0 +1,195 @@
+//! The fixer engine, apart from the real rules. test-pattern: F (fixture): each test copies a small crate from
+//! `xtask/tests/fix/engine/<case>/in`, runs the engine with a test-only rule that renames `clippy::disallowed_names`
+//! sites (`foo` to `renamed`), and compares the file with `lib.rs.expected` and the report with what it must say.
+
+use std::path::{Path, PathBuf};
+
+use super::{Diag, Edit, Outcome, Rule, run};
+
+/// A rule only for these tests: the site's `foo` becomes `renamed`.
+struct Rename;
+
+impl Rule for Rename {
+    fn name(&self) -> &'static str {
+        "rename"
+    }
+
+    fn lints(&self) -> &[&'static str] {
+        &["clippy::disallowed_names"]
+    }
+
+    fn clippy_fix(&self) -> bool {
+        false
+    }
+
+    fn edits(&self, d: &Diag, _file: &syn::File, text: &str) -> Outcome {
+        if text.get(d.byte_start..d.byte_end) != Some("foo") {
+            return Outcome::Skip;
+        }
+        Outcome::Edit(vec![Edit {
+            file: d.file.clone(),
+            range: d.byte_start..d.byte_end,
+            text: "renamed".into(),
+        }])
+    }
+
+    fn inactive_sites(&self, source: &str) -> Vec<usize> {
+        source.match_indices("foo").map(|(i, _)| i).collect()
+    }
+}
+
+/// The folder of a case: `engine/NAME` for a bare name, else the given path under `tests/fix` (`blocking/NAME`).
+fn case_dir(case: &str) -> PathBuf {
+    let rel = if case.contains('/') {
+        case.to_string()
+    } else {
+        format!("engine/{case}")
+    };
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fix")
+        .join(rel)
+}
+
+/// A text without its blanks: the rule's edits are laid out by `cargo fmt`, and these tests check the words.
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// A temp copy of the case's `in` crate.
+fn copy_case(case: &str) -> tempfile::TempDir {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let (src, dst) = (e.path(), to.join(e.file_name()));
+            if src.is_dir() {
+                copy(&src, &dst);
+            } else {
+                std::fs::copy(&src, &dst).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    copy(&case_dir(case).join("in"), dir.path());
+    dir
+}
+
+fn lib_of(dir: &Path) -> String {
+    eitri::fs::read_to_string(dir.join("src/lib.rs")).unwrap()
+}
+
+fn expected(case: &str) -> String {
+    eitri::fs::read_to_string(case_dir(case).join("lib.rs.expected")).unwrap()
+}
+
+#[test]
+fn the_engine_rewrites_each_reported_span() {
+    let dir = copy_case("basic");
+    let report = run(&[&Rename], dir.path(), &[]).unwrap();
+    assert_eq!(lib_of(dir.path()), expected("basic"));
+    assert_eq!(report.applied.len(), 3, "{report:?}");
+    assert!(report.left.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_second_run_changes_nothing() {
+    let dir = copy_case("basic");
+    run(&[&Rename], dir.path(), &[]).unwrap();
+    let after_first = lib_of(dir.path());
+    let second = run(&[&Rename], dir.path(), &[]).unwrap();
+    assert!(second.applied.is_empty(), "{second:?}");
+    assert_eq!(lib_of(dir.path()), after_first);
+}
+
+#[test]
+fn an_edit_that_breaks_the_build_is_reverted_and_reported() {
+    let dir = copy_case("clash");
+    let report = run(&[&Rename], dir.path(), &[]).unwrap();
+    assert_eq!(lib_of(dir.path()), expected("clash"));
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    let (rule, file, line, why) = &report.left[0];
+    assert_eq!(rule, "rename");
+    assert_eq!(file, Path::new("src/lib.rs"));
+    assert_eq!(*line, 5);
+    assert!(why.contains("breaks the build"), "{why}");
+}
+
+#[test]
+fn a_span_from_a_macro_is_reported_not_rewritten() {
+    let dir = copy_case("macro");
+    let report = run(&[&Rename], dir.path(), &[]).unwrap();
+    assert_eq!(lib_of(dir.path()), expected("macro"));
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+    assert!(
+        report
+            .left
+            .iter()
+            .any(|(_, _, _, why)| why.contains("macro expansion")),
+        "{report:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cfg_macos_site_is_reported_not_rewritten() {
+    let dir = copy_case("cfg");
+    let report = run(&[&Rename], dir.path(), &[]).unwrap();
+    assert_eq!(lib_of(dir.path()), expected("cfg"));
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+    assert_eq!(
+        report.left,
+        vec![(
+            "rename".to_string(),
+            PathBuf::from("src/lib.rs"),
+            7,
+            "not compiled on this target".to_string()
+        )]
+    );
+}
+
+/// The `blocking` rule on a case: the file after it, and the report.
+fn run_blocking(case: &str) -> (String, super::Report) {
+    let dir = copy_case(case);
+    let report = run(&[&super::rules::blocking()], dir.path(), &[]).unwrap();
+    (lib_of(dir.path()), report)
+}
+
+#[test]
+fn the_token_goes_up_to_the_thread_root() {
+    let (text, report) = run_blocking("blocking/token_up");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/token_up")),
+        "{text}"
+    );
+    assert!(report.left.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_async_caller_gets_the_async_form() {
+    let (text, report) = run_blocking("blocking/async_form");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/async_form")),
+        "{text}"
+    );
+    assert!(report.left.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_closure_given_to_spawn_thread_takes_the_token_where_it_uses_it() {
+    let (text, report) = run_blocking("blocking/spawn_closure");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/spawn_closure")),
+        "{text}"
+    );
+    assert!(report.left.is_empty(), "{report:?}");
+}
+
+#[test]
+fn comments_next_to_an_edit_stay() {
+    let dir = copy_case("comments");
+    run(&[&Rename], dir.path(), &[]).unwrap();
+    assert_eq!(lib_of(dir.path()), expected("comments"));
+}

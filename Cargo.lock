@@ -6647,6 +6647,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "trybuild",
  "villa",
 ]
 

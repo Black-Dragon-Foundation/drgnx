@@ -1,0 +1,13 @@
+macro_rules! make {
+    () => {
+        pub fn made() {
+            let foo = 1;
+        }
+    };
+}
+
+make!();
+
+pub fn plain() {
+    let renamed = 2;
+}

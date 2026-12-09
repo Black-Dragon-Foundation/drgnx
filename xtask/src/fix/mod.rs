@@ -1,0 +1,636 @@
+//! `cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]`: the automatic fixer (docs/develop/standards/
+//! README.md, "The fixer").
+//!
+//! The compiler finds the sites and a rule turns each into a text edit:
+//! 1. a rule that has a clippy fix of its own (`Rule::clippy_fix`) first gets `cargo clippy --fix`;
+//! 2. a round runs `cargo clippy --message-format=json` with the rules' lints at `warn`, hands each diagnostic to its
+//!    rule, applies the edits that do not overlap, and checks the tree again;
+//! 3. an edit that a later check shows to break the build is reverted and reported; a span from a macro expansion is
+//!    reported, never edited; code that this target does not compile is listed in the report (it never has a diagnostic);
+//! 4. rounds go on until one applies nothing, at most [`MAX_ROUNDS`]; then `cargo fmt` runs on the changed packages.
+//!
+//! The report is `target/fix-report.json` under the root, and text on stdout. The command exits 0 when it ran, whatever
+//! is left. `--dry-run` makes one round and changes nothing.
+
+mod diag;
+mod edit;
+mod inactive;
+mod rules;
+mod span;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use serde::{Deserialize, Serialize};
+use stofn::proc::Command;
+
+pub use diag::Diag;
+pub use edit::Edit;
+
+/// The most rounds a run makes.
+const MAX_ROUNDS: u8 = 8;
+
+/// What a rule makes of one diagnostic.
+pub enum Outcome {
+    /// Edits that apply together (all of them or none), one site.
+    Edit(Vec<Edit>),
+    /// Nothing is edited here; the text goes into the report for a hand fix.
+    Report(String),
+    /// Not this rule's concern.
+    Skip,
+}
+
+/// One rule of the fixer.
+pub trait Rule {
+    /// The rule's name on the command line and in the report.
+    fn name(&self) -> &'static str;
+    /// The diagnostics it handles: lint names (`clippy::unwrap_used`) the check turns on with `-W`, and compiler error
+    /// numbers (`E0061`), which the compiler reports anyway.
+    fn lints(&self) -> &[&'static str];
+    /// Whether `cargo clippy --fix` runs for its lints before the first round.
+    fn clippy_fix(&self) -> bool;
+    /// The outcome for D, with the parsed FILE and its TEXT (the text the byte offsets of D index).
+    fn edits(&self, d: &Diag, file: &syn::File, text: &str) -> Outcome;
+    /// The byte offsets, in SOURCE (an item or a block that this target does not compile), of the rule's pattern.
+    fn inactive_sites(&self, _source: &str) -> Vec<usize> {
+        Vec::new()
+    }
+}
+
+/// What a run did. Paths are relative to the root, and a line is the line of the diagnostic.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Report {
+    /// One entry for each site rewritten: the rule, the file, the line.
+    pub applied: Vec<(String, PathBuf, usize)>,
+    /// One entry for each site left for a hand fix: the rule, the file, the line, why.
+    pub left: Vec<(String, PathBuf, usize, String)>,
+    /// The rounds made.
+    pub rounds: u8,
+}
+
+impl Report {
+    /// The report as lines for a person.
+    pub fn text(&self) -> String {
+        let mut per_rule: BTreeMap<&str, usize> = BTreeMap::new();
+        for (rule, _, _) in &self.applied {
+            *per_rule.entry(rule).or_default() += 1;
+        }
+        let mut out = format!(
+            "fix: {} sites rewritten, {} left, {} rounds\n",
+            self.applied.len(),
+            self.left.len(),
+            self.rounds
+        );
+        for (rule, n) in per_rule {
+            out.push_str(&format!("  {rule}: {n} rewritten\n"));
+        }
+        for (rule, file, line, why) in &self.left {
+            out.push_str(&format!(
+                "  left [{rule}] {}:{line}: {why}\n",
+                file.display()
+            ));
+        }
+        out
+    }
+}
+
+/// A group of edits for one site, with where it came from.
+struct Group {
+    rule: &'static str,
+    file: PathBuf,
+    line: usize,
+    edits: Vec<Edit>,
+}
+
+impl Group {
+    /// What names this site, so that a group that broke the build is never made again.
+    fn key(&self) -> (PathBuf, &'static str, usize, String) {
+        let first = self.edits.first().map(|e| e.text.clone());
+        (
+            self.file.clone(),
+            self.rule,
+            self.line,
+            first.unwrap_or_default(),
+        )
+    }
+}
+
+/// A package of the workspace.
+struct Package {
+    name: String,
+    dir: PathBuf,
+}
+
+fn cargo() -> Command {
+    Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+}
+
+/// The packages of the workspace at ROOT (`cargo metadata --no-deps`).
+fn workspace_packages(root: &Path) -> villa::Result<Vec<Package>> {
+    #[derive(Deserialize)]
+    struct Meta {
+        packages: Vec<P>,
+    }
+    #[derive(Deserialize)]
+    struct P {
+        name: String,
+        manifest_path: PathBuf,
+    }
+    let out = cargo()
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
+    if !out.status.success() {
+        return Err(villa::Error::internal("cargo metadata failed")
+            .with_detail(String::from_utf8_lossy(&out.stderr).into_owned()));
+    }
+    let meta: Meta = serde_json::from_slice(&out.stdout)
+        .map_err(|e| villa::Error::internal("cargo metadata is not JSON").with_source(e))?;
+    Ok(meta
+        .packages
+        .into_iter()
+        .filter_map(|p| {
+            Some(Package {
+                dir: p.manifest_path.parent()?.to_path_buf(),
+                name: p.name,
+            })
+        })
+        .collect())
+}
+
+/// What a clippy call covers, as the gate's `clippy` stage does: the packages (`-p NAME` for each, or the whole
+/// workspace), every target (a test is code too, for an error that a rule fixes) and every feature; `--locked` when
+/// the tree has a lock file, so that the fixer never writes it.
+fn scope(root: &Path, packages: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = if packages.is_empty() {
+        vec!["--workspace".into()]
+    } else {
+        packages
+            .iter()
+            .flat_map(|p| ["-p".to_string(), p.clone()])
+            .collect()
+    };
+    args.extend(["--all-targets".into(), "--all-features".into()]);
+    if root.join("Cargo.lock").is_file() {
+        args.push("--locked".into());
+    }
+    args
+}
+
+/// The warning flags for the rules' lints (the compiler's error numbers are not lints).
+fn lint_flags(rules: &[&dyn Rule]) -> Vec<String> {
+    let mut flags = Vec::new();
+    for lint in rules.iter().flat_map(|r| r.lints()) {
+        if !diag::is_error_number(lint) {
+            flags.push("-W".to_string());
+            flags.push((*lint).to_string());
+        }
+    }
+    flags
+}
+
+/// The diagnostics of one clippy run over the tree.
+fn check(root: &Path, packages: &[String], flags: &[String]) -> villa::Result<Vec<Diag>> {
+    let out = cargo()
+        .args(["clippy", "--message-format=json"])
+        .args(scope(root, packages))
+        .arg("--")
+        .args(flags)
+        .current_dir(root)
+        .output()
+        .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
+    let diags = diag::parse(&String::from_utf8_lossy(&out.stdout), root);
+    if !out.status.success() && !diags.iter().any(Diag::is_error) {
+        return Err(villa::Error::internal("cargo clippy failed")
+            .with_detail(String::from_utf8_lossy(&out.stderr).into_owned()));
+    }
+    Ok(diags)
+}
+
+/// `cargo clippy --fix` for the lints of the rules that ask for it.
+fn clippy_fix(rules: &[&dyn Rule], root: &Path, packages: &[String]) -> villa::Result<()> {
+    let own: Vec<&dyn Rule> = rules.iter().copied().filter(|r| r.clippy_fix()).collect();
+    if own.is_empty() {
+        return Ok(());
+    }
+    let out = cargo()
+        .args(["clippy", "--fix", "--allow-dirty", "--allow-no-vcs"])
+        .args(scope(root, packages))
+        .arg("--")
+        .args(lint_flags(&own))
+        .current_dir(root)
+        .output()
+        .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(villa::Error::internal("cargo clippy --fix failed")
+        .with_detail(String::from_utf8_lossy(&out.stderr).into_owned()))
+}
+
+/// A source file as the round reads it.
+struct Source {
+    text: String,
+    parsed: Option<syn::File>,
+}
+
+fn read_source(file: &Path) -> villa::Result<Source> {
+    let text = eitri::fs::read_to_string(file)
+        .map_err(|e| villa::Error::from(e).with_detail(file.display().to_string()))?;
+    let parsed = syn::parse_file(&text).ok();
+    Ok(Source { text, parsed })
+}
+
+fn relative(root: &Path, file: &Path) -> PathBuf {
+    file.strip_prefix(root).unwrap_or(file).to_path_buf()
+}
+
+/// Whether two byte ranges share a byte (an empty range counts at its own position).
+fn meets(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    (a.start < b.end && b.start < a.end) || a.start == b.start
+}
+
+/// The rules' edits for DIAGS, as groups; what no rule edits goes into LEFT.
+fn groups_of(
+    rules: &[&dyn Rule],
+    root: &Path,
+    diags: &[Diag],
+    left: &mut Vec<(String, PathBuf, usize, String)>,
+) -> villa::Result<Vec<Group>> {
+    let mut sources: BTreeMap<PathBuf, Source> = BTreeMap::new();
+    let mut groups = Vec::new();
+    for d in diags {
+        for r in rules
+            .iter()
+            .filter(|r| r.lints().contains(&d.code.as_str()))
+        {
+            let rel = relative(root, &d.file);
+            if d.from_macro {
+                left.push((
+                    r.name().into(),
+                    rel,
+                    d.line,
+                    "the span comes from a macro expansion".into(),
+                ));
+                continue;
+            }
+            if !sources.contains_key(&d.file) {
+                sources.insert(d.file.clone(), read_source(&d.file)?);
+            }
+            let Some(src) = sources.get(&d.file) else {
+                continue;
+            };
+            let Some(parsed) = &src.parsed else {
+                left.push((
+                    r.name().into(),
+                    rel,
+                    d.line,
+                    "the file does not parse".into(),
+                ));
+                continue;
+            };
+            match r.edits(d, parsed, &src.text) {
+                Outcome::Edit(edits) => groups.push(Group {
+                    rule: r.name(),
+                    file: d.file.clone(),
+                    line: d.line,
+                    edits,
+                }),
+                Outcome::Report(why) => left.push((r.name().into(), rel, d.line, why)),
+                Outcome::Skip => {}
+            }
+        }
+    }
+    Ok(groups)
+}
+
+/// The groups that fit together: a group joins when none of its edits meets an edit that is already in, unless the two
+/// are the same edit (two sites in one function both add its parameter: that is one edit, made once).
+fn fit(groups: Vec<Group>) -> Vec<Group> {
+    let mut taken: BTreeMap<PathBuf, Vec<(std::ops::Range<usize>, String)>> = BTreeMap::new();
+    let mut out = Vec::new();
+    'group: for g in groups {
+        for (i, e) in g.edits.iter().enumerate() {
+            let clash = |o: &Edit| o.file == e.file && meets(&o.range, &e.range) && o != e;
+            let own = g.edits[..i].iter().any(clash);
+            let other = taken.get(&e.file).is_some_and(|rs| {
+                rs.iter()
+                    .any(|(r, t)| meets(r, &e.range) && !(*r == e.range && *t == e.text))
+            });
+            if own || other {
+                continue 'group;
+            }
+        }
+        for e in &g.edits {
+            taken
+                .entry(e.file.clone())
+                .or_default()
+                .push((e.range.clone(), e.text.clone()));
+        }
+        out.push(g);
+    }
+    out
+}
+
+/// Write each file of BEFORE (its text before the round) with the edits of GROUPS applied, a file that no group edits
+/// as it was; where each edit's new text lies, for each group and edit.
+fn write_groups(
+    before: &BTreeMap<PathBuf, String>,
+    groups: &[Group],
+) -> villa::Result<Vec<Vec<std::ops::Range<usize>>>> {
+    let mut by_file: BTreeMap<&Path, Vec<(usize, usize)>> = BTreeMap::new();
+    for file in before.keys() {
+        by_file.entry(file).or_default();
+    }
+    for (gi, g) in groups.iter().enumerate() {
+        for (ei, e) in g.edits.iter().enumerate() {
+            by_file.entry(&e.file).or_default().push((gi, ei));
+        }
+    }
+    let mut placed: Vec<Vec<std::ops::Range<usize>>> =
+        groups.iter().map(|g| vec![0..0; g.edits.len()]).collect();
+    for (file, ids) in by_file {
+        let text = before.get(file).map(String::as_str).unwrap_or_default();
+        // an edit that two groups share is made once
+        let mut unique: Vec<&Edit> = Vec::new();
+        let mut which = Vec::new();
+        for &(g, e) in &ids {
+            let edit = &groups[g].edits[e];
+            let at = unique.iter().position(|u| *u == edit).unwrap_or_else(|| {
+                unique.push(edit);
+                unique.len() - 1
+            });
+            which.push(at);
+        }
+        let (new_text, ranges) = edit::render(text, &unique);
+        for (&(g, e), at) in ids.iter().zip(which) {
+            placed[g][e] = ranges[at].clone().ok_or_else(|| {
+                villa::Error::internal("an edit does not fit its file")
+                    .with_detail(file.display().to_string())
+            })?;
+        }
+        eitri::fs::write_atomic(file, &new_text)
+            .map_err(|e| villa::Error::from(e).with_detail(file.display().to_string()))?;
+    }
+    Ok(placed)
+}
+
+/// Run the RULES over the workspace at ROOT, in PACKAGES (all of them when empty). See the module's text.
+#[cfg(test)]
+pub fn run(rules: &[&dyn Rule], root: &Path, packages: &[String]) -> villa::Result<Report> {
+    run_with(rules, root, packages, false)
+}
+
+/// [`run`], and with DRY_RUN one round that changes no file: `applied` is what would be rewritten.
+pub fn run_with(
+    rules: &[&dyn Rule],
+    root: &Path,
+    packages: &[String],
+    dry_run: bool,
+) -> villa::Result<Report> {
+    let flags = lint_flags(rules);
+    let wanted = |d: &Diag| rules.iter().any(|r| r.lints().contains(&d.code.as_str()));
+    if !dry_run {
+        clippy_fix(rules, root, packages)?;
+    }
+    let mut diags = check(root, packages, &flags)?;
+    if let Some(d) = diags.iter().find(|d| d.is_error() && !wanted(d)) {
+        return Err(
+            villa::Error::invalid("the tree does not compile before the fix").with_detail(format!(
+                "{}:{}: {}",
+                d.file.display(),
+                d.line,
+                d.message
+            )),
+        );
+    }
+    let mut report = Report::default();
+    let mut rejected: HashSet<(PathBuf, &'static str, usize, String)> = HashSet::new();
+    let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
+    for round in 1..=MAX_ROUNDS + 1 {
+        report.rounds = round.min(MAX_ROUNDS);
+        let mut left = Vec::new();
+        let groups: Vec<Group> = groups_of(rules, root, &diags, &mut left)?
+            .into_iter()
+            .filter(|g| !rejected.contains(&g.key()))
+            .collect();
+        let groups = fit(groups);
+        if dry_run {
+            report.applied = groups
+                .iter()
+                .map(|g| (g.rule.into(), relative(root, &g.file), g.line))
+                .collect();
+        }
+        if groups.is_empty() || dry_run || round > MAX_ROUNDS {
+            for g in groups.iter().filter(|_| !dry_run) {
+                left.push((
+                    g.rule.into(),
+                    relative(root, &g.file),
+                    g.line,
+                    "the round limit came before this edit".into(),
+                ));
+            }
+            report.left.extend(left);
+            break;
+        }
+        let mut before: BTreeMap<PathBuf, String> = BTreeMap::new();
+        for g in &groups {
+            for e in &g.edits {
+                if !before.contains_key(&e.file) {
+                    before.insert(e.file.clone(), read_source(&e.file)?.text);
+                }
+            }
+        }
+        let mut kept = groups;
+        loop {
+            let placed = write_groups(&before, &kept)?;
+            diags = check(root, packages, &flags)?;
+            let broken: Vec<&Diag> = diags
+                .iter()
+                .filter(|d| d.is_error() && !wanted(d))
+                .collect();
+            let Some(first) = broken.first() else {
+                for g in &kept {
+                    report
+                        .applied
+                        .push((g.rule.into(), relative(root, &g.file), g.line));
+                }
+                break;
+            };
+            // the groups with an edit at an error's span broke it; when no edit is at one, the whole round did
+            let at_error: Vec<bool> = kept
+                .iter()
+                .zip(&placed)
+                .map(|(g, ranges)| {
+                    g.edits.iter().zip(ranges).any(|(e, r)| {
+                        broken
+                            .iter()
+                            .any(|d| d.file == e.file && meets(r, &(d.byte_start..d.byte_end)))
+                    })
+                })
+                .collect();
+            let any_at_error = at_error.iter().any(|b| *b);
+            let why = format!("the edit breaks the build: {}", first.message);
+            let mut next = Vec::new();
+            for (g, bad) in kept.into_iter().zip(at_error) {
+                if bad || !any_at_error {
+                    rejected.insert(g.key());
+                    report
+                        .left
+                        .push((g.rule.into(), relative(root, &g.file), g.line, why.clone()));
+                } else {
+                    next.push(g);
+                }
+            }
+            kept = next;
+        }
+        for g in &kept {
+            changed.extend(g.edits.iter().map(|e| e.file.clone()));
+        }
+    }
+    let pkgs = workspace_packages(root)?;
+    report
+        .left
+        .extend(inactive_sites(rules, root, &pkgs, packages)?);
+    format_changed(root, &pkgs, &changed)?;
+    write_report(root, &report)?;
+    Ok(report)
+}
+
+/// The sites of the rules in code that this target does not compile, in the `.rs` files of the packages.
+fn inactive_sites(
+    rules: &[&dyn Rule],
+    root: &Path,
+    pkgs: &[Package],
+    only: &[String],
+) -> villa::Result<Vec<(String, PathBuf, usize, String)>> {
+    let mut files = BTreeSet::new();
+    for p in pkgs
+        .iter()
+        .filter(|p| only.is_empty() || only.contains(&p.name))
+    {
+        rust_files(&p.dir, &mut files);
+    }
+    let mut out = Vec::new();
+    for file in files {
+        let src = read_source(&file)?;
+        let Some(parsed) = &src.parsed else {
+            continue;
+        };
+        for r in rules {
+            for line in inactive::lines(*r, parsed, &src.text) {
+                out.push((
+                    r.name().into(),
+                    relative(root, &file),
+                    line,
+                    "not compiled on this target".into(),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The `.rs` files under DIR, but not `target`, a dot folder, or another package's folder.
+fn rust_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if name != "target" && !name.starts_with('.') && !p.join("Cargo.toml").is_file() {
+                rust_files(&p, out);
+            }
+        } else if name.ends_with(".rs") {
+            out.insert(p);
+        }
+    }
+}
+
+/// `cargo fmt` on the packages that hold CHANGED files.
+fn format_changed(root: &Path, pkgs: &[Package], changed: &BTreeSet<PathBuf>) -> villa::Result<()> {
+    let mut names = BTreeSet::new();
+    for file in changed {
+        // the deepest package folder that holds the file
+        if let Some(p) = pkgs
+            .iter()
+            .filter(|p| file.starts_with(&p.dir))
+            .max_by_key(|p| p.dir.components().count())
+        {
+            names.insert(p.name.clone());
+        }
+    }
+    for name in names {
+        let out = cargo()
+            .args(["fmt", "-p", &name])
+            .current_dir(root)
+            .output()
+            .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
+        if !out.status.success() {
+            return Err(villa::Error::internal("cargo fmt failed")
+                .with_detail(String::from_utf8_lossy(&out.stderr).into_owned()));
+        }
+    }
+    Ok(())
+}
+
+fn write_report(root: &Path, report: &Report) -> villa::Result<()> {
+    let dir = root.join("target");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| villa::Error::from(e).with_detail(dir.display().to_string()))?;
+    let json = serde_json::to_string_pretty(report)
+        .map_err(|e| villa::Error::internal("the report is not JSON").with_source(e))?;
+    let path = dir.join("fix-report.json");
+    eitri::fs::write(&path, json)
+        .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))
+}
+
+/// The command line: `fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]`.
+pub fn cli(args: Vec<String>) -> villa::Result<ExitCode> {
+    let mut root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let (mut names, mut pkgs, mut dry_run) = (Vec::new(), Vec::new(), false);
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-p" => pkgs.push(
+                it.next()
+                    .ok_or_else(|| villa::Error::invalid("fix: -p needs a package"))?,
+            ),
+            "--root" => {
+                root = it
+                    .next()
+                    .ok_or_else(|| villa::Error::invalid("fix: --root needs a directory"))?
+                    .into();
+            }
+            "--dry-run" => dry_run = true,
+            f if f.starts_with('-') => {
+                return Err(villa::Error::invalid(format!("fix: unknown option `{f}`")));
+            }
+            list => names.extend(list.split(',').map(str::to_owned)),
+        }
+    }
+    if names.is_empty() {
+        return Err(villa::Error::invalid(
+            "usage: cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]",
+        ));
+    }
+    let boxed: Vec<Box<dyn Rule>> = names
+        .iter()
+        .map(|n| {
+            rules::named(n).ok_or_else(|| villa::Error::invalid(format!("fix: unknown rule `{n}`")))
+        })
+        .collect::<villa::Result<_>>()?;
+    let refs: Vec<&dyn Rule> = boxed.iter().map(|b| &**b).collect();
+    let report = run_with(&refs, &root, &pkgs, dry_run)?;
+    annall::out_line(report.text().trim_end());
+    Ok(ExitCode::SUCCESS)
+}
