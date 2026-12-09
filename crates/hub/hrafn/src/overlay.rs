@@ -43,7 +43,7 @@ use std::path::Path;
 const HASH_ROUNDS: usize = 3;
 
 /// Times a diff is made again because the base moved a path it found equal.
-const BASE_ROUNDS: usize = 8;
+pub const BASE_ROUNDS: usize = 8;
 
 /// A committed link's mode.
 const LINK: u32 = 0o120000;
@@ -92,7 +92,16 @@ pub async fn seed(cx: &Cx<'_>) -> Result<Seed, StoreError> {
             .tree_mark(t, TreeState::Seeding(SeedWhy::Again))
             .await?;
     }
-    diff(cx, None).await
+    match diff(cx, None).await? {
+        Some(done) => Ok(done),
+        None => {
+            // the tree stays `seeding`, now with the reason: its answers say so until the next seed ends
+            cx.store
+                .tree_mark(t, TreeState::Seeding(SeedWhy::BaseMoved))
+                .await?;
+            Err(gave_up())
+        }
+    }
 }
 
 /// Re-diff T after a git event, a lost event or a restart: the seed's candidates, without leaving `live` meanwhile. A
@@ -113,13 +122,13 @@ pub async fn rediff(cx: &Cx<'_>) -> Result<Seed, StoreError> {
     if !seeded {
         return seed(cx).await;
     }
-    diff(cx, None).await
+    diff(cx, None).await?.ok_or_else(gave_up)
 }
 
 /// Re-check PATHS of T (feed and watcher hints): each is read and compared with the base. The tree's state is left as
 /// it is.
 pub async fn recheck(cx: &Cx<'_>, paths: &[String]) -> Result<Seed, StoreError> {
-    diff(cx, Some(paths)).await
+    diff(cx, Some(paths)).await?.ok_or_else(gave_up)
 }
 
 /// T's wanted row of one candidate.
@@ -139,16 +148,22 @@ enum Want {
 }
 
 /// The seed or re-diff (ONLY none), or the re-check of ONLY. A base that moves a path the diff found equal, between its
-/// read and its write, makes the diff run again against the base as it is. The bound keeps a base that never rests from
-/// holding the caller; the seed that fails stays `seeding` and starts over at its next ask.
-async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> {
+/// read and its write, makes the diff run again against the base as it is (a version-checked refusal by the one writer,
+/// [`Change::Equal`]; the writer has no bytes to put the old content back, so the diff decides again). The bound keeps a
+/// base that never rests from holding the caller: none is the answer then, and the caller says so.
+async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Option<Seed>, StoreError> {
     for _ in 0..BASE_ROUNDS {
         if let Some(done) = diff_once(cx, only).await? {
-            return Ok(done);
+            return Ok(Some(done));
         }
     }
-    Err(StoreError::Io(std::io::Error::other(
-        "the base kept moving under the diff",
+    Ok(None)
+}
+
+/// The error of a diff that gave up after [`BASE_ROUNDS`] rounds.
+fn gave_up() -> StoreError {
+    StoreError::Io(std::io::Error::other(format!(
+        "the base kept moving under the diff, {BASE_ROUNDS} rounds"
     )))
 }
 

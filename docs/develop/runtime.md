@@ -1255,7 +1255,19 @@ moves every tree, a tree being seeded too, in the same transaction as each base 
 base content loses it; a tree with no row gets one naming the old content, a tombstone if there was none), so no tree
 reads a file for it; and tier 1 neither reads nor chunks a parse key a worktree already stores. A diff drops a tree's
 row where the tree equals the base only if the base still holds the blob the diff read (`Change::Equal`); a base that
-moved the path meanwhile refuses the batch, and the diff runs again against the base as it is.
+moved the path meanwhile refuses the batch, and the diff runs again against the base as it is, at most
+`overlay::BASE_ROUNDS` (8) times.
+
+The redo is optimistic concurrency by version, not a poll: the one writer compares the base's blob with the one the
+diff read, and the diff decides again. Only the diff can decide again, because the writer cannot put the old content
+back: the base's write of the new blob has swept the old pair (no row names it), and the diff dropped the row without
+reading the file. A seed that reaches the bound ends with an error, marks the tree `seeding` with the typed reason
+`SeedWhy::BaseMoved` (`why` `base-moved`), and its answers carry the lag `seed-base-moved` (the base answers meanwhile);
+the next question starts the seed over. Rejected: (1) a table of held old rows for seeding trees, which would keep the
+old content alive for the writer to restore: a second place for one entity's state, and a new sweep reference; (2) a
+base save that waits behind a running seed (the tier-1 lock): a seed lasts as long as its chunking, and every base
+save and query would wait; (3) a re-check of the moved paths after the batch: the tree would be `live` with the stale
+row meanwhile, which is a wrong answer that says it is exact.
 
 **Views.** `hrafn::search(store, query, view, qvec, now)` (`qvec`: the fingerprint's `VectorCache` and the query's
 vector) and `hrafn::lag(store, cache, view)` take a `View`: `Base`,
@@ -1303,7 +1315,7 @@ one). The watcher is an accelerator, never the only way: with no proof, the tree
   step, checks it, and asks for its watch again at its next use. A loss is kept apart from the event queue, so a full
   queue (one `Overflow`) cannot drop it.
 - `Freshness` (`hrafn::freshness`) is the value every answer carries: `at` (the tree's commit), `base` (the base's
-  commit), and `lags`: typed (`LagWhy`: `seeding`, `checking`, `git-locked`, `base-pass`, `owed`, `budget`) with the first
+  commit), and `lags`: typed (`LagWhy`: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed`, `budget`) with the first
   8 paths and how many more. `QueryView::line()` (runstav) is the one text of it; every tool prints that line, and no
   text says "current" without having looked. No lag: exact.
 - The exact modes read a file that changed after the snapshot in its newer bytes, up to `newer_max` (64) files; its hits

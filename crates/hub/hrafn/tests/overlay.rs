@@ -827,11 +827,12 @@ fn a_vanished_temporary_name_is_a_gone_path_not_a_failed_batch() {
     })
 }
 
-/// A door that runs HOOK once, at its first question about HEAD: after the seed read the base's rows and before it writes
-/// its own (the one fixed point of the seed between them).
+/// A door that runs HOOK at its first question about HEAD (at each one when ONCE is false): after the seed read the
+/// base's rows and before it writes its own (the one fixed point of the seed between them).
 struct Between<'a> {
     inner: &'a (dyn TreeGit + Sync),
     hook: &'a (dyn Fn() + Sync),
+    once: bool,
     done: std::sync::atomic::AtomicBool,
 }
 
@@ -840,7 +841,7 @@ impl TreeGit for Between<'_> {
         self.inner.kind()
     }
     fn head(&self, root: &Path) -> std::io::Result<hrafn::Head> {
-        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) || !self.once {
             (self.hook)();
         }
         self.inner.head(root)
@@ -886,6 +887,7 @@ fn a_base_save_between_the_seeds_read_and_write_leaves_the_tree_its_own_bytes() 
         let door = Between {
             inner: &GitCli,
             hook: &hook,
+            once: true,
             done: false.into(),
         };
         overlay::seed(&f.cx(&door)).await.unwrap();
@@ -895,6 +897,90 @@ fn a_base_save_between_the_seeds_read_and_write_leaves_the_tree_its_own_bytes() 
             "the tree keeps its own b.txt: {rows:?}"
         );
         f.at_invariant().await.unwrap();
+    })
+}
+
+/// A tree whose row of b.txt is stale: T differed from the base once, and equals it again.
+async fn stale_row_fixture() -> Fixture {
+    let f = fixture().await;
+    let base_bytes = std::fs::read(f.main.join("b.txt")).unwrap();
+    write(&f.t, &[("b.txt", "beta-of-the-tree\n")]);
+    overlay::seed(&f.cx(&GitCli)).await.unwrap();
+    assert!(f.rows().await.contains_key("b.txt"));
+    eitri::replace_file(&f.t.join("b.txt"), &base_bytes).unwrap();
+    f
+}
+
+/// Pattern D. The tree equals the base's old b.txt and its stale row would be dropped as equal, but the base moves b.txt
+/// between the diff's read and its write: the writer refuses the drop (the base is not the blob the diff read), and the
+/// diff runs again, so the tree keeps a row naming the content it still has.
+#[test]
+fn a_base_moving_a_path_the_diff_found_equal_makes_the_diff_run_again() {
+    saman::block_on_current(async {
+        let f = stale_row_fixture().await;
+        let hook = || {
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    saman::block_on_current(async {
+                        write(&f.main, &[("b.txt", "beta-moved-in-the-base\n")]);
+                        f.refresh_base().await;
+                    });
+                });
+            });
+        };
+        let door = Between {
+            inner: &GitCli,
+            hook: &hook,
+            once: true,
+            done: false.into(),
+        };
+        overlay::rediff(&f.cx(&door)).await.unwrap();
+        f.at_invariant().await.unwrap();
+    })
+}
+
+/// Pattern D. A base that moves b.txt under every round of the diff never lets it finish: the seed stops at its own bound
+/// (`overlay::BASE_ROUNDS` rounds, no more), fails, and the tree is `seeding` with the typed reason `BaseMoved`, so its
+/// answers say why the base answers.
+#[test]
+fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
+    saman::block_on_current(async {
+        let f = stale_row_fixture().await;
+        let rounds = std::sync::atomic::AtomicUsize::new(0);
+        let first = String::from_utf8(std::fs::read(f.t.join("b.txt")).unwrap()).unwrap();
+        // in round R the base moves from what the diff read (the content of round R - 1) to the content of round R, and the
+        // tree's file keeps the content the diff read: each round finds the path equal and finds it moved at the write
+        let content = |r: usize| match r {
+            0 => first.clone(),
+            r => format!("beta-moved-{r}\n"),
+        };
+        let hook = || {
+            let r = rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    saman::block_on_current(async {
+                        write(&f.t, &[("b.txt", content(r - 1).as_str())]);
+                        write(&f.main, &[("b.txt", content(r).as_str())]);
+                        f.refresh_base().await;
+                    });
+                });
+            });
+        };
+        let door = Between {
+            inner: &GitCli,
+            hook: &hook,
+            once: false,
+            done: false.into(),
+        };
+        let r = overlay::seed(&f.cx(&door)).await;
+        assert!(r.is_err(), "the seed gives up: {r:?}");
+        assert_eq!(
+            rounds.load(std::sync::atomic::Ordering::SeqCst),
+            overlay::BASE_ROUNDS
+        );
+        let rows = f.store.trees().await.unwrap();
+        let state = rows.iter().find(|r| r.id == f.tree).unwrap().state;
+        assert_eq!(state, TreeState::Seeding(hrafn::SeedWhy::BaseMoved));
     })
 }
 

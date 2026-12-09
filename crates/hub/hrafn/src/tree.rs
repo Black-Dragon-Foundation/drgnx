@@ -53,6 +53,9 @@ pub enum SeedWhy {
     New,
     /// A seed was asked again (a re-diff of a tree never seeded, or a seed after one cut short).
     Again,
+    /// A seed gave up: the base kept moving paths the seed had found equal to it, for the overlay's
+    /// `BASE_ROUNDS` rounds. The next seed starts over.
+    BaseMoved,
 }
 
 /// Why a tree's rows may be behind its checkout.
@@ -97,6 +100,7 @@ impl TreeState {
             TreeState::Live => return None,
             TreeState::Seeding(SeedWhy::New) => "new",
             TreeState::Seeding(SeedWhy::Again) => "again",
+            TreeState::Seeding(SeedWhy::BaseMoved) => "base-moved",
             TreeState::Stale(StaleWhy::Reopened) => "reopened",
             TreeState::Stale(StaleWhy::LostEvents) => "lost-events",
             TreeState::Stale(StaleWhy::Rebuilt) => "rebuilt",
@@ -118,6 +122,7 @@ impl TreeState {
             ("live", None) => TreeState::Live,
             ("seeding", Some("new")) => TreeState::Seeding(SeedWhy::New),
             ("seeding", Some("again")) => TreeState::Seeding(SeedWhy::Again),
+            ("seeding", Some("base-moved")) => TreeState::Seeding(SeedWhy::BaseMoved),
             ("stale", Some("reopened")) => TreeState::Stale(StaleWhy::Reopened),
             ("stale", Some("lost-events")) => TreeState::Stale(StaleWhy::LostEvents),
             ("stale", Some("rebuilt")) => TreeState::Stale(StaleWhy::Rebuilt),

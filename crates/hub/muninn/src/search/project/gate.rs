@@ -211,8 +211,11 @@ impl Inner {
         let row = self.store.trees().await?.into_iter().find(|r| r.id == t);
         let state = row.as_ref().map_or(state, |r| r.state);
         let mut lags = base.lags;
-        if state.seeding() {
-            lags.push(Lagging::of(LagWhy::Seeding));
+        if let hrafn::TreeState::Seeding(why) = state {
+            lags.push(Lagging::of(match why {
+                hrafn::SeedWhy::BaseMoved => LagWhy::SeedBaseMoved,
+                hrafn::SeedWhy::New | hrafn::SeedWhy::Again => LagWhy::Seeding,
+            }));
         } else if !ended {
             lags.push(Lagging::of(LagWhy::Checking));
         }

@@ -10,6 +10,9 @@
 pub enum LagWhy {
     /// The worktree's first rows are being made: the base answers.
     Seeding,
+    /// The worktree's seed gave up after the overlay's `BASE_ROUNDS` rounds because the base kept moving paths it had
+    /// found equal: the base answers, and the seed starts over at the next question.
+    SeedBaseMoved,
     /// The worktree's check did not end within the gate's wait: its stored rows answer.
     Checking,
     /// Git holds `index.lock`: the base's pass for a git change waits until git lets go.
@@ -27,6 +30,7 @@ impl LagWhy {
     pub fn as_str(self) -> &'static str {
         match self {
             LagWhy::Seeding => "seeding",
+            LagWhy::SeedBaseMoved => "seed-base-moved",
             LagWhy::Checking => "checking",
             LagWhy::GitLocked => "git-locked",
             LagWhy::BasePass => "base-pass",

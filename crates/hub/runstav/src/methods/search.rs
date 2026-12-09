@@ -149,7 +149,7 @@ pub struct QueryView {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryViewLag {
-    /// Why: `seeding`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.
+    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.
     pub why: String,
     /// The first paths it concerns (none where they are not known).
     pub files: Vec<String>,
@@ -193,6 +193,9 @@ impl QueryViewLag {
     pub fn text(&self) -> String {
         let why = match self.why.as_str() {
             "seeding" => "the worktree's first rows are being made, the base answers",
+            "seed-base-moved" => {
+                "the worktree's seed gave up: the base kept moving under it; the base answers"
+            }
             "checking" => "the worktree's check has not ended, its stored rows answer",
             "git-locked" => "git is writing the index, the last pass answered",
             "base-pass" => "the base's pass has not ended, the last pass answered",

@@ -50649,7 +50649,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -51013,7 +51013,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -51731,7 +51731,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -54153,7 +54153,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
                 "type": "string"
               }
             },
@@ -54508,7 +54508,7 @@
                 "type": "integer"
               },
               "why": {
-                "description": "Why: `seeding`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
                 "type": "string"
               }
             },
