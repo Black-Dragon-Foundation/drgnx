@@ -277,9 +277,11 @@ proptest! {
     /// once; no state is left that nothing can leave (every state has an event that moves it on).
     #[test]
     fn worktree_lifecycle_props(ops in proptest::collection::vec(op(), 1..30)) {
+        // the case runs with the test thread's blocking token B2
+        saman::entry(|b2| -> Result<(), TestCaseError> {
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
-        let mut st = open(d.path(), &b);
+        let mut st = open(b2, d.path(), &b);
         let s = st.trunk("main").expect("a trunk");
         let mut expect = WorktreeState::Absent;
         for o in ops {
@@ -293,11 +295,11 @@ proptest! {
                 Op::End => WtEvent::Drop(DropWhy::StreamEnded),
                 Op::Restart => {
                     drop(st);
-                    st = open(d.path(), &b);
+                    st = open(b2, d.path(), &b);
                     let once = st.worktree_state(s).expect("a state");
                     let v = st.version().expect("a version");
                     drop(st);
-                    st = open(d.path(), &b);
+                    st = open(b2, d.path(), &b);
                     prop_assert_eq!(&once, &st.worktree_state(s).expect("a state"), "a restart twice is a restart once");
                     prop_assert_eq!(v, st.version().expect("a version"));
                     expect = model(&expect, &WtEvent::Restart).expect("a restart is always allowed");
@@ -322,5 +324,8 @@ proptest! {
                 prop_assert!(!expect.evictable(true) && !expect.evictable(false));
             }
         }
+        Ok(())
+        })
+        .expect("the test thread takes the token")?;
     }
 }

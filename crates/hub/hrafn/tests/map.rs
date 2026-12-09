@@ -90,7 +90,9 @@ fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
 
 async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
     let dir = tempfile::tempdir().unwrap();
-    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store_on(&dir.path().join("code.db"))
+        .await
+        .unwrap();
     index(&s, &owned(BASE)).await;
     let t = s
         .tree_open("t", "/w/t", "/g/t", DoorKind::Cli)
@@ -181,7 +183,9 @@ fn chain() -> Vec<(String, String)> {
 fn the_map_keeps_to_its_budget_and_grows_with_it() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         index(&s, &chain()).await;
         let mut rows = 0;
         for budget in [256, 512, 1024, 4000] {
@@ -259,7 +263,9 @@ fn a_worktree_map_is_its_own() {
 fn usages_of_fields_constants_and_path_calls_are_found() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let files = [
             (
                 "src/spec.rs",
@@ -327,7 +333,9 @@ fn usages_of_fields_constants_and_path_calls_are_found() {
 fn usages_through_assignments_nested_fields_and_path_calls_in_closures() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let files = [
             (
                 "src/engine_limits.rs",
@@ -387,7 +395,9 @@ fn usages_through_assignments_nested_fields_and_path_calls_in_closures() {
 fn usages_of_types_and_qualified_names_are_found() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let files = [
             (
                 "src/wire.rs",

@@ -339,6 +339,6 @@ proptest! {
         class in 0u8..3,
         events in prop::collection::vec(event(), 1..10),
     ) {
-        run(class, &events);
+        saman::entry(|b| run(b, class, &events)).expect("the test thread takes the token");
     }
 }

@@ -225,6 +225,12 @@ fn run(b: &saman::Blocking, dir: &Path, cfg: &Config) -> std::io::Result<Vec<Lis
     list(b, dir, &GitCli, cfg, &allow_all)
 }
 
+/// [`run`] for an async test, on the blocking class.
+async fn run_on(dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
+    let (dir, cfg) = (dir.to_path_buf(), cfg.clone());
+    crate::on_class(move |b| run(b, &dir, &cfg)).await
+}
+
 /// The parsed paths (dot paths and marked-generated files are listed unparsed, outside the rules these tests set).
 fn names(l: &[Listed]) -> Vec<&str> {
     l.iter()
@@ -277,7 +283,7 @@ fn linguist_generated_is_ignored_by_default() {
 }
 
 async fn store_of(d: &Path) -> CodeStore {
-    crate::open_store(&d.join(".git/code.db")).unwrap()
+    crate::open_store_on(&d.join(".git/code.db")).await.unwrap()
 }
 
 async fn index(s: &CodeStore, d: &Path, l: &[Listed]) {
@@ -314,7 +320,7 @@ fn no_embed_is_listed_without_vectors() {
             ),
         ]);
         let cfg = user(set(&[], &[], &["*.json"]));
-        let l = run(d.path(), &cfg).unwrap();
+        let l = run_on(d.path(), &cfg).await.unwrap();
         assert_eq!(
             names(&l),
             ["a.rs", "data/table.json"],
@@ -326,11 +332,12 @@ fn no_embed_is_listed_without_vectors() {
         assert!(n > 0, "keyword and symbol search have its chunks");
         assert_eq!(embedded, 0, "no vectors wanted");
         assert!(chunk_counts(&s, "a.rs").await.1 > 0);
-        let cache = hrafn::VectorCache::open_writer(
-            &d.path().join(".git/vectors"),
+        let cache = crate::open_writer_on(
+            d.path().join(".git/vectors"),
             "7ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee5",
             "{}",
         )
+        .await
         .unwrap();
         let wanted = missing(&s, &cache, 100).await.unwrap();
         assert!(!wanted.is_empty());
@@ -350,15 +357,17 @@ fn a_no_embed_rule_added_later_rewrites_the_chunks() {
             "{\"words\": \"several words of plain text for one chunk\"}\n",
         )]);
         let s = store_of(d.path()).await;
-        let l = run(d.path(), &Config::default()).unwrap();
+        let l = run_on(d.path(), &Config::default()).await.unwrap();
         index(&s, d.path(), &l).await;
         let (n, embedded) = chunk_counts(&s, "data/table.json").await;
         assert!(n > 0 && embedded == n, "embedded at first");
-        let l = run(d.path(), &user(set(&[], &[], &["*.json"]))).unwrap();
+        let l = run_on(d.path(), &user(set(&[], &[], &["*.json"])))
+            .await
+            .unwrap();
         index(&s, d.path(), &l).await;
         assert_eq!(chunk_counts(&s, "data/table.json").await.1, 0);
         // and taken away again
-        let l = run(d.path(), &Config::default()).unwrap();
+        let l = run_on(d.path(), &Config::default()).await.unwrap();
         index(&s, d.path(), &l).await;
         let (n, embedded) = chunk_counts(&s, "data/table.json").await;
         assert!(n > 0 && embedded == n);

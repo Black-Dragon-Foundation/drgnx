@@ -738,90 +738,98 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
 /// range, and the change is one change of `settings` on the bus (the editor follows it and reads the file again).
 #[test]
 fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
-    saman::block_on_current(async move {
+    // the body holds the token; it waits on a current-thread runtime only for what it awaits
+    saman::entry(|b| {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config");
         let db_dir = tempfile::tempdir().unwrap();
-        let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+        let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
         let s = Settings::new();
         s.open(config.clone(), db);
         let bus = straumr::Bus::new(straumr::Limits::default());
         s.publish_to(bus.clone());
-        s.refresh().await;
+        saman::block_on_current(s.refresh());
         let store = straumr::StoreId::from(crate::BUS_STORE);
         let version = || bus.head(&store).map_or(0, |c| c.version);
         let before = version();
         let file = s
-            .set_level("ui.zoom", serde_json::json!(1.5), "user", None)
+            .set_level(b, "ui.zoom", serde_json::json!(1.5), "user", None)
             .unwrap();
         assert_eq!(file, config.join(load::FILE));
-        s.refresh().await;
+        saman::block_on_current(s.refresh());
         let text = eitri::read_string(&file, 1 << 20).unwrap_or_default();
         // the file keeps the key as a table (`[ui]`, `zoom = 1.5`)
         assert!(text.contains("zoom = 1.5"), "{text}");
         assert_eq!(version(), before + 1, "one change of `settings`");
         // a value the key's range refuses, and a key that is nobody's, are refused and write nothing
         let e = s
-            .set_level("ui.zoom", serde_json::json!(3.0), "user", None)
+            .set_level(b, "ui.zoom", serde_json::json!(3.0), "user", None)
             .unwrap_err();
         assert_eq!(e.kind(), villa::Kind::Invalid, "{e}");
         let e = s
-            .set_level("ui.nothing", serde_json::json!(1), "user", None)
+            .set_level(b, "ui.nothing", serde_json::json!(1), "user", None)
             .unwrap_err();
         assert!(e.to_string().contains("There is no setting"), "{e}");
-        s.refresh().await;
+        saman::block_on_current(s.refresh());
         assert_eq!(version(), before + 1, "a refusal changes nothing");
-    });
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_edit_of_a_settings_file_shows_until_the_next_read() {
-    saman::block_on_current(async move {
-        let dir = config("agents.mcp = [\"bogus\"]\n");
+    saman::entry(|b| {
+        let dir = config(b, "agents.mcp = [\"bogus\"]\n");
         let db_dir = tempfile::tempdir().unwrap();
-        let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+        let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
         let s = Settings::new();
         assert!(!s.files_changed(), "nothing is read before open");
         s.open(dir.path().to_path_buf(), db);
-        s.refresh().await;
+        saman::block_on_current(s.refresh());
         assert!(!s.files_changed(), "the file is the one just read");
-        write(dir.path(), "agents.mcp = [\"bogus\", \"another\"]\n");
+        write(b, dir.path(), "agents.mcp = [\"bogus\", \"another\"]\n");
         assert!(s.files_changed(), "the file is not the one that was read");
-        s.refresh().await;
+        saman::block_on_current(s.refresh());
         assert!(!s.files_changed(), "read again");
     })
+    .unwrap();
 }
 
 #[test]
 fn refresh_reads_again_only_when_the_stamp_changed() {
-    saman::block_on_current(async move {
-        let dir = config("agents.mcp = [\"bogus\"]\n");
+    saman::entry(|b| {
+        let dir = config(b, "agents.mcp = [\"bogus\"]\n");
         let db_dir = tempfile::tempdir().unwrap();
-        let (_store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+        let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
         let s = Settings::new();
-        assert!(s.refresh().await.is_empty(), "nothing before open");
+        assert!(
+            saman::block_on_current(s.refresh()).is_empty(),
+            "nothing before open"
+        );
         s.open(dir.path().to_path_buf(), db.clone());
-        let told = s.refresh().await;
+        let told = saman::block_on_current(s.refresh());
         assert_eq!(told.len(), 1);
         assert_eq!(told[0]["key"], "settings-agents.mcp");
         assert!(runstav::events::event("notice").is_some_and(|e| (e.check)(&told[0]).is_ok()));
         assert!(
-            s.refresh().await.is_empty(),
+            saman::block_on_current(s.refresh()).is_empty(),
             "the same stamp: not read again"
         );
         // a good providers entry is kept in kv as the last good value
         write(
+            b,
             dir.path(),
             "agents.mcp = [\"bogus\"]\nai.providers = { m = { kind = \"openai\", url = \"https://m.example\" } }\n",
         );
         assert!(
-            s.refresh().await.is_empty(),
+            saman::block_on_current(s.refresh()).is_empty(),
             "the same problem is not told again"
         );
         assert_eq!(s.current().status().presets, 17);
-        let kept = vitni::kv::kv_get(&db, load::KV_LAST_GOOD).await.unwrap();
+        let kept = saman::block_on_current(vitni::kv::kv_get(&db, load::KV_LAST_GOOD)).unwrap();
         assert!(kept.contains("m.example"), "{kept}");
     })
+    .unwrap();
 }
 
 // ACP v2 is a draft: only the `claude` and `codex` profiles ask for it unless a profile says so, and `off` never does.

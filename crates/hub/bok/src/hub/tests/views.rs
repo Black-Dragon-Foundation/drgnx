@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn a_message_that_answers_no_cell_goes_to_the_kernel_log_and_never_to_a_cell() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.hub.execute(7, &id, &[sync("a", "LOGIT")]).await.unwrap();
         skuld::wait_until("a done", 30, || {
@@ -45,7 +45,7 @@ async fn held(w: &World, id: &str, cell: &str) -> Vec<String> {
 #[test]
 fn the_output_a_running_cell_has_printed_is_what_its_output_view_reads() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.hub.watch_output(7, &id, "a", true);
         w.hub
@@ -68,7 +68,7 @@ fn the_output_a_running_cell_has_printed_is_what_its_output_view_reads() {
 #[test]
 fn a_view_asked_for_after_the_cell_printed_gets_what_it_printed_without_a_new_message() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.hub
             .execute(7, &id, &[sync("a", "PRINTHOLD")])

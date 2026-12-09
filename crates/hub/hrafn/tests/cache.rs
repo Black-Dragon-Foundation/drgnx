@@ -3,6 +3,7 @@
 //!
 //! test-pattern: pure (D): the cache's thread answers in order, and the time is a number the test gives (no clock).
 
+use crate::{open_on, open_writer_on};
 use hrafn::cache::{MIN_CAP, QuantRow, VectorCache, default_cap};
 use hrafn::{KeyKind, StoreError};
 use std::os::unix::fs::PermissionsExt;
@@ -33,18 +34,6 @@ fn v(x: [f32; 4]) -> Vec<f32> {
 /// The writer of fingerprint `a` in DIR, opened on the blocking class.
 async fn writer_on(dir: &Path) -> VectorCache {
     open_writer_on(dir, &fp('a'), REC).await.unwrap()
-}
-
-/// [`VectorCache::open_writer`] for an async test, on the blocking class.
-async fn open_writer_on(dir: &Path, fp: &str, rec: &str) -> Result<VectorCache, StoreError> {
-    let (dir, fp, rec) = (dir.to_path_buf(), fp.to_owned(), rec.to_owned());
-    crate::on_class(move |b| VectorCache::open_writer(b, &dir, &fp, &rec)).await
-}
-
-/// [`VectorCache::open`] (a reader) for an async test, on the blocking class.
-async fn open_on(dir: &Path, fp: &str, rec: &str) -> Result<VectorCache, StoreError> {
-    let (dir, fp, rec) = (dir.to_path_buf(), fp.to_owned(), rec.to_owned());
-    crate::on_class(move |b| VectorCache::open(b, &dir, &fp, &rec)).await
 }
 
 /// What `put` stores for V.
@@ -125,12 +114,14 @@ fn put_get_round_trip() {
 
         // rows already quantized go in as they are
         let other = tempfile::tempdir().unwrap();
-        let o = VectorCache::open_writer(other.path(), &fp('b'), REC).unwrap();
+        let o = crate::open_writer_on(other.path(), &fp('b'), REC)
+            .await
+            .unwrap();
         o.put_quantized(KeyKind::Chunk, &got).await.unwrap();
         assert_eq!(o.get(KeyKind::Chunk, &[key(2), key(1)]).await.unwrap(), got);
 
         // a reader sees what the writer wrote, and writes nothing
-        let r = VectorCache::open(dir.path(), &fp('a'), REC).unwrap();
+        let r = crate::open_on(dir.path(), &fp('a'), REC).await.unwrap();
         assert_eq!(r.get(KeyKind::Chunk, &[key(2), key(1)]).await.unwrap(), got);
         assert!(
             r.put(KeyKind::Chunk, DIMS, &[(key(9), v([1.0, 0.0, 0.0, 0.0]))])
@@ -185,8 +176,8 @@ fn wrong_fingerprint_file_is_refused() {
         std::fs::copy(&a, &b).unwrap();
         let before = std::fs::read(&b).unwrap();
         for refused in [
-            VectorCache::open_writer(dir.path(), &fp('b'), REC),
-            VectorCache::open(dir.path(), &fp('b'), REC),
+            crate::open_writer_on(dir.path(), &fp('b'), REC).await,
+            crate::open_on(dir.path(), &fp('b'), REC).await,
         ] {
             match refused {
                 Err(StoreError::Mismatch(why)) => assert!(why.contains(&fp('a')), "{why}"),
@@ -213,20 +204,20 @@ fn hex16_collision_is_refused_by_meta() {
             VectorCache::file_of(dir.path(), &one),
             VectorCache::file_of(dir.path(), &two)
         );
-        let c = VectorCache::open_writer(dir.path(), &one, REC).unwrap();
+        let c = crate::open_writer_on(dir.path(), &one, REC).await.unwrap();
         c.put(KeyKind::Chunk, DIMS, &[(key(1), v([1.0, 0.0, 0.0, 0.0]))])
             .await
             .unwrap();
         c.shutdown();
         assert!(matches!(
-            VectorCache::open_writer(dir.path(), &two, REC),
+            crate::open_writer_on(dir.path(), &two, REC).await,
             Err(StoreError::Mismatch(_))
         ));
         assert!(matches!(
-            VectorCache::open(dir.path(), &two, REC),
+            crate::open_on(dir.path(), &two, REC).await,
             Err(StoreError::Mismatch(_))
         ));
-        let c = VectorCache::open_writer(dir.path(), &one, REC).unwrap();
+        let c = crate::open_writer_on(dir.path(), &one, REC).await.unwrap();
         assert_eq!(c.has(KeyKind::Chunk, &[key(1)]).await.unwrap(), [true]);
     })
 }
@@ -241,7 +232,7 @@ fn second_writer_is_refused_readers_continue() {
         w.put(KeyKind::Chunk, DIMS, &[(key(1), v([1.0, 0.0, 0.0, 0.0]))])
             .await
             .unwrap();
-        match VectorCache::open_writer(dir.path(), &fp('a'), REC) {
+        match crate::open_writer_on(dir.path(), &fp('a'), REC).await {
             Err(StoreError::Busy(why)) => {
                 assert!(why.contains("the cache is written by hub"), "{why}");
                 assert!(why.contains(&std::process::id().to_string()), "{why}");
@@ -249,7 +240,7 @@ fn second_writer_is_refused_readers_continue() {
             Err(e) => panic!("refused for another reason: {e}"),
             Ok(_) => panic!("a second writer was let in"),
         }
-        let r = VectorCache::open(dir.path(), &fp('a'), REC).unwrap();
+        let r = crate::open_on(dir.path(), &fp('a'), REC).await.unwrap();
         assert_eq!(r.has(KeyKind::Chunk, &[key(1)]).await.unwrap(), [true]);
         w.put(KeyKind::Chunk, DIMS, &[(key(2), v([0.0, 1.0, 0.0, 0.0]))])
             .await

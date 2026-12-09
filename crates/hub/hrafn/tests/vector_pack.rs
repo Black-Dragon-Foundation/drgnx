@@ -56,8 +56,12 @@ struct Fx {
 async fn fixture(files: &[(&str, &str)]) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
-    let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
+    let s = crate::open_store_on(&dir.path().join("code/a.db"))
+        .await
+        .unwrap();
+    let c = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+        .await
+        .unwrap();
     let texts: HashMap<String, String> = files
         .iter()
         .map(|(p, t)| (p.to_string(), t.to_string()))

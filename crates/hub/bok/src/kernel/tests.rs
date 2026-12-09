@@ -485,13 +485,18 @@ fn a_start_that_is_dropped_part_way_kills_the_kernel_it_began() {
             )
             .await
         });
-        let pid: i32 = skuld::wait_until("the kernel's pid", 30, || {
-            eitri::fs::read_to_string(&pidfile)
-                .ok()?
-                .trim()
-                .parse()
-                .ok()
-        });
+        // the wait reads the file: on a blocking thread, not the runtime's
+        let pid: i32 = crate::clock::blocking(move |b| {
+            skuld::wait_until("the kernel's pid", 30, || {
+                eitri::fs::read_to_string(b, &pidfile)
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+        })
+        .await
+        .unwrap();
         start.abort();
         annall::done(start.await, "tests");
         skuld::wait_until("the group to go", 30, || (!group_alive(pid)).then_some(()));
@@ -544,13 +549,18 @@ fn workers_a_kernel_forked_go_with_it_and_nothing_is_signalled_after_it_is_gone(
         )
         .await
         .unwrap();
-        let worker: i32 = skuld::wait_until("the worker's pid", 30, || {
-            eitri::fs::read_to_string(&workers)
-                .ok()?
-                .trim()
-                .parse()
-                .ok()
-        });
+        // the wait reads the file: on a blocking thread, not the runtime's
+        let worker: i32 = crate::clock::blocking(move |b| {
+            skuld::wait_until("the worker's pid", 30, || {
+                eitri::fs::read_to_string(b, &workers)
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+        })
+        .await
+        .unwrap();
         // only the leader dies (not its group)
         // SAFETY: the process this test started
         unsafe { libc::kill(k.pid(), libc::SIGKILL) };
@@ -636,8 +646,12 @@ fn recording(log: &Path, transport: Transport, tail: &str) -> Kernelspec {
     s
 }
 
-fn transports(b: &saman::Blocking, log: &Path) -> Vec<String> {
-    eitri::fs::read_to_string(b, log)
+/// The transports LOG names, in order; it is read on a blocking thread.
+async fn transports(log: &Path) -> Vec<String> {
+    let log = log.to_path_buf();
+    crate::clock::blocking(move |b| eitri::fs::read_to_string(b, &log))
+        .await
+        .unwrap()
         .unwrap_or_default()
         .lines()
         .map(|l| l.replace("\"transport\":", "").replace('"', ""))
@@ -661,7 +675,7 @@ fn a_kernel_that_refuses_ipc_is_started_once_more_over_tcp_and_the_error_names_b
         .err()
         .unwrap();
         assert_eq!(
-            transports(&log),
+            transports(&log).await,
             ["ipc", "tcp"],
             "one try each, in that order"
         );
@@ -691,7 +705,7 @@ fn a_kernelspec_that_says_tcp_is_tried_over_tcp_only() {
         .await
         .err()
         .unwrap();
-        assert_eq!(transports(&log), ["tcp"]);
+        assert_eq!(transports(&log).await, ["tcp"]);
         assert!(!e.message().contains("over ipc"), "{e}");
     })
 }
@@ -717,7 +731,7 @@ fn a_kernel_that_started_and_was_not_ready_is_not_tried_over_tcp() {
         .await
         .err()
         .unwrap();
-        assert_eq!(transports(&log), ["ipc"]);
+        assert_eq!(transports(&log).await, ["ipc"]);
         assert!(e.message().contains("not ready within"), "{e}");
     })
 }

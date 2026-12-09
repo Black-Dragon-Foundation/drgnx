@@ -276,9 +276,11 @@ proptest! {
     /// once; every commit publishes exactly one change, one version after the one before.
     #[test]
     fn stream_lifecycle_props(cmds in proptest::collection::vec(cmd(), 1..24)) {
+        // the case runs with the test thread's blocking token B2
+        saman::entry(|b2| -> Result<(), TestCaseError> {
         let d = tempfile::tempdir().expect("a folder");
         let b = bus();
-        let mut st = open(d.path(), &b);
+        let mut st = open(b2, d.path(), &b);
         let mut ids = vec![st.trunk("main").expect("a trunk")];
         let head = b.head(&streams_store()).expect("registered");
         let mut sub = b.subscribe([Cursor {
@@ -295,7 +297,7 @@ proptest! {
             let committed = match cmd {
                 Cmd::Fork(i) => {
                     let p = ids[i % ids.len()];
-                    match st.fork(p, TaskId(ids.len() as u64)) {
+                    match st.fork(b2, p, TaskId(ids.len() as u64)) {
                         Ok(s) => {
                             prop_assert!(open_of(&st, p));
                             ids.push(s);
@@ -321,7 +323,7 @@ proptest! {
                         }
                         Some(d) => vec![au.insert(d, 0, "y")],
                     };
-                    match st.take(s, &evs, &spor::Cause::default(), spor::TakeFrom::Tool) {
+                    match st.take(b2, s, &evs, &spor::Cause::default(), spor::TakeFrom::Tool) {
                         Ok(t) => {
                             prop_assert!(open_of(&st, s));
                             prop_assert_eq!(t.added as usize, evs.len());
@@ -338,7 +340,7 @@ proptest! {
                 Cmd::Merge(i, j) => {
                     let (into, from) = (ids[i % ids.len()], ids[j % ids.len()]);
                     let ok = into != from && open_of(&st, into) && open_of(&st, from);
-                    match st.merge(into, from) {
+                    match st.merge(b2, into, from) {
                         Ok(_) => {
                             prop_assert!(ok, "a merge of streams that are not both open must be refused");
                             let merged = matches!(
@@ -382,12 +384,12 @@ proptest! {
                         .filter(|e| e.kind == "push_mirror")
                         .count();
                     drop(st);
-                    st = open(d.path(), &b);
+                    st = open(b2, d.path(), &b);
                     let once = states(&st, &ids);
                     prop_assert_eq!(&before, &once, "a restart keeps every state");
                     let after_once = st.version().expect("a version");
                     drop(st);
-                    st = open(d.path(), &b);
+                    st = open(b2, d.path(), &b);
                     prop_assert_eq!(&once, &states(&st, &ids), "a restart twice is a restart once");
                     prop_assert_eq!(
                         st.version().expect("a version"),
@@ -406,7 +408,7 @@ proptest! {
                         let w = writer(&mut st, "crasher");
                         let mut au = Author::new(w);
                         let (_, evs) = au.create("crash.txt", "lost");
-                        let staged = st.stage(s, &evs, &spor::Cause::default(), spor::TakeFrom::Tool);
+                        let staged = st.stage(b2, s, &evs, &spor::Cause::default(), spor::TakeFrom::Tool);
                         prop_assert!(staged.is_ok());
                         drop(staged);
                         // the restart ends an at-most-once effect nobody acknowledged: that is one commit, as in `Reopen`
@@ -417,8 +419,8 @@ proptest! {
                             .filter(|e| e.kind == "push_mirror")
                             .count();
                         drop(st);
-                        st = open(d.path(), &b);
-                        let all = st.events(s, None, &Version::default()).expect("events");
+                        st = open(b2, d.path(), &b);
+                        let all = st.events(b2, s, None, &Version::default()).expect("events");
                         prop_assert!(
                             all.iter().all(|e| e.id.writer != w),
                             "a batch that was staged and not committed is gone"
@@ -438,5 +440,8 @@ proptest! {
             }
             prop_assert_eq!(st.version().expect("a version"), version);
         }
+        Ok(())
+        })
+        .expect("the test thread takes the token")?;
     }
 }

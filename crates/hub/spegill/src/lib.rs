@@ -119,8 +119,14 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
                     "DRGNX_RECORD_PROVENANCE is {provenance:?}: mock or live"
                 )));
             }
-            let r = Recorder::start(Path::new(dir), Roots::of_env(env), provenance, commit)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            // the manifest is written on a blocking thread
+            let (into, roots) = (PathBuf::from(dir), Roots::of_env(env));
+            let (provenance_owned, commit) = (provenance.to_owned(), commit.to_owned());
+            let r = crate::clock::blocking(move |b| {
+                Recorder::start(b, &into, roots, &provenance_owned, &commit)
+            })
+            .await?
+            .map_err(villa::Error::invalid)?;
             // the caps `bin/drgnx record start` was given, for the manifest and the report (the run enforces them)
             if let Some(text) = var(env, "DRGNX_RECORD_CAPS") {
                 if let Some(caps) = serde_json::from_str::<Value>(text)
@@ -362,13 +368,20 @@ pub struct Recorder {
     worst_stall_us: AtomicU64,
     scrub: Mutex<Scrub>,
     roots: Roots,
-    lines: Mutex<mpsc::Sender<(String, String)>>,
+    lines: Mutex<mpsc::Sender<Out>>,
     connections: AtomicU64,
     /// Hub session → its latest connection (its MCP calls go into that stream).
     by_sid: Mutex<HashMap<String, u64>>,
     /// Agent session id → the connection that opened it (a fork's `forked_from`).
     acp_sessions: Mutex<HashMap<String, u64>>,
     manifest: Mutex<Value>,
+}
+
+/// What the recording's one writer thread ([`write_lines`]) writes: a line of a stream (`acp/<n>.jsonl`), or the whole
+/// manifest again. Every file of the recording is written there, on that thread's own token.
+enum Out {
+    Line(String, String),
+    Manifest(String),
 }
 
 impl Recorder {
@@ -397,20 +410,15 @@ impl Recorder {
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
         eitri::fs::write(b, dir.join("manifest.json"), text + "\n")
             .map_err(|e| format!("cannot write {}/manifest.json: {e}", dir.display()))?;
-        let (tx, rx) = mpsc::channel::<(String, String)>();
+        let (tx, rx) = mpsc::channel::<Out>();
         let into = dir.to_path_buf();
         saman::spawn_thread("recording", move |b| write_lines(b, &into, &rx))
             .map_err(|e| format!("no writer thread: {}", e.message()))?;
         Ok(Recorder::open(dir, roots, manifest, tx))
     }
 
-    /// A recorder in DIR whose lines go to TX (the writer thread's channel, or a test's own).
-    fn open(
-        dir: &Path,
-        roots: Roots,
-        manifest: Value,
-        tx: mpsc::Sender<(String, String)>,
-    ) -> Arc<Recorder> {
+    /// A recorder in DIR whose lines and manifest go to TX (the writer thread's channel, or a test's own).
+    fn open(dir: &Path, roots: Roots, manifest: Value, tx: mpsc::Sender<Out>) -> Arc<Recorder> {
         Arc::new(Recorder {
             dir: dir.to_path_buf(),
             started: crate::clock::real_now(),
@@ -447,7 +455,7 @@ impl Recorder {
         let line = json!({"seq": seq, "t_ms": self.t_ms(at), "dir": dir, "msg": msg}).to_string();
         // the receiver gone means the hub is stopping: nothing more is written
         annall::done(
-            lock(&self.lines).send((stream.to_owned(), line)),
+            lock(&self.lines).send(Out::Line(stream.to_owned(), line)),
             "lines send",
         );
     }
@@ -461,24 +469,40 @@ impl Recorder {
         }
     }
 
-    /// The manifest changed by F, written whole again (to a temporary file, then renamed: never half a manifest).
-    fn manifest(&self, b: &saman::Blocking, f: impl FnOnce(&mut Value)) {
+    /// The manifest changed by F, handed to the writer thread to be written whole again ([`write_manifest`]). The lock is
+    /// held while it is sent, so the writer gets the versions in the order they were made: the last one written is the
+    /// newest.
+    fn manifest(&self, f: impl FnOnce(&mut Value)) {
         let mut m = lock(&self.manifest);
         f(&mut m);
         let text = serde_json::to_string_pretty(&*m).unwrap_or_default() + "\n";
-        let tmp = self.dir.join("manifest.json.tmp");
-        if let Err(e) = eitri::fs::write(b, &tmp, text)
-            .and_then(|()| eitri::fs::rename(b, &tmp, self.dir.join("manifest.json")))
-        {
-            tracing::error!("the recording's manifest cannot be written: {e}");
-        }
+        // the receiver gone means the hub is stopping: nothing more is written
+        annall::done(lock(&self.lines).send(Out::Manifest(text)), "manifest send");
     }
 }
 
-/// The writer thread: each line appended to its stream and flushed, so a killed run leaves a usable prefix.
-fn write_lines(b: &saman::Blocking, dir: &Path, rx: &mpsc::Receiver<(String, String)>) {
+/// TEXT as DIR's whole manifest: to a temporary file, then renamed (never half a manifest).
+fn write_manifest(b: &saman::Blocking, dir: &Path, text: String) {
+    let tmp = dir.join("manifest.json.tmp");
+    if let Err(e) = eitri::fs::write(b, &tmp, text)
+        .and_then(|()| eitri::fs::rename(b, &tmp, dir.join("manifest.json")))
+    {
+        tracing::error!("the recording's manifest cannot be written: {e}");
+    }
+}
+
+/// The writer thread: each line appended to its stream and flushed, so a killed run leaves a usable prefix; each
+/// manifest written whole.
+fn write_lines(b: &saman::Blocking, dir: &Path, rx: &mpsc::Receiver<Out>) {
     let mut files: HashMap<String, File> = HashMap::new();
-    for (stream, line) in rx {
+    for out in rx {
+        let (stream, line) = match out {
+            Out::Line(stream, line) => (stream, line),
+            Out::Manifest(text) => {
+                write_manifest(b, dir, text);
+                continue;
+            }
+        };
         if !files.contains_key(&stream) {
             let path = dir.join(&stream);
             if let Some(parent) = path.parent() {

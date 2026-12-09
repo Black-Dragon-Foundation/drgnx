@@ -297,7 +297,10 @@ proptest! {
         prop_assert_eq!(store.version(), (a.len() + b.len()) as u64);
         let now = text_of(&store, doc);
         store.sync_journals().expect("the journals on disk");
-        let back = Document::restore(&sb.home().join("journal"), doc, Some(&path)).expect("the restart");
+        let journal = sb.home().join("journal");
+        let back = saman::entry(|tok| Document::restore(tok, &journal, doc, Some(&path)))
+            .expect("the test thread takes the token")
+            .expect("the restart");
         prop_assert_eq!(back.buffer().slice(0..back.buffer().len_chars()), now);
     }
 }

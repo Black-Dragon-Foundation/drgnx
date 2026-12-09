@@ -173,7 +173,9 @@ async fn seen(s: &CodeStore, view: View, name: &str) -> Vec<(String, u32, Vec<u3
 fn a_view_sees_its_own_references_and_the_sweep_takes_them() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let t = s
             .tree_open("t", "/w/t", "/g/t", DoorKind::Cli)
             .await
@@ -246,7 +248,9 @@ fn a_view_sees_its_own_references_and_the_sweep_takes_them() {
 fn tier1_writes_references_and_the_reset_clears_them() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let text = "fn a() {\n    bee();\n}\n\nfn bee() {}\n";
         let l = vec![Listed {
             path: "src/a.rs".into(),
@@ -282,7 +286,9 @@ fn tier1_writes_references_and_the_reset_clears_them() {
 fn tier1_gives_back_its_page_cache() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let size = |s: &CodeStore| {
             let h = s.handle().clone();
             async move {
@@ -316,7 +322,9 @@ fn tier1_gives_back_its_page_cache() {
 fn a_store_from_the_parse_before_references_gains_them() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let text = "fn a() {\n    bee();\n}\n\nfn bee() {}\n";
         let l = vec![Listed {
             path: "src/a.rs".into(),

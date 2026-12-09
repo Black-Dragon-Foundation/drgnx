@@ -272,6 +272,8 @@ proptest::proptest! {
     fn a_restart_gives_the_text_of_the_last_edit_whatever_came_before(
         steps in proptest::collection::vec(step(), 1..40)
     ) {
+        // the case runs with the test thread's blocking token B
+        saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
         let path = file(&sb, "p.txt", "seed");
@@ -290,17 +292,19 @@ proptest::proptest! {
                 Step::Save => d.save().expect("saves"),
                 Step::Restart => {
                     d.sync_journal().expect("sync");
-                    d = Document::restore(&root, id, Some(&path)).expect("replays");
+                    d = Document::restore(b, &root, id, Some(&path)).expect("replays");
                     proptest::prop_assert_eq!(text(&d), model.clone());
                 }
             }
         }
         d.sync_journal().expect("sync");
-        let last = Document::restore(&root, id, Some(&path)).expect("replays");
+        let last = Document::restore(b, &root, id, Some(&path)).expect("replays");
         proptest::prop_assert_eq!(text(&last), model);
         // a restart never numbers an event twice (the hub drops a number it already has)
         let ids: Vec<EventId> = journal_events(&root, id).iter().map(|e| e.id).collect();
-        assert_unique(&ids)?;
+        assert_unique(&ids)
+        })
+        .expect("the test thread takes the token")?;
     }
 }
 

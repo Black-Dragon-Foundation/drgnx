@@ -46,7 +46,7 @@ fn kernelspecs_are_read_and_the_first_directory_wins() {
         "julia",
         r#"{"argv":["julia","{connection_file}"],"display_name":"Julia","language":"julia","interrupt_mode":"message"}"#,
     );
-    let specs = discover(&[a.clone(), b, t.path().join("missing")]);
+    let specs = discover(b2, &[a.clone(), b, t.path().join("missing")]);
     assert_eq!(
         specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
         ["julia", "python3"]
@@ -102,7 +102,7 @@ fn a_bad_kernelspec_is_skipped_not_fatal() {
         d.join("linked/kernel.json"),
     )
     .unwrap();
-    let names: Vec<_> = discover(&[d.to_path_buf()])
+    let names: Vec<_> = discover(b, &[d.to_path_buf()])
         .into_iter()
         .map(|s| s.name)
         .collect();
@@ -231,7 +231,7 @@ fn a_kernelspec_names_its_transport_ipc_unless_it_says_it_cannot() {
         spec("other-metadata", r#","metadata":{"debugger":true}"#);
         spec("bad", r#","metadata":{"drgnx_transport":"carrier-pigeon"}"#);
         spec("not-text", r#","metadata":{"drgnx_transport":3}"#);
-        let (specs, skipped) = discover_with_skips(&[d.to_path_buf()]);
+        let (specs, skipped) = discover_with_skips(b, &[d.to_path_buf()]);
         let of = |n: &str| specs.iter().find(|s| s.name == n).map(|s| s.transport);
         assert_eq!(of("plain"), Some(Transport::Ipc));
         assert_eq!(of("ipc"), Some(Transport::Ipc));
@@ -376,7 +376,7 @@ fn a_kernelspec_writable_by_others_is_not_trusted_and_a_fifo_for_kernel_json_is_
         .unwrap();
         fs::create_dir_all(d.join("fifo")).unwrap();
         mkfifo(&d.join("fifo/kernel.json"));
-        let names: Vec<_> = discover(&[d.to_path_buf()])
+        let names: Vec<_> = discover(b, &[d.to_path_buf()])
             .into_iter()
             .map(|s| s.name)
             .collect();
@@ -432,7 +432,7 @@ fn a_skipped_kernelspec_says_why() {
         .unwrap();
         put(b, d, "broken", "{");
         fs::create_dir_all(d.join("empty")).unwrap();
-        let (specs, skipped) = discover_with_skips(&[d.to_path_buf()]);
+        let (specs, skipped) = discover_with_skips(b, &[d.to_path_buf()]);
         assert_eq!(
             specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
             ["ok"]
@@ -464,8 +464,8 @@ fn kernel_json_is_opened_without_waiting_on_a_fifo_and_without_following_a_link(
         // an open that waits for a writer never comes back: the test would hang, so it asks from a thread and waits with a deadline
         let done = std::sync::Arc::new(std::sync::Mutex::new(None));
         let d2 = done.clone();
-        saman::spawn_thread("ratatoskr:tests", move |_b| {
-            *saman::lock(&d2) = Some(open_spec_file(&fifo).err())
+        saman::spawn_thread("ratatoskr:tests", move |tb| {
+            *saman::lock(&d2) = Some(open_spec_file(tb, &fifo).err())
         })
         .unwrap();
         let why = skuld::wait_until("the open to come back", 30, || saman::lock(&done).take());
@@ -474,8 +474,8 @@ fn kernel_json_is_opened_without_waiting_on_a_fifo_and_without_following_a_link(
         eitri::fs::write(b, &real, PY).unwrap();
         let link = t.path().join("link.json");
         symlink(&real, &link).unwrap();
-        assert!(open_spec_file(&link).is_err());
-        assert!(open_spec_file(&real).is_ok());
+        assert!(open_spec_file(b, &link).is_err());
+        assert!(open_spec_file(b, &real).is_ok());
     })
     .unwrap();
 }

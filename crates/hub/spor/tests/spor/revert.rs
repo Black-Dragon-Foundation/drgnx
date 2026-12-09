@@ -292,9 +292,11 @@ proptest! {
     /// changes nothing.
     #[test]
     fn revert_lifecycle_props(steps in proptest::collection::vec((event(), any::<bool>()), 1..14)) {
+        // the case runs with the test thread's blocking token B2
+        saman::entry(|b2| -> Result<(), TestCaseError> {
         let dir = tempfile::tempdir().expect("a folder");
         let b = bus();
-        let mut st = open(dir.path(), &b);
+        let mut st = open(b2, dir.path(), &b);
         let s = st.trunk("main").expect("a trunk");
         let id = st.revert_plan("a1", s, 1, "{}").expect("a plan").id;
         let mut model = RevertState::Planned;
@@ -315,7 +317,7 @@ proptest! {
             }
             if restart {
                 drop(st);
-                st = open(dir.path(), &b);
+                st = open(b2, dir.path(), &b);
                 prop_assert_eq!(&st.revert_row(id).expect("read").expect("a row").state, &model, "a restart changes nothing");
                 prop_assert_eq!(st.reverts_running().expect("running").len(), usize::from(matches!(model, RevertState::Running { .. })));
             }
@@ -327,6 +329,9 @@ proptest! {
             let row = st.revert_event(id, &RevertEvent::Fail { reason: "stop".into() }).expect("a stop");
             prop_assert!(row.state.terminal());
         }
+        Ok(())
+        })
+        .expect("the test thread takes the token")?;
     }
 }
 

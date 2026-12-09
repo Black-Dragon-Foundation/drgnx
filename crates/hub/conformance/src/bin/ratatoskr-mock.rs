@@ -85,9 +85,10 @@ pub(crate) fn die(why: &str) -> ! {
     std::process::exit(1)
 }
 
-/// Run F on a thread of its own that nobody joins: it ends with its connection, or with the process.
-pub(crate) fn go(f: impl FnOnce() + Send + 'static) {
-    saman::spawn_thread("ratatoskr-mock", move |_| f())
+/// Run F on a thread of its own that nobody joins: it ends with its connection, or with the process. F gets that
+/// thread's own blocking token (a token is never sent to another thread).
+pub(crate) fn go(f: impl FnOnce(&saman::Blocking) + Send + 'static) {
+    saman::spawn_thread("ratatoskr-mock", f)
         .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
 }
 
@@ -626,7 +627,7 @@ fn llm_replay(b: &saman::Blocking, args: &[String], dir: &str) {
     announce("MOCK-LLM-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let replay = replay.clone();
-        go(move || replay_serve(sock, &replay));
+        go(move |_| replay_serve(sock, &replay));
     }
 }
 
@@ -821,7 +822,7 @@ fn llm(b: &saman::Blocking, args: &[String]) {
     for sock in listener.incoming().flatten() {
         let shared = shared.clone();
         let tls = tls.clone();
-        go(move || {
+        go(move |_| {
             let w: Box<dyn Wire> = match tls {
                 Some(cfg) => match rustls::ServerConnection::new(cfg) {
                     Ok(c) => Box::new(rustls::StreamOwned::new(c, sock)),
@@ -910,7 +911,7 @@ fn proxy(args: &[String]) {
     announce("MOCK-PROXY-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let log = log.clone();
-        go(move || tunnel(sock, &log));
+        go(move |_| tunnel(sock, &log));
     }
 }
 
@@ -1187,7 +1188,7 @@ fn embed(b: &saman::Blocking, args: &[String]) {
     announce("MOCK-EMBED-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let (log, model_file) = (log.clone(), model_file.clone());
-        go(move || embed_serve(sock, dims, &model_file, &log));
+        go(move |b| embed_serve(b, sock, dims, &model_file, &log));
     }
 }
 
@@ -1427,15 +1428,15 @@ fn hf(args: &[String]) {
     announce("MOCK-HF-PORT", &front);
     announce("MOCK-HF-CDN-PORT", &cdn);
     let files = host.clone();
-    go(move || {
+    go(move |_| {
         for sock in cdn.incoming().flatten() {
             let host = files.clone();
-            go(move || host.serve(sock));
+            go(move |_| host.serve(sock));
         }
     });
     for sock in front.incoming().flatten() {
         let host = host.clone();
-        go(move || host.resolve(sock));
+        go(move |_| host.resolve(sock));
     }
 }
 
@@ -1454,7 +1455,7 @@ fn http_serve(args: &[String]) {
     let text: Arc<str> = text.as_str().into();
     for sock in listener.incoming().flatten() {
         let text = text.clone();
-        go(move || page(sock, &text));
+        go(move |_| page(sock, &text));
     }
 }
 
@@ -1587,7 +1588,7 @@ fn cdp_drive(urls: &[String]) {
         .unwrap_or_else(|e| die(&format!("cannot run node {PW_MCP}: {e}")));
     let (tx, rx) = std::sync::mpsc::channel();
     let out = child.stdout.take().expect("piped");
-    go(move || {
+    go(move |_| {
         use std::io::BufRead;
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             if let Ok(v) = serde_json::from_str::<Value>(&line)

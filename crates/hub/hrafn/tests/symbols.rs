@@ -82,7 +82,9 @@ async fn index(s: &CodeStore, files: &[(&str, &str)]) {
 
 async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
     let dir = tempfile::tempdir().unwrap();
-    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store_on(&dir.path().join("code.db"))
+        .await
+        .unwrap();
     index(&s, BASE).await;
     let t = s
         .tree_open("t", "/w/t", "/g/t", DoorKind::Cli)
@@ -449,7 +451,9 @@ fn shape(entries: &[hrafn::symbols::OutlineEntry]) -> Vec<(&str, &str, u32, u32,
 fn a_markdown_files_outline_is_its_headings() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         index(&s, &[("docs/plan.md", MD)]).await;
         let o = outline(&s, View::Base, "docs/plan.md").await.unwrap();
         assert_eq!(o.lang, "markdown");
@@ -475,7 +479,9 @@ fn a_markdown_files_outline_is_its_headings() {
 fn symbols_finds_a_heading_by_its_text() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let mut files = BASE.to_vec();
         files.push(("docs/plan.md", MD));
         index(&s, &files).await;
@@ -557,8 +563,13 @@ mod listed {
                 },
                 ..Config::default()
             };
-            let l = list(dir.path(), &GitCli, &config, &|_: &str| true).unwrap();
-            let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+            let root = dir.path().to_path_buf();
+            let l = crate::on_class(move |b| list(b, &root, &GitCli, &config, &|_: &str| true))
+                .await
+                .unwrap();
+            let s = crate::open_store_on(&dir.path().join("code.db"))
+                .await
+                .unwrap();
             let root = dir.path().to_path_buf();
             refresh(&s, &l, &move |p: &str| std::fs::read(root.join(p)), &[])
                 .await

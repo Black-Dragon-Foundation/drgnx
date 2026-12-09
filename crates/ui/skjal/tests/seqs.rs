@@ -182,6 +182,8 @@ proptest::proptest! {
     fn event_ids_are_unique_across_documents_over_edits_saves_and_restarts(
         steps in proptest::collection::vec(step(), 1..24),
     ) {
+        // the case runs with the test thread's blocking token B
+        saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
         let paths: Vec<PathBuf> = (0..3).map(|i| file(&sb, &format!("{i}.txt"), "x")).collect();
@@ -205,7 +207,7 @@ proptest::proptest! {
                     }
                     let mut next = Docs::new();
                     for (p, id) in paths.iter().zip(&ids) {
-                        next.insert(Document::restore(&root, *id, Some(p)).expect("replays"));
+                        next.insert(Document::restore(b, &root, *id, Some(p)).expect("replays"));
                     }
                     docs = next;
                 }
@@ -219,5 +221,8 @@ proptest::proptest! {
         sorted.sort();
         sorted.dedup();
         proptest::prop_assert_eq!(sorted.len(), all.len(), "an event id was used twice: {:?}", all);
+        Ok(())
+        })
+        .expect("the test thread takes the token")?;
     }
 }

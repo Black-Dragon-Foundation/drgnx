@@ -253,8 +253,10 @@ proptest! {
         seed in 0u64..1_000,
         steps in proptest::collection::vec((0usize..3, 0usize..40, 0u8..3), 4..40),
     ) {
+        // the case runs with the test thread's blocking token B
+        saman::entry(|b| -> Result<(), TestCaseError> {
         let dir = tempfile::tempdir().expect("a folder");
-        let mut st = open(dir.path(), &bus());
+        let mut st = open(b, dir.path(), &bus());
         let ws = [writer(&mut st, "a"), writer(&mut st, "b"), writer(&mut st, "c")];
         let mut au: Vec<Author> = ws.iter().map(|w| Author::new(*w)).collect();
         let (doc, base) = au[0].create("p.txt", "0123456789");
@@ -277,13 +279,16 @@ proptest! {
         }
         let s1 = st.trunk("one").expect("a trunk");
         let s2 = st.trunk("two").expect("a trunk");
-        take(&mut st, s1, &evs);
+        take(b, &mut st, s1, &evs);
         let mut order = shuffled_causal(&evs, seed);
         // the creating events come first in any causal order
         order.sort_by_key(|e| !matches!(e.op, Op::Create { .. }));
-        take(&mut st, s2, &order);
-        let (t1, t2) = (text_of(&mut st, s1, "p.txt"), text_of(&mut st, s2, "p.txt"));
+        take(b, &mut st, s2, &order);
+        let (t1, t2) = (text_of(b, &mut st, s1, "p.txt"), text_of(b, &mut st, s2, "p.txt"));
         prop_assert!(t1.len() >= 5, "the base is mostly left, the text is the replayed one: {t1:?}");
         prop_assert_eq!(t1, t2);
+        Ok(())
+        })
+        .expect("the test thread takes the token")?;
     }
 }

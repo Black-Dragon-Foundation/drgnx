@@ -23,6 +23,11 @@ fn pss_bytes() -> f64 {
 }
 
 fn main() -> ExitCode {
+    saman::entry(scene).unwrap_or_else(|e| fail(e.to_string()))
+}
+
+/// The scene, measured and removed, on the main thread, which holds the blocking token TOKEN.
+fn scene(token: &saman::Blocking) -> ExitCode {
     let dir = std::env::current_dir().unwrap_or_default().join("target");
     let path = dir.join("vefr_huge.txt");
     let mut f = match eitri::create_exclusive(&path, 0o600) {
@@ -81,8 +86,12 @@ fn main() -> ExitCode {
     let wrote = report.write_json(&out);
     drop(b);
     // the big file is ours: removed beneath its folder, through eitri
-    let removed = eitri::open_path(&dir, eitri::Kind::Dir).and_then(|d| {
-        eitri::remove_beneath(std::os::fd::AsFd::as_fd(&d.fd), Path::new("vefr_huge.txt"))
+    let removed = eitri::open_path(token, &dir, eitri::Kind::Dir).and_then(|d| {
+        eitri::remove_beneath(
+            token,
+            std::os::fd::AsFd::as_fd(&d.fd),
+            Path::new("vefr_huge.txt"),
+        )
     });
     if let Err(e) = removed {
         return fail(format!("cannot remove the big file: {e}"));

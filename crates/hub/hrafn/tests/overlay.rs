@@ -71,7 +71,9 @@ impl Fixture {
             &main,
             &["worktree", "add", "-q", "-b", "t", t.to_str().unwrap()],
         );
-        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let gitdir = git_out(&t, &["rev-parse", "--git-dir"]);
         let tree = store
             .tree_open("wt-t", t.to_str().unwrap(), &gitdir, DoorKind::Cli)
@@ -91,13 +93,17 @@ impl Fixture {
         f
     }
 
-    fn listed(&self, b: &saman::Blocking, root: &Path) -> Vec<Listed> {
-        list(b, root, &GitCli, &self.config, &self.allow).unwrap()
+    /// The listing of ROOT with the fixture's rules and allow-list, on the blocking class.
+    async fn listed(&self, root: &Path) -> Vec<Listed> {
+        let (root, config, allow) = (root.to_path_buf(), self.config.clone(), self.allow);
+        crate::on_class(move |b| list(b, &root, &GitCli, &config, &allow))
+            .await
+            .unwrap()
     }
 
     /// Tier 1 over main's working tree, and the commit it was built from.
     async fn refresh_base(&self) {
-        let listed = self.listed(&self.main);
+        let listed = self.listed(&self.main).await;
         let main = self.main.clone();
         refresh(
             &self.store,
@@ -141,14 +147,12 @@ impl Fixture {
     }
 
     /// The invariant, from the checkouts: T's admitted blob wherever it differs from the base's.
-    fn expected(&self, b: &saman::Blocking) -> BTreeMap<String, Option<String>> {
-        let blobs = |root: &Path| -> BTreeMap<String, String> {
-            self.listed(b, root)
-                .into_iter()
-                .map(|l| (l.path, l.blob))
-                .collect()
+    async fn expected(&self) -> BTreeMap<String, Option<String>> {
+        let blobs = |l: Vec<Listed>| -> BTreeMap<String, String> {
+            l.into_iter().map(|l| (l.path, l.blob)).collect()
         };
-        let (base, t) = (blobs(&self.main), blobs(&self.t));
+        let base = blobs(self.listed(&self.main).await);
+        let t = blobs(self.listed(&self.t).await);
         let mut out = BTreeMap::new();
         for p in base.keys().chain(t.keys()) {
             if base.get(p) != t.get(p) {
@@ -182,7 +186,7 @@ impl Fixture {
     }
 
     async fn at_invariant(&self) -> Result<(), String> {
-        let (rows, want) = (self.rows().await, self.expected());
+        let (rows, want) = (self.rows().await, self.expected().await);
         if rows != want {
             return Err(format!("rows {rows:?}\n want {want:?}"));
         }
@@ -540,7 +544,7 @@ fn crash_mid_seed_reseeds() {
             .unwrap()
             .join()
             .unwrap();
-        let store = crate::open_store(&path).unwrap();
+        let store = crate::open_store_on(&path).await.unwrap();
         let f = Fixture {
             _dir,
             main,
@@ -650,7 +654,7 @@ fn base_refresh_reuses_tree_content() {
         let ids = chunk_ids(&f.store, "b.txt", &blob).await;
         assert!(!ids.is_empty());
         write(&f.main, &[("b.txt", "beta-shared\n")]);
-        let listed = f.listed(&f.main);
+        let listed = f.listed(&f.main).await;
         let main = f.main.clone();
         let reads = std::sync::Mutex::new(Vec::new());
         refresh(

@@ -6,8 +6,8 @@
 
 use crate::exact::Repo;
 use crate::saves::{blob_of, both, put, q, save};
-use hrafn::exact::{need, scan, scan_with};
-use hrafn::{GitCli, View};
+use hrafn::View;
+use hrafn::exact::need;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -68,18 +68,14 @@ fn a_query_is_answered_while_the_writer_is_held() {
         hold.await.unwrap().unwrap();
         outcome.unwrap();
         let n = ask.await.unwrap();
-        let with = scan_with(
-            &n.snap,
-            &r.root,
-            &GitCli,
-            &|_| true,
-            &q("needle"),
-            n.narrow.as_ref(),
-        )
-        .unwrap();
+        let with = crate::scan_on(&n.snap, &r.root, |_| true, &q("needle"), n.narrow.as_ref())
+            .await
+            .unwrap();
         assert_eq!(
             with,
-            scan(&n.snap, &r.root, &GitCli, &|_| true, &q("needle")).unwrap()
+            crate::scan_on(&n.snap, &r.root, |_| true, &q("needle"), None)
+                .await
+                .unwrap()
         );
         assert!(!with.hits.is_empty());
     });
@@ -128,16 +124,18 @@ fn a_read_pairs_the_index_and_the_snapshot_of_one_epoch() {
             "the read's epoch is the one its transaction saw"
         );
         assert!(n.snap.get("n/late.txt").is_none());
-        let with = scan_with(
+        let with = crate::scan_on(
             &n.snap,
             &r.root,
-            &GitCli,
-            &|_| true,
+            |_| true,
             &q("latecomer"),
             n.narrow.as_ref(),
         )
+        .await
         .unwrap();
-        let without = scan(&n.snap, &r.root, &GitCli, &|_| true, &q("latecomer")).unwrap();
+        let without = crate::scan_on(&n.snap, &r.root, |_| true, &q("latecomer"), None)
+            .await
+            .unwrap();
         assert_eq!(with, without);
         // and the next read is the new epoch's
         let after = both(&r, &q("latecomer")).await;

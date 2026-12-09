@@ -96,7 +96,10 @@ pub struct Skipped {
 
 /// Every valid kernelspec under DIRS (an earlier directory shadows a later one of the same name), sorted by name, and the ones that
 /// were skipped with the reason: an entry that has a `kernel.json` and is not used is never dropped silently.
-pub fn discover_with_skips(dirs: &[PathBuf]) -> (Vec<Kernelspec>, Vec<Skipped>) {
+pub fn discover_with_skips(
+    b: &saman::Blocking,
+    dirs: &[PathBuf],
+) -> (Vec<Kernelspec>, Vec<Skipped>) {
     let (mut out, mut skipped): (Vec<Kernelspec>, Vec<Skipped>) = (Vec::new(), Vec::new());
     for dir in dirs {
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -107,7 +110,7 @@ pub fn discover_with_skips(dirs: &[PathBuf]) -> (Vec<Kernelspec>, Vec<Skipped>) 
             if out.iter().any(|s| s.name == name) {
                 continue;
             }
-            match read_spec(&entry.path(), &name) {
+            match read_spec(b, &entry.path(), &name) {
                 Ok(spec) => out.push(spec),
                 Err(Some(why)) => skipped.push(Skipped { name, why }),
                 Err(None) => {}
@@ -119,8 +122,8 @@ pub fn discover_with_skips(dirs: &[PathBuf]) -> (Vec<Kernelspec>, Vec<Skipped>) 
 }
 
 /// [`discover_with_skips`], the skipped ones logged.
-pub fn discover(dirs: &[PathBuf]) -> Vec<Kernelspec> {
-    let (specs, skipped) = discover_with_skips(dirs);
+pub fn discover(b: &saman::Blocking, dirs: &[PathBuf]) -> Vec<Kernelspec> {
+    let (specs, skipped) = discover_with_skips(b, dirs);
     for k in skipped {
         tracing::info!(target: "drgnx::notebook", "kernelspec {} not used: {}", k.name, k.why);
     }
@@ -434,16 +437,16 @@ pub(crate) fn trust(
     Ok(())
 }
 
-fn trusted(m: &std::fs::Metadata) -> Result<(), String> {
+fn trusted(b: &saman::Blocking, m: &std::fs::Metadata) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid and getegid have no preconditions.
     let me = unsafe { (libc::geteuid(), libc::getegid()) };
-    trust(m.uid(), m.gid(), m.mode(), me, private_group)
+    trust(m.uid(), m.gid(), m.mode(), me, |gid| private_group(b, gid))
 }
 
 /// KERNEL.JSON opened without following a link and without blocking (a FIFO put there after a check would hold the open), then
 /// looked at: a regular file, small enough, trusted. The file and its metadata, or why not.
-pub(crate) fn open_spec_file(path: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn open_spec_file(b: &saman::Blocking, path: &Path) -> Result<std::fs::File, String> {
     let f = eitri::open_read(path).map_err(|e| match e {
         eitri::FsError::NotRegular => "kernel.json is not a regular file".to_string(),
         e => format!("cannot be opened: {e}"),
@@ -455,13 +458,13 @@ pub(crate) fn open_spec_file(path: &Path) -> Result<std::fs::File, String> {
     if meta.len() > MAX_SPEC_BYTES {
         return Err("kernel.json is too large".into());
     }
-    trusted(&meta).map_err(|e| format!("kernel.json {e}"))?;
+    trusted(b, &meta).map_err(|e| format!("kernel.json {e}"))?;
     Ok(f)
 }
 
 /// One kernelspec folder: the spec, `Err(None)` for an entry that is not a kernelspec at all, `Err(Some(why))` for one that is and is not
 /// used.
-fn read_spec(dir: &Path, name: &str) -> Result<Kernelspec, Option<String>> {
+fn read_spec(b: &saman::Blocking, dir: &Path, name: &str) -> Result<Kernelspec, Option<String>> {
     use std::io::Read;
     let valid_name = !name.starts_with('.')
         && name
@@ -476,8 +479,8 @@ fn read_spec(dir: &Path, name: &str) -> Result<Kernelspec, Option<String>> {
     if !dm.is_dir() || !dir.join("kernel.json").exists() {
         return Err(None);
     }
-    trusted(&dm).map_err(|e| Some(format!("its folder {e}")))?;
-    let mut f = open_spec_file(&dir.join("kernel.json")).map_err(Some)?;
+    trusted(b, &dm).map_err(|e| Some(format!("its folder {e}")))?;
+    let mut f = open_spec_file(b, &dir.join("kernel.json")).map_err(Some)?;
     let mut text = Vec::new();
     (&mut f)
         .take(MAX_SPEC_BYTES + 1)

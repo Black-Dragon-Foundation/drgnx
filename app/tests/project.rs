@@ -97,7 +97,7 @@ fn a_file_opens_its_project_and_itself(b) {
     let deep = folder(&repo.join("src").join("deep"));
     let f = deep.join("f.rs");
     eitri::fs::write(b, &f, "fn main() {}\n").unwrap();
-    let p = Project::open(b, &f).unwrap();
+    let p = Project::open(&f).unwrap();
     assert_eq!(p.root(), repo);
     assert_eq!(p.file(), Some(f.as_path()));
     assert_eq!(p.name(), "repo");
@@ -105,10 +105,10 @@ fn a_file_opens_its_project_and_itself(b) {
     let loose = folder(&d.path().join("loose"));
     let g = loose.join("g.txt");
     eitri::fs::write(b, &g, "x\n").unwrap();
-    assert_eq!(Project::open(b, &g).unwrap().root(), loose);
+    assert_eq!(Project::open(&g).unwrap().root(), loose);
     // a folder is its own root, and a missing path is not found
-    assert_eq!(Project::open(b, &repo).unwrap().file(), None);
-    assert!(Project::open(b, &d.path().join("nothing")).is_err());
+    assert_eq!(Project::open(&repo).unwrap().file(), None);
+    assert!(Project::open(&d.path().join("nothing")).is_err());
 }
 
 fn opening_never_waits_for_the_hub(b) {

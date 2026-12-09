@@ -156,7 +156,9 @@ fn every_listed_usage_is_found_at_the_pin() {
             .map(|p| (p.clone(), at_pin(&repo, p)))
             .collect();
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("s.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("s.db"))
+            .await
+            .unwrap();
         let l: Vec<Listed> = files.iter().map(|(p, t)| listed(p, t)).collect();
         refresh(
             &s,

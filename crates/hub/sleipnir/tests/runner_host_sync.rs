@@ -664,7 +664,7 @@ mod guard {
             reg,
             plan,
             &|_| false,
-            &mut |_b| Ok(low()),
+            &mut || Ok(low()),
             &mut || 0.0,
             &policy(),
             &mut |_| {},

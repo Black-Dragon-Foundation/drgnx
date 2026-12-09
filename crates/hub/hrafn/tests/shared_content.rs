@@ -78,7 +78,9 @@ async fn chunks_of(s: &CodeStore, path: &str, text: &str) -> i64 {
 fn base_write_keeps_overlay_content() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
         let t = s
             .tree_open("wt-1", "/w/t", "/w/.git/worktrees/t", DoorKind::Cli)
             .await
@@ -135,7 +137,9 @@ fn base_write_keeps_overlay_content() {
 fn unreferenced_content_is_swept() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
         let t1 = s
             .tree_open("wt-1", "/w/1", "/g/1", DoorKind::Cli)
             .await

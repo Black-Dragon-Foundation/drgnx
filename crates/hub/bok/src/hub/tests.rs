@@ -82,7 +82,8 @@ struct World {
     path: PathBuf,
 }
 
-fn world(b: &saman::Blocking, interrupt: &str) -> World {
+/// The hub of one notebook file and one fake kernelspec of INTERRUPT mode; the files are written on a blocking thread.
+async fn world(interrupt: &str) -> World {
     let d = tempfile::Builder::new()
         .prefix("nh")
         .tempdir_in("/tmp")
@@ -90,14 +91,19 @@ fn world(b: &saman::Blocking, interrupt: &str) -> World {
     let kernels = d.path().join("kernels");
     std::fs::create_dir_all(kernels.join("fake")).unwrap();
     let argv = r#"["sh", "-c", "sleep 600", "kernel", "{connection_file}"]"#;
-    eitri::fs::write(b,
-        kernels.join("fake/kernel.json"),
-        format!(r#"{{"argv": {argv}, "display_name": "Fake", "language": "fake", "interrupt_mode": "{interrupt}"}}"#),
-    )
-    .unwrap();
+    let spec = format!(
+        r#"{{"argv": {argv}, "display_name": "Fake", "language": "fake", "interrupt_mode": "{interrupt}"}}"#
+    );
     let folder = private_folder(&d.path().join("s")).unwrap();
     let path = d.path().join("n.ipynb");
-    eitri::fs::write(b, &path, NB).unwrap();
+    let (spec_file, nb_file) = (kernels.join("fake/kernel.json"), path.clone());
+    crate::clock::blocking(move |b| {
+        eitri::fs::write(b, spec_file, spec)?;
+        eitri::fs::write(b, &nb_file, NB)
+    })
+    .await
+    .unwrap()
+    .unwrap();
     let events = Arc::new(Events::default());
     let t = Timeouts {
         ready: Duration::from_secs(30),
@@ -300,7 +306,7 @@ fn sync(id: &str, source: &str) -> CellSync {
 #[test]
 fn a_notebook_opens_with_its_files_outputs_as_stale_tails_and_a_bad_file_is_an_error() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let o = w.hub.open(7, &w.path, None).await.unwrap();
         assert_eq!(
             (
@@ -337,6 +343,8 @@ fn a_notebook_opens_with_its_files_outputs_as_stale_tails_and_a_bad_file_is_an_e
         assert_eq!(
             w.hub
                 .kernels()
+                .await
+                .unwrap()
                 .iter()
                 .map(|k| k.name.as_str())
                 .collect::<Vec<_>>(),
@@ -360,7 +368,7 @@ fn a_notebook_opens_with_its_files_outputs_as_stale_tails_and_a_bad_file_is_an_e
 #[test]
 fn a_cell_runs_its_output_reaches_the_editor_and_save_writes_it() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, seen) = started(&w).await;
         w.hub
             .execute(7, &id, &[sync("a", "print(1)")])
@@ -392,7 +400,7 @@ fn a_cell_runs_its_output_reaches_the_editor_and_save_writes_it() {
 #[test]
 fn an_error_aborts_the_cells_queued_behind_it_and_they_never_reach_the_kernel() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, seen) = started(&w).await;
         w.hub
             .execute(
@@ -418,7 +426,7 @@ fn an_error_aborts_the_cells_queued_behind_it_and_they_never_reach_the_kernel() 
 #[test]
 fn an_interrupt_cancels_what_is_queued_and_asks_the_kernel_by_message_when_its_spec_says_so() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("message");
+        let w = world("message").await;
         let (id, seen) = started(&w).await;
         w.hub
             .execute(7, &id, &[sync("a", "SLOW"), sync("b", "x")])
@@ -449,7 +457,7 @@ fn an_interrupt_cancels_what_is_queued_and_asks_the_kernel_by_message_when_its_s
 #[test]
 fn a_kernel_asking_for_input_gets_the_answer_through_the_stdin_socket() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.hub.execute(7, &id, &[sync("a", "ASK")]).await.unwrap();
         let ask = skuld::wait_until("the input request", 30, || {
@@ -477,7 +485,7 @@ fn a_kernel_asking_for_input_gets_the_answer_through_the_stdin_socket() {
 #[test]
 fn a_sealed_session_gets_no_kernel_and_a_missing_kernel_is_named() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let id = w.hub.open(7, &w.path, None).await.unwrap().id;
         let plan = LaunchPlan {
             argv: vec![],
@@ -508,7 +516,7 @@ fn a_sealed_session_gets_no_kernel_and_a_missing_kernel_is_named() {
 #[test]
 fn shutdown_ends_the_kernel_says_so_and_removes_its_connection_file() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         let file = private_folder(&w.d.path().join("s"))
             .unwrap()
@@ -529,7 +537,7 @@ fn shutdown_ends_the_kernel_says_so_and_removes_its_connection_file() {
 #[test]
 fn a_tail_carries_the_execution_count_and_a_head_that_follows_the_cell_through_its_states() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.hub.execute(7, &id, &[sync("a", "SLOW")]).await.unwrap();
         // queued and running show [*]
@@ -547,7 +555,7 @@ fn a_tail_carries_the_execution_count_and_a_head_that_follows_the_cell_through_i
         );
         w.hub.close(7, &id).await;
 
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.hub.execute(7, &id, &[sync("a", "ok")]).await.unwrap();
         let done = skuld::wait_until("the finished head", 30, || {
@@ -563,7 +571,7 @@ fn a_tail_carries_the_execution_count_and_a_head_that_follows_the_cell_through_i
 #[test]
 fn clear_empties_one_cell_or_all_and_leaves_a_running_cell_alone() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.hub
             .execute(7, &id, &[sync("a", "ok"), sync("b", "two")])
@@ -613,7 +621,7 @@ fn clear_empties_one_cell_or_all_and_leaves_a_running_cell_alone() {
 #[test]
 fn restart_ends_the_kernel_and_starts_a_new_one_with_a_new_connection() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, seen) = started(&w).await;
         w.hub.execute(7, &id, &[sync("a", "before")]).await.unwrap();
         skuld::wait_until("ran", 30, || {
@@ -656,7 +664,7 @@ fn spawn_peer(w: &World, id: &str, nth: u32) -> Arc<Seen> {
 #[test]
 fn a_notebook_is_its_connections_and_ends_with_it() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, seen) = started(&w).await;
         // another connection has no such notebook, whatever it calls
         assert!(w.hub.tail(8, &id, "a").await.is_err());
@@ -690,7 +698,7 @@ fn a_notebook_is_its_connections_and_ends_with_it() {
 #[test]
 fn a_pump_whose_editor_is_gone_stops_and_the_kernel_with_it() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         let file = private_folder(&w.d.path().join("s"))
             .unwrap()
@@ -712,7 +720,7 @@ fn a_pump_whose_editor_is_gone_stops_and_the_kernel_with_it() {
 #[test]
 fn only_regular_notebook_files_ending_in_ipynb_are_opened() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let fifo = w.d.path().join("pipe.ipynb");
         mkfifo(&fifo);
         let zero = w.d.path().join("zero.ipynb");
@@ -759,7 +767,7 @@ fn only_regular_notebook_files_ending_in_ipynb_are_opened() {
 #[test]
 fn two_starts_at_once_make_one_kernel() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let id = w.hub.open(7, &w.path, None).await.unwrap().id;
         let _seen = spawn_peer(&w, &id, 1);
         let (a, b) = tokio::join!(
@@ -783,7 +791,7 @@ fn two_starts_at_once_make_one_kernel() {
 #[test]
 fn a_start_that_fails_leaves_the_slot_free() {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let w = world("signal");
+    let w = world("signal").await;
     let id = w.hub.open(7, &w.path, None).await.unwrap().id;
     // no kernel by that name and the notebook's language has no kernelspec either: nothing starts
     std::fs::remove_dir_all(w.d.path().join("kernels/fake")).unwrap();
@@ -814,7 +822,7 @@ fn a_start_that_fails_leaves_the_slot_free() {
 #[test]
 fn a_question_to_the_editor_is_short_clean_one_at_a_time_and_only_from_the_running_cell() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.hub
             .execute(7, &id, &[sync("a", "ASKLONG")])
@@ -865,7 +873,7 @@ fn a_question_to_the_editor_is_short_clean_one_at_a_time_and_only_from_the_runni
 #[test]
 fn what_a_finished_run_held_is_let_go() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         for i in 0..12 {
             w.hub
@@ -888,7 +896,7 @@ fn what_a_finished_run_held_is_let_go() {
 #[test]
 fn a_cell_that_never_started_keeps_its_outputs_in_the_notebook_and_the_file() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         // b runs for ever, a (which has the file's output) waits behind it
         w.hub
@@ -974,7 +982,7 @@ fn a_backed_up_editor_loses_events_not_its_subscription() {
 #[test]
 fn a_question_after_the_run_is_over_is_not_forwarded() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, seen) = started(&w).await;
         w.hub
             .execute(7, &id, &[sync("a", "ASKLATE")])
@@ -1014,7 +1022,7 @@ fn big_notebook(n: usize, lines: usize, width: usize) -> String {
 fn open_answers_with_the_tails_of_the_first_cells_with_output_within_a_budget_and_counts_the_rest()
 {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let w = world("signal");
+    let w = world("signal").await;
     // 300 cells with output, and one without: tails for 200, the rest asked for
     let mut nb: Value = serde_json::from_str(&big_notebook(300, 1, 10)).unwrap();
     nb["cells"].as_array_mut().unwrap().push(json!({"cell_type": "code", "id": "bare", "metadata": {}, "execution_count": null, "outputs": [], "source": []}));
@@ -1058,7 +1066,7 @@ fn open_answers_with_the_tails_of_the_first_cells_with_output_within_a_budget_an
 #[test]
 fn a_notebook_closed_while_its_kernel_starts_does_not_keep_the_kernel() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let id = w.hub.open(7, &w.path, None).await.unwrap().id;
         let hub = Arc::new(w.hub);
         let file = private_folder(&w.d.path().join("s"))
@@ -1097,7 +1105,7 @@ fn a_notebook_closed_while_its_kernel_starts_does_not_keep_the_kernel() {
 #[test]
 fn a_status_and_an_input_request_a_backed_up_editor_did_not_take_are_sent_again() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, _seen) = started(&w).await;
         w.events.2.store(true, Ordering::SeqCst);
         w.hub.execute(7, &id, &[sync("a", "ASK")]).await.unwrap();
@@ -1134,7 +1142,7 @@ fn a_status_and_an_input_request_a_backed_up_editor_did_not_take_are_sent_again(
 #[test]
 fn an_id_the_notebook_does_not_have_is_not_queued() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let (id, seen) = started(&w).await;
         w.hub
             .execute(7, &id, &[sync("ghost", "x"), sync("a", "ok")])
@@ -1168,7 +1176,7 @@ fn an_id_the_notebook_does_not_have_is_not_queued() {
 #[test]
 fn opens_that_run_at_once_cannot_pass_the_limit_together() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
+        let w = world("signal").await;
         let hub = Arc::new(w.hub);
         let path = w.path.clone();
         let tasks: Vec<_> = (0..(MAX_OPEN * 3))
