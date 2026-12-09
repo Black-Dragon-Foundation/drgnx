@@ -254,8 +254,8 @@ pub async fn blame(f: &Front, c: &Caller, p: w::BlameParams) -> Result<w::Blamed
     let (svc, _, branch) = at(f, &p.worktree_root).await?;
     let rel = PathBuf::from(&p.path);
     let spans = on(&svc, move |b, st| {
-        let s = stream_with_path(st, &branch, &rel)?;
-        spans_of(st, s, &rel, start..end)
+        let s = stream_with_path(b, st, &branch, &rel)?;
+        spans_of(b, st, s, &rel, start..end)
     })
     .await?;
     Ok(w::Blamed { spans })
@@ -322,7 +322,7 @@ pub async fn hunks(
                 .find(|s| s.branch.as_deref() == Some(name.as_str()))
                 .map(|s| s.id),
         };
-        found.map(|s| hunks_since(st, s, since)).transpose()
+        found.map(|s| hunks_since(b, st, s, since)).transpose()
     })
     .await?;
     match files {
@@ -423,7 +423,7 @@ pub async fn op_hunks(f: &Front, c: &Caller, p: w::OpHunksParams) -> Result<w::O
         .map(|s| s.trim_start_matches("session:").to_owned());
     let op = p.op;
     let hunks = on(&svc, move |b, st| {
-        hunks_of(st, &branch, op, session.as_deref())
+        hunks_of(b, st, &branch, op, session.as_deref())
     })
     .await?;
     Ok(w::OpHunks { hunks })
@@ -490,12 +490,12 @@ pub async fn provenance(
                 .ok_or_else(|| invalid("line", "lines count from 1"))?;
             let (rel, br) = (PathBuf::from(&path), branch.clone());
             let found = on(&svc, move |b, st| {
-                let Some((op, index)) = hunk_at(st, &br, &rel, line)? else {
+                let Some((op, index)) = hunk_at(b, st, &br, &rel, line)? else {
                     return Ok(None);
                 };
-                let s = stream_with_take(st, &br, usize::try_from(op).unwrap_or(0))?;
+                let s = stream_with_take(b, st, &br, usize::try_from(op).unwrap_or(0))?;
                 let cause = st
-                    .takes(s)?
+                    .takes(b, s)?
                     .into_iter()
                     .find(|t| n(t.index) == op)
                     .map(|t| t.cause)
@@ -514,14 +514,14 @@ pub async fn provenance(
         (None, None, Some(op), Some(index)) => {
             let br = branch.clone();
             let (hunk, cause) = on(&svc, move |b, st| {
-                let s = stream_with_take(st, &br, usize::try_from(op).unwrap_or(0))?;
+                let s = stream_with_take(b, st, &br, usize::try_from(op).unwrap_or(0))?;
                 let cause = st
-                    .takes(s)?
+                    .takes(b, s)?
                     .into_iter()
                     .find(|t| n(t.index) == op)
                     .map(|t| t.cause)
                     .unwrap_or_default();
-                let hunk = hunks_of(st, &br, Some(op), None)?
+                let hunk = hunks_of(b, st, &br, Some(op), None)?
                     .into_iter()
                     .find(|h| h.index == index);
                 Ok((hunk, cause))
@@ -718,7 +718,7 @@ pub async fn revert_hunk(
     };
     let (r2, rel, journals) = (root.clone(), PathBuf::from(&p.path), svc.journal_dir(&root));
     let out = on(&svc, move |b, st| {
-        revert_in(st, &r2, &journals, &branch, op, &rel, index)
+        revert_in(b, st, &r2, &journals, &branch, op, &rel, index)
     })
     .await?;
     let mut r = w::HunkReverted {
@@ -817,10 +817,10 @@ async fn held(
 ) -> Result<Option<(String, Vec<w::AgentLines>)>, Error> {
     on(svc, move |st| {
         let s = st.trunk(&branch)?;
-        let Some(text) = text_of(st, s, &rel)? else {
+        let Some(text) = text_of(st, st, s, &rel)? else {
             return Ok(None);
         };
-        let agents = agent_lines(st, s, &rel, &text)?;
+        let agents = agent_lines(st, st, s, &rel, &text)?;
         Ok(Some((text, agents)))
     })
     .await
