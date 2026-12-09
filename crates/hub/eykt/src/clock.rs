@@ -122,14 +122,15 @@ pub fn now() -> stund::Instant {
     stund::Instant::now()
 }
 
-/// The hub's time of day.
+/// The hub's time of day: the clock this thread reads (`stund`'s; the hub's virtual clock, or a unit test's
+/// `stund::Manual` made with a time of day, which an owner thread inherits from its maker), else the system's.
 #[inline]
 pub fn wall() -> SystemTime {
     #[cfg(feature = "test-hooks")]
     if let Some(v) = virt::current() {
         return v.wall();
     }
-    stund::real::wall()
+    stund::wall()
 }
 
 /// The hub's time of day, in seconds since the epoch.
@@ -559,6 +560,9 @@ mod virt {
             }
             fn now(&self) -> Duration {
                 self.0.elapsed()
+            }
+            fn wall(&self) -> SystemTime {
+                self.0.wall()
             }
             fn handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
                 Some(self.0.clone())
