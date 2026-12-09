@@ -18,6 +18,7 @@ eitri = { path = "../../hub/eitri", version = "0.1.0" }
 villa.workspace = true
 annall.workspace = true
 eitri = { path = "../../hub/eitri", version = "0.1.0" }
+saman.workspace = true  # the build's thread takes the blocking token for its reads
 
 [dev-dependencies]
 raun.workspace = true

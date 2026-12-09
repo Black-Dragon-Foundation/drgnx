@@ -177,7 +177,7 @@ pub fn open_sources(
     let s = spec.spec();
     let mounts = planned(s)
         .into_iter()
-        .map(|p| pin(&p.key, p.source, p.kind, p.mode, p.dest))
+        .map(|p| pin(b, &p.key, p.source, p.kind, p.mode, p.dest))
         .collect::<Result<Vec<_>, _>>()?;
     let hides = s
         .hide
