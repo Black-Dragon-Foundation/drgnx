@@ -210,14 +210,14 @@ pub fn start(db: urdr::Handle) -> Recorder {
     }
 }
 
+/// Whether the job process of a pid and start time was adopted (it reads the live groups from files, so it takes a token).
+pub type Adopted = std::sync::Arc<dyn Fn(&saman::Blocking, i32, u64) -> bool + Send + Sync>;
+
 /// The job store, at start, after it adopted the jobs it could: every `job` row it did not adopt (ADOPTED says, by pid and
 /// start time) is ended (its group killed if it still lives) and its row goes. The rows of the adopted stay: their
 /// groups are registered again by the adoption, and the writer makes each row again and removes it when the job ends. How
 /// many groups were killed.
-pub async fn end_unadopted_jobs(
-    db: &urdr::Handle,
-    adopted: std::sync::Arc<dyn Fn(&saman::Blocking, i32, u64) -> bool + Send + Sync>,
-) -> villa::Result<usize> {
+pub async fn end_unadopted_jobs(db: &urdr::Handle, adopted: Adopted) -> villa::Result<usize> {
     let rows = read_rows(db, true).await?;
     // ADOPTED reads the live groups from files: on the FS class, a row at a time
     let (mine, left): (Vec<_>, Vec<_>) = crate::clock::blocking(move |b| {

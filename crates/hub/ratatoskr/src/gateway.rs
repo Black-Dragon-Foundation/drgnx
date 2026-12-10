@@ -67,6 +67,9 @@ fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
     }
 }
 
+/// What a prune asks about one registration: its hash, its owner (pid and start) and why its session closed.
+type Asked = (String, Option<(u32, u64)>, Option<String>);
+
 fn internal(message: impl ToString) -> Error {
     error(ErrorCode::Internal, message, None)
 }
@@ -554,7 +557,7 @@ impl Gate {
     /// Prune the registrations whose owner is gone or whose session closed (each tick).
     pub async fn prune(&self, sessions: &Sessions) {
         let Ok(db) = self.db() else { return };
-        let asked: Vec<(String, Option<(u32, u64)>, Option<String>)> = read(&self.regs.0)
+        let asked: Vec<Asked> = read(&self.regs.0)
             .iter()
             .map(|(h, k)| (h.clone(), k.owner, closed(k, sessions)))
             .collect();

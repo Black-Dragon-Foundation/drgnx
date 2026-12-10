@@ -246,15 +246,22 @@ fn an_attached_terminal_is_not_offered() {
             t.hello(b, 3, "s1");
             assert!(matches!(next(&mut rx).await, In::Attach { .. }));
             t.hello(b, 9, "s2");
+            let ask = runstav::methods::term::TermAttach {
+                id: "aa".into(),
+                cols: 80,
+                rows: 24,
+                cell_px: (8, 16),
+                rows_in_sja: false,
+            };
             assert!(
-                t.attach_to(b, 9, "aa", 80, 24, (8, 16), false).is_err(),
+                t.attach_to(b, 9, &ask).is_err(),
                 "no stealing from a live Emacs"
             );
             // the hub's clock, as above
             let at = mono_ms();
             t.gone_at(3, at);
             assert!(matches!(next(&mut rx).await, In::Detach));
-            let rec = t.attach_to(b, 9, "aa", 80, 24, (8, 16), false).unwrap();
+            let rec = t.attach_to(b, 9, &ask).unwrap();
             assert_eq!(
                 rec.session.as_deref(),
                 Some("s2"),

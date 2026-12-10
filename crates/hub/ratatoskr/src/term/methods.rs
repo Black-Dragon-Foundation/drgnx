@@ -216,12 +216,9 @@ pub async fn serve(t: &Terms, conn: u64, p: Params) -> Result<Value, Error> {
             Ok(json!(n))
         }
         Params::TermAttach(p) => {
-            let (terms, id) = (t.clone(), p.id.clone());
-            let (cols, rows, cell_px, rows_in_sja) = (p.cols, p.rows, p.cell_px, p.rows_in_sja);
+            let (terms, ask) = (t.clone(), p.clone());
             let rec = saman::blocking::FS
-                .run("term-attach", move |b| {
-                    terms.attach_to(b, conn, &id, cols, rows, cell_px, rows_in_sja)
-                })
+                .run("term-attach", move |b| terms.attach_to(b, conn, &ask))
                 .await
                 .map_err(|e| error(ErrorCode::Internal, e.to_string(), None))?
                 .map_err(|e| {

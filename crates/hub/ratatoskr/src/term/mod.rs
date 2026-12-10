@@ -626,18 +626,24 @@ impl Terms {
         }
     }
 
-    /// Take terminal ID into connection CONN's session at COLS × ROWS cells of CELL_PX (`term/attach`): only one
-    /// that is orphaned, detached or already this session's; it draws here from a reset and its program redraws.
+    /// Take terminal `ask.id` into connection CONN's session at `ask.cols` × `ask.rows` cells of `ask.cell_px`
+    /// (`term/attach`): only one that is orphaned, detached or already this session's; it draws here from a reset and
+    /// its program redraws.
     pub fn attach_to(
         &self,
         b: &saman::Blocking,
         conn: u64,
-        id: &str,
-        cols: u16,
-        rows: u16,
-        cell_px: (u32, u32),
-        rows_in_sja: bool,
+        ask: &runstav::methods::term::TermAttach,
     ) -> villa::Result<Record> {
+        let runstav::methods::term::TermAttach {
+            id,
+            cols,
+            rows,
+            cell_px,
+            rows_in_sja,
+        } = ask;
+        let (id, cols, rows, cell_px, rows_in_sja) =
+            (id.as_str(), *cols, *rows, *cell_px, *rows_in_sja);
         let rec = {
             let mut st = lock(&self.inner.state);
             let session =
