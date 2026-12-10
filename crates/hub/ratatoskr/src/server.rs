@@ -114,11 +114,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         hub_dir.clone(),
         log_dir.clone(),
     ];
-    let made =
-        crate::clock::blocking(move |b| private.iter().try_for_each(|dir| paths::private_dir(dir)))
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))
-            .and_then(|r| r);
+    let made = crate::clock::blocking(move |b| {
+        private
+            .iter()
+            .try_for_each(|dir| paths::private_dir(b, dir))
+    })
+    .await
+    .map_err(|e| std::io::Error::other(e.to_string()))
+    .and_then(|r| r);
     if let Err(e) = made {
         annall::err_line(&format!("ratatoskr: cannot start: {e}"));
         return Exit::CannotStart;
@@ -287,7 +290,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the agent sockets (test-hooks: `--agent-socket SID[:JOB]`), bound under the lock too
     let (mut agents, mut agent_paths) = (Vec::new(), Vec::new());
     for a in &args.agent_sockets {
-        match bind_agent(&env, &socket, a) {
+        let (agent_env, at, spec) = (env.clone(), socket.clone(), a.clone());
+        match step(move |b| bind_agent(b, &agent_env, &at, &spec)).await {
             Ok((dir, l, s)) => {
                 agent_paths.push(dir);
                 agents.push((l, s));
@@ -1578,11 +1582,12 @@ fn nightly_backup(front: &Front, shots: &crate::clock::Shots) {
 /// Under the lock: agent socket A at `hub.sock` in its session dir, `<socket dir>/s/SID/` (`paths::make_session_dir`:
 /// each level private and checked; a stale socket removed, the socket 0600).  The session dir, which the stop removes.
 fn bind_agent(
+    b: &saman::Blocking,
     env: &Env,
     socket: &Path,
     a: &AgentSocket,
 ) -> villa::Result<(PathBuf, UnixListener, Socket)> {
-    let dir = paths::make_session_dir(env, socket, &a.sid)
+    let dir = paths::make_session_dir(b, env, socket, &a.sid)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let path = dir.join(paths::SESSION_HUB_SOCKET);
     match std::fs::remove_file(&path) {

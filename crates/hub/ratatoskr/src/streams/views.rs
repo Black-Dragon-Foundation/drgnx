@@ -986,8 +986,10 @@ pub async fn stage_hunk(f: &Front, c: &Caller, p: w::StageHunkParams) -> Result<
         return Ok(w::Staged { staged: false });
     };
     let staged = blocked(
-        crate::clock::blocking(move |b| checkout(b, &root).stage_hunk(&p.path, &text, p.new_start))
-            .await,
+        crate::clock::blocking(move |b| {
+            checkout(b, &root).stage_hunk(b, &p.path, &text, p.new_start)
+        })
+        .await,
     )?;
     Ok(w::Staged { staged })
 }
@@ -1007,9 +1009,13 @@ pub async fn hunks_head(
             marks: Vec::new(),
         });
     };
-    let old = crate::git_actions::blob::text_at(&root.join(".git"), &root, "HEAD", &p.path)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
+    let (git, file) = (root.join(".git"), p.path.clone());
+    let old = crate::clock::blocking(move |b| {
+        crate::git_actions::blob::text_at(b, &git, &root, "HEAD", &file)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
+    })
+    .await?;
     let hunks = head_hunks(&old, &now);
     let marks = crate::editor::marks::hunk_marks(&now, &hunks);
     Ok(w::HeadHunks {

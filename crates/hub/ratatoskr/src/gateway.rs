@@ -1950,63 +1950,67 @@ mod tests {
 
     #[test]
     fn a_second_editor_token_replaces_the_first() {
-        saman::block_on_current(async move {
-            let h = hub().await;
-            let g = &h.front.gate;
-            let first = g.editor_token(Some(me())).await.unwrap();
-            // another process's editor token is its own
-            let mut other = crate::proc::Command::new("sleep")
-                .arg("60")
-                .spawn(
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Inherit,
-                )
-                .unwrap();
-            let theirs = g.editor_token(Some(other.id() as i32)).await.unwrap();
-            let second = g.editor_token(Some(me())).await.unwrap();
-            assert_ne!(first.token.expose(), second.token.expose());
-            assert!(
-                g.regs
-                    .find(&token_hash(first.token.expose().as_bytes()))
-                    .is_none()
-            );
-            assert!(
-                g.regs
-                    .find(&token_hash(second.token.expose().as_bytes()))
-                    .is_some()
-            );
-            assert!(
-                g.regs
-                    .find(&token_hash(theirs.token.expose().as_bytes()))
-                    .is_some()
-            );
-            let mut hashes = rows_of(
-                h.dir.path(),
-                "select hash from registration where class = 'editor'",
-            );
-            hashes.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-            let mut want = vec![
-                vec![json!(token_hash(second.token.expose().as_bytes()))],
-                vec![json!(token_hash(theirs.token.expose().as_bytes()))],
-            ];
-            want.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-            assert_eq!(hashes, want, "one row per owner");
-            // pruned with its owner
-            other.kill().unwrap();
-            other.wait().unwrap();
-            g.prune(&h.front.mcp).await;
-            assert!(
-                g.regs
-                    .find(&token_hash(theirs.token.expose().as_bytes()))
-                    .is_none()
-            );
-            assert_eq!(g.status().registrations, 1);
-            // a caller whose process cannot be read gets none
-            let e = g.editor_token(None).await.unwrap_err();
-            assert_eq!(e.code, ErrorCode::NotAllowed);
-            h.front.end_now().await;
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub().await;
+                let g = &h.front.gate;
+                let first = g.editor_token(Some(me())).await.unwrap();
+                // another process's editor token is its own
+                let mut other = crate::proc::Command::new("sleep")
+                    .arg("60")
+                    .spawn(
+                        b2,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                    )
+                    .unwrap();
+                let theirs = g.editor_token(Some(other.id() as i32)).await.unwrap();
+                let second = g.editor_token(Some(me())).await.unwrap();
+                assert_ne!(first.token.expose(), second.token.expose());
+                assert!(
+                    g.regs
+                        .find(&token_hash(first.token.expose().as_bytes()))
+                        .is_none()
+                );
+                assert!(
+                    g.regs
+                        .find(&token_hash(second.token.expose().as_bytes()))
+                        .is_some()
+                );
+                assert!(
+                    g.regs
+                        .find(&token_hash(theirs.token.expose().as_bytes()))
+                        .is_some()
+                );
+                let mut hashes = rows_of(
+                    h.dir.path(),
+                    "select hash from registration where class = 'editor'",
+                );
+                hashes.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                let mut want = vec![
+                    vec![json!(token_hash(second.token.expose().as_bytes()))],
+                    vec![json!(token_hash(theirs.token.expose().as_bytes()))],
+                ];
+                want.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                assert_eq!(hashes, want, "one row per owner");
+                // pruned with its owner
+                other.kill().unwrap();
+                other.wait().unwrap();
+                g.prune(&h.front.mcp).await;
+                assert!(
+                    g.regs
+                        .find(&token_hash(theirs.token.expose().as_bytes()))
+                        .is_none()
+                );
+                assert_eq!(g.status().registrations, 1);
+                // a caller whose process cannot be read gets none
+                let e = g.editor_token(None).await.unwrap_err();
+                assert_eq!(e.code, ErrorCode::NotAllowed);
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     #[test]

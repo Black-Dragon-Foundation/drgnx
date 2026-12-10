@@ -49,6 +49,7 @@ impl Mock {
                 .arg("--parent")
                 .arg(std::process::id().to_string())
                 .spawn(
+                    b,
                     crate::proc::Io::Inherit,
                     crate::proc::Io::Pipe,
                     crate::proc::Io::Inherit,

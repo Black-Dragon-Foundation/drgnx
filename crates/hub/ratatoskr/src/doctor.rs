@@ -667,9 +667,9 @@ fn store_lines(store: &Value) -> String {
 }
 
 /// `status`: the hub's `status` (with `"running": true`), or `{"running": false}` and exit 1 when none answers.
-pub fn status(env: &Env, json_out: bool) -> i32 {
+pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     let socket = paths::socket_path(env);
-    if let Some(why) = client::refused(&socket) {
+    if let Some(why) = client::refused(b, &socket) {
         if json_out {
             annall::out_line(&(json!({"running": false, "error": why})).to_string());
         }
@@ -678,7 +678,7 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
     }
     // the control socket first (it answers while the hub's runtime is blocked): a hub it says is stalled is told at once,
     // with the beats, instead of after the main socket's timeout
-    if let Some(c) = crate::control::client::try_ask(&socket, "status", Duration::from_secs(1))
+    if let Some(c) = crate::control::client::try_ask(b, &socket, "status", Duration::from_secs(1))
         && c["stalled"] == json!(true)
     {
         let late = stalled_beats(&c);
@@ -695,7 +695,7 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
         }
         return 1;
     }
-    let asked = Client::user(env, ASK).and_then(|mut c| c.call("status", json!({}), ASK));
+    let asked = Client::user(b, env, ASK).and_then(|mut c| c.call("status", json!({}), ASK));
     match asked {
         Ok(mut v) => {
             if json_out {
@@ -706,7 +706,7 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
             }
             0
         }
-        Err(e) => match client::ping(&socket, Duration::from_secs(1)) {
+        Err(e) => match client::ping(b, &socket, Duration::from_secs(1)) {
             // a hub answers but would not tell: say so rather than "not running"
             Some(pid) => {
                 if json_out {
@@ -824,7 +824,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     let check = bounded(DOCTOR_CHECK, || {
         sandbox::check_blocking(Tier::Full, None, DOCTOR_CHECK)
     });
-    let running = Client::user(env, left())
+    let running = Client::user(b, env, left())
         .and_then(|mut c| c.call("status", json!({}), left()))
         .ok()
         .map(|s| Running {
@@ -838,7 +838,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             watch: s.get("watch").cloned(),
         })
         .or_else(|| {
-            client::ping(&socket, left().max(DOCTOR_PING)).map(|pid| Running {
+            client::ping(b, &socket, left().max(DOCTOR_PING)).map(|pid| Running {
                 pid,
                 commit: None,
                 gateway: None,
@@ -1068,14 +1068,14 @@ fn keys_refused_line(gateway: &Value) -> String {
 }
 
 /// `restart`: ask the running hub to restart (it answers, then exits 75 or re-executes itself).
-pub fn restart(env: &Env) -> i32 {
+pub fn restart(b: &saman::Blocking, env: &Env) -> i32 {
     // the control socket first: it answers while the hub's runtime is blocked, and ends the hub even then
     let socket = paths::socket_path(env);
-    if crate::control::client::try_ask(&socket, "restart", Duration::from_secs(2)).is_some() {
+    if crate::control::client::try_ask(b, &socket, "restart", Duration::from_secs(2)).is_some() {
         annall::out_line("restarting");
         return 0;
     }
-    match Client::user(env, ASK).and_then(|mut c| c.call("restart", json!({}), ASK)) {
+    match Client::user(b, env, ASK).and_then(|mut c| c.call("restart", json!({}), ASK)) {
         Ok(_) => {
             annall::out_line("restarting");
             0

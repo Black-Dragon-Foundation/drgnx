@@ -1953,66 +1953,70 @@ mod tests {
 
     #[test]
     fn attach_is_the_peers_parent_and_hands_the_connection_on() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let f = front_on(dir.path()).await;
-            // the peer is a child of this process (a test runner may itself be pid 1's child, or pid 1)
-            let mut peer = crate::proc::Command::new("sleep")
-                .arg("60")
-                .spawn(
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Inherit,
-                )
-                .unwrap();
-            let attach = r#"{"id":1,"method":"mcp/attach","params":{"kind":"claude"}}"#;
-            let mut s = Session::new(f.next_conn(), Socket::Main);
-            s.peer_pid = Some(peer.id() as i32);
-            s.cwd = Some(PathBuf::from("/w"));
-            let out = Arc::new(Outbox::new(s.conn));
-            f.line(&mut s, &out, attach).await;
-            let a = answers(&out);
-            let id = a[0]["result"]["identity"].as_str().unwrap_or_default();
-            let hash = norn::tools::identity::start_hash(
-                crate::peer::parent_of(peer.id() as i32)
-                    .unwrap()
-                    .start
-                    .unwrap(),
-            );
-            assert_eq!(
-                id,
-                format!("ext:claude:{}-{hash}", std::process::id()),
-                "{a:?}"
-            );
-            let who = &s
-                .attach
-                .as_ref()
-                .expect("the connection is handed to MCP")
-                .who;
-            assert_eq!(
-                (who.id(), who.home(), who.job()),
-                (Some(id), Some(std::path::Path::new("/w")), None)
-            );
-            // a user connection never attaches, and a kind is the bin/drgnx rule
-            let mut u = Session::new(f.next_conn(), Socket::Main);
-            u.class = Class::User;
-            u.peer_pid = s.peer_pid;
-            f.line(&mut u, &out, attach).await;
-            let bad = r#"{"id":2,"method":"mcp/attach","params":{"kind":"Claude"}}"#;
-            let mut t = Session::new(f.next_conn(), Socket::Main);
-            t.peer_pid = s.peer_pid;
-            f.line(&mut t, &out, bad).await;
-            let a = answers(&out);
-            assert_eq!(a[0]["error"]["code"], "not-allowed", "{a:?}");
-            assert_eq!(
-                (a[1]["error"]["code"].clone(), a[1]["error"]["path"].clone()),
-                (json!("invalid-params"), json!("kind"))
-            );
-            assert!(u.attach.is_none() && t.attach.is_none());
-            peer.kill().unwrap();
-            peer.wait().unwrap();
-            f.end_now().await;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let f = front_on(dir.path()).await;
+                // the peer is a child of this process (a test runner may itself be pid 1's child, or pid 1)
+                let mut peer = crate::proc::Command::new("sleep")
+                    .arg("60")
+                    .spawn(
+                        b,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                    )
+                    .unwrap();
+                let attach = r#"{"id":1,"method":"mcp/attach","params":{"kind":"claude"}}"#;
+                let mut s = Session::new(f.next_conn(), Socket::Main);
+                s.peer_pid = Some(peer.id() as i32);
+                s.cwd = Some(PathBuf::from("/w"));
+                let out = Arc::new(Outbox::new(s.conn));
+                f.line(&mut s, &out, attach).await;
+                let a = answers(&out);
+                let id = a[0]["result"]["identity"].as_str().unwrap_or_default();
+                let hash = norn::tools::identity::start_hash(
+                    crate::peer::parent_of(peer.id() as i32)
+                        .unwrap()
+                        .start
+                        .unwrap(),
+                );
+                assert_eq!(
+                    id,
+                    format!("ext:claude:{}-{hash}", std::process::id()),
+                    "{a:?}"
+                );
+                let who = &s
+                    .attach
+                    .as_ref()
+                    .expect("the connection is handed to MCP")
+                    .who;
+                assert_eq!(
+                    (who.id(), who.home(), who.job()),
+                    (Some(id), Some(std::path::Path::new("/w")), None)
+                );
+                // a user connection never attaches, and a kind is the bin/drgnx rule
+                let mut u = Session::new(f.next_conn(), Socket::Main);
+                u.class = Class::User;
+                u.peer_pid = s.peer_pid;
+                f.line(&mut u, &out, attach).await;
+                let bad = r#"{"id":2,"method":"mcp/attach","params":{"kind":"Claude"}}"#;
+                let mut t = Session::new(f.next_conn(), Socket::Main);
+                t.peer_pid = s.peer_pid;
+                f.line(&mut t, &out, bad).await;
+                let a = answers(&out);
+                assert_eq!(a[0]["error"]["code"], "not-allowed", "{a:?}");
+                assert_eq!(
+                    (a[1]["error"]["code"].clone(), a[1]["error"]["path"].clone()),
+                    (json!("invalid-params"), json!("kind"))
+                );
+                assert!(u.attach.is_none() && t.attach.is_none());
+                peer.kill().unwrap();
+                peer.wait().unwrap();
+                f.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     #[test]

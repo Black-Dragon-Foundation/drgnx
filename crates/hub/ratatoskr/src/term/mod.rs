@@ -158,7 +158,12 @@ impl Terms {
     /// hub before this one left. Runs inside a tokio runtime; a second call changes nothing.
     pub async fn open(&self, dir: PathBuf, sink: Arc<dyn Sink>, hub: u64) {
         // 0700 (a wider one from before is narrowed); another user's is refused: nothing in it is adopted
-        let private = runstav::paths::private_dir(&dir);
+        let made = dir.clone();
+        let private =
+            match crate::clock::blocking(move |b| runstav::paths::private_dir(b, &made)).await {
+                Ok(done) => done.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
         if self.inner.dir.set(dir).is_err() {
             return;
         }
@@ -207,7 +212,9 @@ impl Terms {
             .ok_or_else(|| villa::Error::invalid("terminals: the store is not open yet"))?
             .to_path_buf();
         // 0700, made so, or refused when another user's: the workers' sockets and records are in it
-        runstav::paths::private_dir(&dir)
+        let made = dir.clone();
+        crate::clock::blocking(move |b| runstav::paths::private_dir(b, &made))
+            .await?
             .map_err(|e| villa::Error::invalid(format!("terminals: {e}")))?;
         let id = new_id();
         let socket = dir.join(format!("{id}.sock"));
@@ -259,13 +266,16 @@ impl Terms {
                 }
             }
         }
-        let mut child = cmd
-            .spawn(
+        let mut child = crate::clock::blocking(move |b| {
+            cmd.spawn(
+                b,
                 crate::proc::Io::Null,
                 crate::proc::Io::Null,
                 crate::proc::Io::file(log),
             )
-            .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
+        })
+        .await?
+        .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
         let pid = child.id() as i32;
         // reaped by a thread of its own while this hub lives; after a restart, by init
         saman::spawn_thread("ratatoskr:mod", move |_b| {

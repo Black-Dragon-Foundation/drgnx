@@ -79,22 +79,33 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
 /// [D] A git that outlives its deadline is stopped with its group and says so; a cancelled one says `stopped`.
 #[test]
 fn deadline_and_cancel_stop_a_hung_git() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut c = crate::proc::Command::new("/bin/sh");
-    c.args(["-c", "sleep 30"]);
-    // the deadline stopped it: the command would run 30 s, and the error says it was cut at the deadline
-    let e = run::run(c, tmp.path(), None, Some(Duration::from_millis(200)), None).unwrap_err();
-    assert!(e.message().contains("longer than"), "{e}");
-    // a cancel already set: the run stops at its first look instead of running the 30 s
-    let cancel = Arc::new(AtomicBool::new(true));
-    let mut c = crate::proc::Command::new("/bin/sh");
-    c.args(["-c", "sleep 30"]);
-    assert_eq!(
-        run::run(c, tmp.path(), None, None, Some(&cancel))
-            .unwrap_err()
-            .kind(),
-        villa::Kind::Cancelled
-    );
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = crate::proc::Command::new("/bin/sh");
+        c.args(["-c", "sleep 30"]);
+        // the deadline stopped it: the command would run 30 s, and the error says it was cut at the deadline
+        let e = run::run(
+            b,
+            c,
+            tmp.path(),
+            None,
+            Some(Duration::from_millis(200)),
+            None,
+        )
+        .unwrap_err();
+        assert!(e.message().contains("longer than"), "{e}");
+        // a cancel already set: the run stops at its first look instead of running the 30 s
+        let cancel = Arc::new(AtomicBool::new(true));
+        let mut c = crate::proc::Command::new("/bin/sh");
+        c.args(["-c", "sleep 30"]);
+        assert_eq!(
+            run::run(b, c, tmp.path(), None, None, Some(&cancel))
+                .unwrap_err()
+                .kind(),
+            villa::Kind::Cancelled
+        );
+    })
+    .unwrap();
 }
 
 /// [D] The branch picker's list: local branches first (the current one marked), then remote ones without

@@ -110,8 +110,8 @@ pub fn materialise(
                     }
                 };
                 for (path, text) in texts {
-                    let blob =
-                        hash_text(repo, &text).map_err(|e| villa::Error::invalid(e.to_string()))?;
+                    let blob = hash_text(b2, repo, &text)
+                        .map_err(|e| villa::Error::invalid(e.to_string()))?;
                     let mode = modes.get(&path).map_or("100644", String::as_str);
                     let info = format!("{mode},{blob},{path}");
                     git(&["update-index", "--add", "--cacheinfo", &info])?;
@@ -147,7 +147,7 @@ fn modes_of(b: &saman::Blocking, repo: &Path, base: &str) -> HashMap<String, Str
 }
 
 /// TEXT written into REPO as a blob: its id.
-fn hash_text(repo: &Path, text: &str) -> villa::Result<String> {
+fn hash_text(b: &saman::Blocking, repo: &Path, text: &str) -> villa::Result<String> {
     use std::io::Write;
     let mut c = crate::proc::Command::new("git")
         .env("GIT_DIR", repo)
@@ -156,6 +156,7 @@ fn hash_text(repo: &Path, text: &str) -> villa::Result<String> {
         .current_dir(repo)
         .args(["hash-object", "-w", "--stdin"])
         .spawn(
+            b,
             crate::proc::Io::Pipe,
             crate::proc::Io::Pipe,
             crate::proc::Io::Pipe,

@@ -947,7 +947,10 @@ impl Sessions {
                 format!("session {sid} has its mcp.sock already"),
             ));
         }
-        let dir = paths::make_session_dir(&store.env, &store.socket, &sid)
+        let (env, socket, made) = (store.env.clone(), store.socket.clone(), sid.clone());
+        let dir = crate::clock::blocking(move |b| paths::make_session_dir(b, &env, &socket, &made))
+            .await
+            .map_err(|e| internal(format!("session {sid}'s directory: {e}")))?
             .map_err(|e| internal(format!("session {sid}'s directory: {e}")))?;
         stages.mark("directory");
         let search = self.wants_search(p.cwd.as_ref().map(|c| c.as_str()));
@@ -1490,7 +1493,13 @@ impl Sessions {
                 );
                 continue;
             }
-            let bound = match paths::make_session_dir(&store.env, &store.socket, &row.sid) {
+            let (env, socket, made) = (store.env.clone(), store.socket.clone(), row.sid.clone());
+            let made_dir =
+                crate::clock::blocking(move |b| paths::make_session_dir(b, &env, &socket, &made))
+                    .await
+                    .map_err(std::io::Error::other)
+                    .and_then(|made| made);
+            let bound = match made_dir {
                 Ok(dir) => {
                     let path = dir.join(paths::SESSION_MCP_SOCKET);
                     bind_socket_async(&path).await.map(|l| (dir, path, l))
@@ -1894,6 +1903,7 @@ mod tests {
             let mut child = crate::proc::Command::new("sleep")
                 .arg("60")
                 .spawn(
+                    b,
                     crate::proc::Io::Inherit,
                     crate::proc::Io::Inherit,
                     crate::proc::Io::Inherit,
@@ -1925,56 +1935,59 @@ mod tests {
 
     #[test]
     fn mcp_sock_goes_beside_an_existing_hub_sock() {
-        saman::block_on_current(async move {
-            let h = hub_on().await;
-            let dir = paths::make_session_dir(&h.env, &h.socket, "s1").unwrap();
-            let _agent =
-                std::os::unix::net::UnixListener::bind(dir.join(paths::SESSION_HUB_SOCKET))
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub_on().await;
+                let dir = paths::make_session_dir(b2, &h.env, &h.socket, "s1").unwrap();
+                let _agent =
+                    std::os::unix::net::UnixListener::bind(dir.join(paths::SESSION_HUB_SOCKET))
+                        .unwrap();
+                let a = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "sid": "s1", "owner": me()})))
+                    .await
                     .unwrap();
-            let a = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "sid": "s1", "owner": me()})))
-                .await
-                .unwrap();
-            assert_eq!(
-                (a.sid.as_str(), PathBuf::from(&a.socket)),
-                ("s1", dir.join(paths::SESSION_MCP_SOCKET))
-            );
-            // one socket per session
-            let e = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "sid": "s1", "owner": me()})))
-                .await
-                .unwrap_err();
-            assert_eq!(e.path.as_deref(), Some("sid"));
-            assert!(h.front.mcp.close("s1").await.unwrap());
-            assert!(!dir.join(paths::SESSION_MCP_SOCKET).exists());
-            assert!(
-                dir.join(paths::SESSION_HUB_SOCKET).exists(),
-                "the agent socket's directory stays"
-            );
-            assert!(!h.front.mcp.close("s1").await.unwrap());
-            // a session of its own: its directory goes with it
-            let b = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-2", "owner": me()})))
-                .await
-                .unwrap();
-            let bdir = PathBuf::from(&b.socket).parent().unwrap().to_path_buf();
-            assert!(h.front.mcp.close(&b.sid).await.unwrap());
-            assert!(!bdir.exists());
-            assert_eq!(
-                count(
-                    &h.dir.path().join("runtime.db"),
-                    "select count(*) from msession"
-                ),
-                0
-            );
-            h.front.end_now().await;
+                assert_eq!(
+                    (a.sid.as_str(), PathBuf::from(&a.socket)),
+                    ("s1", dir.join(paths::SESSION_MCP_SOCKET))
+                );
+                // one socket per session
+                let e = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "sid": "s1", "owner": me()})))
+                    .await
+                    .unwrap_err();
+                assert_eq!(e.path.as_deref(), Some("sid"));
+                assert!(h.front.mcp.close("s1").await.unwrap());
+                assert!(!dir.join(paths::SESSION_MCP_SOCKET).exists());
+                assert!(
+                    dir.join(paths::SESSION_HUB_SOCKET).exists(),
+                    "the agent socket's directory stays"
+                );
+                assert!(!h.front.mcp.close("s1").await.unwrap());
+                // a session of its own: its directory goes with it
+                let b = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-2", "owner": me()})))
+                    .await
+                    .unwrap();
+                let bdir = PathBuf::from(&b.socket).parent().unwrap().to_path_buf();
+                assert!(h.front.mcp.close(&b.sid).await.unwrap());
+                assert!(!bdir.exists());
+                assert_eq!(
+                    count(
+                        &h.dir.path().join("runtime.db"),
+                        "select count(*) from msession"
+                    ),
+                    0
+                );
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     // [D] LINE-P3-P9-INTERPLAY-1: a project chat's mark goes with its session, as the before-tool mark does
@@ -2148,7 +2161,7 @@ mod tests {
                     plugins: None,
                 };
                 insert(&h.db, &gone).await.unwrap();
-                let gone_dir = paths::make_session_dir(&h.env, &h.socket, &gone.sid).unwrap();
+                let gone_dir = paths::make_session_dir(b2, &h.env, &h.socket, &gone.sid).unwrap();
                 // the stop
                 h.front.mcp.unbind_all();
                 assert!(!Path::new(&a.socket).exists());
