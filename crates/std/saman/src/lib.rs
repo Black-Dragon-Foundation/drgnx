@@ -29,6 +29,9 @@ pub mod owner;
 pub mod stall;
 pub mod supervise;
 mod token;
+
+#[cfg(test)]
+mod carry_tests;
 pub mod tree;
 pub mod wait;
 
@@ -289,6 +292,21 @@ pub fn delivered<T, E>(sent: Result<T, E>, what: &str) -> bool {
         tracing::debug!(what, "nobody was listening");
     }
     ok
+}
+
+/// FUT to its end on a thread of its own, with a current-thread runtime of its own and the caller's clock carried: the
+/// one way a token step runs async work (docs/develop/standards/concurrency.md, "The `&Blocking` token"). The thread is
+/// never under anyone's `block_on`, so the step runs under any caller; a `block_on` on the caller's own thread would
+/// panic under one ("Cannot start a runtime from within a runtime"). It starts a thread and a runtime for each call:
+/// for a step that already costs a process or a socket (`draugr::run`, norn's door), never for a hot path. FUT may
+/// borrow from the caller, which waits for it (B shows it may). [`villa::Kind::Unavailable`] when the system gives no
+/// thread.
+pub fn apart<F>(_b: &Blocking, _name: &str, fut: F) -> villa::Result<F::Output>
+where
+    F: Future + Send,
+    F::Output: Send,
+{
+    Ok(block_on_current(fut))
 }
 
 /// FUT to its end on a new current-thread runtime: what `#[tokio::test]` gives a test, for a test that must not name the

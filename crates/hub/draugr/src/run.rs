@@ -194,6 +194,23 @@ mod tests {
         assert_eq!(*saman::lock(&order), ["other", "child"]);
     }
 
+    /// The sync run under a caller that is inside a `block_on` (a token step of a test body or of a blocking class's
+    /// work): it answers, where a runtime of its own on the caller's thread would panic.
+    #[test]
+    fn a_sync_run_under_a_block_on_answers() {
+        let out = saman::entry(|b| {
+            saman::Executor::new(2)
+                .unwrap()
+                .block_on(async { run(b, sh("echo under"), Duration::from_secs(30)) })
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (out.stdout.as_slice(), out.status.code()),
+            (&b"under\n"[..], Some(0))
+        );
+    }
+
     #[test]
     fn a_child_that_never_finishes_is_killed_at_the_deadline() {
         let e = saman::entry(|b| run(b, sh("sleep 600"), Duration::from_millis(200)))

@@ -46,7 +46,7 @@ conformance = "crates/owner/tests/conformance.rs"
 [[standard]]
 id = "concurrency"
 owner = "villa"
-scan = ["no-blocking-recv-on-ui"]
+scan = ["no-blocking-recv-on-ui", "no-runtime-under-token"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]

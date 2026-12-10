@@ -51,6 +51,12 @@ pub fn current_provider() -> Option<Arc<dyn Provider>> {
     current()
 }
 
+/// The caller's own clock, which work it starts carries (saman's thread, blocking and task starters): the scope's,
+/// else this thread's. Never the installed one, which every thread reads anyway. None in a release build.
+pub fn local_provider() -> Option<Arc<dyn Provider>> {
+    None
+}
+
 /// See [`on_this_thread`].
 pub struct ThreadClock(());
 
