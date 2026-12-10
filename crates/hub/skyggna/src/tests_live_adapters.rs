@@ -157,8 +157,13 @@ impl Terminals for Procs {
                 cmd.current_dir(cwd);
             }
             let io = crate::proc::Io::Inherit;
-            let c = cmd
-                .spawn(io.clone(), io.clone(), io)
+            let spawned = saman::blocking::FS
+                .run("tests-spawn", move |b| {
+                    cmd.spawn(b, io.clone(), io.clone(), io)
+                })
+                .await
+                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let c = spawned
                 .map_err(|e| format!("{program}: {e}"))
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let pid = i64::from(c.id());

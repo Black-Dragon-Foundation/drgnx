@@ -163,8 +163,13 @@ pub(super) async fn spawn_spec(
     // per-step tracing without the sandbox: the wrapper is this binary by its name, linked in the session dir
     if plan.trace == Some(gleipnir::trace::Scope::Step) {
         let env = runstav::paths::Env::process();
-        let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
-            .map_err(|e| internal(format!("session dir: {e}")))?;
+        let made_for = sid.to_string();
+        let run = crate::clock::blocking(move |b| {
+            runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+        })
+        .await
+        .map_err(|e| internal(format!("session dir: {e}")))?
+        .map_err(|e| internal(format!("session dir: {e}")))?;
         let link = run.join(gleipnir::trace::WRAPPER_NAME);
         let exe = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
         let at = link.clone();
@@ -482,8 +487,13 @@ pub(crate) async fn prepare(
     let project = session_project(front, sid, cwd).await?;
     let kinds = crate::hook_points::subscribed_kinds(front.plugins(), project.as_deref());
     let env = runstav::paths::Env::process();
-    let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
-        .map_err(|e| internal(format!("session dir: {e}")))?;
+    let made_for = sid.to_string();
+    let run = crate::clock::blocking(move |b| {
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+    })
+    .await
+    .map_err(|e| internal(format!("session dir: {e}")))?
+    .map_err(|e| internal(format!("session dir: {e}")))?;
     // a recording hub: Kimi Code's and Codex's hook payloads go to the run's `hooks` folder
     // the hub's MCP servers: Codex's managed file defines each one completely (the lock's `LockAt::mcp`)
     let mut at = plock::LockAt::new(cwd, &run).mcp(mcp_entries(mcp));
@@ -552,7 +562,14 @@ pub(crate) async fn prepare(
             profile.name
         )));
     }
-    let scratch = launch::scratch_dir(&runstav::paths::Env::process(), sid).unwrap_or_default();
+    let made_for = sid.to_string();
+    let scratch = crate::clock::blocking(move |b| {
+        launch::scratch_dir(b, &runstav::paths::Env::process(), &made_for)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
     project_read_allowed(launch::kind(role, cwd, &scratch), &eff)?;
     if launch::kind(role, cwd, &scratch) == launch::Kind::Chat {
         // its edits of the checkout go through the pair door only: Claude's own edit tools are off from the start
@@ -734,8 +751,15 @@ pub async fn open_with(
     let role = start_role(p.role, p.task.is_some() || p.job.is_some());
     let cwd = match &p.cwd {
         Some(c) => PathBuf::from(c.as_str()),
-        None => launch::scratch_dir(&runstav::paths::Env::process(), &sid)
-            .map_err(|r| internal(format!("scratch directory: {}", r.message)))?,
+        None => {
+            let made_for = sid.clone();
+            crate::clock::blocking(move |b| {
+                launch::scratch_dir(b, &runstav::paths::Env::process(), &made_for)
+            })
+            .await
+            .map_err(|e| internal(format!("scratch directory: {e}")))?
+            .map_err(|r| internal(format!("scratch directory: {}", r.message)))?
+        }
     };
     // a session on a task acts under the task's plan and project (the matrix's layers) from its first step
     if let Some(t) = &p.task
@@ -1128,8 +1152,13 @@ pub(super) async fn launch_steps(
     }
     // the trace supervisor's socket, served before the spawn too (a traced session); an untraced one labels its steps
     let env = runstav::paths::Env::process();
-    let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
-        .map_err(|e| internal(format!("session dir: {e}")))?;
+    let made_for = sid.to_string();
+    let run = crate::clock::blocking(move |b| {
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+    })
+    .await
+    .map_err(|e| internal(format!("session dir: {e}")))?
+    .map_err(|e| internal(format!("session dir: {e}")))?;
     // the keychain bus the spec's `DBUS_SESSION_BUS_ADDRESS` names (a sandboxed Linux launch whose plan asks for it),
     // served before the spawn and gone with the session's network
     if prep.plan.secrets_bus && SANDBOXED_LAUNCH && cfg!(target_os = "linux") {

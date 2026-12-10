@@ -683,7 +683,7 @@ impl WorkerEmbedder {
         if battery { Mode::Cpu } else { Mode::Auto }
     }
 
-    fn spawn(&self, b2: &saman::Blocking, mode: Mode) -> Result<Live, EmbedError> {
+    async fn spawn(&self, mode: Mode) -> Result<Live, EmbedError> {
         let s = &self.spec;
         let mut cmd = crate::proc::Command::new(&s.exe);
         cmd.arg("embed-worker")
@@ -701,18 +701,23 @@ impl WorkerEmbedder {
         cmd.arg("--test-power-root").arg(&s.power_root);
         cmd.args(&s.test_args);
         self.spawned();
-        let mut child = cmd
-            .spawn(
-                b2,
+        // the start waits for the child to exec: on the FS class, never this task's thread
+        let started = crate::clock::blocking(move |b| {
+            cmd.spawn(
+                b,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Inherit,
             )
-            .map_err(|e| {
-                // a start that gave no process is a crash of the child
-                saman::lock(&self.sup).ended(false);
-                EmbedError(format!("the embed worker did not start: {e}"))
-            })?;
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()));
+        let mut child = started.map_err(|e| {
+            // a start that gave no process is a crash of the child
+            saman::lock(&self.sup).ended(false);
+            EmbedError(format!("the embed worker did not start: {e}"))
+        })?;
         {
             let mut f = saman::lock(&self.facts);
             f.spawns += 1;
@@ -803,7 +808,7 @@ impl WorkerEmbedder {
                         Some(m) => m,
                         None => self.power_mode().await,
                     };
-                    *live = Some(self.spawn(m)?);
+                    *live = Some(self.spawn(m).await?);
                 }
                 let l = live.as_mut().expect("started");
                 let (tx, rx) = oneshot::channel();
