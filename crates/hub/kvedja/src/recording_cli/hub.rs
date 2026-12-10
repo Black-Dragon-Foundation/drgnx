@@ -138,7 +138,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
             format!("the hub root {} is not empty", root.display()),
         );
     }
-    let hub_env = match runstav::paths::rooted(&root, env) {
+    let hub_env = match runstav::paths::rooted(b, &root, env) {
         Ok(e) => e,
         Err(e) => return fail("start", e),
     };
@@ -185,7 +185,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         stderr: draugr::Redirect::Null,
         ..draugr::Opts::default()
     };
-    let mut child = match draugr::spawn_std(&spec, &opts) {
+    let mut child = match draugr::spawn_std(b, &spec, &opts) {
         Ok(c) => c,
         Err(e) => return fail("start", format!("the hub did not start: {e}")),
     };
@@ -194,7 +194,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
     }
     let socket = runstav::paths::socket_path(&hub_env);
     for _ in 0..START_TRIES {
-        if client::ping(&socket, Duration::from_millis(500)).is_some() {
+        if client::ping(b, &socket, Duration::from_millis(500)).is_some() {
             annall::out_line(&format!(
                 "recording {name}: run {}, hub root {}",
                 run.display(),
@@ -219,16 +219,16 @@ pub(super) fn stop(b: &saman::Blocking, env: &Env, name: &str) -> i32 {
         Ok(r) => r,
         Err(e) => return fail("stop", e),
     };
-    let hub_env = match runstav::paths::rooted(&root, env) {
+    let hub_env = match runstav::paths::rooted(b, &root, env) {
         Ok(e) => e,
         Err(e) => return fail("stop", e),
     };
     let socket = runstav::paths::socket_path(&hub_env);
     // a hub that is not answering now was killed (or never ran): the run is what its streams hold
-    let answered = client::ping(&socket, Duration::from_secs(2)).is_some();
+    let answered = client::ping(b, &socket, Duration::from_secs(2)).is_some();
     let spend = answered
         .then(|| {
-            Client::user_at(&socket, Duration::from_secs(5))
+            Client::user_at(b, &socket, Duration::from_secs(5))
                 .and_then(|mut c| c.call("spend", json!({}), Duration::from_secs(5)))
                 .ok()
         })

@@ -518,11 +518,11 @@ fn run_inner(b: &saman::Blocking, env: &Env, args: &RunArgs) -> villa::Result<i3
         })?;
     let keys = args.keys_fd.map(|fd| keys_from_fd(b, fd)).transpose()?;
     let hub_env = match &args.root {
-        Some(root) => runstav::paths::rooted(&crate::agents_cli::absolute(root), env)
+        Some(root) => runstav::paths::rooted(b, &crate::agents_cli::absolute(root), env)
             .map_err(|e| villa::Error::invalid(e.to_string()))?,
         None => env.clone(),
     };
-    let mut client = Client::user(&hub_env, Duration::from_secs(5))?;
+    let mut client = Client::user(b, &hub_env, Duration::from_secs(5))?;
     let out = play(&mut client, &script, &profile, keys.as_ref());
     if let Some(root) = &args.root
         && let Some(run) =

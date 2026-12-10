@@ -407,7 +407,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobCommand) -> i32 {
         return hub;
     }
     let answer =
-        Client::user(env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, CALL));
+        Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, CALL));
     match answer {
         Ok(a) if cmd.json => {
             annall::out_line(&a.to_string());

@@ -303,7 +303,7 @@ impl Host for Fake {
         })
     }
 
-    fn lock_free(&self) -> bool {
+    fn lock_free(&self, _b: &saman::Blocking) -> bool {
         let held = self.lock_held.get();
         if held > 0 {
             self.lock_held.set(held - 1);

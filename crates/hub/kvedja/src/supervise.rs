@@ -431,8 +431,12 @@ pub fn choose(env: &Env) -> Mode {
 /// Start this binary detached from the caller: a session of its own (`setsid`), stdio on `/dev/null`, running `serve
 /// --supervisor self`.  Nothing above stderr is inherited, a descriptor a caller left inheritable included
 /// ([`isolate`]).  The child is handed back so the caller can see it end early.
-pub fn detach(exe: &Path) -> io::Result<std::process::Child> {
-    draugr::spawn_std(&detached(exe, ["serve", "--supervisor", "self"]), &quiet())
+pub fn detach(b: &saman::Blocking, exe: &Path) -> io::Result<std::process::Child> {
+    draugr::spawn_std(
+        b,
+        &detached(exe, ["serve", "--supervisor", "self"]),
+        &quiet(),
+    )
 }
 
 /// The spec of EXE with ARGS as a session of its own (`setsid`), our environment. What it inherits stops at stderr:
@@ -482,13 +486,13 @@ fn start(
                 &args,
                 deadline,
                 || stund::real::sleep_blocking(Duration::from_millis(50)),
-                || client::ping(socket, Duration::from_secs(1)).is_some(),
+                || client::ping(b, socket, Duration::from_secs(1)).is_some(),
             )?;
             Ok(None)
         }
         Mode::Launchd(prog) => {
             let state = paths::state_dir(env).join("hub");
-            paths::private_dir(&state)?;
+            paths::private_dir(b, &state)?;
             let plist = state.join("launchd.plist");
             let vars: Vec<(String, String)> = present(env)
                 .into_iter()
@@ -513,7 +517,7 @@ fn start(
                         "ratatoskr ensure: no gui/{} launchd domain (an SSH session?): the hub detaches itself and is not restarted on a crash",
                         env.uid
                     ));
-                    detach(exe)
+                    detach(b, exe)
                         .map(Some)
                         .map_err(|e| villa::Error::invalid(e.to_string()))
                 }
@@ -525,7 +529,7 @@ fn start(
                     "ratatoskr ensure: {why}: the hub detaches itself and is not restarted on a crash"
                 ));
             }
-            detach(exe)
+            detach(b, exe)
                 .map(Some)
                 .map_err(|e| villa::Error::invalid(e.to_string()))
         }
@@ -574,7 +578,7 @@ pub fn ensure_quiet(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
 fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i32 {
     let socket = paths::socket_path(env);
     // a socket directory that is not this user's private one: nothing there is trusted, and no hub could start there
-    if let Some(why) = client::refused(&socket) {
+    if let Some(why) = client::refused(b, &socket) {
         annall::err_line(&format!("ratatoskr ensure: {why}"));
         return 1;
     }
@@ -588,7 +592,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         ));
         return 3;
     }
-    if client::ping(&socket, Duration::from_secs(1)).is_some() {
+    if client::ping(b, &socket, Duration::from_secs(1)).is_some() {
         if say {
             annall::out_line(&(socket.display()).to_string());
         }
@@ -597,7 +601,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     let deadline = clock::real_now() + timeout;
     // a hub that has stopped serving still writes its store's queue under the lock: no second hub starts on that store
     // until it has ended (a killed one releases the lock at once)
-    if let Some(pid) = ending(&lock_path, deadline) {
+    if let Some(pid) = ending(b, &lock_path, deadline) {
         annall::err_line(&format!(
             "ratatoskr ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
             pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
@@ -621,7 +625,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     };
     let mut ended = None;
     loop {
-        if client::ping(&socket, Duration::from_secs(1)).is_some() {
+        if client::ping(b, &socket, Duration::from_secs(1)).is_some() {
             if say {
                 annall::out_line(&(socket.display()).to_string());
             }
@@ -660,10 +664,10 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
 
 /// Wait up to WITHIN for the hub holding the lock at PATH to have stopped: the lock released, or marked stopping (it
 /// serves no more and only finishes its store's queue, under the lock: [`lock::Lock::mark_stopping`]).
-fn wait_stopped(path: &Path, within: Duration) -> bool {
+fn wait_stopped(b: &saman::Blocking, path: &Path, within: Duration) -> bool {
     let deadline = clock::real_now() + within;
     loop {
-        match lock::holder(path, &lock::System) {
+        match lock::holder(b, path, &lock::System) {
             Ok(Holder::Ratatoskr {
                 stopping: false, ..
             }) => {}
@@ -679,11 +683,11 @@ fn wait_stopped(path: &Path, within: Duration) -> bool {
 /// Wait until DEADLINE for a hub that marked the lock at PATH stopping to end.  Its pid (when the file names one) if it
 /// is still ending then; None when no hub is ending, or it ended.  It has ended when its process is gone, not when it
 /// let go of the lock: the lock goes first ([`lock::Lock`]'s drop), and a start in between met its unit still there.
-fn ending(path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
+fn ending(b: &saman::Blocking, path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
     let pause = || stund::real::sleep_blocking(Duration::from_millis(50));
     let mut seen = None;
     loop {
-        match lock::holder(path, &lock::System) {
+        match lock::holder(b, path, &lock::System) {
             Ok(Holder::Ratatoskr {
                 pid,
                 stopping: true,
@@ -736,7 +740,7 @@ fn start_time_of(b: &saman::Blocking, pid: u32) -> Option<u64> {
 pub fn stop(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
     let socket = paths::socket_path(env);
     let lock_path = paths::lock_path(&socket);
-    match lock::holder(&lock_path, &lock::System) {
+    match lock::holder(b, &lock_path, &lock::System) {
         // a refused directory says why itself
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             annall::err_line(&format!("ratatoskr stop: {e}"));
@@ -754,7 +758,7 @@ pub fn stop(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
             annall::out_line("not running");
             0
         }
-        Ok(Holder::Lisp { pid }) => stop_lisp(&socket, &lock_path, pid, timeout),
+        Ok(Holder::Lisp { pid }) => stop_lisp(b, &socket, &lock_path, pid, timeout),
         Ok(Holder::Ratatoskr { pid, start, .. }) => {
             stop_ratatoskr(b, &socket, &lock_path, pid, start, timeout)
         }
@@ -774,8 +778,8 @@ fn stop_ratatoskr(
     timeout: Duration,
 ) -> i32 {
     // the control socket first: it answers when the hub's runtime is blocked, and its stop is forced after 10 s
-    if crate::control::client::try_ask(socket, "stop", Duration::from_secs(2)).is_none() {
-        let asked = Client::user_at(socket, Duration::from_secs(5))
+    if crate::control::client::try_ask(b, socket, "stop", Duration::from_secs(2)).is_none() {
+        let asked = Client::user_at(b, socket, Duration::from_secs(5))
             .and_then(|mut c| c.call("shutdown", json!({}), Duration::from_secs(5)));
         if let Err(e) = asked {
             annall::err_line(&format!(
@@ -783,7 +787,7 @@ fn stop_ratatoskr(
             ));
         }
     }
-    if wait_stopped(lock_path, timeout) {
+    if wait_stopped(b, lock_path, timeout) {
         annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
         return 0;
     }
@@ -797,7 +801,7 @@ fn stop_ratatoskr(
     });
     match signalled {
         Ok(p) => {
-            if wait_stopped(lock_path, timeout) {
+            if wait_stopped(b, lock_path, timeout) {
                 annall::out_line(&format!("stopped Ratatoskr (pid {p}, by SIGTERM)"));
                 0
             } else {
@@ -818,9 +822,15 @@ fn stop_ratatoskr(
     }
 }
 
-fn stop_lisp(socket: &Path, lock_dir: &Path, pid: Option<u32>, timeout: Duration) -> i32 {
+fn stop_lisp(
+    b: &saman::Blocking,
+    socket: &Path,
+    lock_dir: &Path,
+    pid: Option<u32>,
+    timeout: Duration,
+) -> i32 {
     // a Lisp hub serves a v0 `shutdown` without a hello
-    client::v0_call(socket, "shutdown");
+    client::v0_call(b, socket, "shutdown");
     if wait_gone(lock_dir, timeout) {
         annall::out_line(&format!("stopped the Lisp hub{}", named(pid)));
         return 0;
@@ -874,36 +884,39 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_detached_child_inherits_nothing_above_stderr() {
-        let mut p = [0; 2];
-        // SAFETY: pipe(2) fills the two integers; fcntl(2) and close(2) take descriptors this test owns.
-        let leaked = unsafe {
-            assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
-            let high = libc::fcntl(p[0], libc::F_DUPFD, 200);
-            libc::close(p[0]);
-            libc::close(p[1]);
-            high
-        };
-        assert!(leaked >= 200);
-        let spec = detached(Path::new("/bin/sh"), ["-c", "ls /proc/self/fd"]);
-        let opts = draugr::Opts {
-            stdout: draugr::Redirect::Pipe,
-            ..quiet()
-        };
-        let out = draugr::spawn_std(&spec, &opts)
-            .unwrap()
-            .wait_with_output()
-            .unwrap();
-        // SAFETY: closing the descriptor made above.
-        unsafe { libc::close(leaked) };
-        let seen: Vec<i32> = String::from_utf8_lossy(&out.stdout)
-            .split_whitespace()
-            .filter_map(|w| w.parse().ok())
-            .collect();
-        assert!(!seen.is_empty(), "the child listed nothing");
-        assert!(
-            !seen.contains(&leaked),
-            "the child holds {leaked}: {seen:?}"
-        );
+        saman::entry(|b| {
+            let mut p = [0; 2];
+            // SAFETY: pipe(2) fills the two integers; fcntl(2) and close(2) take descriptors this test owns.
+            let leaked = unsafe {
+                assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+                let high = libc::fcntl(p[0], libc::F_DUPFD, 200);
+                libc::close(p[0]);
+                libc::close(p[1]);
+                high
+            };
+            assert!(leaked >= 200);
+            let spec = detached(Path::new("/bin/sh"), ["-c", "ls /proc/self/fd"]);
+            let opts = draugr::Opts {
+                stdout: draugr::Redirect::Pipe,
+                ..quiet()
+            };
+            let out = draugr::spawn_std(b, &spec, &opts)
+                .unwrap()
+                .wait_with_output()
+                .unwrap();
+            // SAFETY: closing the descriptor made above.
+            unsafe { libc::close(leaked) };
+            let seen: Vec<i32> = String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .filter_map(|w| w.parse().ok())
+                .collect();
+            assert!(!seen.is_empty(), "the child listed nothing");
+            assert!(
+                !seen.contains(&leaked),
+                "the child holds {leaked}: {seen:?}"
+            );
+        })
+        .unwrap();
     }
     use std::cell::RefCell;
 

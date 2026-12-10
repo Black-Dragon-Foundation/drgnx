@@ -128,7 +128,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
                         "installed {} {}\nhash {}\napprove it in drgnx (Extensions or Settings → Plugins)",
                         i.name, i.version, i.hash
                     ));
-                    tell_hub(env);
+                    tell_hub(b, env);
                     0
                 }
                 Err(e) => {
@@ -140,7 +140,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
         PluginsCommand::Remove { name } => match stjorn::plugins::remove(&root, &name) {
             Ok(()) => {
                 annall::out_line(&format!("removed {name}"));
-                tell_hub(env);
+                tell_hub(b, env);
                 0
             }
             Err(e) => {
@@ -153,7 +153,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
             if hub != 0 {
                 return hub;
             }
-            match Client::user(env, Duration::from_secs(5))
+            match Client::user(b, env, Duration::from_secs(5))
                 .and_then(|mut c| c.call("plugins/list", json!({}), CALL))
             {
                 Ok(a) if json_out => {
@@ -174,8 +174,8 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
 }
 
 /// A hub that runs looks at the folder now (its cards, its events). One that does not has nothing to be told.
-fn tell_hub(env: &Env) {
-    if let Ok(mut c) = Client::user(env, Duration::from_secs(2)) {
+fn tell_hub(b: &saman::Blocking, env: &Env) {
+    if let Ok(mut c) = Client::user(b, env, Duration::from_secs(2)) {
         annall::done(c.call("plugins/list", json!({}), CALL), "plugins_cli");
     }
 }

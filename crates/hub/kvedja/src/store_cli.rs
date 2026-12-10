@@ -140,7 +140,7 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
 fn hold_hub_lock(b: &saman::Blocking, env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
     let lock = paths::lock_path(&paths::socket_path(env));
     if let Some(dir) = lock.parent() {
-        paths::private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        paths::private_dir(b, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     match crate::lock::acquire(b, &lock, &crate::lock::System) {
         Ok(held) => Ok(held),
@@ -164,7 +164,7 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
             let (_taken, _passed) = match held_lock_fd {
                 Some(fd) => {
                     let lock = paths::lock_path(&paths::socket_path(env));
-                    match crate::lock::inherited(&lock, *fd) {
+                    match crate::lock::inherited(b, &lock, *fd) {
                         Ok(f) => (None, Some(f)),
                         Err(why) => return failed(&format!("the passed lock: {why}")),
                     }
@@ -548,14 +548,14 @@ mod tests {
             assert_ne!(schema, "19", "the file went forward");
             assert!(
                 matches!(
-                    crate::lock::holder(&path, &crate::lock::System).unwrap(),
+                    crate::lock::holder(b, &path, &crate::lock::System).unwrap(),
                     crate::lock::Holder::Ratatoskr { .. }
                 ),
                 "the command let the update's lock stay"
             );
             drop(update);
             assert_eq!(
-                crate::lock::holder(&path, &crate::lock::System).unwrap(),
+                crate::lock::holder(b, &path, &crate::lock::System).unwrap(),
                 crate::lock::Holder::Nobody
             );
         })

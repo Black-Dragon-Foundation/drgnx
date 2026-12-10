@@ -103,7 +103,7 @@ fn check_start(b: &saman::Blocking, p: libc::pid_t, pid: u32, start: u64) -> vil
 pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
     let socket = paths::socket_path(env);
     // the control socket first: it answers while the hub's runtime is blocked, and names the file the dump will be
-    if let Some(a) = crate::control::client::try_ask(&socket, "stacks", Duration::from_secs(2))
+    if let Some(a) = crate::control::client::try_ask(b, &socket, "stacks", Duration::from_secs(2))
         && let Some(file) = a["path"].as_str()
     {
         let file = PathBuf::from(file);
@@ -124,7 +124,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
     }
     let lock_path = paths::lock_path(&socket);
     let log_dir = paths::state_dir(env).join("hub").join("log");
-    let (pid, start) = match lock::holder(&lock_path, &lock::System) {
+    let (pid, start) = match lock::holder(b, &lock_path, &lock::System) {
         Err(e) => {
             annall::err_line(&format!(
                 "ratatoskr debug stacks: cannot look at {}: {e}",

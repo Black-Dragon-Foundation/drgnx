@@ -54,7 +54,11 @@ impl Lock {
 /// The lock the parent of this process holds for it, as descriptor FD (a [`Lock::share`] given to the child): FD must be
 /// the open file at PATH, and a process must hold its `flock`. Else the reason. The descriptor is only closed when it is
 /// dropped, never unlocked: the lock stays the parent's.
-pub fn inherited(path: &Path, fd: i32) -> villa::Result<std::os::fd::OwnedFd> {
+pub fn inherited(
+    b2: &saman::Blocking,
+    path: &Path,
+    fd: i32,
+) -> villa::Result<std::os::fd::OwnedFd> {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::fs::MetadataExt;
     // SAFETY: FD is a number the parent said it passed; it is checked to be open before it is owned, and nothing else in
@@ -81,7 +85,7 @@ pub fn inherited(path: &Path, fd: i32) -> villa::Result<std::os::fd::OwnedFd> {
             "descriptor {fd} is not the hub's lock file"
         )));
     }
-    match holder(path, &System) {
+    match holder(b2, path, &System) {
         Ok(Holder::Ratatoskr { .. }) => {}
         Ok(_) => return Err(villa::Error::invalid("nothing holds the hub's lock")),
         Err(e) => {
@@ -277,8 +281,8 @@ pub fn lisp_dir(path: &Path, procs: &impl Procs) -> Option<(Option<u32>, LispLoc
 /// there: nobody), and the file is read through it, never through a link, and only when it is this user's.  A
 /// Ratatoskr's file is probed with `flock(LOCK_EX|LOCK_NB)`: it succeeding means nobody holds it (released again at
 /// by an explicit unlock), so a stale file naming a live pid is no holder at all.
-pub fn holder(path: &Path, procs: &impl Procs) -> io::Result<Holder> {
-    let dir = match runstav::paths::trusted_dir(path.parent().unwrap_or(Path::new("/"))) {
+pub fn holder(b: &saman::Blocking, path: &Path, procs: &impl Procs) -> io::Result<Holder> {
+    let dir = match runstav::paths::trusted_dir(b, path.parent().unwrap_or(Path::new("/"))) {
         Ok(d) => d,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Holder::Nobody),
         Err(e) => return Err(e),
@@ -290,7 +294,7 @@ pub fn holder(path: &Path, procs: &impl Procs) -> io::Result<Holder> {
         });
     }
     let name = Path::new(path.file_name().unwrap_or_default());
-    let mut file = match runstav::paths::open_in_trusted(&dir, name) {
+    let mut file = match runstav::paths::open_in_trusted(b, &dir, name) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Holder::Nobody),
         Err(e) => return Err(e),
@@ -514,17 +518,17 @@ mod tests {
             // a socket directory is private (the holder refuses one that is not)
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
             let path = dir.path().join("hub-x.sock.lock");
-            assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
+            assert_eq!(holder(b, &path, &Fake(vec![])).unwrap(), Holder::Nobody);
             // a file naming a live pid that nobody holds: no holder
             eitri::fs::write(b, &path, "100 7\n").unwrap();
             assert_eq!(
-                holder(&path, &Fake(vec![(100, false)])).unwrap(),
+                holder(b, &path, &Fake(vec![(100, false)])).unwrap(),
                 Holder::Nobody
             );
             // held: the file's pid and start time
             let held = acquire(b, &path, &Fake(vec![])).unwrap();
             let me = std::process::id();
-            match holder(&path, &Fake(vec![])).unwrap() {
+            match holder(b, &path, &Fake(vec![])).unwrap() {
                 Holder::Ratatoskr {
                     pid: Some(p),
                     start: Some(_),
@@ -534,7 +538,7 @@ mod tests {
             }
             // marked: still held, by the same pid, now stopping
             held.mark_stopping().unwrap();
-            match holder(&path, &Fake(vec![])).unwrap() {
+            match holder(b, &path, &Fake(vec![])).unwrap() {
                 Holder::Ratatoskr {
                     pid: Some(p),
                     start: Some(_),
@@ -550,10 +554,10 @@ mod tests {
             std::fs::create_dir(&path).unwrap();
             eitri::fs::write(b, path.join("pid"), "100").unwrap();
             assert_eq!(
-                holder(&path, &Fake(vec![(100, true)])).unwrap(),
+                holder(b, &path, &Fake(vec![(100, true)])).unwrap(),
                 Holder::Lisp { pid: Some(100) }
             );
-            assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
+            assert_eq!(holder(b, &path, &Fake(vec![])).unwrap(), Holder::Nobody);
         })
         .unwrap();
     }
@@ -590,7 +594,7 @@ mod tests {
             // SAFETY: a read of one byte into B from the pipe made above
             assert_eq!(unsafe { libc::read(ready[0], b.as_mut_ptr().cast(), 1) }, 1);
             drop(held);
-            assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
+            assert_eq!(holder(b2, &path, &Fake(vec![])).unwrap(), Holder::Nobody);
             drop(acquire(b2, &path, &Fake(vec![])).unwrap());
             // SAFETY: a write of one byte to the pipe made above, then closing the four ends
             unsafe {
@@ -663,13 +667,13 @@ mod tests {
             // held, in a private directory: the holder
             let held = acquire(b, &path, &Fake(vec![])).unwrap();
             assert!(matches!(
-                holder(&path, &Fake(vec![])).unwrap(),
+                holder(b, &path, &Fake(vec![])).unwrap(),
                 Holder::Ratatoskr { pid: Some(_), .. }
             ));
             // a held lock whose text names pid 0: no process
             eitri::fs::write_in_place(b, &path, "0 5\n").unwrap();
             assert_eq!(
-                holder(&path, &Fake(vec![])).unwrap(),
+                holder(b, &path, &Fake(vec![])).unwrap(),
                 Holder::Ratatoskr {
                     pid: None,
                     start: Some(5),
@@ -678,7 +682,7 @@ mod tests {
             );
             // the same lock with the directory open to others: refused, never "held by" what the file names
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let e = holder(&path, &Fake(vec![])).unwrap_err();
+            let e = holder(b, &path, &Fake(vec![])).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
             assert!(e.to_string().contains("is open to other users"), "{e}");
             // a lock file that is a link is not followed (a private directory again)
@@ -688,10 +692,10 @@ mod tests {
             let elsewhere = root.path().join("elsewhere");
             eitri::fs::write(b, &elsewhere, "1 1\n").unwrap();
             std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-            assert!(holder(&path, &Fake(vec![])).is_err());
+            assert!(holder(b, &path, &Fake(vec![])).is_err());
             // no directory: nobody
             assert_eq!(
-                holder(&root.path().join("gone/hub-x.sock.lock"), &Fake(vec![])).unwrap(),
+                holder(b, &root.path().join("gone/hub-x.sock.lock"), &Fake(vec![])).unwrap(),
                 Holder::Nobody
             );
         })

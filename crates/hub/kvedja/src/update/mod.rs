@@ -212,7 +212,7 @@ pub trait Host {
     /// The running hub; none when no hub runs.
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow>;
     /// Whether the hub's lock stands free (no hub process holds it).
-    fn lock_free(&self) -> bool;
+    fn lock_free(&self, b: &saman::Blocking) -> bool;
     /// Take the hub's lock, once [`Host::lock_free`] saw it free, and keep it until the next [`Host::start`]: the update is
     /// the store files' one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a
     /// restore. [`Host::apply`] passes the held lock to the build's `store apply`.
@@ -751,7 +751,7 @@ fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<Upd
 /// backup of a file that is still written is no backup. False when the lock does not come free, or cannot be taken.
 fn wait_lock_free(b: &saman::Blocking, host: &dyn Host) -> bool {
     let mut waited = Duration::ZERO;
-    while !host.lock_free() {
+    while !host.lock_free(b) {
         if waited >= LOCK_WAIT {
             return false;
         }

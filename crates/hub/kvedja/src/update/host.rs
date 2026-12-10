@@ -95,8 +95,8 @@ impl RealHost<'_> {
         }
     }
 
-    fn status(&self) -> Option<HubStatus> {
-        let mut c = Client::user(self.env, Duration::from_secs(2)).ok()?;
+    fn status(&self, b: &saman::Blocking) -> Option<HubStatus> {
+        let mut c = Client::user(b, self.env, Duration::from_secs(2)).ok()?;
         let v = c.call("status", json!({}), CALL).ok()?;
         serde_json::from_value(v).ok()
     }
@@ -210,14 +210,14 @@ impl Host for RealHost<'_> {
         Ok(())
     }
 
-    fn hub(&self, _b: &saman::Blocking) -> Option<HubNow> {
-        hub_from(self.status(), self.lock_free())
+    fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
+        hub_from(self.status(b), self.lock_free(b))
     }
 
-    fn lock_free(&self) -> bool {
+    fn lock_free(&self, b: &saman::Blocking) -> bool {
         let lock = paths::lock_path(&paths::socket_path(self.env));
         matches!(
-            crate::lock::holder(&lock, &crate::lock::System),
+            crate::lock::holder(b, &lock, &crate::lock::System),
             Ok(crate::lock::Holder::Nobody)
         )
     }
@@ -250,12 +250,12 @@ impl Host for RealHost<'_> {
 
     fn check(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         _layout: &Layout,
         plan: &StorePlan,
     ) -> villa::Result<Checked> {
         let st = self
-            .status()
+            .status(b)
             .ok_or_else(|| villa::Error::not_found("the hub does not answer"))?;
         let commit = st.runtime.map(|r| r.commit).unwrap_or_default();
         let mut surprises = Vec::new();

@@ -451,7 +451,7 @@ fn handle(
     project: &Path,
     input: &Value,
 ) -> villa::Result<Done> {
-    let mut c = Client::user(env, HOOK_WAIT)?;
+    let mut c = Client::user(b, env, HOOK_WAIT)?;
     handle_with(b, &mut c, env, event, kind, project, input)
 }
 
@@ -938,7 +938,7 @@ pub(crate) fn run_setup(
 /// answer.
 fn code_roots(b: &saman::Blocking, env: &Env, project: &Path) -> Vec<Served> {
     let roots = match crate::supervise::ensure_quiet(b, env, crate::supervise::ENSURE_TIMEOUT) {
-        0 => Client::user(env, Duration::from_secs(5)).and_then(|mut c| roots_of(&mut c)),
+        0 => Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| roots_of(&mut c)),
         _ => Err(villa::Error::unavailable("the hub did not start")),
     };
     match roots {

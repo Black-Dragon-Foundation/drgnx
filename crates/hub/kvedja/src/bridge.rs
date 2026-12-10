@@ -66,7 +66,11 @@ impl Connector for Outside {
     fn connect(&self) -> BoxFuture<'static, Result<(OwnedReadHalf, OwnedWriteHalf), Dial>> {
         let socket = self.socket.clone();
         Box::pin(async move {
-            trusted(&socket)?;
+            let at = socket.clone();
+            saman::blocking::FS
+                .run("kvedja-trusted", move |b| trusted(b, &at))
+                .await
+                .map_err(|e| Dial::Fatal(e.to_string()))??;
             Ok(UnixStream::connect(&socket).await?.into_split())
         })
     }
@@ -90,7 +94,7 @@ impl Connector for Outside {
 
 /// SOCKET's directory trusted and the socket this user's, before anything connects (`client::trusted`, as every
 /// client path): not there is no hub yet (dial again); anything else is a refusal that ends the bridge.
-fn trusted(socket: &Path) -> Result<(), Dial> {
+fn trusted(b: &saman::Blocking, socket: &Path) -> Result<(), Dial> {
     let refuse = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::NotFound {
             Dial::Again(e.to_string())
@@ -98,8 +102,9 @@ fn trusted(socket: &Path) -> Result<(), Dial> {
             Dial::Fatal(e.to_string())
         }
     };
-    let dir = crate::client::trusted(socket).map_err(refuse)?;
-    paths::owned_in_trusted(&dir, Path::new(socket.file_name().unwrap_or_default())).map_err(refuse)
+    let dir = crate::client::trusted(b, socket).map_err(refuse)?;
+    paths::owned_in_trusted(b, &dir, Path::new(socket.file_name().unwrap_or_default()))
+        .map_err(refuse)
 }
 
 /// The challenge read, `hello` without a proof, `mcp/attach {kind}`: what the reader holds after the answer is MCP.
