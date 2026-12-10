@@ -55879,6 +55879,28 @@
             ],
             "type": "object"
           },
+          "GaveBack": {
+            "additionalProperties": false,
+            "description": "What the start's give-back of free space did.",
+            "properties": {
+              "bytes": {
+                "description": "The free bytes the file held, which went back to the disk.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ms": {
+                "description": "How long the step took, in milliseconds.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "bytes",
+              "ms"
+            ],
+            "type": "object"
+          },
           "McpStatus": {
             "additionalProperties": false,
             "description": "The coordination tools the front serves: the sessions' sockets, and the outside bridges connected now.",
@@ -56120,6 +56142,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "gave_back": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GaveBack"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The start's give-back of free space, a step of the open before the store was served (none: nothing to give back).\nA slow start says why here."
               },
               "instance": {
                 "description": "This incarnation of the file (`kv.instance`, made with it): a file made again after a reset has another, so a\nsubscriber resyncs.",

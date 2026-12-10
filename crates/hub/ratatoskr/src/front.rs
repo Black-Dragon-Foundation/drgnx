@@ -703,6 +703,7 @@ impl Front {
             batches: None,
             replays: None,
             readers: None,
+            gave_back: None,
         };
         if let Some(g) = self.tools.graph() {
             st.readers = Some(g.pool.in_use() as u64);
@@ -715,6 +716,10 @@ impl Front {
             let ws = w.status();
             st.batches = Some(ws.batches);
             st.replays = Some(ws.replays);
+            st.gave_back = ws.gave_back.map(|g| runstav::methods::hub::GaveBack {
+                bytes: g.bytes,
+                ms: g.ms,
+            });
             let open = ws.last_open;
             st.writer = match &open {
                 Some(OpenOutcome::Ready { .. }) => WriterState::Ready,

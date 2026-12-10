@@ -154,6 +154,16 @@ pub struct WriterStatus {
     pub last_commit_ms: Option<f64>,
     /// The opening rule's last answer (`failed` and `not_ready` texts come from here).
     pub last_open: Option<OpenOutcome>,
+    /// What the start's give-back of free space did (none: it had nothing to give back, or it failed).
+    pub gave_back: Option<GaveBack>,
+}
+
+/// The start's give-back of free space (`VACUUM`, a step of the open): the free bytes the file held, and how long the step
+/// took, in milliseconds. `hub_status` shows it, so that a slow start says why.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GaveBack {
+    pub bytes: u64,
+    pub ms: f64,
 }
 
 /// Owns the writer thread; [`Writer::shutdown`] (or drop) stops it, and pending requests answer [`WriteError::Closed`].
@@ -285,8 +295,10 @@ fn spawn(
         replays: 0,
         last_commit_ms: None,
         last_open: None,
+        gave_back: None,
     }));
     let (tx, rx) = mpsc::channel::<Msg>();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
     let mut state = State {
         path: path.clone(),
         opts,
@@ -309,12 +321,20 @@ fn spawn(
         let _alive = mine.guard();
         state.open(b);
         state.give_back_space(&mine);
+        // the open is whole: `spawn` hands the store out only now (a `VACUUM` holds every reader for its whole run)
+        saman::delivered(ready_tx.send(()), "the writer's open");
         state.serve(b, rx, &mine);
         // the connection closes with the state; the stop is seen only after that
         drop(state);
         done.store(true, std::sync::atomic::Ordering::Release);
     })
     .map_err(|e| crate::Error::Io(std::io::Error::other(e.to_string())))?;
+    // the open and the start's give-back are one step of the start: the caller is on a blocking thread (the hub's
+    // `open_store`, a test's own thread), never on a runtime worker. A thread that ended before it said so (a panic) leaves
+    // nothing to wait for
+    if ready_rx.recv().is_err() {
+        tracing::warn!("the urdr writer thread ended during its open");
+    }
     let handle = WriterHandle {
         path: Arc::new(path),
         tx: tx.clone(),
@@ -1038,8 +1058,20 @@ impl State {
         if let Some(h) = &self.hooks.before_maintain {
             h();
         }
+        let began = stund::real::instant();
         match conn.execute_batch("VACUUM") {
-            Ok(()) => tracing::info!("the store gave back {free_bytes} free bytes at its start"),
+            Ok(()) => {
+                let ms = began.elapsed().as_secs_f64() * 1000.0;
+                tracing::info!(
+                    free_bytes,
+                    ms,
+                    "the store gave back its free space at its start"
+                );
+                saman::lock(&self.status).gave_back = Some(GaveBack {
+                    bytes: free_bytes,
+                    ms,
+                });
+            }
             Err(e) => tracing::warn!("the start's VACUUM did not run: {e}"),
         }
     }
@@ -1885,6 +1917,78 @@ pub(crate) mod tests {
             stop(w).await;
             assert_eq!(count(&path, "pragma freelist_count"), 0);
             assert!(std::fs::metadata(&path).unwrap().len() < big);
+        })
+    }
+
+    /// The start's give-back is a step of the open: `spawn` returns only after it, so a reader that opens a connection
+    /// when it has the handle is never handed a store that is still in the `VACUUM` (whose exclusive lock would hold the
+    /// reader for the whole run). The status then says what was given back and how long it took.
+    #[test]
+    fn a_start_hands_out_no_store_while_it_gives_space_back() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (path, big, free) = file_with_free_pages(&dir).await;
+            assert!(free > 0);
+            let (in_tx, in_rx) = mpsc::channel::<()>();
+            let (go_tx, go_rx) = mpsc::channel::<()>();
+            let go_rx = Mutex::new(go_rx);
+            let hooks = Hooks {
+                vacuum_free_min: Some(64 << 10),
+                before_maintain: Some(Arc::new(move || {
+                    saman::delivered(in_tx.send(()), "the test's give-back signal");
+                    // bounded: a start that never goes on fails the test in seconds
+                    saman::lock(&go_rx)
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("the test released the give-back");
+                })),
+                ..Hooks::default()
+            };
+            let (out_tx, out_rx) = mpsc::channel();
+            let at = path.clone();
+            let starter = saman::spawn_thread("urdr-test-start", move |_b| {
+                let started = Writer::spawn_with_hooks(&at, opts(256, 5), rule(), hooks);
+                saman::delivered(out_tx.send(started), "the test's start");
+            })
+            .unwrap();
+            // the give-back began (the hook ran inside it) ...
+            in_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the start gave space back");
+            // ... and the start has not handed out its store: no handle yet, while the file is still unvacuumed
+            assert!(
+                matches!(
+                    out_rx.recv_timeout(Duration::from_millis(300)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ),
+                "the start returned its handle while it was still giving space back"
+            );
+            go_tx.send(()).unwrap();
+            let (w, h) = out_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the start ended after the give-back")
+                .unwrap();
+            starter.join().unwrap();
+            // when the handle is there the give-back is done, and the status says what it did
+            assert_eq!(count(&path, "pragma freelist_count"), 0);
+            let gave = h
+                .status()
+                .gave_back
+                .expect("the status names the give-back");
+            assert!(gave.bytes > 0, "{gave:?}");
+            // the file shrinks in its own file once the writer's close has checkpointed the VACUUM's pages
+            stop(w).await;
+            assert!(std::fs::metadata(&path).unwrap().len() < big);
+        })
+    }
+
+    /// A start with nothing to give back says so: no give-back in the status.
+    #[test]
+    fn a_start_with_few_free_pages_has_no_give_back_in_its_status() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (w, h, _) = spawn_at(&dir, opts(256, 5), Hooks::default());
+            assert_eq!(h.status().gave_back, None);
+            stop(w).await;
         })
     }
 
