@@ -31,7 +31,7 @@ pub fn tool_env(env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
 /// SSH) has no runtime folder or bus: the user's systemd ones are given where they exist ([`stig::Env::user_session`]),
 /// so `systemctl --user` and rootless podman reach the user's manager; ENV still wins.
 pub fn tool_env_os(env: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
-    let session = stig::Env::process().user_session(Path::exists);
+    let session = stig::Env::process().user_session(|p| eitri::fs::present(p));
     let mut all: Vec<(&str, &OsStr)> = session
         .iter()
         .map(|(k, v)| (*k, OsStr::new(v.as_str())))

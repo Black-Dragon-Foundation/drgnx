@@ -695,7 +695,7 @@ fn pin_protected(
             continue;
         }
         if p.symlink_metadata().is_err() {
-            if !p.parent().is_some_and(Path::is_dir) {
+            if !p.parent().is_some_and(|d| eitri::fs::is_dir(d)) {
                 continue;
             }
             let is_file = p
@@ -777,7 +777,9 @@ pub fn note_missing(
 ) -> std::io::Result<()> {
     let missing: Vec<String> = protected
         .iter()
-        .filter(|p| p.symlink_metadata().is_err() && p.parent().is_some_and(Path::is_dir))
+        .filter(|p| {
+            p.symlink_metadata().is_err() && p.parent().is_some_and(|d| eitri::fs::is_dir(d))
+        })
         .map(|p| format!("{}\n", p.display()))
         .collect();
     if missing.is_empty() {

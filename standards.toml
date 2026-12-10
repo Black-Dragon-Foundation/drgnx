@@ -214,6 +214,19 @@ clippy = [
     "std::fs::remove_dir",
     "std::fs::remove_dir_all",
     "std::fs::File::open",
+    # the same questions asked of a path (`Path` and, by deref, `PathBuf`): each stats or reads the disk. `ReadDir::next` needs
+# no entry (only a banned call makes a `ReadDir`). The wasm plugin guests (crates/hub/plugins/fixtures, a separate target,
+# not a workspace crate) are outside this row: they run in a sandbox with no host disk and eitri cannot build for them.
+    "std::path::Path::exists",
+    "std::path::Path::try_exists",
+    "std::path::Path::is_dir",
+    "std::path::Path::is_file",
+    "std::path::Path::is_symlink",
+    "std::path::Path::metadata",
+    "std::path::Path::symlink_metadata",
+    "std::path::Path::canonicalize",
+    "std::path::Path::read_dir",
+    "std::path::Path::read_link",
 ]
 scan = ["no-tree-walk"]
 conformance = "crates/hub/eitri/tests/conformance.rs"

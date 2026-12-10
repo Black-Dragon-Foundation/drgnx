@@ -404,6 +404,48 @@ pub async fn exists_async(path: impl AsRef<Path>) -> io::Result<bool> {
     on_fs("eitri-exists", move |b| exists(b, path)).await
 }
 
+/// Whether PATH exists, a link followed; a path that cannot be told is no (`Path::exists`'s answer; [`exists`] tells why).
+pub fn present(b: &Blocking, path: impl AsRef<Path>) -> bool {
+    exists(b, path).unwrap_or(false)
+}
+
+/// [`present`] for an async caller.
+pub async fn present_async(path: impl AsRef<Path>) -> bool {
+    exists_async(path).await.unwrap_or(false)
+}
+
+/// Whether PATH is a folder, a link followed (`Path::is_dir`'s answer).
+pub fn is_dir(b: &Blocking, path: impl AsRef<Path>) -> bool {
+    metadata(b, path).is_ok_and(|m| m.is_dir())
+}
+
+/// [`is_dir`] for an async caller.
+pub async fn is_dir_async(path: impl AsRef<Path>) -> bool {
+    metadata_async(path).await.is_ok_and(|m| m.is_dir())
+}
+
+/// Whether PATH is a regular file, a link followed (`Path::is_file`'s answer).
+pub fn is_file(b: &Blocking, path: impl AsRef<Path>) -> bool {
+    metadata(b, path).is_ok_and(|m| m.is_file())
+}
+
+/// [`is_file`] for an async caller.
+pub async fn is_file_async(path: impl AsRef<Path>) -> bool {
+    metadata_async(path).await.is_ok_and(|m| m.is_file())
+}
+
+/// Whether PATH is itself a link (`Path::is_symlink`'s answer).
+pub fn is_symlink(b: &Blocking, path: impl AsRef<Path>) -> bool {
+    symlink_metadata(b, path).is_ok_and(|m| m.is_symlink())
+}
+
+/// [`is_symlink`] for an async caller.
+pub async fn is_symlink_async(path: impl AsRef<Path>) -> bool {
+    symlink_metadata_async(path)
+        .await
+        .is_ok_and(|m| m.is_symlink())
+}
+
 /// The entries of the folder at PATH, all read now ([`Entries`]).
 pub fn read_dir(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<Entries> {
     #[cfg(any(test, feature = "test-support"))]
@@ -620,6 +662,26 @@ mod tests {
             write(b, &file, b"two".as_slice()).unwrap();
             assert_eq!(read_to_string(b, &file).unwrap(), "two");
             assert_eq!(read(b, &file).unwrap(), b"two");
+        })
+        .unwrap();
+    }
+
+    /// The answers of `Path::exists`, `is_dir`, `is_file` and `is_symlink`, with a link followed or not as they do.
+    #[test]
+    fn the_path_questions_answer_as_the_path_methods_do() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (file, link, gone) = (
+                dir.path().join("f"),
+                dir.path().join("l"),
+                dir.path().join("none"),
+            );
+            write(b, &file, "x").unwrap();
+            symlink(b, &file, &link).unwrap();
+            assert!(present(b, &file) && present(b, &link) && !present(b, &gone));
+            assert!(is_dir(b, dir.path()) && !is_dir(b, &file));
+            assert!(is_file(b, &file) && is_file(b, &link) && !is_file(b, dir.path()));
+            assert!(is_symlink(b, &link) && !is_symlink(b, &file) && !is_symlink(b, &gone));
         })
         .unwrap();
     }
