@@ -298,6 +298,7 @@ fn spawn(
         gave_back: None,
     }));
     let (tx, rx) = mpsc::channel::<Msg>();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
     let mut state = State {
         path: path.clone(),
         opts,
@@ -320,12 +321,20 @@ fn spawn(
         let _alive = mine.guard();
         state.open(b);
         state.give_back_space(&mine);
+        // the open is whole: `spawn` hands the store out only now (a `VACUUM` holds every reader for its whole run)
+        saman::delivered(ready_tx.send(()), "the writer's open");
         state.serve(b, rx, &mine);
         // the connection closes with the state; the stop is seen only after that
         drop(state);
         done.store(true, std::sync::atomic::Ordering::Release);
     })
     .map_err(|e| crate::Error::Io(std::io::Error::other(e.to_string())))?;
+    // the open and the start's give-back are one step of the start: the caller is on a blocking thread (the hub's
+    // `open_store`, a test's own thread), never on a runtime worker. A thread that ended before it said so (a panic) leaves
+    // nothing to wait for
+    if ready_rx.recv().is_err() {
+        tracing::warn!("the urdr writer thread ended during its open");
+    }
     let handle = WriterHandle {
         path: Arc::new(path),
         tx: tx.clone(),
@@ -1049,8 +1058,20 @@ impl State {
         if let Some(h) = &self.hooks.before_maintain {
             h();
         }
+        let began = stund::real::instant();
         match conn.execute_batch("VACUUM") {
-            Ok(()) => tracing::info!("the store gave back {free_bytes} free bytes at its start"),
+            Ok(()) => {
+                let ms = began.elapsed().as_secs_f64() * 1000.0;
+                tracing::info!(
+                    free_bytes,
+                    ms,
+                    "the store gave back its free space at its start"
+                );
+                saman::lock(&self.status).gave_back = Some(GaveBack {
+                    bytes: free_bytes,
+                    ms,
+                });
+            }
             Err(e) => tracing::warn!("the start's VACUUM did not run: {e}"),
         }
     }
@@ -1949,13 +1970,14 @@ pub(crate) mod tests {
             starter.join().unwrap();
             // when the handle is there the give-back is done, and the status says what it did
             assert_eq!(count(&path, "pragma freelist_count"), 0);
-            assert!(std::fs::metadata(&path).unwrap().len() < big);
             let gave = h
                 .status()
                 .gave_back
                 .expect("the status names the give-back");
             assert!(gave.bytes > 0, "{gave:?}");
+            // the file shrinks in its own file once the writer's close has checkpointed the VACUUM's pages
             stop(w).await;
+            assert!(std::fs::metadata(&path).unwrap().len() < big);
         })
     }
 

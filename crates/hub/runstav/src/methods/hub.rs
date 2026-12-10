@@ -177,6 +177,20 @@ pub struct StoreStatus {
     /// The read pool's connections in use now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readers: Option<u64>,
+    /// The start's give-back of free space, a step of the open before the store was served (none: nothing to give back).
+    /// A slow start says why here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gave_back: Option<GaveBack>,
+}
+
+/// What the start's give-back of free space did.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GaveBack {
+    /// The free bytes the file held, which went back to the disk.
+    pub bytes: u64,
+    /// How long the step took, in milliseconds.
+    pub ms: f64,
 }
 
 /// The coordination tools the front serves: the sessions' sockets, and the outside bridges connected now.

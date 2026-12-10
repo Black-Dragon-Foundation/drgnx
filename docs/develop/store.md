@@ -74,7 +74,12 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
   serving writer never runs `VACUUM`: it rewrites the whole file and holds every queued write. Deleted text does not
   need it (`secure_delete=ON` zeroes a cell when it is deleted). A start gives free space back instead: when the file
   holds at least `VACUUM_FREE_MIN` free bytes (256 MiB) and they are a fifth of the file or more, the writer runs
-  `VACUUM` once before it takes its first request (the beat reads `slow` meanwhile).
+  `VACUUM` once before it takes its first request (the beat reads `slow` meanwhile). The give-back is a step of the
+  open: `Writer::spawn` returns only after it, so nobody holds a handle, and no reader opens a connection, while the
+  `VACUUM` has the file's exclusive lock (it would hold a reader for the whole run). `spawn` therefore blocks its caller
+  for the open and the give-back: call it on a blocking thread, never on a runtime worker (the hub's `open_store` does;
+  `norn`'s `CoordDb::spawn` takes the blocking token). The step is logged with its free bytes and its time, and
+  `WriterStatus::gave_back` (`hub/status` `store.gave_back`: `bytes`, `ms`) shows it, so a slow start says why.
 - **Tests** reach the thread through `Writer::spawn_with_hooks` (`test-hooks`): a clock, and hooks right before and
   right after `COMMIT`. `writer::crash::kill_between_commit_and_answer` re-runs the test binary as a child that is
   `SIGKILL`ed between `COMMIT` and its answer; the parent's repeat of the same key gets the first answer and writes
