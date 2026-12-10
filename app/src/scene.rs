@@ -106,7 +106,12 @@ fn theme_named(name: &str) -> villa::Result<Theme> {
 }
 
 /// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
-pub fn render(name: &str, scale: u32, theme: Option<&str>) -> villa::Result<Rendered> {
+pub fn render(
+    b: &saman::Blocking,
+    name: &str,
+    scale: u32,
+    theme: Option<&str>,
+) -> villa::Result<Rendered> {
     let Some((_, own)) = SCENES.iter().find(|(n, _)| *n == name) else {
         let names: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
         return Err(villa::Error::invalid(format!(
@@ -121,7 +126,7 @@ pub fn render(name: &str, scale: u32, theme: Option<&str>) -> villa::Result<Rend
     };
     let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
     // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts
-    let mut app = App::new()?;
+    let mut app = App::new(b)?;
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
     let commits = app.scene_frame(WINDOW, &theme)?;
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
@@ -173,14 +178,14 @@ pub fn png(r: &Rendered) -> villa::Result<Vec<u8>> {
 }
 
 /// Draw the scene A asks for and write its two files.
-pub fn run(a: &SceneArgs) -> villa::Result<ExitCode> {
-    let r = render(&a.name, a.scale, a.theme.as_deref())?;
+pub fn run(b: &saman::Blocking, a: &SceneArgs) -> villa::Result<ExitCode> {
+    let r = render(b, &a.name, a.scale, a.theme.as_deref())?;
     let out = std::path::absolute(&a.out).map_err(|e| {
         villa::Error::invalid(format!("{} is no path.", a.out.display())).with_source(e)
     })?;
     let write = |file: String, bytes: &[u8]| {
         let path = out.join(file);
-        eitri::replace_file(&path, bytes).map_err(|e| {
+        eitri::replace_file(b, &path, bytes).map_err(|e| {
             villa::Error::io(format!("{} could not be written.", path.display()))
                 .with_detail(e.to_string())
         })

@@ -160,24 +160,28 @@ mod extras {
 
     #[test]
     fn export_unsupported_without_the_exporter() {
-        let dir = std::env::temp_dir().join(format!("nhshell-extras-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let text = eitri::read_string(
-            std::path::Path::new(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../ritari/profiles/mutter.json"
-            )),
-            1 << 20,
-        )
-        .unwrap()
-        .replace("\"zxdg_exporter_v2\": 1,\n", "");
-        eitri::replace_file(&dir.join("no-exporter.json"), text.as_bytes()).unwrap();
-        let rec = Recorder::start(dir.join("no-exporter").to_str().unwrap());
-        let mut shell = rec.open();
-        let id = mapped_window(&mut shell, 200, 100);
-        assert_eq!(shell.caps().xdg_foreign, 0);
-        assert_eq!(shell.window_export(id, 100), Err(ShellError::Unsupported));
-        let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&dir);
+        saman::entry(|b| {
+            let dir = std::env::temp_dir().join(format!("nhshell-extras-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let text = eitri::read_string(
+                b,
+                std::path::Path::new(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../ritari/profiles/mutter.json"
+                )),
+                1 << 20,
+            )
+            .unwrap()
+            .replace("\"zxdg_exporter_v2\": 1,\n", "");
+            eitri::replace_file(b, &dir.join("no-exporter.json"), text.as_bytes()).unwrap();
+            let rec = Recorder::start(dir.join("no-exporter").to_str().unwrap());
+            let mut shell = rec.open();
+            let id = mapped_window(&mut shell, 200, 100);
+            assert_eq!(shell.caps().xdg_foreign, 0);
+            assert_eq!(shell.window_export(id, 100), Err(ShellError::Unsupported));
+            let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&dir);
+        })
+        .unwrap();
     }
 
     #[test]

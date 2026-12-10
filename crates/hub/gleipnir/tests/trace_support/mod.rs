@@ -307,10 +307,10 @@ impl Sup {
         }
     }
 
-    pub fn file(&self, rel: &str, text: &str) -> PathBuf {
+    pub fn file(&self, b: &saman::Blocking, rel: &str, text: &str) -> PathBuf {
         let p = self.root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::replace_file(&p, text.as_bytes()).unwrap();
+        eitri::replace_file(b, &p, text.as_bytes()).unwrap();
         p
     }
 

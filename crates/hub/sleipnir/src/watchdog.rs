@@ -351,13 +351,14 @@ impl Args {
 
 /// A small regular file's text, read without following a link and without blocking on a FIFO; none otherwise (a file
 /// above [`MAX_READ`] too).
-pub fn read_small(path: &Path) -> Option<String> {
-    eitri::read_string(path, MAX_READ).ok()
+pub fn read_small(b: &saman::Blocking, path: &Path) -> Option<String> {
+    eitri::read_string(b, path, MAX_READ).ok()
 }
 
 /// Writes TEXT to DIR/NAME by rename (a new file each time: never through a link).
-fn put(dir: &Path, name: &str, text: &str) -> io::Result<()> {
+fn put(b: &saman::Blocking, dir: &Path, name: &str, text: &str) -> io::Result<()> {
     eitri::replace_file(
+        b,
         std::path::Path::new(&dir.join(name)),
         AsRef::<[u8]>::as_ref(&text),
     )
@@ -419,9 +420,9 @@ fn wall() -> u64 {
 }
 
 /// The time: the clock file's number in a test build, else the wall clock.
-fn clock(args: &Args, last: u64) -> u64 {
+fn clock(b: &saman::Blocking, args: &Args, last: u64) -> u64 {
     match &args.clock_file {
-        Some(f) => read_small(f)
+        Some(f) => read_small(b, f)
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(last),
         None => wall(),
@@ -430,11 +431,11 @@ fn clock(args: &Args, last: u64) -> u64 {
 
 /// When the machine booted: from its uptime (so a restarted watchdog keeps the lifetime), or with a clock file its
 /// first reading.
-fn booted(args: &Args, now: u64) -> u64 {
+fn booted(b: &saman::Blocking, args: &Args, now: u64) -> u64 {
     if args.clock_file.is_some() {
         return now;
     }
-    let up = read_small(Path::new("/proc/uptime"))
+    let up = read_small(b, Path::new("/proc/uptime"))
         .and_then(|s| s.split('.').next()?.trim().parse::<u64>().ok())
         .unwrap_or(0);
     now.saturating_sub(up)
@@ -446,8 +447,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
         annall::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
         return 1;
     }
-    let mut now = clock(&args, 0);
-    let mut w = Watch::new(args.provider, args.limits, booted(&args, now), now);
+    let mut now = clock(b, &args, 0);
+    let mut w = Watch::new(args.provider, args.limits, booted(b, &args, now), now);
     let (mut noticed, mut idle, mut off) = (false, None, false);
     annall::eline!(
         "sleipnir watchdog: {:?}, idle {} s, lifetime {} s, unattended {} s",
@@ -457,9 +458,9 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
         args.limits.unattended_s
     );
     loop {
-        now = clock(&args, now);
+        now = clock(b, &args, now);
         if !noticed && let Some(at) = notice(&args, now) {
-            match put(&args.dir, PREEMPTING, &at.to_string()) {
+            match put(b, &args.dir, PREEMPTING, &at.to_string()) {
                 Ok(()) => {
                     noticed = true;
                     annall::eline!(
@@ -469,10 +470,11 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
                 Err(e) => annall::eline!("sleipnir watchdog: writing the notice: {e}"),
             }
         }
-        let hb = read_small(&args.root.join(HEARTBEAT)).and_then(|s| serde_json::from_str(&s).ok());
+        let hb =
+            read_small(b, &args.root.join(HEARTBEAT)).and_then(|s| serde_json::from_str(&s).ok());
         match w.step(now, jobs(&args.root), hb) {
             Some(Act::Poweroff(why)) if !off => {
-                if let Err(e) = put(&args.dir, POWEROFF, why.as_str()) {
+                if let Err(e) = put(b, &args.dir, POWEROFF, why.as_str()) {
                     annall::eline!("sleipnir watchdog: writing the power-off mark: {e}");
                 }
                 annall::eline!("sleipnir watchdog: powering off ({})", why.as_str());
@@ -492,7 +494,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
                 }
             }
             Some(Act::Idle { since }) if idle != Some(since) => {
-                if put(&args.dir, IDLE, &since.to_string()).is_ok() {
+                if put(b, &args.dir, IDLE, &since.to_string()).is_ok() {
                     idle = Some(since);
                 }
             }

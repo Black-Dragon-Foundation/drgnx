@@ -577,7 +577,12 @@ fn a_podman_rm_that_hangs_is_killed_at_the_stop_deadline() {
         });
         // `rm` is running and `stop` waits for it on the (manual) clock: only now does the deadline pass
         let pid: i32 = skuld::wait_until_async("rm started", WAIT.as_secs(), || async {
-            eitri::read_string(&pid_file, 64).ok()?.trim().parse().ok()
+            eitri::read_string_async(&pid_file, 64)
+                .await
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
         })
         .await;
         skuld::wait_until_async("stop waits on rm", WAIT.as_secs(), || async {

@@ -22,9 +22,9 @@ impl Present for File {
 }
 
 /// Module NAME with SRC, in the sandbox's HOME.
-fn module(sb: &raun::Sandbox, name: &str, src: &str) -> PathBuf {
+fn module(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, src: &str) -> PathBuf {
     let p = sb.home().join(name);
-    eitri::replace_file(&p, src.as_bytes()).expect("the module's file");
+    eitri::replace_file(b, &p, src.as_bytes()).expect("the module's file");
     p
 }
 
@@ -58,33 +58,38 @@ end)
 
 #[test]
 fn a_luau_formula_tracks_reads_through_proxies() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(&sb, "name.luau", NAME);
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let f = file(&mut e, "main.rs");
-    let i = docs
-        .open(&mut e, "name", Args::new().with_obj(f), at(400.0, 100.0))
-        .expect("open");
-    assert_eq!(text(&docs, &mut e, i), "main.rs");
-    let runs = e.stats().runs;
-    e.write(Origin::Model, |w| f.update(w, |v| v.dir = "crates".into()));
-    assert_eq!(text(&docs, &mut e, i), "main.rs");
-    assert_eq!(e.stats().runs, runs, "a dir patch re-ran a name reader");
-    e.write(Origin::Model, |w| f.update(w, |v| v.name = "ui.rs".into()));
-    assert_eq!(text(&docs, &mut e, i), "ui.rs", "the read was not tracked");
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "name.luau", NAME);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let f = file(&mut e, "main.rs");
+        let i = docs
+            .open(&mut e, "name", Args::new().with_obj(f), at(400.0, 100.0))
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "main.rs");
+        let runs = e.stats().runs;
+        e.write(Origin::Model, |w| f.update(w, |v| v.dir = "crates".into()));
+        assert_eq!(text(&docs, &mut e, i), "main.rs");
+        assert_eq!(e.stats().runs, runs, "a dir patch re-ran a name reader");
+        e.write(Origin::Model, |w| f.update(w, |v| v.name = "ui.rs".into()));
+        assert_eq!(text(&docs, &mut e, i), "ui.rs", "the read was not tracked");
+    })
+    .unwrap();
 }
 
 #[test]
 fn writing_state_inside_a_formula_raises_in_place() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "write.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "write.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("write", function(ui, f)
   local s = ui.state { n = 1 }
@@ -94,31 +99,35 @@ ui.doc("write", function(ui, f)
   end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let f = file(&mut e, "main.rs");
-    let i = docs
-        .open(&mut e, "write", Args::new().with_obj(f), at(400.0, 100.0))
-        .expect("open");
-    assert_eq!(text(&docs, &mut e, i), "main.rs 1");
-    e.write(Origin::Model, |w| f.update(w, |v| v.name = "lib.rs".into()));
-    assert_eq!(text(&docs, &mut e, i), "main.rs 1", "the old value went");
-    let err = docs.error(&e, first(&docs, i, "text"));
-    assert!(
-        err.as_deref().is_some_and(|m| m.contains("write")),
-        "no error in place: {err:?}"
-    );
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let f = file(&mut e, "main.rs");
+        let i = docs
+            .open(&mut e, "write", Args::new().with_obj(f), at(400.0, 100.0))
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "main.rs 1");
+        e.write(Origin::Model, |w| f.update(w, |v| v.name = "lib.rs".into()));
+        assert_eq!(text(&docs, &mut e, i), "main.rs 1", "the old value went");
+        let err = docs.error(&e, first(&docs, i, "text"));
+        assert!(
+            err.as_deref().is_some_and(|m| m.contains("write")),
+            "no error in place: {err:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_luau_loop_is_stopped_at_8ms_and_shown_in_place() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "loop.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "loop.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("loop", function(ui, f)
   ui.text(function()
@@ -127,40 +136,44 @@ ui.doc("loop", function(ui, f)
   end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let f = file(&mut e, "main.rs");
-    let i = docs
-        .open(&mut e, "loop", Args::new().with_obj(f), at(400.0, 100.0))
-        .expect("open");
-    assert_eq!(text(&docs, &mut e, i), "main.rs");
-    e.write(Origin::Model, |w| f.update(w, |v| v.name = "loop".into()));
-    let t0 = stund::real::Instant::now();
-    assert_eq!(text(&docs, &mut e, i), "main.rs", "the old value went");
-    assert!(
-        t0.elapsed() < Duration::from_secs(1),
-        "the loop ran {:?}",
-        t0.elapsed()
-    );
-    let err = docs.error(&e, first(&docs, i, "text"));
-    assert!(
-        err.as_deref().is_some_and(|m| m.contains("8 ms")),
-        "no budget error in place: {err:?}"
-    );
-    // the next write still propagates
-    e.write(Origin::Model, |w| f.update(w, |v| v.name = "ok.rs".into()));
-    assert_eq!(text(&docs, &mut e, i), "ok.rs");
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let f = file(&mut e, "main.rs");
+        let i = docs
+            .open(&mut e, "loop", Args::new().with_obj(f), at(400.0, 100.0))
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "main.rs");
+        e.write(Origin::Model, |w| f.update(w, |v| v.name = "loop".into()));
+        let t0 = stund::real::Instant::now();
+        assert_eq!(text(&docs, &mut e, i), "main.rs", "the old value went");
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "the loop ran {:?}",
+            t0.elapsed()
+        );
+        let err = docs.error(&e, first(&docs, i, "text"));
+        assert!(
+            err.as_deref().is_some_and(|m| m.contains("8 ms")),
+            "no budget error in place: {err:?}"
+        );
+        // the next write still propagates
+        e.write(Origin::Model, |w| f.update(w, |v| v.name = "ok.rs".into()));
+        assert_eq!(text(&docs, &mut e, i), "ok.rs");
+    })
+    .unwrap();
 }
 
 #[test]
 fn luau_rawget_on_a_proxy_raises_in_place() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "raw.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "raw.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("raw", function(ui, f)
   ui.text(function()
@@ -169,31 +182,35 @@ ui.doc("raw", function(ui, f)
   end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let f = file(&mut e, "main.rs");
-    let i = docs
-        .open(&mut e, "raw", Args::new().with_obj(f), at(400.0, 100.0))
-        .expect("open");
-    assert_eq!(text(&docs, &mut e, i), "main.rs");
-    e.write(Origin::Model, |w| f.update(w, |v| v.name = "raw".into()));
-    assert_eq!(text(&docs, &mut e, i), "main.rs", "rawget read the proxy");
-    let err = docs.error(&e, first(&docs, i, "text"));
-    assert!(
-        err.as_deref().is_some_and(|m| m.contains("proxy")),
-        "no error in place: {err:?}"
-    );
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let f = file(&mut e, "main.rs");
+        let i = docs
+            .open(&mut e, "raw", Args::new().with_obj(f), at(400.0, 100.0))
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "main.rs");
+        e.write(Origin::Model, |w| f.update(w, |v| v.name = "raw".into()));
+        assert_eq!(text(&docs, &mut e, i), "main.rs", "rawget read the proxy");
+        let err = docs.error(&e, first(&docs, i, "text"));
+        assert!(
+            err.as_deref().is_some_and(|m| m.contains("proxy")),
+            "no error in place: {err:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn luau_filter_over_10k_raises_and_match_does_not() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "big.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "big.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("matched", function(ui, all)
   local s = ui.state { q = "9" }
@@ -205,47 +222,50 @@ ui.doc("filtered", function(ui, all)
   ui.text(function() return #hits .. " hits" end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let (all, _) = files(&mut e, 12_000);
-    let i = docs
-        .open(
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let (all, _) = files(&mut e, 12_000);
+        let i = docs
+            .open(
+                &mut e,
+                "matched",
+                Args::new().with_list(all),
+                at(400.0, 100.0),
+            )
+            .expect("ui.match over 12,000 items");
+        // The first read starts the job on the pool (the old, empty result shows meanwhile); settling lands it.
+        assert_eq!(text(&docs, &mut e, i), "0 hits");
+        e.settle_blocking();
+        let want = (0..12_000)
+            .filter(|n| format!("file-{n}.rs").contains('9'))
+            .count();
+        assert_eq!(text(&docs, &mut e, i), format!("{want} hits"));
+        let r = docs.open(
             &mut e,
-            "matched",
+            "filtered",
             Args::new().with_list(all),
             at(400.0, 100.0),
-        )
-        .expect("ui.match over 12,000 items");
-    // The first read starts the job on the pool (the old, empty result shows meanwhile); settling lands it.
-    assert_eq!(text(&docs, &mut e, i), "0 hits");
-    e.settle_blocking();
-    let want = (0..12_000)
-        .filter(|n| format!("file-{n}.rs").contains('9'))
-        .count();
-    assert_eq!(text(&docs, &mut e, i), format!("{want} hits"));
-    let r = docs.open(
-        &mut e,
-        "filtered",
-        Args::new().with_list(all),
-        at(400.0, 100.0),
-    );
-    assert!(
-        r.as_ref()
-            .is_err_and(|err| err.message().contains("10,000")),
-        "ui.filter over 12,000 items: {:?}",
-        r.map(|_| ())
-    );
+        );
+        assert!(
+            r.as_ref()
+                .is_err_and(|err| err.message().contains("10,000")),
+            "ui.filter over 12,000 items: {:?}",
+            r.map(|_| ())
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn reload_keeps_state_by_name() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let src = |label: &str| {
-        format!(
-            r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let src = |label: &str| {
+            format!(
+                r#"
 local ui = require "drgnx.ui"
 ui.doc("query", function(ui)
   local s = ui.state {{ q = "" }}
@@ -253,62 +273,69 @@ ui.doc("query", function(ui)
   ui.text(function() return "{label}" .. s.q end)
 end)
 "#
-        )
-    };
-    let p = module(&sb, "query.luau", &src("q="));
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let i = docs
-        .open(&mut e, "query", Args::new(), at(400.0, 100.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert!(docs.set_focus(1, first(&docs, i, "input")), "no focus");
-    docs.text_input(&mut e, 1, TextEv::Commit("ab".into()));
-    assert_eq!(text(&docs, &mut e, i), "ab q=ab");
-    module(&sb, "query.luau", &src("Q:"));
-    l.load(&mut e, &mut docs, &p).expect("reload");
-    assert_eq!(
-        text(&docs, &mut e, i),
-        "ab Q:ab",
-        "the reload lost the state or kept the old text"
-    );
+            )
+        };
+        let p = module(b, &sb, "query.luau", &src("q="));
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let i = docs
+            .open(&mut e, "query", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(docs.set_focus(1, first(&docs, i, "input")), "no focus");
+        docs.text_input(b, &mut e, 1, TextEv::Commit("ab".into()));
+        assert_eq!(text(&docs, &mut e, i), "ab q=ab");
+        module(b, &sb, "query.luau", &src("Q:"));
+        l.load(b, &mut e, &mut docs, &p).expect("reload");
+        assert_eq!(
+            text(&docs, &mut e, i),
+            "ab Q:ab",
+            "the reload lost the state or kept the old text"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_load_error_keeps_the_old_definition() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "doc.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "doc.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("doc", function(ui) ui.label("old") end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let i = docs
-        .open(&mut e, "doc", Args::new(), at(400.0, 100.0))
-        .expect("open");
-    module(
-        &sb,
-        "doc.luau",
-        "local ui = require \"drgnx.ui\"\nui.doc(\"doc\", function(ui) ui.label(",
-    );
-    assert!(
-        l.load(&mut e, &mut docs, &p).is_err(),
-        "a syntax error loaded"
-    );
-    assert_eq!(text(&docs, &mut e, i), "old");
-    assert!(
-        l.errors().iter().any(|(at, _)| at == &p),
-        "the error is not beside its source: {:?}",
-        l.errors()
-    );
-    let j = docs
-        .open(&mut e, "doc", Args::new(), at(400.0, 100.0))
-        .expect("the old definition opens");
-    assert_eq!(text(&docs, &mut e, j), "old");
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let i = docs
+            .open(&mut e, "doc", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        module(
+            b,
+            &sb,
+            "doc.luau",
+            "local ui = require \"drgnx.ui\"\nui.doc(\"doc\", function(ui) ui.label(",
+        );
+        assert!(
+            l.load(b, &mut e, &mut docs, &p).is_err(),
+            "a syntax error loaded"
+        );
+        assert_eq!(text(&docs, &mut e, i), "old");
+        assert!(
+            l.errors().iter().any(|(at, _)| at == &p),
+            "the error is not beside its source: {:?}",
+            l.errors()
+        );
+        let j = docs
+            .open(&mut e, "doc", Args::new(), at(400.0, 100.0))
+            .expect("the old definition opens");
+        assert_eq!(text(&docs, &mut e, j), "old");
+    })
+    .unwrap();
 }
 
 /// A module a program ships inside itself loads by its name, with no file: its document opens, and a reload of the
@@ -365,44 +392,50 @@ fn a_broken_named_source_keeps_the_old_one() {
 
 #[test]
 fn a_luau_overlay_wins_while_loaded_and_unloading_restores_rust() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    docs.present::<File>();
-    docs.register("one", |ui, a| {
-        ui.show(a.obj::<File>(0)?);
-        Ok(())
-    });
-    let f = file(&mut e, "main.rs");
-    let i = docs
-        .open(&mut e, "one", Args::new().with_obj(f), at(400.0, 100.0))
-        .expect("open");
-    assert_eq!(text(&docs, &mut e, i), "rust main.rs");
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "overlay.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        docs.register("one", |ui, a| {
+            ui.show(a.obj::<File>(0)?);
+            Ok(())
+        });
+        let f = file(&mut e, "main.rs");
+        let i = docs
+            .open(&mut e, "one", Args::new().with_obj(f), at(400.0, 100.0))
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "rust main.rs");
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "overlay.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.present("File", function(ui, f)
   ui.text(function() return "luau " .. f.name end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    assert_eq!(text(&docs, &mut e, i), "luau main.rs", "the overlay lost");
-    l.unload(&mut e, &mut docs, &p);
-    assert_eq!(text(&docs, &mut e, i), "rust main.rs", "unloading kept it");
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        assert_eq!(text(&docs, &mut e, i), "luau main.rs", "the overlay lost");
+        l.unload(&mut e, &mut docs, &p);
+        assert_eq!(text(&docs, &mut e, i), "rust main.rs", "unloading kept it");
+    })
+    .unwrap();
 }
 
 #[test]
 fn canvas_needs_its_label() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "canvas.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "canvas.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("canvas", function(ui)
   ui.canvas(function(pen) pen.rect(0, 0, 10, 10) end)
@@ -411,31 +444,35 @@ ui.doc("labelled", function(ui)
   ui.canvas("Graph", function(pen) pen.rect(0, 0, 10, 10) end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let r = docs.open(&mut e, "canvas", Args::new(), at(400.0, 100.0));
-    assert!(
-        r.as_ref().is_err_and(|err| err.message().contains("label")),
-        "a canvas without its label: {:?}",
-        r.map(|_| ())
-    );
-    assert!(
-        docs.open(&mut e, "labelled", Args::new(), at(400.0, 100.0))
-            .is_ok(),
-        "a labelled canvas"
-    );
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let r = docs.open(&mut e, "canvas", Args::new(), at(400.0, 100.0));
+        assert!(
+            r.as_ref().is_err_and(|err| err.message().contains("label")),
+            "a canvas without its label: {:?}",
+            r.map(|_| ())
+        );
+        assert!(
+            docs.open(&mut e, "labelled", Args::new(), at(400.0, 100.0))
+                .is_ok(),
+            "a labelled canvas"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_luau_shared_state_is_one_for_every_instance() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "shared.luau",
-        r#"
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b2,
+            &sb,
+            "shared.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("shared", function(ui)
   local s = ui.shared { q = "" }
@@ -443,38 +480,42 @@ ui.doc("shared", function(ui)
   ui.text(function() return "q=" .. s.q end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let a = docs
-        .open(&mut e, "shared", Args::new(), at(400.0, 100.0))
-        .expect("open the first");
-    let b = docs
-        .open(&mut e, "shared", Args::new(), at(400.0, 100.0))
-        .expect("open the second");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[a, b]);
-    assert!(docs.set_focus(1, first(&docs, a, "input")));
-    docs.text_input(&mut e, 1, TextEv::Commit("rs".into()));
-    assert!(
-        text(&docs, &mut e, b).contains("q=rs"),
-        "the other instance has its own state: {:?}",
-        text(&docs, &mut e, b)
-    );
+        );
+        l.load(b2, &mut e, &mut docs, &p).expect("load");
+        let a = docs
+            .open(&mut e, "shared", Args::new(), at(400.0, 100.0))
+            .expect("open the first");
+        let b = docs
+            .open(&mut e, "shared", Args::new(), at(400.0, 100.0))
+            .expect("open the second");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[a, b]);
+        assert!(docs.set_focus(1, first(&docs, a, "input")));
+        docs.text_input(b2, &mut e, 1, TextEv::Commit("rs".into()));
+        assert!(
+            text(&docs, &mut e, b).contains("q=rs"),
+            "the other instance has its own state: {:?}",
+            text(&docs, &mut e, b)
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn luau_buttons_run_their_commands_and_are_named() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    docs.command::<File>("file.touch", |wr, f| {
-        f.update(wr, |v| v.dir = "touched".into());
-        Ok(())
-    });
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "tools.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.command::<File>("file.touch", |wr, f| {
+            f.update(wr, |v| v.dir = "touched".into());
+            Ok(())
+        });
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "tools.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("tools", function(ui, f)
   ui.row(function(ui)
@@ -483,51 +524,53 @@ ui.doc("tools", function(ui, f)
   end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let f = file(&mut e, "main.rs");
-    let i = docs
-        .open(&mut e, "tools", Args::new().with_obj(f), at(400.0, 100.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let root = docs.root(i).expect("the root");
-    let buttons = docs.find(root, "button");
-    assert_eq!(buttons.len(), 2, "the buttons were not built");
-    assert!(
-        docs.unnamed_controls(&mut e, i).is_empty(),
-        "a button has no name"
-    );
-    let r = docs.placed(buttons[0]).expect("the button's place").rect;
-    let p = (
-        kvardi::Lp(r.x.0 + r.w.0 / 2.0),
-        kvardi::Lp(r.y.0 + r.h.0 / 2.0),
-    );
-    let button = mynd::Button::Primary;
-    docs.pointer(
-        &mut e,
-        mynd::PointerEv::Down {
-            window: 1,
-            at: p,
-            button,
-        },
-    );
-    docs.pointer(
-        &mut e,
-        mynd::PointerEv::Up {
-            window: 1,
-            at: p,
-            button,
-        },
-    );
-    let dir = e.write(Origin::Model, |wr| {
-        let mut d = String::new();
-        f.update(wr, |v| d = v.dir.to_string());
-        d
-    });
-    assert_eq!(
-        dir, "touched",
-        "the button did not run its command on its object"
-    );
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let f = file(&mut e, "main.rs");
+        let i = docs
+            .open(&mut e, "tools", Args::new().with_obj(f), at(400.0, 100.0))
+            .expect("open");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let root = docs.root(i).expect("the root");
+        let buttons = docs.find(root, "button");
+        assert_eq!(buttons.len(), 2, "the buttons were not built");
+        assert!(
+            docs.unnamed_controls(&mut e, i).is_empty(),
+            "a button has no name"
+        );
+        let r = docs.placed(buttons[0]).expect("the button's place").rect;
+        let p = (
+            kvardi::Lp(r.x.0 + r.w.0 / 2.0),
+            kvardi::Lp(r.y.0 + r.h.0 / 2.0),
+        );
+        let button = mynd::Button::Primary;
+        docs.pointer(
+            &mut e,
+            mynd::PointerEv::Down {
+                window: 1,
+                at: p,
+                button,
+            },
+        );
+        docs.pointer(
+            &mut e,
+            mynd::PointerEv::Up {
+                window: 1,
+                at: p,
+                button,
+            },
+        );
+        let dir = e.write(Origin::Model, |wr| {
+            let mut d = String::new();
+            f.update(wr, |v| d = v.dir.to_string());
+            d
+        });
+        assert_eq!(
+            dir, "touched",
+            "the button did not run its command on its object"
+        );
+    })
+    .unwrap();
 }
 
 /// A formula that touches 600 objects one after the other leaves no slot behind for the ones no proxy names: the
@@ -535,13 +578,15 @@ end)
 /// list the document holds.
 #[test]
 fn touched_objects_do_not_pile_up_in_the_state() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "touch.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "touch.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("touch", function(ui, all)
   ui.text(function()
@@ -551,44 +596,48 @@ ui.doc("touch", function(ui, all)
   end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    // 600 touches: more than two sweeps' worth, and few enough to run inside the formula's 8 ms of Luau
-    let (all, _) = files(&mut e, 600);
-    let i = docs
-        .open(
-            &mut e,
-            "touch",
-            Args::new().with_list(all),
-            at(400.0, 100.0),
-        )
-        .expect("open");
-    let want: usize = (0..600).map(|n| format!("file-{n}.rs").len()).sum();
-    assert_eq!(text(&docs, &mut e, i), want.to_string());
-    assert!(
-        l.live_handles() < 400,
-        "{} slots after 600 touches",
-        l.live_handles()
-    );
-    l.sweep_handles().expect("the sweep");
-    assert!(
-        l.live_handles() <= 4,
-        "{} slots after a sweep: the objects' proxies are gone",
-        l.live_handles()
-    );
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        // 600 touches: more than two sweeps' worth, and few enough to run inside the formula's 8 ms of Luau
+        let (all, _) = files(&mut e, 600);
+        let i = docs
+            .open(
+                &mut e,
+                "touch",
+                Args::new().with_list(all),
+                at(400.0, 100.0),
+            )
+            .expect("open");
+        let want: usize = (0..600).map(|n| format!("file-{n}.rs").len()).sum();
+        assert_eq!(text(&docs, &mut e, i), want.to_string());
+        assert!(
+            l.live_handles() < 400,
+            "{} slots after 600 touches",
+            l.live_handles()
+        );
+        l.sweep_handles().expect("the sweep");
+        assert!(
+            l.live_handles() <= 4,
+            "{} slots after a sweep: the objects' proxies are gone",
+            l.live_handles()
+        );
+    })
+    .unwrap();
 }
 
 /// A view of 20 rows over a list of 10,000 items reads 20 rows: the formula's sources are a few cells, not thousands,
 /// and a change to an item no row shows runs nothing again.
 #[test]
 fn a_view_of_20_rows_reads_20_rows() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(
-        &sb,
-        "page.luau",
-        r#"
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(
+            b,
+            &sb,
+            "page.luau",
+            r#"
 local ui = require "drgnx.ui"
 ui.doc("page", function(ui, all)
   ui.text(function()
@@ -598,67 +647,72 @@ ui.doc("page", function(ui, all)
   end)
 end)
 "#,
-    );
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let (all, items) = files(&mut e, 10_000);
-    let before = e.stats();
-    let i = docs
-        .open(&mut e, "page", Args::new().with_list(all), at(400.0, 100.0))
-        .expect("open");
-    let want: Vec<String> = (0..20).map(|n| format!("file-{n}.rs")).collect();
-    assert_eq!(text(&docs, &mut e, i), want.join(","));
-    let after = e.stats();
-    assert!(
-        after.edges - before.edges <= 60,
-        "{} sources for 20 rows",
-        after.edges - before.edges
-    );
-    assert!(
-        after.item_visits - before.item_visits <= 100,
-        "{} items visited for 20 rows",
-        after.item_visits - before.item_visits
-    );
-    let runs = e.stats().runs;
-    e.write(Origin::Model, |w| {
-        items[5_000].update(w, |v| v.name = "far.rs".into())
-    });
-    assert_eq!(text(&docs, &mut e, i), want.join(","));
-    assert_eq!(
-        e.stats().runs,
-        runs,
-        "a change to a row nobody shows ran the view"
-    );
+        );
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let (all, items) = files(&mut e, 10_000);
+        let before = e.stats();
+        let i = docs
+            .open(&mut e, "page", Args::new().with_list(all), at(400.0, 100.0))
+            .expect("open");
+        let want: Vec<String> = (0..20).map(|n| format!("file-{n}.rs")).collect();
+        assert_eq!(text(&docs, &mut e, i), want.join(","));
+        let after = e.stats();
+        assert!(
+            after.edges - before.edges <= 60,
+            "{} sources for 20 rows",
+            after.edges - before.edges
+        );
+        assert!(
+            after.item_visits - before.item_visits <= 100,
+            "{} items visited for 20 rows",
+            after.item_visits - before.item_visits
+        );
+        let runs = e.stats().runs;
+        e.write(Origin::Model, |w| {
+            items[5_000].update(w, |v| v.name = "far.rs".into())
+        });
+        assert_eq!(text(&docs, &mut e, i), want.join(","));
+        assert_eq!(
+            e.stats().runs,
+            runs,
+            "a change to a row nobody shows ran the view"
+        );
+    })
+    .unwrap();
 }
 
 const SAMPLE: &str = include_str!("../examples/files.luau");
 
 #[test]
 fn the_luau_sample_fits_in_25_lines() {
-    let lines = SAMPLE.lines().filter(|l| !l.trim().is_empty()).count();
-    assert!(lines <= 25, "the sample has {lines} lines");
-    for word in ["deps", "memo", "use_", "effect", "signal"] {
-        assert!(!SAMPLE.contains(word), "the sample has `{word}`");
-    }
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let mut l = lua(&mut e, &mut docs);
-    let p = module(&sb, "files.luau", SAMPLE);
-    l.load(&mut e, &mut docs, &p).expect("load");
-    let (all, _) = files(&mut e, 3);
-    let i = docs
-        .open(
-            &mut e,
-            "files",
-            Args::new().with_list(all),
-            at(400.0, 300.0),
-        )
-        .expect("open");
-    let list = first(&docs, i, "list");
-    docs.set_window(&mut e, list, 0, 10);
-    docs.sync(&mut e);
-    e.settle_blocking();
-    docs.sync(&mut e);
-    let t = text(&docs, &mut e, i);
-    assert!(t.starts_with("3 of 3 files"), "{t:?}");
-    assert!(t.contains("file-0.rs file-1.rs file-2.rs"), "{t:?}");
+    saman::entry(|b| {
+        let lines = SAMPLE.lines().filter(|l| !l.trim().is_empty()).count();
+        assert!(lines <= 25, "the sample has {lines} lines");
+        for word in ["deps", "memo", "use_", "effect", "signal"] {
+            assert!(!SAMPLE.contains(word), "the sample has `{word}`");
+        }
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "files.luau", SAMPLE);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let (all, _) = files(&mut e, 3);
+        let i = docs
+            .open(
+                &mut e,
+                "files",
+                Args::new().with_list(all),
+                at(400.0, 300.0),
+            )
+            .expect("open");
+        let list = first(&docs, i, "list");
+        docs.set_window(&mut e, list, 0, 10);
+        docs.sync(&mut e);
+        e.settle_blocking();
+        docs.sync(&mut e);
+        let t = text(&docs, &mut e, i);
+        assert!(t.starts_with("3 of 3 files"), "{t:?}");
+        assert!(t.contains("file-0.rs file-1.rs file-2.rs"), "{t:?}");
+    })
+    .unwrap();
 }

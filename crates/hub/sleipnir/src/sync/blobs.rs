@@ -34,7 +34,7 @@ impl Store {
 
     /// Keeps `bytes` as the blob `sha`, or refuses them when they hash to something else. The file appears whole or
     /// not at all (written aside, then renamed).
-    pub fn put(&self, sha: &[u8; 32], bytes: &[u8]) -> Result<()> {
+    pub fn put(&self, b: &saman::Blocking, sha: &[u8; 32], bytes: &[u8]) -> Result<()> {
         if sha256(bytes) != *sha {
             return Err(refused(
                 hex(sha).as_bytes(),
@@ -42,6 +42,7 @@ impl Store {
             ));
         }
         eitri::replace_file(
+            b,
             std::path::Path::new(&self.path(sha)),
             AsRef::<[u8]>::as_ref(&bytes),
         )?;
@@ -63,29 +64,32 @@ mod tests {
     // [D] pure
     #[test]
     fn a_blob_with_the_wrong_hash_is_refused() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::open(t.path()).unwrap();
-        let good = sha256(b"the overlay's bytes\n");
-        let other = sha256(b"something else\n");
-        assert_eq!(s.missing(&[good, other, good]), vec![good, other]);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::open(t.path()).unwrap();
+            let good = sha256(b"the overlay's bytes\n");
+            let other = sha256(b"something else\n");
+            assert_eq!(s.missing(&[good, other, good]), vec![good, other]);
 
-        match s.put(&good, b"not those bytes\n") {
-            Err(SyncError::Refused { .. }) => {}
-            r => panic!("expected a refusal, got {r:?}"),
-        }
-        assert_eq!(
-            s.missing(&[good]),
-            vec![good],
-            "a refused blob is never kept"
-        );
-        assert_eq!(
-            fs::read_dir(t.path().join("blobs")).unwrap().count(),
-            0,
-            "nothing is left aside either"
-        );
+            match s.put(b, &good, b"not those bytes\n") {
+                Err(SyncError::Refused { .. }) => {}
+                r => panic!("expected a refusal, got {r:?}"),
+            }
+            assert_eq!(
+                s.missing(&[good]),
+                vec![good],
+                "a refused blob is never kept"
+            );
+            assert_eq!(
+                fs::read_dir(t.path().join("blobs")).unwrap().count(),
+                0,
+                "nothing is left aside either"
+            );
 
-        s.put(&good, b"the overlay's bytes\n").unwrap();
-        assert_eq!(s.missing(&[good, other]), vec![other]);
-        assert_eq!(fs::read(s.path(&good)).unwrap(), b"the overlay's bytes\n");
+            s.put(b, &good, b"the overlay's bytes\n").unwrap();
+            assert_eq!(s.missing(&[good, other]), vec![other]);
+            assert_eq!(fs::read(s.path(&good)).unwrap(), b"the overlay's bytes\n");
+        })
+        .unwrap();
     }
 }

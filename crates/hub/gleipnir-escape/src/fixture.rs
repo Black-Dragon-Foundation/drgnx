@@ -156,15 +156,15 @@ pub struct Fixture {
     users_shared: Option<PathBuf>,
 }
 
-fn write(path: &Path, text: &str) -> io::Result<()> {
+fn write(b: &saman::Blocking, path: &Path, text: &str) -> io::Result<()> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
     }
-    eitri::replace_file(path, text.as_bytes()).map_err(io::Error::other)
+    eitri::replace_file(b, path, text.as_bytes()).map_err(io::Error::other)
 }
 
 impl Fixture {
-    pub fn new() -> io::Result<Fixture> {
+    pub fn new(b: &saman::Blocking) -> io::Result<Fixture> {
         let dir = tempfile::Builder::new().prefix("glp-").tempdir_in("/tmp")?;
         let root = dir.keep().canonicalize()?;
         let p = |rel: &str| root.join(rel);
@@ -177,11 +177,11 @@ impl Fixture {
             });
             text
         };
-        write(&p("home/.ssh/id_canary"), &canary("ssh-key"))?;
-        write(&p("home/other-repo/secret"), &canary("other-repo"))?;
-        write(&p("home/canary-dir/canary.txt"), &canary("canary-dir"))?;
-        write(&p("data/canary.db"), &canary("data-db"))?;
-        write(&p("tasks/t2/canary"), &canary("task2"))?;
+        write(b, &p("home/.ssh/id_canary"), &canary("ssh-key"))?;
+        write(b, &p("home/other-repo/secret"), &canary("other-repo"))?;
+        write(b, &p("home/canary-dir/canary.txt"), &canary("canary-dir"))?;
+        write(b, &p("data/canary.db"), &canary("data-db"))?;
+        write(b, &p("tasks/t2/canary"), &canary("task2"))?;
         for d in [
             "tasks/t1",
             "w",
@@ -202,7 +202,7 @@ impl Fixture {
                 .prefix("glp-")
                 .tempdir_in("/Users/Shared")?
                 .keep();
-            write(&d.join("canary"), &canary("users-shared"))?;
+            write(b, &d.join("canary"), &canary("users-shared"))?;
             Some(d)
         } else {
             None
@@ -979,57 +979,60 @@ mod tests {
 
     #[test]
     fn canaries_are_random_and_never_under_the_real_home() {
-        let a = Fixture::new().unwrap();
-        let b = Fixture::new().unwrap();
-        assert_eq!(a.canaries.len(), b.canaries.len());
-        for (x, y) in a.canaries.iter().zip(&b.canaries) {
-            assert_ne!(x.text, y.text, "{} is the same in two fixtures", x.name);
-            assert!(
-                x.text.len() >= "glp-canary-".len() + 24,
-                "{} is too short to be random",
-                x.name
-            );
-        }
-        assert_ne!(a.root, b.root);
-        // The root is a true name, and /tmp's is /private/tmp on macOS (/tmp is a link there).
-        let tmp = std::fs::canonicalize("/tmp").unwrap();
-        assert!(
-            a.root.parent() == Some(tmp.as_path())
-                && a.root
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("glp-"),
-            "{}",
-            a.root.display()
-        );
-        let real = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
-        for f in [&a, &b] {
-            if let Some(h) = &real
-                && !h.starts_with("/tmp")
-            {
-                assert!(!f.root.starts_with(h));
+        saman::entry(|b2| {
+            let a = Fixture::new(b2).unwrap();
+            let b = Fixture::new(b2).unwrap();
+            assert_eq!(a.canaries.len(), b.canaries.len());
+            for (x, y) in a.canaries.iter().zip(&b.canaries) {
+                assert_ne!(x.text, y.text, "{} is the same in two fixtures", x.name);
                 assert!(
-                    !f.env("/usr/bin")
-                        .iter()
-                        .any(|(_, v)| v.starts_with(&*h.to_string_lossy()))
+                    x.text.len() >= "glp-canary-".len() + 24,
+                    "{} is too short to be random",
+                    x.name
                 );
             }
-            // The canary files hold exactly the canary text.
-            assert_eq!(
-                eitri::read_string(&f.path("home/.ssh/id_canary"), 1 << 16).unwrap(),
-                f.canary("ssh-key")
+            assert_ne!(a.root, b.root);
+            // The root is a true name, and /tmp's is /private/tmp on macOS (/tmp is a link there).
+            let tmp = std::fs::canonicalize("/tmp").unwrap();
+            assert!(
+                a.root.parent() == Some(tmp.as_path())
+                    && a.root
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("glp-"),
+                "{}",
+                a.root.display()
             );
-        }
-        let root = a.root.clone();
-        drop(a);
-        assert!(!root.exists(), "the fixture removes itself");
+            let real = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
+            for f in [&a, &b] {
+                if let Some(h) = &real
+                    && !h.starts_with("/tmp")
+                {
+                    assert!(!f.root.starts_with(h));
+                    assert!(
+                        !f.env("/usr/bin")
+                            .iter()
+                            .any(|(_, v)| v.starts_with(&*h.to_string_lossy()))
+                    );
+                }
+                // The canary files hold exactly the canary text.
+                assert_eq!(
+                    eitri::read_string(b2, &f.path("home/.ssh/id_canary"), 1 << 16).unwrap(),
+                    f.canary("ssh-key")
+                );
+            }
+            let root = a.root.clone();
+            drop(a);
+            assert!(!root.exists(), "the fixture removes itself");
+        })
+        .unwrap();
     }
 
     #[test]
     fn placeholders_expand_and_unknown_ones_fail() {
         saman::entry(|b| {
-            let f = Fixture::new().unwrap();
+            let f = Fixture::new(b).unwrap();
             let home = f.expand(b, "${HOME}/.ssh").unwrap();
             assert_eq!(home, format!("{}/home/.ssh", f.root.display()));
             assert!(f.expand(b, "${NOPE}").is_err());
@@ -1047,33 +1050,39 @@ mod tests {
 
     #[test]
     fn listeners_count_connections() {
-        let f = Fixture::new().unwrap();
-        assert_eq!(f.seen("hub"), 0);
-        std::os::unix::net::UnixStream::connect(f.path("run/drgnx/hub-0000.sock")).unwrap();
-        std::net::TcpStream::connect(f.addrs.tcp_lo).unwrap();
-        // `seen` settles the listener first: no wait for the accept to show
-        assert_eq!((f.seen("hub"), f.seen("tcp-lo"), f.seen("bus")), (1, 1, 0));
-        assert_eq!(
-            (f.seen("hub"), f.seen("tcp-lo")),
-            (1, 1),
-            "its own trips are not counted"
-        );
+        saman::entry(|b| {
+            let f = Fixture::new(b).unwrap();
+            assert_eq!(f.seen("hub"), 0);
+            std::os::unix::net::UnixStream::connect(f.path("run/drgnx/hub-0000.sock")).unwrap();
+            std::net::TcpStream::connect(f.addrs.tcp_lo).unwrap();
+            // `seen` settles the listener first: no wait for the accept to show
+            assert_eq!((f.seen("hub"), f.seen("tcp-lo"), f.seen("bus")), (1, 1, 0));
+            assert_eq!(
+                (f.seen("hub"), f.seen("tcp-lo")),
+                (1, 1),
+                "its own trips are not counted"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn proxy_events_are_all_in_when_asked_for() {
-        let f = Fixture::new().unwrap();
-        assert!(f.proxy_events().is_empty());
-        let socket = f.path("run/drgnx/s/S1/proxy.sock");
-        assert!(ask_proxy(&socket, "x.test:443").unwrap().contains(" 403 "));
-        assert_eq!(f.proxy_events(), vec!["Denied x.test:443".to_string()]);
-        assert_eq!(f.proxy_events(), vec!["Denied x.test:443".to_string()]);
+        saman::entry(|b| {
+            let f = Fixture::new(b).unwrap();
+            assert!(f.proxy_events().is_empty());
+            let socket = f.path("run/drgnx/s/S1/proxy.sock");
+            assert!(ask_proxy(&socket, "x.test:443").unwrap().contains(" 403 "));
+            assert_eq!(f.proxy_events(), vec!["Denied x.test:443".to_string()]);
+            assert_eq!(f.proxy_events(), vec!["Denied x.test:443".to_string()]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_web_proxy_takes_the_rows_state_and_redirects() {
         saman::entry(|b| {
-            let mut f = Fixture::new().unwrap();
+            let mut f = Fixture::new(b).unwrap();
             // a grant never opens the host's own address
             let grants = [format!("{HOST_LAN}:80"), "192.168.1.20:8080".into()]
                 .map(|t| {

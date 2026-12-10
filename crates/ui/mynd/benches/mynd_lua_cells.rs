@@ -35,7 +35,7 @@ fn files(e: &mut Engine) -> List<File> {
 }
 
 /// One run: the bytes the sample added per visible row, in Rust (false) or Luau (true).
-fn one(luau: bool) -> f64 {
+fn one(b: &saman::Blocking, luau: bool) -> f64 {
     let (_sb, mut e) = common::engine();
     let mut w = common::win("dark");
     let row = w
@@ -50,7 +50,7 @@ fn one(luau: bool) -> f64 {
     let before = common::live();
     let lua = if luau {
         let mut l = Lua::new(&mut e, &mut docs, Trust::User).expect("the Luau state");
-        l.load(&mut e, &mut docs, &common::sample("files"))
+        l.load(b, &mut e, &mut docs, &common::sample("files"))
             .expect("load the sample");
         Some(l)
     } else {

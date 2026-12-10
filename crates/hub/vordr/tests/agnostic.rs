@@ -157,12 +157,15 @@ fn hits(b: &saman::Blocking) -> Vec<String> {
 
 #[test]
 fn no_project_literal_in_product_code() {
-    let hits = hits();
-    assert!(
-        hits.is_empty(),
-        "product code names a tool (put it in a preset, or a named plugin file):\n{}",
-        hits.join("\n")
-    );
+    saman::entry(|b| {
+        let hits = hits(b);
+        assert!(
+            hits.is_empty(),
+            "product code names a tool (put it in a preset, or a named plugin file):\n{}",
+            hits.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 #[test]

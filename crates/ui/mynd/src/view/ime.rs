@@ -13,7 +13,13 @@ use crate::input::{Handled, TextEv};
 
 impl Documents {
     /// Text input EV for view block B (the window's focused block).
-    pub(crate) fn view_text_input(&mut self, e: &mut Engine, b: BlockId, ev: TextEv) -> Handled {
+    pub(crate) fn view_text_input(
+        &mut self,
+        b2: &saman::Blocking,
+        e: &mut Engine,
+        b: BlockId,
+        ev: TextEv,
+    ) -> Handled {
         let Some(vk) = self.view_kind(b) else {
             return Handled::No;
         };
@@ -60,7 +66,7 @@ impl Documents {
         if eds.is_empty() {
             return Handled::Yes;
         }
-        match self.write_text(e, doc, me, eds, Some((v, after))) {
+        match self.write_text(b2, e, doc, me, eds, Some((v, after))) {
             Ok(_) => Handled::Yes,
             Err(err) => {
                 tracing::warn!("a view refused the text input: {err}");
@@ -70,7 +76,12 @@ impl Documents {
     }
 
     /// Backspace in view block B: the char before each of the user's cursors goes (a selection goes whole).
-    pub(crate) fn view_backspace(&mut self, e: &mut Engine, b: BlockId) -> bool {
+    pub(crate) fn view_backspace(
+        &mut self,
+        b2: &saman::Blocking,
+        e: &mut Engine,
+        b: BlockId,
+    ) -> bool {
         let Some(vk) = self.view_kind(b) else {
             return false;
         };
@@ -105,7 +116,8 @@ impl Documents {
         if eds.is_empty() {
             return true;
         }
-        self.write_text(e, doc, me, eds, Some((v, after))).is_ok()
+        self.write_text(b2, e, doc, me, eds, Some((v, after)))
+            .is_ok()
     }
 }
 

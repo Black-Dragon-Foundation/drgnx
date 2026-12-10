@@ -189,6 +189,7 @@ pub fn ensure_shim(b: &saman::Blocking, root: &Path, exe: &Path) -> villa::Resul
     // a link made beside the old one and renamed over it, so a job that runs `brew` meanwhile finds one or the other
     let pinned = eitri::open_path(b, &dir, eitri::Kind::Dir)?;
     eitri::symlink_beneath(
+        b,
         std::os::fd::AsFd::as_fd(&pinned.fd),
         Path::new("brew"),
         std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str()),

@@ -560,13 +560,14 @@ fn search_bytes(
 /// (before and after the read) is the status its row was written with (git's racy-clean rule: the row's status is kept
 /// only when the file's time was clear of the write's); else they are hashed.
 fn read_one(
+    b2: &saman::Blocking,
     root_fd: &eitri::Pinned,
     item: &Item<'_>,
     search: &SearchFile<'_>,
     room: usize,
 ) -> Filed {
     let Ok((bytes, before, after)) =
-        eitri::read_regular_meta(root_fd.fd.as_fd(), Path::new(item.path), u64::MAX)
+        eitri::read_regular_meta(b2, root_fd.fd.as_fd(), Path::new(item.path), u64::MAX)
     else {
         return Filed {
             done: Done::Unreadable,

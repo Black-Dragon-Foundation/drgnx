@@ -70,14 +70,14 @@ impl std::fmt::Debug for Segment {
 impl Segment {
     /// Opens (or makes) the segment `name` in `dir`. A torn tail (a frame cut short, or one whose lengths or CRC
     /// disagree) and everything after it is cut off.
-    pub fn open(dir: &Path, name: &str) -> villa::Result<Segment> {
+    pub fn open(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Segment> {
         let path = dir.join(name);
-        let valid = match eitri::open_read(&path) {
+        let valid = match eitri::open_read(b, &path) {
             Ok(f) => scan(f)?,
             Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => 0,
             Err(e) => return Err(e.into()),
         };
-        let file = eitri::open_append(&path, Some(0o600))?;
+        let file = eitri::open_append(b, &path, Some(0o600))?;
         if file.metadata()?.len() > valid {
             file.set_len(valid)?;
             file.sync_data()?;
@@ -146,7 +146,7 @@ impl Segment {
 
     /// Whether the last record on disk is an `End` (the writer left this segment). Call it when nothing is queued: a freshly
     /// opened segment, where a torn tail is already cut.
-    pub fn ends_with_end(&self) -> villa::Result<bool> {
+    pub fn ends_with_end(&self, b: &saman::Blocking) -> villa::Result<bool> {
         let mut payload = Vec::new();
         encode(&Record::End, &mut payload);
         let mut want = Vec::new();
@@ -156,7 +156,7 @@ impl Segment {
         if len < n {
             return Ok(false);
         }
-        let mut f = eitri::open_read(&self.inner.path)?;
+        let mut f = eitri::open_read(b, &self.inner.path)?;
         f.seek(SeekFrom::Start(len - n))?;
         let mut got = vec![0u8; want.len()];
         Ok(read_full(&mut f, &mut got)? && got == want)
@@ -164,13 +164,13 @@ impl Segment {
 
     /// The records on disk from the offset `off` (a record's start), each with its offset. The first torn or corrupt
     /// frame ends the iteration; a record that frames but does not decode is an `Invalid` item, and the last.
-    pub fn records_from(&self, off: u64) -> Records {
-        Records::open(&self.inner.path, off)
+    pub fn records_from(&self, b: &saman::Blocking, off: u64) -> Records {
+        Records::open(b, &self.inner.path, off)
     }
 
     /// A reader of the segment `name` in `dir` from `off`, with no writer: for a process that only reads it.
-    pub fn reader(dir: &Path, name: &str, off: u64) -> Records {
-        Records::open(&dir.join(name), off)
+    pub fn reader(b: &saman::Blocking, dir: &Path, name: &str, off: u64) -> Records {
+        Records::open(b, &dir.join(name), off)
     }
 }
 
@@ -243,8 +243,8 @@ pub struct Records {
 }
 
 impl Records {
-    fn open(path: &Path, off: u64) -> Records {
-        let opened = eitri::open_read(path)
+    fn open(b: &saman::Blocking, path: &Path, off: u64) -> Records {
+        let opened = eitri::open_read(b, path)
             .map_err(villa::Error::from)
             .and_then(|mut f| {
                 f.seek(SeekFrom::Start(off))?;
@@ -293,11 +293,16 @@ impl Records {
 
 /// Whether a whole frame ends exactly at `off` in the segment `name` of `dir` (always at 0). A reader's position that is
 /// past the file's end, or inside a frame, is not a boundary: the file was cut by a power loss and written again.
-pub(crate) fn has_boundary(dir: &Path, name: &str, off: u64) -> villa::Result<bool> {
+pub(crate) fn has_boundary(
+    b: &saman::Blocking,
+    dir: &Path,
+    name: &str,
+    off: u64,
+) -> villa::Result<bool> {
     if off == 0 {
         return Ok(true);
     }
-    let mut f = eitri::open_read(&dir.join(name))?;
+    let mut f = eitri::open_read(b, &dir.join(name))?;
     if off > f.metadata()?.len() || off < FRAME as u64 {
         return Ok(false);
     }

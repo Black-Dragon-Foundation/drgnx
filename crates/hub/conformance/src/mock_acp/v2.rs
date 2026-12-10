@@ -280,7 +280,7 @@ impl Agent {
         for (method, p) in extras {
             send(&json!({"jsonrpc": "2.0", "method": method, "params": p}));
         }
-        self.save(&sid);
+        self.save(b, &sid);
         let mut idle = json!({"state": "idle", "stopReason": stop,
             "usage": {"inputTokens": 10 * turn, "outputTokens": 5 * turn, "totalTokens": 15 * turn},
             "_meta": {"turnId": format!("t{turn}")}});

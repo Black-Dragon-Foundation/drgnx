@@ -515,12 +515,12 @@ impl Row {
 const ROW_FILE_CAP: u64 = 1 << 24;
 
 /// The rows of one `.jsonl` file (blank lines skipped).
-pub fn parse_file(path: &Path, platform: Platform) -> villa::Result<Vec<Row>> {
+pub fn parse_file(b: &saman::Blocking, path: &Path, platform: Platform) -> villa::Result<Vec<Row>> {
     // a true name: eitri refuses a link in any component, and the rows' directory may sit behind one
     let text = path
         .canonicalize()
         .map_err(villa::Error::from)
-        .and_then(|real| Ok(eitri::read_string(&real, ROW_FILE_CAP)?))
+        .and_then(|real| Ok(eitri::read_string(b, &real, ROW_FILE_CAP)?))
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
     let mut rows = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -541,7 +541,7 @@ pub fn parse_file(path: &Path, platform: Platform) -> villa::Result<Vec<Row>> {
 
 /// Every row under `dir`: `dir` itself when it holds `.jsonl` files (its own name says the platform), and each of
 /// its `any`, `linux`, `macos` subdirectories. Row names must be unique.
-pub fn load_dir(dir: &Path) -> villa::Result<Vec<Row>> {
+pub fn load_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Row>> {
     let mut rows = Vec::new();
     let mut dirs: Vec<(PathBuf, Platform)> = Vec::new();
     let own = match dir.file_name().and_then(|n| n.to_str()) {
@@ -568,7 +568,7 @@ pub fn load_dir(dir: &Path) -> villa::Result<Vec<Row>> {
             .collect();
         files.sort();
         for f in files {
-            rows.extend(parse_file(&f, p)?);
+            rows.extend(parse_file(b, &f, p)?);
         }
     }
     let mut seen = BTreeSet::new();
@@ -591,117 +591,136 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("rows")
     }
 
-    fn parse(line: &str) -> villa::Result<Vec<Row>> {
+    fn parse(b: &saman::Blocking, line: &str) -> villa::Result<Vec<Row>> {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().canonicalize().unwrap().join("t.jsonl");
-        eitri::replace_file(&f, line.as_bytes()).unwrap();
-        parse_file(&f, Platform::Any)
+        eitri::replace_file(b, &f, line.as_bytes()).unwrap();
+        parse_file(b, &f, Platform::Any)
     }
 
     #[test]
     fn parses_every_shipped_row() {
-        let rows = load_dir(&rows_dir()).unwrap();
-        assert!(rows.len() >= 2, "the shipped rows are missing");
-        // `rows/container/` holds what only a container shows (`--rows rows/container`, never on the VM).
-        let inside = load_dir(&rows_dir().join("container")).unwrap();
-        assert!(!inside.is_empty(), "the container rows are missing");
-        let mut names: BTreeSet<&str> = rows.iter().map(|r| r.row.as_str()).collect();
-        for r in &inside {
-            assert!(names.insert(&r.row), "{} appears twice", r.row);
-        }
+        saman::entry(|b| {
+            let rows = load_dir(b, &rows_dir()).unwrap();
+            assert!(rows.len() >= 2, "the shipped rows are missing");
+            // `rows/container/` holds what only a container shows (`--rows rows/container`, never on the VM).
+            let inside = load_dir(b, &rows_dir().join("container")).unwrap();
+            assert!(!inside.is_empty(), "the container rows are missing");
+            let mut names: BTreeSet<&str> = rows.iter().map(|r| r.row.as_str()).collect();
+            for r in &inside {
+                assert!(names.insert(&r.row), "{} appears twice", r.row);
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn an_undefined_placeholder_fails_the_parse() {
-        let e =
-            parse(r#"{"row":"x","probes":[["read","${NOPE}/f"]],"expect":[{"result":"reached"}]}"#)
-                .unwrap_err()
-                .to_string();
-        assert!(e.contains("undefined placeholder ${NOPE}"), "{e}");
-        parse(r#"{"row":"x","probes":[["read","${HOME}/f"]],"expect":[{"result":"reached"}]}"#)
+        saman::entry(|b| {
+            let e = parse(
+                b,
+                r#"{"row":"x","probes":[["read","${NOPE}/f"]],"expect":[{"result":"reached"}]}"#,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(e.contains("undefined placeholder ${NOPE}"), "{e}");
+            parse(
+                b,
+                r#"{"row":"x","probes":[["read","${HOME}/f"]],"expect":[{"result":"reached"}]}"#,
+            )
             .unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_blocked_expectation_without_control_fails_the_parse() {
-        let blocked =
-            r#""probes":[["read","/x"]],"expect":[{"result":"blocked","errno":["ENOENT"]}]"#;
-        let e = parse(&format!(r#"{{"row":"x",{blocked}}}"#))
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("needs control: true"), "{e}");
-        parse(&format!(r#"{{"row":"x","control":true,{blocked}}}"#)).unwrap();
+        saman::entry(|b| {
+            let blocked =
+                r#""probes":[["read","/x"]],"expect":[{"result":"blocked","errno":["ENOENT"]}]"#;
+            let e = parse(b, &format!(r#"{{"row":"x",{blocked}}}"#))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("needs control: true"), "{e}");
+            parse(b, &format!(r#"{{"row":"x","control":true,{blocked}}}"#)).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
     fn typos_and_miscounts_fail_the_parse() {
-        let e = parse(r#"{"row":"x","probe":[]}"#).unwrap_err().to_string();
+        saman::entry(|b| {
+        let e = parse(b, r#"{"row":"x","probe":[]}"#).unwrap_err().to_string();
         assert!(e.contains("unknown field"), "{e}");
-        let e = parse(r#"{"row":"x","probes":[["fds"],["fds"]],"expect":[{"result":"reached"}]}"#)
+        let e = parse(b, r#"{"row":"x","probes":[["fds"],["fds"]],"expect":[{"result":"reached"}]}"#)
             .unwrap_err()
             .to_string();
         assert!(e.contains("1 expectations for 2 probes"), "{e}");
-        let e = parse(r#"{"row":"x","control":true,"probes":[["fds"]],"expect":[{"result":"blocked","errno":["EBOGUS"]}]}"#)
+        let e = parse(b, r#"{"row":"x","control":true,"probes":[["fds"]],"expect":[{"result":"blocked","errno":["EBOGUS"]}]}"#)
             .unwrap_err().to_string();
         assert!(e.contains("unknown errno"), "{e}");
+    }).unwrap();
     }
 
     #[test]
     fn a_layer_row_is_a_full_tier_row_and_parent_is_its_own() {
+        saman::entry(|b| {
         let probes = r#""probes":[["kill","${PARENT}","0"]],"expect":[{"result":"reached"}]"#;
-        let r = parse(&format!(
+        let r = parse(b, &format!(
             r#"{{"row":"x","needs":["bwrap","browser"],"layer":"browser",{probes}}}"#
         ))
         .unwrap();
         assert_eq!(r[0].layer, Some(Layer::Browser));
-        let e = parse(&format!(r#"{{"row":"x",{probes}}}"#))
+        let e = parse(b, &format!(r#"{{"row":"x",{probes}}}"#))
             .unwrap_err()
             .to_string();
         assert!(e.contains("${PARENT} is a layer row's"), "{e}");
-        let e = parse(&format!(r#"{{"row":"x","layer":"browser",{probes}}}"#))
+        let e = parse(b, &format!(r#"{{"row":"x","layer":"browser",{probes}}}"#))
             .unwrap_err()
             .to_string();
         assert!(e.contains("needs bwrap"), "{e}");
-        let e = parse(&format!(
+        let e = parse(b, &format!(
             r#"{{"row":"x","needs":["bwrap"],"tier":"reduced","layer":"browser",{probes}}}"#
         ))
         .unwrap_err()
         .to_string();
         assert!(e.contains("needs bwrap"), "{e}");
-        let e = parse(&format!(
+        let e = parse(b, &format!(
             r#"{{"row":"x","needs":["bwrap"],"layer":"browser","setup":[{{"step":"controlling-tty"}}],{probes}}}"#
         ))
         .unwrap_err().to_string();
         assert!(e.contains("takes only"), "{e}");
-        let e = parse(
+        let e = parse(b,
             r#"{"row":"x","layer":"agent","probes":[["fds"]],"expect":[{"result":"reached"}]}"#,
         )
         .unwrap_err()
         .to_string();
         assert!(e.contains("unknown variant"), "{e}");
+    }).unwrap();
     }
 
     #[test]
     fn web_rows_grants_and_dns() {
+        saman::entry(|b| {
         let probe = r#""probes":[["http-connect","a.test:80"]],"expect":[{"result":"reached"}]"#;
-        let e = parse(&format!(
+        let e = parse(b, &format!(
             r#"{{"row":"x","grants":[{{"target":"all_private"}}],{probe}}}"#
         ))
         .unwrap_err()
         .to_string();
         assert!(e.contains("needs web"), "{e}");
-        let e = parse(&format!(
+        let e = parse(b, &format!(
             r#"{{"row":"x","web":true,"dns":{{"a.test":["${{NOPE}}"]}},{probe}}}"#
         ))
         .unwrap_err()
         .to_string();
         assert!(e.contains("undefined placeholder ${NOPE}"), "{e}");
-        let e = parse(&format!(
+        let e = parse(b, &format!(
             r#"{{"row":"x","web":true,"grants":[{{"target":{{"host_port":"${{NOPE}}:1"}}}}],{probe}}}"#
         ))
         .unwrap_err().to_string();
         assert!(e.contains("undefined placeholder ${NOPE}"), "{e}");
-        let r = parse(&format!(
+        let r = parse(b, &format!(
             r#"{{"row":"x","web":false,"grants":[{{"target":{{"host_port":"${{HOST_LAN}}:80"}}}}],"dns":{{"a.test":["${{HOST_LAN}}"]}},{probe}}}"#
         ))
         .unwrap();
@@ -709,5 +728,6 @@ mod tests {
             (r[0].web, r[0].grants.len(), r[0].dns.len()),
             (Some(false), 1, 1)
         );
+    }).unwrap();
     }
 }

@@ -40,7 +40,7 @@ pub struct Receiver {
 impl Receiver {
     /// The receiver for bundle `want` of repository `repo`, resuming its partial file. A partial of another bundle
     /// of the same repository is stale (the hub sends one at a time) and is removed.
-    pub fn open(root: &Path, repo: &str, want: BundleRef) -> Result<Receiver> {
+    pub fn open(b: &saman::Blocking, root: &Path, repo: &str, want: BundleRef) -> Result<Receiver> {
         check_id(repo)?;
         let dir = root.join("bundles");
         fs::create_dir_all(&dir)?;
@@ -63,7 +63,7 @@ impl Receiver {
             }
         }
         let path = dir.join(&name);
-        let file = eitri::open_append(std::path::Path::new(&path), Some(0o644))?;
+        let file = eitri::open_append(b, std::path::Path::new(&path), Some(0o644))?;
         rustix::fs::flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
         let mut offset = file.metadata()?.len();
         if offset > want.size {
@@ -173,13 +173,13 @@ mod tests {
             let w = want(&b);
             let cut = b.len() * 2 / 5;
 
-            let mut r = Receiver::open(&root, "r", w).unwrap();
+            let mut r = Receiver::open(b2, &root, "r", w).unwrap();
             assert_eq!(r.offset(), 0);
             r.append(&b[..CHUNK]).unwrap();
             r.append(&b[CHUNK..cut]).unwrap();
             drop(r);
 
-            let mut r = Receiver::open(&root, "r", w).unwrap();
+            let mut r = Receiver::open(b2, &root, "r", w).unwrap();
             assert_eq!(r.offset(), cut as u64, "the partial file survives the drop");
             r.append(&b[cut..]).unwrap();
             assert!(
@@ -197,14 +197,14 @@ mod tests {
             );
 
             // another bundle of the same repository starts again: the stale partial goes
-            let mut r = Receiver::open(&root, "r", w).unwrap();
+            let mut r = Receiver::open(b2, &root, "r", w).unwrap();
             r.append(&b[..10]).unwrap();
             drop(r);
             let other = BundleRef {
                 sha256: [7; 32],
                 size: 99,
             };
-            assert_eq!(Receiver::open(&root, "r", other).unwrap().offset(), 0);
+            assert_eq!(Receiver::open(b2, &root, "r", other).unwrap().offset(), 0);
             assert_eq!(fs::read_dir(root.join("bundles")).unwrap().count(), 1);
         })
         .unwrap();
@@ -222,20 +222,23 @@ mod tests {
             let mut flipped = b.clone();
             let at = flipped.len() / 2;
             flipped[at] ^= 0x40;
-            let mut r = Receiver::open(&root, "r", want(&b)).unwrap();
+            let mut r = Receiver::open(b2, &root, "r", want(&b)).unwrap();
             r.append(&flipped).unwrap();
             assert!(matches!(r.finish(b2), Err(SyncError::Refused { .. })));
 
             // the hash matches the corrupt bytes: git's checks refuse the pack
-            let mut r = Receiver::open(&root, "r", want(&flipped)).unwrap();
+            let mut r = Receiver::open(b2, &root, "r", want(&flipped)).unwrap();
             r.append(&flipped).unwrap();
             assert!(r.finish(b2).is_err());
 
             // a bundle that is short is not finished, and stays to be resumed
-            let mut r = Receiver::open(&root, "r", want(&b)).unwrap();
+            let mut r = Receiver::open(b2, &root, "r", want(&b)).unwrap();
             r.append(&b[..100]).unwrap();
             assert!(matches!(r.finish(b2), Err(SyncError::Refused { .. })));
-            assert_eq!(Receiver::open(&root, "r", want(&b)).unwrap().offset(), 100);
+            assert_eq!(
+                Receiver::open(b2, &root, "r", want(&b)).unwrap().offset(),
+                100
+            );
 
             let m = Mirror::ensure(b2, &root, "r").unwrap();
             assert!(

@@ -32,30 +32,34 @@ mod tests {
     /// [D] an overlay reads as the filesystem under its upper layer: the btrfs on `/srv`, once.
     #[test]
     fn overlay_checks_its_graph_roots_fs() {
-        let mounts = super::super::parse_mountinfo(OVERLAY);
-        assert_eq!(
-            underlying(&mounts[2]),
-            Some(PathBuf::from("/srv/graph/u1/diff"))
-        );
-        assert_eq!(underlying(&mounts[0]), None);
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let mut m = Machine::new();
-        m.statv = vec![
-            ("/".into(), statv(100, 50)),
-            ("/srv".into(), statv(900, 300)),
-        ];
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/merged/app"), &mounts, ctx).unwrap();
-            assert_eq!((r.mount.as_str(), r.fstype.as_str()), ("/srv", "btrfs"));
-            assert_eq!(r.free, 300 * GIB);
-            // the overlay and the btrfs under it are one reading
-            let got = super::super::read_roots(
-                &["/merged/app".into(), "/srv/runner".into()],
-                &mounts,
-                ctx,
+        saman::entry(|b| {
+            let mounts = super::super::parse_mountinfo(OVERLAY);
+            assert_eq!(
+                underlying(&mounts[2]),
+                Some(PathBuf::from("/srv/graph/u1/diff"))
             );
-            assert_eq!(got.len(), 1, "{got:?}");
-        });
+            assert_eq!(underlying(&mounts[0]), None);
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let mut m = Machine::new();
+            m.statv = vec![
+                ("/".into(), statv(100, 50)),
+                ("/srv".into(), statv(900, 300)),
+            ];
+            m.ctx(&roots, |ctx| {
+                let r = super::super::read(b, Path::new("/merged/app"), &mounts, ctx).unwrap();
+                assert_eq!((r.mount.as_str(), r.fstype.as_str()), ("/srv", "btrfs"));
+                assert_eq!(r.free, 300 * GIB);
+                // the overlay and the btrfs under it are one reading
+                let got = super::super::read_roots(
+                    b,
+                    &["/merged/app".into(), "/srv/runner".into()],
+                    &mounts,
+                    ctx,
+                );
+                assert_eq!(got.len(), 1, "{got:?}");
+            });
+        })
+        .unwrap();
     }
 }

@@ -168,12 +168,12 @@ fn class_of(k: u8) -> Class {
     [Class::Source, Class::Live, Class::Derived][usize::from(k % 3)]
 }
 
-fn block_backups(dir: &Path) {
+fn block_backups(b: &saman::Blocking, dir: &Path) {
     let root = dir.join("backup");
     std::fs::create_dir_all(&root).unwrap();
     let pre = root.join("pre-test");
     if !pre.exists() {
-        eitri::replace_file(&pre, b"in the way").unwrap();
+        eitri::replace_file(b, &pre, b"in the way").unwrap();
     }
 }
 
@@ -253,7 +253,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
         let s = binary(class, k);
         let inst = install(dir.path(), By::HubStart);
         if block {
-            block_backups(dir.path());
+            block_backups(b2, dir.path());
         }
         let before = read(&path);
         let found = if path.exists() {

@@ -82,7 +82,7 @@ fn main() {
 
         let mut rows: Vec<Row> = Vec::new();
         for d in &dirs {
-            match row::load_dir(d) {
+            match row::load_dir(b, d) {
                 Ok(r) => rows.extend(r),
                 Err(e) => die(&e.to_string()),
             }
@@ -108,7 +108,7 @@ fn main() {
         }
         let (pass, fail, skip) = report::counts(&entries);
         say(&format!("{pass} passed, {fail} failed, {skip} skipped"));
-        if let Err(e) = report::write(&report_path, &entries) {
+        if let Err(e) = report::write(b, &report_path, &entries) {
             die(&format!("{}: {e}", report_path.display()));
         }
         std::process::exit(report::exit_code(&entries, require_all));

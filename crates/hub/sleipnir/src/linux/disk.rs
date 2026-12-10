@@ -40,11 +40,12 @@ pub fn size(dir: &Path) -> u64 {
 
 /// How much the running attempt in DIR grew since its helper started; none for an attempt that has no start record
 /// or has ended.
-pub fn growth(dir: &Path) -> Option<u64> {
+pub fn growth(b: &saman::Blocking, dir: &Path) -> Option<u64> {
     if dir.join(RESULT).exists() {
         return None;
     }
     let start: u64 = eitri::read_string(
+        b,
         std::path::Path::new(&dir.join(DISK_START)),
         eitri::SMALL_FILE,
     )
@@ -57,15 +58,15 @@ pub fn growth(dir: &Path) -> Option<u64> {
 
 /// The running attempt in DIR grew past its own cap (`disk_gib`, [`crate::linux::overlay::DISK_CAP`]): what it wrote in
 /// its tree's layer, its `/tmp` on disk and its log, all under its folder.
-pub fn over_cap(dir: &Path) -> bool {
-    match (crate::linux::overlay::disk_cap(dir), growth(dir)) {
+pub fn over_cap(b: &saman::Blocking, dir: &Path) -> bool {
+    match (crate::linux::overlay::disk_cap(b, dir), growth(b, dir)) {
         (Some(cap), Some(grew)) => grew > cap,
         _ => false,
     }
 }
 
 /// The running attempt under `<root>/jobs/` that grew most.
-pub fn grew_most(root: &Path) -> Option<PathBuf> {
+pub fn grew_most(b2: &saman::Blocking, root: &Path) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(root.join("jobs"))
         .ok()?
         .flatten()
@@ -75,7 +76,7 @@ pub fn grew_most(root: &Path) -> Option<PathBuf> {
     dirs.sort();
     let mut best: Option<(u64, PathBuf)> = None;
     for d in dirs {
-        if let Some(g) = growth(&d)
+        if let Some(g) = growth(b2, &d)
             && best.as_ref().is_none_or(|(b, _)| g > *b)
         {
             best = Some((g, d));
@@ -86,18 +87,18 @@ pub fn grew_most(root: &Path) -> Option<PathBuf> {
 
 /// The runner folder's filesystem is below the stop floor `S` ([`stop_floor`]), as PROBE reads it (a test build's facts
 /// file included).
-pub fn below_floor(probe: &Probe) -> io::Result<bool> {
+pub fn below_floor(b: &saman::Blocking, probe: &Probe) -> io::Result<bool> {
     const GB: u64 = 1_000_000_000;
-    let d = probe.disk_seen()?;
-    let floor = stop_floor(&probe.folder, d.size_gb.saturating_mul(GB));
+    let d = probe.disk_seen(b)?;
+    let floor = stop_floor(b, &probe.folder, d.size_gb.saturating_mul(GB));
     Ok(d.free_gb.saturating_mul(GB) < floor)
 }
 
 /// The stop floor `S` of the runner folder ROOT on a disk of TOTAL bytes: the register's policy (the hub's), else the
 /// built-in one for that disk.
-pub fn stop_floor(root: &Path, total: u64) -> u64 {
+pub fn stop_floor(b: &saman::Blocking, root: &Path, total: u64) -> u64 {
     let profile = forseti::Profile::Dedicated;
-    match crate::sync::register::Register::open(root) {
+    match crate::sync::register::Register::open(b, root) {
         Ok(reg) => reg.policy_or_builtin(total, profile).stop_floor,
         Err(_) => {
             forseti::disk::policy::resolve(total, profile, &Default::default(), Default::default())
@@ -120,13 +121,13 @@ pub fn check(
         return false;
     }
     // over its own cap the job is stopped whatever the disk's free space; below the floor, the one that grew most
-    let reason = if over_cap(dir) {
+    let reason = if over_cap(b, dir) {
         format!("infra: {}: over the job's disk_gib", infra::DISK)
     } else {
-        if !below_floor(probe).unwrap_or(false) {
+        if !below_floor(b, probe).unwrap_or(false) {
             return false;
         }
-        let Some(most) = grew_most(root) else {
+        let Some(most) = grew_most(b, root) else {
             return false;
         };
         if fs::canonicalize(&most).ok() != fs::canonicalize(dir).ok() {
@@ -135,7 +136,7 @@ pub fn check(
         format!("infra: {}", infra::DISK)
     };
     // the job is going down either way: a reason or a kill that did not take is only worth a line
-    if let Err(e) = jobexec::kill_reason(dir, &reason) {
+    if let Err(e) = jobexec::kill_reason(b, dir, &reason) {
         tracing::warn!(error = %e, "the disk watch could not record its reason");
     }
     if let Some(name) = container
@@ -155,22 +156,30 @@ pub fn check(
 #[cfg(target_os = "linux")]
 /// Starts the watch of the job in DIR under the runner folder ROOT: its start size recorded now, a reading every
 /// [`EVERY`].
-pub fn watch(root: PathBuf, dir: PathBuf, container: Option<String>) {
+pub fn watch(b2: &saman::Blocking, root: PathBuf, dir: PathBuf, container: Option<String>) {
     if let Err(e) = eitri::replace_file(
+        b2,
         std::path::Path::new(&dir.join(DISK_START)),
         AsRef::<[u8]>::as_ref(&size(&dir).to_string()),
     ) {
         tracing::warn!(error = %e, "the disk watch could not record its start size");
     }
     let watch = saman::spawn_thread("sleipnir-disk-watch", move |b| {
-        let Ok(probe) = Probe::system("", "", "drgnx-runner", &root, forseti::Profile::Dedicated)
-        else {
+        let Ok(probe) = Probe::system(
+            b,
+            "",
+            "",
+            "drgnx-runner",
+            &root,
+            forseti::Profile::Dedicated,
+        ) else {
             return;
         };
         loop {
             stund::sleep_blocking(EVERY);
             if check(b, &probe, &root, &dir, container.as_deref()) {
                 crate::helper::say(
+                    b,
                     &dir,
                     "below the disk floor, this job grew most: stopped (infra: disk)",
                 );
@@ -190,95 +199,124 @@ mod tests {
     /// record don't count.
     #[test]
     fn the_job_that_grew_most_is_picked() {
-        let t = tempfile::tempdir().unwrap();
-        let jobs = t.path().join("jobs");
-        let mk = |n: &str, start: Option<u64>, add: usize| {
-            let d = jobs.join(n);
-            fs::create_dir_all(d.join("target")).unwrap();
-            eitri::replace_file(
-                std::path::Path::new(&d.join("target/out")),
-                AsRef::<[u8]>::as_ref(&vec![1u8; add]),
-            )
-            .unwrap();
-            if let Some(s) = start {
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let jobs = t.path().join("jobs");
+            let mk = |n: &str, start: Option<u64>, add: usize| {
+                let d = jobs.join(n);
+                fs::create_dir_all(d.join("target")).unwrap();
                 eitri::replace_file(
-                    std::path::Path::new(&d.join(DISK_START)),
-                    AsRef::<[u8]>::as_ref(&s.to_string()),
+                    b2,
+                    std::path::Path::new(&d.join("target/out")),
+                    AsRef::<[u8]>::as_ref(&vec![1u8; add]),
                 )
                 .unwrap();
-            }
-            d
-        };
-        let a = mk("a1.1", Some(0), 1000);
-        let b = mk("b2.1", Some(0), 5000);
-        mk("c3.1", None, 90_000);
-        let ended = mk("d4.1", Some(0), 80_000);
-        eitri::replace_file(std::path::Path::new(&ended.join(RESULT)), "{}".as_bytes()).unwrap();
-        // b's start record counts against it; the record itself is in its size
-        assert_eq!(growth(&a), Some(1000 + 1));
-        assert_eq!(grew_most(t.path()), Some(b.clone()));
-        eitri::replace_file(std::path::Path::new(&b.join(DISK_START)), "4000".as_bytes()).unwrap();
-        assert_eq!(grew_most(t.path()), Some(b));
-        eitri::replace_file(
-            std::path::Path::new(&jobs.join("b2.1").join(DISK_START)),
-            "4999".as_bytes(),
-        )
+                if let Some(s) = start {
+                    eitri::replace_file(
+                        b2,
+                        std::path::Path::new(&d.join(DISK_START)),
+                        AsRef::<[u8]>::as_ref(&s.to_string()),
+                    )
+                    .unwrap();
+                }
+                d
+            };
+            let a = mk("a1.1", Some(0), 1000);
+            let b = mk("b2.1", Some(0), 5000);
+            mk("c3.1", None, 90_000);
+            let ended = mk("d4.1", Some(0), 80_000);
+            eitri::replace_file(
+                b2,
+                std::path::Path::new(&ended.join(RESULT)),
+                "{}".as_bytes(),
+            )
+            .unwrap();
+            // b's start record counts against it; the record itself is in its size
+            assert_eq!(growth(b2, &a), Some(1000 + 1));
+            assert_eq!(grew_most(b2, t.path()), Some(b.clone()));
+            eitri::replace_file(
+                b2,
+                std::path::Path::new(&b.join(DISK_START)),
+                "4000".as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(grew_most(b2, t.path()), Some(b));
+            eitri::replace_file(
+                b2,
+                std::path::Path::new(&jobs.join("b2.1").join(DISK_START)),
+                "4999".as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(grew_most(b2, t.path()), Some(a));
+        })
         .unwrap();
-        assert_eq!(grew_most(t.path()), Some(a));
     }
 
     /// [D] (a stage's own tree layer is under its attempt folder) an attempt grown past its `disk_gib` is over its cap;
     /// one under it, or with no cap, is not
     #[test]
     fn an_attempt_past_its_disk_gib_is_over_its_cap() {
-        let t = tempfile::tempdir().unwrap();
-        let d = t.path().join("a1.1");
-        fs::create_dir_all(d.join("tree.upper")).unwrap();
-        eitri::replace_file(std::path::Path::new(&d.join(DISK_START)), "0".as_bytes()).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&d.join("tree.upper/big")),
-            AsRef::<[u8]>::as_ref(&vec![1u8; 4096]),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let d = t.path().join("a1.1");
+            fs::create_dir_all(d.join("tree.upper")).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&d.join(DISK_START)), "0".as_bytes())
+                .unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&d.join("tree.upper/big")),
+                AsRef::<[u8]>::as_ref(&vec![1u8; 4096]),
+            )
+            .unwrap();
+            assert!(!over_cap(b, &d), "no cap");
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&d.join(crate::linux::overlay::DISK_CAP)),
+                "100000".as_bytes(),
+            )
+            .unwrap();
+            assert!(!over_cap(b, &d), "under its cap");
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&d.join(crate::linux::overlay::DISK_CAP)),
+                "1000".as_bytes(),
+            )
+            .unwrap();
+            assert!(over_cap(b, &d), "past its cap");
+        })
         .unwrap();
-        assert!(!over_cap(&d), "no cap");
-        eitri::replace_file(
-            std::path::Path::new(&d.join(crate::linux::overlay::DISK_CAP)),
-            "100000".as_bytes(),
-        )
-        .unwrap();
-        assert!(!over_cap(&d), "under its cap");
-        eitri::replace_file(
-            std::path::Path::new(&d.join(crate::linux::overlay::DISK_CAP)),
-            "1000".as_bytes(),
-        )
-        .unwrap();
-        assert!(over_cap(&d), "past its cap");
     }
 
     /// [D] tmpfs root (runner disk spec §5.2): the watch's stop floor is the policy's `S`: the hub's when the register
     /// holds one, else the built-in one for the disk (2 % of a 500 GB disk: 10 GB)
     #[test]
     fn the_stop_watch_reads_s_from_the_policy() {
-        const GB: u64 = 1_000_000_000;
-        let t = tempfile::tempdir().unwrap();
-        let builtin = |total| {
-            forseti::disk::policy::resolve(
-                total,
-                forseti::Profile::Dedicated,
-                &Default::default(),
-                Default::default(),
-            )
-            .0
-        };
-        assert_eq!(stop_floor(t.path(), 500 * GB), 10 * GB);
-        assert_eq!(stop_floor(t.path(), 500 * GB), builtin(500 * GB).stop_floor);
-        let mut reg = crate::sync::register::Register::open(t.path()).unwrap();
-        let hubs = forseti::disk::policy::DiskPolicy {
-            stop_floor: 33 * GB,
-            ..builtin(500 * GB)
-        };
-        reg.set_policy(&hubs).unwrap();
-        assert_eq!(stop_floor(t.path(), 500 * GB), 33 * GB);
+        saman::entry(|b| {
+            const GB: u64 = 1_000_000_000;
+            let t = tempfile::tempdir().unwrap();
+            let builtin = |total| {
+                forseti::disk::policy::resolve(
+                    total,
+                    forseti::Profile::Dedicated,
+                    &Default::default(),
+                    Default::default(),
+                )
+                .0
+            };
+            assert_eq!(stop_floor(b, t.path(), 500 * GB), 10 * GB);
+            assert_eq!(
+                stop_floor(b, t.path(), 500 * GB),
+                builtin(500 * GB).stop_floor
+            );
+            let mut reg = crate::sync::register::Register::open(b, t.path()).unwrap();
+            let hubs = forseti::disk::policy::DiskPolicy {
+                stop_floor: 33 * GB,
+                ..builtin(500 * GB)
+            };
+            reg.set_policy(&hubs).unwrap();
+            assert_eq!(stop_floor(b, t.path(), 500 * GB), 33 * GB);
+        })
+        .unwrap();
     }
 
     /// [D] §4.8: below the stop floor (20 GB free; the runner folder's facts file sets the disk) the job that grew most
@@ -303,9 +341,10 @@ mod tests {
             let mk = |n: &str, add: usize| {
                 let d = root.join("jobs").join(n);
                 fs::create_dir_all(&d).unwrap();
-                eitri::replace_file(std::path::Path::new(&d.join(DISK_START)), "0".as_bytes())
+                eitri::replace_file(b, std::path::Path::new(&d.join(DISK_START)), "0".as_bytes())
                     .unwrap();
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&d.join("out")),
                     AsRef::<[u8]>::as_ref(&vec![1u8; add]),
                 )
@@ -316,6 +355,7 @@ mod tests {
             let big = mk("b2.1", 9000);
             let free = |gb: u64| {
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&root.join(crate::linux::probe::TEST_MACHINE)),
                     format!(r#"{{"disk_free_gb": {gb}, "disk_total_gb": 1000}}"#).as_bytes(),
                 )
@@ -331,6 +371,7 @@ mod tests {
             );
             assert!(check(b, &probe, root, &big, None));
             let reason = eitri::read_string(
+                b,
                 std::path::Path::new(&big.join(KILL_REASON)),
                 eitri::SMALL_FILE,
             )

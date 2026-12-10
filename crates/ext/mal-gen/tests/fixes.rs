@@ -63,36 +63,42 @@ fn the_real_api_generates_rust_that_parses() {
 // 1. u64 and s64 refuse values above 2^53 and fractions
 #[test]
 fn integers_are_checked_whole_and_within_two_to_the_53() {
-    let out = must(BASIC);
-    parses(&out);
-    // every integer parameter goes through the checked decoder, 64-bit ones cut at 2^53
-    assert!(out.rust.contains("rt::dec_int("), "{}", out.rust);
-    assert!(out.rust.contains("9007199254740992.0"), "{}", out.rust);
-    assert!(out.rust.contains("-9007199254740992.0"), "{}", out.rust);
-    // and a 64-bit result goes out through the checked encoder
-    assert!(out.rust.contains("rt::enc_u64("), "{}", out.rust);
-    assert!(
-        !out.rust.contains("FromLua"),
-        "no bare mlua integer conversion"
-    );
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        parses(&out);
+        // every integer parameter goes through the checked decoder, 64-bit ones cut at 2^53
+        assert!(out.rust.contains("rt::dec_int("), "{}", out.rust);
+        assert!(out.rust.contains("9007199254740992.0"), "{}", out.rust);
+        assert!(out.rust.contains("-9007199254740992.0"), "{}", out.rust);
+        // and a 64-bit result goes out through the checked encoder
+        assert!(out.rust.contains("rt::enc_u64("), "{}", out.rust);
+        assert!(
+            !out.rust.contains("FromLua"),
+            "no bare mlua integer conversion"
+        );
+    })
+    .unwrap();
 }
 
 // 2. the bound tables are read-only to scripts
 #[test]
 fn every_table_is_made_read_only() {
-    let out = must(BASIC);
-    // the interface table, the package table and the global
-    assert!(
-        out.rust.matches("set_readonly(true)").count() >= 3,
-        "{}",
-        out.rust
-    );
-    let interface_table = out
-        .rust
-        .find("__t.set_readonly(true)")
-        .expect("the interface table");
-    let first_set = out.rust.find("__t.set(\"f\"").expect("the function is set");
-    assert!(first_set < interface_table, "set, then freeze");
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        // the interface table, the package table and the global
+        assert!(
+            out.rust.matches("set_readonly(true)").count() >= 3,
+            "{}",
+            out.rust
+        );
+        let interface_table = out
+            .rust
+            .find("__t.set_readonly(true)")
+            .expect("the interface table");
+        let first_set = out.rust.find("__t.set(\"f\"").expect("the function is set");
+        assert!(first_set < interface_table, "set, then freeze");
+    })
+    .unwrap();
 }
 
 // 3. every type is checked in every position, and the generator refuses with the WIT name
@@ -161,9 +167,11 @@ fn unsupported_types_are_refused_with_the_wit_name() {
 
 #[test]
 fn supported_shapes_in_every_position_generate() {
-    // an enum as a parameter and as a bare result, a type alias, floats, a result with a string ok
-    let out = must(
-        "package acme:thing@1.0.0;
+    saman::entry(|b| {
+        // an enum as a parameter and as a bare result, a type alias, floats, a result with a string ok
+        let out = must(
+            b,
+            "package acme:thing@1.0.0;
 interface i {
   enum k { a, b }
   type text = string;
@@ -173,46 +181,55 @@ interface i {
 }
 world w { import i; }
 ",
-    );
-    parses(&out);
+        );
+        parses(&out);
+    })
+    .unwrap();
 }
 
 // 4. no `lock().unwrap()`: no poisoning, no re-entry deadlock
 #[test]
 fn the_api_lock_is_never_unwrapped_or_blocked_on() {
-    let out = must(BASIC);
-    assert!(!out.rust.contains("unwrap()"), "{}", out.rust);
-    assert!(!out.rust.contains(".lock()"), "{}", out.rust);
-    assert!(out.rust.contains("try_lock()"));
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        assert!(!out.rust.contains("unwrap()"), "{}", out.rust);
+        assert!(!out.rust.contains(".lock()"), "{}", out.rust);
+        assert!(out.rust.contains("try_lock()"));
+    })
+    .unwrap();
 }
 
 // 5. host names are passed in
 #[test]
 fn host_names_come_from_the_options() {
-    let out = must(BASIC);
-    for want in [
-        "crate::g::",
-        "crate::b::",
-        "crate::S<A>",
-        "__s.field",
-        "\"script\"",
-    ] {
-        assert!(out.rust.contains(want), "`{want}` missing:\n{}", out.rust);
-    }
-    for hardcoded in [
-        "crate::wasm",
-        "crate::model",
-        "crate::generated",
-        "\"drgnx\"",
-    ] {
-        assert!(!out.rust.contains(hardcoded), "`{hardcoded}` is hard-coded");
-    }
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        for want in [
+            "crate::g::",
+            "crate::b::",
+            "crate::S<A>",
+            "__s.field",
+            "\"script\"",
+        ] {
+            assert!(out.rust.contains(want), "`{want}` missing:\n{}", out.rust);
+        }
+        for hardcoded in [
+            "crate::wasm",
+            "crate::model",
+            "crate::generated",
+            "\"drgnx\"",
+        ] {
+            assert!(!out.rust.contains(hardcoded), "`{hardcoded}` is hard-coded");
+        }
+    })
+    .unwrap();
 }
 
 // 6. names are namespaced and escaped
 #[test]
 fn names_are_namespaced_and_escaped() {
-    let out = must(
+    saman::entry(|b| {
+    let out = must(b,
         "package acme:thing@1.0.0;
 interface one {
   enum error-kind { a }
@@ -238,6 +255,7 @@ world w { import one; import two; }
     // and a WIT parameter named like a generated local cannot shadow it: the generated locals start with `__`
     assert!(out.rust.contains("api: String"));
     assert!(out.rust.contains("let __api"));
+}).unwrap();
 }
 
 #[test]
@@ -256,51 +274,61 @@ fn a_name_that_cannot_be_rust_is_refused() {
 // 7. the WIT package version is kept in names
 #[test]
 fn the_package_version_is_in_the_names() {
-    let out = must(BASIC);
-    assert!(out.rust.contains("acme_thing_v1_2_3"), "{}", out.rust);
-    assert!(
-        out.rust.contains("\"thing_v1_2_3\""),
-        "the Luau table key: {}",
-        out.rust
-    );
-    assert!(
-        out.rust
-            .contains("pub const API_VERSION: &str = \"1.2.3\";"),
-        "{}",
-        out.rust
-    );
-    assert!(out.rust.contains("\"api_version\""), "{}", out.rust);
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        assert!(out.rust.contains("acme_thing_v1_2_3"), "{}", out.rust);
+        assert!(
+            out.rust.contains("\"thing_v1_2_3\""),
+            "the Luau table key: {}",
+            out.rust
+        );
+        assert!(
+            out.rust
+                .contains("pub const API_VERSION: &str = \"1.2.3\";"),
+            "{}",
+            out.rust
+        );
+        assert!(out.rust.contains("\"api_version\""), "{}", out.rust);
+    })
+    .unwrap();
 }
 
 // 8. one Luau error contract
 #[test]
 fn a_script_result_is_checked_against_the_contract() {
-    let out = must(BASIC);
-    // the export caller refuses `true, kind`, a lone nil, and an unknown kind
-    assert!(out.rust.contains("rt::contract("), "{}", out.rust);
-    // and the failure is decoded as the error type, which refuses an unknown kind
-    assert!(out.rust.contains("not one of"), "{}", out.rust);
-    assert!(out.rust.contains("__v.len() != 1"), "{}", out.rust);
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        // the export caller refuses `true, kind`, a lone nil, and an unknown kind
+        assert!(out.rust.contains("rt::contract("), "{}", out.rust);
+        // and the failure is decoded as the error type, which refuses an unknown kind
+        assert!(out.rust.contains("not one of"), "{}", out.rust);
+        assert!(out.rust.contains("__v.len() != 1"), "{}", out.rust);
+    })
+    .unwrap();
 }
 
 #[test]
 fn no_function_is_skipped() {
-    let out = must(BASIC);
-    assert_eq!(out.bound, ["i.f", "i.g"]);
-    assert_eq!(out.exports, ["e.run"]);
-    for f in &out.bound {
-        let (_, name) = f.split_once('.').expect("interface.function");
-        assert!(
-            out.rust.contains(&format!("__t.set(\"{name}\"")),
-            "{f} has no Luau binding"
-        );
-    }
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        assert_eq!(out.bound, ["i.f", "i.g"]);
+        assert_eq!(out.exports, ["e.run"]);
+        for f in &out.bound {
+            let (_, name) = f.split_once('.').expect("interface.function");
+            assert!(
+                out.rust.contains(&format!("__t.set(\"{name}\"")),
+                "{f} has no Luau binding"
+            );
+        }
+    })
+    .unwrap();
 }
 
 // the caller reaches every API method, from both hosts
 #[test]
 fn every_api_method_gets_the_caller() {
-    let out = must(BASIC);
+    saman::entry(|b| {
+    let out = must(b, BASIC);
     // the trait: each method takes `&C` first
     assert_eq!(
         out.rust
@@ -333,21 +361,27 @@ fn every_api_method_gets_the_caller() {
         "{}",
         out.rust
     );
+}).unwrap();
 }
 
 // a poisoned lock fails the extension: nothing recovers it
 #[test]
 fn a_poisoned_lock_is_never_recovered() {
-    let out = must(BASIC);
-    assert!(!out.rust.contains("into_inner"), "{}", out.rust);
-    assert!(out.rust.contains("Poisoned(_)"), "{}", out.rust);
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        assert!(!out.rust.contains("into_inner"), "{}", out.rust);
+        assert!(out.rust.contains("Poisoned(_)"), "{}", out.rust);
+    })
+    .unwrap();
 }
 
 // lists: scalars, strings and enums, as parameters, results and record fields
 #[test]
 fn lists_are_supported_in_the_hosts_functions_and_checked_against_the_limit() {
-    let out = must(
-        "package acme:thing@1.0.0;
+    saman::entry(|b| {
+        let out = must(
+            b,
+            "package acme:thing@1.0.0;
 interface i {
   enum k { a, b }
   record bag { names: list<string>, sizes: list<u32>, n: u8 }
@@ -356,27 +390,31 @@ interface i {
 }
 world w { import i; }
 ",
-    );
-    parses(&out);
-    for want in [
-        "Vec<String>",
-        "Vec<u64>",
-        "rt::dec_list(",
-        "rt::check_len(",
-        "rt::len_ok(",
-        "max_list: usize",
-        ", pub usize, pub std::sync::Arc<",
-        "__lt.set(",
-    ] {
-        assert!(out.rust.contains(want), "`{want}` missing:\n{}", out.rust);
-    }
+        );
+        parses(&out);
+        for want in [
+            "Vec<String>",
+            "Vec<u64>",
+            "rt::dec_list(",
+            "rt::check_len(",
+            "rt::len_ok(",
+            "max_list: usize",
+            ", pub usize, pub std::sync::Arc<",
+            "__lt.set(",
+        ] {
+            assert!(out.rust.contains(want), "`{want}` missing:\n{}", out.rust);
+        }
+    })
+    .unwrap();
 }
 
 // a list of records, in every host
 #[test]
 fn a_list_of_records_is_supported() {
-    let out = must(
-        "package acme:thing@1.0.0;
+    saman::entry(|b| {
+        let out = must(
+            b,
+            "package acme:thing@1.0.0;
 interface i {
   enum kind { a, b }
   record item { name: string, kind: kind, on: bool }
@@ -385,16 +423,18 @@ interface i {
 }
 world w { import i; }
 ",
-    );
-    parses(&out);
-    for want in [
-        "::i::Item>",
-        "into_iter().map(Into::into).collect()",
-        "rt::dec_list(",
-        "__rt.set(",
-    ] {
-        assert!(out.rust.contains(want), "`{want}` missing:\n{}", out.rust);
-    }
+        );
+        parses(&out);
+        for want in [
+            "::i::Item>",
+            "into_iter().map(Into::into).collect()",
+            "rt::dec_list(",
+            "__rt.set(",
+        ] {
+            assert!(out.rust.contains(want), "`{want}` missing:\n{}", out.rust);
+        }
+    })
+    .unwrap();
 }
 
 // Wave 7: records in records, lists of records that hold lists, lists in exported functions
@@ -418,58 +458,68 @@ world w { import i; export e; }
 
 #[test]
 fn a_record_in_a_record_and_lists_in_records_in_lists_generate() {
-    let out = must(NESTED);
-    parses(&out);
-    // the inner records are structs of their own, converted field by field
-    for want in [
-        "pub struct Span",
-        "pub start: crate::g::acme_thing_v1_0_0::i::Point",
-        "pub at: crate::g::acme_thing_v1_0_0::i::Span",
-        "pub rows: Vec<crate::g::acme_thing_v1_0_0::i::Row>",
-        // a list inside a list's record is checked when the guest sends it: the outer length, then each row's tags
-        "for __x in t.rows.iter()",
-        "__x.tags.len()",
-    ] {
-        assert!(out.rust.contains(want), "`{want}` missing:\n{}", out.rust);
-    }
+    saman::entry(|b| {
+        let out = must(b, NESTED);
+        parses(&out);
+        // the inner records are structs of their own, converted field by field
+        for want in [
+            "pub struct Span",
+            "pub start: crate::g::acme_thing_v1_0_0::i::Point",
+            "pub at: crate::g::acme_thing_v1_0_0::i::Span",
+            "pub rows: Vec<crate::g::acme_thing_v1_0_0::i::Row>",
+            // a list inside a list's record is checked when the guest sends it: the outer length, then each row's tags
+            "for __x in t.rows.iter()",
+            "__x.tags.len()",
+        ] {
+            assert!(out.rust.contains(want), "`{want}` missing:\n{}", out.rust);
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_list_in_an_exported_function_takes_the_limit_and_checks_what_comes_back() {
-    let out = must(NESTED);
-    parses(&out);
-    // the exported functions with lists take the limit as a parameter, in both hosts
-    assert!(
-        out.rust
-            .contains("pub fn luau_rows(__lua: &mlua::Lua, __ext: &mlua::Table, __max: usize"),
-        "{}",
-        out.rust
-    );
-    assert!(out.rust.contains("pub fn wasm_tags("), "{}", out.rust);
-    assert!(out.rust.contains("__max: usize"), "{}", out.rust);
-    // what a guest returns is checked before it is used
-    assert!(
-        out.rust.contains("rt::len_ok(__r.len(), __max"),
-        "{}",
-        out.rust
-    );
-    assert!(out.rust.contains("if let Ok(__v) = &__r"), "{}", out.rust);
-    // an exported function with no list does not take it
-    let plain = must(BASIC);
-    assert!(!plain.rust.contains("__max: usize, "), "{}", plain.rust);
+    saman::entry(|b| {
+        let out = must(b, NESTED);
+        parses(&out);
+        // the exported functions with lists take the limit as a parameter, in both hosts
+        assert!(
+            out.rust
+                .contains("pub fn luau_rows(__lua: &mlua::Lua, __ext: &mlua::Table, __max: usize"),
+            "{}",
+            out.rust
+        );
+        assert!(out.rust.contains("pub fn wasm_tags("), "{}", out.rust);
+        assert!(out.rust.contains("__max: usize"), "{}", out.rust);
+        // what a guest returns is checked before it is used
+        assert!(
+            out.rust.contains("rt::len_ok(__r.len(), __max"),
+            "{}",
+            out.rust
+        );
+        assert!(out.rust.contains("if let Ok(__v) = &__r"), "{}", out.rust);
+        // an exported function with no list does not take it
+        let plain = must(b, BASIC);
+        assert!(!plain.rust.contains("__max: usize, "), "{}", plain.rust);
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_enum_in_a_list_from_another_interface_is_declared_where_it_is_owned() {
-    let out = must(
-        "package acme:thing@1.0.0;
+    saman::entry(|b| {
+        let out = must(
+            b,
+            "package acme:thing@1.0.0;
 interface a { enum k { x, y } }
 interface b { use a.{k}; f: func(x: list<k>); }
 world w { import b; }
 ",
-    );
-    parses(&out);
-    assert!(out.rust.contains("pub enum K"), "{}", out.rust);
+        );
+        parses(&out);
+        assert!(out.rust.contains("pub enum K"), "{}", out.rust);
+    })
+    .unwrap();
 }
 
 // resource types: a constructor and methods; the handle is held by the host, never passed by value
@@ -491,7 +541,8 @@ world w { import i; }
 
 #[test]
 fn a_resource_generates_its_api_its_userdata_and_its_host_impls() {
-    let out = must(RESOURCE);
+    saman::entry(|b| {
+    let out = must(b, RESOURCE);
     parses(&out);
     for want in [
         // the editor's side: a constructor that returns its rep, methods that get it, and the notice of a drop
@@ -530,27 +581,31 @@ fn a_resource_generates_its_api_its_userdata_and_its_host_impls() {
         out.bound
     );
     // a list given to a method is checked against the limit in both hosts
-    let lists = must(&RESOURCE.replace("len: func() -> u32;", "put: func(xs: list<u8>);"));
+    let lists = must(b, &RESOURCE.replace("len: func() -> u32;", "put: func(xs: list<u8>);"));
     parses(&lists);
     assert!(
         lists.rust.contains("rt::len_ok(xs.len(), self.2"),
         "{}",
         lists.rust
     );
+}).unwrap();
 }
 
 #[test]
 fn a_world_without_resources_generates_no_handle_code_but_the_table() {
-    let out = must(BASIC);
-    parses(&out);
-    assert!(!out.rust.contains("mlua::UserData"), "{}", out.rust);
-    assert!(!out.rust.contains("AllApi"), "{}", out.rust);
-    // the table is what every host keeps, so the unload is always there
-    assert!(
-        out.rust.contains("pub fn drain_handles<A: Api>("),
-        "{}",
-        out.rust
-    );
+    saman::entry(|b| {
+        let out = must(b, BASIC);
+        parses(&out);
+        assert!(!out.rust.contains("mlua::UserData"), "{}", out.rust);
+        assert!(!out.rust.contains("AllApi"), "{}", out.rust);
+        // the table is what every host keeps, so the unload is always there
+        assert!(
+            out.rust.contains("pub fn drain_handles<A: Api>("),
+            "{}",
+            out.rust
+        );
+    })
+    .unwrap();
 }
 
 #[test]

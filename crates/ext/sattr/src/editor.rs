@@ -275,6 +275,7 @@ impl Editor {
     /// asked for it) and writes the choice to the user's own level, never to the extension. The notice goes when it is done.
     pub fn run_notice_action(
         &mut self,
+        b: &saman::Blocking,
         notice: tidindi::NoticeId,
         action: &str,
         chords: &dyn ChordPrompt,
@@ -288,7 +289,7 @@ impl Editor {
         let Some(to) = chords.chord(&command) else {
             return Ok(());
         };
-        self.keymap.rebind_by_user(&command, &from, &to)?;
+        self.keymap.rebind_by_user(b, &command, &from, &to)?;
         self.rebinds.remove(&notice.0);
         self.notices.dismiss(notice)
     }

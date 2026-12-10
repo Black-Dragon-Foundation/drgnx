@@ -35,15 +35,15 @@ pub struct Scene {
 }
 
 /// Writes the file (SIZE bytes), EVENTS events of history, the save (a `File` checkpoint), and 127 events since.
-pub fn prepare(dir: &Path, size: usize, events: u64) -> villa::Result<Scene> {
+pub fn prepare(b: &saman::Blocking, dir: &Path, size: usize, events: u64) -> villa::Result<Scene> {
     let file = dir.join("doc.txt");
-    let mut f = eitri::create_exclusive(&file, 0o600)?;
+    let mut f = eitri::create_exclusive(b, &file, 0o600)?;
     let line = "a line of the saved document, with some text in it to read\n".repeat(1 << 10);
     for _ in 0..size / line.len() {
         f.write_all(line.as_bytes())?;
     }
     drop(f);
-    let seg = Segment::open(dir, "s.seg")?;
+    let seg = Segment::open(b, dir, "s.seg")?;
     let mut idx: HashMap<DocId, DocIndex> = HashMap::new();
     let mut seq = 0;
     for _ in 0..events {
@@ -71,17 +71,22 @@ pub fn prepare(dir: &Path, size: usize, events: u64) -> villa::Result<Scene> {
 
 /// One rep: seconds to open plain and through the log, the order alternating with REP. NOW is the caller's clock in
 /// seconds (a timing test or a bench; this file reads no clock).
-pub fn rep(s: &Scene, rep: usize, now: &dyn Fn() -> f64) -> villa::Result<(f64, f64)> {
+pub fn rep(
+    b2: &saman::Blocking,
+    s: &Scene,
+    rep: usize,
+    now: &dyn Fn() -> f64,
+) -> villa::Result<(f64, f64)> {
     let plain = || -> villa::Result<f64> {
         let t = now();
-        let b = vefr::Buffer::open_mapped(&s.file)?;
+        let b = vefr::Buffer::open_mapped(b2, &s.file)?;
         let took = now() - t;
         drop(b);
         Ok(took)
     };
     let logged = || -> villa::Result<f64> {
         let t = now();
-        let o = open_document(&s.seg, &s.idx, DOC)?;
+        let o = open_document(b2, &s.seg, &s.idx, DOC)?;
         let took = now() - t;
         drop(o);
         Ok(took)

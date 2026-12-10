@@ -68,6 +68,7 @@ fn as_browser(b: &saman::Blocking, a: &[String]) -> villa::Result<()> {
         MODE,
         "browser.pid",
         eitri::replace_file(
+            b,
             &dir.join("browser.pid"),
             std::process::id().to_string().as_bytes(),
         ),
@@ -87,7 +88,11 @@ fn as_browser(b: &saman::Blocking, a: &[String]) -> villa::Result<()> {
         // SAFETY: getppid has no failure mode.
         run_probes(b, &a[1..], &mut out, Some(unsafe { libc::getppid() }))?;
     }
-    step(MODE, "lines", eitri::replace_file(&dir.join("lines"), &out))
+    step(
+        MODE,
+        "lines",
+        eitri::replace_file(b, &dir.join("lines"), &out),
+    )
 }
 
 /// `--stand-in DIR ABSTRACT PORT [PROBES]`: the agent of a browser-layer row. It holds what a browser must not
@@ -106,7 +111,7 @@ fn stand_in(b: &saman::Blocking, a: &[String]) -> villa::Result<()> {
     step(
         MODE,
         "/tmp/agent-file",
-        eitri::replace_file(Path::new("/tmp/agent-file"), b"the agent's own file\n"),
+        eitri::replace_file(b, Path::new("/tmp/agent-file"), b"the agent's own file\n"),
     )?;
     let _abstract = step(MODE, "the abstract socket", listen_abstract(&a[1]))?;
     let _local = step(
@@ -121,10 +126,10 @@ fn stand_in(b: &saman::Blocking, a: &[String]) -> villa::Result<()> {
     let text = step(
         MODE,
         "browser.pid",
-        eitri::read_string(&dir.join("browser.pid"), READ_CAP),
+        eitri::read_string(b, &dir.join("browser.pid"), READ_CAP),
     )?;
     let pid: i32 = step(MODE, "browser.pid", text.trim().parse())?;
-    step(MODE, "go", eitri::replace_file(&dir.join("go"), b""))?;
+    step(MODE, "go", eitri::replace_file(b, &dir.join("go"), b""))?;
     let mut status = 0;
     // SAFETY: waitpid on the browser probe, this process's child (forked by the helper before it became this).
     let gone = wait_for(|| unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) } == pid);
@@ -134,7 +139,7 @@ fn stand_in(b: &saman::Blocking, a: &[String]) -> villa::Result<()> {
         return Err(Error::timeout(format!("{MODE}: the browser probe")));
     }
     // no lines file: the browser probe had none to say
-    if let Ok(lines) = eitri::read_file(&dir.join("lines"), READ_CAP) {
+    if let Ok(lines) = eitri::read_file(b, &dir.join("lines"), READ_CAP) {
         step(
             MODE,
             "stdout",

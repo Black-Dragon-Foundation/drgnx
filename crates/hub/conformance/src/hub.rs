@@ -381,7 +381,7 @@ impl Hub {
             uid: unsafe { libc::geteuid() },
         };
         let log = r.join(format!("{}-{}.log", spec.name, spec.index));
-        let out = eitri::open_append(&log, Some(0o644))
+        let out = eitri::open_append(b, &log, Some(0o644))
             .map_err(|e| format!("cannot make the hub's log: {e}"))?;
         let child = Command::new(spec.bin)
             .args([
@@ -755,7 +755,7 @@ impl Conn {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let copy = dir.join("connect-as");
         // run at once: copied through hlaup, never held open for writing by another thread's fork
-        hlaup::copy(&me, &copy)
+        hlaup::copy(b, &me, &copy)
             .map_err(|e| format!("cannot copy the harness for connect-as: {e}"))?;
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
@@ -1265,7 +1265,7 @@ mod tests {
             let root = Root::new().unwrap();
             root.base_env(b, vec![]);
             let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
-            let text = eitri::read_string(&file, eitri::SMALL_FILE)
+            let text = eitri::read_string(b, &file, eitri::SMALL_FILE)
                 .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             for k in ["mem_some10", "cpu_some10", "io_full10"] {

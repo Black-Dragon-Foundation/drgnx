@@ -45,6 +45,7 @@ fn need(
 /// One chunk of blob SHA at OFFSET of TOTAL bytes (0: the bytes are the whole blob), kept in ROOT's store: only whole
 /// and when its bytes hash to its name; a chunk that doesn't fit is dropped.
 fn put_blob(
+    b: &saman::Blocking,
     root: &Path,
     sha: &Sha256,
     offset: u64,
@@ -53,15 +54,15 @@ fn put_blob(
 ) -> crate::sync::Result<()> {
     let store = Store::open(root)?;
     if total == 0 || (offset == 0 && bytes.len() as u64 == total) {
-        return store.put(&sha.0, bytes);
+        return store.put(b, &sha.0, bytes);
     }
     let part = root
         .join("blobs")
         .join(format!(".{}.part", crate::sync::hex(&sha.0)));
     if offset == 0 {
-        eitri::replace_file(std::path::Path::new(&part), b"")?;
+        eitri::replace_file(b, std::path::Path::new(&part), b"")?;
     }
-    let mut f = eitri::open_append(std::path::Path::new(&part), None)?;
+    let mut f = eitri::open_append(b, std::path::Path::new(&part), None)?;
     let end = offset + bytes.len() as u64;
     if f.metadata()?.len() != offset || end > total {
         note("partial blob", fs::remove_file(&part));
@@ -74,7 +75,7 @@ fn put_blob(
     if end == total {
         let whole = fs::read(&part);
         note("partial blob", fs::remove_file(&part));
-        store.put(&sha.0, &whole?)?;
+        store.put(b, &sha.0, &whole?)?;
     }
     Ok(())
 }
@@ -101,7 +102,7 @@ fn bundle_chunk(
                 sha256: sha.0,
                 size: total,
             };
-            match Receiver::open(root, repo, want) {
+            match Receiver::open(b, root, repo, want) {
                 Ok(rx) => rx,
                 Err(e) => return failed(&e),
             }
@@ -220,7 +221,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::SYNC,
             "blob",
             Some(key),
-            move |_b| put_blob(&root, &sha, offset, total, &bytes).map_err(|e| e.to_string()),
+            move |b| put_blob(b, &root, &sha, offset, total, &bytes).map_err(|e| e.to_string()),
             move |_, _b, done| {
                 if let Err(e) = done.map_err(|e| e.to_string()).and_then(|k| k) {
                     annall::eline!("sleipnir serve: {job}'s blob: {e}");
@@ -361,7 +362,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::ATTEMPT,
             "setup-failed",
             Some(key.clone()),
-            move |_b| ctx.setup_failed(&dir, &meta, &why, infra::SETUP),
+            move |b| ctx.setup_failed(b, &dir, &meta, &why, infra::SETUP),
             move |s, _b, done| {
                 if let Err(e) = done {
                     annall::eline!("sleipnir serve: {}'s end: {e}", k.0);

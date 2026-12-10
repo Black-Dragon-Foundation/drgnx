@@ -97,8 +97,9 @@ pub const RESULT: &str = "result.json";
 
 impl ResultJson {
     /// Writes it into DIR by rename, so a reader never sees half of it.
-    pub fn write(&self, dir: &Path) -> io::Result<()> {
+    pub fn write(&self, b: &saman::Blocking, dir: &Path) -> io::Result<()> {
         eitri::replace_file(
+            b,
             std::path::Path::new(&dir.join(RESULT)),
             AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(self).map_err(io::Error::other)?),
         )
@@ -118,74 +119,77 @@ mod tests {
     /// [D] The keys a reader (the hub, jobq's store) relies on, and a round trip through the file.
     #[test]
     fn result_json_shape() {
-        let r = ResultJson {
-            verdict: Verdict::Infra("setup".into()),
-            step: None,
-            infra: Some("infra: setup".into()),
-            counts: Counts {
-                ran: 2,
-                passed: 1,
-                failed: 1,
-                skipped: 0,
-                crashed: 0,
-            },
-            rows: vec![RowResult {
-                name: "a::b".into(),
-                verdict: RowVerdict::Fail,
-                attempt: 1,
+        saman::entry(|b| {
+            let r = ResultJson {
+                verdict: Verdict::Infra("setup".into()),
+                step: None,
+                infra: Some("infra: setup".into()),
+                counts: Counts {
+                    ran: 2,
+                    passed: 1,
+                    failed: 1,
+                    skipped: 0,
+                    crashed: 0,
+                },
+                rows: vec![RowResult {
+                    name: "a::b".into(),
+                    verdict: RowVerdict::Fail,
+                    attempt: 1,
+                    machine: "desk".into(),
+                    excerpt: None,
+                }],
+                failing: vec!["a::b".into()],
                 machine: "desk".into(),
-                excerpt: None,
-            }],
-            failing: vec!["a::b".into()],
-            machine: "desk".into(),
-            grant: Grant {
-                cores: 2,
-                mem_cap_mib: 4096,
-                reserve_mib: 2048,
-            },
-            wall_s: 1.5,
-            cpu_s: 0.25,
-            mem_peak_mib: 300,
-            io_mib: 12,
-            mem_overshoot_mib: None,
-            peaks: vec![],
-            cache: None,
-            disturbed: false,
-            log: "/r/jobs/a.1/a.1.log".into(),
-        };
-        let v = serde_json::to_value(&r).unwrap();
-        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-        keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "counts",
-                "cpu_s",
-                "disturbed",
-                "failing",
-                "grant",
-                "infra",
-                "io_mib",
-                "log",
-                "machine",
-                "mem_peak_mib",
-                "rows",
-                "verdict",
-                "wall_s"
-            ]
-        );
-        let mut ck: Vec<&str> = v["counts"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        ck.sort();
-        assert_eq!(ck, ["crashed", "failed", "passed", "ran", "skipped"]);
-        assert_eq!(v["rows"][0]["verdict"], "fail");
-        let d = tempfile::tempdir().unwrap();
-        r.write(d.path()).unwrap();
-        assert_eq!(ResultJson::read(d.path()).unwrap(), r);
-        assert!(!d.path().join(".result.json.tmp").exists());
+                grant: Grant {
+                    cores: 2,
+                    mem_cap_mib: 4096,
+                    reserve_mib: 2048,
+                },
+                wall_s: 1.5,
+                cpu_s: 0.25,
+                mem_peak_mib: 300,
+                io_mib: 12,
+                mem_overshoot_mib: None,
+                peaks: vec![],
+                cache: None,
+                disturbed: false,
+                log: "/r/jobs/a.1/a.1.log".into(),
+            };
+            let v = serde_json::to_value(&r).unwrap();
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort();
+            assert_eq!(
+                keys,
+                [
+                    "counts",
+                    "cpu_s",
+                    "disturbed",
+                    "failing",
+                    "grant",
+                    "infra",
+                    "io_mib",
+                    "log",
+                    "machine",
+                    "mem_peak_mib",
+                    "rows",
+                    "verdict",
+                    "wall_s"
+                ]
+            );
+            let mut ck: Vec<&str> = v["counts"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            ck.sort();
+            assert_eq!(ck, ["crashed", "failed", "passed", "ran", "skipped"]);
+            assert_eq!(v["rows"][0]["verdict"], "fail");
+            let d = tempfile::tempdir().unwrap();
+            r.write(b, d.path()).unwrap();
+            assert_eq!(ResultJson::read(d.path()).unwrap(), r);
+            assert!(!d.path().join(".result.json.tmp").exists());
+        })
+        .unwrap();
     }
 }

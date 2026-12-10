@@ -161,8 +161,8 @@ pub fn stage(
 }
 
 /// Writes the tar stream of folder DIR into a new file AT (none is there).
-pub fn tar_into(dir: &Path, at: &Path) -> villa::Result<()> {
-    let mut f = eitri::open_append(at, Some(0o600))
+pub fn tar_into(b: &saman::Blocking, dir: &Path, at: &Path) -> villa::Result<()> {
+    let mut f = eitri::open_append(b, at, Some(0o600))
         .map_err(|e| villa::Error::io(format!("{}: {e}", at.display())))?;
     write_tar(dir, &mut f)?;
     f.sync_data()
@@ -215,43 +215,46 @@ mod tests {
     // runner folder, its size counted; it goes alone: the image artifact's item stays when the archive's goes
     #[test]
     fn the_staging_archive_is_its_own_item_and_goes_alone() {
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        let k = ArtifactKey("e".repeat(64));
-        let art = item_id(Variant::Gate, "p", &k);
-        reg.add(
-            DiskItem {
-                id: art.clone(),
-                kind: ItemKind::Artifact,
-                owner: "p".into(),
-                machine: String::new(),
-                bytes: 0,
-                last_used: 5,
-                created: 5,
-                name: None,
-                budget_bytes: None,
-                trust: JobTrust::PrivateKeys,
-            },
-            Path::new("artifacts/the-image"),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = ArtifactKey("e".repeat(64));
+            let art = item_id(Variant::Gate, "p", &k);
+            reg.add(
+                DiskItem {
+                    id: art.clone(),
+                    kind: ItemKind::Artifact,
+                    owner: "p".into(),
+                    machine: String::new(),
+                    bytes: 0,
+                    last_used: 5,
+                    created: 5,
+                    name: None,
+                    budget_bytes: None,
+                    trust: JobTrust::PrivateKeys,
+                },
+                Path::new("artifacts/the-image"),
+            )
+            .unwrap();
+            let save = |at: &Path| {
+                eitri::replace_file(b, at, vec![7u8; 1000].as_slice())
+                    .map_err(|e| villa::Error::io(format!("{e}")))
+            };
+            let s = stage_image(&mut reg, "p", Variant::Gate, &k, &save, 9).unwrap();
+            assert_eq!(s.id, staging_id(Variant::Gate, "p", &k));
+            assert_ne!(s.id, art);
+            assert_eq!(s.total, 1000);
+            assert!(s.path.starts_with(t.path().join(DIR)), "{:?}", s.path);
+            let (item, rel) = reg.get(&s.id).expect("the archive is an item");
+            assert_eq!(t.path().join(rel), s.path);
+            assert_eq!((item.kind, item.owner.as_str()), (ItemKind::Artifact, "p"));
+            reg.remove(&s.id).unwrap();
+            assert!(reg.get(&s.id).is_none());
+            assert!(
+                reg.get(&art).is_some(),
+                "the artifact went with its archive"
+            );
+        })
         .unwrap();
-        let save = |at: &Path| {
-            eitri::replace_file(at, vec![7u8; 1000].as_slice())
-                .map_err(|e| villa::Error::io(format!("{e}")))
-        };
-        let s = stage_image(&mut reg, "p", Variant::Gate, &k, &save, 9).unwrap();
-        assert_eq!(s.id, staging_id(Variant::Gate, "p", &k));
-        assert_ne!(s.id, art);
-        assert_eq!(s.total, 1000);
-        assert!(s.path.starts_with(t.path().join(DIR)), "{:?}", s.path);
-        let (item, rel) = reg.get(&s.id).expect("the archive is an item");
-        assert_eq!(t.path().join(rel), s.path);
-        assert_eq!((item.kind, item.owner.as_str()), (ItemKind::Artifact, "p"));
-        reg.remove(&s.id).unwrap();
-        assert!(reg.get(&s.id).is_none());
-        assert!(
-            reg.get(&art).is_some(),
-            "the artifact went with its archive"
-        );
     }
 }

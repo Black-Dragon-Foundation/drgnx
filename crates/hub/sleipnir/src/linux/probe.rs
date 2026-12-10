@@ -65,6 +65,7 @@ pub struct Probe {
 impl Probe {
     /// The real machine, for scheduler SCHEDULER with its slices under SLICE_ROOT and its jobs' disk at FOLDER.
     pub fn system(
+        b: &saman::Blocking,
         name: &str,
         scheduler: &str,
         slice_root: &str,
@@ -73,6 +74,7 @@ impl Probe {
     ) -> io::Result<Probe> {
         let uid = rustix::process::getuid().as_raw();
         let own = eitri::read_string(
+            b,
             std::path::Path::new(&format!("/proc/{}/cgroup", std::process::id())),
             eitri::SMALL_FILE,
         )
@@ -101,17 +103,22 @@ impl Probe {
     /// The machine at NOW, under LIMITS (which say whether the user's apps' pressure is read apart). What runs is the
     /// scheduler's to fill in (`running`, `last_start`, `features`); `others` holds the live reservations of the other
     /// schedulers: this boot, process alive.
-    pub fn machine(&self, now: u64, limits: &Limits) -> io::Result<MachineState> {
-        let mem = self.memory()?;
+    pub fn machine(
+        &self,
+        b: &saman::Blocking,
+        now: u64,
+        limits: &Limits,
+    ) -> io::Result<MachineState> {
+        let mem = self.memory(b)?;
         let disk = self.disk()?;
-        let boot_id = self.boot_id()?;
-        let some = |what: &str| self.pressure(what).map(|p| p.some.avg10);
+        let boot_id = self.boot_id(b)?;
+        let some = |what: &str| self.pressure(b, what).map(|p| p.some.avg10);
         let psi = Psi {
             mem_some10: some("memory")?,
             cpu_some10: some("cpu")?,
-            io_full10: self.pressure("io")?.full.map(|f| f.avg10).unwrap_or(0.0),
+            io_full10: self.pressure(b, "io")?.full.map(|f| f.avg10).unwrap_or(0.0),
             app_mem_some10: match limits.psi.app_mem_some10 {
-                Some(_) => self.app_pressure()?.map(|p| p.some.avg10),
+                Some(_) => self.app_pressure(b)?.map(|p| p.some.avg10),
                 None => None,
             },
         };
@@ -120,7 +127,7 @@ impl Probe {
             .read_others(&self.scheduler)
             .into_iter()
             .filter(|r| {
-                r.boot_id == boot_id && reserve::alive_in(&self.proc_root, r.pid, r.start_time)
+                r.boot_id == boot_id && reserve::alive_in(b, &self.proc_root, r.pid, r.start_time)
             })
             .collect();
         let m = MachineState {
@@ -135,7 +142,7 @@ impl Probe {
             disk_total_gb: disk.size_gb,
             disk_unused_gib: 0,
             disk_health: Default::default(),
-            on_ac: self.power().on_ac,
+            on_ac: self.power(b).on_ac,
             last_start: None,
             last_start_small: false,
             running: vec![],
@@ -145,13 +152,13 @@ impl Probe {
             island: None,
         };
         #[cfg(feature = "test-hooks")]
-        let m = self.test_machine(m)?;
+        let m = self.test_machine(b, m)?;
         Ok(m)
     }
 
     /// The runner folder's disk as [`Probe::machine`] sees it: [`Probe::disk`], or in a test build the
     /// [`TEST_MACHINE`] file's figures when there is one.
-    pub fn disk_seen(&self) -> io::Result<Disk> {
+    pub fn disk_seen(&self, b: &saman::Blocking) -> io::Result<Disk> {
         #[allow(unused_mut)]
         let mut d = self.disk()?;
         #[cfg(feature = "test-hooks")]
@@ -177,7 +184,7 @@ impl Probe {
                 others: vec![],
                 island: None,
             };
-            m = self.test_machine(m)?;
+            m = self.test_machine(b, m)?;
             d.free_gb = m.disk_free_gb;
             d.size_gb = m.disk_total_gb;
         }
@@ -189,7 +196,7 @@ impl Probe {
     /// pressure, disk, available memory and mains power. A file that can't be read as one is an error, never the
     /// host's figures.
     #[cfg(feature = "test-hooks")]
-    fn test_machine(&self, mut m: MachineState) -> io::Result<MachineState> {
+    fn test_machine(&self, b: &saman::Blocking, mut m: MachineState) -> io::Result<MachineState> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Facts {
@@ -200,7 +207,7 @@ impl Probe {
             on_ac: Option<bool>,
         }
         let path = self.folder.join(TEST_MACHINE);
-        let text = match eitri::read_string(std::path::Path::new(&path), eitri::SMALL_FILE) {
+        let text = match eitri::read_string(b, std::path::Path::new(&path), eitri::SMALL_FILE) {
             Ok(t) => t,
             Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(m),
             Err(e) => return Err(e.into()),
@@ -225,21 +232,23 @@ impl Probe {
     }
 
     /// Memory, CPU and pressure of SLICE.
-    pub fn cgroup(&self, slice: &str) -> io::Result<CgroupStat> {
-        CgroupStat::read(&self.slice_dir(slice))
+    pub fn cgroup(&self, b: &saman::Blocking, slice: &str) -> io::Result<CgroupStat> {
+        CgroupStat::read(b, &self.slice_dir(slice))
     }
 
     /// `/proc/meminfo`.
-    pub fn memory(&self) -> io::Result<Mem> {
+    pub fn memory(&self, b: &saman::Blocking) -> io::Result<Mem> {
         Ok(parse_meminfo(&eitri::read_string(
+            b,
             std::path::Path::new(&self.proc_root.join("meminfo")),
             eitri::SMALL_FILE,
         )?))
     }
 
     /// `/proc/pressure/WHAT` (`cpu`, `memory`, `io`).
-    pub fn pressure(&self, what: &str) -> io::Result<Pressure> {
+    pub fn pressure(&self, b: &saman::Blocking, what: &str) -> io::Result<Pressure> {
         parse_pressure(&eitri::read_string(
+            b,
             std::path::Path::new(&self.proc_root.join("pressure").join(what)),
             eitri::SMALL_FILE,
         )?)
@@ -247,8 +256,9 @@ impl Probe {
 
     /// The pressure of the user's own work: `app.slice` under the user manager (a workstation's yardstick). None: this
     /// host has no such slice (no user systemd, a container): there is no yardstick, which is no error.
-    pub fn app_pressure(&self) -> io::Result<Option<Pressure>> {
+    pub fn app_pressure(&self, b: &saman::Blocking) -> io::Result<Option<Pressure>> {
         match eitri::read_string(
+            b,
             std::path::Path::new(&self.manager.join("app.slice/memory.pressure")),
             eitri::SMALL_FILE,
         )
@@ -261,8 +271,9 @@ impl Probe {
     }
 
     /// `/proc/sys/kernel/random/boot_id`.
-    pub fn boot_id(&self) -> io::Result<String> {
+    pub fn boot_id(&self, b: &saman::Blocking) -> io::Result<String> {
         Ok(eitri::read_string(
+            b,
             std::path::Path::new(&self.proc_root.join("sys/kernel/random/boot_id")),
             eitri::SMALL_FILE,
         )?
@@ -272,13 +283,14 @@ impl Probe {
 
     /// The power supplies: whether one is a battery, and whether the machine is on mains power (true with no supply
     /// at all, as a desktop is).
-    pub fn power(&self) -> Power {
-        power_at(&self.sys_root)
+    pub fn power(&self, b: &saman::Blocking) -> Power {
+        power_at(b, &self.sys_root)
     }
 
     /// The CPUs online, as the kernel lists them (`0-7,16`).
-    pub fn cpus_online(&self) -> io::Result<Vec<u32>> {
+    pub fn cpus_online(&self, b: &saman::Blocking) -> io::Result<Vec<u32>> {
         parse_cpu_list(&eitri::read_string(
+            b,
             std::path::Path::new(&self.sys_root.join("devices/system/cpu/online")),
             eitri::SMALL_FILE,
         )?)
@@ -286,13 +298,14 @@ impl Probe {
 
     /// The CPUs our jobs may use: the user manager's `cpuset.cpus.effective`, which is narrower than the CPUs online
     /// when the machine (a container, a pinned session) is itself confined; the CPUs online when it can't be read.
-    pub fn cpus_usable(&self) -> io::Result<Vec<u32>> {
+    pub fn cpus_usable(&self, b: &saman::Blocking) -> io::Result<Vec<u32>> {
         match eitri::read_string(
+            b,
             std::path::Path::new(&self.manager.join("cpuset.cpus.effective")),
             eitri::SMALL_FILE,
         ) {
             Ok(s) if !s.trim().is_empty() => parse_cpu_list(&s),
-            _ => self.cpus_online(),
+            _ => self.cpus_online(b),
         }
     }
 
@@ -366,14 +379,14 @@ impl Probe {
     }
 
     /// The other schedulers holding a live reservation on this machine (this boot, process alive), by name.
-    pub fn others_present(&self) -> Vec<String> {
-        let boot = self.boot_id().unwrap_or_default();
+    pub fn others_present(&self, b: &saman::Blocking) -> Vec<String> {
+        let boot = self.boot_id(b).unwrap_or_default();
         let mut names: Vec<String> = self
             .reservations()
             .read_others(&self.scheduler)
             .into_iter()
             .filter(|r| {
-                r.boot_id == boot && reserve::alive_in(&self.proc_root, r.pid, r.start_time)
+                r.boot_id == boot && reserve::alive_in(b, &self.proc_root, r.pid, r.start_time)
             })
             .map(|r| r.scheduler)
             .collect();
@@ -383,29 +396,34 @@ impl Probe {
     }
 
     /// The facts the contract reports, read from the files (no tools run).
-    pub fn file_facts(&self) -> FileFacts {
-        let mem = self.memory().unwrap_or_default();
+    pub fn file_facts(&self, b: &saman::Blocking) -> FileFacts {
+        let mem = self.memory(b).unwrap_or_default();
         FileFacts {
             arch: std::env::consts::ARCH.to_string(),
             os: os_release(
-                &eitri::read_string(std::path::Path::new("/etc/os-release"), eitri::SMALL_FILE)
-                    .unwrap_or_default(),
+                &eitri::read_string(
+                    b,
+                    std::path::Path::new("/etc/os-release"),
+                    eitri::SMALL_FILE,
+                )
+                .unwrap_or_default(),
             ),
-            cores: self.cpus_usable().map(|c| c.len() as u32).unwrap_or(0),
+            cores: self.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(0),
             mem_mib: mem.total_mib,
             disk_free_gb: self.disk().map(|d| d.free_gb).unwrap_or(0),
             landlock_abi: landlock_abi(),
             graphical: self.graphical(),
-            battery: self.power().battery,
+            battery: self.power(b).battery,
             swap_max_settable: self.swap_max_settable(),
-            others_present: self.others_present(),
+            others_present: self.others_present(b),
         }
     }
 
     /// The timing lane needs the cpuset controller in the user's slice: refused with the reason when the manager's
     /// `cgroup.controllers` lacks it, so an island job never runs on the whole machine unasked.
-    pub fn island_cpuset(&self) -> villa::Result<()> {
+    pub fn island_cpuset(&self, b: &saman::Blocking) -> villa::Result<()> {
         let have = eitri::read_string(
+            b,
             std::path::Path::new(&self.manager.join("cgroup.controllers")),
             eitri::SMALL_FILE,
         )
@@ -423,7 +441,7 @@ impl Probe {
     /// `user@.service`'s `cgroup.subtree_control` still says `cpuset`), so only the read-back tells.
     pub fn cpuset_by_systemd(&self, b: &saman::Blocking) -> villa::Result<bool> {
         let first = self
-            .cpus_usable()
+            .cpus_usable(b)
             .map_err(|e| villa::Error::io(format!("the CPUs usable: {e}")))?
             .first()
             .copied()
@@ -440,6 +458,7 @@ impl Probe {
             ],
         );
         let read = eitri::read_string(
+            b,
             std::path::Path::new(&self.slice_dir(&slice).join("cpuset.cpus")),
             eitri::SMALL_FILE,
         )
@@ -617,9 +636,9 @@ pub struct CgroupStat {
 
 impl CgroupStat {
     /// Reads the cgroup at DIR.
-    pub fn read(dir: &Path) -> io::Result<CgroupStat> {
+    pub fn read(b: &saman::Blocking, dir: &Path) -> io::Result<CgroupStat> {
         let read =
-            |f: &str| eitri::read_string(std::path::Path::new(&dir.join(f)), eitri::SMALL_FILE);
+            |f: &str| eitri::read_string(b, std::path::Path::new(&dir.join(f)), eitri::SMALL_FILE);
         let num = |s: &str| s.trim().parse::<u64>().unwrap_or(0);
         let key = |text: &str, k: &str| {
             text.lines()
@@ -671,9 +690,9 @@ pub struct PsiTrigger {
 
 /// Arms a trigger on PATH (`/proc/pressure/memory`, a cgroup's `memory.pressure`) with SPEC, the kernel's
 /// `some|full <stall µs> <window µs>` (`some 150000 1000000`).
-pub fn psi_trigger(path: &Path, spec: &str) -> io::Result<PsiTrigger> {
+pub fn psi_trigger(b: &saman::Blocking, path: &Path, spec: &str) -> io::Result<PsiTrigger> {
     use std::io::Write;
-    let mut file = eitri::open_existing(std::path::Path::new(&path))?;
+    let mut file = eitri::open_existing(b, std::path::Path::new(&path))?;
     let mut bytes = spec.as_bytes().to_vec();
     bytes.push(0);
     file.write_all(&bytes)?;
@@ -711,7 +730,7 @@ pub struct Power {
 
 /// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
 /// (true with no supply at all, as a desktop is).
-pub fn power_at(sys_root: &std::path::Path) -> Power {
+pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
     let mut p = Power {
         battery: false,
         on_ac: true,
@@ -724,6 +743,7 @@ pub fn power_at(sys_root: &std::path::Path) -> Power {
         let read = |f: &str| {
             // `class/power_supply/NAME` is a link into the device tree
             eitri::read_under_string(
+                b,
                 std::path::Path::new(&sys_root),
                 std::path::Path::new(&e.path().join(f)),
                 eitri::SMALL_FILE,
@@ -1074,8 +1094,8 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
         git,
         linger,
         cpuset_by_systemd,
-        files: probe.file_facts(),
-        selinux: super::confined::context(),
+        files: probe.file_facts(b),
+        selinux: super::confined::context(b),
         late,
     })
 }
@@ -1311,6 +1331,7 @@ mod tests {
     /// [D] A cgroup's files, and the power supplies, from fixture trees.
     #[test]
     fn cgroup_and_power_read_from_fixtures() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let cg = d.path().join("cg");
         fs::create_dir_all(&cg).unwrap();
@@ -1332,10 +1353,10 @@ mod tests {
                 "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=60.00 avg60=0.00 avg300=0.00 total=5\n",
             ),
         ] {
-            eitri::replace_file(std::path::Path::new(&cg.join(f)), AsRef::<[u8]>::as_ref(&s))
+            eitri::replace_file(b, std::path::Path::new(&cg.join(f)), AsRef::<[u8]>::as_ref(&s))
                 .unwrap();
         }
-        let s = CgroupStat::read(&cg).unwrap();
+        let s = CgroupStat::read(b, &cg).unwrap();
         assert_eq!(
             (
                 s.current,
@@ -1366,13 +1387,13 @@ mod tests {
         let supply = |sys: &Path, name: &str, kind: &str, online: Option<&str>| {
             let p = sys.join("class/power_supply").join(name);
             fs::create_dir_all(&p).unwrap();
-            eitri::replace_file(
+            eitri::replace_file(b,
                 std::path::Path::new(&p.join("type")),
                 format!("{kind}\n").as_bytes(),
             )
             .unwrap();
             if let Some(o) = online {
-                eitri::replace_file(
+                eitri::replace_file(b,
                     std::path::Path::new(&p.join("online")),
                     format!("{o}\n").as_bytes(),
                 )
@@ -1382,7 +1403,7 @@ mod tests {
         let desktop = d.path().join("sys-desktop");
         fs::create_dir_all(&desktop).unwrap();
         assert_eq!(
-            probe(&desktop).power(),
+            probe(&desktop).power(b),
             Power {
                 battery: false,
                 on_ac: true
@@ -1392,19 +1413,19 @@ mod tests {
         supply(&laptop, "BAT0", "Battery", None);
         supply(&laptop, "AC", "Mains", Some("0"));
         assert_eq!(
-            probe(&laptop).power(),
+            probe(&laptop).power(b),
             Power {
                 battery: true,
                 on_ac: false
             }
         );
-        eitri::replace_file(
+        eitri::replace_file(b,
             std::path::Path::new(&laptop.join("class/power_supply/AC/online")),
             "1\n".as_bytes(),
         )
         .unwrap();
         assert_eq!(
-            probe(&laptop).power(),
+            probe(&laptop).power(b),
             Power {
                 battery: true,
                 on_ac: true
@@ -1415,29 +1436,29 @@ mod tests {
         let pr = d.path().join("proc");
         fs::create_dir_all(pr.join("pressure")).unwrap();
         fs::create_dir_all(pr.join("sys/kernel/random")).unwrap();
-        eitri::replace_file(
+        eitri::replace_file(b,
             std::path::Path::new(&pr.join("meminfo")),
             "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n".as_bytes(),
         )
         .unwrap();
-        eitri::replace_file(
+        eitri::replace_file(b,
             std::path::Path::new(&pr.join("sys/kernel/random/boot_id")),
             "b1\n".as_bytes(),
         )
         .unwrap();
         for (f, s) in [("memory", "3.00"), ("cpu", "12.50"), ("io", "1.00")] {
-            eitri::replace_file(std::path::Path::new(&pr.join("pressure").join(f)), format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n").as_bytes())
+            eitri::replace_file(b, std::path::Path::new(&pr.join("pressure").join(f)), format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n").as_bytes())
             .unwrap();
         }
         fs::create_dir_all(d.path().join("mgr/app.slice")).unwrap();
-        eitri::replace_file(
+        eitri::replace_file(b,
             std::path::Path::new(&d.path().join("mgr/app.slice/memory.pressure")),
             "some avg10=7.00 avg60=0 avg300=0 total=0\n".as_bytes(),
         )
         .unwrap();
         let p = probe(&laptop);
         let m = p
-            .machine(1000, &Limits::for_profile(Profile::Dedicated, 8192, 4))
+            .machine(b, 1000, &Limits::for_profile(Profile::Dedicated, 8192, 4))
             .unwrap();
         assert_eq!(
             (
@@ -1459,10 +1480,11 @@ mod tests {
             (3.0, 12.5, 0.5, None)
         );
         let m = p
-            .machine(1000, &Limits::for_profile(Profile::Workstation, 8192, 4))
+            .machine(b, 1000, &Limits::for_profile(Profile::Workstation, 8192, 4))
             .unwrap();
         assert_eq!(m.psi.app_mem_some10, Some(7.0));
         assert!(m.others.is_empty() && m.running.is_empty());
+    }).unwrap();
     }
 
     // [D] pure (a fixture /dev and /sys): `kvm` for /dev/kvm, `gpu` for a render node of a real driver or NVIDIA's
@@ -1471,93 +1493,105 @@ mod tests {
     /// fix; one with it is fine.
     #[test]
     fn an_island_without_cpuset_is_refused() {
-        let d = tempfile::tempdir().unwrap();
-        let mgr = d.path().join("mgr");
-        fs::create_dir_all(&mgr).unwrap();
-        let p = Probe {
-            name: "m".into(),
-            proc_root: d.path().join("proc"),
-            sys_root: d.path().join("sys"),
-            manager: mgr.clone(),
-            runtime_dir: d.path().join("run"),
-            folder: d.path().to_path_buf(),
-            slice_root: "t".into(),
-            scheduler: "me".into(),
-            profile: Profile::Dedicated,
-        };
-        eitri::replace_file(
-            std::path::Path::new(&mgr.join("cgroup.controllers")),
-            "cpu memory pids io\n".as_bytes(),
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mgr = d.path().join("mgr");
+            fs::create_dir_all(&mgr).unwrap();
+            let p = Probe {
+                name: "m".into(),
+                proc_root: d.path().join("proc"),
+                sys_root: d.path().join("sys"),
+                manager: mgr.clone(),
+                runtime_dir: d.path().join("run"),
+                folder: d.path().to_path_buf(),
+                slice_root: "t".into(),
+                scheduler: "me".into(),
+                profile: Profile::Dedicated,
+            };
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&mgr.join("cgroup.controllers")),
+                "cpu memory pids io\n".as_bytes(),
+            )
+            .unwrap();
+            let e = p.island_cpuset(b).unwrap_err().to_string();
+            assert!(
+                e.contains("cpuset") && e.contains("Delegate=") && e.contains("whole machine"),
+                "{e}"
+            );
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&mgr.join("cgroup.controllers")),
+                "cpuset cpu io memory pids\n".as_bytes(),
+            )
+            .unwrap();
+            p.island_cpuset(b).unwrap();
+            // a manager that can't be read is no cpuset either
+            fs::remove_file(mgr.join("cgroup.controllers")).unwrap();
+            assert!(p.island_cpuset(b).is_err());
+        })
         .unwrap();
-        let e = p.island_cpuset().unwrap_err().to_string();
-        assert!(
-            e.contains("cpuset") && e.contains("Delegate=") && e.contains("whole machine"),
-            "{e}"
-        );
-        eitri::replace_file(
-            std::path::Path::new(&mgr.join("cgroup.controllers")),
-            "cpuset cpu io memory pids\n".as_bytes(),
-        )
-        .unwrap();
-        p.island_cpuset().unwrap();
-        // a manager that can't be read is no cpuset either
-        fs::remove_file(mgr.join("cgroup.controllers")).unwrap();
-        assert!(p.island_cpuset().is_err());
     }
 
     #[test]
     fn devices_are_the_gpu_and_kvm_this_user_can_open() {
-        let d = tempfile::tempdir().unwrap();
-        let (dev, sys) = (d.path().join("dev"), d.path().join("sys"));
-        fs::create_dir_all(dev.join("dri")).unwrap();
-        let p = Probe {
-            name: "m".into(),
-            proc_root: d.path().join("proc"),
-            sys_root: sys.clone(),
-            manager: d.path().join("mgr"),
-            runtime_dir: d.path().join("run"),
-            folder: d.path().to_path_buf(),
-            slice_root: "t".into(),
-            scheduler: "me".into(),
-            profile: Profile::Dedicated,
-        };
-        let node = |path: &Path| eitri::replace_file(std::path::Path::new(&path), b"").unwrap();
-        let driver = |n: &str, name: &str| {
-            let at = sys.join("class/drm").join(n).join("device");
-            fs::create_dir_all(&at).unwrap();
-            std::os::unix::fs::symlink(format!("../../../bus/drivers/{name}"), at.join("driver"))
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (dev, sys) = (d.path().join("dev"), d.path().join("sys"));
+            fs::create_dir_all(dev.join("dri")).unwrap();
+            let p = Probe {
+                name: "m".into(),
+                proc_root: d.path().join("proc"),
+                sys_root: sys.clone(),
+                manager: d.path().join("mgr"),
+                runtime_dir: d.path().join("run"),
+                folder: d.path().to_path_buf(),
+                slice_root: "t".into(),
+                scheduler: "me".into(),
+                profile: Profile::Dedicated,
+            };
+            let node =
+                |path: &Path| eitri::replace_file(b, std::path::Path::new(&path), b"").unwrap();
+            let driver = |n: &str, name: &str| {
+                let at = sys.join("class/drm").join(n).join("device");
+                fs::create_dir_all(&at).unwrap();
+                std::os::unix::fs::symlink(
+                    format!("../../../bus/drivers/{name}"),
+                    at.join("driver"),
+                )
                 .unwrap();
-        };
-        assert!(p.devices(&dev).is_empty());
-        assert!(p.devices(&d.path().join("missing")).is_empty());
-        node(&dev.join("dri/card0"));
-        node(&dev.join("dri/renderD128"));
-        driver("renderD128", "vgem");
-        node(&dev.join("nvidiactl"));
-        assert!(
-            p.devices(&dev).is_empty(),
-            "vgem, a card node, nvidiactl alone"
-        );
-        node(&dev.join("nvidia-uvm"));
-        assert!(p.devices(&dev).is_empty(), "nvidia-uvm is no card");
-        node(&dev.join("nvidia0"));
-        assert_eq!(p.devices(&dev), ["gpu"]);
-        fs::remove_file(dev.join("nvidia0")).unwrap();
-        node(&dev.join("dri/renderD129"));
-        driver("renderD129", "amdgpu");
-        assert_eq!(p.devices(&dev), ["gpu"]);
-        node(&dev.join("kvm"));
-        assert_eq!(p.devices(&dev), ["gpu", "kvm"]);
-        for n in ["dri/renderD129", "nvidiactl"] {
-            fs::remove_file(dev.join(n)).unwrap();
-        }
-        assert_eq!(p.devices(&dev), ["kvm"]);
-        node(&dev.join("udmabuf"));
-        assert_eq!(p.devices(&dev), ["kvm", "udmabuf"]);
-        assert_eq!(p.render_node(&dev), None);
-        node(&dev.join("dri/renderD130"));
-        driver("renderD130", "i915");
-        assert_eq!(p.render_node(&dev).as_deref(), Some("/dev/dri/renderD130"));
+            };
+            assert!(p.devices(&dev).is_empty());
+            assert!(p.devices(&d.path().join("missing")).is_empty());
+            node(&dev.join("dri/card0"));
+            node(&dev.join("dri/renderD128"));
+            driver("renderD128", "vgem");
+            node(&dev.join("nvidiactl"));
+            assert!(
+                p.devices(&dev).is_empty(),
+                "vgem, a card node, nvidiactl alone"
+            );
+            node(&dev.join("nvidia-uvm"));
+            assert!(p.devices(&dev).is_empty(), "nvidia-uvm is no card");
+            node(&dev.join("nvidia0"));
+            assert_eq!(p.devices(&dev), ["gpu"]);
+            fs::remove_file(dev.join("nvidia0")).unwrap();
+            node(&dev.join("dri/renderD129"));
+            driver("renderD129", "amdgpu");
+            assert_eq!(p.devices(&dev), ["gpu"]);
+            node(&dev.join("kvm"));
+            assert_eq!(p.devices(&dev), ["gpu", "kvm"]);
+            for n in ["dri/renderD129", "nvidiactl"] {
+                fs::remove_file(dev.join(n)).unwrap();
+            }
+            assert_eq!(p.devices(&dev), ["kvm"]);
+            node(&dev.join("udmabuf"));
+            assert_eq!(p.devices(&dev), ["kvm", "udmabuf"]);
+            assert_eq!(p.render_node(&dev), None);
+            node(&dev.join("dri/renderD130"));
+            driver("renderD130", "i915");
+            assert_eq!(p.render_node(&dev).as_deref(), Some("/dev/dri/renderD130"));
+        })
+        .unwrap();
     }
 }

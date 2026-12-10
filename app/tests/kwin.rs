@@ -12,9 +12,9 @@ use std::time::Duration;
 use stund::Instant;
 
 /// The trace points the editor logged under HOME, in order.
-fn points(home: &Path) -> Vec<String> {
+fn points(b: &saman::Blocking, home: &Path) -> Vec<String> {
     let log = home.join(".local/state/drgnx/log/drgnx.log");
-    let Ok(text) = eitri::read_string(&log, 1 << 24) else {
+    let Ok(text) = eitri::read_string(b, &log, 1 << 24) else {
         return Vec::new();
     };
     text.lines()
@@ -23,8 +23,8 @@ fn points(home: &Path) -> Vec<String> {
         .collect()
 }
 
-fn count(home: &Path, point: &str) -> usize {
-    points(home).iter().filter(|p| *p == point).count()
+fn count(b: &saman::Blocking, home: &Path, point: &str) -> usize {
+    points(b, home).iter().filter(|p| *p == point).count()
 }
 
 /// Wait (20 s at most) until COND holds.
@@ -39,64 +39,70 @@ fn wait_for(what: &str, cond: impl Fn() -> bool) {
 #[test]
 #[ignore = "needs KWin's virtual backend: the GUI image"]
 fn the_real_window_opens_on_kwin_and_idles() {
-    let run = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let socket = "wl-drgnx-test";
-    let env: [(&str, &OsStr); 3] = [
-        (stig::SYSTEM_RUNTIME_VAR, run.path().as_os_str()),
-        ("WAYLAND_DISPLAY", OsStr::new(socket)),
-        (stig::HOME_VAR, home.path().as_os_str()),
-    ];
-    let words = [
-        "--",
-        "kwin_wayland",
-        "--virtual",
-        "--no-lockscreen",
-        "--no-global-shortcuts",
-        "--socket",
-        socket,
-        "--width",
-        "1280",
-        "--height",
-        "800",
-        "--scale",
-        "1",
-    ];
-    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-    let _kwin = TestChild::start(Path::new("dbus-run-session"), &args, &env).expect("start KWin");
-    wait_for("KWin's socket", || run.path().join(socket).exists());
+    saman::entry(|b| {
+        let run = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let socket = "wl-drgnx-test";
+        let env: [(&str, &OsStr); 3] = [
+            (stig::SYSTEM_RUNTIME_VAR, run.path().as_os_str()),
+            ("WAYLAND_DISPLAY", OsStr::new(socket)),
+            (stig::HOME_VAR, home.path().as_os_str()),
+        ];
+        let words = [
+            "--",
+            "kwin_wayland",
+            "--virtual",
+            "--no-lockscreen",
+            "--no-global-shortcuts",
+            "--socket",
+            socket,
+            "--width",
+            "1280",
+            "--height",
+            "800",
+            "--scale",
+            "1",
+        ];
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let _kwin =
+            TestChild::start(Path::new("dbus-run-session"), &args, &env).expect("start KWin");
+        wait_for("KWin's socket", || run.path().join(socket).exists());
 
-    let editor =
-        TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &[], &env).expect("spawn drgnx");
-    wait_for("the first frame to be presented", || {
-        count(home.path(), "first-presented") == 1
-    });
-    // the first scale is one layout; then the thread waits
-    wait_for("idle", || count(home.path(), "idle") >= 1);
-    let before = count(home.path(), "scaled");
+        let editor = TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &[], &env)
+            .expect("spawn drgnx");
+        wait_for("the first frame to be presented", || {
+            count(b, home.path(), "first-presented") == 1
+        });
+        // the first scale is one layout; then the thread waits
+        wait_for("idle", || count(b, home.path(), "idle") >= 1);
+        let before = count(b, home.path(), "scaled");
 
-    // the output goes to 1.5: the compositor tells the window, which lays out once
-    let status = TestChild::start(
-        Path::new("kscreen-doctor"),
-        &[OsStr::new("output.Virtual-0.scale.1.5")],
-        &env,
-    )
-    .expect("kscreen-doctor")
-    .wait()
+        // the output goes to 1.5: the compositor tells the window, which lays out once
+        let status = TestChild::start(
+            Path::new("kscreen-doctor"),
+            &[OsStr::new("output.Virtual-0.scale.1.5")],
+            &env,
+        )
+        .expect("kscreen-doctor")
+        .wait()
+        .unwrap();
+        assert!(status.success(), "kscreen-doctor ended with {status}");
+        wait_for("the scale change", || {
+            count(b, home.path(), "scaled") > before
+        });
+        stund::sleep_blocking(Duration::from_secs(2));
+        assert_eq!(
+            count(b, home.path(), "scaled"),
+            before + 1,
+            "one layout for one change: {:?}",
+            points(b, home.path())
+        );
+
+        // idle again: our threads never wake
+        let pid = u32::try_from(editor.pid()).unwrap();
+        vag::wakeups(b, pid, Duration::from_secs(1)).unwrap();
+        let w = vag::wakeups(b, pid, Duration::from_secs(10)).unwrap();
+        assert_eq!(w.total, 0, "{:?}", w.per_thread);
+    })
     .unwrap();
-    assert!(status.success(), "kscreen-doctor ended with {status}");
-    wait_for("the scale change", || count(home.path(), "scaled") > before);
-    stund::sleep_blocking(Duration::from_secs(2));
-    assert_eq!(
-        count(home.path(), "scaled"),
-        before + 1,
-        "one layout for one change: {:?}",
-        points(home.path())
-    );
-
-    // idle again: our threads never wake
-    let pid = u32::try_from(editor.pid()).unwrap();
-    vag::wakeups(pid, Duration::from_secs(1)).unwrap();
-    let w = vag::wakeups(pid, Duration::from_secs(10)).unwrap();
-    assert_eq!(w.total, 0, "{:?}", w.per_thread);
 }

@@ -75,8 +75,8 @@ impl KeySource for KeyServer {
             request.to_string(),
         );
         Box::pin(async move {
-            let a = saman::spawn_blocking("job-helper-key-answer", move |_b| {
-                keys::answer(&store, &dir, wait, &req)
+            let a = saman::spawn_blocking("job-helper-key-answer", move |b| {
+                keys::answer(b, &store, &dir, wait, &req)
             })
             .await
             .unwrap_or_else(|_| keys::Answer::Text(b"no the helper failed\n".to_vec()));

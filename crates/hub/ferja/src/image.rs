@@ -128,9 +128,9 @@ mod tests {
 
     /// A podman that logs its argv (one line per call) and stdin length, and exists-or-not by a marker file.  Written
     /// through `hlaup`: another test's fork never holds it open for writing (its exec would fail with ETXTBSY).
-    fn fake_podman(dir: &Path, body: &str) -> PathBuf {
+    fn fake_podman(b: &saman::Blocking, dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("podman");
-        hlaup::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        hlaup::write(b, &p, format!("#!/bin/sh\n{body}\n")).unwrap();
         p
     }
 
@@ -236,7 +236,7 @@ mod tests {
         saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
         let log = t.path().join("log");
-        let p = fake_podman(
+        let p = fake_podman(b,
             t.path(),
             &format!(
                 "echo \"$@\" >> {l}\n[ \"$1 $2\" = \"image exists\" ] && exit 1\n[ \"$1\" = import ] && wc -c >> {l}\nexit 0",
@@ -246,7 +246,7 @@ mod tests {
         let tar = image_tar(b"px");
         let got = ensure_image(b, &p, &[], &tar, Duration::from_secs(20)).unwrap();
         assert_eq!(got, image_ref(&tar));
-        let lines: Vec<String> = eitri::read_string(&log, 1 << 20)
+        let lines: Vec<String> = eitri::read_string(b, &log, 1 << 20)
             .unwrap()
             .lines()
             .map(String::from)
@@ -266,13 +266,17 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let log = t.path().join("log");
             let p = fake_podman(
+                b,
                 t.path(),
                 &format!("echo \"$@\" >> {}\nexit 0", log.display()),
             );
             let tar = image_tar(b"px");
             ensure_image(b, &p, &[], &tar, Duration::from_secs(20)).unwrap();
             assert_eq!(
-                eitri::read_string(&log, 1 << 20).unwrap().lines().count(),
+                eitri::read_string(b, &log, 1 << 20)
+                    .unwrap()
+                    .lines()
+                    .count(),
                 1
             );
         })
@@ -284,6 +288,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let p = fake_podman(
+                b,
                 t.path(),
                 "[ \"$1 $2\" = \"image exists\" ] && exit 1\necho 'no space left' >&2\nexit 125",
             );
@@ -292,6 +297,7 @@ mod tests {
             assert!(e.to_string().contains("no space left"), "{e}");
             let t2 = tempfile::tempdir().unwrap();
             let p = fake_podman(
+                b,
                 t2.path(),
                 "[ \"$1 $2\" = \"image exists\" ] && exit 1\nexec sleep 30",
             );

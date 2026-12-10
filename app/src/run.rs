@@ -25,7 +25,7 @@ const DEFAULT_SIZE: (i32, i32) = (1024, 768);
 /// Run the editor: open the window, draw its first frame, then follow events until the last window closes.
 pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     if let Some(scene) = &args.scene {
-        return crate::scene::run(scene);
+        return crate::scene::run(b, scene);
     }
     if args.self_check {
         return Ok(crate::self_check::run());
@@ -53,11 +53,14 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
     let mut app = App::open(b, &files, hub, pool.handle())?;
     // the chrome's parts: the shipped ones, and the user's overrides in the config folder (`--default-chrome`: no override)
-    app.start_chrome(if args.default_chrome {
-        Mode::Shipped
-    } else {
-        Mode::Overrides(stig::config().join("chrome"))
-    })?;
+    app.start_chrome(
+        b,
+        if args.default_chrome {
+            Mode::Shipped
+        } else {
+            Mode::Overrides(stig::config().join("chrome"))
+        },
+    )?;
     // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
     app.say_last_update(runstav::paths::data_dir(&env));
     app.watch_hub_version(crate::install::OWN_COMMIT);
@@ -108,7 +111,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             }
         }
         // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
-        app.poll_hub()?;
+        app.poll_hub(b)?;
         if let Some(m) = app.take_cost_model() {
             raster.set_cost_model(m);
         }

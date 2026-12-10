@@ -134,7 +134,7 @@ impl Config {
     /// [--allow-admin] [--reserve-mib N] [--io-pct N] [--island CPUS] [--feature PROJECT:FEATURE]… [--name N]
     /// [--scheduler S] [--light]` (a workstation's, at least [`forseti::MIN_RESERVE_MIB`]). The last three make the
     /// hub's own runner a process: its name, its scheduler and the light profile (the hub starts it, see [`Config::to_args`]).
-    pub fn parse(args: &[&str]) -> villa::Result<Config> {
+    pub fn parse(b: &saman::Blocking, args: &[&str]) -> villa::Result<Config> {
         let (mut root, mut prefix, mut hub_id, mut profile) = (None, None, None, None);
         let (mut watchdog, mut reserve_mib, mut island) = (None, None, None);
         let mut io_pct: Option<u64> = None;
@@ -228,6 +228,7 @@ impl Config {
         }
         let name = name.unwrap_or_else(|| {
             eitri::read_string(
+                b,
                 std::path::Path::new("/proc/sys/kernel/hostname"),
                 eitri::SMALL_FILE,
             )
@@ -289,10 +290,10 @@ fn note<T, E: std::fmt::Display>(what: &str, done: Result<T, E>) {
 }
 
 /// The empty mark NAME (`cancelled`, `collected`) left in the attempt's folder DIR.
-fn note_mark(dir: &Path, name: &str) {
+fn note_mark(b: &saman::Blocking, dir: &Path, name: &str) {
     note(
         &format!("{name} mark"),
-        eitri::replace_file(std::path::Path::new(&dir.join(name)), b""),
+        eitri::replace_file(b, std::path::Path::new(&dir.join(name)), b""),
     );
 }
 
@@ -576,7 +577,7 @@ impl<W: Write + 'static> Drop for Serve<W> {
 impl<W: Write + 'static> Serve<W> {
     /// `serve` on this machine's platform.
     pub fn new(b: &saman::Blocking, cfg: Config, output: W) -> villa::Result<Serve<W>> {
-        let platform = platform::native(&cfg)?;
+        let platform = platform::native(b, &cfg)?;
         Serve::with_platform(b, cfg, output, platform)
     }
 
@@ -599,7 +600,7 @@ impl<W: Write + 'static> Serve<W> {
         fs::create_dir_all(attempts::jobs(&cfg.root))
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         let scheduler = cfg.scheduler();
-        let mut limits = cfg.limits(platform.limits(cfg.profile))?;
+        let mut limits = cfg.limits(platform.limits(b, cfg.profile))?;
         if cfg.light {
             limits = limits.light_runner();
         }
@@ -666,7 +667,7 @@ impl<W: Write + 'static> Serve<W> {
             waited: BTreeSet::new(),
         };
         if let Some(i) = &s.cfg.island {
-            s.platform.island_check(i)?;
+            s.platform.island_check(b, i)?;
         }
         s.load_running(b);
         // a ladder that is gone pauses nothing more: what an earlier `serve` left paused goes on
@@ -879,7 +880,7 @@ impl<W: Write + 'static> Serve<W> {
             }
             Frame::UnitsPlan { r, argv, skip } => self.units_plan(&r, argv, skip),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
-            Frame::Cancel { r } => self.cancel(&r),
+            Frame::Cancel { r } => self.cancel(b2, &r),
             Frame::Head { at, mem_mib, cpu } => {
                 self.head = (at > 0).then_some(admit::HeadHere {
                     need: forseti::Need { mem_mib, cpu },
@@ -901,7 +902,7 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    fn hello(&mut self, _b: &saman::Blocking, version: u32, hub_id: &str) -> Next {
+    fn hello(&mut self, b: &saman::Blocking, version: u32, hub_id: &str) -> Next {
         if hub_id != self.cfg.hub_id {
             self.send(&Frame::Bye {
                 why: format!("this serve is hub {}'s, not {hub_id}'s", self.cfg.hub_id),
@@ -914,7 +915,7 @@ impl<W: Write + 'static> Serve<W> {
             );
         }
         self.hello = true;
-        self.telemetry_start();
+        self.telemetry_start(b);
         let (ctx, held) = (self.ctx(), self.held());
         self.call(
             &calls::PROBE,
@@ -923,7 +924,7 @@ impl<W: Write + 'static> Serve<W> {
             move |b| Hello {
                 missing: ctx.platform.contract(b).err().unwrap_or_default(),
                 found: ctx.ours(b, &held),
-                boot_id: ctx.platform.boot_id(),
+                boot_id: ctx.platform.boot_id(b),
                 linger: ctx.platform.survives_link(b),
             },
             |s, b, done| match done {
@@ -1122,6 +1123,7 @@ impl<W: Write + 'static> Serve<W> {
                 .values()
                 .filter(|l| {
                     eitri::read_string(
+                        b,
                         std::path::Path::new(&l.dir.join(jobexec::DISTURBED)),
                         eitri::SMALL_FILE,
                     )
@@ -1173,7 +1175,7 @@ impl<W: Write + 'static> Serve<W> {
             "pause",
             None,
             move |b| {
-                note("paused mark", jobexec::disturbed(&dir, "paused"));
+                note("paused mark", jobexec::disturbed(b, &dir, "paused"));
                 platform.pause(b, &job)
             },
             move |s, _b, done| {
@@ -1286,7 +1288,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "jobserver-open",
             None,
-            move |_b| crate::linux::jobserver::Pool::open(&dir, alive),
+            move |b| crate::linux::jobserver::Pool::open(b, &dir, alive),
             |s, b, done| {
                 let waiting = match std::mem::replace(&mut s.jobserver, JobPool::Closed) {
                     JobPool::Opening(w) => w,
@@ -1373,7 +1375,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "jobserver",
             None,
-            move |_b| saman::lock(&pool).set_target(n),
+            move |b| saman::lock(&pool).set_target(b, n),
             |_, _b, done| {
                 if let Err(e) = done.and_then(|set| set) {
                     annall::eline!("sleipnir serve: {e}");
@@ -1555,7 +1557,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The hub's cancel of attempt R: marked, then a started one killed (its end says `cancelled`), one not started
     /// ended `cancelled` here; on the control class, holding the attempt.
-    fn cancel(&mut self, r: &JobRef) -> Next {
+    fn cancel(&mut self, b2: &saman::Blocking, r: &JobRef) -> Next {
         let Some(l) = self.find(r) else {
             return Next::Go;
         };
@@ -1565,7 +1567,7 @@ impl<W: Write + 'static> Serve<W> {
         self.parked.remove(&key);
         let started = meta.started.is_some();
         if started {
-            let first: fn(&Path) = |d| note_mark(d, CANCELLED);
+            let first: fn(&Path) = |d| note_mark(b2, d, CANCELLED);
             self.kill(Some(key), Some(first), &dir, &meta.r.job, "cancelled");
             return Next::Go;
         }
@@ -1578,10 +1580,10 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "cancel",
             Some(key),
-            move |_b| {
-                note_mark(&dir, CANCELLED);
+            move |b| {
+                note_mark(b, &dir, CANCELLED);
                 ctx.unreserve(&meta.r);
-                ctx.write_result(&dir, &meta, Verdict::Cancelled);
+                ctx.write_result(b, &dir, &meta, Verdict::Cancelled);
             },
             move |s, _b, done| {
                 if let Err(e) = done {
@@ -1607,9 +1609,9 @@ impl<W: Write + 'static> Serve<W> {
             Some(key.clone()),
             {
                 let r = r.clone();
-                move |_b: &saman::Blocking| match attempts::read_meta(&dir) {
+                move |b: &saman::Blocking| match attempts::read_meta(&dir) {
                     Ok(meta) if meta.hub_id == hub_id && meta.r == r => {
-                        note_mark(&dir, COLLECTED);
+                        note_mark(b, &dir, COLLECTED);
                         true
                     }
                     _ => false,
@@ -1774,8 +1776,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "heartbeat",
             None,
-            move |_b| {
-                eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body))
+            move |b| {
+                eitri::replace_file(b, std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body))
                     .map_err(|e| format!("{}: {e}", path.display()))
             },
             |s, _b, done| {
@@ -1801,9 +1803,9 @@ impl<W: Write + 'static> Serve<W> {
             &calls::SAMPLE,
             "watchdog",
             None,
-            move |_b| {
+            move |b| {
                 let read = |name: &str| -> Option<u64> {
-                    crate::watchdog::read_small(&dir.join(name))?
+                    crate::watchdog::read_small(b, &dir.join(name))?
                         .trim()
                         .parse()
                         .ok()

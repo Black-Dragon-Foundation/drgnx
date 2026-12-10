@@ -12,9 +12,9 @@ use vefr::{Buffer, Edit, Stamp, WriterKey};
 const GIB: usize = 1 << 30;
 const EDITS: usize = 10_000;
 
-fn pss_bytes() -> f64 {
+fn pss_bytes(b: &saman::Blocking) -> f64 {
     let rollup = format!("/proc/{}/smaps_rollup", std::process::id());
-    let s = eitri::read_under_string(Path::new("/proc"), Path::new(&rollup), 1 << 20)
+    let s = eitri::read_under_string(b, Path::new("/proc"), Path::new(&rollup), 1 << 20)
         .unwrap_or_default();
     s.lines()
         .find_map(|l| l.strip_prefix("Pss:"))
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
 fn scene(token: &saman::Blocking) -> ExitCode {
     let dir = std::env::current_dir().unwrap_or_default().join("target");
     let path = dir.join("vefr_huge.txt");
-    let mut f = match eitri::create_exclusive(&path, 0o600) {
+    let mut f = match eitri::create_exclusive(token, &path, 0o600) {
         Ok(f) => f,
         Err(e) => {
             return fail(format!("cannot make {}: {e}", path.display()));
@@ -45,7 +45,7 @@ fn scene(token: &saman::Blocking) -> ExitCode {
     drop(f);
 
     let t0 = stund::real::Instant::now();
-    let mut b = match Buffer::open_mapped(&path) {
+    let mut b = match Buffer::open_mapped(token, &path) {
         Ok(b) => b,
         Err(e) => return fail(format!("cannot map the file: {e}")),
     };
@@ -72,7 +72,7 @@ fn scene(token: &saman::Blocking) -> ExitCode {
     let mut metrics = BTreeMap::new();
     metrics.insert("open_s".to_string(), open_s);
     metrics.insert("edits_10k_s".to_string(), edits_s);
-    metrics.insert("pss_bytes".to_string(), pss_bytes());
+    metrics.insert("pss_bytes".to_string(), pss_bytes(token));
     let report = vag::Report {
         name: "vefr_huge".into(),
         commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),
@@ -83,7 +83,7 @@ fn scene(token: &saman::Blocking) -> ExitCode {
         .skip_while(|a| a != "--out")
         .nth(1)
         .unwrap_or_else(|| "target/vag/vefr_huge.json".into());
-    let wrote = report.write_json(&out);
+    let wrote = report.write_json(token, &out);
     drop(b);
     // the big file is ours: removed beneath its folder, through eitri
     let removed = eitri::open_path(token, &dir, eitri::Kind::Dir).and_then(|d| {

@@ -6,16 +6,19 @@ mod common;
 
 #[test]
 fn man_pages_match_golden() {
-    let pages = heiti::pages(&common::table());
-    let names: Vec<&str> = pages.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(
-        names,
-        ["prog.1", "prog-config.1", "prog-jobs.1"],
-        "one page for the program and one for each group (a word with subcommands)"
-    );
-    for (name, text) in &pages {
-        common::golden(&format!("man/{name}"), text);
-    }
+    saman::entry(|b| {
+        let pages = heiti::pages(&common::table());
+        let names: Vec<&str> = pages.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            ["prog.1", "prog-config.1", "prog-jobs.1"],
+            "one page for the program and one for each group (a word with subcommands)"
+        );
+        for (name, text) in &pages {
+            common::golden(b, &format!("man/{name}"), text);
+        }
+    })
+    .unwrap();
 }
 
 #[test]
@@ -23,7 +26,7 @@ fn man_renders_without_warnings() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("man1");
-        let written = heiti::man(&common::table(), &out).unwrap();
+        let written = heiti::man(b, &common::table(), &out).unwrap();
         assert_eq!(written.len(), 3, "{written:?}");
         for page in &written {
             assert!(page.is_file(), "{page:?}");

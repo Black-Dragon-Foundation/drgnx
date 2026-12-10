@@ -338,12 +338,12 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    fn tree(files: &[(&str, &str, u32)]) -> tempfile::TempDir {
+    fn tree(b: &saman::Blocking, files: &[(&str, &str, u32)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for (p, text, mode) in files {
             let f = d.path().join(p);
             fs::create_dir_all(f.parent().unwrap()).unwrap();
-            eitri::replace_file(std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text)).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text)).unwrap();
             fs::set_permissions(&f, fs::Permissions::from_mode(*mode)).unwrap();
         }
         d
@@ -362,13 +362,14 @@ mod tests {
     // [D] created, changed, deleted and a mode change, in the writes only, with full index lines
     #[test]
     fn the_changes_are_a_git_patch_of_the_writes() {
-        let slot = tree(&[
+        saman::entry(|b| {
+        let slot = tree(b, &[
             ("src/a.txt", "one\ntwo\n", 0o644),
             ("src/gone.txt", "bye\n", 0o644),
             ("src/run.sh", "echo\n", 0o644),
             ("README", "same\n", 0o644),
         ]);
-        let copy = tree(&[
+        let copy = tree(b, &[
             ("src/a.txt", "one\nTWO\n", 0o644),
             ("src/new.txt", "hi\n", 0o644),
             ("src/run.sh", "echo\n", 0o755),
@@ -392,71 +393,87 @@ mod tests {
             blob_id(b"echo\n"),
         );
         assert_eq!(p, want);
+    }).unwrap();
     }
 
     // [D] nothing is guessed: a binary file, a link and a name git would quote are listed, not in the patch
     #[test]
     fn binary_files_links_and_quoted_names_are_left_out() {
-        let slot = tree(&[("w/bin", "a\0b", 0o644)]);
-        let copy = tree(&[("w/bin", "a\0c", 0o644), ("w/tab\tname", "x\n", 0o644)]);
-        symlink("/etc/passwd", copy.path().join("w/link")).unwrap();
-        let c = changes(slot.path(), copy.path(), &["w/".into()]).unwrap();
-        assert!(c.patch.is_empty(), "{}", String::from_utf8_lossy(&c.patch));
-        assert_eq!(
-            c.left,
-            vec![
-                ("w/bin".to_string(), "a binary file".to_string()),
-                ("w/link".to_string(), "a link".to_string()),
-                (
-                    "w/tab\tname".to_string(),
-                    "a name git would quote".to_string()
-                ),
-            ]
-        );
+        saman::entry(|b| {
+            let slot = tree(b, &[("w/bin", "a\0b", 0o644)]);
+            let copy = tree(
+                b,
+                &[("w/bin", "a\0c", 0o644), ("w/tab\tname", "x\n", 0o644)],
+            );
+            symlink("/etc/passwd", copy.path().join("w/link")).unwrap();
+            let c = changes(slot.path(), copy.path(), &["w/".into()]).unwrap();
+            assert!(c.patch.is_empty(), "{}", String::from_utf8_lossy(&c.patch));
+            assert_eq!(
+                c.left,
+                vec![
+                    ("w/bin".to_string(), "a binary file".to_string()),
+                    ("w/link".to_string(), "a link".to_string()),
+                    (
+                        "w/tab\tname".to_string(),
+                        "a name git would quote".to_string()
+                    ),
+                ]
+            );
+        })
+        .unwrap();
     }
 
     // [D] the job's .git at the top is never read
     #[test]
     fn the_copys_git_folder_is_never_read() {
-        let slot = tree(&[]);
-        let copy = tree(&[(".git/hooks/post-checkout", "evil\n", 0o755)]);
-        let c = changes(slot.path(), copy.path(), &["**".into()]).unwrap();
-        assert!(c.patch.is_empty() && c.left.is_empty());
+        saman::entry(|b| {
+            let slot = tree(b, &[]);
+            let copy = tree(b, &[(".git/hooks/post-checkout", "evil\n", 0o755)]);
+            let c = changes(slot.path(), copy.path(), &["**".into()]).unwrap();
+            assert!(c.patch.is_empty() && c.left.is_empty());
+        })
+        .unwrap();
     }
 
     // [D] the archive holds the outputs and reports/ as regular files and folders, a link left out
     #[test]
     fn the_outputs_are_a_ustar_of_regular_files() {
-        let copy = tree(&[
-            ("dist/app.txt", "built\n", 0o644),
-            ("reports/junit.xml", "<testsuite/>", 0o644),
-            ("src/x.rs", "fn main() {}\n", 0o644),
-        ]);
-        symlink("/etc/passwd", copy.path().join("dist/leak")).unwrap();
-        let o = outputs(copy.path(), &["dist/".into()]).unwrap();
-        assert_eq!(
-            o.left,
-            vec![("dist/leak".to_string(), "a link".to_string())]
-        );
-        let names: Vec<(String, u8)> = o
-            .tar
-            .chunks(512)
-            .filter(|h| h[257..262] == *b"ustar")
-            .map(|h| {
-                let end = h[..100].iter().position(|b| *b == 0).unwrap_or(100);
-                (String::from_utf8_lossy(&h[..end]).into_owned(), h[156])
-            })
-            .collect();
-        assert_eq!(
-            names,
-            vec![
-                ("dist/".to_string(), b'5'),
-                ("dist/app.txt".to_string(), b'0'),
-                ("reports/".to_string(), b'5'),
-                ("reports/junit.xml".to_string(), b'0'),
-            ]
-        );
-        assert_eq!(o.tar.len() % 512, 0);
+        saman::entry(|b2| {
+            let copy = tree(
+                b2,
+                &[
+                    ("dist/app.txt", "built\n", 0o644),
+                    ("reports/junit.xml", "<testsuite/>", 0o644),
+                    ("src/x.rs", "fn main() {}\n", 0o644),
+                ],
+            );
+            symlink("/etc/passwd", copy.path().join("dist/leak")).unwrap();
+            let o = outputs(copy.path(), &["dist/".into()]).unwrap();
+            assert_eq!(
+                o.left,
+                vec![("dist/leak".to_string(), "a link".to_string())]
+            );
+            let names: Vec<(String, u8)> = o
+                .tar
+                .chunks(512)
+                .filter(|h| h[257..262] == *b"ustar")
+                .map(|h| {
+                    let end = h[..100].iter().position(|b| *b == 0).unwrap_or(100);
+                    (String::from_utf8_lossy(&h[..end]).into_owned(), h[156])
+                })
+                .collect();
+            assert_eq!(
+                names,
+                vec![
+                    ("dist/".to_string(), b'5'),
+                    ("dist/app.txt".to_string(), b'0'),
+                    ("reports/".to_string(), b'5'),
+                    ("reports/junit.xml".to_string(), b'0'),
+                ]
+            );
+            assert_eq!(o.tar.len() % 512, 0);
+        })
+        .unwrap();
     }
 
     // [D] the glob both sides use

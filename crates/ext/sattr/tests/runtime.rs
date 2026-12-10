@@ -333,7 +333,7 @@ fn provenance_gives_an_extension_the_level_and_never_a_path() {
         let sb = raun::Sandbox::new();
         let (api, _ex) = editor();
         let path = sb.home().join("user.toml");
-        eitri::replace_file(&path, b"editor.theme = \"dark\"\n").expect("written");
+        eitri::replace_file(b, &path, b"editor.theme = \"dark\"\n").expect("written");
         {
             let ed = saman::lock(&api);
             ed.settings
@@ -1140,6 +1140,7 @@ impl sattr::editor::ChordPrompt for Types {
 
 #[test]
 fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
+    saman::entry(|b2| {
     let (api, _ex) = editor();
     let a = luau(&api, "aa");
     let b = luau(&api, "bb");
@@ -1163,7 +1164,7 @@ fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
     };
     assert_eq!(label, "Bind to another key…");
     saman::lock(&api)
-        .run_notice_action(id, sattr::editor::REBIND_ACTION, &Types("C-c z"))
+        .run_notice_action(b2, id, sattr::editor::REBIND_ACTION, &Types("C-c z"))
         .expect("the user rebinds");
     run(
         &b,
@@ -1189,4 +1190,5 @@ fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
             .all(|b| !matches!(&b.by, Some(Origin::Extension(e)) if e == "bb")),
         "nothing of the extension's own is in force: the choice is the user's"
     );
+}).unwrap();
 }

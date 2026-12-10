@@ -39,9 +39,9 @@ pub const PINS: &str = "pins.json";
 
 /// The artifacts among the register's ITEMS, each with its project, key and variant (its id,
 /// `forseti::artifact::item_id`), its kind, its content digest and its size.
-fn holdings(root: &Path, items: &[DiskItem]) -> Vec<crate::proto::Held> {
+fn holdings(b: &saman::Blocking, root: &Path, items: &[DiskItem]) -> Vec<crate::proto::Held> {
     let store = crate::artifact::store::Store::at(root);
-    let reg = Register::open(root).ok();
+    let reg = Register::open(b, root).ok();
     items
         .iter()
         .filter(|i| i.kind == ItemKind::Artifact)
@@ -71,6 +71,7 @@ fn holdings(root: &Path, items: &[DiskItem]) -> Vec<crate::proto::Held> {
 /// The digest and size of artifact KEY of PROJECT, VARIANT and KIND committed in ROOT's store: the register's record,
 /// else the folder's (an artifact committed before digests were recorded).
 fn digest_and_bytes(
+    b: &saman::Blocking,
     root: &Path,
     project: &str,
     variant: forseti::artifact::Variant,
@@ -82,17 +83,18 @@ fn digest_and_bytes(
         return (String::new(), 0);
     };
     let id = forseti::artifact::item_id(variant, project, key);
-    let digest = Register::open(root)
+    let digest = Register::open(b, root)
         .ok()
         .and_then(|r| r.digest_of(&id))
         .or_else(|| crate::artifact::store::content_digest(&dir).ok())
         .unwrap_or_default();
-    (digest, blocks_bytes(&dir))
+    (digest, blocks_bytes(b, &dir))
 }
 
 /// The `committed` frame of a build of KEY of KIND by a job of PROJECT in ROLE, committed in ROOT's store: the artifact
 /// is that project's, of the variant the build makes, with its content digest, size and COST_S.
 pub(super) fn committed(
+    b: &saman::Blocking,
     root: &Path,
     project: &forseti::ProjectId,
     role: forseti::Role,
@@ -101,7 +103,7 @@ pub(super) fn committed(
     cost_s: f64,
 ) -> Frame {
     let variant = forseti::artifact::variant_of(kind, role);
-    let (digest, bytes) = digest_and_bytes(root, &project.0, variant, kind, key);
+    let (digest, bytes) = digest_and_bytes(b, root, &project.0, variant, kind, key);
     Frame::Committed {
         project: project.0.clone(),
         key: key.0.clone(),
@@ -141,7 +143,7 @@ impl DiskState {
     /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
     pub fn load(b: &saman::Blocking, root: &Path, now: Instant) -> DiskState {
         let pins: Pins =
-            eitri::read_string(std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
@@ -151,7 +153,7 @@ impl DiskState {
             );
         }
         // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
-        match Register::open(root) {
+        match Register::open(b, root) {
             Ok(mut reg) => {
                 let n = sg::restart(b, &mut reg);
                 if n > 0 {
@@ -181,18 +183,22 @@ impl DiskState {
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 
 /// IO pressure now, `full avg10` percent, from `/proc/pressure/io` (0 where it can't be read).
-fn io_full10_now() -> f64 {
-    eitri::read_string(std::path::Path::new("/proc/pressure/io"), eitri::SMALL_FILE)
-        .ok()
-        .and_then(|t| {
-            t.lines()
-                .find(|l| l.starts_with("full"))?
-                .split_whitespace()
-                .find_map(|w| w.strip_prefix("avg10="))?
-                .parse()
-                .ok()
-        })
-        .unwrap_or(0.0)
+fn io_full10_now(b: &saman::Blocking) -> f64 {
+    eitri::read_string(
+        b,
+        std::path::Path::new("/proc/pressure/io"),
+        eitri::SMALL_FILE,
+    )
+    .ok()
+    .and_then(|t| {
+        t.lines()
+            .find(|l| l.starts_with("full"))?
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("avg10="))?
+            .parse()
+            .ok()
+    })
+    .unwrap_or(0.0)
 }
 
 /// Whether item ID is in use at its removal: LIVE (what runs here now) names it. A job folder's hold is read when the
@@ -203,13 +209,14 @@ fn in_use(live: &BTreeSet<String>, id: &str) -> bool {
 
 /// The `image:<id>` ids of the image artifacts named in IDS: each `artifact:` id whose folder in ROOT's store holds an
 /// image's record adds its podman image, so the image is kept as long as its artifact (placement spec §7.2, §7.3).
-pub fn image_pins(root: &Path, ids: &BTreeSet<String>) -> BTreeSet<String> {
+pub fn image_pins(b: &saman::Blocking, root: &Path, ids: &BTreeSet<String>) -> BTreeSet<String> {
     let store = crate::artifact::store::Store::at(root);
     ids.iter()
         .filter_map(|id| forseti::artifact::parse_item_id(id))
         .filter_map(|(variant, project, key)| store.path(&project, variant, "image", &key))
         .filter_map(|dir| {
             let text = eitri::read_string(
+                b,
                 Path::new(&dir.join(crate::artifact::image::RECORD)),
                 eitri::SMALL_FILE,
             )
@@ -234,17 +241,17 @@ pub(super) fn job_cost(result: &serde_json::Value) -> Option<f64> {
 
 /// PINS as a pass reads them in ROOT: each pinned or active image artifact pins its podman image the same way
 /// ([`image_pins`]).
-fn pass_pins(root: &Path, pins: &Pins) -> Pins {
+fn pass_pins(b: &saman::Blocking, root: &Path, pins: &Pins) -> Pins {
     let mut out = pins.clone();
-    out.active.extend(image_pins(root, &pins.active));
-    out.pinned.extend(image_pins(root, &pins.pinned));
+    out.active.extend(image_pins(b, root, &pins.active));
+    out.pinned.extend(image_pins(b, root, &pins.pinned));
     out
 }
 
 /// The hub's PINS as the plan takes them (placement spec §7.2), with LIVE (what runs here now) active: what a queued
 /// job will need (the hub's `pinned`) yields only to the stop floor, after every unpinned item.
-fn plan_pins(root: &Path, pins: &Pins, live: BTreeSet<String>) -> PlanPins {
-    let p = pass_pins(root, pins);
+fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<String>) -> PlanPins {
+    let p = pass_pins(b, root, pins);
     let mut active = p.active;
     active.extend(live);
     PlanPins {
@@ -398,16 +405,16 @@ pub(super) struct DiskRead {
 impl Ctx {
     /// The policy this runner's passes keep (runner disk spec §5.2, §9): the hub's last `disk-policy`, else the built-in
     /// one for this disk's size and profile; the owner's own cap (`runner.conf` `[disk] quota_gb`) lowers the quota.
-    pub(super) fn disk_policy(&self) -> DiskPolicy {
-        let total = self.platform.df(&self.cfg.root).map_or(0, |d| d.total);
-        self.disk_policy_for(total)
+    pub(super) fn disk_policy(&self, b: &saman::Blocking) -> DiskPolicy {
+        let total = self.platform.df(b, &self.cfg.root).map_or(0, |d| d.total);
+        self.disk_policy_for(b, total)
     }
 
     /// [`Self::disk_policy`] for a disk of TOTAL bytes: a pass that has read `df` takes its size from that reading, so
     /// one decision costs one `statvfs`.
-    pub(super) fn disk_policy_for(&self, total: u64) -> DiskPolicy {
+    pub(super) fn disk_policy_for(&self, b: &saman::Blocking, total: u64) -> DiskPolicy {
         let root = &self.cfg.root;
-        let mut p = match Register::open(root) {
+        let mut p = match Register::open(b, root) {
             Ok(reg) => reg.policy_or_builtin(total, self.cfg.profile),
             Err(_) => {
                 forseti::disk::policy::resolve(
@@ -444,19 +451,19 @@ impl Ctx {
     /// never reported as empty.
     fn disk_read(&self, b: &saman::Blocking) -> Option<DiskRead> {
         let root = &self.cfg.root;
-        let reg = match Register::open(root) {
+        let reg = match Register::open(b, root) {
             Ok(r) => r,
             Err(e) => {
                 annall::eline!("sleipnir serve: the disk register: {e}: no disk report");
                 return None;
             }
         };
-        let df: Df = self.platform.df(root).ok()?;
+        let df: Df = self.platform.df(b, root).ok()?;
         Some(DiskRead {
             items: reg.items(),
             df,
-            quota: self.disk_policy_for(df.total).quota,
-            btrfs_unallocated: self.platform.btrfs_unallocated(root),
+            quota: self.disk_policy_for(b, df.total).quota,
+            btrfs_unallocated: self.platform.btrfs_unallocated(b, root),
             fs: self.fs_now(b),
             storage: self.platform.storage(),
             rules: self.report_rules(),
@@ -465,35 +472,37 @@ impl Ctx {
 
     /// The `inventory` frame: every artifact this runner holds, whole (the hub's presence is the runner's word). A
     /// register that can't be read says nothing: a torn register is never an empty inventory.
-    fn inventory(&self) -> Option<Frame> {
-        let reg = match Register::open(&self.cfg.root) {
+    fn inventory(&self, b: &saman::Blocking) -> Option<Frame> {
+        let reg = match Register::open(b, &self.cfg.root) {
             Ok(r) => r,
             Err(e) => {
                 annall::eline!("sleipnir serve: the disk register: {e}: no inventory");
                 return None;
             }
         };
-        let artifacts = holdings(&self.cfg.root, &reg.items());
+        let artifacts = holdings(b, &self.cfg.root, &reg.items());
         Some(Frame::Inventory { artifacts })
     }
 
     /// Whether a pass is due now ([`needs_pass`]: a budget over, the disk low).
-    fn pass_due(&self) -> bool {
+    fn pass_due(&self, b: &saman::Blocking) -> bool {
         let root = &self.cfg.root;
-        let (Ok(reg), Ok(df)) = (Register::open(root), self.platform.df(root)) else {
+        let (Ok(reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
             return false;
         };
-        needs_pass(&reg.items(), &self.disk_policy_for(df.total), df, 0)
+        needs_pass(&reg.items(), &self.disk_policy_for(b, df.total), df, 0)
     }
 
     /// The `committed` frame of SPEC's artifact build, which passed with RESULT (none: SPEC builds no artifact).
     pub(super) fn committed_of(
         &self,
+        b2: &saman::Blocking,
         spec: &forseti::JobSpec,
         result: &serde_json::Value,
     ) -> Option<Frame> {
         let b = spec.derived.build.as_ref()?;
         Some(committed(
+            b2,
             &self.cfg.root,
             &spec.project,
             spec.role,
@@ -504,7 +513,7 @@ impl Ctx {
     }
 
     /// The attempt in DIR (job SPEC's) joins the register as a job folder, at admission.
-    pub(super) fn register_job(&self, dir: &Path, spec: &forseti::JobSpec) {
+    pub(super) fn register_job(&self, b: &saman::Blocking, dir: &Path, spec: &forseti::JobSpec) {
         let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
             return;
         };
@@ -522,25 +531,25 @@ impl Ctx {
             budget_bytes: None,
             trust: key.trust,
         };
-        let added = Register::open(&self.cfg.root).and_then(|mut r| r.add(item, rel));
+        let added = Register::open(b, &self.cfg.root).and_then(|mut r| r.add(item, rel));
         super::note("the disk register", added);
     }
 
     /// Instance N of the slot family job SPEC runs on joins the register (or is used again), at its start.
-    pub(super) fn register_slot(&self, spec: &forseti::JobSpec, n: u32) {
+    pub(super) fn register_slot(&self, b: &saman::Blocking, spec: &forseti::JobSpec, n: u32) {
         let key = SlotFamily::of(spec);
         let p = slot::paths(&self.cfg.root, &key, n);
-        let added = Register::open(&self.cfg.root)
+        let added = Register::open(b, &self.cfg.root)
             .and_then(|mut r| slot::register(&mut r, &p, &key, n, epoch_s()));
         super::note("the disk register", added);
     }
 
     /// How many instances a slot family may have here: what the free disk above `clean-below` holds at the p95 sizes
     /// the register measured ([`slot::slot_limit`]), at most the runner's `max_slots`.
-    pub(super) fn slot_limit(&self) -> u32 {
-        let free = self.platform.df(&self.cfg.root).map_or(0, |d| d.avail);
-        let floor = self.disk_policy().clean_below;
-        let (slot_p95, build_p95) = Register::open(&self.cfg.root).map_or((0, 0), |r| {
+    pub(super) fn slot_limit(&self, b: &saman::Blocking) -> u32 {
+        let free = self.platform.df(b, &self.cfg.root).map_or(0, |d| d.avail);
+        let floor = self.disk_policy(b).clean_below;
+        let (slot_p95, build_p95) = Register::open(b, &self.cfg.root).map_or((0, 0), |r| {
             (r.p95(ItemKind::Slot), r.p95(ItemKind::BuildDir))
         });
         slot::slot_limit(
@@ -553,13 +562,13 @@ impl Ctx {
 
     /// What the attempt in DIR took on the disk at its end, GiB: its folder and its slot's build dir (`st_blocks`).
     /// The register keeps the folder's size.
-    pub(super) fn measured_gib(&self, dir: &Path, slot: Option<&str>) -> u64 {
-        let own = blocks_bytes(dir);
+    pub(super) fn measured_gib(&self, b: &saman::Blocking, dir: &Path, slot: Option<&str>) -> u64 {
+        let own = blocks_bytes(b, dir);
         let build = slot.map_or(0, |sid| {
-            blocks_bytes(&self.cfg.root.join("slots-target").join(sid))
+            blocks_bytes(b, &self.cfg.root.join("slots-target").join(sid))
         });
         if let Ok(rel) = dir.strip_prefix(&self.cfg.root)
-            && let Ok(mut reg) = Register::open(&self.cfg.root)
+            && let Ok(mut reg) = Register::open(b, &self.cfg.root)
             && let Some((mut item, rel_kept)) = reg.get(&rel.display().to_string())
         {
             item.bytes = own;
@@ -572,8 +581,13 @@ impl Ctx {
 
 /// What is in use now in ROOT: HELD (what the live attempts hold, [`Serve::live_held`]) and what the hub's PINS say is
 /// active (an active image artifact's podman image with it, read from its folder).
-pub(super) fn live_ids(root: &Path, pins: &Pins, held: BTreeSet<String>) -> BTreeSet<String> {
-    let mut out = pass_pins(root, pins).active;
+pub(super) fn live_ids(
+    b: &saman::Blocking,
+    root: &Path,
+    pins: &Pins,
+    held: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut out = pass_pins(b, root, pins).active;
     out.extend(held);
     out
 }
@@ -608,11 +622,11 @@ struct TimerRead {
 
 impl Ctx {
     /// The free-space check's reads: `df`, the register reconciled with the folder and sized (a bounded walk).
-    fn guard_read(&self) -> TimerRead {
+    fn guard_read(&self, b: &saman::Blocking) -> TimerRead {
         let root = &self.cfg.root;
-        let df = self.platform.df(root).ok();
+        let df = self.platform.df(b, root).ok();
         let mut gone = vec![];
-        if let Ok(mut reg) = Register::open(root) {
+        if let Ok(mut reg) = Register::open(b, root) {
             for rel in reg.reconcile() {
                 annall::eline!(
                     "sleipnir serve: the disk register doesn't know {}: reported, kept",
@@ -620,7 +634,7 @@ impl Ctx {
                 );
             }
             gone = reg.take_gone();
-            reg.measure(MEASURE_BUDGET);
+            reg.measure(b, MEASURE_BUDGET);
         }
         TimerRead { df, gone }
     }
@@ -636,9 +650,9 @@ impl Ctx {
             events,
         } = g;
         let root = self.cfg.root.clone();
-        let live = live_ids(&root, &hub_pins, held);
+        let live = live_ids(b, &root, &hub_pins, held);
         let (number, plan, policy) = match order {
-            Some((n, p)) => (Some(n), p, self.disk_policy()),
+            Some((n, p)) => (Some(n), p, self.disk_policy(b)),
             None => {
                 let (plan, policy) = self.plan(b, &hub_pins, &live, idle)?;
                 (None, plan, policy)
@@ -647,7 +661,7 @@ impl Ctx {
         if plan.is_empty() && number.is_none() {
             return None;
         }
-        let planned = plan_pins(&root, &hub_pins, BTreeSet::new());
+        let planned = plan_pins(b, &root, &hub_pins, BTreeSet::new());
         let mut going: Vec<sg::Going> = vec![];
         let done = match events {
             Some(tx) => {
@@ -661,6 +675,7 @@ impl Ctx {
                     }
                 };
                 run_pass(
+                    b,
                     &root,
                     &plan,
                     (&live, &planned),
@@ -675,13 +690,14 @@ impl Ctx {
                 )
             }
             None => run_pass(
+                b,
                 &root,
                 &plan,
                 (&live, &planned),
                 &mut |items: &[sg::Going]| going.extend_from_slice(items),
                 &mut sg::Means {
                     b,
-                    df: &mut || self.platform.df(&root).map_err(statvfs_error),
+                    df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
                     io_full10: &mut || {
                         self.platform
                             .machine(b, epoch_s(), &self.limits)
@@ -709,9 +725,9 @@ impl Ctx {
         idle: bool,
     ) -> Option<(Vec<fplan::Evict>, DiskPolicy)> {
         let root = &self.cfg.root;
-        let mut reg = Register::open(root).ok()?;
-        let df = self.platform.df(root).ok()?;
-        let policy = self.disk_policy_for(df.total);
+        let mut reg = Register::open(b2, root).ok()?;
+        let df = self.platform.df(b2, root).ok()?;
+        let policy = self.disk_policy_for(b2, df.total);
         // what slots left under `slots-target/` from before is registered idle and goes at the next pass
         if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
             annall::eline!("sleipnir serve: the legacy build dirs: {e}");
@@ -748,7 +764,7 @@ impl Ctx {
             idle,
             now: epoch_s(),
         };
-        let mut pins = plan_pins(root, hub_pins, live.clone());
+        let mut pins = plan_pins(b2, root, hub_pins, live.clone());
         pins.active.extend(running);
         pins.queued.extend(uncollected);
         // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
@@ -835,10 +851,14 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "pins",
             None,
-            move |_b| {
+            move |b| {
                 super::note(
                     "pins",
-                    eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body)),
+                    eitri::replace_file(
+                        b,
+                        std::path::Path::new(&path),
+                        AsRef::<[u8]>::as_ref(&body),
+                    ),
                 )
             },
             |_, _b, done| {
@@ -884,7 +904,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PROBE,
             "disk-event",
             None,
-            move |_b| ctx.pass_due(),
+            move |b| ctx.pass_due(b),
             |s, _b, due| match due {
                 Ok(true) if !s.disk.guarding => s.guard_pass(None),
                 Ok(_) => Next::Go,
@@ -909,9 +929,9 @@ impl<W: Write + 'static> Serve<W> {
             &calls::GUARD,
             "guard-timer",
             None,
-            move |_b| {
-                let read = ctx.guard_read();
-                let policy = read.df.map(|df| ctx.disk_policy_for(df.total));
+            move |b| {
+                let read = ctx.guard_read(b);
+                let policy = read.df.map(|df| ctx.disk_policy_for(b, df.total));
                 (read, policy)
             },
             |s, _b, done| match done {
@@ -1027,7 +1047,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PROBE,
             "inventory",
             None,
-            move |_b| ctx.inventory(),
+            move |b| ctx.inventory(b),
             |s, _b, done| match done {
                 Ok(Some(f)) => s.send(&f),
                 Ok(None) => Next::Go,
@@ -1135,22 +1155,23 @@ fn log_outcome(e: &Evicted) {
 /// artifact placement spec §7.2), and the pins it sent meanwhile (`pins.json`, which the loop writes at each `pins`)
 /// are read again at each removal.
 fn run_pass(
+    b: &saman::Blocking,
     root: &Path,
     plan: &[fplan::Evict],
     (live, planned): (&BTreeSet<String>, &PlanPins),
     evicting: &mut dyn FnMut(&[sg::Going]),
     m: &mut sg::Means<'_>,
 ) -> Vec<Evicted> {
-    let Ok(mut reg) = Register::open(root) else {
+    let Ok(mut reg) = Register::open(b, root) else {
         return vec![];
     };
     let read = || {
         let pins: Pins =
-            eitri::read_string(std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
-        plan_pins(root, &pins, BTreeSet::new())
+        plan_pins(b, root, &pins, BTreeSet::new())
     };
     // only a pin the hub added after the plan (PLANNED: the pins it was made with) refuses a planned removal (a queued
     // pin the plan took at the stop floor goes)
@@ -1196,144 +1217,151 @@ mod tests {
     // items are no artifacts
     #[test]
     fn the_inventory_names_each_artifacts_project() {
-        use crate::artifact::store::{Store, content_digest};
-        use forseti::artifact::Variant;
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        let k = ArtifactKey("a".repeat(64));
-        let store = Store::at(t.path());
-        let mut dirs = vec![];
-        for (project, variant, kind) in [
-            ("pold", Variant::Gate, "command"),
-            ("pnew", Variant::Any, "fetch"),
-        ] {
-            let part = store
-                .begin(project, variant, kind, &k)
-                .unwrap()
-                .part()
-                .unwrap();
-            eitri::replace_file(&part.path().join("f"), project.as_bytes()).unwrap();
-            dirs.push(part.commit(&mut reg, 1).unwrap());
-        }
-        std::fs::create_dir_all(t.path().join("jobs/x1")).unwrap();
-        reg.add(
-            item("jobs/x1".into(), ItemKind::JobFolder),
-            Path::new("jobs/x1"),
-        )
+        saman::entry(|b| {
+            use crate::artifact::store::{Store, content_digest};
+            use forseti::artifact::Variant;
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = ArtifactKey("a".repeat(64));
+            let store = Store::at(t.path());
+            let mut dirs = vec![];
+            for (project, variant, kind) in [
+                ("pold", Variant::Gate, "command"),
+                ("pnew", Variant::Any, "fetch"),
+            ] {
+                let part = store
+                    .begin(project, variant, kind, &k)
+                    .unwrap()
+                    .part()
+                    .unwrap();
+                eitri::replace_file(b, &part.path().join("f"), project.as_bytes()).unwrap();
+                dirs.push(part.commit(b, &mut reg, 1).unwrap());
+            }
+            std::fs::create_dir_all(t.path().join("jobs/x1")).unwrap();
+            reg.add(
+                item("jobs/x1".into(), ItemKind::JobFolder),
+                Path::new("jobs/x1"),
+            )
+            .unwrap();
+            let held = holdings(b, t.path(), &reg.items());
+            let named: Vec<(&str, &str, Variant, &str, &str)> = held
+                .iter()
+                .map(|h| {
+                    (
+                        h.project.as_str(),
+                        h.key.as_str(),
+                        h.variant,
+                        h.kind.as_str(),
+                        h.digest.as_str(),
+                    )
+                })
+                .collect();
+            let (d0, d1) = (
+                content_digest(&dirs[0]).unwrap(),
+                content_digest(&dirs[1]).unwrap(),
+            );
+            assert!(!d0.is_empty() && d0 != d1, "{d0:?} {d1:?}");
+            let mut want = vec![
+                ("pold", k.0.as_str(), Variant::Gate, "command", d0.as_str()),
+                ("pnew", k.0.as_str(), Variant::Any, "fetch", d1.as_str()),
+            ];
+            want.sort();
+            let mut named = named;
+            named.sort();
+            assert_eq!(named, want);
+        })
         .unwrap();
-        let held = holdings(t.path(), &reg.items());
-        let named: Vec<(&str, &str, Variant, &str, &str)> = held
-            .iter()
-            .map(|h| {
-                (
-                    h.project.as_str(),
-                    h.key.as_str(),
-                    h.variant,
-                    h.kind.as_str(),
-                    h.digest.as_str(),
-                )
-            })
-            .collect();
-        let (d0, d1) = (
-            content_digest(&dirs[0]).unwrap(),
-            content_digest(&dirs[1]).unwrap(),
-        );
-        assert!(!d0.is_empty() && d0 != d1, "{d0:?} {d1:?}");
-        let mut want = vec![
-            ("pold", k.0.as_str(), Variant::Gate, "command", d0.as_str()),
-            ("pnew", k.0.as_str(), Variant::Any, "fetch", d1.as_str()),
-        ];
-        want.sort();
-        let mut named = named;
-        named.sort();
-        assert_eq!(named, want);
     }
 
     // [D] tmpfs root (placement spec §7.2, §7.3): an image artifact whose record names podman's image `36ed…` is pinned
     // by a queued job; its `image:36ed…` item is pinned with it, and a quota pass keeps both while it takes the cache
     #[test]
     fn a_pinned_image_artifact_pins_its_podman_image() {
-        use crate::artifact::image::{RECORD, Recorded};
-        use crate::artifact::store::Store;
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        let k = ArtifactKey("e".repeat(64));
-        let image_id = format!("36ed{}", "0".repeat(60));
-        let part = Store::at(t.path())
-            .begin("p", forseti::artifact::Variant::Gate, "image", &k)
-            .unwrap()
-            .part()
+        saman::entry(|b| {
+            use crate::artifact::image::{RECORD, Recorded};
+            use crate::artifact::store::Store;
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = ArtifactKey("e".repeat(64));
+            let image_id = format!("36ed{}", "0".repeat(60));
+            let part = Store::at(t.path())
+                .begin("p", forseti::artifact::Variant::Gate, "image", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let rec = Recorded {
+                id: image_id.clone(),
+                source: "built".into(),
+                reference: None,
+            };
+            eitri::replace_file(
+                b,
+                Path::new(&part.path().join(RECORD)),
+                AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
+            )
             .unwrap();
-        let rec = Recorded {
-            id: image_id.clone(),
-            source: "built".into(),
-            reference: None,
-        };
-        eitri::replace_file(
-            Path::new(&part.path().join(RECORD)),
-            AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
-        )
+            part.commit(b, &mut reg, 0).unwrap();
+            reg.add(
+                sg::image_item(&image_id, "localhost/p-image", "p", 0),
+                Path::new(""),
+            )
+            .unwrap();
+            let art = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &k);
+            let pinned: BTreeSet<String> = [art.clone(), "artifact:gate:p:nokey".into()].into();
+            assert_eq!(
+                image_pins(b, t.path(), &pinned),
+                BTreeSet::from([format!("image:{image_id}")])
+            );
+            std::fs::create_dir_all(t.path().join("cache/c")).unwrap();
+            reg.add(
+                DiskItem {
+                    bytes: 50 * sg::GB,
+                    ..item("cache:c".into(), ItemKind::Cache)
+                },
+                Path::new("cache/c"),
+            )
+            .unwrap();
+            let pins = Pins {
+                pinned,
+                ..Pins::default()
+            };
+            let quota = DiskPolicy {
+                quota: Some(0),
+                ..builtin(1000 * GB)
+            };
+            let pass = Pass {
+                df: Df {
+                    total: 1000 * GB,
+                    avail: 900 * GB,
+                },
+                trash_pending: 0,
+                idle: false,
+                now: 10 * 86_400,
+            };
+            let plan = sg::plan_pass(
+                &reg,
+                &quota,
+                &pass,
+                &plan_pins(b, t.path(), &pins, BTreeSet::new()),
+            );
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert!(ids.contains(&"cache:c"), "{ids:?}");
+            assert!(
+                !ids.contains(&format!("image:{image_id}").as_str()),
+                "the quota took the image of a pinned artifact: {ids:?}"
+            );
+            // an active artifact keeps its image as in use
+            let active = Pins {
+                active: [art].into(),
+                ..Pins::default()
+            };
+            assert!(
+                pass_pins(b, t.path(), &active)
+                    .active
+                    .contains(&format!("image:{image_id}"))
+            );
+        })
         .unwrap();
-        part.commit(&mut reg, 0).unwrap();
-        reg.add(
-            sg::image_item(&image_id, "localhost/p-image", "p", 0),
-            Path::new(""),
-        )
-        .unwrap();
-        let art = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &k);
-        let pinned: BTreeSet<String> = [art.clone(), "artifact:gate:p:nokey".into()].into();
-        assert_eq!(
-            image_pins(t.path(), &pinned),
-            BTreeSet::from([format!("image:{image_id}")])
-        );
-        std::fs::create_dir_all(t.path().join("cache/c")).unwrap();
-        reg.add(
-            DiskItem {
-                bytes: 50 * sg::GB,
-                ..item("cache:c".into(), ItemKind::Cache)
-            },
-            Path::new("cache/c"),
-        )
-        .unwrap();
-        let pins = Pins {
-            pinned,
-            ..Pins::default()
-        };
-        let quota = DiskPolicy {
-            quota: Some(0),
-            ..builtin(1000 * GB)
-        };
-        let pass = Pass {
-            df: Df {
-                total: 1000 * GB,
-                avail: 900 * GB,
-            },
-            trash_pending: 0,
-            idle: false,
-            now: 10 * 86_400,
-        };
-        let plan = sg::plan_pass(
-            &reg,
-            &quota,
-            &pass,
-            &plan_pins(t.path(), &pins, BTreeSet::new()),
-        );
-        let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
-        assert!(ids.contains(&"cache:c"), "{ids:?}");
-        assert!(
-            !ids.contains(&format!("image:{image_id}").as_str()),
-            "the quota took the image of a pinned artifact: {ids:?}"
-        );
-        // an active artifact keeps its image as in use
-        let active = Pins {
-            active: [art].into(),
-            ..Pins::default()
-        };
-        assert!(
-            pass_pins(t.path(), &active)
-                .active
-                .contains(&format!("image:{image_id}"))
-        );
     }
 
     const GB: u64 = 1_000_000_000;
@@ -1417,41 +1445,44 @@ mod tests {
     // its size, and a pass under the stop floor plans by it; once the hub sends one, that one stands
     #[test]
     fn a_runner_without_a_hub_keeps_the_disk_with_builtin_defaults() {
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        std::fs::create_dir_all(t.path().join("jobs/old.1")).unwrap();
-        reg.add(
-            DiskItem {
-                bytes: GB,
-                last_used: 1,
-                created: 1,
-                ..item("jobs/old.1".into(), ItemKind::JobFolder)
-            },
-            Path::new("jobs/old.1"),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            std::fs::create_dir_all(t.path().join("jobs/old.1")).unwrap();
+            reg.add(
+                DiskItem {
+                    bytes: GB,
+                    last_used: 1,
+                    created: 1,
+                    ..item("jobs/old.1".into(), ItemKind::JobFolder)
+                },
+                Path::new("jobs/old.1"),
+            )
+            .unwrap();
+            let p = reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated);
+            assert_eq!(p, builtin(500 * GB));
+            let pass = forseti::disk::plan::Pass {
+                df: df(p.stop_floor - 1),
+                trash_pending: 0,
+                idle: false,
+                now: 10 * 86_400,
+            };
+            let plan = sg::plan_pass(&reg, &p, &pass, &Default::default());
+            assert_eq!(
+                plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                ["jobs/old.1"]
+            );
+            let hubs = DiskPolicy {
+                stop_floor: 33 * GB,
+                ..builtin(500 * GB)
+            };
+            reg.set_policy(&hubs).unwrap();
+            assert_eq!(
+                reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated),
+                hubs
+            );
+        })
         .unwrap();
-        let p = reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated);
-        assert_eq!(p, builtin(500 * GB));
-        let pass = forseti::disk::plan::Pass {
-            df: df(p.stop_floor - 1),
-            trash_pending: 0,
-            idle: false,
-            now: 10 * 86_400,
-        };
-        let plan = sg::plan_pass(&reg, &p, &pass, &Default::default());
-        assert_eq!(
-            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-            ["jobs/old.1"]
-        );
-        let hubs = DiskPolicy {
-            stop_floor: 33 * GB,
-            ..builtin(500 * GB)
-        };
-        reg.set_policy(&hubs).unwrap();
-        assert_eq!(
-            reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated),
-            hubs
-        );
     }
 
     // [D] tmpfs root (spec §12): telemetry day files are `telemetry` items made on their day; one past `max-age` (14
@@ -1468,7 +1499,7 @@ mod tests {
             for f in ["2026-11-01.bin", "2026-12-01.bin"] {
                 eitri::fs::write(b, dir.join(f), "x").unwrap();
             }
-            let mut reg = Register::open(t.path()).unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
             let n = super::super::telemetry_store::Store::at(&dir)
                 .register_days(&mut reg)
                 .unwrap();
@@ -1526,37 +1557,41 @@ mod tests {
     // its size and its cost
     #[test]
     fn a_committed_frame_names_the_builds_project() {
-        use crate::artifact::store::{Store, content_digest};
-        use forseti::artifact::Variant;
-        let t = tempfile::tempdir().unwrap();
-        let k = ArtifactKey("b".repeat(64));
-        let mut reg = Register::open(t.path()).unwrap();
-        let part = Store::at(t.path())
-            .begin("pnew", Variant::Any, "fetch", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        eitri::replace_file(&part.path().join("pkg"), "x".repeat(5000).as_bytes()).unwrap();
-        let dir = part.commit(&mut reg, 1).unwrap();
-        assert_eq!(
-            committed(
-                t.path(),
-                &ProjectId::from("pnew"),
-                Role::Gate,
-                "fetch",
-                &k,
-                12.5
-            ),
-            Frame::Committed {
-                project: "pnew".into(),
-                key: k.0.clone(),
-                variant: Variant::Any,
-                kind: "fetch".into(),
-                digest: content_digest(&dir).unwrap(),
-                bytes: blocks_bytes(&dir),
-                cost_s: 12.5,
-            }
-        );
-        assert!(!content_digest(&dir).unwrap().is_empty());
+        saman::entry(|b| {
+            use crate::artifact::store::{Store, content_digest};
+            use forseti::artifact::Variant;
+            let t = tempfile::tempdir().unwrap();
+            let k = ArtifactKey("b".repeat(64));
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let part = Store::at(t.path())
+                .begin("pnew", Variant::Any, "fetch", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::replace_file(b, &part.path().join("pkg"), "x".repeat(5000).as_bytes()).unwrap();
+            let dir = part.commit(b, &mut reg, 1).unwrap();
+            assert_eq!(
+                committed(
+                    b,
+                    t.path(),
+                    &ProjectId::from("pnew"),
+                    Role::Gate,
+                    "fetch",
+                    &k,
+                    12.5
+                ),
+                Frame::Committed {
+                    project: "pnew".into(),
+                    key: k.0.clone(),
+                    variant: Variant::Any,
+                    kind: "fetch".into(),
+                    digest: content_digest(&dir).unwrap(),
+                    bytes: blocks_bytes(b, &dir),
+                    cost_s: 12.5,
+                }
+            );
+            assert!(!content_digest(&dir).unwrap().is_empty());
+        })
+        .unwrap();
     }
 }

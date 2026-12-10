@@ -420,7 +420,7 @@ mod tests {
             // another job's shared cache, in the same project
             let other = dir(&root, "drgnx", JobTrust::Private, Role::Gate, "cargo-home");
             std::fs::create_dir_all(&other).unwrap();
-            let mut reg = Register::open(&root).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
             remove_private(b, &mut reg, &job, &nets).unwrap();
             assert!(!host.exists(), "the private cache outlived its attempt");
             assert!(other.exists());
@@ -575,48 +575,54 @@ mod tests {
     // registers them under, for a shared cache and for a private one
     #[test]
     fn a_running_jobs_caches_have_the_ids_the_guard_registers() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let target = root.join("slots-target/abc");
-        let j = job(root, JobTrust::Public, "a.1", &target);
-        let ms = mounts_for(&j, &caches());
-        let mut reg = Register::open(root).unwrap();
-        register(&mut reg, &j, &caches(), &ms, 7).unwrap();
-        let mut registered: Vec<String> = reg.items().into_iter().map(|i| i.id).collect();
-        registered.sort();
-        let mut kept = item_ids("drgnx", JobTrust::Public, Role::Gate, "a.1", &caches());
-        kept.sort();
-        assert_eq!(kept, registered);
-        assert_eq!(kept.len(), 2, "{kept:?}");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let target = root.join("slots-target/abc");
+            let j = job(root, JobTrust::Public, "a.1", &target);
+            let ms = mounts_for(&j, &caches());
+            let mut reg = Register::open(b, root).unwrap();
+            register(&mut reg, &j, &caches(), &ms, 7).unwrap();
+            let mut registered: Vec<String> = reg.items().into_iter().map(|i| i.id).collect();
+            registered.sort();
+            let mut kept = item_ids("drgnx", JobTrust::Public, Role::Gate, "a.1", &caches());
+            kept.sort();
+            assert_eq!(kept, registered);
+            assert_eq!(kept.len(), 2, "{kept:?}");
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn each_cache_registers_with_its_budget() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let target = root.join("slots-target/abc");
-        let j = job(root, JobTrust::Public, "a.1", &target);
-        let ms = mounts_for(&j, &caches());
-        let mut reg = Register::open(root).unwrap();
-        register(&mut reg, &j, &caches(), &ms, 7).unwrap();
-        let items = reg.items();
-        assert_eq!(items.len(), 2, "{items:?}");
-        let (cargo, rel) = reg.get("cache:cache/drgnx/public/gate/cargo-home").unwrap();
-        assert_eq!(rel, Path::new("cache/drgnx/public/gate/cargo-home"));
-        assert_eq!(
-            (cargo.kind, cargo.budget_bytes, cargo.trust, cargo.last_used),
-            (ItemKind::Cache, Some(10 << 30), JobTrust::Public, 7)
-        );
-        let dnf = items
-            .iter()
-            .find(|i| i.name.as_deref() == Some("dnf"))
-            .unwrap();
-        assert_eq!(dnf.budget_bytes, None);
-        // a mount outside the runner folder is refused
-        let other = Path::new("/elsewhere");
-        let far = mounts_for(&job(other, JobTrust::Public, "a.1", &target), &caches());
-        assert!(register(&mut reg, &j, &caches(), &far, 8).is_err());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let target = root.join("slots-target/abc");
+            let j = job(root, JobTrust::Public, "a.1", &target);
+            let ms = mounts_for(&j, &caches());
+            let mut reg = Register::open(b, root).unwrap();
+            register(&mut reg, &j, &caches(), &ms, 7).unwrap();
+            let items = reg.items();
+            assert_eq!(items.len(), 2, "{items:?}");
+            let (cargo, rel) = reg.get("cache:cache/drgnx/public/gate/cargo-home").unwrap();
+            assert_eq!(rel, Path::new("cache/drgnx/public/gate/cargo-home"));
+            assert_eq!(
+                (cargo.kind, cargo.budget_bytes, cargo.trust, cargo.last_used),
+                (ItemKind::Cache, Some(10 << 30), JobTrust::Public, 7)
+            );
+            let dnf = items
+                .iter()
+                .find(|i| i.name.as_deref() == Some("dnf"))
+                .unwrap();
+            assert_eq!(dnf.budget_bytes, None);
+            // a mount outside the runner folder is refused
+            let other = Path::new("/elsewhere");
+            let far = mounts_for(&job(other, JobTrust::Public, "a.1", &target), &caches());
+            assert!(register(&mut reg, &j, &caches(), &far, 8).is_err());
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -755,7 +761,7 @@ mod tests {
                 std::fs::create_dir_all(&m.host).unwrap();
                 eitri::fs::write(b, m.host.join("pkg"), "x").unwrap();
             }
-            let mut reg = Register::open(&root).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
             register(&mut reg, &job, &all, &mounts, 100).unwrap();
             let ids = item_ids("drgnx", JobTrust::Private, Role::Gate, "a.1", &all);
             assert!(ids.iter().all(|i| reg.get(i).is_some()), "{ids:?}");

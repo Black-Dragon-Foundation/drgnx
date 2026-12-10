@@ -78,8 +78,8 @@ enum Read {
     Pass,
 }
 
-fn read_save(root_fd: &eitri::Pinned, path: &str) -> Read {
-    match eitri::read_regular_meta(root_fd.fd.as_fd(), Path::new(path), MAX_FAST_BYTES) {
+fn read_save(b: &saman::Blocking, root_fd: &eitri::Pinned, path: &str) -> Read {
+    match eitri::read_regular_meta(b, root_fd.fd.as_fd(), Path::new(path), MAX_FAST_BYTES) {
         Ok((bytes, before, after)) if before == after => Read::File(bytes, before),
         Ok(_) | Err(eitri::FsError::TooLarge { .. }) => Read::Pass,
         Err(_) => Read::Gone,
@@ -297,7 +297,7 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
         let (mut stamps, mut dirty, mut differ) = (Vec::new(), Vec::new(), Vec::new());
         for (path, blob) in rows {
             let Ok((bytes, before, after)) =
-                eitri::read_regular_meta(root_fd.fd.as_fd(), Path::new(&path), u64::MAX)
+                eitri::read_regular_meta(b, root_fd.fd.as_fd(), Path::new(&path), u64::MAX)
             else {
                 continue;
             };

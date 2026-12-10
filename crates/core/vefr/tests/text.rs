@@ -148,9 +148,9 @@ fn bytes_map_back_to_chars_and_lines_to_char_ranges() {
 }
 
 /// A file of `mib` MiB of numbered lines, in the sandbox.
-fn big_file(home: &Path, name: &str, mib: usize) -> PathBuf {
+fn big_file(b: &saman::Blocking, home: &Path, name: &str, mib: usize) -> PathBuf {
     let path = home.join(name);
-    let mut f = eitri::create_exclusive(&path, 0o600).expect("the file is made");
+    let mut f = eitri::create_exclusive(b, &path, 0o600).expect("the file is made");
     let mut out = Vec::with_capacity(1 << 20);
     let mut n = 0u64;
     let mut written = 0usize;
@@ -168,9 +168,9 @@ fn big_file(home: &Path, name: &str, mib: usize) -> PathBuf {
 
 /// The process's anonymous resident bytes (Linux).
 #[cfg(target_os = "linux")]
-fn rss_anon() -> u64 {
+fn rss_anon(b: &saman::Blocking) -> u64 {
     let status = PathBuf::from(format!("/proc/{}/status", std::process::id()));
-    let s = eitri::read_under_string(Path::new("/proc"), &status, 1 << 20).expect("status");
+    let s = eitri::read_under_string(b, Path::new("/proc"), &status, 1 << 20).expect("status");
     let kb = s
         .lines()
         .find_map(|l| l.strip_prefix("RssAnon:"))
@@ -186,51 +186,57 @@ fn rss_anon() -> u64 {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_mapped_file_edits_without_copying_the_base() {
-    let sb = raun::Sandbox::new();
-    let path = big_file(sb.home(), "big.txt", 64);
-    let mut b = Buffer::open_mapped(&path).expect("mapped");
-    let len = b.len_chars();
-    assert!(len > 60 << 20, "the whole file is indexed");
-    let before = rss_anon();
-    for i in 0..1_000usize {
-        let at = (i * 65_537) % len;
-        edit(&mut b, at, 0, "x", i as u64);
-    }
-    let grown = rss_anon().saturating_sub(before);
-    assert!(
-        grown < 1 << 20,
-        "1,000 edits grew the anonymous memory by {grown} bytes: the base was copied"
-    );
-    assert_eq!(b.len_chars(), len + 1_000);
-    assert!(!b.base_changed());
+    saman::entry(|b2| {
+        let sb = raun::Sandbox::new();
+        let path = big_file(b2, sb.home(), "big.txt", 64);
+        let mut b = Buffer::open_mapped(b2, &path).expect("mapped");
+        let len = b.len_chars();
+        assert!(len > 60 << 20, "the whole file is indexed");
+        let before = rss_anon(b2);
+        for i in 0..1_000usize {
+            let at = (i * 65_537) % len;
+            edit(&mut b, at, 0, "x", i as u64);
+        }
+        let grown = rss_anon(b2).saturating_sub(before);
+        assert!(
+            grown < 1 << 20,
+            "1,000 edits grew the anonymous memory by {grown} bytes: the base was copied"
+        );
+        assert_eq!(b.len_chars(), len + 1_000);
+        assert!(!b.base_changed());
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_file_cut_or_rewritten_under_the_map_is_a_conflict() {
-    use std::io::Seek;
-    let sb = raun::Sandbox::new();
-    let path = big_file(sb.home(), "cut.txt", 2);
-    let b = Buffer::open_mapped(&path).expect("mapped");
-    assert!(!b.base_changed());
-    let mut f = eitri::open_existing(&path).expect("open for writing");
-    f.seek(std::io::SeekFrom::Start(10)).expect("seek");
-    f.write_all(b"ZZ").expect("rewritten in place");
-    f.sync_all().expect("sync");
-    assert!(b.base_changed(), "an in-place write makes the base stale");
-    let mut b2 = Buffer::open_mapped(&path).expect("mapped again");
-    f.set_len(1 << 10).expect("cut");
-    let r = b2.apply(
-        Edit {
-            at: 5,
-            del: 0,
-            ins: "q".into(),
-        },
-        stamp(0),
-    );
-    assert_eq!(
-        r.map(|_| ()).map_err(|e| e.kind()),
-        Err(villa::Kind::Conflict)
-    );
+    saman::entry(|b3| {
+        use std::io::Seek;
+        let sb = raun::Sandbox::new();
+        let path = big_file(b3, sb.home(), "cut.txt", 2);
+        let b = Buffer::open_mapped(b3, &path).expect("mapped");
+        assert!(!b.base_changed());
+        let mut f = eitri::open_existing(b3, &path).expect("open for writing");
+        f.seek(std::io::SeekFrom::Start(10)).expect("seek");
+        f.write_all(b"ZZ").expect("rewritten in place");
+        f.sync_all().expect("sync");
+        assert!(b.base_changed(), "an in-place write makes the base stale");
+        let mut b2 = Buffer::open_mapped(b3, &path).expect("mapped again");
+        f.set_len(1 << 10).expect("cut");
+        let r = b2.apply(
+            Edit {
+                at: 5,
+                del: 0,
+                ins: "q".into(),
+            },
+            stamp(0),
+        );
+        assert_eq!(
+            r.map(|_| ()).map_err(|e| e.kind()),
+            Err(villa::Kind::Conflict)
+        );
+    })
+    .unwrap();
 }
 
 #[test]

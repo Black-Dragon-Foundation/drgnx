@@ -324,7 +324,12 @@ struct Holds {
 }
 
 /// Takes what keeps a job off ITEM (kept at REL under ROOT) while it moves, or says why it can't go now.
-fn hold_for_removal(root: &Path, item: &DiskItem, rel: &Path) -> io::Result<Holds> {
+fn hold_for_removal(
+    b: &saman::Blocking,
+    root: &Path,
+    item: &DiskItem,
+    rel: &Path,
+) -> io::Result<Holds> {
     let (mut locks_held, mut files) = (vec![], vec![]);
     let slot = match item.kind {
         ItemKind::Slot => Some(slot_id(rel, "slots")?),
@@ -333,8 +338,8 @@ fn hold_for_removal(root: &Path, item: &DiskItem, rel: &Path) -> io::Result<Hold
     };
     if let Some(sid) = slot {
         let locks = Locks::of(&slot_paths(root, sid)?);
-        locks_held.push(take(sid, "checkout", locks.try_update())?);
-        locks_held.push(take(sid, "build dir", locks.try_target())?);
+        locks_held.push(take(sid, "checkout", locks.try_update(b))?);
+        locks_held.push(take(sid, "build dir", locks.try_target(b))?);
     }
     if item.id.starts_with(super::outputs::ID_PREFIX) {
         let dir = root.join(rel);
@@ -345,7 +350,7 @@ fn hold_for_removal(root: &Path, item: &DiskItem, rel: &Path) -> io::Result<Hold
             (part.join("lock"), "partition"),
             (dir.join("hold"), "folder"),
         ] {
-            let f = eitri::open_lock(&file, 0o600).map_err(io::Error::from)?;
+            let f = eitri::open_lock(b, &file, 0o600).map_err(io::Error::from)?;
             match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
                 Ok(()) => files.push(f),
                 Err(rustix::io::Errno::WOULDBLOCK) => {
@@ -412,7 +417,7 @@ fn movable(b: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> io::Result<()
 
 /// Each of PATHS (under ROOT) renamed into `ROOT/TRASH/<i>`, in order; one no longer there is already moved. A link
 /// at a path or in its parents is refused (`eitri::rename_dir`, `rename_file`), so nothing outside the folder moves.
-fn move_into(root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
+fn move_into(b: &saman::Blocking, root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
     let into = root.join(trash);
     std::fs::create_dir_all(&into)?;
     for (i, rel) in paths.iter().enumerate() {
@@ -425,9 +430,9 @@ fn move_into(root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
         };
         let to = into.join(i.to_string());
         let moved = if md.is_dir() {
-            eitri::rename_dir(&from, &to)
+            eitri::rename_dir(b, &from, &to)
         } else {
-            eitri::rename_file(&from, &to)
+            eitri::rename_file(b, &from, &to)
         };
         moved.map_err(io::Error::from)?;
     }
@@ -457,7 +462,7 @@ pub fn trash(
         plain(&rel)
             .and_then(|()| paths_of(&item, &rel))
             .and_then(|paths| {
-                let holds = hold_for_removal(reg.root(), &item, &rel)?;
+                let holds = hold_for_removal(b, reg.root(), &item, &rel)?;
                 movable(b, reg.root(), &paths)?;
                 Ok((paths, holds))
             })
@@ -474,7 +479,7 @@ pub fn trash(
     // the intent first: a crash from here on is finished at start
     reg.transition(id, Change::State(Event::Renamed(name.clone())), epoch_s())
         .map_err(io::Error::other)?;
-    move_into(reg.root(), &paths, &name)?;
+    move_into(b, reg.root(), &paths, &name)?;
     Ok(name)
 }
 
@@ -556,7 +561,7 @@ fn finish(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
     else {
         return Err(io::Error::other(format!("{id} is not in the trash")));
     };
-    move_into(reg.root(), &paths_of(&item, &rel)?, &trash)?;
+    move_into(b, reg.root(), &paths_of(&item, &rel)?, &trash)?;
     empty(b, reg, id)
 }
 
@@ -594,7 +599,7 @@ fn slot_id<'a>(rel: &'a Path, parent: &str) -> io::Result<&'a str> {
 /// the common case): the user can't open or change it. That removal goes through `podman unshare`, which enters the
 /// user's namespace where those uids are the user's own ([`remove_unshared`]).
 pub(super) fn remove_beneath(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
-    match eitri::remove_tree(root, rel) {
+    match eitri::remove_tree(b, root, rel) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_unshared(b, root, rel)
             .map_err(|u| io::Error::new(e.kind(), format!("{e}; podman unshare: {u}"))),
         r => r,
@@ -845,9 +850,9 @@ mod tests {
     }
 
     /// Each item of ITEMS with its cost (seconds to make again) in a register of their folders.
-    fn costed(items: &[(DiskItem, f64)]) -> (tempfile::TempDir, Register) {
+    fn costed(b: &saman::Blocking, items: &[(DiskItem, f64)]) -> (tempfile::TempDir, Register) {
         let plain: Vec<DiskItem> = items.iter().map(|(i, _)| i.clone()).collect();
-        let (t, mut reg) = folder(&plain);
+        let (t, mut reg) = folder(b, &plain);
         for (i, c) in items {
             reg.transition(&i.id, Change::Cost(*c), NOW).unwrap();
         }
@@ -863,41 +868,47 @@ mod tests {
     // idle machine, nothing
     #[test]
     fn below_the_floor_it_evicts_in_the_designs_order() {
-        let (_t, reg) = costed(&[
-            (
-                sized(item("jobs/a.1", ItemKind::JobFolder, 4 * DAY), GB),
-                10.0,
-            ),
-            (
-                sized(item("artifact:c", ItemKind::Artifact, 4 * DAY), 2 * GB),
-                20.0,
-            ),
-            (sized(item("cache:b", ItemKind::Cache, 4 * DAY), GB), 100.0),
-            (sized(item("slot:d", ItemKind::Slot, 4 * DAY), GB), 1.0),
-            (
-                sized(item("jobs/run.1", ItemKind::JobFolder, 4 * DAY), GB),
-                1.0,
-            ),
-        ]);
-        let pins = plan_pins(&["jobs/run.1"], &["slot:d"], &[]);
-        let p = plan_pass(&reg, &pol(), &pass_at(0, false), &pins);
-        assert_eq!(
-            plan_ids(&p),
-            ["artifact:c", "jobs/a.1", "cache:b", "slot:d"],
-            "{p:?}"
-        );
-        assert!(
-            p.iter()
-                .all(|e| e.step == 1 && e.why == fplan::Why::Step(1))
-        );
-        // above every floor, with jobs starting: nothing
-        assert!(plan_pass(&reg, &pol(), &pass_at(400 * GB, false), &pins).is_empty());
+        saman::entry(|b| {
+            let (_t, reg) = costed(
+                b,
+                &[
+                    (
+                        sized(item("jobs/a.1", ItemKind::JobFolder, 4 * DAY), GB),
+                        10.0,
+                    ),
+                    (
+                        sized(item("artifact:c", ItemKind::Artifact, 4 * DAY), 2 * GB),
+                        20.0,
+                    ),
+                    (sized(item("cache:b", ItemKind::Cache, 4 * DAY), GB), 100.0),
+                    (sized(item("slot:d", ItemKind::Slot, 4 * DAY), GB), 1.0),
+                    (
+                        sized(item("jobs/run.1", ItemKind::JobFolder, 4 * DAY), GB),
+                        1.0,
+                    ),
+                ],
+            );
+            let pins = plan_pins(&["jobs/run.1"], &["slot:d"], &[]);
+            let p = plan_pass(&reg, &pol(), &pass_at(0, false), &pins);
+            assert_eq!(
+                plan_ids(&p),
+                ["artifact:c", "jobs/a.1", "cache:b", "slot:d"],
+                "{p:?}"
+            );
+            assert!(
+                p.iter()
+                    .all(|e| e.step == 1 && e.why == fplan::Why::Step(1))
+            );
+            // above every floor, with jobs starting: nothing
+            assert!(plan_pass(&reg, &pol(), &pass_at(400 * GB, false), &pins).is_empty());
+        })
+        .unwrap();
     }
 
     /// A runner folder with one folder per id, all registered.
-    fn folder(items: &[DiskItem]) -> (tempfile::TempDir, Register) {
+    fn folder(b: &saman::Blocking, items: &[DiskItem]) -> (tempfile::TempDir, Register) {
         let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
+        let mut reg = Register::open(b, t.path()).unwrap();
         for i in items {
             let rel = Path::new("jobs").join(i.id.replace(['/', ':'], "_"));
             fs::create_dir_all(t.path().join(&rel).join("x")).unwrap();
@@ -912,11 +923,14 @@ mod tests {
 
     /// An old artifact item and an old job folder, registered with their folders; the plan of a pass far below the
     /// stop floor names both.
-    fn artifact_and_job() -> (tempfile::TempDir, Register, Vec<fplan::Evict>) {
-        let (t, reg) = folder(&[
-            item("artifact:gate:p:aa", ItemKind::Artifact, 4 * DAY),
-            item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
-        ]);
+    fn artifact_and_job(b: &saman::Blocking) -> (tempfile::TempDir, Register, Vec<fplan::Evict>) {
+        let (t, reg) = folder(
+            b,
+            &[
+                item("artifact:gate:p:aa", ItemKind::Artifact, 4 * DAY),
+                item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
+            ],
+        );
         let p = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
         assert_eq!(p.len(), 2, "{p:?}");
         (t, reg, p)
@@ -931,7 +945,7 @@ mod tests {
     #[test]
     fn evicting_goes_out_before_the_removal() {
         saman::entry(|b| {
-            let (t, mut reg, p) = artifact_and_job();
+            let (t, mut reg, p) = artifact_and_job(b);
             let art = t.path().join(rel_of("artifact:gate:p:aa"));
             let heard: std::cell::RefCell<Vec<(Vec<String>, bool)>> = Default::default();
             let mut evicting = |items: &[Going]| {
@@ -978,7 +992,7 @@ mod tests {
     #[test]
     fn a_newly_queued_item_is_refused_at_removal() {
         saman::entry(|b| {
-            let (t, mut reg, p) = artifact_and_job();
+            let (t, mut reg, p) = artifact_and_job(b);
             let now_pinned = plan_pins(&[], &["artifact:gate:p:aa"], &[]);
             let mut told = Told {
                 live: &|_| false,
@@ -1017,7 +1031,7 @@ mod tests {
     #[test]
     fn an_exported_item_is_active_until_the_copy_ends() {
         saman::entry(|b| {
-            let (t, mut reg, p) = artifact_and_job();
+            let (t, mut reg, p) = artifact_and_job(b);
             let id = "artifact:gate:p:aa";
             crate::artifact::export::hold(&mut reg, id, "copy-1", NOW).unwrap();
             let planned = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
@@ -1057,7 +1071,7 @@ mod tests {
                 item("jobs/b.1", ItemKind::JobFolder, 4 * DAY),
                 item("jobs/c.1", ItemKind::JobFolder, 4 * DAY),
             ];
-            let (t, mut reg) = folder(&items);
+            let (t, mut reg) = folder(b, &items);
             let p = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
             assert_eq!(p.len(), 3);
             // below the stop floor at first; the first removal frees enough: df reads above it from then on
@@ -1108,41 +1122,44 @@ mod tests {
     // each name do not hold goes first, and it is enough here; with the disk free, nothing
     #[test]
     fn images_keep_the_newest_two_per_name() {
-        let img = |id: &str, name: Option<&str>, created_ago: u64| DiskItem {
-            name: name.map(String::from),
-            bytes: 11 * GB,
-            last_used: NOW - 4 * DAY,
-            created: NOW - created_ago,
-            ..item(id, ItemKind::Image, 4 * DAY)
-        };
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        for i in [
-            img("image:a1", Some("q.io/a"), 10),
-            img("image:a2", Some("q.io/a"), 20),
-            img("image:a3", Some("q.io/a"), 30),
-            img("image:a4", Some("q.io/a"), 40),
-            img("image:b1", Some("q.io/b"), 50),
-            img("image:b2", Some("q.io/b"), 60),
-            img("image:c1", Some("q.io/c"), 70),
-            img("image:loose", None, 80),
-        ] {
-            reg.add(i, Path::new("")).unwrap();
-        }
-        let p = pol();
-        // 1 GB under F_low: 21 GB to F_high; the two images no name's newest two hold give 22
-        let none = PlanPins::default();
-        let plan = plan_pass(&reg, &p, &pass_at(p.clean_below - GB, false), &none);
-        assert_eq!(plan_ids(&plan), ["image:a3", "image:a4"], "{plan:?}");
-        assert!(
-            plan.iter()
-                .all(|e| e.step == 3 && e.why == fplan::Why::Budget(ItemKind::Image))
-        );
-        // a queued job's pin keeps one of them; the free machine takes none
-        let queued = plan_pins(&[], &["image:a4"], &[]);
-        let plan = plan_pass(&reg, &p, &pass_at(p.clean_below - GB, false), &queued);
-        assert!(!plan_ids(&plan).contains(&"image:a4"), "{plan:?}");
-        assert!(plan_pass(&reg, &p, &pass_at(400 * GB, true), &none).is_empty());
+        saman::entry(|b| {
+            let img = |id: &str, name: Option<&str>, created_ago: u64| DiskItem {
+                name: name.map(String::from),
+                bytes: 11 * GB,
+                last_used: NOW - 4 * DAY,
+                created: NOW - created_ago,
+                ..item(id, ItemKind::Image, 4 * DAY)
+            };
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            for i in [
+                img("image:a1", Some("q.io/a"), 10),
+                img("image:a2", Some("q.io/a"), 20),
+                img("image:a3", Some("q.io/a"), 30),
+                img("image:a4", Some("q.io/a"), 40),
+                img("image:b1", Some("q.io/b"), 50),
+                img("image:b2", Some("q.io/b"), 60),
+                img("image:c1", Some("q.io/c"), 70),
+                img("image:loose", None, 80),
+            ] {
+                reg.add(i, Path::new("")).unwrap();
+            }
+            let p = pol();
+            // 1 GB under F_low: 21 GB to F_high; the two images no name's newest two hold give 22
+            let none = PlanPins::default();
+            let plan = plan_pass(&reg, &p, &pass_at(p.clean_below - GB, false), &none);
+            assert_eq!(plan_ids(&plan), ["image:a3", "image:a4"], "{plan:?}");
+            assert!(
+                plan.iter()
+                    .all(|e| e.step == 3 && e.why == fplan::Why::Budget(ItemKind::Image))
+            );
+            // a queued job's pin keeps one of them; the free machine takes none
+            let queued = plan_pins(&[], &["image:a4"], &[]);
+            let plan = plan_pass(&reg, &p, &pass_at(p.clean_below - GB, false), &queued);
+            assert!(!plan_ids(&plan).contains(&"image:a4"), "{plan:?}");
+            assert!(plan_pass(&reg, &p, &pass_at(400 * GB, true), &none).is_empty());
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root (spec §5.3, Task 9): a cache's tool keeps it at its share (`size-env`); only one past twice that
@@ -1159,7 +1176,7 @@ mod tests {
                 },
                 cache("cache:over2-pinned", JobTrust::Public, 21 * GB, 4 * DAY),
             ];
-            let (t, mut reg) = folder(&items);
+            let (t, mut reg) = folder(b, &items);
             let p = pol();
             let pins = plan_pins(&[], &[], &["cache:over2-pinned"]);
             let plan = plan_pass(&reg, &p, &pass_at(400 * GB, true), &pins);
@@ -1214,7 +1231,7 @@ mod tests {
     fn a_removal_is_a_rename_then_an_empty() {
         saman::entry(|b| {
             let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
-            let (t, mut reg) = folder(&items);
+            let (t, mut reg) = folder(b, &items);
             let e = evict("jobs/a.1", 3);
             let tr = trash(b, &mut reg, "jobs/a.1", &e).unwrap();
             assert_eq!(trashed(&reg, "jobs/a.1").as_deref(), Some(tr.as_str()));
@@ -1222,7 +1239,7 @@ mod tests {
             assert!(!t.path().join("jobs/jobs_a.1").exists(), "renamed away");
             assert!(t.path().join(&tr).join("0/x").exists(), "into the trash");
             // the record is on disk: another process reads it
-            assert!(trashed(&Register::open(t.path()).unwrap(), "jobs/a.1").is_some());
+            assert!(trashed(&Register::open(b, t.path()).unwrap(), "jobs/a.1").is_some());
             empty(b, &mut reg, "jobs/a.1").unwrap();
             assert!(!t.path().join(&tr).exists(), "the trash is emptied");
             assert!(reg.get("jobs/a.1").is_none(), "and the item is gone");
@@ -1240,7 +1257,7 @@ mod tests {
                 item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
                 item("jobs/b.1", ItemKind::JobFolder, 4 * DAY),
             ];
-            let (t, mut reg) = folder(&items);
+            let (t, mut reg) = folder(b, &items);
             let e = evict("jobs/a.1", 3);
             reg.transition("jobs/a.1", Change::State(Event::Plan(e.clone())), NOW)
                 .unwrap();
@@ -1266,7 +1283,7 @@ mod tests {
             .unwrap();
             // the crash: nothing was renamed
             assert!(t.path().join("jobs/jobs_a.1/x").exists());
-            let mut again = Register::open(t.path()).unwrap();
+            let mut again = Register::open(b, t.path()).unwrap();
             assert_eq!(restart(b, &mut again), 3);
             assert!(!t.path().join("jobs/jobs_a.1").exists());
             assert!(!t.path().join(&name).exists());
@@ -1291,7 +1308,7 @@ mod tests {
     fn an_image_goes_by_podman_and_never_through_trash() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let mut reg = Register::open(t.path()).unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
             let hex = "ab".repeat(32);
             reg.add(
                 image_item(&hex, "q.io/a@sha256:00", "p", NOW - 4 * DAY),
@@ -1335,7 +1352,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let root = t.path();
-            let mut reg = Register::open(root).unwrap();
+            let mut reg = Register::open(b, root).unwrap();
             for d in ["slots", "slots-git", "slots-target"] {
                 fs::create_dir_all(root.join(d).join("s1").join("x")).unwrap();
             }
@@ -1350,7 +1367,7 @@ mod tests {
             )
             .unwrap();
             // a job reads the slot: nothing moves
-            let reader = Locks::of(&slot_paths(root, "s1").unwrap()).read().unwrap();
+            let reader = Locks::of(&slot_paths(root, "s1").unwrap()).read(b).unwrap();
             assert!(trash(b, &mut reg, "slot:s1", &evict("slot:s1", 3)).is_err());
             assert!(root.join("slots/s1/x").exists());
             drop(reader);
@@ -1396,18 +1413,18 @@ mod tests {
                 trim: Default::default(),
             };
             let src = tempfile::tempdir().unwrap();
-            let lease = pool.borrow(&k, &decl, src.path(), "w", &[]).unwrap();
+            let lease = pool.borrow(b, &k, &decl, src.path(), "w", &[]).unwrap();
             let id = lease.id.clone();
             let dir = lease.path.parent().unwrap().to_path_buf();
             // held by a job: kept
-            let mut reg = Register::open(root).unwrap();
+            let mut reg = Register::open(b, root).unwrap();
             assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
             assert!(dir.exists());
             pool.release(b, lease, "w", &[]).unwrap();
             // a borrow holds the partition: kept
-            let gate = eitri::open_lock(&dir.parent().unwrap().join("lock"), 0o600).unwrap();
+            let gate = eitri::open_lock(b, &dir.parent().unwrap().join("lock"), 0o600).unwrap();
             rustix::fs::flock(&gate, rustix::fs::FlockOperation::LockExclusive).unwrap();
-            let mut reg = Register::open(root).unwrap();
+            let mut reg = Register::open(b, root).unwrap();
             assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
             assert!(dir.exists());
             drop(gate);
@@ -1437,7 +1454,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let root = t.path();
-            let mut reg = Register::open(root).unwrap();
+            let mut reg = Register::open(b, root).unwrap();
             for sid in ["read", "built", "live", "free"] {
                 for d in ["slots", "slots-git", "slots-target"] {
                     fs::create_dir_all(root.join(d).join(sid).join("x")).unwrap();
@@ -1454,8 +1471,8 @@ mod tests {
                 .unwrap();
             }
             let p = |sid: &str| slot_paths(root, sid).unwrap();
-            let reader = Locks::of(&p("read")).read().unwrap();
-            let builder = Locks::of(&p("built")).target().unwrap();
+            let reader = Locks::of(&p("read")).read(b).unwrap();
+            let builder = Locks::of(&p("built")).target(b).unwrap();
             let order: Vec<fplan::Evict> = ["read", "built", "live", "free"]
                 .iter()
                 .flat_map(|sid| {
@@ -1519,11 +1536,13 @@ mod tests {
             let outside = t.path().join("outside");
             fs::create_dir_all(outside.join("x")).unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&outside.join("sentinel")),
                 "keep\n".as_bytes(),
             )
             .unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&outside.join("x/sentinel")),
                 "keep\n".as_bytes(),
             )
@@ -1535,7 +1554,7 @@ mod tests {
                 .unwrap();
             // a link where the runner's own folder belongs
             std::os::unix::fs::symlink(&outside, root.join("artifacts")).unwrap();
-            let mut reg = Register::open(&root).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
             reg.add(
                 item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
                 Path::new("jobs/a.1"),
@@ -1553,21 +1572,24 @@ mod tests {
             .unwrap();
             // a register edited by hand to name paths outside the folder: the guard refuses them as it finds them
             let text = eitri::read_string(
+                b,
                 std::path::Path::new(&root.join(super::super::register::FILE)),
                 eitri::SMALL_FILE,
             )
             .unwrap();
             let text = text.replacen("\"slots/x\"", "\"../outside/x\"", 1);
             eitri::replace_file(
+                b,
                 std::path::Path::new(&root.join(super::super::register::FILE)),
                 AsRef::<[u8]>::as_ref(&text),
             )
             .unwrap();
-            let mut reg = Register::open(&root).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
             let mut hand = reg.get("slot:x").unwrap().0;
             hand.id = "abs".into();
             hand.kind = ItemKind::Output;
             let text = eitri::read_string(
+                b,
                 std::path::Path::new(&root.join(super::super::register::FILE)),
                 eitri::SMALL_FILE,
             )
@@ -1576,11 +1598,12 @@ mod tests {
             let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
             v["items"].as_array_mut().unwrap().push(entry);
             eitri::replace_file(
+                b,
                 std::path::Path::new(&root.join(super::super::register::FILE)),
                 AsRef::<[u8]>::as_ref(&v.to_string()),
             )
             .unwrap();
-            reg = Register::open(&root).unwrap();
+            reg = Register::open(b, &root).unwrap();
 
             let order: Vec<fplan::Evict> = ["jobs/a.1", "artifacts/x", "slot:x", "abs"]
                 .iter()
@@ -1607,6 +1630,7 @@ mod tests {
             assert!(!root.join("jobs/a.1").exists(), "the job folder goes");
             assert_eq!(
                 eitri::read_string(
+                    b,
                     std::path::Path::new(&outside.join("sentinel")),
                     eitri::SMALL_FILE
                 )
@@ -1615,6 +1639,7 @@ mod tests {
             );
             assert_eq!(
                 eitri::read_string(
+                    b,
                     std::path::Path::new(&outside.join("x/sentinel")),
                     eitri::SMALL_FILE
                 )
@@ -1652,7 +1677,7 @@ mod tests {
                 item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
                 item("jobs/b.1", ItemKind::JobFolder, 9 * DAY),
             ];
-            let (t, mut reg) = folder(&items);
+            let (t, mut reg) = folder(b, &items);
             // IO stays at 90 %: the removal waits 60 s, then goes
             let reads = Cell::new(0);
             let mut hot = || {
@@ -1704,7 +1729,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             fs::create_dir_all(t.path().join("jobs/stray/x")).unwrap();
-            let mut reg = Register::open(t.path()).unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
             assert_eq!(reg.reconcile().len(), 1);
             let done = carry_out(
                 &mut reg,
@@ -1813,7 +1838,7 @@ mod tests {
     fn freed_is_the_statvfs_delta() {
         saman::entry(|b| {
             let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
-            let (_t, mut reg) = folder(&items);
+            let (_t, mut reg) = folder(b, &items);
             let p = [ordered("jobs/a.1")];
             // the folder measured 1 GB; the filesystem gave back 4 GB around the removal (shared extents, say)
             let after = Df {
@@ -1838,7 +1863,7 @@ mod tests {
             // the register keeps what the kind really gives back, for the next plans
             assert_eq!(reg.ratios().expected(ItemKind::JobFolder, GB), 4 * GB);
             // a refusal frees nothing and reads nothing
-            let (_t2, mut reg2) = folder(&items);
+            let (_t2, mut reg2) = folder(b, &items);
             let kept = carry_out(
                 &mut reg2,
                 &p,
@@ -1853,7 +1878,7 @@ mod tests {
             );
             assert_eq!((kept[0].refused.is_some(), kept[0].freed), (true, None));
             // a failing statvfs leaves it unread, and the removal stands
-            let (_t3, mut reg3) = folder(&items);
+            let (_t3, mut reg3) = folder(b, &items);
             let unread = carry_out(
                 &mut reg3,
                 &p,
@@ -1884,8 +1909,10 @@ mod tests {
             // an elpa-like tree: files and folders without write permission, one folder without any
             let tree = root.join("slots-target/s1/pkg/sub");
             fs::create_dir_all(&tree).unwrap();
-            eitri::replace_file(std::path::Path::new(&tree.join("a.el")), "x".as_bytes()).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&tree.join("a.el")), "x".as_bytes())
+                .unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&root.join("slots-target/s1/pkg/b.el")),
                 "y".as_bytes(),
             )

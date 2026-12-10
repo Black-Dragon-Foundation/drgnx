@@ -69,13 +69,15 @@ pub fn read_meta(dir: &Path) -> io::Result<Meta> {
 }
 
 /// Writes META by rename, so a reader sees the old record or the new one.
-pub fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
+pub fn write_meta(b: &saman::Blocking, dir: &Path, meta: &Meta) -> io::Result<()> {
     let tmp = dir.join(format!(".{META}.tmp"));
     eitri::replace_file(
+        b,
         std::path::Path::new(&tmp),
         AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(meta).map_err(io::Error::other)?),
     )?;
     eitri::rename_file(
+        b,
         std::path::Path::new(&tmp),
         std::path::Path::new(&dir.join(META)),
     )

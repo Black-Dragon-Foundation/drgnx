@@ -103,7 +103,7 @@ pub trait Watch: Send + Sync {
     /// Stop serving a tree.
     fn remove_tree(&self, _key: &str) {}
     /// Watch the branch BRANCH's ref itself: each move of it is a [`WatchEvent::Ref`].
-    fn watch_ref(&self, _branch: &str) {}
+    fn watch_ref(&self, _b: &saman::Blocking, _branch: &str) {}
     /// Asks for a proof that every event of tree KEY up to now has been sent (Watchman's cookie: a file made in the tree's
     /// gitdir, whose own event comes back after every earlier one). The id comes back as [`WatchEvent::Cookie`]. None:
     /// the watcher cannot give the proof now (the tree is not served, or the backend has no such file), and the reader
@@ -151,9 +151,9 @@ impl ProjectWatch {
     }
 
     /// Watch the branch BRANCH's ref itself ([`Watch::watch_ref`]).
-    pub fn watch_ref(&self, branch: &str) {
+    pub fn watch_ref(&self, b: &saman::Blocking, branch: &str) {
         if let Ok(i) = self.instance() {
-            i.watch_ref(branch);
+            i.watch_ref(b, branch);
         }
     }
 
@@ -191,8 +191,8 @@ impl Watch for ProjectWatch {
     fn remove_tree(&self, key: &str) {
         ProjectWatch::remove_tree(self, key);
     }
-    fn watch_ref(&self, branch: &str) {
-        ProjectWatch::watch_ref(self, branch);
+    fn watch_ref(&self, b: &saman::Blocking, branch: &str) {
+        ProjectWatch::watch_ref(self, b, branch);
     }
 }
 
@@ -207,12 +207,12 @@ pub struct Router {
 }
 
 /// The commit the ref REF (`refs/heads/X`) of COMMON points at, loose or packed.
-fn ref_commit(common: &Path, r: &str) -> Option<String> {
-    if let Ok(s) = eitri::read_string(&common.join(r), crate::proc::TEXT_CAP) {
+fn ref_commit(b: &saman::Blocking, common: &Path, r: &str) -> Option<String> {
+    if let Ok(s) = eitri::read_string(b, &common.join(r), crate::proc::TEXT_CAP) {
         return Some(s.trim().to_string());
     }
     let packed =
-        eitri::read_string(&common.join("packed-refs"), crate::proc::PACKED_REFS_CAP).ok()?;
+        eitri::read_string(b, &common.join("packed-refs"), crate::proc::PACKED_REFS_CAP).ok()?;
     packed.lines().find_map(|l| {
         let (sha, name) = l.split_once(' ')?;
         (name == r).then(|| sha.to_string())
@@ -220,21 +220,21 @@ fn ref_commit(common: &Path, r: &str) -> Option<String> {
 }
 
 /// The branch HEAD of GITDIR names (`refs/heads/X` gives `X`); none when detached.
-fn head_branch(gitdir: &Path) -> Option<String> {
-    let h = eitri::read_string(&gitdir.join("HEAD"), crate::proc::TEXT_CAP).ok()?;
+fn head_branch(b: &saman::Blocking, gitdir: &Path) -> Option<String> {
+    let h = eitri::read_string(b, &gitdir.join("HEAD"), crate::proc::TEXT_CAP).ok()?;
     h.trim()
         .strip_prefix("ref: refs/heads/")
         .map(str::to_string)
 }
 
 /// The commit HEAD of GITDIR points at (refs come from COMMON, loose or packed).
-pub(crate) fn head_commit(common: &Path, gitdir: &Path) -> Option<String> {
-    let h = eitri::read_string(&gitdir.join("HEAD"), crate::proc::TEXT_CAP).ok()?;
+pub(crate) fn head_commit(b: &saman::Blocking, common: &Path, gitdir: &Path) -> Option<String> {
+    let h = eitri::read_string(b, &gitdir.join("HEAD"), crate::proc::TEXT_CAP).ok()?;
     let h = h.trim();
     let Some(r) = h.strip_prefix("ref: ") else {
         return Some(h.to_string());
     };
-    ref_commit(common, r)
+    ref_commit(b, common, r)
 }
 
 impl Router {
@@ -247,15 +247,15 @@ impl Router {
     }
 
     /// Watch BRANCH by its ref: each move of it is a [`WatchEvent::Ref`], whichever tree is on it (or none).
-    pub fn watch_ref(&mut self, branch: &str) {
+    pub fn watch_ref(&mut self, b2: &saman::Blocking, branch: &str) {
         self.refs.retain(|(b, _)| b != branch);
-        let seen = ref_commit(&self.common, &format!("refs/heads/{branch}"));
+        let seen = ref_commit(b2, &self.common, &format!("refs/heads/{branch}"));
         self.refs.push((branch.to_owned(), seen));
     }
 
-    pub fn add(&mut self, spec: TreeSpec) {
+    pub fn add(&mut self, b: &saman::Blocking, spec: TreeSpec) {
         self.remove(&spec.key);
-        let head = head_commit(&self.common, &spec.gitdir);
+        let head = head_commit(b, &self.common, &spec.gitdir);
         self.trees.push((spec, head));
     }
 
@@ -264,9 +264,9 @@ impl Router {
     }
 
     /// The events for a change at PATH (absolute).
-    pub fn route(&mut self, path: &Path) -> Vec<WatchEvent> {
+    pub fn route(&mut self, b: &saman::Blocking, path: &Path) -> Vec<WatchEvent> {
         if let Ok(rel) = path.strip_prefix(&self.common) {
-            return self.route_git(path, rel);
+            return self.route_git(b, path, rel);
         }
         let best = self
             .trees
@@ -289,7 +289,7 @@ impl Router {
         }]
     }
 
-    fn route_git(&mut self, path: &Path, rel: &Path) -> Vec<WatchEvent> {
+    fn route_git(&mut self, b: &saman::Blocking, path: &Path, rel: &Path) -> Vec<WatchEvent> {
         let comps: Vec<&str> = rel
             .components()
             .filter_map(|c| c.as_os_str().to_str())
@@ -300,24 +300,24 @@ impl Router {
                 let Some(key) = self.key_of_gitdir(&gitdir) else {
                     return Vec::new();
                 };
-                self.own_file(&key, rest.first().copied(), path)
+                self.own_file(b, &key, rest.first().copied(), path)
             }
             [one] if matches!(*one, "HEAD" | "index" | "index.lock") => {
                 let common = self.common.clone();
                 match self.key_of_gitdir(&common) {
-                    Some(k) => self.own_file(&k, Some(one), path),
+                    Some(k) => self.own_file(b, &k, Some(one), path),
                     None => Vec::new(),
                 }
             }
-            ["packed-refs"] => self.ref_wake(None, true),
+            ["packed-refs"] => self.ref_wake(b, None, true),
             ["refs", "heads", name @ ..] if !name.is_empty() => {
                 let name = name.join("/");
                 if name.ends_with(".lock") {
                     return Vec::new();
                 }
-                self.ref_wake(Some(&name), false)
+                self.ref_wake(b, Some(&name), false)
             }
-            ["refs", ..] => self.ref_wake(None, false),
+            ["refs", ..] => self.ref_wake(b, None, false),
             _ => Vec::new(),
         }
     }
@@ -330,14 +330,20 @@ impl Router {
     }
 
     /// `HEAD`, `index` or `index.lock` in the tree's own gitdir.
-    fn own_file(&mut self, key: &str, name: Option<&str>, path: &Path) -> Vec<WatchEvent> {
+    fn own_file(
+        &mut self,
+        b: &saman::Blocking,
+        key: &str,
+        name: Option<&str>,
+        path: &Path,
+    ) -> Vec<WatchEvent> {
         match name {
             Some("index.lock") => vec![WatchEvent::Lock {
                 tree: key.to_string(),
                 held: path.exists(),
             }],
             Some("HEAD") => {
-                self.note_head(key);
+                self.note_head(b, key);
                 vec![WatchEvent::Git {
                     tree: key.to_string(),
                 }]
@@ -349,26 +355,31 @@ impl Router {
         }
     }
 
-    fn note_head(&mut self, key: &str) {
+    fn note_head(&mut self, b: &saman::Blocking, key: &str) {
         let common = self.common.clone();
         if let Some((t, seen)) = self.trees.iter_mut().find(|(t, _)| t.key == key) {
-            *seen = head_commit(&common, &t.gitdir);
+            *seen = head_commit(b, &common, &t.gitdir);
         }
     }
 
     /// A ref changed. BRANCH is the branch `refs/heads/<branch>` that moved (none: packed-refs, a tag or a remote
     /// ref); ALL reads every tree's HEAD, otherwise only the trees on that branch and the detached ones do. A tree is
     /// woken only when the commit its HEAD resolves to differs from the one last seen.
-    fn ref_wake(&mut self, branch: Option<&str>, all: bool) -> Vec<WatchEvent> {
+    fn ref_wake(
+        &mut self,
+        b2: &saman::Blocking,
+        branch: Option<&str>,
+        all: bool,
+    ) -> Vec<WatchEvent> {
         let common = self.common.clone();
         let mut out = Vec::new();
         for (t, seen) in &mut self.trees {
-            let on = head_branch(&t.gitdir);
+            let on = head_branch(b2, &t.gitdir);
             let candidate = all || on.is_none() || (branch.is_some() && on.as_deref() == branch);
             if !candidate {
                 continue;
             }
-            let now = head_commit(&common, &t.gitdir);
+            let now = head_commit(b2, &common, &t.gitdir);
             if now != *seen {
                 *seen = now;
                 out.push(WatchEvent::Git {
@@ -381,7 +392,7 @@ impl Router {
             if branch.is_some_and(|m| m != b.as_str()) {
                 continue;
             }
-            let now = ref_commit(&common, &format!("refs/heads/{b}"));
+            let now = ref_commit(b2, &common, &format!("refs/heads/{b}"));
             if now != *seen {
                 *seen = now;
                 out.push(WatchEvent::Ref { branch: b.clone() });
@@ -911,15 +922,15 @@ mod inotify_backend {
                 if spec.key == super::MAIN_TREE {
                     lock(&self.shared.state).error = None;
                 }
-                lock(&self.shared.router).add(spec.clone());
+                lock(&self.shared.router).add(b, spec.clone());
                 trees.push(Tree { spec, walker });
             }
             self.shared.refresh_state(&trees);
             seeded
         }
 
-        fn watch_ref(&self, branch: &str) {
-            lock(&self.shared.router).watch_ref(branch);
+        fn watch_ref(&self, b: &saman::Blocking, branch: &str) {
+            lock(&self.shared.router).watch_ref(b, branch);
         }
 
         fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
@@ -1018,7 +1029,7 @@ mod inotify_backend {
                 }
             }
             Raw::Changed(path) => {
-                for e in lock(&s.router).route(&path) {
+                for e in lock(&s.router).route(b, &path) {
                     saman::delivered(s.tx.send(e), "watch event");
                 }
             }
@@ -1036,7 +1047,7 @@ mod inotify_backend {
                 Ok(files) => {
                     let mut router = lock(&s.router);
                     for f in files {
-                        for e in router.route(&f) {
+                        for e in router.route(b, &f) {
                             saman::delivered(s.tx.send(e), "watch event");
                         }
                     }
@@ -1069,7 +1080,7 @@ mod inotify_backend {
             Ok(files) => {
                 let mut router = lock(&s.router);
                 for f in files {
-                    for e in router.route(&f) {
+                    for e in router.route(b, &f) {
                         saman::delivered(s.tx.send(e), "watch event");
                     }
                 }
@@ -1200,7 +1211,7 @@ mod macos {
             saman::lock(&self.router).remove(key);
         }
 
-        fn watch_ref(&self, branch: &str) {
+        fn watch_ref(&self, _b: &saman::Blocking, branch: &str) {
             saman::lock(&self.router).watch_ref(branch);
         }
     }
@@ -1316,7 +1327,7 @@ mod tests {
             }
             // a created directory that git does not ignore gets a watch, with what is inside; an ignored one does not
             mk(root, &["new/deep", "target/other"]);
-            eitri::replace_file(&root.join("new/deep/f.rs"), b"x").unwrap();
+            eitri::replace_file(b, &root.join("new/deep/f.rs"), b"x").unwrap();
             let files = w.created(b, &root.join("new")).unwrap();
             assert!(f.names(root).contains(&"new/deep".to_string()));
             assert_eq!(files, vec![root.join("new/deep/f.rs")]);
@@ -1512,9 +1523,9 @@ mod route_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn w(p: &Path, s: &str) {
+    fn w(b: &saman::Blocking, p: &Path, s: &str) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::replace_file(p, s.as_bytes()).unwrap();
+        eitri::replace_file(b, p, s.as_bytes()).unwrap();
     }
 
     fn spec(key: &str, root: &Path, gitdir: &Path) -> TreeSpec {
@@ -1526,92 +1537,102 @@ mod route_tests {
     }
 
     /// A main checkout with `.claude/worktrees/x` linked to it, on branches main and feat.
-    fn layout(root: &Path) -> (PathBuf, Router) {
+    fn layout(b: &saman::Blocking, root: &Path) -> (PathBuf, Router) {
         let common = root.join(".git");
         let xroot = root.join(".claude/worktrees/x");
         let xgit = common.join("worktrees/x");
-        w(&common.join("HEAD"), "ref: refs/heads/main\n");
-        w(&common.join("refs/heads/main"), "aaa\n");
-        w(&common.join("refs/heads/feat"), "bbb\n");
-        w(&xgit.join("HEAD"), "ref: refs/heads/feat\n");
+        w(b, &common.join("HEAD"), "ref: refs/heads/main\n");
+        w(b, &common.join("refs/heads/main"), "aaa\n");
+        w(b, &common.join("refs/heads/feat"), "bbb\n");
+        w(b, &xgit.join("HEAD"), "ref: refs/heads/feat\n");
         std::fs::create_dir_all(&xroot).unwrap();
         let mut r = Router::new(&common);
-        r.add(TreeSpec::main(root));
-        r.add(spec("x", &xroot, &xgit));
+        r.add(b, TreeSpec::main(root));
+        r.add(b, spec("x", &xroot, &xgit));
         (common, r)
     }
 
     // pattern: D
     #[test]
     fn nested_tree_event_goes_to_the_tree() {
-        let t = tempfile::tempdir().unwrap();
-        let (_, mut r) = layout(t.path());
-        let ev = r.route(&t.path().join(".claude/worktrees/x/a.rs"));
-        assert_eq!(
-            ev,
-            [WatchEvent::File {
-                tree: "x".into(),
-                rel: "a.rs".into()
-            }]
-        );
-        // main's own file is main's (its save marks main's dirty set)
-        let own = r.route(&t.path().join("src/b.rs"));
-        assert_eq!(
-            own,
-            [WatchEvent::File {
-                tree: MAIN_TREE.into(),
-                rel: "src/b.rs".into()
-            }]
-        );
-        // the gitdir inside main's root is not a file of main
-        assert!(r.route(&t.path().join(".git/objects/ab")).is_empty());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (_, mut r) = layout(b, t.path());
+            let ev = r.route(b, &t.path().join(".claude/worktrees/x/a.rs"));
+            assert_eq!(
+                ev,
+                [WatchEvent::File {
+                    tree: "x".into(),
+                    rel: "a.rs".into()
+                }]
+            );
+            // main's own file is main's (its save marks main's dirty set)
+            let own = r.route(b, &t.path().join("src/b.rs"));
+            assert_eq!(
+                own,
+                [WatchEvent::File {
+                    tree: MAIN_TREE.into(),
+                    rel: "src/b.rs".into()
+                }]
+            );
+            // the gitdir inside main's root is not a file of main
+            assert!(r.route(b, &t.path().join(".git/objects/ab")).is_empty());
+        })
+        .unwrap();
     }
 
     // pattern: D
     #[test]
     fn linked_tree_git_event_is_tagged() {
-        let t = tempfile::tempdir().unwrap();
-        let (common, mut r) = layout(t.path());
-        let git = |tree: &str| WatchEvent::Git { tree: tree.into() };
-        assert_eq!(r.route(&common.join("worktrees/x/HEAD")), [git("x")]);
-        assert_eq!(r.route(&common.join("worktrees/x/index")), [git("x")]);
-        assert_eq!(
-            r.route(&common.join("worktrees/x/index.lock")),
-            [WatchEvent::Lock {
-                tree: "x".into(),
-                held: false
-            }]
-        );
-        assert_eq!(r.route(&common.join("HEAD")), [git(MAIN_TREE)]);
-        assert_eq!(r.route(&common.join("index")), [git(MAIN_TREE)]);
-        // a worktree the router was not told about gives nothing
-        assert!(r.route(&common.join("worktrees/nope/HEAD")).is_empty());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (common, mut r) = layout(b, t.path());
+            let git = |tree: &str| WatchEvent::Git { tree: tree.into() };
+            assert_eq!(r.route(b, &common.join("worktrees/x/HEAD")), [git("x")]);
+            assert_eq!(r.route(b, &common.join("worktrees/x/index")), [git("x")]);
+            assert_eq!(
+                r.route(b, &common.join("worktrees/x/index.lock")),
+                [WatchEvent::Lock {
+                    tree: "x".into(),
+                    held: false
+                }]
+            );
+            assert_eq!(r.route(b, &common.join("HEAD")), [git(MAIN_TREE)]);
+            assert_eq!(r.route(b, &common.join("index")), [git(MAIN_TREE)]);
+            // a worktree the router was not told about gives nothing
+            assert!(r.route(b, &common.join("worktrees/nope/HEAD")).is_empty());
+        })
+        .unwrap();
     }
 
     // pattern: D
     #[test]
     fn ref_change_wakes_only_its_trees() {
-        let t = tempfile::tempdir().unwrap();
-        let (common, mut r) = layout(t.path());
-        let ydir = t.path().join("y");
-        let ygit = common.join("worktrees/y");
-        w(&ygit.join("HEAD"), "ccc\n"); // detached
-        r.add(spec("y", &ydir, &ygit));
-        let git = |tree: &str| WatchEvent::Git { tree: tree.into() };
-        // a commit on feat: x (on feat) re-diffs; main (on main) and y (detached, same commit) do not
-        w(&common.join("refs/heads/feat"), "ddd\n");
-        assert_eq!(r.route(&common.join("refs/heads/feat")), [git("x")]);
-        // the same ref event again changes nothing
-        assert!(r.route(&common.join("refs/heads/feat")).is_empty());
-        // a lock file of a ref is no change
-        assert!(r.route(&common.join("refs/heads/feat.lock")).is_empty());
-        // packed-refs: main's branch moved there, nobody else's HEAD did
-        std::fs::remove_file(common.join("refs/heads/main")).unwrap();
-        w(
-            &common.join("packed-refs"),
-            "# pack-refs\neee refs/heads/main\n",
-        );
-        assert_eq!(r.route(&common.join("packed-refs")), [git(MAIN_TREE)]);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (common, mut r) = layout(b, t.path());
+            let ydir = t.path().join("y");
+            let ygit = common.join("worktrees/y");
+            w(b, &ygit.join("HEAD"), "ccc\n"); // detached
+            r.add(b, spec("y", &ydir, &ygit));
+            let git = |tree: &str| WatchEvent::Git { tree: tree.into() };
+            // a commit on feat: x (on feat) re-diffs; main (on main) and y (detached, same commit) do not
+            w(b, &common.join("refs/heads/feat"), "ddd\n");
+            assert_eq!(r.route(b, &common.join("refs/heads/feat")), [git("x")]);
+            // the same ref event again changes nothing
+            assert!(r.route(b, &common.join("refs/heads/feat")).is_empty());
+            // a lock file of a ref is no change
+            assert!(r.route(b, &common.join("refs/heads/feat.lock")).is_empty());
+            // packed-refs: main's branch moved there, nobody else's HEAD did
+            std::fs::remove_file(common.join("refs/heads/main")).unwrap();
+            w(
+                b,
+                &common.join("packed-refs"),
+                "# pack-refs\neee refs/heads/main\n",
+            );
+            assert_eq!(r.route(b, &common.join("packed-refs")), [git(MAIN_TREE)]);
+        })
+        .unwrap();
     }
 
     // pattern: D
@@ -1619,29 +1640,33 @@ mod route_tests {
     /// watch): a `Ref` event, once per move; a branch not watched so gives nothing.
     #[test]
     fn a_watched_ref_that_moves_with_no_tree_on_it_is_a_ref_event() {
-        let t = tempfile::tempdir().unwrap();
-        let (common, mut r) = layout(t.path());
-        w(&common.join("refs/heads/rel/0.1.0"), "aaa\n");
-        w(&common.join("refs/heads/other"), "aaa\n");
-        r.watch_ref("rel/0.1.0");
-        let moved = WatchEvent::Ref {
-            branch: "rel/0.1.0".into(),
-        };
-        w(&common.join("refs/heads/rel/0.1.0"), "fff\n");
-        assert_eq!(
-            r.route(&common.join("refs/heads/rel/0.1.0")),
-            std::slice::from_ref(&moved)
-        );
-        assert!(r.route(&common.join("refs/heads/rel/0.1.0")).is_empty());
-        w(&common.join("refs/heads/other"), "fff\n");
-        assert!(r.route(&common.join("refs/heads/other")).is_empty());
-        // packed: the watched branch moved there
-        std::fs::remove_file(common.join("refs/heads/rel/0.1.0")).unwrap();
-        w(
-            &common.join("packed-refs"),
-            "# pack-refs\n111 refs/heads/rel/0.1.0\n",
-        );
-        assert_eq!(r.route(&common.join("packed-refs")), [moved]);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (common, mut r) = layout(b, t.path());
+            w(b, &common.join("refs/heads/rel/0.1.0"), "aaa\n");
+            w(b, &common.join("refs/heads/other"), "aaa\n");
+            r.watch_ref(b, "rel/0.1.0");
+            let moved = WatchEvent::Ref {
+                branch: "rel/0.1.0".into(),
+            };
+            w(b, &common.join("refs/heads/rel/0.1.0"), "fff\n");
+            assert_eq!(
+                r.route(b, &common.join("refs/heads/rel/0.1.0")),
+                std::slice::from_ref(&moved)
+            );
+            assert!(r.route(b, &common.join("refs/heads/rel/0.1.0")).is_empty());
+            w(b, &common.join("refs/heads/other"), "fff\n");
+            assert!(r.route(b, &common.join("refs/heads/other")).is_empty());
+            // packed: the watched branch moved there
+            std::fs::remove_file(common.join("refs/heads/rel/0.1.0")).unwrap();
+            w(
+                b,
+                &common.join("packed-refs"),
+                "# pack-refs\n111 refs/heads/rel/0.1.0\n",
+            );
+            assert_eq!(r.route(b, &common.join("packed-refs")), [moved]);
+        })
+        .unwrap();
     }
 
     struct Counting {
@@ -1751,7 +1776,7 @@ mod inotify_tests {
             let wt = InotifyWatch::new(&root.join(".git")).unwrap();
             let rx = wt.events();
             wt.add_tree(b, TreeSpec::main(&root)).unwrap();
-            eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
+            eitri::replace_file(b, &root.join("a.rs"), b"x").unwrap();
             let want = WatchEvent::File {
                 tree: MAIN_TREE.into(),
                 rel: "a.rs".into(),
@@ -1764,7 +1789,7 @@ mod inotify_tests {
             skuld::wait_until("the new directory is watched", 10, || {
                 (wt.state().watched >= 2).then_some(())
             });
-            eitri::replace_file(&root.join("new/b.rs"), b"x").unwrap();
+            eitri::replace_file(b, &root.join("new/b.rs"), b"x").unwrap();
             let want = WatchEvent::File {
                 tree: MAIN_TREE.into(),
                 rel: "new/b.rs".into(),
@@ -1804,7 +1829,7 @@ mod inotify_tests {
             let (_t, root, wt, rx) = watched_main(b);
             wt.inject(b, Raw::DirCreated(root.join("ghost")), None);
             assert!(wt.state().unwatched.is_empty(), "no loss: {:?}", wt.state());
-            eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
+            eitri::replace_file(b, &root.join("a.rs"), b"x").unwrap();
             let want = WatchEvent::File {
                 tree: MAIN_TREE.into(),
                 rel: "a.rs".into(),
@@ -1850,7 +1875,7 @@ mod inotify_tests {
     fn a_cookie_comes_back_after_the_earlier_events() {
         saman::entry(|b| {
             let (_t, root, wt, rx) = watched_main(b);
-            eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
+            eitri::replace_file(b, &root.join("a.rs"), b"x").unwrap();
             let id = wt.cookie(b, MAIN_TREE);
             assert!(id.is_some(), "a watched tree gives a cookie");
             let id = id.unwrap_or_default();
@@ -1901,7 +1926,7 @@ mod inotify_tests {
             };
             wt.add_tree(b, inner).unwrap();
             wt.remove_tree("b");
-            eitri::replace_file(&root.join("shared/f.rs"), b"x").unwrap();
+            eitri::replace_file(b, &root.join("shared/f.rs"), b"x").unwrap();
             let want = WatchEvent::File {
                 tree: MAIN_TREE.into(),
                 rel: "shared/f.rs".into(),

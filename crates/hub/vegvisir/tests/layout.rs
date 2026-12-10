@@ -605,25 +605,37 @@ fn golden(b: &saman::Blocking, name: &str, events: Vec<Event>, width: u32) {
 /// [D] The prototype's own data in a 1000 px tile.
 #[test]
 fn golden_prototype() {
-    golden("prototype", fixture::prototype(), 226);
+    saman::entry(|b| {
+        golden(b, "prototype", fixture::prototype(), 226);
+    })
+    .unwrap();
 }
 
 /// [D] The 30-agent fixture in a 1000 px tile: 1000 px less the 84 px layer labels and 12 px of padding.
 #[test]
 fn golden_thirty_at_1000() {
-    golden("thirty-1000", fixture::thirty(), 226);
+    saman::entry(|b| {
+        golden(b, "thirty-1000", fixture::thirty(), 226);
+    })
+    .unwrap();
 }
 
 /// [D] The same fixture at 1600 px (the harness session's width).
 #[test]
 fn golden_thirty_at_1600() {
-    golden("thirty-1600", fixture::thirty(), 376);
+    saman::entry(|b| {
+        golden(b, "thirty-1600", fixture::thirty(), 376);
+    })
+    .unwrap();
 }
 
 /// [D] The same fixture at 2400 px.
 #[test]
 fn golden_thirty_at_2400() {
-    golden("thirty-2400", fixture::thirty(), 576);
+    saman::entry(|b| {
+        golden(b, "thirty-2400", fixture::thirty(), 576);
+    })
+    .unwrap();
 }
 
 /// Every edge kind a layout draws, in its bands.

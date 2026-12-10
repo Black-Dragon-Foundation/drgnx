@@ -76,14 +76,20 @@ pub struct Proxy {
 /// close-on-exec again (the job never gets them), which must be sockets on `127.0.0.1:PORT` and `[::1]:PORT`, and the
 /// allow-list in DIR's [`ALLOW`]. Anything else is refused, naming it: the job then never runs (a setup failure), so it
 /// never has a network its profile doesn't name.
-pub fn take(fd: RawFd, v6: Option<RawFd>, port: u16, dir: &Path) -> villa::Result<Proxy> {
+pub fn take(
+    b: &saman::Blocking,
+    fd: RawFd,
+    v6: Option<RawFd>,
+    port: u16,
+    dir: &Path,
+) -> villa::Result<Proxy> {
     let l = adopt(fd, IpAddr::V4(Ipv4Addr::LOCALHOST), port).map_err(villa::Error::refused)?;
     let v6 = v6
         .map(|fd| adopt(fd, IpAddr::V6(Ipv6Addr::LOCALHOST), port))
         .transpose()
         .map_err(villa::Error::refused)?;
     let f = dir.join(ALLOW);
-    let text = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE)
+    let text = eitri::read_string(b, std::path::Path::new(&f), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())).with_source(e))?;
     let mut p = serve(l, crate::net::allow_list(&text)?)?;
     p._v6 = v6;
@@ -194,37 +200,41 @@ mod tests {
     /// refused.
     #[test]
     fn job_exec_takes_only_its_loopback_socket() {
-        let d = tempfile::tempdir().unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&d.path().join(ALLOW)),
-            "example.com:443\n".as_bytes(),
-        )
-        .unwrap();
-        let (fd, v6, port) = inherited(bind().unwrap());
-        let p = take(fd, v6, port, d.path()).unwrap();
-        assert!(cloexec(fd));
-        assert!(v6.is_none_or(cloexec));
-        assert!(answer(port, "other.example:443").starts_with("HTTP/1.1 403"));
-        drop(p);
-
-        let (fd, port) = v4_only();
-        let e = take(fd, None, port.wrapping_add(1).max(1), d.path())
-            .err()
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&d.path().join(ALLOW)),
+                "example.com:443\n".as_bytes(),
+            )
             .unwrap();
-        assert!(e.message().contains("not 127.0.0.1:"), "{e}");
+            let (fd, v6, port) = inherited(bind().unwrap());
+            let p = take(b, fd, v6, port, d.path()).unwrap();
+            assert!(cloexec(fd));
+            assert!(v6.is_none_or(cloexec));
+            assert!(answer(port, "other.example:443").starts_with("HTTP/1.1 403"));
+            drop(p);
 
-        let (fd, port) = v4_only();
-        let (not_v6, _) = v4_only();
-        let e = take(fd, Some(not_v6), port, d.path()).err().unwrap();
-        assert!(e.message().contains(&format!("not [::1]:{port}")), "{e}");
+            let (fd, port) = v4_only();
+            let e = take(b, fd, None, port.wrapping_add(1).max(1), d.path())
+                .err()
+                .unwrap();
+            assert!(e.message().contains("not 127.0.0.1:"), "{e}");
 
-        let file = fs::File::open(d.path().join(ALLOW)).unwrap().into_raw_fd();
-        assert!(take(file, None, port, d.path()).is_err());
-        assert!(take(1_000_000, None, port, d.path()).is_err());
+            let (fd, port) = v4_only();
+            let (not_v6, _) = v4_only();
+            let e = take(b, fd, Some(not_v6), port, d.path()).err().unwrap();
+            assert!(e.message().contains(&format!("not [::1]:{port}")), "{e}");
 
-        let (fd, v6, port) = inherited(bind().unwrap());
-        let e = take(fd, v6, port, &d.path().join("none")).err().unwrap();
-        assert!(e.message().contains(ALLOW), "{e}");
+            let file = fs::File::open(d.path().join(ALLOW)).unwrap().into_raw_fd();
+            assert!(take(b, file, None, port, d.path()).is_err());
+            assert!(take(b, 1_000_000, None, port, d.path()).is_err());
+
+            let (fd, v6, port) = inherited(bind().unwrap());
+            let e = take(b, fd, v6, port, &d.path().join("none")).err().unwrap();
+            assert!(e.message().contains(ALLOW), "{e}");
+        })
+        .unwrap();
     }
 
     /// [D] The profile's `localhost` is both loopbacks, so the job's port on `::1` is held from [`bind`] to the
@@ -233,46 +243,50 @@ mod tests {
     /// job-exec's hold fail. A Mac without an IPv6 loopback has none to hold.
     #[test]
     fn the_jobs_port_on_the_ipv6_loopback_is_held_too() {
-        // whether [::1]:PORT is listened on already; none without an IPv6 loopback
-        let taken = |port: u16| match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
-            Ok(_) => Some(false),
-            Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => None,
-            Err(e) => Some(e.kind() == io::ErrorKind::AddrInUse),
-        };
-        let d = tempfile::tempdir().unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&d.path().join(ALLOW)),
-            "example.com:443\n".as_bytes(),
-        )
-        .unwrap();
-        let b = bind().unwrap();
-        let port = b.port;
-        if taken(port).is_none() {
-            annall::eline!("no IPv6 loopback here: nothing on ::1 to hold");
-        }
-        assert_ne!(taken(port), Some(false), "[::1]:{port} let go after bind");
-        // SAFETY: the child only pauses (async-signal-safe) until it is killed
-        let child = unsafe { libc::fork() };
-        if child == 0 {
-            loop {
-                unsafe { libc::pause() };
+        saman::entry(|b2| {
+            // whether [::1]:PORT is listened on already; none without an IPv6 loopback
+            let taken = |port: u16| match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+                Ok(_) => Some(false),
+                Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => None,
+                Err(e) => Some(e.kind() == io::ErrorKind::AddrInUse),
+            };
+            let d = tempfile::tempdir().unwrap();
+            eitri::replace_file(
+                b2,
+                std::path::Path::new(&d.path().join(ALLOW)),
+                "example.com:443\n".as_bytes(),
+            )
+            .unwrap();
+            let b = bind().unwrap();
+            let port = b.port;
+            if taken(port).is_none() {
+                annall::eline!("no IPv6 loopback here: nothing on ::1 to hold");
             }
-        }
-        assert!(child > 0);
-        let (fd, v6, port) = inherited(b);
-        let p = take(fd, v6, port, d.path());
-        // SAFETY: our own child
-        unsafe {
-            libc::kill(child, libc::SIGKILL);
-            libc::waitpid(child, std::ptr::null_mut(), 0);
-        }
-        let p = p.unwrap();
-        assert_ne!(
-            taken(port),
-            Some(false),
-            "[::1]:{port} let go while the job runs"
-        );
-        drop(p);
+            assert_ne!(taken(port), Some(false), "[::1]:{port} let go after bind");
+            // SAFETY: the child only pauses (async-signal-safe) until it is killed
+            let child = unsafe { libc::fork() };
+            if child == 0 {
+                loop {
+                    unsafe { libc::pause() };
+                }
+            }
+            assert!(child > 0);
+            let (fd, v6, port) = inherited(b);
+            let p = take(b2, fd, v6, port, d.path());
+            // SAFETY: our own child
+            unsafe {
+                libc::kill(child, libc::SIGKILL);
+                libc::waitpid(child, std::ptr::null_mut(), 0);
+            }
+            let p = p.unwrap();
+            assert_ne!(
+                taken(port),
+                Some(false),
+                "[::1]:{port} let go while the job runs"
+            );
+            drop(p);
+        })
+        .unwrap();
     }
 
     /// [D] [`bind`] skips a port already taken on `::1` (where the job could reach another process's listener) and

@@ -89,8 +89,8 @@ pub fn kill_all(pids: &[i32]) {
 
 /// The start time of PID, for [`Proc::start`] and the attempt's own.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn start_of(pid: i32) -> u64 {
-    reserve::start_time(pid as u32).unwrap_or(0)
+pub fn start_of(b: &saman::Blocking, pid: i32) -> u64 {
+    reserve::start_time(b, pid as u32).unwrap_or(0)
 }
 
 /// The leftovers of HUB's attempts among MARKED (a pid and its marker's value, `<hub>/<job>/<attempt>`): those whose
@@ -237,9 +237,10 @@ mod os {
             .unwrap_or_default()
     }
 
-    pub fn proc_of(pid: i32) -> Option<Proc> {
+    pub fn proc_of(b: &saman::Blocking, pid: i32) -> Option<Proc> {
         let dir = format!("/proc/{pid}");
         let stat = eitri::read_string(
+            b,
             std::path::Path::new(&format!("{dir}/stat")),
             eitri::SMALL_FILE,
         )
@@ -250,6 +251,7 @@ mod os {
             return None;
         }
         let statm = eitri::read_string(
+            b,
             std::path::Path::new(&format!("{dir}/statm")),
             eitri::SMALL_FILE,
         )
@@ -365,35 +367,38 @@ mod tests {
     /// no stranger.
     #[test]
     fn a_scan_reads_the_live_process_table() {
-        let me = std::process::id() as i32;
-        // SAFETY: getsid(0) of this process
-        let sid = unsafe { libc::getsid(0) };
-        let marker = format!("{MARKER}=t-{me}");
-        let pool = saman::Executor::new(1).unwrap();
-        // one child in this session, one that left it carrying the marker, one that left it without
-        let start = |marked: bool, own_session: bool| {
-            let tag = format!("t-{me}");
-            let env: &[(&str, &str)] = if marked {
-                &[(MARKER, tag.as_str())]
-            } else {
-                &[]
+        saman::entry(|b| {
+            let me = std::process::id() as i32;
+            // SAFETY: getsid(0) of this process
+            let sid = unsafe { libc::getsid(0) };
+            let marker = format!("{MARKER}=t-{me}");
+            let pool = saman::Executor::new(1).unwrap();
+            // one child in this session, one that left it carrying the marker, one that left it without
+            let start = |marked: bool, own_session: bool| {
+                let tag = format!("t-{me}");
+                let env: &[(&str, &str)] = if marked {
+                    &[(MARKER, tag.as_str())]
+                } else {
+                    &[]
+                };
+                let mut spec = crate::linux::run::spec(std::path::Path::new("sleep"), &["30"], env);
+                spec.new_session = own_session;
+                pool.block_on(draugr::spawn(spec)).unwrap()
             };
-            let mut spec = crate::linux::run::spec(std::path::Path::new("sleep"), &["30"], env);
-            spec.new_session = own_session;
-            pool.block_on(draugr::spawn(spec)).unwrap()
-        };
-        let mut stay = start(false, false);
-        let (mut marked, mut other) = (start(true, true), start(false, true));
-        let s = scan(me, sid, start_of(me), &marker);
-        for c in [&mut stay, &mut marked, &mut other] {
-            // the group is killed at once and reaped
-            pool.block_on(c.wait_deadline(Duration::ZERO)).unwrap();
-        }
-        assert!(!s.pids.contains(&me));
-        assert!(s.pids.contains(&stay.id()), "{:?}", s.pids);
-        assert!(s.pids.contains(&marked.id()), "{:?}", s.pids);
-        assert!(!s.pids.contains(&other.id()), "{:?}", s.pids);
-        assert!(s.bytes > 0);
+            let mut stay = start(false, false);
+            let (mut marked, mut other) = (start(true, true), start(false, true));
+            let s = scan(me, sid, start_of(b, me), &marker);
+            for c in [&mut stay, &mut marked, &mut other] {
+                // the group is killed at once and reaped
+                pool.block_on(c.wait_deadline(Duration::ZERO)).unwrap();
+            }
+            assert!(!s.pids.contains(&me));
+            assert!(s.pids.contains(&stay.id()), "{:?}", s.pids);
+            assert!(s.pids.contains(&marked.id()), "{:?}", s.pids);
+            assert!(!s.pids.contains(&other.id()), "{:?}", s.pids);
+            assert!(s.bytes > 0);
+        })
+        .unwrap();
     }
 
     /// [D] `KERN_PROCARGS2`'s environment follows exactly argc argument strings, an empty one among them, after the

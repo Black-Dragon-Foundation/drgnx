@@ -224,7 +224,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
         })
         .unwrap_or_default();
     let log = flag(args, "--log").map(|p| {
-        crate::append_to(&p)
+        crate::append_to(b, &p)
             .unwrap_or_else(|e| crate::die(&format!("cannot open the log {p}: {e}")))
     });
     let (tx, rx) = channel();
@@ -429,7 +429,7 @@ impl Agent {
     }
 
     /// Session SID's history into its state file (with `--state`).
-    fn save(&self, sid: &str) {
+    fn save(&self, b: &saman::Blocking, sid: &str) {
         let (Some(path), Some(s)) = (self.state_file(sid), self.sessions.get(sid)) else {
             return;
         };
@@ -444,7 +444,7 @@ impl Agent {
         }
         if let Ok(path) = std::path::absolute(&path) {
             annall::done(
-                eitri::replace_file(&path, body.to_string().as_bytes()),
+                eitri::replace_file(b, &path, body.to_string().as_bytes()),
                 "a session's state",
             );
         }
@@ -596,7 +596,7 @@ impl Agent {
                 if let Some(path) = flag(&self.argv, "--exit-on-init") {
                     let n =
                         eitri::fs::read_to_string(b, &path).map_or(0, |t| t.lines().count()) + 1;
-                    if let Ok(mut f) = crate::append_to(&path) {
+                    if let Ok(mut f) = crate::append_to(b, &path) {
                         annall::done(writeln!(f, "{{\"attempt\":{n}}}"), "an attempt line");
                     }
                 }
@@ -696,7 +696,7 @@ impl Agent {
                     return rpc_error(&id, -32603, &why);
                 }
                 let sid = self.open(b, &params);
-                self.save(&sid);
+                self.save(b, &sid);
                 self.log("session/new", json!({"sessionId": sid, "mcpServers": params["mcpServers"], "cwd": params["cwd"]}));
                 if self.v2 {
                     return reply(json!({"sessionId": sid, "configOptions": v2::config_options()}));
@@ -771,7 +771,7 @@ impl Agent {
                         }
                     };
                     self.sessions.insert(sid.clone(), v);
-                    self.save(&sid);
+                    self.save(b, &sid);
                 }
                 if self.v2 {
                     return self.resume_v2(&id, &sid);
@@ -902,7 +902,7 @@ impl Agent {
         let s = self.sessions.get_mut(&sid).unwrap();
         s.history = history;
         s.turns = turns;
-        self.save(&sid);
+        self.save(b, &sid);
         let options = match self.kind {
             Kind::Claude => claude::options(params),
             _ => Value::Null,
@@ -1011,7 +1011,7 @@ impl Agent {
         for (method, p) in extras {
             send(&json!({"jsonrpc": "2.0", "method": method, "params": p}));
         }
-        self.save(&sid);
+        self.save(b, &sid);
         if let Some((code, message)) = self.fail.take() {
             return rpc_error(id, code, &message);
         }
@@ -1067,7 +1067,7 @@ impl Agent {
             }
             "tool:edit" => {
                 let path = cwd.join(rest);
-                let r = crate::append_to(&path.to_string_lossy())
+                let r = crate::append_to(b2, &path.to_string_lossy())
                     .and_then(|mut f| f.write_all(b"edited by ratatoskr-mock\n"));
                 let out = match r {
                     Ok(()) => "edited".to_string(),

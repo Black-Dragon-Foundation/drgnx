@@ -171,7 +171,7 @@ impl Store {
     }
 
     /// RECS appended to the day file of each record's time (made if need be).
-    pub fn append(&self, recs: &[Record]) -> io::Result<()> {
+    pub fn append(&self, b2: &saman::Blocking, recs: &[Record]) -> io::Result<()> {
         use std::io::Write as _;
         let mut by_day: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
         for rec in recs {
@@ -192,6 +192,7 @@ impl Store {
         std::fs::create_dir_all(&self.dir)?;
         for (day, bytes) in by_day {
             let mut f = eitri::open_append(
+                b2,
                 std::path::Path::new(&self.dir.join(format!("{}.bin", day_name(day)))),
                 Some(0o644),
             )?;
@@ -201,7 +202,7 @@ impl Store {
     }
 
     /// Every record from FROM (inclusive) to TO (exclusive) epoch ms, in file order.
-    pub fn read(&self, from: u64, to: u64) -> Vec<Record> {
+    pub fn read(&self, b2: &saman::Blocking, from: u64, to: u64) -> Vec<Record> {
         let mut out = Vec::new();
         let last = day_of(to.saturating_sub(1).max(from));
         // the files that are there, not every day of the span (a span may be as long as u64)
@@ -215,6 +216,7 @@ impl Store {
         days.sort_unstable();
         for day in days {
             let Ok(bytes) = eitri::read_file(
+                b2,
                 std::path::Path::new(&self.dir.join(format!("{}.bin", day_name(day)))),
                 eitri::SMALL_FILE,
             ) else {
@@ -276,8 +278,8 @@ impl Store {
     }
 
     /// The history RANGE asks for from the stored files; see [`ranged`].
-    pub fn range(&self, r: &Range) -> Ranged {
-        ranged(self.read(r.from, r.to), r)
+    pub fn range(&self, b: &saman::Blocking, r: &Range) -> Ranged {
+        ranged(self.read(b, r.from, r.to), r)
     }
 }
 
@@ -450,66 +452,81 @@ mod tests {
     /// [D] pure (a folder): records land in the day file of their time, and a read finds the window asked for.
     #[test]
     fn append_files_by_day_and_read_by_window() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::at(&t.path().join("telemetry"));
-        let day2 = 2 * DAY_MS;
-        s.append(&[
-            bucket(100, 1.0, 1.0),
-            bucket(day2 + 5, 2.0, 2.0),
-            bucket(day2 + 9, 3.0, 3.0),
-        ])
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(&t.path().join("telemetry"));
+            let day2 = 2 * DAY_MS;
+            s.append(
+                b,
+                &[
+                    bucket(100, 1.0, 1.0),
+                    bucket(day2 + 5, 2.0, 2.0),
+                    bucket(day2 + 9, 3.0, 3.0),
+                ],
+            )
+            .unwrap();
+            let mut names: Vec<String> = std::fs::read_dir(t.path().join("telemetry"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            assert_eq!(names, ["1970-01-01.bin", "1970-01-03.bin"]);
+            assert_eq!(s.read(b, 0, u64::MAX).len(), 3);
+            assert_eq!(s.read(b, day2, day2 + 9).len(), 1, "to is exclusive");
+            assert_eq!(s.read(b, day2 + 6, u64::MAX).len(), 1);
+        })
         .unwrap();
-        let mut names: Vec<String> = std::fs::read_dir(t.path().join("telemetry"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["1970-01-01.bin", "1970-01-03.bin"]);
-        assert_eq!(s.read(0, u64::MAX).len(), 3);
-        assert_eq!(s.read(day2, day2 + 9).len(), 1, "to is exclusive");
-        assert_eq!(s.read(day2 + 6, u64::MAX).len(), 1);
     }
 
     /// [D] pure (a folder): the stored series never loses a peak; a range as stored hands back each bucket's own
     /// min, max, mean and last.
     #[test]
     fn a_stored_bucket_keeps_the_spike_max() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::at(t.path());
-        // one second of a job's cpu: mostly 0.2 cores, one 20 ms spike to 7.5
-        s.append(&[Record::Bucket {
-            level: Level::Job,
-            id: "a3f".into(),
-            metric: "cpu",
-            b: Bucket {
-                t: 1000,
-                width_ms: 1000,
-                count: 200,
-                min: 0.1,
-                max: 7.5,
-                mean: 0.3,
-                last: 0.2,
-            },
-        }])
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            // one second of a job's cpu: mostly 0.2 cores, one 20 ms spike to 7.5
+            s.append(
+                b,
+                &[Record::Bucket {
+                    level: Level::Job,
+                    id: "a3f".into(),
+                    metric: "cpu",
+                    b: Bucket {
+                        t: 1000,
+                        width_ms: 1000,
+                        count: 200,
+                        min: 0.1,
+                        max: 7.5,
+                        mean: 0.3,
+                        last: 0.2,
+                    },
+                }],
+            )
+            .unwrap();
+            let r = s.range(
+                b,
+                &Range {
+                    level: Level::Job,
+                    ids: vec![],
+                    from: 0,
+                    to: 10_000,
+                    step_ms: 0,
+                },
+            );
+            assert_eq!(r.series.len(), 1);
+            assert_eq!(
+                r.series[0].points,
+                [Point {
+                    t: 1000,
+                    min: 0.1,
+                    max: 7.5,
+                    mean: 0.3,
+                    last: 0.2
+                }]
+            );
+        })
         .unwrap();
-        let r = s.range(&Range {
-            level: Level::Job,
-            ids: vec![],
-            from: 0,
-            to: 10_000,
-            step_ms: 0,
-        });
-        assert_eq!(r.series.len(), 1);
-        assert_eq!(
-            r.series[0].points,
-            [Point {
-                t: 1000,
-                min: 0.1,
-                max: 7.5,
-                mean: 0.3,
-                last: 0.2
-            }]
-        );
     }
 
     /// [D] pure (a folder): downsampling merges buckets into wider windows with the min of the mins, the max of the
@@ -517,67 +534,77 @@ mod tests {
     /// window come with it.
     #[test]
     fn range_downsampling_keeps_min_and_max() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::at(t.path());
-        let mk = |t: u64, count: u32, min: f64, max: f64, mean: f64, last: f64| Record::Bucket {
-            level: Level::Job,
-            id: "a3f".into(),
-            metric: "cpu",
-            b: Bucket {
-                t,
-                width_ms: 1000,
-                count,
-                min,
-                max,
-                mean,
-                last,
-            },
-        };
-        let other = Record::Bucket {
-            level: Level::Slot,
-            id: "s1-0".into(),
-            metric: "cpu",
-            b: Bucket {
-                t: 1000,
-                width_ms: 1000,
-                count: 1,
-                min: 9.0,
-                max: 9.0,
-                mean: 9.0,
-                last: 9.0,
-            },
-        };
-        s.append(&[
-            mk(10_000, 1, 1.0, 1.0, 1.0, 1.0),
-            mk(11_000, 3, 0.5, 4.0, 2.0, 3.0),
-            mk(12_000, 4, 0.2, 0.9, 0.5, 0.4),
-            mk(20_000, 1, 8.0, 8.0, 8.0, 8.0),
-            other,
-            Record::Marker(Marker {
-                at_ms: 11_500,
-                id: "a3f".into(),
-                kind: "paused".into(),
-                detail: String::new(),
-            }),
-        ])
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            let mk =
+                |t: u64, count: u32, min: f64, max: f64, mean: f64, last: f64| Record::Bucket {
+                    level: Level::Job,
+                    id: "a3f".into(),
+                    metric: "cpu",
+                    b: Bucket {
+                        t,
+                        width_ms: 1000,
+                        count,
+                        min,
+                        max,
+                        mean,
+                        last,
+                    },
+                };
+            let other = Record::Bucket {
+                level: Level::Slot,
+                id: "s1-0".into(),
+                metric: "cpu",
+                b: Bucket {
+                    t: 1000,
+                    width_ms: 1000,
+                    count: 1,
+                    min: 9.0,
+                    max: 9.0,
+                    mean: 9.0,
+                    last: 9.0,
+                },
+            };
+            s.append(
+                b,
+                &[
+                    mk(10_000, 1, 1.0, 1.0, 1.0, 1.0),
+                    mk(11_000, 3, 0.5, 4.0, 2.0, 3.0),
+                    mk(12_000, 4, 0.2, 0.9, 0.5, 0.4),
+                    mk(20_000, 1, 8.0, 8.0, 8.0, 8.0),
+                    other,
+                    Record::Marker(Marker {
+                        at_ms: 11_500,
+                        id: "a3f".into(),
+                        kind: "paused".into(),
+                        detail: String::new(),
+                    }),
+                ],
+            )
+            .unwrap();
+            let r = s.range(
+                b,
+                &Range {
+                    level: Level::Job,
+                    ids: vec!["a3f".into()],
+                    from: 10_000,
+                    to: 30_000,
+                    step_ms: 5000,
+                },
+            );
+            assert_eq!(r.series.len(), 1, "one id, one metric");
+            let pts = &r.series[0].points;
+            assert_eq!(pts.len(), 2);
+            // 10 s..15 s: counts 1, 3, 4 → mean (1×1 + 3×2 + 4×0.5) / 8
+            assert_eq!(pts[0].t, 10_000);
+            assert_eq!((pts[0].min, pts[0].max), (0.2, 4.0));
+            assert!((pts[0].mean - 9.0 / 8.0).abs() < 1e-9, "{}", pts[0].mean);
+            assert_eq!(pts[0].last, 0.4, "the latest window's last");
+            assert_eq!((pts[1].t, pts[1].max), (20_000, 8.0));
+            assert_eq!(r.markers.len(), 1);
+            assert_eq!(r.markers[0].kind, "paused");
+        })
         .unwrap();
-        let r = s.range(&Range {
-            level: Level::Job,
-            ids: vec!["a3f".into()],
-            from: 10_000,
-            to: 30_000,
-            step_ms: 5000,
-        });
-        assert_eq!(r.series.len(), 1, "one id, one metric");
-        let pts = &r.series[0].points;
-        assert_eq!(pts.len(), 2);
-        // 10 s..15 s: counts 1, 3, 4 → mean (1×1 + 3×2 + 4×0.5) / 8
-        assert_eq!(pts[0].t, 10_000);
-        assert_eq!((pts[0].min, pts[0].max), (0.2, 4.0));
-        assert!((pts[0].mean - 9.0 / 8.0).abs() < 1e-9, "{}", pts[0].mean);
-        assert_eq!(pts[0].last, 0.4, "the latest window's last");
-        assert_eq!((pts[1].t, pts[1].max), (20_000, 8.0));
-        assert_eq!(r.markers.len(), 1);
-        assert_eq!(r.markers[0].kind, "paused");
     }
 }

@@ -60,9 +60,9 @@ impl Reservations {
 
     /// Runs F holding the machine's admission lock (blocking until it is free). F reads the others, decides and puts
     /// its own reservation; nobody else admits meanwhile.
-    pub fn with_admit_lock<T>(&self, f: impl FnOnce() -> T) -> io::Result<T> {
+    pub fn with_admit_lock<T>(&self, b: &saman::Blocking, f: impl FnOnce() -> T) -> io::Result<T> {
         self.ensure()?;
-        let lock = eitri::open_lock(std::path::Path::new(&self.dir.join("admit.lock")), 0o600)?;
+        let lock = eitri::open_lock(b, std::path::Path::new(&self.dir.join("admit.lock")), 0o600)?;
         rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
         let out = f();
         rustix::fs::flock(&lock, rustix::fs::FlockOperation::Unlock)?;
@@ -70,11 +70,11 @@ impl Reservations {
     }
 
     /// Writes R (replacing that scheduler's file for that job), by rename: a reader sees the old file or the new one.
-    pub fn put(&self, r: &Reservation) -> io::Result<()> {
+    pub fn put(&self, b: &saman::Blocking, r: &Reservation) -> io::Result<()> {
         self.ensure()?;
         let path = self.file(&r.scheduler, &r.job)?;
         let body = serde_json::to_vec(r).map_err(io::Error::other)?;
-        eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body))
+        eitri::replace_file(b, std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body))
             .map_err(io::Error::from)
     }
 
@@ -109,19 +109,19 @@ impl Reservations {
 }
 
 /// Whether process PID is still the one that started at START_TIME ([`start_time`]): a reused pid is not alive.
-pub fn alive(pid: u32, start_time: u64) -> bool {
-    self::start_time(pid).is_ok_and(|t| t == start_time)
+pub fn alive(b: &saman::Blocking, pid: u32, start_time: u64) -> bool {
+    self::start_time(b, pid).is_ok_and(|t| t == start_time)
 }
 
 /// [`alive`] under the proc root PROC.
-pub fn alive_in(proc_root: &Path, pid: u32, start_time: u64) -> bool {
-    start_time_in(proc_root, pid).is_ok_and(|t| t == start_time)
+pub fn alive_in(b: &saman::Blocking, proc_root: &Path, pid: u32, start_time: u64) -> bool {
+    start_time_in(b, proc_root, pid).is_ok_and(|t| t == start_time)
 }
 
 /// The start time of process PID, as [`alive`] compares it: `/proc/<pid>/stat` field 22 (clock ticks since boot).
 #[cfg(target_os = "linux")]
-pub fn start_time(pid: u32) -> io::Result<u64> {
-    start_time_in(Path::new("/proc"), pid)
+pub fn start_time(b: &saman::Blocking, pid: u32) -> io::Result<u64> {
+    start_time_in(b, Path::new("/proc"), pid)
 }
 
 /// The start time of process PID, as [`alive`] compares it: `proc_pidinfo`'s start, in microseconds since the epoch.
@@ -145,8 +145,9 @@ pub fn start_time(pid: u32) -> io::Result<u64> {
     Ok(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
-fn start_time_in(proc_root: &Path, pid: u32) -> io::Result<u64> {
+fn start_time_in(b: &saman::Blocking, proc_root: &Path, pid: u32) -> io::Result<u64> {
     let stat = eitri::read_string(
+        b,
         std::path::Path::new(&proc_root.join(pid.to_string()).join("stat")),
         eitri::SMALL_FILE,
     )?;
@@ -183,104 +184,118 @@ mod tests {
     /// leaves nothing; names that would leave the directory are refused.
     #[test]
     fn a_reservation_round_trips() {
-        let d = tempfile::tempdir().unwrap();
-        let rs = Reservations::at(d.path());
-        let r = res("jobq", "a3f", 4242, 777);
-        rs.put(&r).unwrap();
-        assert_eq!(rs.read_others("drgnx-hub"), vec![r.clone()]);
-        assert!(rs.read_others("jobq").is_empty());
-        // a second put replaces it
-        let r2 = Reservation {
-            current_mib: 1024,
-            ..r.clone()
-        };
-        rs.put(&r2).unwrap();
-        assert_eq!(rs.read_others("drgnx-hub"), vec![r2]);
-        // under the lock, too; and junk next to it is skipped
-        eitri::replace_file(std::path::Path::new(&rs.files().join("junk.json")), b"{").unwrap();
-        let seen = rs
-            .with_admit_lock(|| rs.read_others("drgnx-hub").len())
-            .unwrap();
-        assert_eq!(seen, 1);
-        rs.remove("jobq", "a3f").unwrap();
-        rs.remove("jobq", "a3f").unwrap();
-        assert!(rs.read_others("drgnx-hub").is_empty());
-        for (s, j) in [("../x", "a"), ("jobq", "a/b"), ("", "a"), ("jobq", "a.b")] {
-            assert!(rs.put(&res(s, j, 1, 1)).is_err(), "{s:?} {j:?}");
-        }
-        assert_eq!(
-            fs::metadata(rs.files())
-                .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
-                .unwrap(),
-            0o700
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let rs = Reservations::at(d.path());
+            let r = res("jobq", "a3f", 4242, 777);
+            rs.put(b, &r).unwrap();
+            assert_eq!(rs.read_others("drgnx-hub"), vec![r.clone()]);
+            assert!(rs.read_others("jobq").is_empty());
+            // a second put replaces it
+            let r2 = Reservation {
+                current_mib: 1024,
+                ..r.clone()
+            };
+            rs.put(b, &r2).unwrap();
+            assert_eq!(rs.read_others("drgnx-hub"), vec![r2]);
+            // under the lock, too; and junk next to it is skipped
+            eitri::replace_file(b, std::path::Path::new(&rs.files().join("junk.json")), b"{")
+                .unwrap();
+            let seen = rs
+                .with_admit_lock(b, || rs.read_others("drgnx-hub").len())
+                .unwrap();
+            assert_eq!(seen, 1);
+            rs.remove("jobq", "a3f").unwrap();
+            rs.remove("jobq", "a3f").unwrap();
+            assert!(rs.read_others("drgnx-hub").is_empty());
+            for (s, j) in [("../x", "a"), ("jobq", "a/b"), ("", "a"), ("jobq", "a.b")] {
+                assert!(rs.put(b, &res(s, j, 1, 1)).is_err(), "{s:?} {j:?}");
+            }
+            assert_eq!(
+                fs::metadata(rs.files())
+                    .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
+                    .unwrap(),
+                0o700
+            );
+        })
+        .unwrap();
     }
 
     /// [D] `/proc/<pid>/stat` with a command name holding spaces and parentheses.
     #[test]
     fn the_start_time_is_field_22() {
+        saman::entry(|b| {
         let stat = "4242 (a (b) c) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10 0\n";
         assert_eq!(parse_start_time(stat), Some(987654));
         assert_eq!(parse_start_time("garbage"), None);
         // this process, read twice, is alive; with another start time it is not
         let me = std::process::id();
-        let t = start_time(me).unwrap();
-        assert!(alive(me, t));
-        assert!(!alive(me, t + 1));
+        let t = start_time(b, me).unwrap();
+        assert!(alive(b, me, t));
+        assert!(!alive(b, me, t + 1));
+    }).unwrap();
     }
 
     /// [D] The facts name another scheduler only while its reservation is live: this boot, its process alive.
     #[cfg(target_os = "linux")]
     #[test]
     fn facts_report_another_scheduler() {
-        let d = tempfile::tempdir().unwrap();
-        let proc_root = d.path().join("proc");
-        fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&proc_root.join("sys/kernel/random/boot_id")),
-            "b1\n".as_bytes(),
-        )
-        .unwrap();
-        let stat = |pid: u32, start: u64| {
-            let p = proc_root.join(pid.to_string());
-            fs::create_dir_all(&p).unwrap();
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let proc_root = d.path().join("proc");
+            fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
             eitri::replace_file(
-                std::path::Path::new(&p.join("stat")),
-                format!("{pid} (jobq) S {} {start} 0\n", "0 ".repeat(18)).as_bytes(),
+                b,
+                std::path::Path::new(&proc_root.join("sys/kernel/random/boot_id")),
+                "b1\n".as_bytes(),
             )
             .unwrap();
-        };
-        stat(100, 5000);
-        stat(200, 6000);
-        let probe = super::super::probe::Probe {
-            name: "m".into(),
-            proc_root: proc_root.clone(),
-            sys_root: d.path().join("sys"),
-            manager: d.path().join("mgr"),
-            runtime_dir: d.path().join("run"),
-            folder: d.path().to_path_buf(),
-            slice_root: "t".into(),
-            scheduler: "drgnx-hub".into(),
-            profile: forseti::Profile::Dedicated,
-        };
-        let rs = probe.reservations();
-        assert!(probe.others_present().is_empty());
-        rs.put(&res("jobq", "a1", 100, 5000)).unwrap();
-        rs.put(&res("jobq", "a2", 200, 6000)).unwrap();
-        rs.put(&res("drgnx-hub", "x1", 100, 5000)).unwrap(); // our own
-        assert_eq!(probe.others_present(), ["jobq"]);
-        // its process gone (another start time at that pid), another boot: nobody else is here
-        rs.put(&res("jobq", "a1", 100, 4999)).unwrap();
-        rs.put(&Reservation {
-            boot_id: "b0".into(),
-            ..res("jobq", "a2", 200, 6000)
+            let stat = |pid: u32, start: u64| {
+                let p = proc_root.join(pid.to_string());
+                fs::create_dir_all(&p).unwrap();
+                eitri::replace_file(
+                    b,
+                    std::path::Path::new(&p.join("stat")),
+                    format!("{pid} (jobq) S {} {start} 0\n", "0 ".repeat(18)).as_bytes(),
+                )
+                .unwrap();
+            };
+            stat(100, 5000);
+            stat(200, 6000);
+            let probe = super::super::probe::Probe {
+                name: "m".into(),
+                proc_root: proc_root.clone(),
+                sys_root: d.path().join("sys"),
+                manager: d.path().join("mgr"),
+                runtime_dir: d.path().join("run"),
+                folder: d.path().to_path_buf(),
+                slice_root: "t".into(),
+                scheduler: "drgnx-hub".into(),
+                profile: forseti::Profile::Dedicated,
+            };
+            let rs = probe.reservations();
+            assert!(probe.others_present(b).is_empty());
+            rs.put(b, &res("jobq", "a1", 100, 5000)).unwrap();
+            rs.put(b, &res("jobq", "a2", 200, 6000)).unwrap();
+            rs.put(b, &res("drgnx-hub", "x1", 100, 5000)).unwrap(); // our own
+            assert_eq!(probe.others_present(b), ["jobq"]);
+            // its process gone (another start time at that pid), another boot: nobody else is here
+            rs.put(b, &res("jobq", "a1", 100, 4999)).unwrap();
+            rs.put(
+                b,
+                &Reservation {
+                    boot_id: "b0".into(),
+                    ..res("jobq", "a2", 200, 6000)
+                },
+            )
+            .unwrap();
+            rs.put(b, &res("other-hub", "q", 300, 1)).unwrap();
+            assert!(
+                probe.others_present(b).is_empty(),
+                "{:?}",
+                probe.others_present(b)
+            );
         })
         .unwrap();
-        rs.put(&res("other-hub", "q", 300, 1)).unwrap();
-        assert!(
-            probe.others_present().is_empty(),
-            "{:?}",
-            probe.others_present()
-        );
     }
 }

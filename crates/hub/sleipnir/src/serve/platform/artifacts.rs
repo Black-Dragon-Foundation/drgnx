@@ -90,8 +90,12 @@ fn image_of(
     dir: &Path,
     key: &ArtifactKey,
 ) -> villa::Result<(String, Option<String>)> {
-    let text = eitri::read_string(std::path::Path::new(&dir.join(RECORD)), eitri::SMALL_FILE)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.join(RECORD).display())))?;
+    let text = eitri::read_string(
+        b,
+        std::path::Path::new(&dir.join(RECORD)),
+        eitri::SMALL_FILE,
+    )
+    .map_err(|e| villa::Error::io(format!("{}: {e}", dir.join(RECORD).display())))?;
     let rec: Recorded = serde_json::from_str(&text).map_err(|e| {
         bad(format!(
             "{} does not parse: {e}",
@@ -196,7 +200,7 @@ pub(super) fn attempt_ended(
         id: attempt,
         outputs_dir: &outputs_dir,
     };
-    let mut reg = Register::open(root)?;
+    let mut reg = Register::open(b, root)?;
     cache::remove_private(b, &mut reg, &job, &caches)
 }
 
@@ -375,7 +379,7 @@ pub(super) fn prepare(
         });
     }
     if !caches.is_empty() {
-        let mut reg = Register::open(root)?;
+        let mut reg = Register::open(b2, root)?;
         cache::register(&mut reg, &job, &specs, &mounts, epoch_s())?;
     }
     for c in &spec.derived.caches {
@@ -674,7 +678,13 @@ fn image_job(
     let host = &mounts[0].host;
     std::fs::create_dir_all(host)
         .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
-    cache::register(&mut Register::open(root)?, &job, &specs, &mounts, epoch_s())?;
+    cache::register(
+        &mut Register::open(b2, root)?,
+        &job,
+        &specs,
+        &mounts,
+        epoch_s(),
+    )?;
     // its first base input (the Containerfile's first `FROM` by digest), made present here by a pull or a copy: the
     // build's base by image ID, since a copied image has no repository digest for its `FROM` to find
     let store = Store::at(root);
@@ -717,7 +727,7 @@ pub(super) fn done(
     };
     let store = Store::at(root);
     let project = spec.project.as_str();
-    let mut reg = Register::open(root)?;
+    let mut reg = Register::open(b2, root)?;
     let now = epoch_s();
     match b.kind.as_str() {
         "command" => {
@@ -727,6 +737,7 @@ pub(super) fn done(
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
             command::finish(
+                b2,
                 part,
                 passed,
                 &build_dir(dir),
@@ -762,7 +773,11 @@ pub(super) fn done(
                     let r = format!("{}@{d}", i.repo);
                     (image::id_of(b2, &r)?, "pulled", Some(r))
                 }
-                None => (image::built_id(&dir.join(image::IIDFILE))?, "built", None),
+                None => (
+                    image::built_id(b2, &dir.join(image::IIDFILE))?,
+                    "built",
+                    None,
+                ),
             };
             if source == "built" && image::label_of(b2, &id)?.as_deref() != Some(b.key.0.as_str()) {
                 return Err(bad(format!(
@@ -775,7 +790,7 @@ pub(super) fn done(
                 source: source.into(),
                 reference,
             };
-            commit_image(part, &rec, &mut reg, now)?;
+            commit_image(b2, part, &rec, &mut reg, now)?;
         }
         _ => {}
     }
@@ -785,12 +800,13 @@ pub(super) fn done(
 /// Commits an image artifact's PART with its RECORD (REC) into REG at NOW: one artifact item, whose part the podman
 /// image is (artifact placement spec §7.1), so the guard removes the folder and the image together.
 fn commit_image(
+    b: &saman::Blocking,
     part: crate::artifact::store::PartDir,
     rec: &Recorded,
     reg: &mut Register,
     now: u64,
 ) -> villa::Result<()> {
-    crate::artifact::image::commit(part, rec, reg, now).map(|_| ())
+    crate::artifact::image::commit(b, part, rec, reg, now).map(|_| ())
 }
 
 #[cfg(test)]
@@ -857,6 +873,7 @@ mod tests {
                 reference: None,
             };
             eitri::replace_file(
+                b,
                 &t.path().join(RECORD),
                 serde_json::to_string(&rec).unwrap().as_bytes(),
             )
@@ -889,21 +906,22 @@ mod tests {
                     keep: None,
                     image: None,
                 });
-                let mut reg = Register::open(&root).unwrap();
+                let mut reg = Register::open(b, &root).unwrap();
                 let part = store
                     .begin(spec.project.as_str(), variant(&spec, kind), kind, &key)
                     .unwrap()
                     .part()
                     .unwrap();
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&part.path().join("made")),
                     "first".as_bytes(),
                 )
                 .unwrap();
-                let at = part.commit(&mut reg, 1).unwrap();
+                let at = part.commit(b, &mut reg, 1).unwrap();
                 let before = (
                     std::fs::read_dir(store.dir()).unwrap().count(),
-                    Register::open(&root).unwrap().items(),
+                    Register::open(b, &root).unwrap().items(),
                 );
                 let end = done(b, &root, &dir, &spec, true);
                 assert!(
@@ -911,13 +929,17 @@ mod tests {
                     "{kind}: {end:?}"
                 );
                 assert_eq!(
-                    eitri::read_string(std::path::Path::new(&at.join("made")), eitri::SMALL_FILE)
-                        .unwrap(),
+                    eitri::read_string(
+                        b,
+                        std::path::Path::new(&at.join("made")),
+                        eitri::SMALL_FILE
+                    )
+                    .unwrap(),
                     "first"
                 );
                 let after = (
                     std::fs::read_dir(store.dir()).unwrap().count(),
-                    Register::open(&root).unwrap().items(),
+                    Register::open(b, &root).unwrap().items(),
                 );
                 assert_eq!(before, after, "{kind}: the store is unchanged");
             }
@@ -929,36 +951,39 @@ mod tests {
     /// and the podman image is a part of that item: no `image:<id>` item of its own the guard could remove apart from it.
     #[test]
     fn an_image_artifact_is_one_item_with_its_podman_image() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("runner");
-        std::fs::create_dir_all(&root).unwrap();
-        let store = Store::at(&root);
-        let key = ArtifactKey("b".repeat(64));
-        let part = store
-            .begin("p", forseti::artifact::Variant::Gate, "image", &key)
-            .unwrap()
-            .part()
-            .unwrap();
-        let mut reg = Register::open(&root).unwrap();
-        let rec = Recorded {
-            id: "9".repeat(64),
-            source: "built".into(),
-            reference: None,
-        };
-        commit_image(part, &rec, &mut reg, 5).unwrap();
-        let reg = Register::open(&root).unwrap();
-        let items = reg.items();
-        let id = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &key);
-        assert_eq!(
-            items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-            [id.as_str()],
-            "one item"
-        );
-        assert_eq!(reg.image_of(&id), Some(rec.id.clone()));
-        let dir = store
-            .path("p", forseti::artifact::Variant::Gate, "image", &key)
-            .unwrap();
-        assert!(dir.join(RECORD).is_file());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            std::fs::create_dir_all(&root).unwrap();
+            let store = Store::at(&root);
+            let key = ArtifactKey("b".repeat(64));
+            let part = store
+                .begin("p", forseti::artifact::Variant::Gate, "image", &key)
+                .unwrap()
+                .part()
+                .unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            let rec = Recorded {
+                id: "9".repeat(64),
+                source: "built".into(),
+                reference: None,
+            };
+            commit_image(b, part, &rec, &mut reg, 5).unwrap();
+            let reg = Register::open(b, &root).unwrap();
+            let items = reg.items();
+            let id = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &key);
+            assert_eq!(
+                items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+                [id.as_str()],
+                "one item"
+            );
+            assert_eq!(reg.image_of(&id), Some(rec.id.clone()));
+            let dir = store
+                .path("p", forseti::artifact::Variant::Gate, "image", &key)
+                .unwrap();
+            assert!(dir.join(RECORD).is_file());
+        })
+        .unwrap();
     }
 
     /// The folders of a runner, a job and a source, made.
@@ -1305,7 +1330,7 @@ mod tests {
             let rel = a.strip_prefix(&root).unwrap();
             let id = format!("cache:{}", rel.display());
             assert!(
-                Register::open(&root)
+                Register::open(b2, &root)
                     .unwrap()
                     .items()
                     .iter()
@@ -1326,7 +1351,7 @@ mod tests {
             let store = Store::at(&root);
             let key = ArtifactKey("a".repeat(64));
             let mut spec = crate::serve::tests_spec();
-            let mut reg = Register::open(&root).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
             let part = store
                 .begin(
                     spec.project.as_str(),
@@ -1337,7 +1362,7 @@ mod tests {
                 .unwrap()
                 .part()
                 .unwrap();
-            part.commit(&mut reg, 1).unwrap();
+            part.commit(b, &mut reg, 1).unwrap();
             spec.derived.build = None;
             let use_ = |how: &str, at: Option<&str>| ArtifactUse {
                 name: "deps".into(),

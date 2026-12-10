@@ -267,12 +267,14 @@ pub fn digest_of(id: &str) -> String {
 /// Commits the image artifact PART with its record REC into REG at NOW: one artifact item, whose part the podman image
 /// is (artifact placement spec §7.1), so the guard removes the folder and the image together. Returns its folder.
 pub fn commit(
+    b: &saman::Blocking,
     part: super::store::PartDir,
     rec: &Recorded,
     reg: &mut crate::sync::register::Register,
     now: u64,
 ) -> villa::Result<std::path::PathBuf> {
     eitri::replace_file(
+        b,
         std::path::Path::new(&part.path().join(RECORD)),
         AsRef::<[u8]>::as_ref(
             &serde_json::to_vec_pretty(rec).map_err(|e| villa::Error::internal(e.to_string()))?,
@@ -280,7 +282,7 @@ pub fn commit(
     )
     .map_err(|e| villa::Error::io(e.to_string()))?;
     let id = part.item_id();
-    let done = part.commit(reg, now)?;
+    let done = part.commit(b, reg, now)?;
     reg.transition(
         &id,
         crate::sync::register::Change::Image(rec.id.clone()),
@@ -385,8 +387,8 @@ pub fn id_of(b: &saman::Blocking, reference: &str) -> villa::Result<String> {
 }
 
 /// The ID podman wrote to IIDFILE (`podman build --iidfile`), without its `sha256:`.
-pub fn built_id(iidfile: &std::path::Path) -> villa::Result<String> {
-    let text = eitri::read_string(std::path::Path::new(&iidfile), eitri::SMALL_FILE)
+pub fn built_id(b: &saman::Blocking, iidfile: &std::path::Path) -> villa::Result<String> {
+    let text = eitri::read_string(b, std::path::Path::new(&iidfile), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", iidfile.display())))?;
     let id = text.trim();
     Ok(id.strip_prefix("sha256:").unwrap_or(id).to_string())
@@ -498,7 +500,7 @@ mod tests {
         for (p, c) in files {
             let f = t.path().join(p);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            eitri::replace_file(std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&c)).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&c)).unwrap();
         }
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/container/image-tag.sh");

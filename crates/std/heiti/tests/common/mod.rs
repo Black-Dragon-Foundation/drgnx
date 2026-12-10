@@ -150,16 +150,16 @@ pub fn golden_dir() -> PathBuf {
 
 /// COMPARE `actual` with the golden file NAME. With a file `tests/golden/UPDATE` present, the golden files are
 /// written instead (`no_update_marker_is_left` fails, so that the marker is never left in).
-pub fn golden(name: &str, actual: &str) {
+pub fn golden(b: &saman::Blocking, name: &str, actual: &str) {
     let path = golden_dir().join(name);
     if golden_dir().join("UPDATE").exists() {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
-        eitri::replace_file(&path, actual.as_bytes()).unwrap();
+        eitri::replace_file(b, &path, actual.as_bytes()).unwrap();
         return;
     }
-    let want = eitri::read_string(&path, eitri::SMALL_FILE)
+    let want = eitri::read_string(b, &path, eitri::SMALL_FILE)
         .unwrap_or_else(|e| panic!("golden file {name} is missing ({e}): add it"));
     assert_eq!(actual, want, "golden file {name}");
 }
@@ -174,7 +174,7 @@ pub fn find_program(name: &str) -> PathBuf {
 }
 
 /// A fake `prog` in DIR/bin: `prog complete KIND PREFIX -- WORDS` prints the values of KIND that start with PREFIX.
-pub fn install_fake_prog(dir: &Path) -> PathBuf {
+pub fn install_fake_prog(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let script = r#"#!/bin/sh
@@ -190,14 +190,14 @@ esac | while IFS= read -r line; do
 done
 "#;
     let prog = bin.join("prog");
-    eitri::replace_file_mode(&prog, script.as_bytes(), 0o755).unwrap();
+    eitri::replace_file_mode(b, &prog, script.as_bytes(), 0o755).unwrap();
     bin
 }
 
 /// Run PROGRAM with ARGS in DIR (the fake `prog` first in PATH, HOME and the config folders in DIR); the stdout and the
 /// stderr. A shell's own failure is a test failure.
 pub fn run(b: &saman::Blocking, program: &str, args: &[&str], dir: &Path) -> (String, String) {
-    let mut path = vec![install_fake_prog(dir)];
+    let mut path = vec![install_fake_prog(b, dir)];
     path.extend(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
     ));

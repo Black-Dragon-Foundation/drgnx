@@ -46,7 +46,7 @@ pub fn exit_code(entries: &[Entry], require_all: bool) -> i32 {
     i32::from(fail > 0 || (require_all && skip > 0))
 }
 
-pub fn write(path: &Path, entries: &[Entry]) -> std::io::Result<()> {
+pub fn write(b: &saman::Blocking, path: &Path, entries: &[Entry]) -> std::io::Result<()> {
     let text = serde_json::to_string_pretty(entries).expect("serializable") + "\n";
     // the directory by its true name: eitri refuses a link in any component
     let dir = path
@@ -57,7 +57,7 @@ pub fn write(path: &Path, entries: &[Entry]) -> std::io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| std::io::Error::other("the report path names no file"))?;
-    eitri::replace_file(&dir.join(name), text.as_bytes()).map_err(std::io::Error::other)
+    eitri::replace_file(b, &dir.join(name), text.as_bytes()).map_err(std::io::Error::other)
 }
 
 #[cfg(test)]

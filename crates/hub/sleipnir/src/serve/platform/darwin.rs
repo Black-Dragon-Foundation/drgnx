@@ -151,14 +151,14 @@ impl Platform for DarwinPlatform {
         crate::sync::fs::machine_readings(roots)
     }
 
-    fn limits(&self, profile: Profile) -> Limits {
+    fn limits(&self, _b: &saman::Blocking, profile: Profile) -> Limits {
         let raw = saman::lock(&self.raw);
         let mem = raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024);
         let cores = raw.ncpu.trim().parse::<u32>().unwrap_or(1);
         Limits::for_profile(profile, mem, cores)
     }
 
-    fn boot_id(&self) -> String {
+    fn boot_id(&self, _b: &saman::Blocking) -> String {
         saman::lock(&self.raw).boot_session.clone()
     }
 
@@ -189,11 +189,11 @@ impl Platform for DarwinPlatform {
         Reservations::at(&self.root.join("run"))
     }
 
-    fn start_time(&self, pid: u32) -> io::Result<u64> {
+    fn start_time(&self, _b: &saman::Blocking, pid: u32) -> io::Result<u64> {
         reserve::start_time(pid)
     }
 
-    fn current_mib(&self, _id: &str) -> Option<u64> {
+    fn current_mib(&self, _b: &saman::Blocking, _id: &str) -> Option<u64> {
         None
     }
 

@@ -122,8 +122,9 @@ struct Meta {
     trim: TrimDecl,
 }
 
-fn read_meta(dir: &Path) -> Meta {
+fn read_meta(b: &saman::Blocking, dir: &Path) -> Meta {
     eitri::read_string(
+        b,
         std::path::Path::new(&dir.join("meta.json")),
         eitri::SMALL_FILE,
     )
@@ -132,10 +133,11 @@ fn read_meta(dir: &Path) -> Meta {
     .unwrap_or_default()
 }
 
-fn write_meta(dir: &Path, m: &Meta) -> villa::Result<()> {
+fn write_meta(b: &saman::Blocking, dir: &Path, m: &Meta) -> villa::Result<()> {
     let body = serde_json::to_vec(m)
         .map_err(|e| villa::Error::internal(format!("the output pool: {e}")))?;
     eitri::replace_file(
+        b,
         std::path::Path::new(&dir.join("meta.json")),
         AsRef::<[u8]>::as_ref(&body),
     )
@@ -275,10 +277,15 @@ impl Pool {
     }
 
     /// The folder to borrow in K's partition, held shared; the partition's lock is taken for the choice only.
-    fn select(&self, k: &PoolSlot, worktree: &str) -> Result<Picked, BorrowError> {
+    fn select(
+        &self,
+        b: &saman::Blocking,
+        k: &PoolSlot,
+        worktree: &str,
+    ) -> Result<Picked, BorrowError> {
         let part = self.partition(k);
         fs::create_dir_all(&part).map_err(|e| io_err("a partition", e))?;
-        let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
+        let gate = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
@@ -286,12 +293,12 @@ impl Pool {
         for dir in subdirs(&part) {
             let Some(n) = number(&dir) else { continue };
             used.insert(n);
-            let hold = eitri::open_lock(std::path::Path::new(&dir.join("hold")), 0o600)
+            let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .map_err(|e| io_err("a folder's lock", e))?;
             if try_lock(&hold, FlockOperation::NonBlockingLockExclusive)
                 .map_err(|e| io_err("a folder's lock", e))?
             {
-                let meta = read_meta(&dir);
+                let meta = read_meta(b, &dir);
                 free.push(Picked { n, dir, hold, meta });
             }
         }
@@ -318,7 +325,7 @@ impl Pool {
         let n = (1..).find(|n| !used.contains(n)).unwrap_or(1);
         let dir = part.join(format!("o{n}"));
         fs::create_dir_all(dir.join("data")).map_err(|e| io_err("a new folder", e))?;
-        let hold = eitri::open_lock(std::path::Path::new(&dir.join("hold")), 0o600)
+        let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
         flock(&hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
         Ok(Picked {
@@ -330,9 +337,9 @@ impl Pool {
     }
 
     /// Whether every folder of K's partition is held and no new one may be made: a job that borrows there waits.
-    pub fn busy(&self, k: &PoolSlot) -> bool {
+    pub fn busy(&self, b: &saman::Blocking, k: &PoolSlot) -> bool {
         let part = self.partition(k);
-        let Ok(gate) = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600) else {
+        let Ok(gate) = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600) else {
             return false;
         };
         if flock(&gate, FlockOperation::LockExclusive).is_err() {
@@ -342,7 +349,7 @@ impl Pool {
         let mut n = 0u32;
         for dir in folders {
             n += 1;
-            let free = eitri::open_lock(std::path::Path::new(&dir.join("hold")), 0o600)
+            let free = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .ok()
                 .is_some_and(|h| {
                     try_lock(&h, FlockOperation::NonBlockingLockExclusive).unwrap_or(true)
@@ -358,6 +365,7 @@ impl Pool {
     /// and blob id of every file).
     pub fn borrow(
         &mut self,
+        b: &saman::Blocking,
         k: &PoolSlot,
         decl: &OutputDecl,
         src: &Path,
@@ -365,13 +373,14 @@ impl Pool {
         tree: &[(String, String)],
     ) -> Result<Lease, BorrowError> {
         let wants = [(k.clone(), decl.clone())];
-        Ok(self.borrow_all(&wants, src, worktree, tree)?.remove(0))
+        Ok(self.borrow_all(b, &wants, src, worktree, tree)?.remove(0))
     }
 
     /// A folder for every output of WANTS, in name order, all or none: when one is busy none stays held and the
     /// source is not touched.
     pub fn borrow_all(
         &mut self,
+        b2: &saman::Blocking,
         wants: &[(PoolSlot, OutputDecl)],
         src: &Path,
         worktree: &str,
@@ -381,10 +390,10 @@ impl Pool {
         order.sort_by(|a, b| a.0.output.cmp(&b.0.output));
         let mut picked = vec![];
         for (k, d) in order {
-            picked.push((k, d, self.select(k, worktree)?));
+            picked.push((k, d, self.select(b2, k, worktree)?));
         }
         let now = epoch_s();
-        let mut reg = Register::open(&self.root)?;
+        let mut reg = Register::open(b2, &self.root)?;
         let mut leases = vec![];
         for (k, d, p) in picked {
             let data = p.dir.join("data");
@@ -402,7 +411,7 @@ impl Pool {
             if meta.trimmed_at == 0 {
                 meta.trimmed_at = now;
             }
-            write_meta(&p.dir, &meta)?;
+            write_meta(b2, &p.dir, &meta)?;
             let id = self.id_of(&p.dir);
             let rel = p
                 .dir
@@ -467,25 +476,25 @@ impl Pool {
         let part = l.dir.parent().unwrap_or(&l.dir).to_path_buf();
         let seq = subdirs(&part)
             .iter()
-            .map(|d| read_meta(d).seq)
+            .map(|d| read_meta(b, d).seq)
             .max()
             .unwrap_or(0)
             + 1;
         let now = epoch_s();
-        let mut meta = read_meta(&l.dir);
+        let mut meta = read_meta(b, &l.dir);
         meta.seq = seq;
         meta.last_used = now;
         meta.worktree = worktree.to_string();
         meta.manifest = Some(tree.iter().cloned().collect());
-        write_meta(&l.dir, &meta)?;
-        let mut reg = Register::open(&self.root)?;
+        write_meta(b, &l.dir, &meta)?;
+        let mut reg = Register::open(b, &self.root)?;
         reg.touch(&l.id, now)?;
         if let Some(cost) = cost_s
             && let Ok(rel) = part.strip_prefix(&self.root)
         {
             reg.record_borrow(&rel.display().to_string(), l.borrow, cost)?;
         }
-        if blocks_bytes(&l.dir.join("data")) > self.cap {
+        if blocks_bytes(b, &l.dir.join("data")) > self.cap {
             self.trim_released(b, &part, &l, &meta.trim, now)?;
         }
         Ok(())
@@ -501,7 +510,7 @@ impl Pool {
         t: &TrimDecl,
         now: u64,
     ) -> villa::Result<()> {
-        let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
+        let gate = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         if !try_lock(&l.hold, FlockOperation::NonBlockingLockExclusive)
@@ -517,24 +526,35 @@ impl Pool {
             unread_days: None,
             now,
         };
-        self.trim_held(&l.dir, &how).map(|_| ())
+        self.trim_held(b, &l.dir, &how).map(|_| ())
     }
 
     /// Trims folder N of K's partition as HOW says, unless a job holds it: files under the rule's `dirs` unread for
     /// HOW's `unread_days` (the rule's when none) go; over HOW's cap the `drop_order` entries go in order, or everything
     /// when the output has no rule. Returns the bytes freed; the folder stays.
-    pub fn trim(&mut self, k: &PoolSlot, n: u32, how: &TrimPass<'_>) -> villa::Result<u64> {
+    pub fn trim(
+        &mut self,
+        b: &saman::Blocking,
+        k: &PoolSlot,
+        n: u32,
+        how: &TrimPass<'_>,
+    ) -> villa::Result<u64> {
         let dir = self.partition(k).join(format!("o{n}"));
-        Ok(self.trim_dir(&dir, how)?.unwrap_or(0))
+        Ok(self.trim_dir(b, &dir, how)?.unwrap_or(0))
     }
 
     /// `trim` of the folder DIR; none when a job holds it.
-    fn trim_dir(&self, dir: &Path, how: &TrimPass<'_>) -> villa::Result<Option<u64>> {
+    fn trim_dir(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        how: &TrimPass<'_>,
+    ) -> villa::Result<Option<u64>> {
         let part = dir.parent().unwrap_or(dir);
-        let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
+        let gate = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
-        let hold = eitri::open_lock(std::path::Path::new(&dir.join("hold")), 0o600)
+        let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
         if !try_lock(&hold, FlockOperation::NonBlockingLockExclusive)
             .map_err(|e| io_err("a folder's lock", e))?
@@ -543,11 +563,16 @@ impl Pool {
         }
         // held now: a borrow takes another folder while this one is trimmed
         drop(gate);
-        self.trim_held(dir, how).map(Some)
+        self.trim_held(b, dir, how).map(Some)
     }
 
     /// `trim` of the folder DIR, which the caller holds exclusively: the bytes freed.
-    fn trim_held(&self, dir: &Path, how: &TrimPass<'_>) -> villa::Result<u64> {
+    fn trim_held(
+        &self,
+        b2: &saman::Blocking,
+        dir: &Path,
+        how: &TrimPass<'_>,
+    ) -> villa::Result<u64> {
         let TrimPass {
             b,
             rule: t,
@@ -556,13 +581,13 @@ impl Pool {
             now,
         } = *how;
         let data = dir.join("data");
-        let before = blocks_bytes(&data);
+        let before = blocks_bytes(b2, &data);
         let days = u64::from(unread_days.unwrap_or(t.unread_days));
         let cutoff = now.saturating_sub(days * DAY_S);
         for d in &t.dirs {
             drop_unread(b, &self.root, &data.join(d), cutoff)?;
         }
-        let mut size = blocks_bytes(&data);
+        let mut size = blocks_bytes(b2, &data);
         if size > cap {
             if *t == TrimDecl::default() {
                 for c in subdirs(&data) {
@@ -586,13 +611,13 @@ impl Pool {
                     }
                     _ => {}
                 }
-                size = blocks_bytes(&data);
+                size = blocks_bytes(b2, &data);
             }
         }
-        let mut meta = read_meta(dir);
+        let mut meta = read_meta(b2, dir);
         meta.trimmed_at = now;
-        write_meta(dir, &meta)?;
-        Ok(before.saturating_sub(blocks_bytes(&data)))
+        write_meta(b2, dir, &meta)?;
+        Ok(before.saturating_sub(blocks_bytes(b2, &data)))
     }
 }
 
@@ -639,8 +664,9 @@ pub fn lock_hash(files: &[String], tree: &[(String, String)]) -> String {
 
 /// Takes the shared lock on every `hold` file DIR's [`POOL_HOLD`] names, for the job-exec that runs the job: the
 /// folders stay held for the job's life, whatever happens to `serve`. None named: nothing held.
-pub fn hold_for_job(dir: &Path) -> villa::Result<Vec<fs::File>> {
+pub fn hold_for_job(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<fs::File>> {
     let text = match eitri::read_string(
+        b,
         std::path::Path::new(&dir.join(POOL_HOLD)),
         eitri::SMALL_FILE,
     ) {
@@ -649,7 +675,7 @@ pub fn hold_for_job(dir: &Path) -> villa::Result<Vec<fs::File>> {
     };
     let mut held = vec![];
     for line in text.lines().filter(|l| !l.is_empty()) {
-        let f = eitri::open_lock(std::path::Path::new(&line), 0o600)
+        let f = eitri::open_lock(b, std::path::Path::new(&line), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
         flock(&f, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
         held.push(f);
@@ -658,12 +684,13 @@ pub fn hold_for_job(dir: &Path) -> villa::Result<Vec<fs::File>> {
 }
 
 /// Writes DIR's [`POOL_HOLD`]: the `hold` files of LEASES.
-pub fn write_hold(dir: &Path, leases: &[Lease]) -> villa::Result<()> {
+pub fn write_hold(b: &saman::Blocking, dir: &Path, leases: &[Lease]) -> villa::Result<()> {
     let body: String = leases
         .iter()
         .map(|l| format!("{}\n", l.hold_path().display()))
         .collect();
     eitri::replace_file(
+        b,
         std::path::Path::new(&dir.join(POOL_HOLD)),
         AsRef::<[u8]>::as_ref(&body),
     )
@@ -750,10 +777,10 @@ mod tests {
         decl("target", true, TrimDecl::default())
     }
 
-    fn write(root: &Path, rel: &str, body: &str) {
+    fn write(b: &saman::Blocking, root: &Path, rel: &str, body: &str) {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&body)).unwrap();
+        eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&body)).unwrap();
     }
 
     fn set_times(p: &Path, secs: i64) {
@@ -774,11 +801,14 @@ mod tests {
 
     /// A source tree of FILES (path, content), every file backdated to second 1000; its tree as the hub freezes it
     /// (the content stands for the blob id).
-    fn source(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<(String, String)>) {
+    fn source(
+        b: &saman::Blocking,
+        files: &[(&str, &str)],
+    ) -> (tempfile::TempDir, Vec<(String, String)>) {
         let d = tempfile::tempdir().unwrap();
         let mut tree = vec![];
         for (p, c) in files {
-            write(d.path(), p, c);
+            write(b, d.path(), p, c);
             set_times(&d.path().join(p), 1000);
             tree.push(((*p).to_string(), format!("blob-{c}")));
         }
@@ -789,19 +819,22 @@ mod tests {
         Pool::open(root, max, 80 * GB).unwrap()
     }
 
-    fn lease(p: &mut Pool, k: &PoolSlot, wt: &str) -> Lease {
-        let (src, tree) = source(&[("a.rs", "1")]);
-        p.borrow(k, &target(), src.path(), wt, &tree).unwrap()
+    fn lease(b: &saman::Blocking, p: &mut Pool, k: &PoolSlot, wt: &str) -> Lease {
+        let (src, tree) = source(b, &[("a.rs", "1")]);
+        p.borrow(b, k, &target(), src.path(), wt, &tree).unwrap()
     }
 
     #[test]
     fn two_jobs_never_hold_one_folder() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 2);
-        let a = lease(&mut p, &key(Role::Author, None), "w1");
-        let b = lease(&mut p, &key(Role::Author, None), "w2");
-        assert_ne!(a.n, b.n, "both jobs got folder o{}", a.n);
-        assert_ne!(a.path, b.path);
+        saman::entry(|b2| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 2);
+            let a = lease(b2, &mut p, &key(Role::Author, None), "w1");
+            let b = lease(b2, &mut p, &key(Role::Author, None), "w2");
+            assert_ne!(a.n, b.n, "both jobs got folder o{}", a.n);
+            assert_ne!(a.path, b.path);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -810,20 +843,30 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(root.path(), 3);
             let k = key(Role::Author, None);
-            let (src, tree) = source(&[("a.rs", "1")]);
-            let a = p.borrow(&k, &target(), src.path(), "wa", &tree).unwrap();
-            let b = p.borrow(&k, &target(), src.path(), "wb", &tree).unwrap();
-            let c = p.borrow(&k, &target(), src.path(), "wc", &tree).unwrap();
+            let (src, tree) = source(b2, &[("a.rs", "1")]);
+            let a = p
+                .borrow(b2, &k, &target(), src.path(), "wa", &tree)
+                .unwrap();
+            let b = p
+                .borrow(b2, &k, &target(), src.path(), "wb", &tree)
+                .unwrap();
+            let c = p
+                .borrow(b2, &k, &target(), src.path(), "wc", &tree)
+                .unwrap();
             let (an, bn, cn) = (a.n, b.n, c.n);
             // released in the order a, b, c: a is the least recently used
             p.release(b2, a, "wa", &tree).unwrap();
             p.release(b2, b, "wb", &tree).unwrap();
             p.release(b2, c, "wc", &tree).unwrap();
-            let again = p.borrow(&k, &target(), src.path(), "wb", &tree).unwrap();
+            let again = p
+                .borrow(b2, &k, &target(), src.path(), "wb", &tree)
+                .unwrap();
             assert_eq!(again.n, bn, "the folder that built wb comes first");
             p.release(b2, again, "wb", &tree).unwrap();
             // wb's folder is now the most recent; a worktree no folder built takes the least recently used
-            let other = p.borrow(&k, &target(), src.path(), "wx", &tree).unwrap();
+            let other = p
+                .borrow(b2, &k, &target(), src.path(), "wx", &tree)
+                .unwrap();
             assert_eq!(other.n, an, "then the least recently used");
             assert_ne!(other.n, cn);
         })
@@ -836,12 +879,18 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(root.path(), 2);
             let k = key(Role::Author, None);
-            let (src, tree) = source(&[("a.rs", "1")]);
-            let a = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
-            let b = p.borrow(&k, &target(), src.path(), "w2", &tree).unwrap();
+            let (src, tree) = source(b2, &[("a.rs", "1")]);
+            let a = p
+                .borrow(b2, &k, &target(), src.path(), "w1", &tree)
+                .unwrap();
+            let b = p
+                .borrow(b2, &k, &target(), src.path(), "w2", &tree)
+                .unwrap();
             assert_ne!(a.n, b.n);
             p.release(b2, a, "w1", &tree).unwrap();
-            let c = p.borrow(&k, &target(), src.path(), "w3", &tree).unwrap();
+            let c = p
+                .borrow(b2, &k, &target(), src.path(), "w3", &tree)
+                .unwrap();
             assert!(c.n <= 2, "o{} is past the max", c.n);
             let folders = std::fs::read_dir(c.path.parent().unwrap().parent().unwrap())
                 .unwrap()
@@ -855,46 +904,53 @@ mod tests {
 
     #[test]
     fn all_held_the_job_waits_with_output_busy() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        let k = key(Role::Author, None);
-        let _held = lease(&mut p, &k, "w1");
-        let (src, tree) = source(&[("a.rs", "1")]);
-        match p.borrow(&k, &target(), src.path(), "w2", &tree) {
-            Err(BorrowError::Busy(WaitReason::OutputBusy { output })) => {
-                assert_eq!(output, "target");
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            let k = key(Role::Author, None);
+            let _held = lease(b, &mut p, &k, "w1");
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            match p.borrow(b, &k, &target(), src.path(), "w2", &tree) {
+                Err(BorrowError::Busy(WaitReason::OutputBusy { output })) => {
+                    assert_eq!(output, "target");
+                }
+                other => panic!("every folder is held: {other:?}"),
             }
-            other => panic!("every folder is held: {other:?}"),
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn two_outputs_are_borrowed_all_or_none() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        // another job holds the only `target` folder
-        let _other = lease(&mut p, &named("target"), "w0");
-        let (src, tree) = source(&[("a.rs", "1")]);
-        // given out of name order: they are borrowed in name order, `deps` first, which succeeds
-        let wants = vec![
-            (named("target"), target()),
-            (named("deps"), decl("deps", true, TrimDecl::default())),
-        ];
-        match p.borrow_all(&wants, src.path(), "w1", &tree) {
-            Err(BorrowError::Busy(WaitReason::OutputBusy { output })) => {
-                assert_eq!(output, "target");
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            // another job holds the only `target` folder
+            let _other = lease(b, &mut p, &named("target"), "w0");
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            // given out of name order: they are borrowed in name order, `deps` first, which succeeds
+            let wants = vec![
+                (named("target"), target()),
+                (named("deps"), decl("deps", true, TrimDecl::default())),
+            ];
+            match p.borrow_all(b, &wants, src.path(), "w1", &tree) {
+                Err(BorrowError::Busy(WaitReason::OutputBusy { output })) => {
+                    assert_eq!(output, "target");
+                }
+                other => panic!("target is held: {other:?}"),
             }
-            other => panic!("target is held: {other:?}"),
-        }
-        // `deps` was borrowed before `target` failed and must not stay held
-        let again = p.borrow(
-            &named("deps"),
-            &decl("deps", true, TrimDecl::default()),
-            src.path(),
-            "w1",
-            &tree,
-        );
-        assert!(again.is_ok(), "deps stayed held: {again:?}");
+            // `deps` was borrowed before `target` failed and must not stay held
+            let again = p.borrow(
+                b,
+                &named("deps"),
+                &decl("deps", true, TrimDecl::default()),
+                src.path(),
+                "w1",
+                &tree,
+            );
+            assert!(again.is_ok(), "deps stayed held: {again:?}");
+        })
+        .unwrap();
     }
 
     #[test]
@@ -903,12 +959,14 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(root.path(), 1);
             let k = key(Role::Author, None);
-            let (src, tree) = source(&[("a.rs", "1"), ("b.rs", "1")]);
-            let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            let (src, tree) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
+            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
             p.release(b, l, "w1", &tree).unwrap();
             // the next worktree: a.rs differs, c.rs is new, b.rs is as it was
-            let (src2, tree2) = source(&[("a.rs", "2"), ("b.rs", "1"), ("c.rs", "1")]);
-            let l = p.borrow(&k, &target(), src2.path(), "w2", &tree2).unwrap();
+            let (src2, tree2) = source(b, &[("a.rs", "2"), ("b.rs", "1"), ("c.rs", "1")]);
+            let l = p
+                .borrow(b, &k, &target(), src2.path(), "w2", &tree2)
+                .unwrap();
             assert_eq!(l.touched, 2);
             assert!(
                 mtime(&src2.path().join("a.rs")) > 1000,
@@ -931,11 +989,11 @@ mod tests {
             let mut p = pool(root.path(), 1);
             let k = key(Role::Author, None);
             let d = decl("target", false, TrimDecl::default());
-            let (src, tree) = source(&[("a.rs", "1")]);
-            let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
             p.release(b, l, "w1", &tree).unwrap();
-            let (src2, tree2) = source(&[("a.rs", "2")]);
-            let l = p.borrow(&k, &d, src2.path(), "w2", &tree2).unwrap();
+            let (src2, tree2) = source(b, &[("a.rs", "2")]);
+            let l = p.borrow(b, &k, &d, src2.path(), "w2", &tree2).unwrap();
             assert_eq!(l.touched, 0);
             assert_eq!(mtime(&src2.path().join("a.rs")), 1000);
         })
@@ -944,22 +1002,27 @@ mod tests {
 
     #[test]
     fn no_manifest_but_files_touches_every_file() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        let k = key(Role::Author, None);
-        // a folder a crashed job left: files in it, no manifest
-        let (src, tree) = source(&[("a.rs", "1"), ("b.rs", "1")]);
-        let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
-        assert_eq!(
-            l.touched, 0,
-            "a fresh folder has nothing to be stale against"
-        );
-        write(&l.path, "debug/x", "built");
-        drop(l);
-        let (src2, tree2) = source(&[("a.rs", "1"), ("b.rs", "1")]);
-        let l = p.borrow(&k, &target(), src2.path(), "w2", &tree2).unwrap();
-        assert_eq!(l.touched, 2);
-        assert!(mtime(&src2.path().join("b.rs")) > 1000);
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            let k = key(Role::Author, None);
+            // a folder a crashed job left: files in it, no manifest
+            let (src, tree) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
+            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
+            assert_eq!(
+                l.touched, 0,
+                "a fresh folder has nothing to be stale against"
+            );
+            write(b, &l.path, "debug/x", "built");
+            drop(l);
+            let (src2, tree2) = source(b, &[("a.rs", "1"), ("b.rs", "1")]);
+            let l = p
+                .borrow(b, &k, &target(), src2.path(), "w2", &tree2)
+                .unwrap();
+            assert_eq!(l.touched, 2);
+            assert!(mtime(&src2.path().join("b.rs")) > 1000);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -967,14 +1030,28 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(root.path(), 2);
-            let (src, tree) = source(&[("a.rs", "1")]);
+            let (src, tree) = source(b, &[("a.rs", "1")]);
             let a = p
-                .borrow(&key(Role::Author, None), &target(), src.path(), "w1", &tree)
+                .borrow(
+                    b,
+                    &key(Role::Author, None),
+                    &target(),
+                    src.path(),
+                    "w1",
+                    &tree,
+                )
                 .unwrap();
             let author_path = a.path.clone();
             p.release(b, a, "w1", &tree).unwrap();
             let g = p
-                .borrow(&key(Role::Gate, None), &target(), src.path(), "w1", &tree)
+                .borrow(
+                    b,
+                    &key(Role::Gate, None),
+                    &target(),
+                    src.path(),
+                    "w1",
+                    &tree,
+                )
                 .unwrap();
             assert_ne!(g.path, author_path, "a gate took the author's folder");
         })
@@ -986,9 +1063,10 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(root.path(), 2);
-            let (src, tree) = source(&[("a.rs", "1")]);
+            let (src, tree) = source(b, &[("a.rs", "1")]);
             let a = p
                 .borrow(
+                    b,
                     &key(Role::Author, Some("lock-1")),
                     &target(),
                     src.path(),
@@ -1000,6 +1078,7 @@ mod tests {
             p.release(b, a, "w1", &tree).unwrap();
             let same = p
                 .borrow(
+                    b,
                     &key(Role::Author, Some("lock-1")),
                     &target(),
                     src.path(),
@@ -1011,6 +1090,7 @@ mod tests {
             p.release(b, same, "w2", &tree).unwrap();
             let other = p
                 .borrow(
+                    b,
                     &key(Role::Author, Some("lock-2")),
                     &target(),
                     src.path(),
@@ -1032,10 +1112,10 @@ mod tests {
     ) -> (PoolSlot, u32, PathBuf) {
         let k = key(Role::Author, None);
         let d = decl("target", true, t.clone());
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
-        write(&l.path, "deps/old", "x");
-        write(&l.path, "deps/new", "y");
+        let (src, tree) = source(b, &[("a.rs", "1")]);
+        let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
+        write(b, &l.path, "deps/old", "x");
+        write(b, &l.path, "deps/new", "y");
         set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
         set_times(&l.path.join("deps/new"), now as i64);
         let (n, path) = (l.n, l.path.clone());
@@ -1068,7 +1148,7 @@ mod tests {
                 drop_order: vec![],
             };
             let (_, _, path) = aged_folder(b, &mut p, &t, now);
-            let reg = Register::open(root.path()).unwrap();
+            let reg = Register::open(b, root.path()).unwrap();
             let item = reg
                 .items()
                 .into_iter()
@@ -1102,21 +1182,21 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let mut p = pool(root.path(), 1);
             let k = key(Role::Author, None);
-            let (src, tree) = source(&[("a.rs", "1")]);
-            let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
             assert_eq!(l.borrow, Borrow::Cold, "a new folder");
-            write(&l.path, "deps/a", "built");
+            write(b, &l.path, "deps/a", "built");
             p.release_with(b, l, "w1", &tree, Some(100.0)).unwrap();
-            let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
             assert_eq!(l.borrow, Borrow::Warm, "its earlier work is there");
             p.release_with(b, l, "w1", &tree, Some(10.0)).unwrap();
             let part = "pool/p/private/author/tc1/target";
-            let c = Register::open(root.path()).unwrap().partition(part);
+            let c = Register::open(b, root.path()).unwrap().partition(part);
             assert_eq!((c.cold, c.warm), (vec![100.0], vec![10.0]));
             // a release with no cost measured records nothing
-            let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            let l = p.borrow(b, &k, &target(), src.path(), "w1", &tree).unwrap();
             p.release(b, l, "w1", &tree).unwrap();
-            let c = Register::open(root.path()).unwrap().partition(part);
+            let c = Register::open(b, root.path()).unwrap().partition(part);
             assert_eq!((c.cold.len(), c.warm.len()), (1, 1));
         })
         .unwrap();
@@ -1136,11 +1216,11 @@ mod tests {
             };
             let k = key(Role::Author, None);
             let d = decl("target", true, t);
-            let (src, tree) = source(&[("a.rs", "1")]);
-            let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
             let big = "x".repeat(64 * 1024);
-            write(&l.path, "release/a", &big);
-            write(&l.path, "debug/a", &big);
+            write(b, &l.path, "release/a", &big);
+            write(b, &l.path, "debug/a", &big);
             let path = l.path.clone();
             p.release_with(b, l, "w1", &tree, None).unwrap();
             assert!(
@@ -1165,11 +1245,11 @@ mod tests {
             };
             let k = key(Role::Author, None);
             let d = decl("target", true, t.clone());
-            let (src, tree) = source(&[("a.rs", "1")]);
-            let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
             let big = "x".repeat(64 * 1024);
-            write(&l.path, "release/a", &big);
-            write(&l.path, "debug/a", &big);
+            write(b, &l.path, "release/a", &big);
+            write(b, &l.path, "debug/a", &big);
             let (n, path) = (l.n, l.path.clone());
             p.release(b, l, "w1", &tree).unwrap();
             // the cap holds one of them: `release` goes first, and `debug` stays once the folder is under the cap
@@ -1180,7 +1260,7 @@ mod tests {
                 unread_days: None,
                 now,
             };
-            p.trim(&k, n, &how(100 * 1024)).unwrap();
+            p.trim(b, &k, n, &how(100 * 1024)).unwrap();
             assert!(
                 !path.join("release").exists(),
                 "the first of the drop order went"
@@ -1190,7 +1270,7 @@ mod tests {
                 "the second stays: the folder is under the cap"
             );
             // a cap nothing fits under takes both, in order
-            p.trim(&k, n, &how(0)).unwrap();
+            p.trim(b, &k, n, &how(0)).unwrap();
             assert!(!path.join("debug").exists());
             assert!(path.exists(), "never removed");
         })
@@ -1210,9 +1290,9 @@ mod tests {
             };
             let k = key(Role::Author, None);
             let d = decl("target", true, t.clone());
-            let (src, tree) = source(&[("a.rs", "1")]);
-            let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
-            write(&l.path, "deps/old", "x");
+            let (src, tree) = source(b, &[("a.rs", "1")]);
+            let l = p.borrow(b, &k, &d, src.path(), "w1", &tree).unwrap();
+            write(b, &l.path, "deps/old", "x");
             set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
             // a running job's folder is never trimmed
             let how = TrimPass {
@@ -1222,7 +1302,7 @@ mod tests {
                 unread_days: Some(1),
                 now,
             };
-            let freed = p.trim(&k, l.n, &how).unwrap();
+            let freed = p.trim(b, &k, l.n, &how).unwrap();
             assert_eq!(freed, 0);
             assert!(l.path.join("deps/old").exists());
         })
@@ -1231,38 +1311,44 @@ mod tests {
 
     #[test]
     fn a_legacy_slot_target_is_registered_idle() {
-        let root = tempfile::tempdir().unwrap();
-        write(root.path(), "slots-target/abc-0/f", "built");
-        let mut reg = Register::open(root.path()).unwrap();
-        let now = epoch_s();
-        let ids = register_legacy_targets(&mut reg, now).unwrap();
-        assert_eq!(ids, ["build:abc-0"]);
-        let (item, rel) = reg.get("build:abc-0").expect("registered");
-        assert_eq!(item.kind, ItemKind::BuildDir);
-        assert_eq!(rel, Path::new("slots-target/abc-0"));
-        let none = BTreeSet::new();
-        assert_eq!(
-            state_of(&item, now, &none, &none, &DiskRules::standard()),
-            ItemState::Evictable,
-            "idle: evictable at once"
-        );
-        // a second call adds nothing
-        assert!(register_legacy_targets(&mut reg, now).unwrap().is_empty());
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            write(b, root.path(), "slots-target/abc-0/f", "built");
+            let mut reg = Register::open(b, root.path()).unwrap();
+            let now = epoch_s();
+            let ids = register_legacy_targets(&mut reg, now).unwrap();
+            assert_eq!(ids, ["build:abc-0"]);
+            let (item, rel) = reg.get("build:abc-0").expect("registered");
+            assert_eq!(item.kind, ItemKind::BuildDir);
+            assert_eq!(rel, Path::new("slots-target/abc-0"));
+            let none = BTreeSet::new();
+            assert_eq!(
+                state_of(&item, now, &none, &none, &DiskRules::standard()),
+                ItemState::Evictable,
+                "idle: evictable at once"
+            );
+            // a second call adds nothing
+            assert!(register_legacy_targets(&mut reg, now).unwrap().is_empty());
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_partition_is_busy_only_when_every_folder_is_held_and_no_new_one_may_be_made() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 2);
-        let k = key(Role::Author, None);
-        assert!(!p.busy(&k), "nothing made yet: a new folder may be");
-        let a = lease(&mut p, &k, "w1");
-        assert!(!p.busy(&k), "one of two held");
-        let b = lease(&mut p, &k, "w2");
-        assert!(p.busy(&k), "both held, none may be added");
-        drop(a);
-        assert!(!p.busy(&k), "one is free again");
-        drop(b);
+        saman::entry(|b2| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 2);
+            let k = key(Role::Author, None);
+            assert!(!p.busy(b2, &k), "nothing made yet: a new folder may be");
+            let a = lease(b2, &mut p, &k, "w1");
+            assert!(!p.busy(b2, &k), "one of two held");
+            let b = lease(b2, &mut p, &k, "w2");
+            assert!(p.busy(b2, &k), "both held, none may be added");
+            drop(a);
+            assert!(!p.busy(b2, &k), "one is free again");
+            drop(b);
+        })
+        .unwrap();
     }
 
     #[test]

@@ -828,7 +828,7 @@ impl Store {
                 .logs
                 .get_mut(&s)
                 .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-                .write(&new, fail_after_first)?;
+                .write(b, &new, fail_after_first)?;
             let refs: Vec<&Event> = new.iter().map(|e| &**e).collect();
             (Some(w), Some(self.signer.seal(&refs)?))
         };
@@ -1079,7 +1079,7 @@ impl Store {
                 continue;
             };
             let len = std::fs::metadata(&path)?.len();
-            let mut records = Segment::reader(dir, &name.to_string_lossy(), 0);
+            let mut records = Segment::reader(b, dir, &name.to_string_lossy(), 0);
             for item in records.by_ref() {
                 if let (_, Record::Event(ev)) = item? {
                     events.push(ev);

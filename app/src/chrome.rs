@@ -150,7 +150,12 @@ fn first_presentation<T: Model + Default>(
 
 impl ChromeDocs {
     /// The documents for MODE: every shipped part is loaded, then every override that is there.
-    pub fn new(e: &mut Engine, mode: Mode, notices: Arc<Notices>) -> villa::Result<ChromeDocs> {
+    pub fn new(
+        b: &saman::Blocking,
+        e: &mut Engine,
+        mode: Mode,
+        notices: Arc<Notices>,
+    ) -> villa::Result<ChromeDocs> {
         let mut docs = Documents::new();
         expose_all(&mut docs);
         let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
@@ -179,7 +184,7 @@ impl ChromeDocs {
             open: BTreeMap::new(),
             notices,
         };
-        me.load_overrides(e);
+        me.load_overrides(b, e);
         me.rewatch();
         Ok(me)
     }
@@ -200,7 +205,7 @@ impl ChromeDocs {
     }
 
     /// Every file of the folder that names a part is loaded; any other `.luau` file is said once and left alone.
-    fn load_overrides(&mut self, e: &mut Engine) {
+    fn load_overrides(&mut self, b: &saman::Blocking, e: &mut Engine) {
         let Some(dir) = self.dir.clone() else { return };
         let Ok(rd) = std::fs::read_dir(&dir) else {
             return;
@@ -208,7 +213,7 @@ impl ChromeDocs {
         let mut names: Vec<PathBuf> = rd.flatten().map(|f| f.path()).collect();
         names.sort();
         for p in names {
-            self.changed_file(e, &p);
+            self.changed_file(b, e, &p);
         }
     }
 
@@ -246,7 +251,7 @@ impl ChromeDocs {
     }
 
     /// Load again the parts whose files changed since the last call (never waits). True when a part loaded or went.
-    pub fn reload(&mut self, e: &mut Engine) -> bool {
+    pub fn reload(&mut self, b: &saman::Blocking, e: &mut Engine) -> bool {
         let Some(w) = self.watch.as_mut() else {
             return false;
         };
@@ -261,20 +266,20 @@ impl ChromeDocs {
             if !self.watching_dir {
                 return false;
             }
-            self.load_overrides(e);
+            self.load_overrides(b, e);
             return !self.overridden.is_empty();
         }
         paths.sort();
         paths.dedup();
         let mut any = false;
         for p in paths {
-            any |= self.changed_file(e, &p);
+            any |= self.changed_file(b, e, &p);
         }
         any
     }
 
     /// File P changed (or was found at the start). A `<part>.luau` is loaded when it exists and unloaded when it does not.
-    fn changed_file(&mut self, e: &mut Engine, p: &Path) -> bool {
+    fn changed_file(&mut self, b: &saman::Blocking, e: &mut Engine, p: &Path) -> bool {
         if p.extension().and_then(|x| x.to_str()) != Some("luau") {
             return false;
         }
@@ -294,7 +299,7 @@ impl ChromeDocs {
             );
             return false;
         }
-        self.load_part(e, &part)
+        self.load_part(b, e, &part)
     }
 
     /// Why the part PART at PATH may not run, or none. The file loads in a scratch state: its own engine (with the model
@@ -303,7 +308,7 @@ impl ChromeDocs {
     /// no name, a build that fails or runs past [`PROBE_BUDGET`] is the answer. The running state is never touched. A file
     /// that does not load at all is the real load's to report. A part with no model of its own to show (the window, the
     /// tabs, the notices) has no first presentation to run.
-    pub fn probe(app: &Engine, part: &str, path: &Path) -> Option<String> {
+    pub fn probe(b: &saman::Blocking, app: &Engine, part: &str, path: &Path) -> Option<String> {
         if !matches!(
             part,
             "title_row" | "status_bar" | "breadcrumb" | "dock_header"
@@ -314,7 +319,7 @@ impl ChromeDocs {
         let mut docs = Documents::new();
         expose_all(&mut docs);
         let mut lua = Lua::new(&mut e, &mut docs, Trust::User).ok()?;
-        lua.load(&mut e, &mut docs, path).ok()?;
+        lua.load(b, &mut e, &mut docs, path).ok()?;
         let said = match part {
             "title_row" => first_presentation::<TitleRow>(&mut e, &mut docs, &lua),
             "status_bar" => first_presentation::<StatusBar>(&mut e, &mut docs, &lua),
@@ -325,7 +330,7 @@ impl ChromeDocs {
     }
 
     /// Part PART's override is loaded again from its file, or taken out when the file is gone.
-    fn load_part(&mut self, e: &mut Engine, part: &str) -> bool {
+    fn load_part(&mut self, b: &saman::Blocking, e: &mut Engine, part: &str) -> bool {
         let Some(path) = self.path_of(part) else {
             return false;
         };
@@ -333,7 +338,7 @@ impl ChromeDocs {
             return false;
         }
         if path.is_file()
-            && let Some(why) = Self::probe(e, part, &path)
+            && let Some(why) = Self::probe(b, e, part, &path)
         {
             // the part never reached the running state: the last good part keeps running
             self.failed.insert(part.to_owned());
@@ -349,7 +354,7 @@ impl ChromeDocs {
             return false;
         };
         if path.is_file() {
-            match user.load(e, &mut self.docs, &path) {
+            match user.load(b, e, &mut self.docs, &path) {
                 Ok(()) => {
                     self.overridden.insert(part.to_owned());
                     if self.failed.remove(part) {
@@ -398,7 +403,13 @@ impl ChromeDocs {
 
     /// Put the override of PART aside as `<part>.luau.bak-<STAMP>` (it is never deleted) and run the shipped part. The new
     /// name is the answer; a part with no file is an error.
-    pub fn reset(&mut self, e: &mut Engine, part: &str, stamp: &str) -> villa::Result<PathBuf> {
+    pub fn reset(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        part: &str,
+        stamp: &str,
+    ) -> villa::Result<PathBuf> {
         if !PARTS.iter().any(|(n, _)| *n == part) {
             return Err(villa::Error::not_found(format!(
                 "There is no chrome part called `{part}`."
@@ -415,7 +426,7 @@ impl ChromeDocs {
             )));
         }
         let aside = path.with_file_name(format!("{part}.luau.bak-{stamp}"));
-        eitri::rename_file(&path, &aside)?;
+        eitri::rename_file(b, &path, &aside)?;
         self.drop_override(e, part, &path);
         Ok(aside)
     }

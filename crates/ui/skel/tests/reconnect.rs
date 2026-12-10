@@ -917,13 +917,14 @@ mod reconnect {
         std::fs::read_dir("/proc/self/fd").unwrap().count()
     }
 
-    fn tasks() -> usize {
-        live_threads()
+    fn tasks(b: &saman::Blocking) -> usize {
+        live_threads(b)
     }
 
     /// VmRSS in KiB.
-    fn rss_kib() -> u64 {
+    fn rss_kib(b: &saman::Blocking) -> u64 {
         let status = eitri::read_string(
+            b,
             std::path::Path::new(&format!("/proc/{}/status", std::process::id())),
             1 << 16,
         )
@@ -936,32 +937,35 @@ mod reconnect {
     /// 2 MiB, and each reconnect made one connection.
     #[test]
     fn twenty_reconnects_free_everything() {
-        let _g = SERIAL.write().unwrap_or_else(|e| e.into_inner());
-        let rec = Recorder::start("sway");
-        let mut shell = open(&rec);
-        // 470 KiB of drawn buffer, remade every cycle: a kept mapping or memfd would show
-        mapped_window(&mut shell, 400, 300);
-        let mut at5 = None;
-        for cycle in 1..=20 {
-            restart(&rec, r#"{"cmd":"restart","mode":"keep-socket"}"#);
-            until_reconnecting(&mut shell);
-            reconnect_within(&mut shell, 3);
-            collect(&mut shell, 20);
-            if cycle == 5 {
-                at5 = Some((fds(), tasks(), rss_kib()));
+        saman::entry(|b| {
+            let _g = SERIAL.write().unwrap_or_else(|e| e.into_inner());
+            let rec = Recorder::start("sway");
+            let mut shell = open(&rec);
+            // 470 KiB of drawn buffer, remade every cycle: a kept mapping or memfd would show
+            mapped_window(&mut shell, 400, 300);
+            let mut at5 = None;
+            for cycle in 1..=20 {
+                restart(&rec, r#"{"cmd":"restart","mode":"keep-socket"}"#);
+                until_reconnecting(&mut shell);
+                reconnect_within(&mut shell, 3);
+                collect(&mut shell, 20);
+                if cycle == 5 {
+                    at5 = Some((fds(), tasks(b), rss_kib(b)));
+                }
             }
-        }
-        let (fd5, task5, rss5) = at5.unwrap();
-        let (fd20, task20, rss20) = (fds(), tasks(), rss_kib());
-        assert_eq!(fd20, fd5, "descriptors");
-        assert_eq!(task20, task5, "threads");
-        assert!(
-            rss20 < rss5 + 2048,
-            "VmRSS grew {} KiB over 15 cycles",
-            rss20.saturating_sub(rss5)
-        );
-        let c = rec.control(r#"{"cmd":"connections"}"#);
-        assert_eq!(number(&c, "accepted"), Some(21), "{c}");
-        assert_eq!(number(&c, "live"), Some(1), "{c}");
+            let (fd5, task5, rss5) = at5.unwrap();
+            let (fd20, task20, rss20) = (fds(), tasks(b), rss_kib(b));
+            assert_eq!(fd20, fd5, "descriptors");
+            assert_eq!(task20, task5, "threads");
+            assert!(
+                rss20 < rss5 + 2048,
+                "VmRSS grew {} KiB over 15 cycles",
+                rss20.saturating_sub(rss5)
+            );
+            let c = rec.control(r#"{"cmd":"connections"}"#);
+            assert_eq!(number(&c, "accepted"), Some(21), "{c}");
+            assert_eq!(number(&c, "live"), Some(1), "{c}");
+        })
+        .unwrap();
     }
 }

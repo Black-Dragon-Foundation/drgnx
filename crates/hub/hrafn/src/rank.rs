@@ -248,7 +248,7 @@ pub fn names(
         git_names(b, root)?
     } else {
         let mut out = Vec::new();
-        walk(root, "", &mut Vec::new(), &mut out)?;
+        walk(b, root, "", &mut Vec::new(), &mut out)?;
         out
     };
     out.retain(|p| {
@@ -301,8 +301,8 @@ struct Rules {
 }
 
 impl Rules {
-    fn read(file: &Path, base: &str) -> Option<Rules> {
-        let text = eitri::read_string(file, crate::proc::TEXT_CAP).ok()?;
+    fn read(b: &saman::Blocking, file: &Path, base: &str) -> Option<Rules> {
+        let text = eitri::read_string(b, file, crate::proc::TEXT_CAP).ok()?;
         let patterns = text
             .lines()
             .filter_map(|line| {
@@ -362,9 +362,15 @@ fn ignored(stack: &[Rules], rel: &str, dir: bool) -> bool {
 }
 
 /// The names under ROOT/DIR into OUT; STACK holds the `.gitignore` rules of DIR's folders.
-fn walk(root: &Path, dir: &str, stack: &mut Vec<Rules>, out: &mut Vec<String>) -> io::Result<()> {
+fn walk(
+    b: &saman::Blocking,
+    root: &Path,
+    dir: &str,
+    stack: &mut Vec<Rules>,
+    out: &mut Vec<String>,
+) -> io::Result<()> {
     let abs = root.join(dir);
-    let pushed = match Rules::read(&abs.join(".gitignore"), dir) {
+    let pushed = match Rules::read(b, &abs.join(".gitignore"), dir) {
         Some(r) => {
             stack.push(r);
             true
@@ -400,7 +406,7 @@ fn walk(root: &Path, dir: &str, stack: &mut Vec<Rules>, out: &mut Vec<String>) -
             continue;
         }
         if kind.is_dir() {
-            walk(root, &rel, stack, out)?;
+            walk(b, root, &rel, stack, out)?;
         } else {
             out.push(rel);
         }

@@ -53,23 +53,26 @@ mod host_free {
 
     #[test]
     fn the_crate_names_no_host() {
-        // The needles are assembled so that this file does not contain them.
-        let needles = [
-            ["nid", "hogg"].concat(),
-            ["drgn", "x"].concat(),
-            ["ema", "cs"].concat(),
-        ];
-        let mut files = Vec::new();
-        rust_files(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut files,
-        );
-        for p in files {
-            let lower = eitri::read_string(&p, 1 << 24).unwrap().to_lowercase();
-            for n in &needles {
-                assert!(!lower.contains(n.as_str()), "{} mentions {n}", p.display());
+        saman::entry(|b| {
+            // The needles are assembled so that this file does not contain them.
+            let needles = [
+                ["nid", "hogg"].concat(),
+                ["drgn", "x"].concat(),
+                ["ema", "cs"].concat(),
+            ];
+            let mut files = Vec::new();
+            rust_files(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+                &mut files,
+            );
+            for p in files {
+                let lower = eitri::read_string(b, &p, 1 << 24).unwrap().to_lowercase();
+                for n in &needles {
+                    assert!(!lower.contains(n.as_str()), "{} mentions {n}", p.display());
+                }
             }
-        }
+        })
+        .unwrap();
     }
 }
 

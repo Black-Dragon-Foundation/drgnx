@@ -884,13 +884,13 @@ impl Runner<'_> {
     }
 
     /// Copy the hub under test to `to` (mode 0755): a binary that a scenario can replace on disk.
-    fn install_bin(&mut self, step: &Step) -> R {
+    fn install_bin(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let to = self.path_of(step, "to")?;
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // run by the scenario: copied through hlaup, never held open for writing by another thread's fork
-        hlaup::copy(&self.cfg.hub_bin, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        hlaup::copy(b, &self.cfg.hub_bin, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
         // the copy on the disk in this step: hundreds of MB left to write back made the row's next timed step (a
@@ -959,7 +959,7 @@ impl Runner<'_> {
             }
             "rename" => self.rename(b, step),
             "remove" => self.remove(step),
-            "install_bin" => self.install_bin(step),
+            "install_bin" => self.install_bin(b, step),
             "run" => self.run(b, step),
             "spawn" => self.spawn(b, step),
             "connect" => self.connect(b, step),
@@ -994,7 +994,7 @@ impl Runner<'_> {
             "class_matrix" => self.class_matrix(b, step),
             "bad_params" => self.bad_params(b, step),
             "measure" => self.measure(b, step),
-            "spawn_conn" => self.spawn_conn(step),
+            "spawn_conn" => self.spawn_conn(b, step),
             "sql_expect" => self.sql_expect(step),
             "capture_file" => self.capture_file(b, step),
             "db_digest" => self.db_digest(step),
@@ -1143,7 +1143,7 @@ impl Runner<'_> {
                 root.path().join(format!("run-{}.err", self.started)),
             );
             let log = |p: &Path| -> R<Io> {
-                eitri::open_append(p, Some(0o644))
+                eitri::open_append(b, p, Some(0o644))
                     .map(|f| Io::file(std::os::fd::OwnedFd::from(f)))
                     .map_err(|e| format!("{}: {e}", p.display()))
             };
@@ -1308,7 +1308,7 @@ impl Runner<'_> {
         let stderr = match self.current_root(None)? {
             Some(root) => {
                 let err = root.path().join(format!("spawn-{name}.err"));
-                let file = eitri::open_append(&err, Some(0o644))
+                let file = eitri::open_append(b, &err, Some(0o644))
                     .map_err(|e| format!("{}: {e}", err.display()))?;
                 Io::file(std::os::fd::OwnedFd::from(file))
             }
@@ -2232,7 +2232,7 @@ impl Runner<'_> {
             .strip_prefix(&root)
             .unwrap_or(Path::new(&path))
             .to_path_buf();
-        let journal = skra::Journal::open(Path::new(folder), doc).map_err(|e| e.to_string())?;
+        let journal = skra::Journal::open(b2, Path::new(folder), doc).map_err(|e| e.to_string())?;
         let now = stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -2244,13 +2244,16 @@ impl Runner<'_> {
                 };
                 ed.seq += 1;
                 journal
-                    .append(&skra::Event {
-                        id,
-                        parents: skra::Version::of(parents),
-                        task: None,
-                        time_ms: now,
-                        op,
-                    })
+                    .append(
+                        b2,
+                        &skra::Event {
+                            id,
+                            parents: skra::Version::of(parents),
+                            task: None,
+                            time_ms: now,
+                            op,
+                        },
+                    )
                     .map_err(|e| e.to_string())?;
                 Ok(id)
             };
@@ -2458,7 +2461,7 @@ impl Runner<'_> {
 
     /// `spawn_conn`: a child whose stdin and stdout are connection `conn`.  `env` is its whole environment (`{}` is
     /// empty, never the harness's); its stderr goes to `spawn-conn-CONN.err` in the current root (the report reads it).
-    fn spawn_conn(&mut self, step: &Step) -> R {
+    fn spawn_conn(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let argv = self.strings(idx, step, "argv")?;
         let (prog, rest) = argv.split_first().ok_or("\"argv\" needs a program")?;
@@ -2471,7 +2474,7 @@ impl Runner<'_> {
         let stderr = match self.current_root(None)? {
             Some(root) => {
                 let err = root.path().join(format!("spawn-conn-{name}.err"));
-                let file = eitri::open_append(&err, Some(0o644))
+                let file = eitri::open_append(b, &err, Some(0o644))
                     .map_err(|e| format!("{}: {e}", err.display()))?;
                 Io::file(std::os::fd::OwnedFd::from(file))
             }

@@ -160,7 +160,7 @@ fn plain(rel: &Path) -> bool {
 
 impl Register {
     /// The register of ROOT as on disk (none yet: empty).
-    pub fn open(root: &Path) -> villa::Result<Register> {
+    pub fn open(b: &saman::Blocking, root: &Path) -> villa::Result<Register> {
         let mut r = Register {
             root: root.to_path_buf(),
             entries: BTreeMap::new(),
@@ -172,8 +172,8 @@ impl Register {
             trash_next: 0,
         };
         // a register of an older version is stepped forward under its lock and written at once
-        if r.load()? {
-            r.change(|_| Ok(()))?;
+        if r.load(b)? {
+            r.change(b, |_| Ok(()))?;
         }
         Ok(r)
     }
@@ -181,8 +181,9 @@ impl Register {
     /// The register as on disk. A version 1 register is read forward: each entry `Kept` in budget, one use as of its
     /// last use, no cost. A version 1 or 2 register takes the artifact step ([`Register::step_variants`]). Returns
     /// whether it was an older version (the next write is the current one).
-    fn load(&mut self) -> villa::Result<bool> {
+    fn load(&mut self, b: &saman::Blocking) -> villa::Result<bool> {
         let text = match eitri::read_string(
+            b,
             std::path::Path::new(&self.root.join(FILE)),
             eitri::SMALL_FILE,
         ) {
@@ -225,7 +226,7 @@ impl Register {
             .collect();
         let old = d.version < VERSION;
         if old {
-            self.step_variants();
+            self.step_variants(b);
         }
         Ok(old)
     }
@@ -234,7 +235,7 @@ impl Register {
     /// by the next open: a `fetch` artifact's gate and author items become one `any` item (the gate's build kept, the
     /// other folder removed); an `image` artifact's podman image, read from its record, becomes a part of its item and
     /// its own `image:<id>` item goes.
-    fn step_variants(&mut self) {
+    fn step_variants(&mut self, b: &saman::Blocking) {
         use forseti::artifact::{Variant, item_id, parse_item_id};
         // (project, kind, key) of each artifact entry, read from its id and its folder's name
         let of = |e: &Entry| {
@@ -269,7 +270,7 @@ impl Register {
                     let to = self.root.join(&to_rel);
                     let keep = !gate_here && !self.entries.contains_key(&any);
                     let moved = if keep && !to.exists() && from.exists() {
-                        eitri::rename_dir(&from, &to).map_err(|e| e.to_string())
+                        eitri::rename_dir(b, &from, &to).map_err(|e| e.to_string())
                     } else if from.exists() {
                         fs::remove_dir_all(&from).map_err(|e| e.to_string())
                     } else {
@@ -286,6 +287,7 @@ impl Register {
                 }
                 "image" => {
                     let rec = eitri::read_string(
+                        b,
                         &self
                             .root
                             .join(&self.entries[id].rel)
@@ -309,7 +311,7 @@ impl Register {
         }
     }
 
-    fn save(&self) -> villa::Result<()> {
+    fn save(&self, b: &saman::Blocking) -> villa::Result<()> {
         let d = OnDisk {
             version: VERSION,
             round: self.round,
@@ -322,6 +324,7 @@ impl Register {
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
         eitri::replace_file(
+            b,
             std::path::Path::new(&self.root.join(FILE)),
             AsRef::<[u8]>::as_ref(&text),
         )
@@ -329,15 +332,19 @@ impl Register {
     }
 
     /// F on the register read again from disk, written back after, all under the register's lock.
-    fn change<T>(&mut self, f: impl FnOnce(&mut Register) -> villa::Result<T>) -> villa::Result<T> {
+    fn change<T>(
+        &mut self,
+        b: &saman::Blocking,
+        f: impl FnOnce(&mut Register) -> villa::Result<T>,
+    ) -> villa::Result<T> {
         fs::create_dir_all(&self.root).map_err(|e| io_err("the runner folder", e))?;
-        let lock = eitri::open_lock(std::path::Path::new(&self.root.join(LOCK)), 0o600)
+        let lock = eitri::open_lock(b, std::path::Path::new(&self.root.join(LOCK)), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         rustix::fs::flock(&lock, FlockOperation::LockExclusive)
             .map_err(|e| io_err("its lock", e))?;
-        self.load()?;
+        self.load(b)?;
         let out = f(self)?;
-        self.save()?;
+        self.save(b)?;
         Ok(out)
     }
 
@@ -625,7 +632,7 @@ impl Register {
 
     /// Sizes items, the least recently sized first, until BUDGET has passed on the installed clock (`stund::now`): each
     /// by a walk that adds up `st_blocks` and never follows a link (never `du`). Returns how many it sized.
-    pub fn measure(&mut self, budget: Duration) -> usize {
+    pub fn measure(&mut self, b: &saman::Blocking, budget: Duration) -> usize {
         let start = stund::now();
         let mut order: Vec<(u64, String, PathBuf)> = self
             .entries
@@ -639,7 +646,7 @@ impl Register {
             if stund::now().saturating_sub(start) >= budget {
                 break;
             }
-            sized.push((id, blocks_bytes(&self.root.join(rel))));
+            sized.push((id, blocks_bytes(b, &self.root.join(rel))));
         }
         let n = sized.len();
         if n == 0 {
@@ -796,8 +803,8 @@ fn children(root: &Path, rel: &Path, files: bool) -> Vec<PathBuf> {
 }
 
 /// The bytes PATH takes on the disk: `st_blocks` × 512 of it and everything under it, no link followed.
-pub fn blocks_bytes(path: &Path) -> u64 {
-    eitri::tree_blocks(path, &|| false).map_or(0, |s| s.bytes)
+pub fn blocks_bytes(b: &saman::Blocking, path: &Path) -> u64 {
+    eitri::tree_blocks(b, path, &|| false).map_or(0, |s| s.bytes)
 }
 
 #[cfg(test)]
@@ -826,248 +833,268 @@ mod tests {
     /// of its artifact item (no `image:` item of its own), and the rest stay as they were. A second open changes nothing.
     #[test]
     fn the_register_step_renames_ids_and_folders() {
-        use crate::artifact::image::{RECORD, Recorded};
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let (kf, ki, kc) = ("f".repeat(64), "1".repeat(64), "c".repeat(64));
-        let image_id = "a".repeat(64);
-        let mut r = Register::open(root).unwrap();
-        let mut art = |id: String, folder: String, file: (&str, String)| {
-            let rel = PathBuf::from("artifacts").join(&folder);
-            fs::create_dir_all(root.join(&rel)).unwrap();
-            eitri::replace_file(&root.join(&rel).join(file.0), file.1.as_bytes()).unwrap();
-            r.add(item(&id, ItemKind::Artifact), &rel).unwrap();
-        };
-        art(
-            format!("artifact:gate:p:{kf}"),
-            format!("p@gate@fetch@{kf}"),
-            ("pkg", "gate".into()),
-        );
-        art(
-            format!("artifact:author:p:{kf}"),
-            format!("p@author@fetch@{kf}"),
-            ("pkg", "author".into()),
-        );
-        let rec = Recorded {
-            id: image_id.clone(),
-            source: "built".into(),
-            reference: None,
-        };
-        art(
-            format!("artifact:gate:p:{ki}"),
-            format!("p@gate@image@{ki}"),
-            (RECORD, serde_json::to_string(&rec).unwrap()),
-        );
-        art(
-            format!("artifact:author:p:{kc}"),
-            format!("p@author@command@{kc}"),
-            ("tool", "x".into()),
-        );
-        r.add(
-            item(&format!("image:{image_id}"), ItemKind::Image),
-            Path::new(""),
-        )
-        .unwrap();
-        // the file as a version 2 runner left it
-        let path = root.join(FILE);
-        let mut d: serde_json::Value =
-            serde_json::from_str(&eitri::read_string(&path, eitri::SMALL_FILE).unwrap()).unwrap();
-        d["version"] = 2.into();
-        eitri::replace_file(&path, serde_json::to_vec(&d).unwrap().as_slice()).unwrap();
-
-        for round in 0..2 {
-            let r = Register::open(root).unwrap();
-            let ids: Vec<String> = r.items().into_iter().map(|i| i.id).collect();
-            assert_eq!(
-                ids,
-                [
-                    format!("artifact:any:p:{kf}"),
-                    format!("artifact:author:p:{kc}"),
-                    format!("artifact:gate:p:{ki}"),
-                ],
-                "round {round}"
+        saman::entry(|b| {
+            use crate::artifact::image::{RECORD, Recorded};
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let (kf, ki, kc) = ("f".repeat(64), "1".repeat(64), "c".repeat(64));
+            let image_id = "a".repeat(64);
+            let mut r = Register::open(b, root).unwrap();
+            let mut art = |id: String, folder: String, file: (&str, String)| {
+                let rel = PathBuf::from("artifacts").join(&folder);
+                fs::create_dir_all(root.join(&rel)).unwrap();
+                eitri::replace_file(b, &root.join(&rel).join(file.0), file.1.as_bytes()).unwrap();
+                r.add(item(&id, ItemKind::Artifact), &rel).unwrap();
+            };
+            art(
+                format!("artifact:gate:p:{kf}"),
+                format!("p@gate@fetch@{kf}"),
+                ("pkg", "gate".into()),
             );
-            let (_, rel) = r.get(&format!("artifact:any:p:{kf}")).unwrap();
-            assert_eq!(
-                rel,
-                PathBuf::from("artifacts").join(format!("p@any@fetch@{kf}"))
+            art(
+                format!("artifact:author:p:{kf}"),
+                format!("p@author@fetch@{kf}"),
+                ("pkg", "author".into()),
             );
-            assert_eq!(
-                eitri::read_string(&root.join(&rel).join("pkg"), eitri::SMALL_FILE).unwrap(),
-                "gate",
-                "the gate's build is the one kept"
+            let rec = Recorded {
+                id: image_id.clone(),
+                source: "built".into(),
+                reference: None,
+            };
+            art(
+                format!("artifact:gate:p:{ki}"),
+                format!("p@gate@image@{ki}"),
+                (RECORD, serde_json::to_string(&rec).unwrap()),
             );
-            for role in ["gate", "author"] {
-                assert!(
-                    !root
-                        .join("artifacts")
-                        .join(format!("p@{role}@fetch@{kf}"))
-                        .exists(),
-                    "{role}'s fetch folder stays"
-                );
-            }
-            assert_eq!(
-                r.image_of(&format!("artifact:gate:p:{ki}")),
-                Some(image_id.clone()),
-                "the image is a part of its artifact"
+            art(
+                format!("artifact:author:p:{kc}"),
+                format!("p@author@command@{kc}"),
+                ("tool", "x".into()),
             );
-            assert!(
-                root.join("artifacts")
-                    .join(format!("p@author@command@{kc}"))
-                    .is_dir()
-            );
-            let d: serde_json::Value =
-                serde_json::from_str(&eitri::read_string(&path, eitri::SMALL_FILE).unwrap())
+            r.add(
+                item(&format!("image:{image_id}"), ItemKind::Image),
+                Path::new(""),
+            )
+            .unwrap();
+            // the file as a version 2 runner left it
+            let path = root.join(FILE);
+            let mut d: serde_json::Value =
+                serde_json::from_str(&eitri::read_string(b, &path, eitri::SMALL_FILE).unwrap())
                     .unwrap();
-            assert_eq!(d["version"], 3, "round {round}");
-        }
+            d["version"] = 2.into();
+            eitri::replace_file(b, &path, serde_json::to_vec(&d).unwrap().as_slice()).unwrap();
+
+            for round in 0..2 {
+                let r = Register::open(b, root).unwrap();
+                let ids: Vec<String> = r.items().into_iter().map(|i| i.id).collect();
+                assert_eq!(
+                    ids,
+                    [
+                        format!("artifact:any:p:{kf}"),
+                        format!("artifact:author:p:{kc}"),
+                        format!("artifact:gate:p:{ki}"),
+                    ],
+                    "round {round}"
+                );
+                let (_, rel) = r.get(&format!("artifact:any:p:{kf}")).unwrap();
+                assert_eq!(
+                    rel,
+                    PathBuf::from("artifacts").join(format!("p@any@fetch@{kf}"))
+                );
+                assert_eq!(
+                    eitri::read_string(b, &root.join(&rel).join("pkg"), eitri::SMALL_FILE).unwrap(),
+                    "gate",
+                    "the gate's build is the one kept"
+                );
+                for role in ["gate", "author"] {
+                    assert!(
+                        !root
+                            .join("artifacts")
+                            .join(format!("p@{role}@fetch@{kf}"))
+                            .exists(),
+                        "{role}'s fetch folder stays"
+                    );
+                }
+                assert_eq!(
+                    r.image_of(&format!("artifact:gate:p:{ki}")),
+                    Some(image_id.clone()),
+                    "the image is a part of its artifact"
+                );
+                assert!(
+                    root.join("artifacts")
+                        .join(format!("p@author@command@{kc}"))
+                        .is_dir()
+                );
+                let d: serde_json::Value =
+                    serde_json::from_str(&eitri::read_string(b, &path, eitri::SMALL_FILE).unwrap())
+                        .unwrap();
+                assert_eq!(d["version"], 3, "round {round}");
+            }
+        })
+        .unwrap();
     }
 
     /// [D] a crash mid-write leaves a temporary file beside the register: the register read is the old one, whole; a
     /// register that does not parse is an error, never an empty register.
     #[test]
     fn the_register_survives_a_crash_mid_write() {
-        let t = tempfile::tempdir().unwrap();
-        let mut r = Register::open(t.path()).unwrap();
-        r.add(item("jobs/a.1", ItemKind::JobFolder), Path::new("jobs/a.1"))
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            r.add(item("jobs/a.1", ItemKind::JobFolder), Path::new("jobs/a.1"))
+                .unwrap();
+            r.add(item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
+                .unwrap();
+            let whole = eitri::read_string(
+                b,
+                std::path::Path::new(&t.path().join(FILE)),
+                eitri::SMALL_FILE,
+            )
             .unwrap();
-        r.add(item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
+            // the half-written next version, as a crash between the write and the rename leaves it
+            let half = &whole[..whole.len() / 2];
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&t.path().join(format!(".{FILE}.tmp"))),
+                AsRef::<[u8]>::as_ref(&half),
+            )
             .unwrap();
-        let whole = eitri::read_string(
-            std::path::Path::new(&t.path().join(FILE)),
-            eitri::SMALL_FILE,
-        )
+            let again = Register::open(b, t.path()).unwrap();
+            assert_eq!(again.items(), r.items());
+            assert_eq!(again.items().len(), 2);
+            // and a torn register itself is refused, not read as empty
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&t.path().join(FILE)),
+                AsRef::<[u8]>::as_ref(&half),
+            )
+            .unwrap();
+            assert!(Register::open(b, t.path()).is_err());
+        })
         .unwrap();
-        // the half-written next version, as a crash between the write and the rename leaves it
-        let half = &whole[..whole.len() / 2];
-        eitri::replace_file(
-            std::path::Path::new(&t.path().join(format!(".{FILE}.tmp"))),
-            AsRef::<[u8]>::as_ref(&half),
-        )
-        .unwrap();
-        let again = Register::open(t.path()).unwrap();
-        assert_eq!(again.items(), r.items());
-        assert_eq!(again.items().len(), 2);
-        // and a torn register itself is refused, not read as empty
-        eitri::replace_file(
-            std::path::Path::new(&t.path().join(FILE)),
-            AsRef::<[u8]>::as_ref(&half),
-        )
-        .unwrap();
-        assert!(Register::open(t.path()).is_err());
     }
 
     /// [D] an item's path is checked: only a plain path under the runner folder; an image has none.
     #[test]
     fn an_item_path_must_stay_under_the_root() {
-        let t = tempfile::tempdir().unwrap();
-        let mut r = Register::open(t.path()).unwrap();
-        for bad in ["/etc", "../x", "jobs/../../x", ""] {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            for bad in ["/etc", "../x", "jobs/../../x", ""] {
+                assert!(
+                    r.add(item("x", ItemKind::JobFolder), Path::new(bad))
+                        .is_err(),
+                    "{bad}"
+                );
+            }
             assert!(
-                r.add(item("x", ItemKind::JobFolder), Path::new(bad))
-                    .is_err(),
-                "{bad}"
+                r.add(item("i", ItemKind::Image), Path::new("images/x"))
+                    .is_err()
             );
-        }
-        assert!(
-            r.add(item("i", ItemKind::Image), Path::new("images/x"))
-                .is_err()
-        );
-        r.add(item("image:abc", ItemKind::Image), Path::new(""))
-            .unwrap();
-        r.add(item("jobs/b.1", ItemKind::JobFolder), Path::new("jobs/b.1"))
-            .unwrap();
-        r.touch("jobs/b.1", 500).unwrap();
-        assert_eq!(r.get("jobs/b.1").unwrap().0.last_used, 500);
-        assert!(r.touch("nope", 1).is_err());
-        r.remove("jobs/b.1").unwrap();
-        assert!(r.get("jobs/b.1").is_none());
+            r.add(item("image:abc", ItemKind::Image), Path::new(""))
+                .unwrap();
+            r.add(item("jobs/b.1", ItemKind::JobFolder), Path::new("jobs/b.1"))
+                .unwrap();
+            r.touch("jobs/b.1", 500).unwrap();
+            assert_eq!(r.get("jobs/b.1").unwrap().0.last_used, 500);
+            assert!(r.touch("nope", 1).is_err());
+            r.remove("jobs/b.1").unwrap();
+            assert!(r.get("jobs/b.1").is_none());
+        })
+        .unwrap();
     }
 
     /// [D] a folder where items live that nothing registered is reported `unknown` and kept; a registered item whose
     /// folder is gone leaves the register.
     #[test]
     fn an_unregistered_dir_is_reported_unknown_and_kept() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        for d in [
-            "jobs/known.1",
-            "jobs/stray.1",
-            "slots/s1",
-            "slots-git/s1",
-            "cache/p/public/gate/cargo",
-            "bin/v1",
-        ] {
-            fs::create_dir_all(root.join(d)).unwrap();
-        }
-        std::os::unix::fs::symlink(t.path(), root.join("jobs/link")).unwrap();
-        let mut r = Register::open(root).unwrap();
-        r.add(
-            item("jobs/known.1", ItemKind::JobFolder),
-            Path::new("jobs/known.1"),
-        )
-        .unwrap();
-        r.add(item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            for d in [
+                "jobs/known.1",
+                "jobs/stray.1",
+                "slots/s1",
+                "slots-git/s1",
+                "cache/p/public/gate/cargo",
+                "bin/v1",
+            ] {
+                fs::create_dir_all(root.join(d)).unwrap();
+            }
+            std::os::unix::fs::symlink(t.path(), root.join("jobs/link")).unwrap();
+            let mut r = Register::open(b, root).unwrap();
+            r.add(
+                item("jobs/known.1", ItemKind::JobFolder),
+                Path::new("jobs/known.1"),
+            )
             .unwrap();
-        r.add(
-            item("jobs/went.1", ItemKind::JobFolder),
-            Path::new("jobs/went.1"),
-        )
+            r.add(item("slot:s1", ItemKind::Slot), Path::new("slots/s1"))
+                .unwrap();
+            r.add(
+                item("jobs/went.1", ItemKind::JobFolder),
+                Path::new("jobs/went.1"),
+            )
+            .unwrap();
+            let unknown = r.reconcile();
+            assert_eq!(
+                unknown,
+                [
+                    PathBuf::from("jobs/stray.1"),
+                    // `bin/` holds the bundles (version items) since register v2: one not registered is unknown
+                    PathBuf::from("bin/v1"),
+                    PathBuf::from("cache/p/public/gate/cargo")
+                ]
+            );
+            assert_eq!(r.take_gone(), ["jobs/went.1"]);
+            let (u, rel) = r.get("unknown:jobs/stray.1").unwrap();
+            assert_eq!(
+                (u.kind, rel),
+                (ItemKind::Unknown, PathBuf::from("jobs/stray.1"))
+            );
+            assert!(root.join("jobs/stray.1").exists(), "kept");
+            // a second pass reports it again and adds nothing new
+            assert_eq!(r.reconcile().len(), 3);
+            assert_eq!(r.items().len(), 5);
+        })
         .unwrap();
-        let unknown = r.reconcile();
-        assert_eq!(
-            unknown,
-            [
-                PathBuf::from("jobs/stray.1"),
-                // `bin/` holds the bundles (version items) since register v2: one not registered is unknown
-                PathBuf::from("bin/v1"),
-                PathBuf::from("cache/p/public/gate/cargo")
-            ]
-        );
-        assert_eq!(r.take_gone(), ["jobs/went.1"]);
-        let (u, rel) = r.get("unknown:jobs/stray.1").unwrap();
-        assert_eq!(
-            (u.kind, rel),
-            (ItemKind::Unknown, PathBuf::from("jobs/stray.1"))
-        );
-        assert!(root.join("jobs/stray.1").exists(), "kept");
-        // a second pass reports it again and adds nothing new
-        assert_eq!(r.reconcile().len(), 3);
-        assert_eq!(r.items().len(), 5);
     }
 
     /// [D] tmpfs root (runner disk spec §6.1): a version 1 register is read forward: every entry `Kept` in budget, one
     /// use as of its last use, no cost; the open writes it at once at the current version.
     #[test]
     fn a_version_1_register_migrates_forward() {
-        let t = tempfile::tempdir().unwrap();
-        let mut old = item("jobs/a.1", ItemKind::JobFolder);
-        old.bytes = 4096;
-        let v1 = serde_json::json!({
-            "version": 1,
-            "round": 3,
-            "items": [{"item": old, "rel": "jobs/a.1", "measured": 2}],
-        });
-        eitri::replace_file(
-            &t.path().join(FILE),
-            serde_json::to_vec(&v1).unwrap().as_slice(),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut old = item("jobs/a.1", ItemKind::JobFolder);
+            old.bytes = 4096;
+            let v1 = serde_json::json!({
+                "version": 1,
+                "round": 3,
+                "items": [{"item": old, "rel": "jobs/a.1", "measured": 2}],
+            });
+            eitri::replace_file(
+                b,
+                &t.path().join(FILE),
+                serde_json::to_vec(&v1).unwrap().as_slice(),
+            )
+            .unwrap();
+            let mut r = Register::open(b, t.path()).unwrap();
+            assert_eq!(r.items(), [old.clone()]);
+            assert_eq!(
+                r.state("jobs/a.1"),
+                Some(ItemState::Kept {
+                    why: forseti::disk::state::KeptWhy::InBudget
+                })
+            );
+            let e = &r.entries()[0];
+            assert_eq!((e.uses, e.decayed_at, e.cost_s), (1.0, 100, None));
+            r.touch("jobs/a.1", 200).unwrap();
+            let text = eitri::read_string(b, &t.path().join(FILE), eitri::SMALL_FILE).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["version"], VERSION);
+            assert_eq!(v["round"], 3);
+        })
         .unwrap();
-        let mut r = Register::open(t.path()).unwrap();
-        assert_eq!(r.items(), [old.clone()]);
-        assert_eq!(
-            r.state("jobs/a.1"),
-            Some(ItemState::Kept {
-                why: forseti::disk::state::KeptWhy::InBudget
-            })
-        );
-        let e = &r.entries()[0];
-        assert_eq!((e.uses, e.decayed_at, e.cost_s), (1.0, 100, None));
-        r.touch("jobs/a.1", 200).unwrap();
-        let text = eitri::read_string(&t.path().join(FILE), eitri::SMALL_FILE).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["version"], VERSION);
-        assert_eq!(v["round"], 3);
     }
 
     /// [D] the source (runner disk spec §6.1, "one writer"): no code of the register but its one `apply` (the inside of
@@ -1121,91 +1148,97 @@ mod tests {
     /// restart of the runner.
     #[test]
     fn the_policy_and_ratios_survive_a_restart() {
-        let t = tempfile::tempdir().unwrap();
-        let (policy, _) = forseti::disk::policy::resolve(
-            500 * 1_000_000_000,
-            forseti::Profile::Dedicated,
-            &Default::default(),
-            Default::default(),
-        );
-        {
-            let mut r = Register::open(t.path()).unwrap();
-            r.set_policy(&policy).unwrap();
-            r.observe(ItemKind::Cache, 100, 50).unwrap();
-            r.record_borrow("pool/p/private/author/tc/out", Borrow::Cold, 30.0)
-                .unwrap();
-            r.record_borrow("pool/p/private/author/tc/out", Borrow::Warm, 5.0)
-                .unwrap();
-        }
-        let again = Register::open(t.path()).unwrap();
-        assert_eq!(again.policy(), Some(policy));
-        assert_eq!(again.ratios().expected(ItemKind::Cache, 100), 50);
-        let c = again.partition("pool/p/private/author/tc/out");
-        assert_eq!((c.cold, c.warm), (vec![30.0], vec![5.0]));
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (policy, _) = forseti::disk::policy::resolve(
+                500 * 1_000_000_000,
+                forseti::Profile::Dedicated,
+                &Default::default(),
+                Default::default(),
+            );
+            {
+                let mut r = Register::open(b, t.path()).unwrap();
+                r.set_policy(&policy).unwrap();
+                r.observe(ItemKind::Cache, 100, 50).unwrap();
+                r.record_borrow("pool/p/private/author/tc/out", Borrow::Cold, 30.0)
+                    .unwrap();
+                r.record_borrow("pool/p/private/author/tc/out", Borrow::Warm, 5.0)
+                    .unwrap();
+            }
+            let again = Register::open(b, t.path()).unwrap();
+            assert_eq!(again.policy(), Some(policy));
+            assert_eq!(again.ratios().expected(ItemKind::Cache, 100), 50);
+            let c = again.partition("pool/p/private/author/tc/out");
+            assert_eq!((c.cold, c.warm), (vec![30.0], vec![5.0]));
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root (F9): mirrors, runner bundles and telemetry day files are items of their own kinds; a stray
     /// folder under `git/`, `bin/` or `pool/` is reported `unknown` and kept.
     #[test]
     fn mirrors_bundles_and_telemetry_are_registered() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        for d in [
-            "git/repo1",
-            "git/stray",
-            "bin/v1",
-            "bin/v2",
-            "pool/q/private/author/tc/out/o9",
-            "telemetry",
-        ] {
-            fs::create_dir_all(root.join(d)).unwrap();
-        }
-        eitri::replace_file(&root.join("telemetry/2026-12-01.bin"), b"x").unwrap();
-        let mut r = Register::open(root).unwrap();
-        crate::sync::mirror::register(&mut r, "repo1", 500).unwrap();
-        let bundle = |name: &str, at: u64| crate::serve::cleanup::Bundle {
-            name: name.into(),
-            in_use: false,
-            mtime: std::time::UNIX_EPOCH + Duration::from_secs(at),
-        };
-        crate::serve::cleanup::register_bundles(&mut r, &[bundle("v1", 10), bundle("v2", 20)])
-            .unwrap();
-        let days = crate::serve::telemetry_store::Store::at(&root.join("telemetry"))
-            .register_days(&mut r)
-            .unwrap();
-        assert_eq!(days, 1);
-        let kind = |id: &str| r.get(id).map(|(i, rel)| (i.kind, rel));
-        assert_eq!(
-            kind("mirror:repo1"),
-            Some((ItemKind::Mirror, PathBuf::from("git/repo1")))
-        );
-        assert_eq!(
-            kind("version:v2"),
-            Some((ItemKind::Version, PathBuf::from("bin/v2")))
-        );
-        assert_eq!(r.get("version:v1").unwrap().0.created, 10);
-        assert_eq!(
-            kind("telemetry:2026-12-01.bin"),
-            Some((
-                ItemKind::Telemetry,
-                PathBuf::from("telemetry/2026-12-01.bin")
-            ))
-        );
-        let unknown = r.reconcile();
-        assert!(unknown.contains(&PathBuf::from("git/stray")), "{unknown:?}");
-        assert!(
-            unknown.contains(&PathBuf::from("pool/q/private/author/tc/out/o9")),
-            "{unknown:?}"
-        );
-        assert!(
-            !unknown.contains(&PathBuf::from("telemetry/2026-12-01.bin")),
-            "{unknown:?}"
-        );
-        assert!(
-            !unknown.contains(&PathBuf::from("git/repo1")),
-            "{unknown:?}"
-        );
-        assert!(!unknown.contains(&PathBuf::from("bin/v1")), "{unknown:?}");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            for d in [
+                "git/repo1",
+                "git/stray",
+                "bin/v1",
+                "bin/v2",
+                "pool/q/private/author/tc/out/o9",
+                "telemetry",
+            ] {
+                fs::create_dir_all(root.join(d)).unwrap();
+            }
+            eitri::replace_file(b, &root.join("telemetry/2026-12-01.bin"), b"x").unwrap();
+            let mut r = Register::open(b, root).unwrap();
+            crate::sync::mirror::register(&mut r, "repo1", 500).unwrap();
+            let bundle = |name: &str, at: u64| crate::serve::cleanup::Bundle {
+                name: name.into(),
+                in_use: false,
+                mtime: std::time::UNIX_EPOCH + Duration::from_secs(at),
+            };
+            crate::serve::cleanup::register_bundles(&mut r, &[bundle("v1", 10), bundle("v2", 20)])
+                .unwrap();
+            let days = crate::serve::telemetry_store::Store::at(&root.join("telemetry"))
+                .register_days(&mut r)
+                .unwrap();
+            assert_eq!(days, 1);
+            let kind = |id: &str| r.get(id).map(|(i, rel)| (i.kind, rel));
+            assert_eq!(
+                kind("mirror:repo1"),
+                Some((ItemKind::Mirror, PathBuf::from("git/repo1")))
+            );
+            assert_eq!(
+                kind("version:v2"),
+                Some((ItemKind::Version, PathBuf::from("bin/v2")))
+            );
+            assert_eq!(r.get("version:v1").unwrap().0.created, 10);
+            assert_eq!(
+                kind("telemetry:2026-12-01.bin"),
+                Some((
+                    ItemKind::Telemetry,
+                    PathBuf::from("telemetry/2026-12-01.bin")
+                ))
+            );
+            let unknown = r.reconcile();
+            assert!(unknown.contains(&PathBuf::from("git/stray")), "{unknown:?}");
+            assert!(
+                unknown.contains(&PathBuf::from("pool/q/private/author/tc/out/o9")),
+                "{unknown:?}"
+            );
+            assert!(
+                !unknown.contains(&PathBuf::from("telemetry/2026-12-01.bin")),
+                "{unknown:?}"
+            );
+            assert!(
+                !unknown.contains(&PathBuf::from("git/repo1")),
+                "{unknown:?}"
+            );
+            assert!(!unknown.contains(&PathBuf::from("bin/v1")), "{unknown:?}");
+        })
+        .unwrap();
     }
 
     /// A clock that moves 1 s at every reading.
@@ -1227,68 +1260,76 @@ mod tests {
     /// not sized yet (0 bytes) counts for nothing, and a kind with none sized has 0.
     #[test]
     fn slot_sizes_come_from_the_register() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut r = Register::open(root).unwrap();
-        assert_eq!(r.p95(ItemKind::Slot), 0);
-        for (i, kib) in [64usize, 128, 192, 256].into_iter().enumerate() {
-            let rel = format!("slots/s{i}");
-            fs::create_dir_all(root.join(&rel)).unwrap();
-            eitri::replace_file(
-                std::path::Path::new(&root.join(&rel).join("f")),
-                AsRef::<[u8]>::as_ref(&vec![1u8; kib << 10]),
-            )
-            .unwrap();
-            r.add(item(&format!("slot:s{i}"), ItemKind::Slot), Path::new(&rel))
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut r = Register::open(b, root).unwrap();
+            assert_eq!(r.p95(ItemKind::Slot), 0);
+            for (i, kib) in [64usize, 128, 192, 256].into_iter().enumerate() {
+                let rel = format!("slots/s{i}");
+                fs::create_dir_all(root.join(&rel)).unwrap();
+                eitri::replace_file(
+                    b,
+                    std::path::Path::new(&root.join(&rel).join("f")),
+                    AsRef::<[u8]>::as_ref(&vec![1u8; kib << 10]),
+                )
                 .unwrap();
-        }
-        assert_eq!(r.p95(ItemKind::Slot), 0, "nothing is sized yet");
-        assert_eq!(r.measure(Duration::from_secs(3600)), 4);
-        let biggest = r.get("slot:s3").unwrap().0.bytes;
-        assert!(biggest >= 256 << 10, "{biggest}");
-        assert_eq!(
-            r.p95(ItemKind::Slot),
-            biggest,
-            "nearest rank of four is the largest"
-        );
-        assert_eq!(r.p95(ItemKind::BuildDir), 0, "no build dir is sized");
-        // a fifth, never sized, is no zero in the figures
-        r.add(item("slot:new", ItemKind::Slot), Path::new("slots/new"))
-            .unwrap();
-        assert_eq!(r.p95(ItemKind::Slot), biggest);
+                r.add(item(&format!("slot:s{i}"), ItemKind::Slot), Path::new(&rel))
+                    .unwrap();
+            }
+            assert_eq!(r.p95(ItemKind::Slot), 0, "nothing is sized yet");
+            assert_eq!(r.measure(b, Duration::from_secs(3600)), 4);
+            let biggest = r.get("slot:s3").unwrap().0.bytes;
+            assert!(biggest >= 256 << 10, "{biggest}");
+            assert_eq!(
+                r.p95(ItemKind::Slot),
+                biggest,
+                "nearest rank of four is the largest"
+            );
+            assert_eq!(r.p95(ItemKind::BuildDir), 0, "no build dir is sized");
+            // a fifth, never sized, is no zero in the figures
+            r.add(item("slot:new", ItemKind::Slot), Path::new("slots/new"))
+                .unwrap();
+            assert_eq!(r.p95(ItemKind::Slot), biggest);
+        })
+        .unwrap();
     }
 
     /// [D] sizes come from `st_blocks`, lazily: a round stops at its budget and the next starts with the items not
     /// yet sized; a link is never followed.
     #[test]
     fn measure_sizes_lazily_by_blocks() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut r = Register::open(root).unwrap();
-        for n in ["a", "b", "c"] {
-            let rel = format!("jobs/{n}.1");
-            fs::create_dir_all(root.join(&rel)).unwrap();
-            eitri::replace_file(
-                std::path::Path::new(&root.join(&rel).join("f")),
-                AsRef::<[u8]>::as_ref(&vec![7u8; 64 << 10]),
-            )
-            .unwrap();
-            r.add(item(&rel, ItemKind::JobFolder), Path::new(&rel))
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut r = Register::open(b, root).unwrap();
+            for n in ["a", "b", "c"] {
+                let rel = format!("jobs/{n}.1");
+                fs::create_dir_all(root.join(&rel)).unwrap();
+                eitri::replace_file(
+                    b,
+                    std::path::Path::new(&root.join(&rel).join("f")),
+                    AsRef::<[u8]>::as_ref(&vec![7u8; 64 << 10]),
+                )
                 .unwrap();
-        }
-        std::os::unix::fs::symlink("/usr", root.join("jobs/a.1/out")).unwrap();
-        // each reading moves 1 s: a 2 s budget sizes the first item only (start, then one check passes)
-        let _clock = stund::on_this_thread(std::sync::Arc::new(Ticking(AtomicU64::new(0))));
-        assert_eq!(r.measure(Duration::from_secs(2)), 1);
-        assert_eq!(r.measure(Duration::from_secs(100)), 3);
-        for i in r.items() {
-            assert!(
-                i.bytes >= 64 << 10 && i.bytes < 1 << 20,
-                "{}: {}",
-                i.id,
-                i.bytes
-            );
-        }
+                r.add(item(&rel, ItemKind::JobFolder), Path::new(&rel))
+                    .unwrap();
+            }
+            std::os::unix::fs::symlink("/usr", root.join("jobs/a.1/out")).unwrap();
+            // each reading moves 1 s: a 2 s budget sizes the first item only (start, then one check passes)
+            let _clock = stund::on_this_thread(std::sync::Arc::new(Ticking(AtomicU64::new(0))));
+            assert_eq!(r.measure(b, Duration::from_secs(2)), 1);
+            assert_eq!(r.measure(b, Duration::from_secs(100)), 3);
+            for i in r.items() {
+                assert!(
+                    i.bytes >= 64 << 10 && i.bytes < 1 << 20,
+                    "{}: {}",
+                    i.id,
+                    i.bytes
+                );
+            }
+        })
+        .unwrap();
     }
 
     /// The cost of `measure` on a tree the size of a 100 GB build folder: 100 build dirs of 1000 files each (a cargo
@@ -1297,27 +1338,31 @@ mod tests {
     #[test]
     #[ignore = "a timing figure, run by hand"]
     fn measure_cost_on_a_100k_file_tree() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut r = Register::open(root).unwrap();
-        for d in 0..100 {
-            let rel = format!("slots-target/s{d}");
-            let dir = root.join(&rel);
-            fs::create_dir_all(&dir).unwrap();
-            for f in 0..1000 {
-                eitri::replace_file(std::path::Path::new(&dir.join(f.to_string())), b"x").unwrap();
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut r = Register::open(b, root).unwrap();
+            for d in 0..100 {
+                let rel = format!("slots-target/s{d}");
+                let dir = root.join(&rel);
+                fs::create_dir_all(&dir).unwrap();
+                for f in 0..1000 {
+                    eitri::replace_file(b, std::path::Path::new(&dir.join(f.to_string())), b"x")
+                        .unwrap();
+                }
+                r.add(
+                    item(&format!("build:s{d}"), ItemKind::BuildDir),
+                    Path::new(&rel),
+                )
+                .unwrap();
             }
-            r.add(
-                item(&format!("build:s{d}"), ItemKind::BuildDir),
-                Path::new(&rel),
-            )
-            .unwrap();
-        }
-        let start = stund::Instant::now();
-        let sized = r.measure(Duration::from_secs(3600));
-        let took = start.elapsed();
-        annall::eline!("measure: {sized} items, 100000 files in {took:?}");
-        assert_eq!(sized, 100);
-        assert!(took < Duration::from_secs(60), "{took:?}");
+            let start = stund::Instant::now();
+            let sized = r.measure(b, Duration::from_secs(3600));
+            let took = start.elapsed();
+            annall::eline!("measure: {sized} items, 100000 files in {took:?}");
+            assert_eq!(sized, 100);
+            assert!(took < Duration::from_secs(60), "{took:?}");
+        })
+        .unwrap();
     }
 }

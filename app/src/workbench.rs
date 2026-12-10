@@ -109,12 +109,13 @@ bod::command! {
 impl App {
     /// The chrome's documents are made again for MODE, and every window opens them again: the shipped parts and, in
     /// [`Mode::Overrides`], the overrides of the folder (`--default-chrome` is [`Mode::Shipped`]).
-    pub fn start_chrome(&mut self, mode: Mode) -> villa::Result<()> {
+    pub fn start_chrome(&mut self, b: &saman::Blocking, mode: Mode) -> villa::Result<()> {
         let ids: Vec<u64> = self.docs.windows();
         for id in &ids {
             self.docs.close_window(&mut self.engine, *id);
         }
-        self.docs = crate::chrome::ChromeDocs::new(&mut self.engine, mode, self.notices.clone())?;
+        self.docs =
+            crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
         for id in ids {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
@@ -366,7 +367,12 @@ impl App {
     }
 
     /// Run the chrome command ID (`chrome.reset`) with ARGS, as the user.
-    pub fn chrome_command(&mut self, id: &str, args: Value) -> villa::Result<Changed> {
+    pub fn chrome_command(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        args: Value,
+    ) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
         match v["chrome"].as_str() {
             Some("reset") => {
@@ -375,7 +381,7 @@ impl App {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs())
                     .to_string();
-                self.docs.reset(&mut self.engine, &part, &stamp)?;
+                self.docs.reset(b, &mut self.engine, &part, &stamp)?;
                 Ok(self.all_dirty())
             }
             _ => Err(villa::Error::invalid("A chrome action names no kind.")),

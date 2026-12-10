@@ -148,7 +148,7 @@ fn place() -> Placement {
 
 /// Sample NAME opened with ARGS (made on each side's engine and documents, files in the sandbox's HOME) in Rust and in
 /// Luau: the two projections.
-fn both(name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<String>); 2] {
+fn both(b: &saman::Blocking, name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<String>); 2] {
     let rust = {
         let (sb, mut e) = engine();
         let mut docs = documents();
@@ -173,7 +173,7 @@ fn both(name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<String>); 2] {
         let src = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/samples")
             .join(format!("{name}.luau"));
-        l.load(&mut e, &mut docs, &src)
+        l.load(b, &mut e, &mut docs, &src)
             .expect("load the Luau sample");
         let a = args(&mut e, &mut docs, sb.home());
         let i = docs
@@ -188,11 +188,11 @@ fn both(name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<String>); 2] {
 type MakeArgs = Box<dyn Fn(&mut Engine, &mut Documents, &Path) -> Args>;
 
 /// The diff sample's arguments: two views of two files, the hunks, and a removed, an added and a commented range.
-fn diff_args(e: &mut Engine, docs: &mut Documents, home: &Path) -> Args {
+fn diff_args(b2: &saman::Blocking, e: &mut Engine, docs: &mut Documents, home: &Path) -> Args {
     let mut view = |name: &str, text: &str| {
         let p = home.join(name);
-        eitri::replace_file(&p, text.as_bytes()).expect("the file");
-        let d = skjal::Document::open_file(&p, false).expect("the document");
+        eitri::replace_file(b2, &p, text.as_bytes()).expect("the file");
+        let d = skjal::Document::open_file(b2, &p, false).expect("the document");
         let id = docs.open_text(d);
         (id, docs.open_view(e, id).expect("the view"))
     };
@@ -231,55 +231,58 @@ fn diff_args(e: &mut Engine, docs: &mut Documents, home: &Path) -> Args {
 
 #[test]
 fn mynd_lua_matches_the_rust_api() {
-    let file = |n: usize| File {
-        name: Arc::from(format!("file-{n}.rs")),
-        dir: Arc::from("src"),
-    };
-    let seg = |t: &str| Segment { text: Arc::from(t) };
-    let cases: Vec<(&str, MakeArgs)> = vec![
-        (
-            "files",
-            Box::new(move |e, _, _| Args::new().with_list(list(e, (0..5).map(file).collect()))),
-        ),
-        ("diff", Box::new(diff_args)),
-        (
-            "message",
-            Box::new(|e, _, _| {
-                Args::new().with_obj(obj(
-                    e,
-                    Message {
-                        author: Arc::from("agent"),
-                        time: Arc::from("2 min ago"),
-                        body: Arc::from("The build is green."),
-                    },
-                ))
-            }),
-        ),
-        (
-            "palette",
-            Box::new(|e, _, _| {
-                let cmds = ["Open file", "Close tab", "Split right"]
-                    .into_iter()
-                    .map(|l| Command {
-                        label: Arc::from(l),
-                    })
-                    .collect();
-                Args::new().with_list(list(e, cmds))
-            }),
-        ),
-        (
-            "status_bar",
-            Box::new(move |e, _, _| {
-                ["main", "hub ready", "Ln 1, Col 1", "Rust", "2 notices"]
-                    .into_iter()
-                    .fold(Args::new(), |a, t| a.with_obj(obj(e, seg(t))))
-            }),
-        ),
-    ];
-    for (name, args) in &cases {
-        let [rust, luau] = both(name, args);
-        assert!(!rust.0.is_empty(), "{name}: the Rust sample built nothing");
-        assert_eq!(rust.0, luau.0, "{name}: the block trees differ");
-        assert_eq!(rust.1, luau.1, "{name}: the accessible trees differ");
-    }
+    saman::entry(|b| {
+        let file = |n: usize| File {
+            name: Arc::from(format!("file-{n}.rs")),
+            dir: Arc::from("src"),
+        };
+        let seg = |t: &str| Segment { text: Arc::from(t) };
+        let cases: Vec<(&str, MakeArgs)> = vec![
+            (
+                "files",
+                Box::new(move |e, _, _| Args::new().with_list(list(e, (0..5).map(file).collect()))),
+            ),
+            ("diff", Box::new(diff_args)),
+            (
+                "message",
+                Box::new(|e, _, _| {
+                    Args::new().with_obj(obj(
+                        e,
+                        Message {
+                            author: Arc::from("agent"),
+                            time: Arc::from("2 min ago"),
+                            body: Arc::from("The build is green."),
+                        },
+                    ))
+                }),
+            ),
+            (
+                "palette",
+                Box::new(|e, _, _| {
+                    let cmds = ["Open file", "Close tab", "Split right"]
+                        .into_iter()
+                        .map(|l| Command {
+                            label: Arc::from(l),
+                        })
+                        .collect();
+                    Args::new().with_list(list(e, cmds))
+                }),
+            ),
+            (
+                "status_bar",
+                Box::new(move |e, _, _| {
+                    ["main", "hub ready", "Ln 1, Col 1", "Rust", "2 notices"]
+                        .into_iter()
+                        .fold(Args::new(), |a, t| a.with_obj(obj(e, seg(t))))
+                }),
+            ),
+        ];
+        for (name, args) in &cases {
+            let [rust, luau] = both(b, name, args);
+            assert!(!rust.0.is_empty(), "{name}: the Rust sample built nothing");
+            assert_eq!(rust.0, luau.0, "{name}: the block trees differ");
+            assert_eq!(rust.1, luau.1, "{name}: the accessible trees differ");
+        }
+    })
+    .unwrap();
 }

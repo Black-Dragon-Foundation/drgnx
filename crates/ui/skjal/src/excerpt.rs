@@ -73,6 +73,7 @@ impl Excerpts {
     /// `by`); the excerpt follows through its anchors. `Invalid` when the edit reaches outside the excerpt.
     pub fn edit(
         &mut self,
+        b: &saman::Blocking,
         at: ExcerptPos,
         e: Edit,
         by: WriterId,
@@ -86,6 +87,7 @@ impl Excerpts {
             ));
         }
         docs.get_mut(doc)?.edit(
+            b,
             by,
             Edit {
                 at: r.start + e.at,

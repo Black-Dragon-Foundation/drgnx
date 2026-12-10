@@ -17,33 +17,36 @@ const EDITOR_WORDS: [&str; 8] = [
 /// No source line of the crate names the editor (comments are prose and stay out of the scan).
 #[test]
 fn smidja_has_no_editor_names() {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(&src).expect("the sources") {
-        let path = entry.expect("an entry").path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
-        let text = eitri::read_string(&path, 4 << 20).expect("a source");
-        for (n, line) in text.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("").to_lowercase();
-            for w in EDITOR_WORDS {
-                if code.contains(w) {
-                    found.push(format!(
-                        "{}:{}: {}",
-                        path.file_name().and_then(|f| f.to_str()).unwrap_or("?"),
-                        n + 1,
-                        line.trim()
-                    ));
+    saman::entry(|b| {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&src).expect("the sources") {
+            let path = entry.expect("an entry").path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = eitri::read_string(b, &path, 4 << 20).expect("a source");
+            for (n, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("").to_lowercase();
+                for w in EDITOR_WORDS {
+                    if code.contains(w) {
+                        found.push(format!(
+                            "{}:{}: {}",
+                            path.file_name().and_then(|f| f.to_str()).unwrap_or("?"),
+                            n + 1,
+                            line.trim()
+                        ));
+                    }
                 }
             }
         }
-    }
-    assert!(
-        found.is_empty(),
-        "smidja names the editor:\n{}",
-        found.join("\n")
-    );
+        assert!(
+            found.is_empty(),
+            "smidja names the editor:\n{}",
+            found.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 /// An app that is not an editor: two left places, two panels and a page kind, all named by the test.

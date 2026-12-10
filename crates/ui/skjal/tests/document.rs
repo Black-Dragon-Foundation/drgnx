@@ -53,9 +53,9 @@ fn skjal_lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
 }
 
-fn file(sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
+fn file(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
     let p = sb.home().join(name);
-    let mut f = eitri::create_exclusive(&p, 0o600).expect("a file in the sandbox");
+    let mut f = eitri::create_exclusive(b, &p, 0o600).expect("a file in the sandbox");
     f.write_all(text.as_bytes()).expect("write");
     p
 }
@@ -84,212 +84,251 @@ fn remote(doc: DocId, writer: WriterId, seq: u64, op: fn(DocId) -> Op) -> Event 
 
 #[test]
 fn two_panes_on_one_document_keep_independent_views() {
-    let sb = raun::Sandbox::new();
-    let d = Document::open_file(&file(&sb, "a.txt", "hello world\n"), false).expect("open");
-    let mut left = View::new(d.id);
-    let mut right = View::new(d.id);
-    left.cursors
-        .set(ME, d.buffer(), &[Sel { anchor: 0, head: 5 }]);
-    right
-        .cursors
-        .set(ME, d.buffer(), &[Sel { anchor: 6, head: 6 }]);
-    left.scroll.top_line = 40;
-    left.folds.fold(d.buffer(), 0, 5);
-    assert_eq!(right.scroll.top_line, 0, "scroll is the pane's own");
-    assert!(right.folds.ranges(d.buffer()).expect("folds").is_empty());
-    assert_eq!(
-        left.cursors.get(ME, d.buffer()).expect("left"),
-        vec![Sel { anchor: 0, head: 5 }]
-    );
-    assert_eq!(
-        right.cursors.get(ME, d.buffer()).expect("right"),
-        vec![Sel { anchor: 6, head: 6 }]
-    );
-    assert_eq!(left.doc, right.doc, "one document under both");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let d =
+            Document::open_file(b, &file(b, &sb, "a.txt", "hello world\n"), false).expect("open");
+        let mut left = View::new(d.id);
+        let mut right = View::new(d.id);
+        left.cursors
+            .set(ME, d.buffer(), &[Sel { anchor: 0, head: 5 }]);
+        right
+            .cursors
+            .set(ME, d.buffer(), &[Sel { anchor: 6, head: 6 }]);
+        left.scroll.top_line = 40;
+        left.folds.fold(d.buffer(), 0, 5);
+        assert_eq!(right.scroll.top_line, 0, "scroll is the pane's own");
+        assert!(right.folds.ranges(d.buffer()).expect("folds").is_empty());
+        assert_eq!(
+            left.cursors.get(ME, d.buffer()).expect("left"),
+            vec![Sel { anchor: 0, head: 5 }]
+        );
+        assert_eq!(
+            right.cursors.get(ME, d.buffer()).expect("right"),
+            vec![Sel { anchor: 6, head: 6 }]
+        );
+        assert_eq!(left.doc, right.doc, "one document under both");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_remote_edit_moves_every_writers_cursors_by_anchor() {
-    let sb = raun::Sandbox::new();
-    let mut d = Document::open_file(&file(&sb, "a.txt", "hello world\n"), false).expect("open");
-    let mut v = View::new(d.id);
-    v.cursors.set(
-        ME,
-        d.buffer(),
-        &[Sel {
-            anchor: 6,
-            head: 11,
-        }],
-    );
-    v.cursors
-        .set(YOU, d.buffer(), &[Sel { anchor: 2, head: 2 }]);
-    d.apply_remote(&[remote(d.id, YOU, 0, |doc| Op::Insert {
-        doc,
-        pos: 0,
-        text: ">> ".into(),
-    })])
-    .expect("apply");
-    assert_eq!(text(&d), ">> hello world\n");
-    v.rebase(d.buffer()).expect("rebase");
-    assert_eq!(
-        v.cursors.get(ME, d.buffer()).expect("mine"),
-        vec![Sel {
-            anchor: 9,
-            head: 14
-        }],
-        "my selection moved by the 3 chars inserted before it"
-    );
-    assert_eq!(
-        v.cursors.get(YOU, d.buffer()).expect("yours"),
-        vec![Sel { anchor: 5, head: 5 }]
-    );
-    d.apply_remote(&[remote(d.id, YOU, 1, |doc| Op::Delete {
-        doc,
-        pos: 0,
-        len: 3,
-        text: ">> ".into(),
-    })])
-    .expect("apply");
-    assert_eq!(
-        v.cursors.get(ME, d.buffer()).expect("mine"),
-        vec![Sel {
-            anchor: 6,
-            head: 11
-        }],
-        "and back"
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d =
+            Document::open_file(b, &file(b, &sb, "a.txt", "hello world\n"), false).expect("open");
+        let mut v = View::new(d.id);
+        v.cursors.set(
+            ME,
+            d.buffer(),
+            &[Sel {
+                anchor: 6,
+                head: 11,
+            }],
+        );
+        v.cursors
+            .set(YOU, d.buffer(), &[Sel { anchor: 2, head: 2 }]);
+        d.apply_remote(
+            b,
+            &[remote(d.id, YOU, 0, |doc| Op::Insert {
+                doc,
+                pos: 0,
+                text: ">> ".into(),
+            })],
+        )
+        .expect("apply");
+        assert_eq!(text(&d), ">> hello world\n");
+        v.rebase(d.buffer()).expect("rebase");
+        assert_eq!(
+            v.cursors.get(ME, d.buffer()).expect("mine"),
+            vec![Sel {
+                anchor: 9,
+                head: 14
+            }],
+            "my selection moved by the 3 chars inserted before it"
+        );
+        assert_eq!(
+            v.cursors.get(YOU, d.buffer()).expect("yours"),
+            vec![Sel { anchor: 5, head: 5 }]
+        );
+        d.apply_remote(
+            b,
+            &[remote(d.id, YOU, 1, |doc| Op::Delete {
+                doc,
+                pos: 0,
+                len: 3,
+                text: ">> ".into(),
+            })],
+        )
+        .expect("apply");
+        assert_eq!(
+            v.cursors.get(ME, d.buffer()).expect("mine"),
+            vec![Sel {
+                anchor: 6,
+                head: 11
+            }],
+            "and back"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn follow_tracks_another_writers_cursor() {
-    let sb = raun::Sandbox::new();
-    let mut d = Document::open_file(&file(&sb, "a.txt", "abcdefghij"), false).expect("open");
-    let mut v = View::new(d.id);
-    assert_eq!(v.followed(d.buffer()).expect("none"), None);
-    v.follow = Some(YOU);
-    assert_eq!(v.followed(d.buffer()).expect("no cursor yet"), None);
-    v.cursors
-        .set(YOU, d.buffer(), &[Sel { anchor: 4, head: 4 }]);
-    assert_eq!(v.followed(d.buffer()).expect("at 4"), Some(4));
-    d.apply_remote(&[remote(d.id, ME, 0, |doc| Op::Insert {
-        doc,
-        pos: 0,
-        text: "xx".into(),
-    })])
-    .expect("apply");
-    assert_eq!(
-        v.followed(d.buffer()).expect("moved"),
-        Some(6),
-        "the followed cursor moved with the text"
-    );
-    v.rebase(d.buffer()).expect("rebase");
-    v.cursors
-        .set(YOU, d.buffer(), &[Sel { anchor: 1, head: 1 }]);
-    assert_eq!(
-        v.followed(d.buffer()).expect("moved by the writer"),
-        Some(1)
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d =
+            Document::open_file(b, &file(b, &sb, "a.txt", "abcdefghij"), false).expect("open");
+        let mut v = View::new(d.id);
+        assert_eq!(v.followed(d.buffer()).expect("none"), None);
+        v.follow = Some(YOU);
+        assert_eq!(v.followed(d.buffer()).expect("no cursor yet"), None);
+        v.cursors
+            .set(YOU, d.buffer(), &[Sel { anchor: 4, head: 4 }]);
+        assert_eq!(v.followed(d.buffer()).expect("at 4"), Some(4));
+        d.apply_remote(
+            b,
+            &[remote(d.id, ME, 0, |doc| Op::Insert {
+                doc,
+                pos: 0,
+                text: "xx".into(),
+            })],
+        )
+        .expect("apply");
+        assert_eq!(
+            v.followed(d.buffer()).expect("moved"),
+            Some(6),
+            "the followed cursor moved with the text"
+        );
+        v.rebase(d.buffer()).expect("rebase");
+        v.cursors
+            .set(YOU, d.buffer(), &[Sel { anchor: 1, head: 1 }]);
+        assert_eq!(
+            v.followed(d.buffer()).expect("moved by the writer"),
+            Some(1)
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn edit_never_calls_the_hub() {
-    let sb = raun::Sandbox::new();
-    let port = Stub::new(sb.home().join("journals"));
-    let mut d = Document::open_file(&file(&sb, "a.txt", "text"), false)
-        .expect("open")
-        .with_journal_root(port.journal_root());
-    assert_eq!(
-        port.calls.load(Ordering::SeqCst),
-        1,
-        "the root is asked once, at start"
-    );
-    for i in 0..200 {
-        d.edit(ME, ins(i, "x")).expect("edit");
-    }
-    d.edit(
-        ME,
-        Edit {
-            at: 0,
-            del: 3,
-            ins: "yy".into(),
-        },
-    )
-    .expect("replace");
-    assert!(d.has_journal(), "the first edit opened the journal");
-    assert_eq!(
-        port.calls.load(Ordering::SeqCst),
-        1,
-        "200 edits made no call on the port"
-    );
-    d.sync_journal().expect("sync");
-    let (events, _) = skra::Journal::read_from(&port.root, d.id, skra::JournalPos::default())
-        .expect("the journal reads");
-    assert_eq!(
-        events.len(),
-        202,
-        "200 inserts, then a delete and an insert"
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let port = Stub::new(sb.home().join("journals"));
+        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "text"), false)
+            .expect("open")
+            .with_journal_root(port.journal_root());
+        assert_eq!(
+            port.calls.load(Ordering::SeqCst),
+            1,
+            "the root is asked once, at start"
+        );
+        for i in 0..200 {
+            d.edit(b, ME, ins(i, "x")).expect("edit");
+        }
+        d.edit(
+            b,
+            ME,
+            Edit {
+                at: 0,
+                del: 3,
+                ins: "yy".into(),
+            },
+        )
+        .expect("replace");
+        assert!(d.has_journal(), "the first edit opened the journal");
+        assert_eq!(
+            port.calls.load(Ordering::SeqCst),
+            1,
+            "200 edits made no call on the port"
+        );
+        d.sync_journal().expect("sync");
+        let (events, _) =
+            skra::Journal::read_from(b, &port.root, d.id, skra::JournalPos::default())
+                .expect("the journal reads");
+        assert_eq!(
+            events.len(),
+            202,
+            "200 inserts, then a delete and an insert"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn undo_sends_and_returns_without_waiting() {
-    let sb = raun::Sandbox::new();
-    let port = Stub::new(sb.home().join("journals"));
-    let mut d = Document::open_file(&file(&sb, "a.txt", "hello"), false).expect("open");
-    d.stream = Some(StreamId(7));
-    d.edit(ME, ins(5, " world")).expect("mine");
-    d.apply_remote(&[remote(d.id, YOU, 0, |doc| Op::Insert {
-        doc,
-        pos: 0,
-        text: "!!".into(),
-    })])
-    .expect("yours");
-    assert_eq!(text(&d), "!!hello world");
-    let req = d.undo(ME, &port);
-    {
-        let sent = skjal_lock(&port.undos);
-        assert_eq!(sent.len(), 1, "the request was sent");
-        assert_eq!((sent[0].0, sent[0].1, sent[0].3), (StreamId(7), ME, req));
-    }
-    assert_eq!(
-        text(&d),
-        "!!hello world",
-        "nothing changed until the hub answers"
-    );
-    // the hub's answer, later: the inverse of my change only
-    d.apply_remote(&[remote(d.id, ME, 1, |doc| Op::Delete {
-        doc,
-        pos: 7,
-        len: 6,
-        text: " world".into(),
-    })])
-    .expect("the inverse");
-    assert_eq!(text(&d), "!!hello", "only my chars went");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let port = Stub::new(sb.home().join("journals"));
+        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "hello"), false).expect("open");
+        d.stream = Some(StreamId(7));
+        d.edit(b, ME, ins(5, " world")).expect("mine");
+        d.apply_remote(
+            b,
+            &[remote(d.id, YOU, 0, |doc| Op::Insert {
+                doc,
+                pos: 0,
+                text: "!!".into(),
+            })],
+        )
+        .expect("yours");
+        assert_eq!(text(&d), "!!hello world");
+        let req = d.undo(ME, &port);
+        {
+            let sent = skjal_lock(&port.undos);
+            assert_eq!(sent.len(), 1, "the request was sent");
+            assert_eq!((sent[0].0, sent[0].1, sent[0].3), (StreamId(7), ME, req));
+        }
+        assert_eq!(
+            text(&d),
+            "!!hello world",
+            "nothing changed until the hub answers"
+        );
+        // the hub's answer, later: the inverse of my change only
+        d.apply_remote(
+            b,
+            &[remote(d.id, ME, 1, |doc| Op::Delete {
+                doc,
+                pos: 7,
+                len: 6,
+                text: " world".into(),
+            })],
+        )
+        .expect("the inverse");
+        assert_eq!(text(&d), "!!hello", "only my chars went");
+    })
+    .unwrap();
 }
 
 #[test]
 fn open_file_read_only_maps_the_file_and_refuses_edits() {
-    let sb = raun::Sandbox::new();
-    let big = "a line of text\n".repeat(10_000);
-    let mut d = Document::open_file(&file(&sb, "big.txt", &big), true).expect("open");
-    assert_eq!(d.buffer().len_chars(), big.len());
-    assert_eq!(
-        d.binding.as_deref().and_then(|p| p.file_name()),
-        Some("big.txt".as_ref())
-    );
-    let e = d
-        .edit(ME, ins(0, "x"))
-        .expect_err("a read-only document refuses");
-    assert_eq!(e.kind(), villa::Kind::Refused);
-    assert!(!d.has_journal(), "a read-only document has no journal");
-    assert_eq!(d.buffer().len_chars(), big.len(), "nothing changed");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let big = "a line of text\n".repeat(10_000);
+        let mut d = Document::open_file(b, &file(b, &sb, "big.txt", &big), true).expect("open");
+        assert_eq!(d.buffer().len_chars(), big.len());
+        assert_eq!(
+            d.binding.as_deref().and_then(|p| p.file_name()),
+            Some("big.txt".as_ref())
+        );
+        let e = d
+            .edit(b, ME, ins(0, "x"))
+            .expect_err("a read-only document refuses");
+        assert_eq!(e.kind(), villa::Kind::Refused);
+        assert!(!d.has_journal(), "a read-only document has no journal");
+        assert_eq!(d.buffer().len_chars(), big.len(), "nothing changed");
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_language_is_detected_and_saved_as_a_document_setting() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let mut d = Document::open_file(&file(&sb, "a.rs", "fn main() {}\n"), false).expect("open");
+        let mut d =
+            Document::open_file(b, &file(b, &sb, "a.rs", "fn main() {}\n"), false).expect("open");
         assert_eq!(d.language.0, "rust");
         let settings = skipan::Settings::new();
         settings

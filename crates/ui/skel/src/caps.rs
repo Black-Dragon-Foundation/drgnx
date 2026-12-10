@@ -157,20 +157,23 @@ mod tests {
 
     #[test]
     fn profile_names_map() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../ritari/profiles/mutter.json"
-        );
-        let json = eitri::read_string(std::path::Path::new(path), 1 << 20)
-            .unwrap_or_else(|_| panic!("profiles/mutter.json not found (crates/ui/ritari)"));
-        let keys = profile_globals(&json);
-        assert!(!keys.is_empty(), "no globals parsed");
-        let mut caps = NhShellCaps::default();
-        for k in &keys {
-            assert!(
-                GLOBALS_WITHOUT_FIELD.contains(&k.as_str()) || caps.field_mut(k).is_some(),
-                "profile global {k} maps to no NhShellCaps field"
+        saman::entry(|b| {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../ritari/profiles/mutter.json"
             );
-        }
+            let json = eitri::read_string(b, std::path::Path::new(path), 1 << 20)
+                .unwrap_or_else(|_| panic!("profiles/mutter.json not found (crates/ui/ritari)"));
+            let keys = profile_globals(&json);
+            assert!(!keys.is_empty(), "no globals parsed");
+            let mut caps = NhShellCaps::default();
+            for k in &keys {
+                assert!(
+                    GLOBALS_WITHOUT_FIELD.contains(&k.as_str()) || caps.field_mut(k).is_some(),
+                    "profile global {k} maps to no NhShellCaps field"
+                );
+            }
+        })
+        .unwrap();
     }
 }

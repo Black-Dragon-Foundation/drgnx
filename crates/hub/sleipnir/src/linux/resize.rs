@@ -179,6 +179,7 @@ pub fn container_cgroup(b: &saman::Blocking, name: &str) -> villa::Result<PathBu
         .filter(|p| *p > 0)
         .ok_or_else(|| villa::Error::unavailable(format!("{name} is not running")))?;
     let text = eitri::read_string(
+        b,
         std::path::Path::new(&format!("/proc/{pid}/cgroup")),
         eitri::SMALL_FILE,
     )
@@ -201,9 +202,9 @@ pub fn scope_of(cg: &Path) -> Option<String> {
 }
 
 /// The `memory.current` of the cgroup CG, in MiB (rounded up).
-pub fn current_mib(cg: &Path) -> villa::Result<u64> {
+pub fn current_mib(b2: &saman::Blocking, cg: &Path) -> villa::Result<u64> {
     let f = cg.join("memory.current");
-    let v = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE)
+    let v = eitri::read_string(b2, std::path::Path::new(&f), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
     v.trim()
         .parse::<u64>()
@@ -223,7 +224,7 @@ pub fn apply(b: &saman::Blocking, r: &Resize) -> villa::Result<()> {
         ))
     })?;
     if !r.grows() {
-        let now = current_mib(&cg)?;
+        let now = current_mib(b, &cg)?;
         if r.to_mib < now {
             return Err(villa::Error::refused(below_use(
                 &r.container,

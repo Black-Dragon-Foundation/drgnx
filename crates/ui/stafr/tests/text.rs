@@ -200,8 +200,8 @@ fn metrics_are_in_device_pixels() {
 }
 
 /// The names under `[dependencies]` and `[dev-dependencies]` of the manifest at PATH.
-fn deps_of(path: &std::path::Path) -> BTreeSet<String> {
-    let text = eitri::read_string(path, 1 << 20).unwrap();
+fn deps_of(b: &saman::Blocking, path: &std::path::Path) -> BTreeSet<String> {
+    let text = eitri::read_string(b, path, 1 << 20).unwrap();
     let v: toml::Value = toml::from_str(&text).unwrap();
     ["dependencies", "dev-dependencies", "build-dependencies"]
         .iter()
@@ -212,31 +212,34 @@ fn deps_of(path: &std::path::Path) -> BTreeSet<String> {
 
 #[test]
 fn stafr_takes_no_editor_dependency() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let banned = ["skipan", "runstav", "smidja", "huginn"];
-    let deps = deps_of(&root.join("Cargo.toml"));
-    for b in banned {
-        assert!(!deps.contains(b), "stafr depends on {b}");
-    }
-    // and the standards table says so, so that `cargo xtask standards` fails the build that adds one
-    let table = eitri::read_string(&root.join("../../../standards.toml"), 1 << 22).unwrap();
-    let v: toml::Value = toml::from_str(&table).unwrap();
-    let layers = v["layer"].as_array().unwrap();
-    let rows: Vec<&toml::Value> = layers
-        .iter()
-        .filter(|l| l["crate"].as_str() == Some("stafr"))
-        .collect();
-    let forbidden: BTreeSet<&str> = rows
-        .iter()
-        .filter_map(|l| l["may_not_depend"].as_array())
-        .flatten()
-        .filter_map(toml::Value::as_str)
-        .collect();
-    for b in banned {
-        assert!(forbidden.contains(b), "no layer row keeps stafr off {b}");
-    }
-    assert!(
-        v["crates"]["stafr"]["clean"].as_bool() == Some(true),
-        "stafr is not marked clean"
-    );
+    saman::entry(|b2| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let banned = ["skipan", "runstav", "smidja", "huginn"];
+        let deps = deps_of(b2, &root.join("Cargo.toml"));
+        for b in banned {
+            assert!(!deps.contains(b), "stafr depends on {b}");
+        }
+        // and the standards table says so, so that `cargo xtask standards` fails the build that adds one
+        let table = eitri::read_string(b2, &root.join("../../../standards.toml"), 1 << 22).unwrap();
+        let v: toml::Value = toml::from_str(&table).unwrap();
+        let layers = v["layer"].as_array().unwrap();
+        let rows: Vec<&toml::Value> = layers
+            .iter()
+            .filter(|l| l["crate"].as_str() == Some("stafr"))
+            .collect();
+        let forbidden: BTreeSet<&str> = rows
+            .iter()
+            .filter_map(|l| l["may_not_depend"].as_array())
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        for b in banned {
+            assert!(forbidden.contains(b), "no layer row keeps stafr off {b}");
+        }
+        assert!(
+            v["crates"]["stafr"]["clean"].as_bool() == Some(true),
+            "stafr is not marked clean"
+        );
+    })
+    .unwrap();
 }

@@ -183,9 +183,9 @@ pub struct Original {
 
 impl Original {
     /// Maps the regular file at the absolute path `path`.
-    pub fn open(path: &Path) -> villa::Result<Original> {
+    pub fn open(b: &saman::Blocking, path: &Path) -> villa::Result<Original> {
         install_guard()?;
-        let file = eitri::open_read(path)?;
+        let file = eitri::open_read(b, path)?;
         let len = file.metadata()?.len() as usize;
         let map = if len == 0 {
             None

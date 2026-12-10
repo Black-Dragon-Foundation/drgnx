@@ -110,8 +110,8 @@ pub fn register(reg: &mut Register, repo_id: &str, now: u64) -> villa::Result<()
 
 /// A job uses mirror REPO_ID of runner folder ROOT: [`register`] at now. A register that can't be written is logged;
 /// the job goes on.
-pub fn used(root: &Path, repo_id: &str) {
-    let done = Register::open(root)
+pub fn used(b: &saman::Blocking, root: &Path, repo_id: &str) {
+    let done = Register::open(b, root)
         .and_then(|mut reg| register(&mut reg, repo_id, super::register::epoch_s()));
     if let Err(e) = done {
         tracing::warn!(repo_id, error = %e, "the disk register: the mirror is not registered");

@@ -165,46 +165,50 @@ impl StreamPort for NoHub {
 
 #[test]
 fn folding_calls_no_hub_method() {
-    let sb = raun::Sandbox::new();
-    let path = sb.home().join("a.rs");
-    saman::entry(|b| eitri::fs::write(b, &path, CODE.as_bytes()))
-        .expect("a thread no runtime owns")
-        .expect("a file in the sandbox");
-    let hub = NoHub {
-        calls: AtomicUsize::new(0),
-        root: sb.home().join("journals"),
-    };
-    // a read-only document: its text cannot change, and folding still works
-    let mut doc = Document::open_file(&path, true).expect("open");
-    assert!(doc.read_only);
-    let reg = bod::Registry::linked().expect("registry");
-    let mut view = View::new(doc.id);
-    let mut model = folds::model(doc.buffer(), 8).expect("a model");
-    for (id, want) in [
-        ("fold.toggle", FoldAction::Toggle),
-        ("fold.all", FoldAction::All),
-        ("fold.none", FoldAction::None),
-    ] {
-        let act = folds::run(&reg, id).expect("the command");
-        assert_eq!(act, want, "{id}");
-        folds::apply(act, doc.buffer(), &mut view, &mut model, 0)
-            .expect("folds on a read-only text");
-    }
-    assert!(view.folds.ranges(doc.buffer()).expect("ranges").is_empty());
-    folds::apply(FoldAction::All, doc.buffer(), &mut view, &mut model, 0).expect("fold all");
-    assert_eq!(view.folds.ranges(doc.buffer()).expect("ranges").len(), 3);
-    assert_eq!(
-        hub.calls.load(Ordering::SeqCst),
-        0,
-        "no hub method was called"
-    );
-    let refused = doc.edit(
-        WriterId([1; 16]),
-        Edit {
-            at: 0,
-            del: 0,
-            ins: "x".into(),
-        },
-    );
-    assert!(refused.is_err(), "the document is read-only");
+    saman::entry(|b2| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("a.rs");
+        saman::entry(|b| eitri::fs::write(b, &path, CODE.as_bytes()))
+            .expect("a thread no runtime owns")
+            .expect("a file in the sandbox");
+        let hub = NoHub {
+            calls: AtomicUsize::new(0),
+            root: sb.home().join("journals"),
+        };
+        // a read-only document: its text cannot change, and folding still works
+        let mut doc = Document::open_file(b2, &path, true).expect("open");
+        assert!(doc.read_only);
+        let reg = bod::Registry::linked().expect("registry");
+        let mut view = View::new(doc.id);
+        let mut model = folds::model(doc.buffer(), 8).expect("a model");
+        for (id, want) in [
+            ("fold.toggle", FoldAction::Toggle),
+            ("fold.all", FoldAction::All),
+            ("fold.none", FoldAction::None),
+        ] {
+            let act = folds::run(&reg, id).expect("the command");
+            assert_eq!(act, want, "{id}");
+            folds::apply(act, doc.buffer(), &mut view, &mut model, 0)
+                .expect("folds on a read-only text");
+        }
+        assert!(view.folds.ranges(doc.buffer()).expect("ranges").is_empty());
+        folds::apply(FoldAction::All, doc.buffer(), &mut view, &mut model, 0).expect("fold all");
+        assert_eq!(view.folds.ranges(doc.buffer()).expect("ranges").len(), 3);
+        assert_eq!(
+            hub.calls.load(Ordering::SeqCst),
+            0,
+            "no hub method was called"
+        );
+        let refused = doc.edit(
+            b2,
+            WriterId([1; 16]),
+            Edit {
+                at: 0,
+                del: 0,
+                ins: "x".into(),
+            },
+        );
+        assert!(refused.is_err(), "the document is read-only");
+    })
+    .unwrap();
 }

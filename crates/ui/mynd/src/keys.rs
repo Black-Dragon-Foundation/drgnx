@@ -23,7 +23,13 @@ pub fn context_terms(focus: &Hit, doc: &str) -> KeyContext {
 impl Documents {
     /// A key press in window WINDOW: Tab walks the focus; the focused list or field takes its keys; then the keymap
     /// resolves the key in the focus's context, and a typed command runs with the focus's object.
-    pub fn key(&mut self, e: &mut Engine, window: u64, ev: KeyEvent) -> Handled {
+    pub fn key(
+        &mut self,
+        b2: &saman::Blocking,
+        e: &mut Engine,
+        window: u64,
+        ev: KeyEvent,
+    ) -> Handled {
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
         if plain && ev.key == KeyCode::Named(Named::Tab) {
             return if self.tab(window, ev.shift) {
@@ -34,7 +40,7 @@ impl Documents {
         }
         let focus = self.focused(window);
         if let (Some(b), true, KeyCode::Named(k)) = (focus, plain, ev.key)
-            && (self.list_key(e, b, k) || self.field_key(e, b, k))
+            && (self.list_key(e, b, k) || self.field_key(b2, e, b, k))
         {
             return Handled::Yes;
         }

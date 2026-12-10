@@ -220,15 +220,17 @@ pub async fn export_keys(
 
 /// ROWS written to OUT as a pack with HEADER (an existing OUT is replaced), mode 0600. The sha256 of the file.
 pub fn write_pack(
+    b: &saman::Blocking,
     out: &Path,
     header: &PackHeader,
     rows: impl Iterator<Item = (KeyKind, QuantRow)>,
 ) -> Result<[u8; 32], StoreError> {
-    write_pack_with_history(out, header, rows, &[])
+    write_pack_with_history(b, out, header, rows, &[])
 }
 
 /// [`write_pack`] with HISTORY's rows too (a commit's sha, the kind and key of a vector it uses); no rows, no table.
 pub fn write_pack_with_history(
+    b2: &saman::Blocking,
     out: &Path,
     header: &PackHeader,
     rows: impl Iterator<Item = (KeyKind, QuantRow)>,
@@ -248,7 +250,7 @@ pub fn write_pack_with_history(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    if !eitri::create_new(out, 0o600).map_err(|e| StoreError::Io(io::Error::other(e)))? {
+    if !eitri::create_new(b2, out, 0o600).map_err(|e| StoreError::Io(io::Error::other(e)))? {
         return Err(StoreError::Io(io::ErrorKind::AlreadyExists.into()));
     }
     {

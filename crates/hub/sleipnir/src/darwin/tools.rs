@@ -117,13 +117,17 @@ pub fn job_env(mut base: Vec<(String, String)>, records: &[Record]) -> Vec<(Stri
 }
 
 /// The records of FEATURES' `tool:` pins under ROOT; a pin without one is named in the error.
-pub fn records_for(root: &Path, features: &[String]) -> villa::Result<Vec<Record>> {
+pub fn records_for(
+    b2: &saman::Blocking,
+    root: &Path,
+    features: &[String],
+) -> villa::Result<Vec<Record>> {
     features
         .iter()
         .filter_map(|f| f.strip_prefix("tool:"))
         .map(|pin| {
             let file = env_dir(root).join(format!("{pin}.json"));
-            eitri::read_file(std::path::Path::new(&file), eitri::SMALL_FILE)
+            eitri::read_file(b2, std::path::Path::new(&file), eitri::SMALL_FILE)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .ok_or_else(|| {
@@ -233,6 +237,7 @@ pub fn install(
                 let rec = record(&env, base_path);
                 let file = dir.join(format!("{pin}.json"));
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&file),
                     AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).expect("record")),
                 )
@@ -359,22 +364,26 @@ mod tests {
     /// [D] A job's records: each pin's file; a pin with none is named.
     #[test]
     fn records_by_feature() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(env_dir(root.path())).unwrap();
-        let rec = Record {
-            path: vec!["/x/bin".into()],
-            env: vec![],
-        };
-        eitri::replace_file(
-            std::path::Path::new(&env_dir(root.path()).join("rust@1.95.json")),
-            AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
-        )
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(env_dir(root.path())).unwrap();
+            let rec = Record {
+                path: vec!["/x/bin".into()],
+                env: vec![],
+            };
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&env_dir(root.path()).join("rust@1.95.json")),
+                AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
+            )
+            .unwrap();
+            let f = ["xcode-clt", "tool:rust@1.95"].map(String::from);
+            assert_eq!(records_for(b, root.path(), &f).unwrap(), [rec]);
+            let why = records_for(b, root.path(), &["tool:node@22".into()]).unwrap_err();
+            assert!(why.message().contains("no node@22"), "{why}");
+            assert_eq!(installed(root.path()), ["rust@1.95.json"]);
+        })
         .unwrap();
-        let f = ["xcode-clt", "tool:rust@1.95"].map(String::from);
-        assert_eq!(records_for(root.path(), &f).unwrap(), [rec]);
-        let why = records_for(root.path(), &["tool:node@22".into()]).unwrap_err();
-        assert!(why.message().contains("no node@22"), "{why}");
-        assert_eq!(installed(root.path()), ["rust@1.95.json"]);
     }
 
     /// [C] macOS CI (`--ignored`, after `brew install mise`): a pinned Rust (`SLEIPNIR_TOOLS_PIN`, default
@@ -576,12 +585,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn install_records_each_pin() {
+        saman::entry(|b2| {
         let dir = tempfile::tempdir().unwrap();
         // by its true name: macOS's temporary folder is under /var, a link to /private/var, and mise sees $PWD resolved
         let root = dir.path().canonicalize().unwrap();
         let bin = tempfile::tempdir().unwrap();
         let mise = bin.path().join("mise");
-        hlaup::write(
+        hlaup::write(b2,
             &mise,
             "#!/bin/sh\n\
              echo \"$PWD|$MISE_DATA_DIR|$HOME|${CARGO_HOME-unset}${RUSTUP_HOME-unset}${MISE_CARGO_HOME-unset}|$*\" >> \"$MISE_DATA_DIR.log\"\n\
@@ -622,7 +632,7 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(features(&installed(root.as_path())), ["tool:rust@1.95"]);
-        let rec = records_for(root.as_path(), &["tool:rust@1.95".into()])
+        let rec = records_for(b2, root.as_path(), &["tool:rust@1.95".into()])
             .unwrap()
             .remove(0);
         let tools = root.as_path().join("tools");
@@ -632,7 +642,7 @@ mod tests {
         );
         assert_eq!(rec.env, [("X_HOME".to_string(), "1".to_string())]);
         // mise's own folders and its HOME are under the root, and no language's variable is set by name
-        let log = eitri::read_string(
+        let log = eitri::read_string(b2,
             std::path::Path::new(&tools.join("mise.log")),
             eitri::SMALL_FILE,
         )
@@ -647,5 +657,6 @@ mod tests {
                 tools.join("home").display(),
             )
         );
+    }).unwrap();
     }
 }

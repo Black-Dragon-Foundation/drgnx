@@ -54,8 +54,9 @@ pub struct LinuxPlatform {
 }
 
 impl LinuxPlatform {
-    pub fn new(cfg: &Config, exe: &Path) -> villa::Result<LinuxPlatform> {
+    pub fn new(b: &saman::Blocking, cfg: &Config, exe: &Path) -> villa::Result<LinuxPlatform> {
         let probe = Probe::system(
+            b,
             &cfg.name,
             &cfg.scheduler(),
             SLICE_ROOT,
@@ -64,6 +65,7 @@ impl LinuxPlatform {
         )
         .map_err(|e| villa::Error::unavailable(format!("the probe: {e}")))?;
         let conf = eitri::read_string(
+            b,
             std::path::Path::new(&cfg.root.join("runner.conf")),
             eitri::SMALL_FILE,
         )
@@ -162,7 +164,7 @@ impl LinuxPlatform {
 
 impl Platform for LinuxPlatform {
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
-        let mut state = self.probe.machine(now, limits)?;
+        let mut state = self.probe.machine(b, now, limits)?;
         // what admission reads of the work disk: a read-only flip, a network filesystem, btrfs's unallocated bytes
         state.disk_health = crate::sync::fs::machine_readings(b, std::slice::from_ref(&self.root))
             .first()
@@ -171,18 +173,18 @@ impl Platform for LinuxPlatform {
         Ok(state)
     }
 
-    fn limits(&self, profile: Profile) -> Limits {
-        let mem = self.probe.memory().map(|m| m.total_mib).unwrap_or(0);
+    fn limits(&self, b: &saman::Blocking, profile: Profile) -> Limits {
+        let mem = self.probe.memory(b).map(|m| m.total_mib).unwrap_or(0);
         let cores = self
             .probe
-            .cpus_usable()
+            .cpus_usable(b)
             .map(|c| c.len() as u32)
             .unwrap_or(1);
         Limits::for_profile(profile, mem, cores)
     }
 
-    fn boot_id(&self) -> String {
-        self.probe.boot_id().unwrap_or_default()
+    fn boot_id(&self, b: &saman::Blocking) -> String {
+        self.probe.boot_id(b).unwrap_or_default()
     }
 
     fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
@@ -237,13 +239,13 @@ impl Platform for LinuxPlatform {
         self.probe.reservations()
     }
 
-    fn start_time(&self, pid: u32) -> io::Result<u64> {
-        reserve::start_time(pid)
+    fn start_time(&self, b: &saman::Blocking, pid: u32) -> io::Result<u64> {
+        reserve::start_time(b, pid)
     }
 
-    fn current_mib(&self, id: &str) -> Option<u64> {
+    fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64> {
         let slice = self.slice_of(id).ok()?;
-        self.probe.cgroup(&slice).ok().map(|c| c.used_mib())
+        self.probe.cgroup(b, &slice).ok().map(|c| c.used_mib())
     }
 
     /// The attempt's job slice, its `job.json` (its container's `podman run`), `sleipnir job-exec` in a transient
@@ -330,7 +332,7 @@ impl Platform for LinuxPlatform {
                 ));
             }
         };
-        if let Some(why) = crate::linux::confined::refusal() {
+        if let Some(why) = crate::linux::confined::refusal(b) {
             return Err(villa::Error::refused(why));
         }
         // the job's own copy of the bundle's drgnx-key: each container relabels its mounts (`Z`); the container runs it,
@@ -338,7 +340,7 @@ impl Platform for LinuxPlatform {
         let own_copy = |name: &str| -> villa::Result<PathBuf> {
             let from = self.exe.with_file_name(name);
             let to = dir.join(name);
-            hlaup::copy(&from, &to).map(|_| to).map_err(|e| {
+            hlaup::copy(b, &from, &to).map(|_| to).map_err(|e| {
                 villa::Error::unavailable(format!(
                     "{name} from the bundle ({}): {e}",
                     from.display()
@@ -367,7 +369,7 @@ impl Platform for LinuxPlatform {
             let text = req.net_hosts.join("\n") + "\n";
             crate::net::allow_list(&text)?;
             let f = dir.join(NET_ALLOW);
-            eitri::replace_file(std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text))
+            eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text))
                 .map_err(|e| villa::Error::unavailable(format!("{NET_ALLOW}: {e}")))?;
             Some(f)
         };
@@ -438,7 +440,7 @@ impl Platform for LinuxPlatform {
             }
             _ => (None, None),
         };
-        crate::linux::overlay::set_disk_cap(dir, meta.spec.disk_gib)?;
+        crate::linux::overlay::set_disk_cap(b, dir, meta.spec.disk_gib)?;
         let creq = ContainerReq {
             features: meta
                 .spec
@@ -541,7 +543,7 @@ impl Platform for LinuxPlatform {
             }),
             cache_stats,
         }
-        .write(dir)
+        .write(b, dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;
         let name = format!("{}-{id}-{}", self.prefix, meta.r.attempt);
         let unit = unit::start(
@@ -740,14 +742,14 @@ impl Platform for LinuxPlatform {
         let near = self
             .slice_of(id)
             .ok()
-            .and_then(|s| self.probe.cgroup(&s).ok())
+            .and_then(|s| self.probe.cgroup(b, &s).ok())
             .is_some_and(|c| c.current / (1024 * 1024) * 100 > cap_mib * resize::GROW_AT_PCT);
         if !near {
             return None;
         }
         let container = self.container(id);
         let current_mib = resize::container_cgroup(b, &container)
-            .and_then(|cg| resize::current_mib(&cg))
+            .and_then(|cg| resize::current_mib(b, &cg))
             .ok()?;
         Some(Sized {
             job: JobId(id.to_string()),
@@ -777,6 +779,7 @@ impl Platform for LinuxPlatform {
 
     fn io_cap(&self, b: &saman::Blocking, id: &str, mbps: Option<f64>) -> villa::Result<()> {
         let mountinfo = eitri::read_string(
+            b,
             std::path::Path::new("/proc/self/mountinfo"),
             eitri::SMALL_FILE,
         )
@@ -786,7 +789,7 @@ impl Platform for LinuxPlatform {
             sysfs: Path::new("/sys"),
             cgroup: Path::new("/sys/fs/cgroup"),
         };
-        let dev = crate::linux::io::device_of(&sys, &self.root).ok_or_else(|| {
+        let dev = crate::linux::io::device_of(b, &sys, &self.root).ok_or_else(|| {
             villa::Error::unavailable("the runner's folder is on no block device".to_string())
         })?;
         let (max, _) = crate::linux::io::files(&resize::container_cgroup(b, &self.container(id))?);
@@ -794,7 +797,7 @@ impl Platform for LinuxPlatform {
             Some(m) => crate::linux::io::max_line(&dev, m),
             None => crate::linux::io::lift_line(&dev),
         };
-        eitri::write_in_place(std::path::Path::new(&max), AsRef::<[u8]>::as_ref(&line))
+        eitri::write_in_place(b, std::path::Path::new(&max), AsRef::<[u8]>::as_ref(&line))
             .map_err(|e| villa::Error::io(format!("{}: {e}", max.display())))
     }
 
@@ -802,12 +805,12 @@ impl Platform for LinuxPlatform {
         crate::helper::keys::hand(&dir.join(HELPER_SOCK), name, value)
     }
 
-    fn island_check(&self, island: &str) -> villa::Result<()> {
-        self.probe.island_cpuset()?;
-        slices::island_whole_l3(Path::new("/sys/devices/system/cpu"), island)?;
+    fn island_check(&self, b: &saman::Blocking, island: &str) -> villa::Result<()> {
+        self.probe.island_cpuset(b)?;
+        slices::island_whole_l3(b, Path::new("/sys/devices/system/cpu"), island)?;
         let usable = self
             .probe
-            .cpus_usable()
+            .cpus_usable(b)
             .map_err(|e| villa::Error::unavailable(format!("the usable CPUs: {e}")))?;
         let cpus = probe::parse_cpu_list(island)?;
         if let Some(c) = cpus.iter().find(|c| !usable.contains(c)) {
@@ -830,7 +833,7 @@ impl Platform for LinuxPlatform {
             Some(island) => {
                 let usable = self
                     .probe
-                    .cpus_usable()
+                    .cpus_usable(b)
                     .map_err(|e| villa::Error::unavailable(format!("the usable CPUs: {e}")))?;
                 let isl = probe::parse_cpu_list(island)?;
                 let rest: Vec<u32> = usable.into_iter().filter(|c| !isl.contains(c)).collect();
@@ -866,11 +869,11 @@ impl Platform for LinuxPlatform {
         })
     }
 
-    fn df(&self, root: &Path) -> io::Result<crate::sync::guard::Df> {
+    fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df> {
         // a test build's facts file sets the disk the guard sees, as it does the machine's
         #[cfg(feature = "test-hooks")]
         if self.probe.folder.join(probe::TEST_MACHINE).exists() {
-            let d = self.probe.disk_seen()?;
+            let d = self.probe.disk_seen(b)?;
             let gb = crate::sync::guard::GB;
             return Ok(crate::sync::guard::Df {
                 total: d.size_gb.saturating_mul(gb),
@@ -880,8 +883,9 @@ impl Platform for LinuxPlatform {
         crate::sync::guard::df(root)
     }
 
-    fn btrfs_unallocated(&self, root: &Path) -> Option<u64> {
+    fn btrfs_unallocated(&self, b: &saman::Blocking, root: &Path) -> Option<u64> {
         let mountinfo = eitri::read_string(
+            b,
             std::path::Path::new("/proc/self/mountinfo"),
             eitri::SMALL_FILE,
         )
@@ -893,7 +897,7 @@ impl Platform for LinuxPlatform {
         // a mapper name (`/dev/mapper/luks-…`) is a link to its `dm-N`, which sysfs lists
         let dev = fs::canonicalize(&source).unwrap_or_else(|_| PathBuf::from(&source));
         let name = dev.file_name()?.to_str()?;
-        unallocated(Path::new("/sys/fs/btrfs"), name)
+        unallocated(b, Path::new("/sys/fs/btrfs"), name)
     }
 
     fn fs_readings(&self, b: &saman::Blocking, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
@@ -988,9 +992,9 @@ pub(in crate::serve) fn mount_of(mountinfo: &str, folder: &Path) -> Option<(Stri
 
 /// The bytes no chunk holds yet on the btrfs whose device is DEV (a name under `/sys/class/block`), from sysfs at
 /// BTRFS (`/sys/fs/btrfs`): the devices' sizes less what each allocation class takes on disk (`disk_total`).
-pub(in crate::serve) fn unallocated(btrfs: &Path, dev: &str) -> Option<u64> {
+pub(in crate::serve) fn unallocated(b: &saman::Blocking, btrfs: &Path, dev: &str) -> Option<u64> {
     let read = |p: PathBuf| -> Option<u64> {
-        eitri::read_string(std::path::Path::new(&p), eitri::SMALL_FILE)
+        eitri::read_string(b, std::path::Path::new(&p), eitri::SMALL_FILE)
             .ok()?
             .trim()
             .parse()
