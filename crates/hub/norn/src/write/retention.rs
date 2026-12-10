@@ -230,13 +230,61 @@ mod tests {
         let after = crate::read::spend::spend_sum(tx.sql(), Some("j"), None, None).unwrap();
         assert_eq!((after.input, after.output), (before.input, before.output));
         assert!((after.cost - before.cost).abs() < 1e-9);
-        assert_eq!(after.requests, 2, "one roll-up row and the fresh row");
+        assert_eq!(after.requests, 4, "the count of requests is the same too");
         assert_eq!(
-            count(&tx, "select count(*) from spend where status = -1"),
-            1
+            count(&tx, "select count(*) from spend"),
+            1,
+            "only the fresh row is left"
         );
+        assert_eq!(
+            count(&tx, "select count(*) from spend_day"),
+            1,
+            "one row for the day"
+        );
+        assert_eq!(count(&tx, "select requests from spend_day"), 3);
         let again = run(&mut tx, &bounds(), NOW, None, &[]).unwrap();
         assert_eq!(again.spend_rolled, 0, "a second run changes nothing");
+    }
+
+    #[test]
+    fn a_later_roll_up_adds_to_the_day_row() {
+        let mut c = db7();
+        let mut tx = tx_of(&mut c);
+        let old = NOW - 100.0 * DAY;
+        let add = |tx: &WTx<'_>, at: f64| {
+            tx.sql()
+                .execute(
+                    "insert into spend (at, job, task, agent, provider, model, input, output, cost, status) \
+                     values (?1, 'j', 't', 'a', 'p', null, 10, 5, 0.25, 200)",
+                    [at],
+                )
+                .unwrap();
+        };
+        add(&tx, old);
+        add(&tx, old + 60.0);
+        assert_eq!(
+            run(&mut tx, &bounds(), NOW, None, &[])
+                .unwrap()
+                .spend_rolled,
+            2
+        );
+        // a request of the same day that was written late
+        add(&tx, old + 120.0);
+        assert_eq!(
+            run(&mut tx, &bounds(), NOW, None, &[])
+                .unwrap()
+                .spend_rolled,
+            1
+        );
+        assert_eq!(
+            count(&tx, "select count(*) from spend_day"),
+            1,
+            "the day's row is added to"
+        );
+        assert_eq!(count(&tx, "select requests from spend_day"), 3);
+        let sum = crate::read::spend::spend_sum(tx.sql(), Some("j"), None, None).unwrap();
+        assert_eq!((sum.input, sum.output, sum.requests), (30, 15, 3));
+        assert!((sum.cost - 0.75).abs() < 1e-9);
     }
 
     #[test]

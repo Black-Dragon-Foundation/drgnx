@@ -1077,8 +1077,9 @@ in the same transaction as the change they record:
   then once a day, and each store is pruned by its owner in one transaction with one INFO line:
   - `work.db` (`norn::write::retention`, through the graph writer): `event` by age and by rows (a question, an answer and a
     decision never; no event after what the `events` feed has read); `step_detail` and `step` of sessions with no open step
-    (a step that a `history_op` or `undone_by` names stays); `spend` older than its days is summed in place into one row
-    for each day, job, task, agent, provider and model (`status` -1), so every budget sum is the same; `message` older than
+    (a step that a `history_op` or `undone_by` names stays); `spend` older than its days is summed into `spend_day` (schema
+    21, one row for each day, job, task, agent, provider and model; a day that has a row is added to) and removed; the
+    budget readers add `spend_day` to `spend`, so no sum and no count of requests changes; `message` older than
     its days that is not `queued` or `sending` is appended to `<state>/hub/archive/messages-YYYY-MM.jsonl` first.
   - `runtime.db`: `outbox` (acknowledged and lost rows; a pending one never) and `req` (`vitni::retention`).
   - `jobs.db`: the queue's owner runs `leidangr::runners::job::retention` at its first tick and each day: ended jobs,
