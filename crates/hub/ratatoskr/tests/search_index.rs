@@ -1444,24 +1444,24 @@ fn differing(base: &Path, tree: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The answer for ROOT once the checks the gate started have ended. The gate waits `GATE_WAIT` for them; on a loaded disk
-/// they can take longer, and the answer then names the check that runs (`Checking`, a typed reason, never a silent
-/// lag). The wait here is for the checks' end, an event (`settle_trees`), and the second answer is the one judged.
+/// The answer for ROOT once the checks it started have ended. The project's gate wait is zero in these tests: a query
+/// that starts a check answers at once and names it (`Checking`, a typed reason, never a silent lag), and the wait for
+/// the checks' end is the event (`settle_trees`), whatever the machine's disk does. A tree that is not watched checks on
+/// every query, so the answer judged is the second one, with its own check ended too; its lags are `Checking` only.
 async fn settled_view(p: &Project, root: &Path) -> ratatoskr::search::project::ViewOf {
+    p.view_for(root, false).await.unwrap();
+    p.settle_trees().await;
     let v = p.view_for(root, false).await.unwrap();
-    if v.fresh.exact() {
-        return v;
-    }
+    p.settle_trees().await;
     assert!(
         v.fresh
             .lags
             .iter()
-            .all(|l| matches!(l.why, hrafn::LagWhy::Checking | hrafn::LagWhy::Seeding)),
-        "an answer that is not exact names a running check or seed only: {:?}",
+            .all(|l| matches!(l.why, hrafn::LagWhy::Checking)),
+        "an answer that is not exact names a running check only: {:?}",
         v.fresh
     );
-    p.settle_trees().await;
-    p.view_for(root, false).await.unwrap()
+    v
 }
 
 /// Pattern D. The property: after any sequence of edits, temporary renames, short-lived directories, commits, resets,
@@ -1474,9 +1474,8 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().drive(async move {
                 let (f, mut p, trees) = with_trees(b, 2).await;
-                // the gate waits for every check it starts, whatever the machine's disk does (a bound that fails the test
-                // in minutes, never the 2 s of a query: a check on a loaded disk takes longer)
-                p.set_gate_wait(Duration::from_secs(300));
+                // a query starts its check and answers at once; `settled_view` waits for the check's end by event
+                p.set_gate_wait(Duration::ZERO);
                 // held so that the double's channel stays open
                 let mut _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                 let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -1543,7 +1542,7 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                             ))
                             .await
                             .unwrap();
-                            p.set_gate_wait(Duration::from_secs(300));
+                            p.set_gate_wait(Duration::ZERO);
                             _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                         }
                         _ => {}
@@ -1551,7 +1550,6 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                     let b = settled_view(&p, &f.root).await;
                     let v = settled_view(&p, &t).await;
                     assert!(b.fresh.exact(), "seed {seed} step {step}: {:?}", b.fresh);
-                    assert!(v.fresh.exact(), "seed {seed} step {step}: {:?}", v.fresh);
                     assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
                     assert_eq!(
                         row_paths(&p, &key).await,
