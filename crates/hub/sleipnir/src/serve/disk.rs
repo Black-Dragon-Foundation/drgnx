@@ -1265,6 +1265,11 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
+    /// The running pass says what it frees (its first step, the bytes): an offer refused meanwhile names them.
+    pub(super) fn freeing(&mut self, step: u8, bytes: u64) {
+        self.disk.freeing = (step, bytes);
+    }
+
     /// No pass runs now: an order that waited runs next.
     fn guard_idle(&mut self) -> Next {
         self.disk.guarding = false;
@@ -1701,6 +1706,119 @@ mod tests {
         let plan = [evict("b", 3), evict("a", 5)];
         assert_eq!(freeing_of(&plan, &items), (3, 7 * GB));
         assert_eq!(freeing_of(&[], &items), (0, 0));
+    }
+
+    // [D] tmpfs root, the fake machine (spec §5.5): a pass on a live link tells the loop its step and the bytes it
+    // frees before its first removal (`Event::Freeing`), and an offer the loop refuses while the pass runs names them
+    // in its `disk-low` wait reason
+    #[test]
+    fn an_offer_refused_during_a_pass_names_the_passs_step_and_bytes() {
+        use crate::proto::{Frame, FrameReader, JobRef, Nonce};
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                saman::lock(&self.0).extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("root");
+            let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let cfg = crate::serve::Config {
+                root: root.clone(),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                profile: forseti::Profile::Dedicated,
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                reserve_mib: None,
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                scheduler: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let mut s = Serve::with_platform(b, cfg, Sink(out.clone()), Box::new(fake)).unwrap();
+            std::fs::create_dir_all(root.join("caches/big")).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            reg.add(
+                b,
+                DiskItem {
+                    bytes: 3 * GB,
+                    ..item("cache:big".into(), ItemKind::Cache)
+                },
+                Path::new("caches/big"),
+            )
+            .unwrap();
+            drop(reg);
+            // the pass, on a live link: it tells the loop before it removes anything
+            let (tx, rx) = std::sync::mpsc::channel();
+            let plan = vec![fplan::Evict {
+                id: "cache:big".into(),
+                step: 3,
+                why: fplan::Why::Step(3),
+                score: None,
+                rule: "disk.clean-below".into(),
+            }];
+            let pass = GuardIn {
+                order: Some((1, plan)),
+                idle: true,
+                held: BTreeSet::new(),
+                pins: Pins::default(),
+                events: Some(tx),
+            };
+            drop(s.ctx().guard(b, pass));
+            let (step, bytes) = rx
+                .try_iter()
+                .find_map(|e| match e {
+                    Event::Freeing { step, bytes } => Some((step, bytes)),
+                    _ => None,
+                })
+                .expect("the pass sent no `freeing` event");
+            assert_eq!((step, bytes), (3, 3 * GB));
+            // the loop takes it, and an offer that comes while the pass runs is refused with it
+            s.disk.guarding = true;
+            s.freeing(step, bytes);
+            let r = JobRef {
+                job: "j1".into(),
+                attempt: 1,
+                nonce: Nonce([1; 16]),
+            };
+            s.offer(
+                r,
+                super::super::tests_spec(),
+                forseti::Priority::P3,
+                None,
+                String::new(),
+                None,
+            );
+            let sent = saman::lock(&out).clone();
+            let mut frames = FrameReader::new(std::io::BufReader::new(std::io::Cursor::new(sent)));
+            let mut reason = None;
+            while let Ok(Some(f)) = frames.read() {
+                if let Frame::Refuse {
+                    reason: Some(w), ..
+                } = f
+                {
+                    reason = Some(w);
+                }
+            }
+            assert!(
+                matches!(
+                    reason,
+                    Some(forseti::WaitReason::DiskLow { step: 3, freeing }) if freeing == 3 * GB
+                ),
+                "{reason:?}"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure over a temp folder (spec §8): what other programs hold is listed, the user's report paths sized within the

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use forseti::disk::policy::OwnerCaps;
+use leidangr::runners::disk::DiskSource;
 use leidangr::runners::disk_policy::policy_for;
 use stjorn::host::Host;
 
@@ -33,13 +34,56 @@ pub fn start(front: &Arc<Front>) {
         )
         .0
     }));
-    queue.add_disk_source(Arc::new(ModelsSource::new(muninn::search::models_root(
-        &front.shell_env.paths_env(),
-    ))));
-    queue.add_disk_source(Arc::new(crate::debug::runs_disk::RunsSource::new(front)));
+    for source in sources(front) {
+        queue.add_disk_source(source);
+    }
+}
+
+/// The hub's own producers of items: the model files, the recorded debug runs, and the shadow repositories and the
+/// vector caches (reports only).
+fn sources(front: &Arc<Front>) -> Vec<Arc<dyn DiskSource>> {
     let state = runstav::paths::state_dir(&front.shell_env.paths_env());
-    queue.add_disk_source(Arc::new(ShadowReposSource::new(
-        state.join("hub").join("checkpoints"),
-    )));
-    queue.add_disk_source(Arc::new(VectorCachesSource::new(state.join("vectors"))));
+    vec![
+        Arc::new(ModelsSource::new(muninn::search::models_root(
+            &front.shell_env.paths_env(),
+        ))),
+        Arc::new(crate::debug::runs_disk::RunsSource::new(front)),
+        Arc::new(ShadowReposSource::new(
+            state.join("hub").join("checkpoints"),
+        )),
+        Arc::new(VectorCachesSource::new(state.join("vectors"))),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] the hub's start gives the disk register its four producers; the shadow repositories and the vector caches are
+    // among them (they report, and are never planned)
+    #[test]
+    fn the_hub_registers_the_shadow_repositories_and_the_vector_caches() {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().to_owned();
+            let front = Arc::new(
+                crate::clock::blocking(move |b| {
+                    Front::new(
+                        runstav::proof::Cap::generate().unwrap(),
+                        dir.join("hub-x.sock"),
+                        crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
+                        norn::store::CoordDb::spawn(b, dir.join("work.db")),
+                    )
+                })
+                .await
+                .unwrap(),
+            );
+            let names: Vec<&str> = sources(&front).iter().map(|s| s.name()).collect();
+            assert_eq!(
+                names,
+                ["models", "debug-runs", "shadow-repos", "vector-caches"]
+            );
+            front.end_now().await;
+        })
+    }
 }

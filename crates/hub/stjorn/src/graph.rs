@@ -1969,8 +1969,7 @@ async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value
 /// `graph/backup`: `<data>/backup/work-YYYYMMDD.db`, then the rotation.
 async fn backup_now(tools: &Coord, hub: &Arc<hattr::Settings>) -> Result<Value, Error> {
     let (g, _) = store(tools)?;
-    let policy = backup_policy(hub);
-    Ok(json!(run_backup(&g, policy).await))
+    Ok(json!(run_backup(&g, hub).await))
 }
 
 /// The rotation of the backups under the hub's settings now (`disk.kinds.store-backup`, spec §12).
@@ -1978,9 +1977,10 @@ pub fn backup_policy(hub: &hattr::Settings) -> backup::Policy {
     leidangr::runners::disk_policy::backup_policy(&hub.stack().snapshot())
 }
 
-/// A checked copy in `<data>/backup/` and the rotation POLICY after it, logged and recorded for `status.store` and the
-/// doctor (the nightly timer's body, and `graph/backup`'s).
-pub async fn run_backup(g: &GraphStore, policy: backup::Policy) -> api::BackupAnswer {
+/// A checked copy in `<data>/backup/` and the rotation the hub's settings give after it ([`backup_policy`]), logged and
+/// recorded for `status.store` and the doctor (the nightly timer's body, and `graph/backup`'s).
+pub async fn run_backup(g: &GraphStore, hub: &hattr::Settings) -> api::BackupAnswer {
+    let policy = backup_policy(hub);
     let dir = data_dir(g).join("backup");
     let day: String = stund::rfc3339(now() as u64)
         .chars()

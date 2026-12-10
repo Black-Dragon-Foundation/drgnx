@@ -1568,11 +1568,11 @@ fn nightly_backup(front: &Front, shots: &crate::clock::Shots) {
     }
     let g = g.clone();
     let db = front.writer.db.clone();
-    let policy = crate::graph::backup_policy(&front.settings);
+    let settings = front.settings.clone();
     shots.spawn(
         "server:backup",
         crate::backup_timer::guarded(async move {
-            crate::graph::run_backup(&g, policy).await;
+            crate::graph::run_backup(&g, &settings).await;
             // the copy is kept first; then the stages of old runs go
             if let Err(e) = crate::records::runs::compact_runs(&db, 90).await {
                 tracing::warn!("the nightly run compaction failed: {e}");
