@@ -2609,8 +2609,8 @@ mod tests {
         })
     }
 
-    // [D]: only `upgrade` waits for the copy (it changes the bundle, as the copy does); and a start that ends however
-    // it ends (here: dropped) leaves no copy state behind
+    // [D]: only `upgrade` waits for the copy (it changes the bundle, as the copy does); and a start whose caller is
+    // dropped still runs its turn to its end (no half-done copy), which then leaves no copy state behind
     #[test]
     fn an_upgrade_waits_for_the_copy_and_a_dropped_start_ends_the_copy_state() {
         saman::block_on_current(async move {
@@ -2631,10 +2631,19 @@ mod tests {
                 }
             }
             drop(start);
+            // the turn of the dropped start runs on: the copy is still under way until it ends
+            gate.add_permits(100);
+            let mut left = String::new();
+            for _ in 0..20_000 {
+                left = state(&r.reg).await;
+                if !left.starts_with("copying") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
             assert!(
-                !state(&r.reg).await.starts_with("copying"),
-                "the dropped start left its copy state: {}",
-                state(&r.reg).await
+                !left.starts_with("copying"),
+                "the dropped start left its copy state: {left}"
             );
         })
     }

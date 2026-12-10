@@ -2356,6 +2356,7 @@ mod tests {
                 let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
                     .await
                     .unwrap();
+                next.start_owners();
                 next.mcp
                     .open_store(h.env.clone(), h.socket.clone(), h.db.clone());
                 next.mcp.restore().await;
