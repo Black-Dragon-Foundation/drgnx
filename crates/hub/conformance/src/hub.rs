@@ -442,8 +442,9 @@ impl Hub {
         self.jsonl_tail_n(b, 12)
     }
 
-    /// The last N lines of the hub's own log.
-    pub fn jsonl_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
+    /// The newest file of the hub's own log folder, read once the hub's log worker has written what it holds (see
+    /// [`read_settled`]).
+    fn jsonl_text(&self, b: &saman::Blocking) -> String {
         let dir = self.state_dir().join("hub").join("log");
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
@@ -452,10 +453,12 @@ impl Hub {
             .map(|e| e.path())
             .collect();
         files.sort();
-        let text = files
-            .last()
-            .and_then(|f| eitri::fs::read_to_string(b, f).ok())
-            .unwrap_or_default();
+        files.last().map(|f| read_settled(b, f)).unwrap_or_default()
+    }
+
+    /// The last N lines of the hub's own log.
+    pub fn jsonl_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
+        let text = self.jsonl_text(b);
         // loro's block diagnostics come by the dozen per export and would push the hub's own lines out
         let lines: Vec<&str> = text
             .lines()
@@ -466,18 +469,7 @@ impl Hub {
 
     /// The last N warnings and errors of the hub's own log: what a failure needs when the log's tail is all stack dumps.
     pub fn jsonl_problems_n(&self, b: &saman::Blocking, n: usize) -> String {
-        let dir = self.state_dir().join("hub").join("log");
-        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        files.sort();
-        let text = files
-            .last()
-            .and_then(|f| eitri::fs::read_to_string(b, f).ok())
-            .unwrap_or_default();
+        let text = self.jsonl_text(b);
         let lines: Vec<&str> = text
             .lines()
             .filter(|l| l.contains("\"level\":\"WARN\"") || l.contains("\"level\":\"ERROR\""))
@@ -491,7 +483,7 @@ impl Hub {
 
     /// The last N lines of what the hub wrote to its stderr and stdout.
     pub fn log_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
-        let text = eitri::fs::read_to_string(b, &self.log).unwrap_or_default();
+        let text = read_settled(b, &self.log);
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(n);
         lines[from..].join("\n")
@@ -543,6 +535,24 @@ impl Hub {
             annall::done(self.child.wait(), "reap the hub");
         }
     }
+}
+
+/// The text of a hub's log file for a failure excerpt, read again until its size stays the same over one pause (bounded
+/// at two seconds). The hub's log lines go through a worker thread of its own, so a hub that is starved (or hung) has
+/// lines in its queue that the file does not hold yet: a single read can be shorter than the file will be.
+fn read_settled(b: &saman::Blocking, path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut text = eitri::fs::read_to_string(b, path).unwrap_or_default();
+    while Instant::now() < deadline {
+        stund::sleep_blocking(Duration::from_millis(200));
+        let again = eitri::fs::read_to_string(b, path).unwrap_or_default();
+        let same = again.len() == text.len();
+        text = again;
+        if same {
+            break;
+        }
+    }
+    text
 }
 
 pub fn describe(status: std::process::ExitStatus) -> String {
