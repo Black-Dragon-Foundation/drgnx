@@ -426,6 +426,7 @@ impl LocalRunner {
             fs: sleipnir::sync::fs::machine_readings(b, std::slice::from_ref(&self.root)),
             ephemeral: false,
             hosted: false,
+            ..Default::default()
         };
         Some((report, done))
     }

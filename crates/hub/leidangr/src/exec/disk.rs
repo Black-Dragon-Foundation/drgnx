@@ -31,7 +31,7 @@ impl DiskSource for ExecSource {
         "exec"
     }
 
-    fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
+    fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
         let entries = match std::fs::read_dir(&self.root) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -51,9 +51,9 @@ impl DiskSource for ExecSource {
             }
             let newest = newest_file(&path, &md);
             // a finished job's folder was last used when the job ended; one with no recorded end, at its newest file
-            let last_used = ended(&path).unwrap_or(newest);
+            let last_used = ended(b, &path).unwrap_or(newest);
             out.push(DiskItem {
-                bytes: eitri::tree_blocks(&path, &|| false).map_or(0, |s| s.bytes),
+                bytes: eitri::tree_blocks(b, &path, &|| false).map_or(0, |s| s.bytes),
                 id,
                 kind: ItemKind::JobFolder,
                 owner: "exec".into(),
@@ -73,17 +73,17 @@ impl DiskSource for ExecSource {
         false
     }
 
-    fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
-        let bytes = eitri::tree_blocks(&self.root.join(id), &|| false).map_or(0, |s| s.bytes);
-        eitri::remove_tree(&self.root, std::path::Path::new(id))
+    fn remove(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64> {
+        let bytes = eitri::tree_blocks(b, &self.root.join(id), &|| false).map_or(0, |s| s.bytes);
+        eitri::remove_tree(b, &self.root, std::path::Path::new(id))
             .map_err(|e| villa::Error::refused(format!("{id}: not removed: {e}")))?;
         Ok(bytes)
     }
 }
 
 /// When the job of the folder at DIR ended, epoch seconds, as its summary records; none when it has none.
-fn ended(dir: &std::path::Path) -> Option<u64> {
-    let text = eitri::read_string(&dir.join(super::RECORDED), eitri::SMALL_FILE).ok()?;
+fn ended(b: &saman::Blocking, dir: &std::path::Path) -> Option<u64> {
+    let text = eitri::read_string(b, &dir.join(super::RECORDED), eitri::SMALL_FILE).ok()?;
     let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
     let secs = doc.get("ended")?.as_f64()?;
     (secs > 0.0).then_some(secs as u64)
@@ -117,10 +117,16 @@ mod tests {
 
     /// The folder ID of a job under ROOT: one with an end recorded AGO seconds before NOW when ENDED_AGO is given, else
     /// one without (its newest file is MTIME_AGO seconds old).
-    fn folder(root: &std::path::Path, id: &str, ended_ago: Option<u64>, mtime_ago: u64) {
+    fn folder(
+        b: &saman::Blocking,
+        root: &std::path::Path,
+        id: &str,
+        ended_ago: Option<u64>,
+        mtime_ago: u64,
+    ) {
         let dir = root.join(id);
         std::fs::create_dir_all(&dir).unwrap();
-        eitri::replace_file(&dir.join("log"), &[b'x'; 4096]).unwrap();
+        eitri::replace_file(b, &dir.join("log"), &[b'x'; 4096]).unwrap();
         if let Some(ago) = ended_ago {
             let recorded = super::super::Recorded {
                 ended: (NOW - ago) as f64,
@@ -133,6 +139,7 @@ mod tests {
                 rows: vec![],
             };
             eitri::replace_file(
+                b,
                 &dir.join(super::super::RECORDED),
                 &serde_json::to_vec(&recorded).unwrap(),
             )
@@ -158,12 +165,12 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let root = d.path().join("exec");
-            folder(&root, "xfresh", Some(5), 5);
-            folder(&root, "xhour", Some(1800), 1800);
-            folder(&root, "xweek", Some(7 * DAY), 7 * DAY);
-            folder(&root, "xold", Some(15 * DAY), 15 * DAY);
-            folder(&root, "xrunning", None, 20 * DAY);
-            folder(&root, "xorphan", None, 20 * DAY);
+            folder(b, &root, "xfresh", Some(5), 5);
+            folder(b, &root, "xhour", Some(1800), 1800);
+            folder(b, &root, "xweek", Some(7 * DAY), 7 * DAY);
+            folder(b, &root, "xold", Some(15 * DAY), 15 * DAY);
+            folder(b, &root, "xrunning", None, 20 * DAY);
+            folder(b, &root, "xorphan", None, 20 * DAY);
             let mut reg = DiskRegister::new();
             reg.add_source(std::sync::Arc::new(ExecSource::new(root.clone())));
             let high = Df {

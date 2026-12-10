@@ -331,6 +331,7 @@ pub fn podman_foreign(json: &str) -> Vec<forseti::disk::Foreign> {
 /// What the user's `disk.report-paths` hold: each path sized by [`eitri::tree_blocks`], which OUT_OF_TIME stops (the
 /// check's time budget); a path that was not read to its end is marked, a path that is not there is left out.
 pub fn paths_foreign(
+    b: &saman::Blocking,
     paths: &[std::path::PathBuf],
     out_of_time: &dyn Fn() -> bool,
 ) -> Vec<forseti::disk::Foreign> {
@@ -338,7 +339,7 @@ pub fn paths_foreign(
         .iter()
         .filter(|p| p.symlink_metadata().is_ok())
         .filter_map(|p| {
-            let size = eitri::tree_blocks(p, out_of_time).ok()?;
+            let size = eitri::tree_blocks(b, p, out_of_time).ok()?;
             let mut what = p.display().to_string();
             if !size.complete {
                 what.push_str(" (not read to its end)");
@@ -1067,10 +1068,10 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "disk-policy",
             None,
-            move |_b| {
+            move |b| {
                 super::note(
                     "the disk policy",
-                    Register::open(&root).and_then(|mut r| r.set_policy(&policy)),
+                    Register::open(b, &root).and_then(|mut r| r.set_policy(b, &policy)),
                 )
             },
             |s, _b, done| {
@@ -1092,7 +1093,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PROBE,
             "reclaim",
             None,
-            move |_b| ctx.reclaim_now(hub_pins, held),
+            move |b| ctx.reclaim_now(b, hub_pins, held),
             move |s, _b, done| {
                 let plan = match done {
                     Ok(p) => p,
@@ -1651,6 +1652,10 @@ mod tests {
     // `Foreign` is not, so no entry of it is ever planned; the bytes drgnx keeps are what its items say.
     #[test]
     fn foreign_entries_are_listed_and_never_planned() {
+        saman::entry(foreign_entries_body).unwrap();
+    }
+
+    fn foreign_entries_body(b: &saman::Blocking) {
         let json = r#"[
             {"Type":"Images","Total":4,"Active":1,"RawSize":3221225472,"Reclaimable":"2.1GB (65%)","RawReclaimable":2147483648},
             {"Type":"Containers","Total":0,"Active":0,"RawSize":0,"RawReclaimable":0},
@@ -1676,14 +1681,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let there = d.path().join("builder");
         std::fs::create_dir_all(&there).unwrap();
-        eitri::replace_file(&there.join("big"), &vec![1u8; 64 * 1024]).unwrap();
+        eitri::replace_file(b, &there.join("big"), &vec![1u8; 64 * 1024]).unwrap();
         let missing = d.path().join("missing");
         let paths = [there.clone(), missing];
-        let sized = paths_foreign(&paths, &|| false);
+        let sized = paths_foreign(b, &paths, &|| false);
         assert_eq!(sized.len(), 1, "{sized:?}");
         assert_eq!(sized[0].what, there.display().to_string());
         assert!(sized[0].bytes >= 64 * 1024, "{}", sized[0].bytes);
-        let cut = paths_foreign(&paths, &|| true);
+        let cut = paths_foreign(b, &paths, &|| true);
         assert_eq!(cut.len(), 1);
         assert!(
             cut[0].what.ends_with("(not read to its end)"),

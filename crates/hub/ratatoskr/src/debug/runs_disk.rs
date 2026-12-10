@@ -90,7 +90,7 @@ impl DiskSource for RunsSource {
         match kept {
             Ok(Ok(ids)) => ids.iter().map(|id| item_id(id)).collect(),
             // no answer: no run is planned this time
-            Err(_) => records.list(b, "").iter().map(|m| item_id(&m.id)).collect(),
+            Ok(Err(_)) | Err(_) => records.list(b, "").iter().map(|m| item_id(&m.id)).collect(),
         }
     }
 

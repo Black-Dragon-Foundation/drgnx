@@ -159,7 +159,7 @@ pub fn clean(
         }
     }
     // backup sets: urdr's one rotation (the newest sets stay, the oldest goes while they use too much)
-    let removed = urdr::graph::backup::rotate_sets(&layout.backup_root(), Policy::default())
+    let removed = urdr::graph::backup::rotate_sets(b, &layout.backup_root(), Policy::default())
         .map_err(|e| villa::Error::io(format!("{}: {e}", layout.backup_root().display())))?;
     for dir in removed {
         say(&format!("removed the old backup set {}", name_of(&dir)));

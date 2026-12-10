@@ -1860,7 +1860,7 @@ fn a_report_names_its_round_and_the_policy_it_keeps() {
         assert!(second.round > first.round);
         assert_eq!(second.policy_hash, "feed");
         assert_eq!(
-            Register::open(&d.path().join("root")).unwrap().policy(),
+            Register::open(b, &d.path().join("root")).unwrap().policy(),
             Some(policy)
         );
         // a policy whose hash is not its own is not kept
@@ -1876,7 +1876,7 @@ fn a_report_names_its_round_and_the_policy_it_keeps() {
             },
         );
         assert_eq!(
-            Register::open(&d.path().join("root"))
+            Register::open(b, &d.path().join("root"))
                 .unwrap()
                 .policy()
                 .map(|p| p.stop_floor),
@@ -1895,7 +1895,7 @@ fn a_reclaim_is_planned_by_the_runner_and_answered() {
         let (mut s, out, _, _) = serve(b, d.path());
         hello(b, &mut s);
         out.take();
-        put(d.path(), "artifacts/a", ItemKind::Artifact, 1);
+        put(b, d.path(), "artifacts/a", ItemKind::Artifact, 1);
         let plan_of = |frames: Vec<Frame>| {
             frames
                 .into_iter()
@@ -1919,7 +1919,7 @@ fn a_reclaim_is_planned_by_the_runner_and_answered() {
             ["artifacts/a"]
         );
         assert!(
-            Register::open(&d.path().join("root"))
+            Register::open(b, &d.path().join("root"))
                 .unwrap()
                 .get("artifacts/a")
                 .is_some()

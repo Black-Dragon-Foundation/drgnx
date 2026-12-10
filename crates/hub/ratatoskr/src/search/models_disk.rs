@@ -27,7 +27,7 @@ impl DiskSource for ModelsSource {
         "models"
     }
 
-    fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
+    fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
         use std::os::unix::fs::MetadataExt;
         let entries = match std::fs::read_dir(&self.root) {
             Ok(rd) => rd,
@@ -51,7 +51,7 @@ impl DiskSource for ModelsSource {
             };
             let used = md.mtime().max(0) as u64;
             out.push(DiskItem {
-                bytes: eitri::tree_blocks(&path, &|| false).map_or(0, |s| s.bytes),
+                bytes: eitri::tree_blocks(b, &path, &|| false).map_or(0, |s| s.bytes),
                 id: format!("model/{dir}"),
                 kind: ItemKind::Model,
                 owner: model.to_string(),
@@ -82,12 +82,12 @@ impl DiskSource for ModelsSource {
             .collect()
     }
 
-    fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
+    fn remove(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64> {
         let Some(dir) = id.strip_prefix("model/").filter(|d| !d.is_empty()) else {
             return Err(villa::Error::refused(format!("{id}: not a model folder")));
         };
-        let bytes = eitri::tree_blocks(&self.root.join(dir), &|| false).map_or(0, |s| s.bytes);
-        eitri::remove_tree(&self.root, std::path::Path::new(dir))
+        let bytes = eitri::tree_blocks(b, &self.root.join(dir), &|| false).map_or(0, |s| s.bytes);
+        eitri::remove_tree(b, &self.root, std::path::Path::new(dir))
             .map_err(|e| villa::Error::refused(format!("{id}: not removed: {e}")))?;
         Ok(bytes)
     }
@@ -106,10 +106,10 @@ mod tests {
     const DAY: u64 = 24 * 3600;
 
     /// The model folder NAME under ROOT with a file in it, last used AGE seconds before NOW.
-    fn model(root: &std::path::Path, name: &str, age: u64) -> PathBuf {
+    fn model(b: &saman::Blocking, root: &std::path::Path, name: &str, age: u64) -> PathBuf {
         let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        eitri::replace_file(&dir.join("model.safetensors"), &[b'm'; 8192]).unwrap();
+        eitri::replace_file(b, &dir.join("model.safetensors"), &[b'm'; 8192]).unwrap();
         std::fs::File::open(&dir)
             .unwrap()
             .set_modified(UNIX_EPOCH + Duration::from_secs(NOW - age))
@@ -128,10 +128,10 @@ mod tests {
             let spec = hrafn_embed::models::default_model();
             let pinned = hrafn_embed::cache::model_dir(&root, spec);
             let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().into_owned();
-            model(&root, &name(&pinned), 40 * DAY);
-            let old = model(&root, &format!("{}-0123456789ab", spec.id), 20 * DAY);
-            let recent = model(&root, &format!("{}-ba9876543210", spec.id), DAY);
-            let lone = model(&root, "other-model-aaaaaaaaaaaa", 90 * DAY);
+            model(b, &root, &name(&pinned), 40 * DAY);
+            let old = model(b, &root, &format!("{}-0123456789ab", spec.id), 20 * DAY);
+            let recent = model(b, &root, &format!("{}-ba9876543210", spec.id), DAY);
+            let lone = model(b, &root, "other-model-aaaaaaaaaaaa", 90 * DAY);
             let mut reg = DiskRegister::new();
             reg.add_source(std::sync::Arc::new(ModelsSource::new(root.clone())));
             let high = Df {

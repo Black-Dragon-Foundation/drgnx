@@ -559,8 +559,8 @@ impl Register {
 
     /// The number of the next `disk` report at NOW_MS (epoch milliseconds): above every one this register gave, a
     /// restart included, and kept ([`next_round`]).
-    pub fn next_round(&mut self, now_ms: u64) -> villa::Result<u64> {
-        self.change(|r| {
+    pub fn next_round(&mut self, b: &saman::Blocking, now_ms: u64) -> villa::Result<u64> {
+        self.change(b, |r| {
             r.round = next_round(r.round, now_ms);
             Ok(r.round)
         })

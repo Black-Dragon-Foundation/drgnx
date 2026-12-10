@@ -330,14 +330,18 @@ fn entries_of(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
 }
 
 /// Removes the folder NAME of DIR whole (the engine's one removal, no link followed).
-fn remove_folder(dir: &Path, path: &Path) -> std::io::Result<()> {
+fn remove_folder(b: &saman::Blocking, dir: &Path, path: &Path) -> std::io::Result<()> {
     let name = path.file_name().unwrap_or_default();
-    eitri::remove_tree(dir, Path::new(name))
+    eitri::remove_tree(b, dir, Path::new(name))
 }
 
 /// Keep POLICY's records backups in DIR (`<date>` and `<date>-<n>` folders, as `YYYY-MM-DD`): the same rule as
 /// [`rotate`]. Other names stay untouched. The folders removed.
-pub fn rotate_dated(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
+pub fn rotate_dated(
+    b: &saman::Blocking,
+    dir: &Path,
+    policy: Policy,
+) -> std::io::Result<Vec<PathBuf>> {
     let mut backups: Vec<(u64, bool, PathBuf)> = Vec::new();
     for entry in entries_of(dir)? {
         let name = entry.file_name();
@@ -348,7 +352,7 @@ pub fn rotate_dated(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>>
     }
     let removed = unkept(backups, policy);
     for path in &removed {
-        remove_folder(dir, path)?;
+        remove_folder(b, dir, path)?;
     }
     Ok(removed)
 }
@@ -370,7 +374,11 @@ fn apparent_bytes(path: &Path) -> u64 {
 
 /// Keep POLICY's update backup sets in DIR (`pre-<commit>` folders): the newest `sets` (by their time), then the oldest
 /// of those goes while they use more than `max_bytes` (the newest never goes). The folders removed.
-pub fn rotate_sets(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
+pub fn rotate_sets(
+    b: &saman::Blocking,
+    dir: &Path,
+    policy: Policy,
+) -> std::io::Result<Vec<PathBuf>> {
     use std::os::unix::fs::MetadataExt;
     // (time, path, bytes), newest first
     let mut sets: Vec<(i64, PathBuf, u64)> = Vec::new();
@@ -395,7 +403,7 @@ pub fn rotate_sets(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> 
         removed.extend(sets.pop().map(|s| s.1));
     }
     for path in &removed {
-        remove_folder(dir, path)?;
+        remove_folder(b, dir, path)?;
     }
     Ok(removed)
 }
@@ -688,7 +696,7 @@ mod tests {
         std::fs::create_dir_all(&records).unwrap();
         std::fs::create_dir_all(&nightly).unwrap();
         for day in 1..=12u32 {
-            eitri::replace_file(&nightly.join(format!("work-202610{day:02}.db")), b"x").unwrap();
+            eitri::replace_file(b, &nightly.join(format!("work-202610{day:02}.db")), b"x").unwrap();
             std::fs::create_dir_all(records.join(format!("2026-10-{day:02}"))).unwrap();
         }
         std::fs::create_dir_all(records.join("2026-10-12-2")).unwrap();
@@ -710,7 +718,7 @@ mod tests {
                 "work-20261012.db"
             ]
         );
-        let gone_records = rotate_dated(&records, p).unwrap();
+        let gone_records = rotate_dated(b, &records, p).unwrap();
         assert_eq!(gone_records.len(), 5, "{gone_records:?}");
         assert_eq!(
             names_in(&records),
@@ -736,12 +744,12 @@ mod tests {
             set(b, &sets, name, 2 * gib, n as u64 + 1);
         }
         std::fs::create_dir_all(sets.join("other")).unwrap();
-        let gone_sets = rotate_sets(&sets, p).unwrap();
+        let gone_sets = rotate_sets(b, &sets, p).unwrap();
         assert_eq!(gone_sets.len(), 3, "{gone_sets:?}");
         assert_eq!(names_in(&sets), ["other", "pre-d", "pre-e"]);
         let alone = d.path().join("alone");
         set(b, &alone, "pre-x", 6 * gib, 1);
-        assert!(rotate_sets(&alone, p).unwrap().is_empty());
+        assert!(rotate_sets(b, &alone, p).unwrap().is_empty());
         assert_eq!(names_in(&alone), ["pre-x"]);
     }
 }
