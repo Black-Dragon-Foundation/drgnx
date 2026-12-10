@@ -12,7 +12,7 @@
 //! lists a slot only when it still has the recorded one.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU64, Ordering};
 
 use tokio::sync::watch;
 
@@ -38,24 +38,50 @@ pub fn subscribe() -> watch::Receiver<u64> {
     changes().subscribe()
 }
 
+/// Whose process a group is: the one fact the `proc` rows, the start's reap and the forced end read.
+///
+/// - `Hub`: a child the hub started for its own work (an agent, a worker, a helper). It must not outlive the hub: the next
+///   start reaps it if the hub did not end it, and the forced end ends it.
+/// - `JobStore`: a job's process. It outlives the hub on purpose: the job store adopts it at the next start by pid and
+///   start time. The next start reaps none of these; the job store ends each one it does not adopt, and the forced end
+///   leaves them alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Owner {
+    #[default]
+    Hub,
+    JobStore,
+}
+
+impl Owner {
+    /// The `purpose` column of a `proc` row for this owner.
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Owner::Hub => "child",
+            Owner::JobStore => "job",
+        }
+    }
+}
+
 /// How many groups the table holds.
 const SLOTS: usize = 512;
 
 struct Slot {
     pid: AtomicI32,
     start: AtomicU64,
+    owner: AtomicU8,
 }
 
 static TABLE: [Slot; SLOTS] = [const {
     Slot {
         pid: AtomicI32::new(0),
         start: AtomicU64::new(0),
+        owner: AtomicU8::new(0),
     }
 }; SLOTS];
 
 /// The child PID, which leads its own process group, is live from now on. A pid whose start time cannot be read is not
 /// recorded: it could not be told from a reused one.
-pub fn register(pid: i32) {
+pub fn register(pid: i32, owner: Owner) {
     let Ok(start) = crate::starttime::start_time(pid) else {
         return;
     };
@@ -70,6 +96,8 @@ pub fn register(pid: i32) {
                 .compare_exchange(old, pid, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
+            // the owner is set before the start time, which is what makes the slot visible to [`live_all`]
+            slot.owner.store(owner as u8, Ordering::Release);
             slot.start.store(start, Ordering::Release);
             bump();
             return;
@@ -91,8 +119,13 @@ pub fn forget(pid: i32) {
     }
 }
 
-/// The groups that are live now, as records for [`crate::reap::reap_blocking`].
+/// The groups that are live now, of every owner, as records for [`crate::reap::reap_blocking`].
 pub fn live() -> Vec<Record> {
+    live_all().into_iter().map(|(_, r)| r).collect()
+}
+
+/// The groups that are live now with their owners, for the `proc` rows' writer.
+pub fn live_all() -> Vec<(Owner, Record)> {
     let boot_id = crate::starttime::boot_id().ok();
     TABLE
         .iter()
@@ -102,14 +135,32 @@ pub fn live() -> Vec<Record> {
             if pid == 0 {
                 return None;
             }
+            let owner = match slot.owner.load(Ordering::Acquire) {
+                1 => Owner::JobStore,
+                _ => Owner::Hub,
+            };
             let start_time = crate::starttime::start_time(pid).ok()?;
-            (start_time == start).then(|| Record {
-                pid: Some(pid),
-                start_time: Some(start_time),
-                pgid: Some(pid),
-                boot_id: boot_id.clone(),
+            (start_time == start).then(|| {
+                (
+                    owner,
+                    Record {
+                        pid: Some(pid),
+                        start_time: Some(start_time),
+                        pgid: Some(pid),
+                        boot_id: boot_id.clone(),
+                    },
+                )
             })
         })
+        .collect()
+}
+
+/// The groups of OWNER that are live now.
+pub fn live_of(owner: Owner) -> Vec<Record> {
+    live_all()
+        .into_iter()
+        .filter(|(o, _)| *o == owner)
+        .map(|(_, r)| r)
         .collect()
 }
 
@@ -128,11 +179,36 @@ mod tests {
     #[test]
     fn a_registered_group_is_live_until_forgotten() {
         let me = i32::try_from(std::process::id()).expect("a pid");
-        register(me);
-        register(me);
+        register(me, Owner::Hub);
+        register(me, Owner::Hub);
         assert_eq!(live().iter().filter(|r| r.pid == Some(me)).count(), 1);
         forget(me);
         assert!(live().iter().all(|r| r.pid != Some(me)));
+    }
+
+    // a group has the owner it was registered with, and is listed under that one only; a second register of the pid
+    // takes the new owner (the pid is one group)
+    #[test]
+    fn a_group_has_the_owner_it_was_registered_with() {
+        // SAFETY: getppid(2) has no memory effects.
+        let parent = unsafe { libc::getppid() };
+        let me = i32::try_from(std::process::id()).expect("a pid");
+        register(me, Owner::Hub);
+        register(parent, Owner::JobStore);
+        let pids = |o| live_of(o).iter().filter_map(|r| r.pid).collect::<Vec<_>>();
+        assert_eq!(pids(Owner::Hub), vec![me]);
+        assert_eq!(pids(Owner::JobStore), vec![parent]);
+        assert_eq!(
+            live_all()
+                .iter()
+                .map(|(o, r)| (*o, r.pid.unwrap_or(0)))
+                .collect::<std::collections::BTreeSet<_>>(),
+            [(Owner::Hub, me), (Owner::JobStore, parent)].into()
+        );
+        register(parent, Owner::Hub);
+        assert_eq!(pids(Owner::JobStore), Vec::<i32>::new());
+        forget(me);
+        forget(parent);
     }
 
     // a register and a forget that removed something move the change count; a forget of a group that is not there does
@@ -143,7 +219,7 @@ mod tests {
         let parent = unsafe { libc::getppid() };
         let mut rx = subscribe();
         assert!(!rx.has_changed().unwrap(), "nothing moved yet");
-        register(parent);
+        register(parent, Owner::Hub);
         assert!(rx.has_changed().unwrap(), "a register moves the count");
         rx.borrow_and_update();
         forget(parent);

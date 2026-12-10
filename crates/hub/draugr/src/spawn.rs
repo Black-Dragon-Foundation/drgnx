@@ -91,6 +91,9 @@ pub struct Opts {
     /// The `pass_fds` may hold listening sockets: a networked job's own proxy listeners, which its job-exec serves. Off,
     /// a listening socket among them is the hub's, never given to a child, and a debug build refuses it.
     pub pass_listeners: bool,
+    /// Whose process the child's group is (`groups::Owner`): a hub child (the default) is reaped by the next start and
+    /// ended by the forced end; a job's process outlives the hub and is the job store's to adopt or end.
+    pub owner: crate::groups::Owner,
 }
 
 /// A descriptor the child gets at the number `target` (3 or more; each target once). The same `fd` may go to
@@ -205,10 +208,16 @@ pub fn exec(spec: &Spec) -> io::Error {
 /// `--die-with-parent` and `PR_SET_PDEATHSIG` fire when the *forking thread* exits, so a child forked from a pool
 /// thread would be killed when that thread retires.
 pub async fn spawn_pinned(spec: Spec) -> io::Result<Child> {
+    spawn_pinned_with(spec, &Opts::default()).await
+}
+
+/// [`spawn_pinned`] with OPTS (a job's process: `owner: JobStore`).
+pub async fn spawn_pinned_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
     let gone = || io::Error::other("the draugr-spawner thread is gone");
     let (reply, answer) = oneshot::channel();
     let job = Job {
         spec,
+        opts: opts.clone(),
         runtime: Handle::current(),
         reply,
     };
@@ -219,6 +228,7 @@ pub async fn spawn_pinned(spec: Spec) -> io::Result<Child> {
 /// A spawn for the `draugr-spawner` thread: the spec, the caller's runtime and where the child goes.
 struct Job {
     spec: Spec,
+    opts: Opts,
     runtime: Handle,
     reply: oneshot::Sender<io::Result<Child>>,
 }
@@ -241,7 +251,8 @@ fn spawner() -> io::Result<mpsc::Sender<Job>> {
                     #[cfg(test)]
                     drop(saman::lock(&SPAWNER_STALL));
                     let _rt = job.runtime.enter();
-                    if let Err(Ok(child)) = job.reply.send(start(job.spec)) {
+                    if let Err(Ok(child)) = job.reply.send(start_with(job.spec, &job.opts, |_| {}))
+                    {
                         // The caller stopped waiting: nobody owns this child, so its group ends now.
                         kill_cancelled(-child.pid);
                     }
@@ -305,7 +316,7 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
     });
     // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not one of them
     if !opts.inherit_group {
-        crate::groups::register(pid);
+        crate::groups::register(pid, opts.owner);
     }
     Ok(Child {
         inner,

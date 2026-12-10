@@ -12,6 +12,7 @@
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/get", "params": {"id": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}
 {"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
 {"do": "start", "hub": "h2", "same_root_as": "h"}
 {"do": "connect", "conn": "r", "hub": "h2"}
 {"do": "send", "conn": "r", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "jobs", "instance_id": "$instance", "version": "$seen"}]}}}

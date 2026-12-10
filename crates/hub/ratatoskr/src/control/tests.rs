@@ -44,6 +44,25 @@ fn count(acts: &[(u32, Act)], f: impl Fn(&Act) -> bool) -> usize {
     acts.iter().filter(|(_, a)| f(a)).count()
 }
 
+// the forced end ends the hub's children and leaves a job's process alone: the next hub's job store adopts it
+#[test]
+fn the_forced_end_leaves_a_jobs_group_alone() {
+    use draugr::groups::{Owner, forget, register};
+    // SAFETY: getppid(2) has no memory effects.
+    let parent = unsafe { libc::getppid() };
+    let me = i32::try_from(std::process::id()).expect("a pid");
+    register(me, Owner::Hub);
+    register(parent, Owner::JobStore);
+    let ends: Vec<i32> = super::forced::groups_to_end()
+        .iter()
+        .filter_map(|r| r.pid)
+        .collect();
+    forget(me);
+    forget(parent);
+    assert!(ends.contains(&me), "{ends:?}");
+    assert!(!ends.contains(&parent), "{ends:?}");
+}
+
 // a critical beat that is busy and does not move for three budgets: one dump, one warning, one notice, whatever the
 // number of looks that find it
 #[test]

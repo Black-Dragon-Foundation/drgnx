@@ -763,6 +763,19 @@ fn an_install_end_reopens_the_open_projects() {
             FAILED_AFTER.as_secs() * 10,
             || (cache::state(tiny, &models) == ModelState::Ready).then_some(()),
         );
+        // the install row's end comes after the files are in place, and the reopen after the row: the order is forced
+        // here, so no sample of the open flag is taken before the reopen has begun (a root read as open then is the
+        // old project, not a reopened one)
+        let ended = |c: &mut support::Client, id: &mut u64| {
+            *id += 1;
+            c.send(json!({"id": *id, "method": "__test_projects_ended"}));
+            c.answer(*id).0["result"]["ended"].as_u64().unwrap_or(0)
+        };
+        skuld::wait_until(
+            "the reopen ended the old project",
+            FAILED_AFTER.as_secs() * 10,
+            || (ended(&mut c, &mut id) >= 1).then_some(()),
+        );
         let mut streak = 0;
         skuld::wait_until(
             "the project stays open after the install",
@@ -772,10 +785,8 @@ fn an_install_end_reopens_the_open_projects() {
                 (streak >= 30).then_some(())
             },
         );
-        // the reopen ended the old project (its store closed and awaited) before it opened the root again
-        id += 1;
-        c.send(json!({"id": id, "method": "__test_projects_ended"}));
-        assert_eq!(c.answer(id).0["result"]["ended"], 1, "one project ended");
+        // the reopen ended the old project (its store closed and awaited) before it opened the root again, and once
+        assert_eq!(ended(&mut c, &mut id), 1, "one project ended");
         hub.end(b);
     })
     .unwrap();
