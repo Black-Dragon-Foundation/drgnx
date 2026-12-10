@@ -31,6 +31,7 @@
 //!   [`Status`].
 
 mod events;
+mod flight;
 mod gate;
 
 use super::caches::Caches;
@@ -466,6 +467,8 @@ struct Inner {
     resident_cap: std::sync::atomic::AtomicUsize,
     /// How long a query waits for the gate's checks ([`GATE_WAIT`] unless [`Project::set_gate_wait`] moved it).
     gate_wait: Mutex<Duration>,
+    /// The base gate's listings: the asks of a burst share them (`flight.rs`).
+    listings: flight::Flight,
     /// Directories Hrafn watches at most: half of `max_user_watches`.
     watch_budget: Mutex<Option<usize>>,
     /// What the base's last listing read: the next reads and hashes only the files whose status moved.
@@ -607,6 +610,7 @@ impl Project {
                 lost: Mutex::new(HashSet::new()),
                 resident_cap: RESIDENT_CAP.into(),
                 gate_wait: Mutex::new(GATE_WAIT),
+                listings: flight::Flight::new(),
                 watch_budget: Mutex::new(None),
                 listing: Mutex::new(Default::default()),
                 history: tokio::sync::OnceCell::new(),
@@ -666,12 +670,14 @@ impl Project {
     /// Test-hooks: the next listing of the base's gate waits until N asks have come to the gate, so a burst is one
     /// listing for all of them (the order is forced by the count, not by time).
     #[cfg(feature = "test-hooks")]
-    pub fn hold_base_listing(&self, _asks: u64) {}
+    pub fn hold_base_listing(&self, asks: u64) {
+        self.inner.listings.hold_until(asks);
+    }
 
     /// Test-hooks: how many listings the base's gate ran for its asks.
     #[cfg(feature = "test-hooks")]
     pub fn base_listings(&self) -> u64 {
-        0
+        self.inner.listings.runs()
     }
 
     /// Test-hooks: what tier 2's loop itself last did. The status says a user's pause at once; the loop says it only
