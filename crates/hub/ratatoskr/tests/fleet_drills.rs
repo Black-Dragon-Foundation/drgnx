@@ -441,20 +441,23 @@ impl Drill {
 
     /// F on the queue. A row that sends a tree (`inputs`) has the queue build its bundle with git, which starts a
     /// runtime of its own: F then runs on a thread outside this one's runtime, as the hub's own callers run it.
+    /// The wait holds this worker, with no token: the drill's rows are async, and the queue's thread answers at once.
     fn in_the_queue_thread(
         &self,
-        b2: &saman::Blocking,
         f: impl FnOnce(Arc<Queue>) -> Vec<Outcome> + Send + 'static,
     ) -> Vec<Outcome> {
         let q = self.q.clone();
         if !self.sends_trees {
             return f(q);
         }
-        saman::join(
-            b2,
-            saman::spawn_thread("drill-queue", move |_b| f(q)).expect("a thread for the queue"),
-        )
-        .expect("the queue's thread")
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = saman::spawn_thread("drill-queue", move |_b| {
+            saman::delivered(tx.send(f(q)), "the queue's outcomes");
+        })
+        .expect("a thread for the queue");
+        let out = saman::recv_held(&rx).expect("the queue's thread");
+        drop(thread);
+        out
     }
 
     /// Pumps the queue until CHECK (on the queue, its outcomes so far and the losses heard) gives a value.

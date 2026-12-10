@@ -22,7 +22,15 @@ fn main() -> ExitCode {
     if std::path::Path::new(&argv0).file_name()
         == Some(std::ffi::OsStr::new(gleipnir::trace::WRAPPER_NAME))
     {
-        return code(gleipnir::trace::wrapper_main(std::env::args_os().collect()));
+        return match saman::entry(|b| {
+            gleipnir::trace::wrapper_main(b, std::env::args_os().collect())
+        }) {
+            Ok(c) => code(c),
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr: cannot start: {e}"));
+                ExitCode::from(Exit::CannotStart as u8)
+            }
+        };
     }
     let command = match cli::parse(std::env::args_os().skip(1)) {
         Ok(c) => c,

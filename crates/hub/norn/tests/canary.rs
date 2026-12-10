@@ -177,13 +177,14 @@ struct Ran {
     export_dir: PathBuf,
 }
 
-async fn put(b: &saman::Blocking, db: &CoordDb, deny: &Arc<DenyList>, req: Value) -> PutAnswer {
+async fn put(db: &CoordDb, deny: &Arc<DenyList>, req: Value) -> PutAnswer {
     let req: PutParsed = serde_json::from_value(req).unwrap();
     let deny = Arc::clone(deny);
     db.graph_writer()
         .unwrap()
         .write(TxMeta::new("scan:/w", Class::System, "scan"), move |tx| {
-            parsed::put(b, tx, &deny, req)
+            // the writer's thread is no runtime's: it takes its own token
+            saman::entry(|b| parsed::put(b, tx, &deny, req)).unwrap()
         })
         .await
         .unwrap()
@@ -269,11 +270,11 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     ];
     let mut refused = Vec::new();
     for req in crafted {
-        refused.push(put(b, &db, &deny, req).await);
+        refused.push(put(&db, &deny, req).await);
     }
     // the allowed file, and the board's TODO under it
     let board = fx.at("org/board.org");
-    let allowed = put(b,
+    let allowed = put(
         &db,
         &deny,
         json!({"sources": [
@@ -329,8 +330,11 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     crate::put_file(b, tampered.join("entities.jsonl"), lines.join("\n") + "\n");
     let writer = db.graph_writer().unwrap().clone();
     let import_deny = Arc::clone(&deny);
-    let allow: Allow =
-        Arc::new(move |e: &Ent| may_import(b, &import_deny, e.source.as_deref(), &e.id, &e.data));
+    // the import's thread is no runtime's: the filter takes its own token (none: not let through)
+    let allow: Allow = Arc::new(move |e: &Ent| {
+        saman::entry(|b| may_import(b, &import_deny, e.source.as_deref(), &e.id, &e.data))
+            .unwrap_or(false)
+    });
     let imported = export::import(&writer, tampered, allow).await;
 
     // Door 5, export: a record stored before the user kept its folder out (a new entry in the deny file) must not
@@ -378,8 +382,10 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     let now_deny = fx.deny(b);
     let export_dir = fx.root.join("export").join("all");
     let pool = ReadPool::open(fx.db(), 2);
-    let allow: Allow =
-        Arc::new(move |e: &Ent| may_export(b, &now_deny, e.source.as_deref(), &e.id, &e.data));
+    let allow: Allow = Arc::new(move |e: &Ent| {
+        saman::entry(|b| may_export(b, &now_deny, e.source.as_deref(), &e.id, &e.data))
+            .unwrap_or(false)
+    });
     let exported = export::export(&pool, export_dir.clone(), Opts::default(), allow).await;
     assert!(
         !files_under(b, &export_dir)

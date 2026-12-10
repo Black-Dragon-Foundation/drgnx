@@ -715,8 +715,11 @@ fn record_with_collected_is_idempotent() {
             serde_json::from_value(json!({"sources": [file_source(&p)], "collected": ["job j3"]}))
                 .unwrap();
         let d = deny.clone();
-        w.write(scan(), move |tx| parsed::put(b, tx, &d, req))
-            .await
+        // the writer's thread is no runtime's: it takes its own token
+        w.write(scan(), move |tx| {
+            saman::entry(|b| parsed::put(b, tx, &d, req)).unwrap()
+        })
+        .await
             .unwrap();
         let repo = Path::new(&p).parent().unwrap().display().to_string();
         let record = |key: &str| -> (TxMeta, Record) {
@@ -736,7 +739,10 @@ fn record_with_collected_is_idempotent() {
             let d = deny.clone();
             answers.push(
                 w.write(meta, move |tx| {
-                    parsed::record(b, tx, &d, &mut ProjectCache::default(), req)
+                    saman::entry(|b| {
+                        parsed::record(b, tx, &d, &mut ProjectCache::default(), req)
+                    })
+                    .unwrap()
                 })
                 .await
                 .unwrap(),
@@ -751,7 +757,8 @@ fn record_with_collected_is_idempotent() {
         let d = deny.clone();
         let third = w
             .write(meta, move |tx| {
-                parsed::record(b, tx, &d, &mut ProjectCache::default(), req)
+                saman::entry(|b| parsed::record(b, tx, &d, &mut ProjectCache::default(), req))
+                    .unwrap()
             })
             .await
             .unwrap();

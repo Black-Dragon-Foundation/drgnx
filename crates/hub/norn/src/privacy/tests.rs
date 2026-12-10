@@ -123,7 +123,8 @@ impl Fx {
         let a = self
             .writer
             .write(TxMeta::new("scan:/w", Class::System, "scan"), move |tx| {
-                parsed::put(b, tx, &deny, req)
+                // the writer's thread is no runtime's: it takes its own token
+                saman::entry(|b| parsed::put(b, tx, &deny, req)).unwrap()
             })
             .await
             .unwrap();
@@ -599,10 +600,16 @@ fn a_put_in_the_writer_during_a_revoke_is_excised() {
         let put = saman::spawn("a put held in the writer", async move {
             writer
                 .write(TxMeta::new("scan:/w", Class::System, "scan"), move |tx| {
-                    let a = parsed::put(b, tx, &before, req)?;
-                    saman::delivered(held.send(()), "the put's hold");
-                    saman::delivered(saman::recv(b, &wait), "the put's release");
-                    Ok(a)
+                    // the writer's thread is no runtime's: it takes its own token
+                    saman::entry(|b| {
+                        let a = parsed::put(b, tx, &before, req);
+                        if a.is_ok() {
+                            saman::delivered(held.send(()), "the put's hold");
+                            saman::delivered(saman::recv(b, &wait), "the put's release");
+                        }
+                        a
+                    })
+                    .unwrap()
                 })
                 .await
         });

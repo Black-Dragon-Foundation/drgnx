@@ -1579,13 +1579,17 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                         }
                         _ => {}
                     }
-                    let b = settled_view(&p, &f.root).await;
+                    let base_v = settled_view(&p, &f.root).await;
                     let v = settled_view(&p, &t).await;
-                    assert!(b.fresh.exact(), "seed {seed} step {step}: {:?}", b.fresh);
+                    assert!(
+                        base_v.fresh.exact(),
+                        "seed {seed} step {step}: {:?}",
+                        base_v.fresh
+                    );
                     assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
                     assert_eq!(
                         row_paths(&p, &key).await,
-                        differing(&f.root, &t),
+                        differing(b, &f.root, &t),
                         "seed {seed} step {step} (op {what})"
                     );
                 }

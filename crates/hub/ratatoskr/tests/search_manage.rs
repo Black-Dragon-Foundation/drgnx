@@ -630,7 +630,13 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
         // a's three files: three chunks and three paths, none shared
         assert_eq!(gone.vectors, 6, "{gone:?}");
         assert_eq!(missing(&b, &id).await, 0, "b lost nothing");
-        assert!(!Caches::shared(state.path()).stores_async().await.contains(&a_id));
+        assert!(
+            !Caches::shared(state.path())
+                .stores_async()
+                .await
+                .unwrap()
+                .contains(&a_id)
+        );
     })).unwrap()
 }
 

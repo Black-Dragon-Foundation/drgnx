@@ -146,7 +146,13 @@ impl Repo {
 }
 
 fn filter(b: &saman::Blocking, r: &Repo) -> Filter {
-    Filter::read(b, &r.root, &Default::default(), Arc::new(|_: &str| true)).unwrap()
+    Filter::read(
+        b,
+        &r.root,
+        &Default::default(),
+        Arc::new(|_: &saman::Blocking, _: &str| true),
+    )
+    .unwrap()
 }
 
 fn open_history(b: &saman::Blocking, r: &Repo, state: &Path) -> History {
@@ -1332,8 +1338,13 @@ fn an_imported_pack_drops_unknown_shas() {
                 ratatoskr::parse_worker::test_parsers(b),
             )
             .unwrap();
-            let fb =
-                Filter::read(b, &clone, &Default::default(), Arc::new(|_: &str| true)).unwrap();
+            let fb = Filter::read(
+                b,
+                &clone,
+                &Default::default(),
+                Arc::new(|_: &saman::Blocking, _: &str| true),
+            )
+            .unwrap();
             hb.sync(&fb, T0, None).await.unwrap();
             let got = packs::import_with(
                 &b_caches,

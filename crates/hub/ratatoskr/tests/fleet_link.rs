@@ -90,12 +90,24 @@ impl Harness {
     }
 }
 
-impl Drop for Harness {
-    fn drop(&mut self) {
+impl Harness {
+    /// The user's ssh config removed: every row ends with it (a drop does it only while a row panics).
+    fn end(self, b: &saman::Blocking) {
         annall::done(
-            eitri::fs::remove_file(&self.user_config),
+            eitri::fs::remove_file(b, &self.user_config),
             "std::fs::remove_file",
         );
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        saman::unwinding(|b| {
+            annall::done(
+                eitri::fs::remove_file(b, &self.user_config),
+                "std::fs::remove_file",
+            );
+        });
     }
 }
 
@@ -184,6 +196,7 @@ mod ssh_config {
                 unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
                 agent.kill().unwrap();
                 agent.wait().unwrap();
+                h.end(b);
             })
         })
         .unwrap()
@@ -229,6 +242,7 @@ mod ssh_config {
             drop(rx);
             drop(ch);
             t.stop("r1").await;
+            h.end(b);
         }))
         .unwrap()
     }
@@ -283,6 +297,7 @@ mod ssh_config {
                 drop(rx);
                 drop(ch);
                 t.stop("r1").await;
+                h.end(b);
             })
         })
         .unwrap()
@@ -328,6 +343,7 @@ mod transport {
                 drop(ch);
                 t.round_trip("r1").await.expect("the new master answers");
                 t.stop("r1").await;
+                h.end(b);
             })
         })
         .unwrap()
@@ -375,6 +391,7 @@ mod transport {
                 drop((rx, rx2, rx3));
                 drop(ch);
                 t.stop("r1").await;
+                h.end(b);
             })
         })
         .unwrap()
@@ -397,6 +414,7 @@ mod transport {
                 }
                 assert_eq!(t.round_trip("r1").await, Err(want));
                 t.stop("r1").await;
+                h.end(b);
             })
         })
         .unwrap()
@@ -469,6 +487,7 @@ exec sleep 600
                         .unwrap();
                 }
                 t.stop("r1").await;
+                h.end(b);
             })
         })
         .unwrap()
@@ -517,6 +536,7 @@ exec sleep 600
                     .unwrap();
                 assert!(cont.success());
                 t.stop("r1").await;
+                h.end(b);
             })
         })
         .unwrap()
