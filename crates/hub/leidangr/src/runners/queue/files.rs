@@ -30,12 +30,10 @@ pub(crate) struct Files {
 }
 
 impl Files {
-    /// The thread, reading the clock its maker reads.
+    /// The thread, reading the clock its maker reads (`saman::spawn_thread` carries it).
     pub(crate) fn start() -> villa::Result<Files> {
         let (tx, rx) = std::sync::mpsc::channel::<Work>();
-        let clock = saman::owner::inherit_clock();
         let thread = saman::spawn_thread("queue-files", move |b| {
-            clock();
             while let Ok(w) = rx.recv() {
                 w(b);
             }

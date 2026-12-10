@@ -51,10 +51,8 @@ pub(crate) fn blocking<T: Send + 'static>(
     f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
 ) -> T {
     let pool = saman::Handle::current().ok();
-    // the step reads the clock its caller reads (a test's virtual one), as the threads it starts do
-    let clock = saman::owner::inherit_clock();
+    // the step reads the clock its caller reads (a test's virtual one): `spawn_thread` carries it
     saman::spawn_thread("leidangr-test-step", move |b| {
-        clock();
         let _in = pool.as_ref().map(saman::Handle::enter);
         f(b)
     })

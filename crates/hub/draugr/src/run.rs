@@ -40,15 +40,16 @@ pub async fn run_async(spec: Spec, deadline: Duration) -> io::Result<Output> {
 
 /// [`run`] with INPUT written to the child's stdin (closed after it; SPEC must not have `stdin_null`, or INPUT is
 /// dropped). A child that stops reading early (git failing on its arguments) is not an error here: its status says so.
-/// The run gets a runtime of its own on this thread.
+/// The run is [`run_with_input_async`] on a thread and a runtime of its own (`saman::apart`), so it runs under any
+/// caller, one inside a `block_on` too.
 pub fn run_with_input(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     spec: Spec,
     input: Vec<u8>,
     deadline: Duration,
 ) -> io::Result<Output> {
-    let exec = saman::Executor::new(1).map_err(io::Error::other)?;
-    exec.block_on(run_with_input_async(spec, input, deadline))
+    saman::apart(b, "draugr-run", run_with_input_async(spec, input, deadline))
+        .map_err(io::Error::other)?
 }
 
 /// [`run_with_input`] for an async caller.

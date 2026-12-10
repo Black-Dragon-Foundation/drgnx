@@ -269,6 +269,7 @@ pub fn scan(file: &syn::File, rules: &Rules) -> Vec<Hit> {
         aliases: &aliases,
         hits: Vec::new(),
         observers: Vec::new(),
+        token_fns: Vec::new(),
     };
     v.visit_file(file);
     v.hits
@@ -409,6 +410,26 @@ struct Scanner<'a> {
     hits: Vec<Hit>,
     /// The observer locals of each function being visited, innermost last.
     observers: Vec<std::collections::BTreeSet<String>>,
+    /// Whether each function being visited takes the blocking token (`&saman::Blocking`), innermost last: its closures
+    /// are its own; a function inside it is not.
+    token_fns: Vec<bool>,
+}
+
+/// The calls that start a runtime on the calling thread and run a future to its end there (`no-runtime-under-token`).
+const RUNTIME_STARTS: &[&str] = &["block_on", "block_on_current", "block_on_paused"];
+
+/// Whether SIG takes the blocking token: a parameter whose type is `Blocking` (`&saman::Blocking`, `&Blocking`).
+fn takes_token(sig: &syn::Signature) -> bool {
+    sig.inputs.iter().any(|a| {
+        let syn::FnArg::Typed(t) = a else {
+            return false;
+        };
+        let mut ty = &*t.ty;
+        while let syn::Type::Reference(r) = ty {
+            ty = &r.elem;
+        }
+        matches!(ty, syn::Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Blocking"))
+    })
 }
 
 impl Scanner<'_> {
@@ -556,6 +577,24 @@ impl Scanner<'_> {
 
     fn rule(&self, rule: &str) -> Option<String> {
         self.rules.scan.get(rule).cloned()
+    }
+
+    /// `no-runtime-under-token`: NAME, a call that starts a runtime on this thread, in a function that takes the token.
+    fn check_runtime_start(&mut self, span: Span, name: &str) {
+        if RUNTIME_STARTS.contains(&name)
+            && self.token_fns.last().copied().unwrap_or(false)
+            && let Some(id) = self.rule("no-runtime-under-token")
+        {
+            self.hit(
+                span,
+                &id,
+                "no-runtime-under-token",
+                format!(
+                    "`{name}` in a function that takes the token starts a runtime on its caller's thread, which panics \
+                     under a `block_on`: its async work goes through `saman::apart`, the only allowed form"
+                ),
+            );
+        }
     }
 
     /// A path in an expression: a disallowed method, or a path under a disallowed type.
@@ -981,6 +1020,11 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
         if let Expr::Path(p) = &*c.func
+            && let Some(last) = p.path.segments.last()
+        {
+            self.check_runtime_start(last.ident.span(), &last.ident.to_string());
+        }
+        if let Expr::Path(p) = &*c.func
             && let Some(id) = self.rule("no-colour-literal")
         {
             let segs = &p.path.segments;
@@ -1010,6 +1054,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         self.check_sink(&m.method.to_string(), &m.args);
+        if m.method == "block_on" {
+            self.check_runtime_start(m.method.span(), "block_on");
+        }
         // `OpenOptions::new()….open(path)`: a method of a value, so no path names it, but clippy's disallowed-methods
         // lint does; the two agree here
         if m.method == "open"
@@ -1080,7 +1127,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         } else {
             Default::default()
         });
+        self.token_fns.push(takes_token(&f.sig));
         visit::visit_item_fn(self, f);
+        self.token_fns.pop();
         self.observers.pop();
     }
 
@@ -1092,7 +1141,9 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         } else {
             Default::default()
         });
+        self.token_fns.push(takes_token(&f.sig));
         visit::visit_impl_item_fn(self, f);
+        self.token_fns.pop();
         self.observers.pop();
     }
 

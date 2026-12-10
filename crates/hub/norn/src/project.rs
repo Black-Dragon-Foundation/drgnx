@@ -865,9 +865,9 @@ impl Door {
     }
 
     /// [`identify`](Self::identify) for a caller that is not async (a blocking thread, which the [`saman::Blocking`]
-    /// token shows): a runtime of its own on this thread.
-    pub fn identify_blocking(&self, _b: &saman::Blocking, dir: &Path) -> villa::Result<Identity> {
-        saman::block_on_current(self.identify(dir))
+    /// token shows): on a thread and a runtime of its own (`saman::apart`), so under any caller.
+    pub fn identify_blocking(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<Identity> {
+        saman::apart(b, "project-identify", self.identify(dir))?
     }
 
     /// The id of the project the table already holds for DIR: the one with a checkout that is DIR or a folder above it
@@ -926,24 +926,24 @@ impl Door {
         }))
     }
 
-    /// [`known`](Self::known) for a caller that is not async (the [`saman::Blocking`] token): a runtime of its own on
-    /// this thread.
+    /// [`known`](Self::known) for a caller that is not async (the [`saman::Blocking`] token): on a thread and a runtime
+    /// of its own (`saman::apart`), so under any caller.
     pub fn known_blocking(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         dir: &Path,
     ) -> villa::Result<Option<Identity>> {
-        saman::block_on_current(self.known(dir))
+        saman::apart(b, "project-known", self.known(dir))?
     }
 
-    /// [`holding`](Self::holding) for a caller that is not async (the [`saman::Blocking`] token): a runtime of its own
-    /// on this thread.
+    /// [`holding`](Self::holding) for a caller that is not async (the [`saman::Blocking`] token): on a thread and a
+    /// runtime of its own (`saman::apart`), so under any caller.
     pub fn holding_blocking(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         dir: &Path,
     ) -> villa::Result<Option<String>> {
-        saman::block_on_current(self.holding(dir))
+        saman::apart(b, "project-holding", self.holding(dir))?
     }
 
     /// Every live project with what is known of it.
