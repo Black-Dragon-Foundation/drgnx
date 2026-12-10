@@ -32,7 +32,7 @@ pub struct Recorder {
 
 impl Recorder {
     /// Start with `profiles/<profile>.json` and extra command-line arguments (e.g. `--clock manual`).
-    pub fn start(b: &saman::Blocking, profile: &str, extra: &[&str]) -> Recorder {
+    pub fn start(_b: &saman::Blocking, profile: &str, extra: &[&str]) -> Recorder {
         let scratch = tempfile::Builder::new()
             .prefix("nh-test-")
             .tempdir()
