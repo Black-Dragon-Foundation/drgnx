@@ -19,12 +19,12 @@
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "__test_advance", "params": {"ms": 1500}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "view-model", "data": {"view": "m", "version": "$capture:mv"}}, "within_ms": 10000}
-{"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "m", "hub": "$hub", "model": "$mv", "ops": {"$contains": [{"insert": "$any"}]}}}, "within_ms": 10000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["work-map"]}
+{"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "m", "hub": "$hub", "model": "$mv", "ops": {"$contains": [{"insert": "$any"}]}}}, "within_ms": 10000, "label": "inserted"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["work-map"], "after": "inserted"}
 {"do": "send", "conn": "e", "json": {"id": 4, "method": "work/map/set", "params": {"view": "m", "selected": "agent:$a"}}}
 {"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "m", "hub": "$hub", "model": "$number"}}, "within_ms": 10000}
-{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"version": "$number"}}, "within_ms": 10000}
-{"do": "count_events", "conn": "e", "for_ms": 300}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"version": "$number"}}, "within_ms": 10000, "label": "selected"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "after": "selected"}
 {"do": "send", "conn": "e", "json": {"id": 5, "method": "work/map/set", "params": {"view": "m", "clear": true}}}
 {"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "m", "hub": "$hub", "model": "$number"}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"id": 5, "result": {"version": "$number"}}, "within_ms": 10000}

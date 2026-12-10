@@ -191,6 +191,20 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
         hooks.quiet_minutes = Some(Arc::new(move || {
             settings.current().loaded.values.jobs_quiet_minutes
         }));
+        // read at each run of the store's retention, so a change applies at the next run
+        let settings = f.settings.clone();
+        hooks.retention = Some(Arc::new(move || {
+            let r = settings.current().loaded.values.retention;
+            leidangr::runners::job::retention::Bounds {
+                ended_days: r.jobs_ended_days,
+                outbox_days: r.outbox_days,
+                req_days: r.req_days,
+                job_check_days: r.job_check_days,
+                disk_evictions_days: r.disk_evictions_days,
+                disk_evictions_rows: r.disk_evictions_rows,
+                graph_event_days: r.graph_event_days,
+            }
+        }));
         let settings = f.settings.clone();
         hooks.sizing = Some(Arc::new(move || {
             settings.current().loaded.values.jobs_sizing.clone()

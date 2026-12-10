@@ -13,7 +13,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 102, "method": "agents/send", "params": {"id": "$a", "text": "call:debug_read {\"what\": \"sessions\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 102, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do [ \"$(grep -c 'call: Unknown tool: debug_read' $STATE/hub/transcripts/$a.jsonl)\" -ge 1 ] && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "[ \"$(grep -c 'call: Unknown tool: debug_read' $STATE/hub/transcripts/$a.jsonl)\" -ge 1 ] || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "write_file", "path": "$ROOT/proj/.vscode/launch.json", "json": {"version": "0.2.0", "configurations": [{"type": "mock", "request": "launch", "name": "Mock", "program": "app"}]}}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "debug/trust", "params": {"root": "$ROOT/proj", "trusted": true}}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "result": true}}
@@ -22,15 +22,15 @@
 {"do": "expect", "conn": "e", "json": {"event": "debug-frame", "data": {"session": "$s", "line": 9, "top": true}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 104, "method": "agents/send", "params": {"id": "$a", "text": "call:debug_read {\"what\": \"sessions\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 104, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do [ \"$(grep -c 'call: {.*debug_session' $STATE/hub/transcripts/$a.jsonl)\" -ge 1 ] && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "[ \"$(grep -c 'call: {.*debug_session' $STATE/hub/transcripts/$a.jsonl)\" -ge 1 ] || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "send", "conn": "e", "json": {"id": 4, "method": "debug/control", "params": {"session": "$s", "op": "stop"}}}
 {"do": "expect", "conn": "e", "json": {"id": 4, "result": true}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "debug-ended", "data": {"session": "$s"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 106, "method": "agents/send", "params": {"id": "$a", "text": "call:debug_read {\"what\": \"sessions\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 106, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do [ \"$(grep -c 'call: {.*sessions' $STATE/hub/transcripts/$a.jsonl)\" -ge 2 ] && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "[ \"$(grep -c 'call: {.*sessions' $STATE/hub/transcripts/$a.jsonl)\" -ge 2 ] || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/proj"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:b", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 108, "method": "agents/send", "params": {"id": "$b", "text": "call:debug_read {\"what\": \"sessions\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 108, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do [ \"$(grep -c 'call: {.*sessions' $STATE/hub/transcripts/$b.jsonl)\" -ge 1 ] && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$b.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "[ \"$(grep -c 'call: {.*sessions' $STATE/hub/transcripts/$b.jsonl)\" -ge 1 ] || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$b.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}

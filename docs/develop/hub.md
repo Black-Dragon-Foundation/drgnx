@@ -1072,8 +1072,23 @@ in the same transaction as the change they record:
   ("Continue.", key `wheel:resumed`) goes first (a pause cancels the turn, so a lift alone would leave it idle), and
   another source's hold (the user's wheel, a Stop) still holds it; a job's card then resumes the job through
   `fallback::resume`, unless a scope above its run still holds it. `fallback::resume` skips every session a holder still holds.
-- **Retention:** the hub's housekeeping runs the daily prune (`norn::write::prune`): by age once a
-  day, and on every call the row cap.
+- **Retention:** every store that grows has a bound that is a setting (`retention.*`, `jobs.ended-days`;
+  `docs/guide/settings.md`, "Retention"). The hub's retention task (`ratatoskr::retention`) runs at its first look and
+  then once a day, and each store is pruned by its owner in one transaction with one INFO line:
+  - `work.db` (`norn::write::retention`, through the graph writer): `event` by age and by rows (a question, an answer and a
+    decision never; no event after what the `events` feed has read); `step_detail` and `step` of sessions with no open step
+    (a step that a `history_op` or `undone_by` names stays); `spend` older than its days is summed into `spend_day` (schema
+    21, one row for each day, job, task, agent, provider and model; a day that has a row is added to) and removed; the
+    budget readers add `spend_day` to `spend`, so no sum and no count of requests changes; `message` older than
+    its days that is not `queued` or `sending` is appended to `<state>/hub/archive/messages-YYYY-MM.jsonl` first.
+  - `runtime.db`: `outbox` (acknowledged and lost rows; a pending one never) and `req` (`vitni::retention`).
+  - `jobs.db`: the queue's owner runs `leidangr::runners::job::retention` at its first tick and each day: ended jobs,
+    `outbox`, `req`, ended `job_check` rows (never an open one, nor one whose end is still to be told),
+    `disk_evictions` by age and rows, and `graph_event` (the state before the cut is written back).
+  - `streams.db`: `outbox` and `req` (`spor::Store::retain`) on the streams owner thread.
+
+  The old `write::prune` (30 days, 100,000 rows) stays for its parity test only. The highest event id removed is kept in
+  `kv.event-floor`: `events/since` answers `resync: true` to a cursor below it (the client reads the log again).
 
 Subscribers get them as `events` (`:since ID :last ID :events [{id, at, agent, job, task, kind, summary, data}…]`,
 `data` a JSON object parsed from the store's column, absent when there is none). Event ids are never reused
@@ -1700,7 +1715,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `embed/serve-token` | user | `{}` | `{token: string}` | yes |
 | `env/set` | user | `{env: [{name: EnvName, value: string}]}` | `{applied?: [string]}` | no |
 | `events/add` | user | `{agent?: AgentName, best_effort?: boolean, data?: JsonObject, job?: Id, kind: "start" \| "stop" \| "claim" \| "release" \| "status" \| "decision" \| "edit" \| "test" \| "question" \| "answer" \| "review" \| "message" \| "card" \| "accept" \| "revert" \| "comment" \| "job", summary?: Text, task?: TaskRef}` | `{id?: natnum}` | yes |
-| `events/since` | user | `{limit?: natnum, since?: natnum}` | `{events?: [EventRow], last: natnum, since: natnum}` | no |
+| `events/since` | user | `{limit?: natnum, since?: natnum}` | `{events?: [EventRow], last: natnum, resync?: boolean, since: natnum}` | no |
 | `exec/bump` | user | `{id: Id}` | `ExecRow` | yes |
 | `exec/get` | user | `{id: Id}` | `ExecRow` | no |
 | `exec/list` | user | `{running?: boolean, session?: Id}` | `{jobs?: [ExecRow]}` | no |

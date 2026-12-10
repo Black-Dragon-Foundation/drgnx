@@ -126,6 +126,46 @@ pub(crate) fn delete_oldest(tx: &WTx<'_>, count: i64) -> Result<usize, urdr::Sql
     )
 }
 
+/// The events older than BEFORE with an id up to FLOOR removed, questions, answers and decisions apart (retention): how
+/// many, and the highest id removed.
+pub(crate) fn prune_older(
+    tx: &WTx<'_>,
+    before: f64,
+    floor: i64,
+) -> Result<(usize, Option<i64>), CoordError> {
+    let top: Option<i64> = tx.sql().query_row(
+        "select max(id) from event where at < ?1 and id <= ?2 and kind not in ('question', 'answer', 'decision')",
+        (before, floor),
+        |r| r.get(0),
+    )?;
+    let gone = tx.sql().execute(
+        "delete from event where at < ?1 and id <= ?2 and kind not in ('question', 'answer', 'decision')",
+        (before, floor),
+    )?;
+    Ok((gone, top))
+}
+
+/// The oldest COUNT events with an id up to FLOOR removed, questions, answers and decisions apart (retention): how many,
+/// and the highest id removed.
+pub(crate) fn prune_oldest(
+    tx: &WTx<'_>,
+    count: i64,
+    floor: i64,
+) -> Result<(usize, Option<i64>), CoordError> {
+    let top: Option<i64> = tx.sql().query_row(
+        "select max(id) from (select id from event where id <= ?1 \
+         and kind not in ('question', 'answer', 'decision') order by id limit ?2)",
+        (floor, count),
+        |r| r.get(0),
+    )?;
+    let gone = tx.sql().execute(
+        "delete from event where id in (select id from event where id <= ?1 \
+         and kind not in ('question', 'answer', 'decision') order by id limit ?2)",
+        (floor, count),
+    )?;
+    Ok((gone, top))
+}
+
 /// Insert one event inside the caller's transaction: its id (`drgnx-coord--event`).  The row carries the tx that
 /// wrote it.  Public so the parity test replays it.
 pub fn event(tx: &mut WTx<'_>, e: Event) -> Result<i64, CoordError> {

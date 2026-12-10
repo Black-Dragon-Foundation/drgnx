@@ -140,6 +140,15 @@ pub fn prune(c: &Connection, store: &str, before: u64) -> Result<usize> {
     )?)
 }
 
+/// [`prune`] for every store of the file: the acknowledged and lost effects older than BEFORE go, whoever's they are; a
+/// pending one never goes. How many went.
+pub fn prune_all(c: &Connection, before: u64) -> Result<usize> {
+    Ok(c.execute(
+        "delete from outbox where state != 'pending' and at < ?1",
+        [before as i64],
+    )?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +212,36 @@ mod tests {
             "a pending one is never pruned"
         );
         assert_eq!(pending(&c, "jobs").unwrap()[0].id, b);
+    }
+
+    // [D] pure (hub supervisor design, S4): the retention of every store of the file drops the old acknowledged and lost
+    // effects, never a pending one, and never one newer than the cut
+    #[test]
+    fn outbox_retention_keeps_pending_rows() {
+        let c = conn();
+        let acked = put(&c, "jobs", "a", "{}", Delivery::AtLeastOnce, 10).unwrap();
+        ack(&c, acked).unwrap();
+        let lost = put(&c, "jobs", "l", "{}", Delivery::AtMostOnce, 10).unwrap();
+        assert_eq!(on_start(&c, "jobs").unwrap().lost.len(), 1);
+        let pending_old = put(&c, "jobs", "p", "{}", Delivery::AtLeastOnce, 10).unwrap();
+        let recent = put(&c, "jobs", "n", "{}", Delivery::AtLeastOnce, 500).unwrap();
+        ack(&c, recent).unwrap();
+        let other = put(&c, "other", "o", "{}", Delivery::AtLeastOnce, 10).unwrap();
+        ack(&c, other).unwrap();
+        assert_eq!(
+            prune_all(&c, 100).unwrap(),
+            3,
+            "acked, lost and another store's"
+        );
+        let mut left: Vec<i64> = c
+            .prepare("select effect_id from outbox order by effect_id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        left.sort_unstable();
+        assert_eq!(left, vec![pending_old, recent]);
+        assert_ne!(acked, lost);
     }
 }

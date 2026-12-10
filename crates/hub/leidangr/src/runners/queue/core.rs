@@ -60,8 +60,10 @@ pub(crate) struct Core {
     pub(super) outbox: Vec<Outcome>,
     /// The reader of `jobs.sizing` ([`Queue::read_sizing`]), asked at every sizing; none: the defaults.
     pub(super) sizing: Option<SizingRead>,
-    /// When the store last dropped its old ended jobs ([`ENDED_KEPT_S`]).
+    /// When the store's retention last ran ([`jb::retention`]); 0 until the first tick, which runs it.
     pub(super) store_pruned: u64,
+    /// The reader of the `retention.*` bounds ([`Queue::read_retention`]), asked at each run; none: the defaults.
+    pub(super) retention: Option<RetentionRead>,
     /// The store's writer stalls now ([`jb::Behind::stalled`]): the stall was reported once, for this episode.
     pub(super) writer_stalled: bool,
     /// The reader of `jobs.wait-limit` ([`Queue::read_wait_limit`]), asked at every transition; none: the default.
@@ -131,10 +133,9 @@ pub(crate) struct Core {
     pub(super) checks: super::checks::Checks,
     /// What the announcements said last of each waiting job ([`super::waits::Said`]); its waits are the store's.
     pub(super) said: super::waits::Said,
-    /// The resource graph at the last look, and when its events were last pruned ([`super::graph`]). The events are the
-    /// store's: a past time is replayed from `graph_event` when asked, never held here.
+    /// The resource graph at the last look ([`super::graph`]). The events are the store's: a past time is replayed from
+    /// `graph_event` when asked, never held here.
     pub(super) graph: super::graph::Graph,
-    pub(super) graph_pruned: u64,
     /// The disk items each machine holds as last read, and when.
     pub(super) graph_stored: Vec<(String, String)>,
     pub(super) graph_disk_at: u64,
@@ -202,6 +203,7 @@ impl Core {
             outbox: vec![],
             sizing: None,
             store_pruned: 0,
+            retention: None,
             writer_stalled: false,
             wait_limit: None,
             quiet_minutes: None,
@@ -238,7 +240,6 @@ impl Core {
             checks: Default::default(),
             said: Default::default(),
             graph: Default::default(),
-            graph_pruned: 0,
             graph_stored: vec![],
             graph_disk_at: 0,
             stops: vec![],

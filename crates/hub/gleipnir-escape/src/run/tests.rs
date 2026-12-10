@@ -454,6 +454,7 @@ fn spec_defaults_and_the_probe_dir() {
     assert!(spec.get("run").is_none() && spec.get("sockets").is_none());
     // The spec the harness builds is one gleipnir parses.
     serde_json::from_value::<gleipnir::Spec>(spec).unwrap();
+    fx.end();
 }).unwrap();
 }
 
@@ -491,6 +492,7 @@ fn a_web_rows_relay_goes_to_the_web_proxy() {
     );
     let e = setup(b, &mut fx, &bad, true).err().unwrap().to_string();
     assert!(e.contains("plain IPv4"), "{e}");
+    fx.end();
 }).unwrap();
 }
 
@@ -695,6 +697,7 @@ fn macos_row_specs_validate_and_make_a_profile() {
                     "the proxy port is listed"
                 );
             }
+            fx.end();
         }
     })
     .unwrap();
@@ -799,6 +802,7 @@ fn browser_row_specs_validate_for_the_full_tier() {
                 .unwrap_or_else(|e| panic!("{}: {e}", r.row));
             assert_eq!(valid.spec().layers.landlock_min_abi, 9, "{}", r.row);
             assert!(valid.spec().sockets.contains(&run("cdp.sock")), "{}", r.row);
+            fx.end();
         }
     })
     .unwrap();
@@ -837,6 +841,7 @@ fn browser_layer_argv_puts_the_probes_in_the_browser_or_the_agent() {
         let (b, a) = browser_layer_argv(b2, &fx, probe, probes, true).unwrap();
         assert_eq!(b.len(), 3);
         assert_eq!(&a[5..], ["fds", "--and", "fds"]);
+        fx.end();
     })
     .unwrap();
 }

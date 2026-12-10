@@ -11,7 +11,7 @@
 {"do": "expect_exit", "hub": "h", "code": 9, "within_ms": 30000}
 {"do": "start", "hub": "h2", "same_root_as": "h", "env": {"DRGNX_TEST_PLAIN_JOBS": "1"}}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "within_ms": 30000}
-{"do": "connect", "conn": "q", "hub": "h2"}
-{"do": "expect_silent", "conn": "q", "for_ms": 5000}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "poll", "conn": "c2", "json": {"id": 1, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 1, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from wake", "rows": [[0]], "within_ms": 10000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "count": 1, "at_most": 1}
-{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from wake", "rows": [[0]]}

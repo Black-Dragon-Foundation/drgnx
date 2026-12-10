@@ -7,6 +7,8 @@ use runstav::methods::hub::{EventRow, EventsPage};
 use serde_json::Value;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use tokio::sync::{mpsc, oneshot};
 
 /// `events/since` without a `limit`.
@@ -20,6 +22,8 @@ type Job = Box<dyn FnOnce(Option<&urdr::Connection>) + Send>;
 #[derive(Clone)]
 pub struct WorkDb {
     tx: mpsc::Sender<Job>,
+    /// The id the `events` feed has read up to (`-1`: it has not started): the retention keeps every event after it.
+    fed: Arc<AtomicI64>,
 }
 
 impl WorkDb {
@@ -52,7 +56,22 @@ impl WorkDb {
                 job(conn.as_ref());
             }
         })?;
-        Ok(WorkDb { tx })
+        Ok(WorkDb {
+            tx,
+            fed: Arc::new(AtomicI64::new(-1)),
+        })
+    }
+
+    /// The `events` feed has read up to event ID.
+    pub fn set_fed(&self, id: u64) {
+        self.fed
+            .store(i64::try_from(id).unwrap_or(i64::MAX), Ordering::SeqCst);
+    }
+
+    /// The id the `events` feed has read up to, the oldest cursor that is live: none until the feed has started. The
+    /// retention never removes an event after it.
+    pub fn oldest_cursor(&self) -> Option<i64> {
+        Some(self.fed.load(Ordering::SeqCst)).filter(|n| *n >= 0)
     }
 
     async fn run<R: Send + 'static>(
@@ -129,11 +148,13 @@ impl WorkDb {
             Some(n) if n > 0 => n.min(EVENTS_MAX),
             _ => EVENTS_DEFAULT,
         };
-        let events = self
+        let (events, floor) = self
             .run(move |c| match c {
-                None => Ok(vec![]),
+                None => Ok((vec![], 0)),
                 Some(c) => {
-                    event_rows(c, since, limit).map_err(|e| villa::Error::invalid(e.to_string()))
+                    let rows = event_rows(c, since, limit)
+                        .map_err(|e| villa::Error::invalid(e.to_string()))?;
+                    Ok((rows, event_floor(c)))
                 }
             })
             .await?;
@@ -141,8 +162,20 @@ impl WorkDb {
             since,
             last: events.last().map_or(since, |e| e.id),
             events,
+            // the retention removed events after this cursor: it reads the log again
+            resync: (since > 0 && since < floor).then_some(true),
         })
     }
+}
+
+/// The highest event id the retention removed (`kv.event-floor`); 0 when none, or when there is no `kv` table.
+fn event_floor(c: &urdr::Connection) -> u64 {
+    c.query_row("select value from kv where key = 'event-floor'", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+    .and_then(|s| s.trim().parse().ok())
+    .unwrap_or(0)
 }
 
 /// The rows of `event` after SINCE.  Each column is cast in SQL, so a value stored with another type (an `at` that
@@ -242,6 +275,36 @@ mod tests {
                 .unwrap();
             eitri::rename_file_async(&next, &path).await.unwrap();
             assert_eq!(w.last_event_id().await.unwrap(), 2);
+        })
+    }
+
+    // hub supervisor design S4: the retention keeps the highest id it removed in `kv.event-floor`; a cursor below it is told
+    // to read again, one at or above it is not; the feed's cursor is the oldest live one
+    #[test]
+    fn a_cursor_below_the_cut_gets_a_resync() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let path = db(
+                dir.path(),
+                "create table kv (key text primary key, value text);
+                 insert into kv values ('event-floor', '5');
+                 create table event (id integer primary key autoincrement, at real, agent text, job text, task text, \
+                 kind text, summary text, data text);
+                 insert into event(id, at, kind) values (6, 1, 'a'), (7, 2, 'b');",
+            );
+            let w = WorkDb::spawn(path).unwrap();
+            let below = serde_json::to_value(w.events_since(Some(2), None).await.unwrap()).unwrap();
+            assert_eq!(below["resync"], json!(true));
+            let at = serde_json::to_value(w.events_since(Some(5), None).await.unwrap()).unwrap();
+            assert!(
+                at.get("resync").is_none(),
+                "a cursor at the floor reads what is left"
+            );
+            let m = runstav::registry::find("events/since").unwrap();
+            assert_eq!((m.check_result)(&below).unwrap(), below);
+            assert_eq!(w.oldest_cursor(), None, "the feed has not started");
+            w.set_fed(7);
+            assert_eq!(w.oldest_cursor(), Some(7));
         })
     }
 

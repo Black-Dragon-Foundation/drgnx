@@ -26,6 +26,8 @@ pub struct Rules {
     pub methods: BTreeMap<String, (String, String)>,
     pub types: BTreeMap<String, (String, String)>,
     pub scan: BTreeMap<String, String>,
+    /// The APIs that open a resource (`[concurrency.opens]`, for `no-lazy-open`).
+    pub opens: Vec<String>,
     pub ui: bool,
     pub reactive: bool,
 }
@@ -432,6 +434,96 @@ impl<'ast> Visit<'ast> for WaitsInDrop {
 /// The calls that start a runtime on the calling thread and run a future to its end there (`no-runtime-under-token`).
 const RUNTIME_STARTS: &[&str] = &["block_on", "block_on_current", "block_on_paused"];
 
+/// Whether a call written as FULL (through the file's `use`s) is the API PATTERN names (`[concurrency.opens]`): the
+/// segments agree from the end, and the last one of the pattern may end in `*`. A path with no crate in front of it
+/// (`Store::spawn` inside its own crate) is a tail of the pattern.
+fn names_open(pattern: &str, full: &[String]) -> bool {
+    let pat: Vec<&str> = pattern.split("::").collect();
+    let agrees = |f: &[String], p: &[&str]| {
+        f.len() == p.len()
+            && f.iter().zip(p).enumerate().all(|(i, (a, b))| {
+                if i + 1 == p.len()
+                    && let Some(stem) = b.strip_suffix('*')
+                {
+                    a.starts_with(stem)
+                } else {
+                    a == b
+                }
+            })
+    };
+    if full.len() >= pat.len() {
+        agrees(&full[full.len() - pat.len()..], &pat)
+    } else {
+        full.len() >= 2 && agrees(full, &pat[pat.len() - full.len()..])
+    }
+}
+
+/// The opens in a lazy initializer's body (`no-lazy-open`): a call of an API of `[concurrency.opens]`.
+struct OpensIn<'a> {
+    aliases: &'a Aliases,
+    opens: &'a [String],
+    found: Vec<(Span, String)>,
+}
+
+impl<'ast> Visit<'ast> for OpensIn<'_> {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(p) = &*c.func {
+            for full in self.aliases.resolve(&segments(&p.path)) {
+                if self.opens.iter().any(|o| names_open(o, &full)) {
+                    self.found.push((p.path.span(), full.join("::")));
+                    break;
+                }
+            }
+        }
+        visit::visit_expr_call(self, c);
+    }
+}
+
+/// The calls of a `Drop` body that make a token or block (`no-token-in-drop`): `saman::entry`, a runtime start,
+/// `Blocking::new` and `Blocking::test`, `JoinHandle::join`. `saman::unwinding` is the one form a drop may call.
+struct TokenInDrop<'a> {
+    aliases: &'a Aliases,
+    found: Vec<(Span, String)>,
+}
+
+impl TokenInDrop<'_> {
+    /// The name FULL is written under, when it makes a token or blocks.
+    fn names(full: &[String]) -> bool {
+        let last = full.last().map(String::as_str).unwrap_or_default();
+        let before = full
+            .len()
+            .checked_sub(2)
+            .and_then(|i| full.get(i))
+            .map(String::as_str);
+        (last == "entry" && before == Some("saman"))
+            || RUNTIME_STARTS.contains(&last)
+            || (before == Some("Blocking") && matches!(last, "new" | "test"))
+            || (before == Some("JoinHandle") && last == "join")
+    }
+}
+
+impl<'ast> Visit<'ast> for TokenInDrop<'_> {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(p) = &*c.func
+            && let Some(full) = self
+                .aliases
+                .resolve(&segments(&p.path))
+                .into_iter()
+                .find(|f| Self::names(f))
+        {
+            self.found.push((p.path.span(), full.join("::")));
+        }
+        visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if m.method == "block_on" {
+            self.found.push((m.method.span(), ".block_on(..)".into()));
+        }
+        visit::visit_expr_method_call(self, m);
+    }
+}
+
 /// Whether SIG takes the blocking token: a parameter whose type is `Blocking` (`&saman::Blocking`, `&Blocking`).
 fn takes_token(sig: &syn::Signature) -> bool {
     sig.inputs.iter().any(|a| {
@@ -591,6 +683,51 @@ impl Scanner<'_> {
 
     fn rule(&self, rule: &str) -> Option<String> {
         self.rules.scan.get(rule).cloned()
+    }
+
+    /// `no-lazy-open`: INIT, the closure a lazy cell runs on its first use, opens something: the owner opens at its
+    /// start, before it serves.
+    fn check_lazy_init(&mut self, how: &str, init: &Expr) {
+        let Some(id) = self.rule("no-lazy-open") else {
+            return;
+        };
+        if !matches!(init, Expr::Closure(_)) {
+            return;
+        }
+        let mut found = OpensIn {
+            aliases: self.aliases,
+            opens: &self.rules.opens,
+            found: Vec::new(),
+        };
+        found.visit_expr(init);
+        for (span, what) in found.found {
+            self.hit(
+                span,
+                &id,
+                "no-lazy-open",
+                format!(
+                    "`{what}` opens a resource in the closure of `{how}`: its latency and failure land in the first request, \
+                     and two first users race. The owner opens at its start, before it serves"
+                ),
+            );
+        }
+    }
+
+    /// `LazyLock::new(|| ..)` and its kin.
+    fn check_lazy_call(&mut self, c: &syn::ExprCall) {
+        let Expr::Path(p) = &*c.func else {
+            return;
+        };
+        let segs = segments(&p.path);
+        let [.., ty, new] = segs.as_slice() else {
+            return;
+        };
+        if new == "new"
+            && matches!(ty.as_str(), "LazyLock" | "Lazy" | "LazyCell")
+            && let Some(init) = c.args.first()
+        {
+            self.check_lazy_init(&format!("{ty}::new"), init);
+        }
     }
 
     /// `no-runtime-under-token`: NAME, a call that starts a runtime on this thread, in a function that takes the token.
@@ -1052,6 +1189,31 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 );
             }
         }
+        if let Some((_, path, _)) = &i.trait_
+            && path.segments.last().is_some_and(|s| s.ident == "Drop")
+            && let Some(id) = self.rule("no-token-in-drop")
+        {
+            let mut found = TokenInDrop {
+                aliases: self.aliases,
+                found: Vec::new(),
+            };
+            for item in &i.items {
+                if let syn::ImplItem::Fn(f) = item {
+                    found.visit_block(&f.block);
+                }
+            }
+            for (span, what) in found.found {
+                self.hit(
+                    span,
+                    &id,
+                    "no-token-in-drop",
+                    format!(
+                        "`{what}` in a `Drop` makes a token or blocks: the guard has an explicit `end` that takes the token, \
+                         and its drop reports an unended guard; `saman::unwinding` is the one form a drop may call"
+                    ),
+                );
+            }
+        }
         visit::visit_item_impl(self, i);
     }
 
@@ -1061,6 +1223,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         {
             self.check_runtime_start(last.ident.span(), &last.ident.to_string());
         }
+        self.check_lazy_call(c);
         if let Expr::Path(p) = &*c.func
             && let Some(id) = self.rule("no-colour-literal")
         {
@@ -1091,6 +1254,11 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         self.check_sink(&m.method.to_string(), &m.args);
+        if (m.method == "get_or_init" || m.method == "get_or_try_init")
+            && let Some(init) = m.args.first()
+        {
+            self.check_lazy_init(&m.method.to_string(), init);
+        }
         if m.method == "block_on" {
             self.check_runtime_start(m.method.span(), "block_on");
         }

@@ -124,7 +124,8 @@ fn run_with<R: Read + Send + 'static>(
     }
     beat.busy(3);
     s.cleanup(b2);
-    loop {
+    // the loop's every exit is a return of the closure: the serve then ends, and the jobs it paused go on
+    let rc = (|| loop {
         beat.idle();
         let got = saman::recv_timeout(b2, &rx, TICK);
         beat.busy(match &got {
@@ -164,7 +165,9 @@ fn run_with<R: Read + Send + 'static>(
         if s.tick(b2) == Next::Stop {
             return 0;
         }
-    }
+    })();
+    s.end(b2);
+    rc
 }
 
 #[cfg(test)]

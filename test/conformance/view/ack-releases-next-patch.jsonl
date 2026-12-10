@@ -13,9 +13,9 @@
 {"do": "send", "conn": "e", "json": {"id": 5, "method": "__test_view_rows", "params": {"view": "demo", "ack": true, "rows": [{"key": "1", "text": "one"}, {"key": "2", "text": "two"}, {"key": "3", "text": "three"}]}}}
 {"do": "expect", "conn": "e", "json": {"id": 5, "result": true}}
 {"do": "send", "conn": "e", "json": {"id": 6, "method": "view/ack", "params": {"view": "demo", "class": "gui-1", "version": 0}}}
-{"do": "expect", "conn": "e", "json": {"id": 6, "result": true}}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["view-patch"]}
+{"do": "expect", "conn": "e", "json": {"id": 6, "result": true}, "label": "other-ack"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["view-patch"], "after": "other-ack"}
 {"do": "send", "conn": "e", "json": {"id": 7, "method": "view/ack", "params": {"view": "demo", "class": "gui-1", "version": 1}}}
 {"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"base": 1, "version": 2, "ops": [{"insert": {"after": "1", "rows": [{"key": "2", "text": "two"}, {"key": "3", "text": "three"}]}}]}}, "within_ms": 10000}
-{"do": "expect", "conn": "e", "json": {"id": 7, "result": true}}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["view-patch"]}
+{"do": "expect", "conn": "e", "json": {"id": 7, "result": true}, "label": "released"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["view-patch"], "after": "released"}

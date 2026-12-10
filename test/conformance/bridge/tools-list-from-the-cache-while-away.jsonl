@@ -14,7 +14,7 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": "$capture:tools"}}}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0}
-{"do": "expect_silent", "conn": "b", "for_ms": 300}
+{"do": "file", "path": "$ROOT/spawn-conn-b.err", "contains": "the drgnx hub went away", "within_ms": 10000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}}
 {"do": "expect_next", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"tools": "$tools"}}, "within_ms": 1000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "ping"}}

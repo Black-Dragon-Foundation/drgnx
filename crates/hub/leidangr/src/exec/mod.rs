@@ -354,6 +354,9 @@ pub struct Hooks {
     /// `jobs.quiet-minutes` as the settings say now, read at each look at a running job's quiet mark; none: the default
     /// (10).
     pub quiet_minutes: Option<queue::QuietRead>,
+    /// The job store's retention bounds (`retention.*`, `jobs.ended-days`) as the settings say now, read at each run;
+    /// none: the start values.
+    pub retention: Option<queue::RetentionRead>,
     /// `jobs.sizing` as the settings say now, read at each sizing; none: the defaults.
     pub sizing: Option<queue::SizingRead>,
     /// The OS's word that a file grew ([`LogWatcher`]): a plain local job's log is written by its process, so the feed
@@ -457,6 +460,7 @@ impl Default for Hooks {
             history: None,
             wait_limit: None,
             quiet_minutes: None,
+            retention: None,
             sizing: None,
             log_watch: None,
             bundles: None,
@@ -1076,6 +1080,9 @@ impl Runner {
             }
             if let Some(read) = hooks.quiet_minutes.clone() {
                 queue.read_quiet_minutes(read);
+            }
+            if let Some(read) = hooks.retention.clone() {
+                queue.read_retention(read);
             }
             if let Some(read) = hooks.sizing.clone() {
                 queue.read_sizing(read);

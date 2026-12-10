@@ -148,6 +148,7 @@ pub use spegill as recording;
 pub use stjorn::plugins;
 pub use stofn::peer;
 pub mod records;
+pub mod retention;
 pub mod runner;
 pub use kvedja::runner_cli;
 pub mod runners;

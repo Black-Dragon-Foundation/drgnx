@@ -13,5 +13,5 @@
 {"do": "expect", "conn": "e", "json": {"event": "view-model", "data": {"view": "m", "hub": "$hub", "base": 1, "version": 2, "reset": true, "model": "$first"}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"id": 3, "result": true}}
 {"do": "send", "conn": "e", "json": {"id": 4, "method": "view/resync", "params": {"view": "nothing-here", "model": true}}}
-{"do": "expect", "conn": "e", "json": {"id": 4, "result": false}}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["view-model"]}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": false}, "label": "refused"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["view-model"], "after": "refused"}

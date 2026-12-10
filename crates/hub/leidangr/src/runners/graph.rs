@@ -11,9 +11,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How long the events are kept, seconds.
-pub const KEEP_S: u64 = 14 * 24 * 3600;
-
 /// What a node stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
@@ -526,11 +523,11 @@ pub fn at_db(c: &urdr::Connection, at: u64, max_rows: Option<u64>) -> Result<Gra
     Ok(g)
 }
 
-/// Drops the events older than [`KEEP_S`] before NOW, and returns how many went. What was true just before the cut is
-/// written back as `add`s one second before it, so a replay from the oldest event kept is still right (the next prune
-/// drops and writes them again).
-pub fn prune(c: &urdr::Connection, now: u64) -> Result<usize, urdr::Error> {
-    let cut = now.saturating_sub(KEEP_S);
+/// Drops the events older than DAYS (`retention.graph-event-days`) before NOW, and returns how many went. What was true
+/// just before the cut is written back as `add`s one second before it, so a replay from the oldest event kept is still
+/// right (the next prune drops and writes them again).
+pub fn prune(c: &urdr::Connection, now: u64, days: u64) -> Result<usize, urdr::Error> {
+    let cut = now.saturating_sub(days.saturating_mul(24 * 3600));
     if cut == 0 {
         return Ok(0);
     }
@@ -736,12 +733,12 @@ mod tests {
             save(&c, &events).unwrap();
             assert_eq!(rows(&c), events.len() as i64);
             let now = 16 * day;
-            let dropped = prune(&c, now).unwrap();
+            let dropped = prune(&c, now, 14).unwrap();
             assert_eq!(dropped, events.iter().filter(|e| e.at == day).count());
             let oldest: i64 = c
                 .query_row("select min(at) from graph_event", [], |r| r.get(0))
                 .unwrap();
-            assert!(oldest as u64 >= now - KEEP_S - 1, "{oldest}");
+            assert!(oldest as u64 >= now - 14 * day - 1, "{oldest}");
             // the running job's edges were true at the cut and stay true: the replay still has them
             let later = at_db(&c, 18 * day, None).unwrap();
             assert!(

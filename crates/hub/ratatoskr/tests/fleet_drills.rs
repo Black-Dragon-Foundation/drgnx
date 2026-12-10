@@ -1345,9 +1345,7 @@ mod drill {
             if self.ended {
                 return;
             }
-            if std::thread::panicking() {
-                annall::done(saman::entry(Self::clean), "the other hub's cleanup");
-            } else {
+            if saman::unwinding(Self::clean).is_none() {
                 panic!("OtherHubGoes dropped without its end");
             }
         }
@@ -1562,9 +1560,7 @@ mod drill {
             if self.ended {
                 return;
             }
-            if std::thread::panicking() {
-                annall::done(saman::entry(Self::put_back), "linger put back");
-            } else {
+            if saman::unwinding(Self::put_back).is_none() {
                 panic!("LingerBack dropped without its end");
             }
         }

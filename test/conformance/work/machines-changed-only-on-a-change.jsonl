@@ -5,5 +5,5 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"cursors": "$any"}}}
 {"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "machines"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "__test_advance", "params": {"ms": 2500}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "count_events", "conn": "c", "for_ms": 300, "none": ["bus/change", "bus/resync"]}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000, "label": "swept"}
+{"do": "count_events", "conn": "c", "for_ms": 300, "none": ["bus/change", "bus/resync"], "after": "swept"}

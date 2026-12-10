@@ -16,4 +16,17 @@ pub fn owned_runtime(_b: &saman::Blocking) -> u8 {
     saman::block_on_current(async { 1 })
 }
 
+pub struct Ends;
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _n = saman::entry(|_| 1);
+    }
+}
+
+pub fn owned_lazy() -> &'static u8 {
+    static S: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    S.get_or_init(|| urdr::open_readonly("a").unwrap())
+}
+
 bod::command! { id: "o", title: "O", doc: "", args: x, exposure: y, handler: z }

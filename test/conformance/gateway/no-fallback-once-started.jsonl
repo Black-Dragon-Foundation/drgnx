@@ -16,7 +16,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
 {"do": "http", "conn": "g", "to": "tcp:127.0.0.1:$gw", "method": "POST", "path": "/v1/messages", "headers": {"Host": "127.0.0.1:$gw", "Authorization": "Bearer $tok", "content-type": "application/json"}, "body": "{\"model\": \"m\", \"max_tokens\": 8, \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}", "read": {"bytes": 9}}
 {"do": "expect_http", "conn": "g", "status": 200, "body_contains": "data: a"}
-{"do": "expect", "conn": "c", "json": {"event": "request", "data": {"agent": "a1", "provider": "a", "status": 200}}}
-{"do": "expect_silent", "conn": "c", "for_ms": 300}
-{"do": "sql_expect", "sql": "select provider from spend", "rows": [["a"]]}
+{"do": "expect", "conn": "c", "json": {"event": "request", "data": {"agent": "a1", "provider": "a", "status": 200}}, "label": "a-answered"}
+{"do": "expect_silent", "conn": "c", "for_ms": 300, "after": "a-answered"}
+{"do": "sql_expect", "sql": "select provider from spend", "rows": [["a"]], "within_ms": 10000}
 {"do": "file", "path": "$ROOT/b.log", "lacks": "request"}

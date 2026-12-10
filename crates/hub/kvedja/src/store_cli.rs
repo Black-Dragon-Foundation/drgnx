@@ -376,7 +376,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(n, 0);
-            assert_eq!(schema, norn::schema::CHAIN.base.to_string());
+            assert_eq!(schema, norn::schema::SCHEMA.to_string());
             assert!(rebuilt.contains("\"from\":19"), "{rebuilt}");
         })
         .unwrap();

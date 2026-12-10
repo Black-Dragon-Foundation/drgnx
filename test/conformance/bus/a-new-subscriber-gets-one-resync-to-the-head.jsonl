@@ -4,5 +4,5 @@
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "records", "instance_id": "", "version": 0}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"cursors": [{"store": "records", "instance_id": "", "version": 0}]}}}
-{"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "records", "reason": "instance_changed", "head": {"store": "records", "instance_id": "$capture:instance", "version": "$number"}}}, "within_ms": 10000}
-{"do": "count_events", "conn": "c", "for_ms": 300, "none": ["bus/change", "bus/resync"]}
+{"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "records", "reason": "instance_changed", "head": {"store": "records", "instance_id": "$capture:instance", "version": "$number"}}}, "within_ms": 10000, "label": "resynced"}
+{"do": "count_events", "conn": "c", "for_ms": 300, "none": ["bus/change", "bus/resync"], "after": "resynced"}

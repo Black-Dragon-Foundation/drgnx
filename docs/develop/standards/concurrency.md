@@ -152,6 +152,24 @@ async task has none:
   and `wait_blocking` waits for a thread that ends by itself. The scanner rule `concurrency/join-in-drop` refuses a
   zero-argument `.join()` or a `.blocking_send(..)` in the body of an `impl Drop`: a type with a thread gives an explicit
   `end` and a `Drop` that only reports.
+- **No token made in a drop** (`concurrency/no-token-in-drop`, enforced outside saman). The body of an `impl Drop`
+  never calls `saman::entry`, `Blocking::new` or `Blocking::test`, a `block_on` (`block_on`, `block_on_current`,
+  `block_on_paused`, as a function or a method) or `JoinHandle::join`: a drop runs on any thread, a runtime worker
+  included, and its blocking step is a stall (a session's network once removed a socket file in its drop). A guard that
+  holds a resource has an explicit end that takes the token (`fn end(self, b: &saman::Blocking)`, or an async one), and
+  its drop reports a guard that was not ended. `saman::unwinding(|b| …) -> Option<T>` is the one form a drop may call:
+  it runs F with a token only while the thread unwinds from a panic (`std::thread::panicking()`), else it gives `None`.
+  So a guard cleans up after a failed test or row, and a normal drop that finds the guard unended panics
+  (`if saman::unwinding(Self::clean).is_none() { panic!("… dropped without its end") }`). The rule reads the
+  `impl Drop` item and the call paths through the file's `use` aliases; it has no list of sites.
+- **No lazy open** (`concurrency/no-lazy-open`, enforced outside saman). The closure of a `get_or_init`,
+  `get_or_try_init`, `LazyLock::new`, `LazyCell::new` or `Lazy::new` opens nothing named in `[concurrency.opens]` of
+  `standards.toml` (a store, a file, a socket, a child: `urdr::open_store`, `urdr::open_readonly`, `urdr::Store::spawn`,
+  `rusqlite::Connection::open*`, `eitri::open_*` and `create_*`, `stofn::bind_socket*`, `draugr::spawn*`). An open on
+  the first request's path puts its latency and its failure into that request, and two first users race. The owner
+  opens at its start, before it serves (as `Writer::spawn` waits for its ready signal): a resource that may be absent is
+  an `Option` that the owner's start fills, or the owner's `Open` message, sent once at start. The table names APIs
+  (the last segment may end in `*`), never call sites; a lazy cell of a pure value (a regex, a table) is fine.
 - **Beats** (`saman::beat`): a loop that must never stall (the hub's accept loop, the control thread, the runners queue's
   owner, the runtime's canary tasks) owns a `Beat`: atomics only (idle, busy or dead; a label; a progress counter; the
   time of the last change). The loop sets it busy with a label before work and idle after, and bumps the counter. The

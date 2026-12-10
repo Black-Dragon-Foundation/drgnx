@@ -22,6 +22,8 @@ pub const SCAN_RULES: &[&str] = &[
     "no-blocking-recv-on-ui",
     "no-runtime-under-token",
     "join-in-drop",
+    "no-token-in-drop",
+    "no-lazy-open",
     "secret-has-redact",
     "no-hand-luau-binding",
     "no-raw-key-event",
@@ -63,6 +65,25 @@ pub struct Table {
     pub store: Vec<Store>,
     #[serde(default)]
     pub raw_graph: RawGraph,
+    /// The concurrency standard's tables.
+    #[serde(default)]
+    pub concurrency: Concurrency,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Concurrency {
+    #[serde(default)]
+    pub opens: Opens,
+}
+
+/// The calls that open a resource (`no-lazy-open`): APIs, never call sites.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opens {
+    /// Paths as a call is written (`urdr::open_store`); the last segment may end in `*` (`eitri::open_*`).
+    #[serde(default)]
+    pub apis: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

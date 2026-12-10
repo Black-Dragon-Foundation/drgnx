@@ -30,6 +30,15 @@ impl Store {
         self.armed = None;
     }
 
+    /// The retention of the store's general tables (hub supervisor design, S4): the acknowledged and lost effects older than
+    /// OUTBOX_BEFORE and the kept outcomes older than REQ_BEFORE (the same unit as the rows' `at`) go; a pending effect never.
+    /// How many of each.
+    pub fn retain(&mut self, outbox_before: u64, req_before: u64) -> villa::Result<(usize, usize)> {
+        let outbox = urdr::outbox::prune(&self.conn, STORE, outbox_before).map_err(db)?;
+        let req = urdr::req::prune(&self.conn, STORE, req_before).map_err(db)?;
+        Ok((outbox, req))
+    }
+
     /// Tells the user `text` once for each `key` at a time: one `Notice` effect on stream `s`.
     pub fn notice(&mut self, s: StreamId, key: &str, text: &str) -> villa::Result<()> {
         self.run(

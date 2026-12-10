@@ -12,9 +12,11 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0}
-{"do": "expect_silent", "conn": "b", "for_ms": 300}
+{"do": "file", "path": "$ROOT/spawn-conn-b.err", "contains": "the drgnx hub went away", "within_ms": 10000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "report_test", "arguments": {"command": "make check", "passed": 1, "failed": 0}}}}
-{"do": "expect_silent", "conn": "b", "for_ms": 9500}
-{"do": "expect_next", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "drgnx hub restarting; retry"}], "isError": true}}, "within_ms": 2500}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "ping"}}
+{"do": "expect_next", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {}}, "within_ms": 1000, "label": "waiting"}
+{"do": "expect_silent", "conn": "b", "for_ms": 8500, "after": "waiting"}
+{"do": "expect_next", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "drgnx hub restarting; retry"}], "isError": true}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "ping"}}
 {"do": "expect_next", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {}}, "within_ms": 1000}

@@ -285,7 +285,7 @@ layers = ["vscode"]
         assert_eq!(or.zdr, Some(true));
         assert_eq!(v.ai_roles[0].chain.len(), 2);
         // what is not a runtime setting has no place to go: RUNTIME is the whole list
-        assert_eq!(RUNTIME_NAMES.len(), 92);
+        assert_eq!(RUNTIME_NAMES.len(), 105);
         assert!(RUNTIME_NAMES.iter().all(|n| {
             [
                 "agents.",
@@ -294,6 +294,7 @@ layers = ["vscode"]
                 "merge.",
                 "recordings.",
                 "records.",
+                "retention.",
                 "runners.",
                 "sandbox.",
                 "search.",

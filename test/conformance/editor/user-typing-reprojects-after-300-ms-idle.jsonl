@@ -22,9 +22,9 @@
 {"do": "write_file", "path": "$ROOT/repo/a.txt", "text": "u1\nu2\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n"}
 {"do": "send", "conn": "e", "json": {"id": 3, "method": "agents/buffer/watch", "params": {"view": "v1", "file": "$ROOT/repo/a.txt", "doc_version": 2}}}
 {"do": "expect", "conn": "e", "json": {"id": 3, "result": {"view": "v1", "version": 3, "base": 0, "gutter": [{"session": "$sid", "kind": "changed", "start": 12, "end": 12}]}}}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "__test_advance", "params": {"ms": 299}}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-buffer"]}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "__test_advance", "params": {"ms": 299}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000, "label": "short-of-idle"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-buffer"], "after": "short-of-idle"}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "__test_advance", "params": {"ms": 1}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "__test_advance", "params": {"ms": 60}}}

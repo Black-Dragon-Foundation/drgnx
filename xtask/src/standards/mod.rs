@@ -333,6 +333,7 @@ fn scan_file(
     let mut rules = scan::Rules {
         ui: table.is_ui(krate),
         reactive: table.is_ui(krate) || rel.starts_with("crates/ui/"),
+        opens: table.concurrency.opens.apis.clone(),
         ..Default::default()
     };
     for s in table.standard.iter().filter(|s| !s.owned_by(krate)) {

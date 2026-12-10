@@ -14,12 +14,12 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "provider:read src/a.rs 1 1\nprovider:read src/a.rs 2 1\nprovider:read src/a.rs 3 1\nprovider:read src/a.rs 4 1\nprovider:read src/a.rs 5 1\nprovider:read src/a.rs 6 1\nprovider:read src/a.rs 7 1\nprovider:read src/a.rs 8 1\nprovider:read src/a.rs 9 1\nprovider:read src/a.rs 10 1\nprovider:read src/a.rs 11 1\nprovider:read src/a.rs 12 1\nprovider:read src/a.rs 13 1\nprovider:read src/a.rs 14 1\nprovider:read src/a.rs 15 1\nprovider:read src/a.rs 16 1\nprovider:read src/a.rs 17 1\nprovider:read src/a.rs 18 1\nprovider:read src/a.rs 19 1\nprovider:read src/a.rs 20 1\nsay done"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
-{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"turn_id": "t1"}}}, "within_ms": 30000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-presence"]}
+{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"turn_id": "t1"}}}, "within_ms": 30000, "label": "turn-over"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-presence"], "after": "turn-over"}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "__test_advance", "params": {"ms": 100}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "expect", "conn": "e", "json": {"event": "agent-presence", "data": {"file": "$ROOT/work/src/a.rs", "entries": [{"session": "$sid", "file": "$ROOT/work/src/a.rs", "mode": "read", "line": 20, "source": "acp", "step": "$number", "at": "$number"}]}}, "within_ms": 10000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-presence"]}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "__test_advance", "params": {"ms": 200}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-presence"]}
+{"do": "expect", "conn": "e", "json": {"event": "agent-presence", "data": {"file": "$ROOT/work/src/a.rs", "entries": [{"session": "$sid", "file": "$ROOT/work/src/a.rs", "mode": "read", "line": 20, "source": "acp", "step": "$number", "at": "$number"}]}}, "within_ms": 10000, "label": "coalesced"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-presence"], "after": "coalesced"}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "__test_advance", "params": {"ms": 200}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000, "label": "window-after"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-presence"], "after": "window-after"}

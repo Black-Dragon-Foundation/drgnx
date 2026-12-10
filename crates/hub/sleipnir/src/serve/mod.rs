@@ -569,17 +569,21 @@ pub use frame_loop::{run, run_on, start_log};
 /// A `serve` that ends lets the jobs it paused go on (here, in order: the loop is gone), and leaves a call that hangs
 /// on its thread.
 impl<W: Write + 'static> Drop for Serve<W> {
+    /// A drop makes no token: the jobs paused go on at [`Serve::end`], and here only when the thread unwinds from a
+    /// panic.
     fn drop(&mut self) {
         self.events = None;
-        // the owner's thread, which no runtime owns, drops it
-        if let Err(e) = saman::entry(|b| self.resume_all(b, false)) {
-            annall::eline!("sleipnir serve: the paused jobs cannot go on here: {e}");
-        }
+        saman::unwinding(|b| self.resume_all(b, false));
         self.calls.shut();
     }
 }
 
 impl<W: Write + 'static> Serve<W> {
+    /// The end of the serve: the jobs it paused go on (a call that hangs stays on its thread).
+    pub fn end(mut self, b: &saman::Blocking) {
+        self.resume_all(b, false);
+    }
+
     /// `serve` on this machine's platform.
     pub fn new(b: &saman::Blocking, cfg: Config, output: W) -> villa::Result<Serve<W>> {
         let platform = platform::native(b, &cfg)?;

@@ -1689,7 +1689,8 @@ impl Runner<'_> {
 
     /// `poll`: send the request `json` on `conn` and take its reply (by id) until one matches `expect`, every
     /// `every_ms` within `within_ms`: state the hub reaches in the background (sessions resumed after a restart),
-    /// read back rather than waited for as an event that may have gone before the row subscribed.
+    /// read back rather than waited for as an event that may have gone before the row subscribed.  `advance_ms`: the hub
+    /// runs on its test clock, and between tries the clock moves that much too (`__test_advance`, its answer awaited).
     fn poll(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let request = self.subst(
@@ -1736,7 +1737,12 @@ impl Runner<'_> {
                         within.as_millis()
                     ));
                 }
-                Err(_) => stund::sleep_blocking(every),
+                Err(_) => {
+                    if let Some(ms) = step.obj.get("advance_ms").and_then(Value::as_u64) {
+                        conn.advance(b, ms, deadline.saturating_duration_since(Instant::now()))?;
+                    }
+                    stund::sleep_blocking(every)
+                }
             }
         }
     }
@@ -2668,22 +2674,37 @@ impl Runner<'_> {
     }
 
     /// `sql_expect`: a read-only query (`path`, default `$DATA/work.db`); its rows must match the pattern `rows`.
+    /// `within_ms`: the state the rows name is awaited, the query asked again until they match or the bound passes.
     fn sql_expect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(match step.obj.get("path") {
             Some(_) => self.text(b, idx, step, "path")?,
             None => Self::capture_text(&self.subst(b, idx, &json!("$DATA/work.db"), true)),
         });
-        let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let sql = self.text(b, idx, step, "sql")?;
-        let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
         let pattern = self.subst(
             b,
             idx,
             step.obj.get("rows").ok_or("sql_expect needs \"rows\"")?,
             false,
         );
-        matcher::matches(&pattern, &rows, &mut self.caps).map_err(|e| format!("{sql}: {e}"))
+        let deadline = Instant::now() + ms(&step.obj, "within_ms", 0);
+        loop {
+            let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
+            drop(db);
+            let mut caps = self.caps.clone();
+            match matcher::matches(&pattern, &rows, &mut caps) {
+                Ok(()) => {
+                    self.caps = caps;
+                    return Ok(());
+                }
+                Err(_) if Instant::now() < deadline => {
+                    stund::sleep_blocking(Duration::from_millis(50));
+                }
+                Err(e) => return Err(format!("{sql}: {e}")),
+            }
+        }
     }
 
     /// `db_digest`: every table of a database (`path`, `$DATA/work.db`; read-only) as `{table: [rows, sha256 of its

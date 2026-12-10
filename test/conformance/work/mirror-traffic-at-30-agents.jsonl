@@ -10,6 +10,8 @@
 {"do": "connect", "conn": "q", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "q", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "q", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "s", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "s", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 101, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "chat"}}}
@@ -90,8 +92,12 @@
 {"do": "expect", "conn": "c", "json": {"id": 307, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 308, "method": "__test_advance", "params": {"ms": 250}}}
 {"do": "expect", "conn": "c", "json": {"id": 308, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "count_events", "conn": "e", "for_ms": 300}
-{"do": "count_events", "conn": "s", "for_ms": 1}
+{"do": "send", "conn": "e", "json": {"id": 90, "method": "ping"}}
+{"do": "expect", "conn": "e", "json": {"id": 90, "result": {"pid": "$number"}}, "label": "e-started"}
+{"do": "count_events", "conn": "e", "for_ms": 1, "after": "e-started"}
+{"do": "send", "conn": "s", "json": {"id": 90, "method": "ping"}}
+{"do": "expect", "conn": "s", "json": {"id": 90, "result": {"pid": "$number"}}, "label": "s-started"}
+{"do": "count_events", "conn": "s", "for_ms": 1, "after": "s-started"}
 {"do": "send", "conn": "c", "json": {"id": 201, "method": "agents/send", "params": {"id": "$sid1", "text": "tool:write 1000000"}}}
 {"do": "send", "conn": "c", "json": {"id": 202, "method": "agents/send", "params": {"id": "$sid2", "text": "tool:write 1000000"}}}
 {"do": "send", "conn": "c", "json": {"id": 203, "method": "agents/send", "params": {"id": "$sid3", "text": "tool:write 1000000"}}}
@@ -152,7 +158,36 @@
 {"do": "expect", "conn": "c", "json": {"id": 228, "result": true}}
 {"do": "expect", "conn": "c", "json": {"id": 229, "result": true}}
 {"do": "expect", "conn": "c", "json": {"id": 230, "result": true}}
-{"do": "expect_silent", "conn": "q", "for_ms": 2500}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid1", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid2", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid3", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid4", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid5", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid6", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid7", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid8", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid9", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid10", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid11", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid12", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid13", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid14", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid15", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid16", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid17", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid18", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid19", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid20", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid21", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid22", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid23", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid24", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid25", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid26", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid27", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid28", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid29", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid30", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 501, "method": "__test_advance", "params": {"ms": 100}}}
 {"do": "expect", "conn": "c", "json": {"id": 501, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 401, "method": "agents/send", "params": {"id": "$sid1", "text": "tool:write 1000000"}}}
@@ -215,10 +250,41 @@
 {"do": "expect", "conn": "c", "json": {"id": 428, "result": true}}
 {"do": "expect", "conn": "c", "json": {"id": 429, "result": true}}
 {"do": "expect", "conn": "c", "json": {"id": 430, "result": true}}
-{"do": "expect_silent", "conn": "q", "for_ms": 2500}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid1", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid2", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid3", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid4", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid5", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid6", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid7", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid8", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid9", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid10", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid11", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid12", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid13", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid14", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid15", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid16", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid17", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid18", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid19", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid20", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid21", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid22", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid23", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid24", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid25", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid26", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid27", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid28", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid29", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "q", "json": {"event": "agent-step", "data": {"session": "$sid30", "step": {"turn_id": "$string"}}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 502, "method": "__test_advance", "params": {"ms": 100}}}
-{"do": "expect", "conn": "c", "json": {"id": 502, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "at_most": {"agent": 30}, "none": ["agent-entries"], "lacks": "rawInput"}
+{"do": "expect", "conn": "c", "json": {"id": 502, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000}
+{"do": "send", "conn": "e", "json": {"id": 91, "method": "ping"}}
+{"do": "expect", "conn": "e", "json": {"id": 91, "result": {"pid": "$number"}}, "label": "e-first-window"}
+{"do": "count_events", "conn": "e", "for_ms": 1, "at_most": {"agent": 30}, "none": ["agent-entries"], "lacks": "rawInput", "after": "e-first-window"}
 {"do": "send", "conn": "c", "json": {"id": 601, "method": "__test_advance", "params": {"ms": 250}}}
 {"do": "expect", "conn": "c", "json": {"id": 601, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 602, "method": "__test_advance", "params": {"ms": 250}}}
@@ -228,5 +294,9 @@
 {"do": "send", "conn": "c", "json": {"id": 604, "method": "__test_advance", "params": {"ms": 250}}}
 {"do": "expect", "conn": "c", "json": {"id": 604, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid30", "session": {"status": "idle", "entries-count": 6}}}, "within_ms": 10000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "at_most": {"agent": 29}, "none": ["agent-entries"], "lacks": "rawInput"}
-{"do": "count_events", "conn": "s", "for_ms": 300, "lacks": "rawInput"}
+{"do": "send", "conn": "e", "json": {"id": 92, "method": "ping"}}
+{"do": "expect", "conn": "e", "json": {"id": 92, "result": {"pid": "$number"}}, "label": "e-next-window"}
+{"do": "count_events", "conn": "e", "for_ms": 1, "at_most": {"agent": 29}, "none": ["agent-entries"], "lacks": "rawInput", "after": "e-next-window"}
+{"do": "send", "conn": "s", "json": {"id": 92, "method": "ping"}}
+{"do": "expect", "conn": "s", "json": {"id": 92, "result": {"pid": "$number"}}, "label": "s-end"}
+{"do": "count_events", "conn": "s", "for_ms": 1, "lacks": "rawInput", "after": "s-end"}

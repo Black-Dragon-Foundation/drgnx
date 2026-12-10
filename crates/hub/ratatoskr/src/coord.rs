@@ -193,6 +193,8 @@ pub async fn broadcast_events(front: Arc<Front>) {
         tracing::warn!("cannot read work.db's newest event: {e}");
         0
     });
+    // the retention keeps every event after what this feed has read
+    front.work_db.set_fed(last);
     // the pace between batches: set by the batch size, not a wait for a state (the writer's signal wakes each round)
     let mut pace = stund::Schedule::every("the events feed's batch pace", PACE);
     loop {
@@ -206,6 +208,7 @@ pub async fn broadcast_events(front: Arc<Front>) {
                 Ok(page) if !page.events.is_empty() => {
                     let full = page.events.len() as u64 >= EVENTS_BATCH;
                     last = page.last;
+                    front.work_db.set_fed(last);
                     front.broadcast("events", json!(page));
                     if !full {
                         break;

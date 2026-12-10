@@ -19,6 +19,7 @@ mod owner_end;
 mod owner_tests;
 mod probe_hold;
 mod pure;
+mod retention;
 mod sizing;
 mod writer;
 

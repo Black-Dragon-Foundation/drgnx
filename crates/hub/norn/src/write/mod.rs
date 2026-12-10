@@ -30,6 +30,7 @@ pub mod process;
 pub mod prune;
 pub mod reports;
 pub mod research;
+pub mod retention;
 pub mod review;
 pub mod runners;
 pub mod selfcontained;

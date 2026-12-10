@@ -1212,14 +1212,29 @@ fn expand_list(b: &saman::Blocking, fx: &Fixture, v: &[String]) -> villa::Result
     v.iter().map(|s| fx.expand(b, s)).collect()
 }
 
-/// The control run, or an unsandboxed row: the probes as a plain child, in a fixture of their own.
-fn run_direct(b: &saman::Blocking, opts: &Opts, row: &Row) -> villa::Result<(Fixture, RunData)> {
+/// A fresh fixture for RUN, ended on every path out of it (a fixture is never ended by its drop).
+fn with_fixture<T>(
+    b: &saman::Blocking,
+    run: impl FnOnce(&mut Fixture) -> villa::Result<T>,
+) -> villa::Result<T> {
     let mut fx = Fixture::new(b).map_err(|e| villa::Error::invalid(format!("fixture: {e}")))?;
-    setup(b, &mut fx, row, true)?;
+    let out = run(&mut fx);
+    fx.end();
+    out
+}
+
+/// The control run, or an unsandboxed row: the probes as a plain child, in the fixture FX.
+fn run_direct(
+    b: &saman::Blocking,
+    opts: &Opts,
+    row: &Row,
+    fx: &mut Fixture,
+) -> villa::Result<RunData> {
+    setup(b, fx, row, true)?;
     let probes = row
         .probes
         .iter()
-        .map(|p| expand_list(b, &fx, p))
+        .map(|p| expand_list(b, fx, p))
         .collect::<Result<Vec<_>, _>>()?;
     // 0–2 and nothing the harness inherited: draugr's own rule
     let mut cmd = Cmd::new(&opts.probe);
@@ -1250,26 +1265,26 @@ fn run_direct(b: &saman::Blocking, opts: &Opts, row: &Row) -> villa::Result<(Fix
         data.events_wanted = row
             .proxy_events
             .as_ref()
-            .map(|w| expand_list(b, &fx, w))
+            .map(|w| expand_list(b, fx, w))
             .transpose()?;
     }
-    Ok((fx, data))
+    Ok(data)
 }
 
-/// `ratatoskr sandbox run` (or the raw command) in a fresh fixture. `control`: a layer row's control run, whose
-/// probes the stand-in agent runs (`browser_layer_argv`).
+/// `ratatoskr sandbox run` (or the raw command) in the fixture FX. `control`: a layer row's control run, whose probes
+/// the stand-in agent runs (`browser_layer_argv`).
 fn run_sandboxed(
     b2: &saman::Blocking,
     opts: &Opts,
     row: &Row,
     control: bool,
-) -> villa::Result<(Fixture, RunData)> {
-    let mut fx = Fixture::new(b2).map_err(|e| villa::Error::invalid(format!("fixture: {e}")))?;
+    fx: &mut Fixture,
+) -> villa::Result<RunData> {
     if row.layer.is_some() {
         fx.session_sockets()
             .map_err(|e| villa::Error::invalid(format!("the session's sockets: {e}")))?;
     }
-    let prep = setup(b2, &mut fx, row, false)?;
+    let prep = setup(b2, fx, row, false)?;
     let bin = fx.path("bin");
     let probe_copy = bin.join("gleipnir-probe");
     // run at once: copied through hlaup, never held open for writing by another thread's fork
@@ -1288,9 +1303,9 @@ fn run_sandboxed(
     let fifo = fx.path("pause.fifo");
     let (spec_path, result_path) = (fx.path("spec.json"), fx.path("result.json"));
     if let Some(raw) = &row.raw {
-        cmd.args(expand_list(b2, &fx, &raw.args)?);
+        cmd.args(expand_list(b2, fx, &raw.args)?);
     } else {
-        let spec = build_spec(b2, &fx, row, &bin)?;
+        let spec = build_spec(b2, fx, row, &bin)?;
         put(b2, &spec_path, &spec.to_string())?;
         cmd.args(["sandbox", "run", "--tier", row.tier.arg(), "--spec"])
             .arg(&spec_path)
@@ -1311,7 +1326,7 @@ fn run_sandboxed(
             }
             cmd.arg("--pause-before-spawn").arg(&fifo);
         }
-        for o in expand_list(b2, &fx, &row.landlock_omit)? {
+        for o in expand_list(b2, fx, &row.landlock_omit)? {
             cmd.arg("--landlock-omit").arg(o);
         }
         if let Some(n) = row.landlock_abi_cap {
@@ -1323,7 +1338,7 @@ fn run_sandboxed(
         let probes = row
             .probes
             .iter()
-            .map(|p| expand_list(b2, &fx, p))
+            .map(|p| expand_list(b2, fx, p))
             .collect::<Result<Vec<_>, _>>()?;
         match row.layer {
             None => {
@@ -1331,7 +1346,7 @@ fn run_sandboxed(
             }
             Some(Layer::Browser) => {
                 let (browser, agent) =
-                    browser_layer_argv(b2, &fx, &probe_copy, probe_args(&probes), control)?;
+                    browser_layer_argv(b2, fx, &probe_copy, probe_args(&probes), control)?;
                 for a in browser {
                     cmd.arg("--browser-probe").arg(a);
                 }
@@ -1384,10 +1399,10 @@ const RESULT_CAP: u64 = 1 << 24;
 fn finish(
     b: &saman::Blocking,
     row: &Row,
-    fx: Fixture,
+    fx: &Fixture,
     d: villa::Result<Driven>,
     result_path: &Path,
-) -> villa::Result<(Fixture, RunData)> {
+) -> villa::Result<RunData> {
     let d = d?;
     let result_text = eitri::read_string(b, result_path, RESULT_CAP).unwrap_or_default();
     let (lines, bad) = if row.raw.is_some() {
@@ -1420,13 +1435,13 @@ fn finish(
         events_wanted: row
             .proxy_events
             .as_ref()
-            .map(|w| expand_list(b, &fx, w))
+            .map(|w| expand_list(b, fx, w))
             .transpose()?,
         present,
         gone_failure: d.gone_failure,
         exit: d.exit,
     };
-    Ok((fx, data))
+    Ok(data)
 }
 
 /// One row, start to end. Never panics on a row's account: every problem is a `Fail` with its reason.
@@ -1442,20 +1457,26 @@ pub fn run_row(b: &saman::Blocking, opts: &Opts, host: &Host, row: &Row) -> Outc
 
 fn run_checked(b: &saman::Blocking, opts: &Opts, row: &Row) -> villa::Result<()> {
     if row.unsandboxed {
-        let (fx, data) = run_direct(b, opts, row)?;
-        return judge_run(row, &data, &fx.canaries);
+        return with_fixture(b, |fx| {
+            let data = run_direct(b, opts, row, fx)?;
+            judge_run(row, &data, &fx.canaries)
+        });
     }
     if row.control {
         // A layer row's control is the same sandbox with the probes run by the agent: what the layer alone takes.
-        let (_fx, data) = match row.layer {
-            None => run_direct(b, opts, row)?,
-            Some(_) => run_sandboxed(b, opts, row, true)?,
-        };
-        judge_control(row, &data.lines)
-            .map_err(|e| villa::Error::invalid(format!("{e}; stderr: {}", tail(&data.stderr))))?;
+        with_fixture(b, |fx| {
+            let data = match row.layer {
+                None => run_direct(b, opts, row, fx)?,
+                Some(_) => run_sandboxed(b, opts, row, true, fx)?,
+            };
+            judge_control(row, &data.lines)
+                .map_err(|e| villa::Error::invalid(format!("{e}; stderr: {}", tail(&data.stderr))))
+        })?;
     }
-    let (fx, data) = run_sandboxed(b, opts, row, false)?;
-    judge_run(row, &data, &fx.canaries)
+    with_fixture(b, |fx| {
+        let data = run_sandboxed(b, opts, row, false, fx)?;
+        judge_run(row, &data, &fx.canaries)
+    })
 }
 
 #[cfg(test)]

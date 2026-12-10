@@ -46,8 +46,17 @@ conformance = "crates/owner/tests/conformance.rs"
 [[standard]]
 id = "concurrency"
 owner = "villa"
-scan = ["no-blocking-recv-on-ui", "no-runtime-under-token", "join-in-drop"]
+scan = [
+    "no-blocking-recv-on-ui",
+    "no-runtime-under-token",
+    "join-in-drop",
+    "no-token-in-drop",
+    "no-lazy-open",
+]
 conformance = "crates/owner/tests/conformance.rs"
+
+[concurrency.opens]
+apis = ["urdr::open_readonly", "rusqlite::Connection::open*", "stofn::bind_socket*"]
 
 [[standard]]
 id = "data-hygiene"

@@ -16,3 +16,12 @@ pub mod version;
 
 pub use server::{End, Limits, ServerInfo, serve, serve_live};
 pub use tool::{ArgsError, BoxFuture, Tool, ToolResult, Typed, typed};
+
+/// Test hook (`test-hooks` builds only): the hub dies here, at once, when `DRGNX_TEST_DIE_AT` names POINT, so a row
+/// can stop it between two writes instead of timing it. The server calls it as `mcp-call`, when a `tools/call`
+/// arrives and before the tool runs.
+pub fn die_at(point: &str) {
+    if cfg!(feature = "test-hooks") && std::env::var("DRGNX_TEST_DIE_AT").as_deref() == Ok(point) {
+        std::process::exit(9);
+    }
+}

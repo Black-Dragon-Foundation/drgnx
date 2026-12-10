@@ -113,6 +113,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `search.gpus-noticed` | no | what you answered |
 | `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy`, `search.engine.keep-warm`, `search.fresh-ms` | no | a resource limit of the machine |
 | `search.ignore-rules` | no | whether dot paths and secret-looking names are left out of the index |
+| `retention.outbox-days`, `retention.req-days`, `jobs.ended-days`, `retention.job-check-days`, `retention.disk-evictions-days`, `retention.disk-evictions-rows`, `retention.graph-event-days`, `retention.event-days`, `retention.event-rows`, `retention.step-detail-days`, `retention.step-days`, `retention.spend-days`, `retention.message-days` | no | what the hub's stores keep |
 
 An editor override of one of the "no" keys is not applied at once either: the hub holds it and asks you first.
 
@@ -241,6 +242,28 @@ user file alone.
 A repository's own settings file (`.drgnx/settings.toml`) may only **lower**: `max`, `max-age`, `keep-newest` and a
 `style` other than `never` of a kind. A value above yours is clamped to yours, and any other `disk.*` key there is
 ignored; each case is one notice that names the key and both places. No `disk.*` key can be changed by an agent.
+
+## Retention
+
+Every table of the hub that grows has a bound, so the files stay small and the hub's start stays fast. Each key is a
+whole number of days (or rows, where the name says so) of at least 1. Each store prunes at the hub's start and once a day;
+a row that is still needed stays whatever the key says. A repository's settings file cannot set any of them.
+
+| Key | Default | What it bounds |
+|---|---|---|
+| `retention.outbox-days` | 7 | acknowledged and lost outbox rows (a pending row never goes) |
+| `retention.req-days` | 7 | the kept outcomes of commands, for a replay (keep at least the clients' retry horizon) |
+| `jobs.ended-days` | 7 | an ended job and its history |
+| `retention.job-check-days` | 7 | ended checks (an open check never goes) |
+| `retention.disk-evictions-days` | 30 | the records of removals on a runner's disk |
+| `retention.disk-evictions-rows` | 50000 | the most of those records; the oldest go first |
+| `retention.graph-event-days` | 14 | the resource graph's events (the state just before the cut is kept) |
+| `retention.event-days` | 30 | events of the work log (questions, answers and decisions never go, and no event a live cursor has not read) |
+| `retention.event-rows` | 100000 | the most events kept; the oldest unprotected go first |
+| `retention.step-detail-days` | 90 | the detail of the steps of ended sessions |
+| `retention.step-days` | 180 | the steps of ended sessions (a step a history operation names stays) |
+| `retention.spend-days` | 90 | spend rows; older rows are summed into one row per day, job, task, agent, provider and model, so a budget's sum does not change |
+| `retention.message-days` | 180 | sent messages; older ones are first appended to `<data>/archive/messages-YYYY-MM.jsonl` (queued and sending ones never go) |
 
 ## Moving from `settings.el`
 

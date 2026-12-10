@@ -831,6 +831,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         "coord:broadcast-events",
         coord::broadcast_events(front.clone()),
     );
+    // the stores that grow are bounded by settings: pruned at the first look and then each day
+    long.spawn("retention:run", crate::retention::run(front.clone()));
     crate::records::install_tool(&front.host());
     // the mirrors' one task: their restart, the follower's passes and the OS watch on their folders, in order
     long.spawn("records:mirrors", crate::records::watch::run(front.clone()));
