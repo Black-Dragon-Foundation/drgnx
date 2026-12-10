@@ -196,7 +196,12 @@ fn start_to(
     let beats: Vec<Arc<saman::beat::Beat>> = CANARY_NAMES
         .iter()
         .take(workers.clamp(1, CANARY_NAMES.len()))
-        .map(|name| saman::beat::Beat::new(name, &["tick"], threshold, true))
+        .map(|name| {
+            let beat = saman::beat::Beat::new(name, &["tick"], threshold, true);
+            // a canary is late while the hub's own work (a task dump) holds the runtime: that is not judged
+            beat.set_runtime_bound(true);
+            beat
+        })
         .collect();
     let mut canaries = Vec::new();
     for beat in &beats {
@@ -219,6 +224,8 @@ fn start_to(
         // since when the stall being reported began, and how many looks in a row found a canary late
         let mut stalled: Option<stund::real::Instant> = None;
         let mut late_looks = 0u32;
+        // whether the hub's own work has been named for the lateness now being seen
+        let mut excused = false;
         loop {
             stund::real::sleep_blocking(TICK);
             if stop.load(Ordering::Relaxed) {
@@ -231,7 +238,28 @@ fn start_to(
                 .unwrap_or(Duration::ZERO);
             // a poll held past the threshold is a held worker even while the other one keeps its canary ticking
             let held = holders(threshold);
-            let verdict = report(b, late, threshold, &held);
+            let mut verdict = report(b, late, threshold, &held);
+            // the hub's own work on the runtime (a task dump) holds the workers for a bounded time: a late canary is then
+            // that work, named once, and no stall; past its bound the hold reads nothing and the stall is judged again
+            if let (Some(line), Some(own)) =
+                (&verdict, saman::stall::own_now(stund::real::instant()))
+            {
+                if !excused {
+                    excused = true;
+                    tell(
+                        b,
+                        format!(
+                            "own work: {} for {} ms; {line}",
+                            own.cause,
+                            own.age.as_millis()
+                        ),
+                    );
+                }
+                verdict = None;
+                late_looks = 0;
+            } else if verdict.is_none() {
+                excused = false;
+            }
             late_looks = if verdict.is_some() { late_looks + 1 } else { 0 };
             match (stalled, verdict) {
                 // one late look is a thread that was not scheduled: a stall is two in a row

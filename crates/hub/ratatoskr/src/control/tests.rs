@@ -85,6 +85,36 @@ fn a_stopped_beat_makes_one_dump_and_one_notice() {
     assert_eq!(notice["life"], "condition");
 }
 
+// a canary that the hub's own work holds late (a task dump pauses the workers) is no stall: no dump, no held ping, no
+// hang count, however many looks find it. The same canary with no hold, or past the hold's bound, is the stall as before.
+#[test]
+fn a_canary_held_late_by_the_hubs_own_work_makes_no_dump_and_no_hang() {
+    let canary = saman::beat::Beat::new("canary-own", &["tick"], BUDGET, true);
+    canary.set_runtime_bound(true);
+    canary.busy(0);
+    // late as a paused runtime makes it: the beat's age is read as a second
+    let late = || BeatNow {
+        age: Duration::from_secs(1),
+        ..canary.now()
+    };
+    let hold = saman::stall::own("test:dump", Duration::from_secs(60));
+    let mut w = Watch::new(Duration::from_secs(30), false);
+    let acts = looks(&mut w, stund::real::instant(), 10, |_| vec![late()]);
+    let bad = |a: &Act| {
+        matches!(
+            a,
+            Act::Dump | Act::HoldPing | Act::CountHang | Act::Notice(_)
+        )
+    };
+    assert_eq!(count(&acts, bad), 0, "{acts:?}");
+    assert!(!w.stalled());
+    // the hold ends: the canary is as late as before, and now it is the stall
+    drop(hold);
+    let acts = looks(&mut w, stund::real::instant(), 10, |_| vec![late()]);
+    assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::CountHang), 1, "{acts:?}");
+}
+
 // pings go every period while every critical beat lives, stop at once when one stands still or is dead, and a beat that
 // is not critical changes nothing
 #[test]

@@ -66,6 +66,8 @@ pub struct Beat {
     labels: &'static [&'static str],
     budget: Duration,
     critical: AtomicBool,
+    /// Whether the beat is a canary of the runtime: the hub's own work on the runtime ([`crate::stall::own`]) makes it late.
+    runtime_bound: AtomicBool,
     state: AtomicU8,
     label: AtomicUsize,
     progress: AtomicU64,
@@ -118,6 +120,7 @@ impl Beat {
             labels,
             budget,
             critical: AtomicBool::new(critical),
+            runtime_bound: AtomicBool::new(false),
             state: AtomicU8::new(State::Idle as u8),
             label: AtomicUsize::new(usize::MAX),
             progress: AtomicU64::new(0),
@@ -167,9 +170,17 @@ impl Beat {
     /// The beat as it is now.
     pub fn now(&self) -> BeatNow {
         let label = self.label.load(Ordering::Relaxed);
+        let mut state = State::of(self.state.load(Ordering::Relaxed));
+        // a canary of the runtime that is late while the hub's own work holds the runtime is slow, not stalled
+        if state == State::Busy
+            && self.runtime_bound.load(Ordering::Relaxed)
+            && crate::stall::own_now(stund::real::instant()).is_some()
+        {
+            state = State::Slow;
+        }
         BeatNow {
             name: self.name,
-            state: State::of(self.state.load(Ordering::Relaxed)),
+            state,
             label: self.labels.get(label).copied().unwrap_or(""),
             progress: self.progress.load(Ordering::Relaxed),
             age: Duration::from_millis(
@@ -184,6 +195,13 @@ impl Beat {
     /// in the hub (a store thread) gets a beat that is not critical; the one that opened the store says so.
     pub fn set_critical(&self, critical: bool) {
         self.critical.store(critical, Ordering::Relaxed);
+    }
+
+    /// This beat is a canary of the runtime (the owner is a task on its workers): while the hub's own work holds the runtime
+    /// ([`crate::stall::own`]), [`Beat::now`] reads it `Slow`, never `Busy`, so the reader does not judge the lateness that
+    /// work makes. The hold ends by itself at its bound, and the beat reads `Busy` again.
+    pub fn set_runtime_bound(&self, bound: bool) {
+        self.runtime_bound.store(bound, Ordering::Relaxed);
     }
 
     /// A guard for the owner's thread or task: dropped by a panic, it sets the beat `Dead`; dropped otherwise, `Idle`.
@@ -277,6 +295,40 @@ mod tests {
         beat.slow(1);
         beat.idle();
         assert_eq!(beat.now().state, State::Idle);
+    }
+
+    // the hub's own work on the runtime holds a canary late: a runtime-bound beat reads `Slow` (age reported, never
+    // judged) while the hold lasts, `Busy` after it; a beat that is not bound to the runtime is never changed
+    #[test]
+    fn a_runtime_bound_beat_reads_slow_while_the_hub_holds_the_runtime() {
+        let canary = Beat::new("t-canary", &["tick"], Duration::from_millis(250), true);
+        canary.set_runtime_bound(true);
+        let plain = Beat::new("t-plain", &["work"], Duration::from_millis(250), true);
+        canary.busy(0);
+        plain.busy(0);
+        assert_eq!(canary.now().state, State::Busy);
+        let hold = crate::stall::own("test:dump", Duration::from_secs(60));
+        assert_eq!(canary.now().state, State::Slow);
+        assert_eq!(canary.now().label, "tick", "the label stays");
+        assert_eq!(plain.now().state, State::Busy);
+        // an idle or dead canary is not turned into anything
+        canary.idle();
+        assert_eq!(canary.now().state, State::Idle);
+        canary.busy(0);
+        drop(hold);
+        assert_eq!(canary.now().state, State::Busy);
+    }
+
+    // a hold that outlasts its bound no longer excuses: the canary reads `Busy`, and the reader judges it
+    #[test]
+    fn a_hold_past_its_bound_does_not_excuse_a_canary() {
+        let canary = Beat::new("t-bound", &["tick"], Duration::from_millis(250), true);
+        canary.set_runtime_bound(true);
+        canary.busy(0);
+        // a zero bound is over at once: the guard lives, the excuse does not
+        let _hold = crate::stall::own("test:dump", Duration::ZERO);
+        assert_eq!(canary.now().state, State::Busy);
+        assert_eq!(crate::stall::own_counts(), vec![("test:dump", 1)]);
     }
 
     // a listener gets the beats that live and the beats made later

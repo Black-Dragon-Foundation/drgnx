@@ -445,6 +445,11 @@ impl Server {
             "fds": p.fds.load(Ordering::Relaxed),
             "fd_limit": p.fd_limit.load(Ordering::Relaxed),
             "stalled": self.watch.stalled(),
+            // the hub's own work that holds the runtime (a task dump): never a silent excuse
+            "own_work": crate::stacks::own::own_json(
+                saman::stall::own_now(stund::real::instant()),
+                &saman::stall::own_counts(),
+            ),
             "hang_restarts_in_the_last_hour": self.hangs.recent(wall_secs()),
             "log_lines_dropped": self.log.dropped(),
         })
@@ -457,7 +462,7 @@ impl Server {
         for act in acts {
             match act {
                 Act::Dump => {
-                    let dump = crate::stacks::request();
+                    let dump = crate::stacks::request_for_stall();
                     match &dump {
                         Some(p) => self.log.warn(format!("a stall: the dump will be {}", p.display())),
                         None => self.log.warn("a stall, and the dump is not installed".into()),
