@@ -195,6 +195,35 @@ fn expected(case: &str) -> String {
     read(&case_dir(case).join("lib.rs.expected"))
 }
 
+/// What the release build builds has its own feature set: the case's site is in `cfg(not(feature = "test-hooks"))`
+/// code, which the workspace's check with every feature never compiles. The shipped check (`--ship`) sees it and the
+/// workspace one does not, and the run stays complete (the shipped binary was compiled).
+#[test]
+fn the_shipped_check_compiles_what_the_all_features_check_never_does() {
+    let main_of = |dir: &Path| read(&dir.join("src/main.rs"));
+    let dir = copy_case("ship_only");
+    let before = main_of(dir.path());
+    run(&[&Rename], dir.path(), &[]).unwrap();
+    assert_eq!(
+        main_of(dir.path()),
+        before,
+        "the workspace check sees no site"
+    );
+
+    let report = saman::entry(|b| super::run_with(b, &[&Rename], dir.path(), &[], false, true))
+        .unwrap()
+        .unwrap();
+    let text = main_of(dir.path());
+    assert_eq!(
+        squash(&text),
+        squash(&read(&case_dir("ship_only").join("main.rs.expected"))),
+        "{text}"
+    );
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(report.not_checked.is_empty(), "{report:?}");
+}
+
 #[test]
 fn the_engine_rewrites_each_reported_span() {
     let dir = copy_case("basic");
@@ -597,7 +626,8 @@ fn an_edit_that_rustfmt_refuses_is_reverted_and_reported() {
 #[test]
 fn one_check_sees_every_crate_that_fails() {
     let dir = copy_case("keep_going");
-    let (diags, _) = saman::entry(|b| super::check(b, dir.path(), &[], &[]))
+    let calls = [super::scope(dir.path(), &[])];
+    let (diags, _) = saman::entry(|b| super::check(b, dir.path(), &calls, &[]))
         .unwrap()
         .unwrap();
     let files: std::collections::BTreeSet<PathBuf> = diags
@@ -653,7 +683,7 @@ fn unchecked(case: &str) -> Vec<(String, String)> {
     let dir = copy_case(case);
     saman::entry(|b| -> villa::Result<Vec<(String, String)>> {
         let pkgs = super::workspace_packages(b, dir.path())?;
-        let (_, units) = super::check(b, dir.path(), &[], &[])?;
+        let (_, units) = super::check(b, dir.path(), &[super::scope(dir.path(), &[])], &[])?;
         Ok(super::not_checked(&pkgs, &[], &units))
     })
     .and_then(|r| r)

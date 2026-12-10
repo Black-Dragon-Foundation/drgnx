@@ -7,10 +7,16 @@ first, the gate) are in `AGENTS.md`, "Tests". The test harness standard (`raun`)
 ## What runs, and where
 
 `tooling/drgnx-check.sh WORKTREE STAGE...` runs on the desktop through the slot queue (stages `fmt`, `clippy`,
-`build`, `nextest[=FILTER]`, `doctest`, `conformance[=GLOB]`, `deny`, `xtask=standards`, `measure`). It picks the
+`build`, `ship`, `nextest[=FILTER]`, `doctest`, `conformance[=GLOB]`, `deny`, `xtask=standards`, `measure`). It picks the
 changed crates and skips a package with a pass record at its content hash; `full=1` ignores the records. A red run or a
 killed run records nothing, so the next run runs the package again. `tooling/drgnx-green.sh` exits 0 only when every
 stage has a record at the tree's keys; it is the gate for `main`. A `=FILTER` stage is never cached or recorded.
+
+The `ship` stage builds what ships, the way the release build does: `xtask/runner-bundle.sh --check` runs clippy with
+`-D warnings` on `-p sleipnir -p ferja --bins --target <arch>-unknown-linux-musl` and on `-p ratatoskr --bin ratatoskr`.
+These packages are built alone, so they get a feature set of their own, not the workspace's (`--all-features`, with
+`test-hooks`): code under `cfg(not(feature = "test-hooks"))` is compiled there and nowhere else. The stage has one
+record for the whole workspace, and `drgnx-green.sh` needs it, so a tree that cannot ship is never green.
 
 A test that hangs fails: `.config/nextest.toml` ends a test after 10 minutes and reports it as a timeout. That is a
 guard, not a time budget. A test that waits for an answer bounds its own wait (`raun`, `stund::Manual`), so a deadlock

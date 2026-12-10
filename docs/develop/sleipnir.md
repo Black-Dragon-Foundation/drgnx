@@ -477,7 +477,8 @@ architecture is the default; `install.sh` builds that one, and CI's container la
 no `<arch>-linux-musl-gcc` is installed, `xtask/runner-bundle.sh` uses zig's C compiler through a small wrapper in
 `target/` (it drops cc-rs's `--target=<rust triple>`, which zig does not know). `tests/bundle_host.rs`
 (`#[ignore = "bundle"]`, with `DRGNX_TEST_BUNDLE` and a musl image in `DRGNX_TEST_FOREIGN_IMAGE`) checks each binary
-is static and runs `drgnx-key` in an image of another libc.
+is static and runs `drgnx-key` in an image of another libc. `xtask/runner-bundle.sh --check` runs clippy
+(`-D warnings`) on the same packages and targets instead of building, for the check script's `ship` stage.
 
 ### Memory peaks (`linux::peaks`)
 

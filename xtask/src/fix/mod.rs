@@ -450,6 +450,67 @@ fn scope(root: &Path, packages: &[String]) -> Vec<String> {
     args
 }
 
+/// What the release build builds, each entry one cargo call as `xtask/runner-bundle.sh` makes it: the packages, and the one
+/// binary of them (all their binaries when `None`).
+const SHIPPED: &[(&[&str], Option<&str>)] = &[
+    (&["sleipnir", "ferja"], None),
+    (&["ratatoskr"], Some("ratatoskr")),
+];
+
+/// The cargo calls of the shipped build (`--ship`): the packages the tree has, each call built alone, so with the feature
+/// set the release build gets (not `--all-features`: `cfg(not(feature = "test-hooks"))` code is compiled here and in no
+/// other check). The host triple stands for the musl one: no `cfg` of ours tells them apart.
+fn ship_calls(root: &Path, pkgs: &[Package]) -> Vec<Vec<String>> {
+    SHIPPED
+        .iter()
+        .filter_map(|(names, bin)| {
+            let mut args: Vec<String> = names
+                .iter()
+                .filter(|n| pkgs.iter().any(|p| p.name == **n))
+                .flat_map(|n| ["-p".to_string(), (*n).to_string()])
+                .collect();
+            if args.is_empty() {
+                return None;
+            }
+            match bin {
+                Some(b) => args.extend(["--bin".to_string(), (*b).to_string()]),
+                None => args.push("--bins".into()),
+            }
+            if root.join("Cargo.lock").is_file() {
+                args.push("--locked".into());
+            }
+            Some(args)
+        })
+        .collect()
+}
+
+/// The packages of the shipped build that the last check did not check, with why: a package that failed, and a shipped
+/// binary that was never compiled (a package it needs failed).
+fn not_checked_ship(pkgs: &[Package], units: &diag::Units) -> Vec<(String, String)> {
+    pkgs.iter()
+        .filter_map(|p| {
+            if units.failed.contains(&p.id) {
+                return Some((p.name.clone(), FAILED.to_string()));
+            }
+            let shipped = SHIPPED
+                .iter()
+                .find(|(names, _)| names.contains(&p.name.as_str()))?;
+            let missing = p.units.iter().any(|(kind, name, test)| {
+                kind == "bin"
+                    && !*test
+                    && shipped.1.is_none_or(|b| b == name)
+                    && !units.built.contains(&diag::Unit {
+                        package: p.id.clone(),
+                        kind: kind.clone(),
+                        name: name.clone(),
+                        test: false,
+                    })
+            });
+            missing.then(|| (p.name.clone(), SKIPPED.to_string()))
+        })
+        .collect()
+}
+
 /// The warning flags for the rules' lints (the compiler's error numbers are not lints).
 fn lint_flags(rules: &[&dyn Rule]) -> Vec<String> {
     let mut flags = Vec::new();
@@ -464,28 +525,46 @@ fn lint_flags(rules: &[&dyn Rule]) -> Vec<String> {
 
 /// The diagnostics of one clippy run over the tree, and what it compiled. `--keep-going`: a crate that fails does not
 /// stop the others, so one check sees every crate whose dependencies build (else each round saw only the first crates
-/// that failed); a crate that needs a failed one is still never compiled, and the units say so.
+/// that failed); a crate that needs a failed one is still never compiled, and the units say so. CALLS are the cargo calls'
+/// package and target arguments ([`scope`], or [`ship_calls`]): the diagnostics and units of all of them are one answer.
 fn check(
     b: &saman::Blocking,
     root: &Path,
-    packages: &[String],
+    calls: &[Vec<String>],
     flags: &[String],
 ) -> villa::Result<(Vec<Diag>, diag::Units)> {
-    let out = cargo()
-        .args(["clippy", "--message-format=json", "--keep-going"])
-        .args(scope(root, packages))
-        .arg("--")
-        .args(flags)
-        .current_dir(root)
-        .output(b)
-        .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let diags = diag::parse(&stdout, root);
-    if !out.status.success() && !diags.iter().any(Diag::is_error) {
-        return Err(villa::Error::internal("cargo clippy failed")
-            .with_detail(String::from_utf8_lossy(&out.stderr).into_owned()));
+    let mut diags: Vec<Diag> = Vec::new();
+    let mut units = diag::Units::default();
+    for call in calls {
+        let out = cargo()
+            .args(["clippy", "--message-format=json", "--keep-going"])
+            .args(call)
+            .arg("--")
+            .args(flags)
+            .current_dir(root)
+            .output(b)
+            .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let found = diag::parse(&stdout, root);
+        if !out.status.success() && !found.iter().any(Diag::is_error) {
+            return Err(villa::Error::internal("cargo clippy failed")
+                .with_detail(String::from_utf8_lossy(&out.stderr).into_owned()));
+        }
+        // the same diagnostic from two calls (a crate both build) counts once
+        for d in found {
+            let seen = diags.iter().any(|o| {
+                (&o.file, o.byte_start, o.byte_end, &o.message)
+                    == (&d.file, d.byte_start, d.byte_end, &d.message)
+            });
+            if !seen {
+                diags.push(d);
+            }
+        }
+        let u = diag::units(&stdout);
+        units.built.extend(u.built);
+        units.failed.extend(u.failed);
     }
-    Ok((diags, diag::units(&stdout)))
+    Ok((diags, units))
 }
 
 /// `cargo clippy --fix` for the lints of the rules that ask for it.
@@ -741,7 +820,7 @@ fn write_groups(
 struct Search<'a> {
     b: &'a saman::Blocking,
     root: &'a Path,
-    packages: &'a [String],
+    calls: &'a [Vec<String>],
     flags: &'a [String],
     pkgs: &'a [Package],
     before: &'a BTreeMap<PathBuf, String>,
@@ -779,7 +858,7 @@ fn search(
             .map(|i| &groups[i])
             .collect();
         write_groups(s.b, s.before, &trial)?;
-        let (diags, _) = check(s.b, s.root, s.packages, s.flags)?;
+        let (diags, _) = check(s.b, s.root, s.calls, s.flags)?;
         Ok(diags
             .iter()
             .any(|d| d.is_error() && d.file == target.0 && d.message == target.1))
@@ -873,23 +952,32 @@ pub fn run(
     root: &Path,
     packages: &[String],
 ) -> villa::Result<Report> {
-    run_with(b, rules, root, packages, false)
+    run_with(b, rules, root, packages, false, false)
 }
 
-/// [`run`], and with DRY_RUN one round that changes no file: `applied` is what would be rewritten.
+/// [`run`], and with DRY_RUN one round that changes no file: `applied` is what would be rewritten. With SHIP the check is
+/// of what the release build builds ([`ship_calls`]) and not of the workspace with every feature; PACKAGES is then empty,
+/// and the sites that no check compiles are not listed (the workspace run lists them).
 pub fn run_with(
     b: &saman::Blocking,
     rules: &[&dyn Rule],
     root: &Path,
     packages: &[String],
     dry_run: bool,
+    ship: bool,
 ) -> villa::Result<Report> {
     let flags = lint_flags(rules);
     let wanted = |d: &Diag| rules.iter().any(|r| r.lints().contains(&d.code.as_str()));
-    if !dry_run {
+    let pkgs = workspace_packages(b, root)?;
+    let calls = if ship {
+        ship_calls(root, &pkgs)
+    } else {
+        vec![scope(root, packages)]
+    };
+    if !dry_run && !ship {
         clippy_fix(b, rules, root, packages)?;
     }
-    let (mut diags, mut units) = check(b, root, packages, &flags)?;
+    let (mut diags, mut units) = check(b, root, &calls, &flags)?;
     let mut seen: BTreeMap<(PathBuf, String), usize> = BTreeMap::new();
     let (follow, broken) = unwanted(&diags, &wanted);
     note_follow_ons(&mut seen, &follow);
@@ -914,7 +1002,6 @@ pub fn run_with(
     let mut report = Report::default();
     let mut rejected: HashSet<(PathBuf, &'static str, usize, String)> = HashSet::new();
     let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
-    let pkgs = workspace_packages(b, root)?;
     let files = tree_files(&pkgs, packages);
     for round in 1..=SAFETY_ROUNDS + 1 {
         report.rounds = round.min(SAFETY_ROUNDS);
@@ -975,7 +1062,7 @@ pub fn run_with(
         let trial = Search {
             b,
             root,
-            packages,
+            calls: &calls,
             flags: &flags,
             pkgs: &pkgs,
             before: &before,
@@ -994,7 +1081,7 @@ pub fn run_with(
         }
         loop {
             let placed = write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
-            (diags, units) = check(b, root, packages, &flags)?;
+            (diags, units) = check(b, root, &calls, &flags)?;
             // a follow-on waits for its file's rule errors; once they are fixed, an error still there is the round's
             let (follow, broken) = unwanted(&diags, &wanted);
             note_follow_ons(&mut seen, &follow);
@@ -1039,7 +1126,7 @@ pub fn run_with(
                         .push((g.rule.into(), relative(root, &g.file), g.line));
                 }
                 write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
-                (diags, units) = check(b, root, packages, &flags)?;
+                (diags, units) = check(b, root, &calls, &flags)?;
                 break;
             }
             let mut next = Vec::new();
@@ -1085,12 +1172,18 @@ pub fn run_with(
         })
         .collect();
     // a package the last check did not check had no site seen: the run is not done, whatever ended the rounds
-    let unchecked = not_checked(&pkgs, packages, &units);
+    let unchecked = if ship {
+        not_checked_ship(&pkgs, &units)
+    } else {
+        not_checked(&pkgs, packages, &units)
+    };
     if !unchecked.is_empty() && !dry_run {
         report.ended = format!("{INCOMPLETE} (the rounds ended: {})", report.ended);
     }
     report.not_checked = unchecked;
-    report.left.extend(inactive_sites(b, rules, root, &files)?);
+    if !ship {
+        report.left.extend(inactive_sites(b, rules, root, &files)?);
+    }
     format_changed(b, root, &pkgs, &changed)?;
     write_report(b, root, &report)?;
     Ok(report)
@@ -1184,13 +1277,13 @@ fn write_report(b: &saman::Blocking, root: &Path, report: &Report) -> villa::Res
         .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))
 }
 
-/// The command line: `fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]`.
+/// The command line: `fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run] [--ship]`.
 pub fn cli(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let mut root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    let (mut names, mut pkgs, mut dry_run) = (Vec::new(), Vec::new(), false);
+    let (mut names, mut pkgs, mut dry_run, mut ship) = (Vec::new(), Vec::new(), false, false);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1205,6 +1298,7 @@ pub fn cli(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
                     .into();
             }
             "--dry-run" => dry_run = true,
+            "--ship" => ship = true,
             f if f.starts_with('-') => {
                 return Err(villa::Error::invalid(format!("fix: unknown option `{f}`")));
             }
@@ -1213,7 +1307,12 @@ pub fn cli(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     }
     if names.is_empty() {
         return Err(villa::Error::invalid(
-            "usage: cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]",
+            "usage: cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run] [--ship]",
+        ));
+    }
+    if ship && !pkgs.is_empty() {
+        return Err(villa::Error::invalid(
+            "fix: --ship names its packages (what the release build builds): no -p",
         ));
     }
     let boxed: Vec<Box<dyn Rule>> = names
@@ -1223,7 +1322,7 @@ pub fn cli(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         })
         .collect::<villa::Result<_>>()?;
     let refs: Vec<&dyn Rule> = boxed.iter().map(|r| &**r).collect();
-    let report = run_with(b, &refs, &root, &pkgs, dry_run)?;
+    let report = run_with(b, &refs, &root, &pkgs, dry_run, ship)?;
     annall::out_line(report.text().trim_end());
     if report.fails(dry_run) {
         Ok(ExitCode::from(1))
