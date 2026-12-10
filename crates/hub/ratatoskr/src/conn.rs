@@ -10,14 +10,15 @@
 //! `kall::Outbox`; this file is the shell that does the I/O and feeds the core every event.
 //!
 //! After `mcp/attach` is answered (an outside agent's bridge), the connection is MCP's: the answer and any call in
-//! flight are written, and the bytes after the attach line go to [`crate::sessions::Sessions::serve_outside`].
+//! flight are written, and the bytes after the attach line go to [`crate::sessions::Sessions::serve_outside`]. After
+//! `mcp/search-attach` they go to [`crate::sessions::Sessions::serve_search`].
 
 #[cfg(test)]
 mod tests;
 
 use crate::clock;
 use crate::front::Front;
-use crate::hello::{Session, Socket};
+use crate::hello::{Handoff, Session, Socket};
 use bytes::BytesMut;
 use runstav::line;
 use runstav::proof;
@@ -208,9 +209,9 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 continue;
             }
             front.line(&mut session, &out, &l).await;
-            if let Some(who) = session.attach.take() {
+            if let Some(handoff) = session.take_handoff() {
                 // what follows the line in the reader's buffer is the first MCP bytes, never a hub line
-                attached = Some(who);
+                attached = Some(handoff);
                 break;
             }
         }
@@ -226,10 +227,15 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
         return;
     };
     let rest = std::io::Cursor::new(reader.buf.to_vec());
-    front
-        .mcp
-        .serve_outside(a.who, a.guard, a.tier, rest.chain(r), w)
-        .await;
+    match a {
+        Handoff::Agent(a) => {
+            front
+                .mcp
+                .serve_outside(a.who, a.guard, a.tier, rest.chain(r), w)
+                .await;
+        }
+        Handoff::Search(root) => front.mcp.serve_search(root, rest.chain(r), w).await,
+    }
 }
 
 /// The read loop under the sequencer (test-hooks): the socket is read when the sequencer asks (each readable socket
@@ -243,7 +249,7 @@ async fn sequenced(
     front: &Front,
     out: &Arc<Outbox>,
     session: &mut Session,
-) -> Option<crate::outside::Attached> {
+) -> Option<Handoff> {
     use crate::sequencer::{End, Msg};
     // asked to be read and not read since; read EOF; an `mcp/attach` handed over and not served
     let (mut kicked, mut ended, mut attaching) = (false, false, false);
@@ -278,10 +284,10 @@ async fn sequenced(
                     if crate::sequencer::Line::read(l).attach {
                         attaching = false;
                     }
-                    let who = session.attach.take();
+                    let handoff = session.take_handoff();
                     annall::done(done.send(()), "done send");
-                    if who.is_some() {
-                        return who;
+                    if handoff.is_some() {
+                        return handoff;
                     }
                 }
                 Some(Msg::Finish) => {

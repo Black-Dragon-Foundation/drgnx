@@ -1,5 +1,6 @@
 //! The MCP search tools (runtime design §5.8): a session's `search.sock` serves them, outside the sandbox and pinned to
-//! the job's root, and `ratatoskr search mcp [ROOT]` serves them on stdio for an agent outside drgnx. Each tool is a
+//! the job's root, and `mcp/search-attach` serves them to `ratatoskr search mcp [ROOT]`, a bridge on stdio for an agent
+//! outside drgnx (the hub runs the tools in both cases). Each tool is a
 //! front method with the root fixed: the agent names no root, so it cannot ask about another project, and the paths it
 //! names are relative and stay inside it. `search` is `search/query`; `symbols`, `outline`, `repo_map` and
 //! `find_usages` are `search/symbols`, `search/outline`, `search/map` and `search/usages`, which answer from the index
@@ -27,7 +28,7 @@ use std::sync::Arc;
 
 /// The hub methods an MCP tool may call: reading the index, `search/list` and `search/status`, and `search/files` (file
 /// names ranked, answered with no view). Pausing, resuming, stopping and deleting an index are the user's (Hrafn
-/// redesign §11A): no tool names them, and both backends refuse any method not listed here.
+/// redesign §11A): no tool names them, and the backend refuses any method not listed here.
 pub const MCP_METHODS: &[&str] = &[
     "search/query",
     "search/files",
@@ -58,7 +59,7 @@ pub fn not_for_mcp(method: &str) -> String {
     )
 }
 
-/// Where a question goes: the hub itself, or (for `search mcp`) the hub's socket.
+/// Where a question goes: the hub itself.
 pub trait Backend: Send + Sync {
     /// `search/query` with P, whose root is the pinned root or a worktree of it.
     fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>>;

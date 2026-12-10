@@ -7,6 +7,8 @@
 //! - `mcp/session-close`: that socket and its directory gone.
 //! - `mcp/attach`: a bridge for an agent outside drgnx turns its connection to MCP; its identity is the hub's to
 //!   compute from the peer process, never a claim.
+//! - `mcp/search-attach`: the user's `ratatoskr search mcp` turns its connection to the search tools, pinned to a
+//!   root; the hub runs them, so a client of an older build decodes nothing.
 
 use super::method;
 use crate::registry::Method;
@@ -86,6 +88,20 @@ pub struct AttachAnswer {
     pub identity: String,
 }
 
+/// `mcp/search-attach`: the search tools for a client of the user's, pinned to ROOT.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct SearchAttachParams {
+    /// The project root every tool of the connection answers for (a worktree of it is named per call).
+    pub root: AbsPath,
+}
+
+/// `mcp/search-attach`'s answer: the root the tools are pinned to; MCP lines follow it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchAttachAnswer {
+    pub root: String,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
@@ -102,6 +118,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "mcp/attach", McpAttach(AttachParams) -> AttachAnswer,
             classes: [Service], writes: false,
             doc: "an outside agent's bridge: the connection carries MCP after the answer, as ext:KIND:PID-HASH from the peer process",
+        ),
+        method!(
+            "mcp/search-attach", McpSearchAttach(SearchAttachParams) -> SearchAttachAnswer,
+            classes: [User], writes: false,
+            doc: "the search tools (search, files, symbols, outline, repo_map, find_usages, the history tools) for an agent's `ratatoskr search mcp`: the connection carries MCP after the answer, pinned to the root, and the hub answers every call with its own build",
         ),
     ]
 }

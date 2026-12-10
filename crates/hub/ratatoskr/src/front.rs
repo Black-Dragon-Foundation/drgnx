@@ -24,7 +24,7 @@ use runstav::line::MAX_HUB_LINE;
 use runstav::methods::Params;
 use runstav::methods::gateway::KeysHeld;
 use runstav::methods::hub::{EnvSetResult, HubStatus, Runtime, StoreStatus, WriterState};
-use runstav::methods::mcp::AttachAnswer;
+use runstav::methods::mcp::{AttachAnswer, SearchAttachAnswer};
 use runstav::proof::Cap;
 use runstav::registry;
 use runstav::registry::{Class, Method};
@@ -883,6 +883,10 @@ impl Front {
                 }
                 Err(e) => Err(e),
             },
+            // the answer goes out first; the connection then carries the search tools, pinned to the root
+            Params::McpSearchAttach(p) => Ok(json!(SearchAttachAnswer {
+                root: p.root.as_str().to_owned()
+            })),
             // the gateway's
             Params::Spend(p) => arm!(self.gate.spend(&caller, p).await.map(|r| json!(r))),
             Params::GatewayRegister(p) => {
@@ -2071,6 +2075,45 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    /// `mcp/search-attach` is the user's: it answers the root and hands the connection on pinned to it; a service
+    /// connection (no proof) is refused, and a root that is not absolute is not taken. Nothing is handed on in either.
+    #[test]
+    fn search_attach_hands_the_connection_on_pinned_to_its_root() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = front_on(dir.path()).await;
+            let attach = |root: &str| {
+                json!({"id": 1, "method": "mcp/search-attach", "params": {"root": root}})
+                    .to_string()
+            };
+            let mut u = Session::new(f.next_conn(), Socket::Main);
+            u.class = Class::User;
+            let out = Arc::new(Outbox::new(u.conn));
+            f.line(&mut u, &out, &attach("/w/p")).await;
+            let a = answers(&out);
+            assert_eq!(a[0]["result"], json!({"root": "/w/p"}), "{a:?}");
+            assert_eq!(u.search_root, Some(PathBuf::from("/w/p")));
+            assert!(u.attach.is_none(), "no agent identity");
+            assert!(matches!(
+                u.take_handoff(),
+                Some(crate::hello::Handoff::Search(root)) if root.as_path() == std::path::Path::new("/w/p")
+            ));
+            let mut s = Session::new(f.next_conn(), Socket::Main);
+            let out = Arc::new(Outbox::new(s.conn));
+            f.line(&mut s, &out, &attach("/w/p")).await;
+            let a = answers(&out);
+            assert_eq!(a[0]["error"]["code"], "not-allowed", "{a:?}");
+            let mut r = Session::new(f.next_conn(), Socket::Main);
+            r.class = Class::User;
+            let out = Arc::new(Outbox::new(r.conn));
+            f.line(&mut r, &out, &attach("w/p")).await;
+            let a = answers(&out);
+            assert_eq!(a[0]["error"]["code"], "invalid-params", "{a:?}");
+            assert!(s.search_root.is_none() && r.search_root.is_none());
+            f.end_now().await;
+        });
     }
 
     #[test]

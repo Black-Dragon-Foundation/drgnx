@@ -2007,7 +2007,7 @@ method from every class).
 | Classes | Methods |
 |---|---|
 | user, agent, service | `hello`, `ping`, `status`, `coord/notify` (users too: SB-T12-4), `agents/list`, `spend` |
-| user | `browser/check`, `restart`, `shutdown`, `subscribe`, `events/since`, `env/set`, `config/settings`, `config/settings-confirm`, `config/style`, `config/changed`, `gateway/register`, `gateway/unregister`, `gateway/keys`, `gateway/set-budget`, `gateway/editor-token`, `gateway/keys-held`, `agents/{start,get,send,stop,kill,permission,do}`, `job/{propose,start-task,reassign,block,unblock,order,approve,stop,resume,card,reply,dismiss,status}`, the editor's writes `cards/settle`, `messages/{send,mark}`, `events/add`, `review/mark`, the seam's `coord/{job-create,job-set,task-status,leases,decide,agent,card-create,card-set,held,prune}`, and `mcp/{session,session-close}` |
+| user | `browser/check`, `restart`, `shutdown`, `subscribe`, `events/since`, `env/set`, `config/settings`, `config/settings-confirm`, `config/style`, `config/changed`, `gateway/register`, `gateway/unregister`, `gateway/keys`, `gateway/set-budget`, `gateway/editor-token`, `gateway/keys-held`, `agents/{start,get,send,stop,kill,permission,do}`, `job/{propose,start-task,reassign,block,unblock,order,approve,stop,resume,card,reply,dismiss,status}`, the editor's writes `cards/settle`, `messages/{send,mark}`, `events/add`, `review/mark`, the seam's `coord/{job-create,job-set,task-status,leases,decide,agent,card-create,card-set,held,prune}`, and `mcp/{session,session-close,search-attach}` |
 | service | `mcp/attach` (an outside agent's bridge: [Sessions and their sockets](#sessions-and-their-sockets)) |
 
 Everything that answers, approves, starts, stops, configures or reads a transcript is `user` only. What the other
@@ -4239,6 +4239,13 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   only when the bridge process works in that folder (`outside::folder_check`), so a `--cwd` other than the bridge's
   own folder gets no rights.
   A refused `hello` or `mcp/attach` ends the bridge with exit 1; a hub that is not there yet is dialled again.
+- **Search: `ratatoskr search mcp [ROOT]`.** The same relay (`kvedja::bridge::Search`) with a *user* connection: it reads
+  the cap, says `hello` with the client proof, checks the hub's proof back (a hub that fails it is sent nothing: exit
+  1) and sends `mcp/search-attach {root}`; the next byte is MCP, served by `Sessions::serve_search` with the search
+  tools pinned to ROOT (`HubBackend`, the same tools as a session's `search.sock`). The process decodes no answer of
+  the hub's, so a bridge started by an older build keeps working after `ratatoskr update` (an agent CLI starts its MCP
+  servers once). Test: `search/mcp-bridge-worktree-view`, `search/mcp-bridge-other-root`,
+  `bridge/search-survives-a-hub-restart`.
 - **When the hub goes away.** The bridge dials again after 0.1 s, doubling to 5 s between dials, and gives up after
   10 min without a connection (exit 1, "giving up" on stderr). On each reconnect it replays the agent's cached
   `initialize` under an id of its own (the answer is dropped: the agent has one) and `notifications/initialized`,

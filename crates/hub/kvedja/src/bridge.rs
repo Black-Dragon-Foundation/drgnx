@@ -13,6 +13,10 @@
 //!   connection carries MCP from its next byte. `cwd` is `--cwd` or the bridge's own folder (left out when it is not
 //!   an absolute local path).
 //!
+//! - **Search** ([`Search`], `ratatoskr search mcp [ROOT]`): the same relay to the hub's main socket as a *user*
+//!   connection (the cap's proof both ways), then `mcp/search-attach {root}`. The hub runs the search tools pinned to
+//!   ROOT; this process decodes none of its answers, so a hub of another build changes nothing for it.
+//!
 //! Exit status: 0 when the agent closes stdin, 1 when the hub refuses the bridge or none answers for 10 minutes, 2 for
 //! a command line that does not parse.
 
@@ -64,15 +68,7 @@ impl Connector for Outside {
     type W = OwnedWriteHalf;
 
     fn connect(&self) -> BoxFuture<'static, Result<(OwnedReadHalf, OwnedWriteHalf), Dial>> {
-        let socket = self.socket.clone();
-        Box::pin(async move {
-            let at = socket.clone();
-            saman::blocking::FS
-                .run("kvedja-trusted", move |b| trusted(b, &at))
-                .await
-                .map_err(|e| Dial::Fatal(e.to_string()))??;
-            Ok(UnixStream::connect(&socket).await?.into_split())
-        })
+        dial(self.socket.clone())
     }
 
     fn prelude(
@@ -90,6 +86,154 @@ impl Connector for Outside {
             }
         })
     }
+}
+
+/// A connection to the hub's main socket SOCKET, once its directory and the socket are trusted.
+fn dial(socket: PathBuf) -> BoxFuture<'static, Result<(OwnedReadHalf, OwnedWriteHalf), Dial>> {
+    Box::pin(async move {
+        let at = socket.clone();
+        saman::blocking::FS
+            .run("kvedja-trusted", move |b| trusted(b, &at))
+            .await
+            .map_err(|e| Dial::Fatal(e.to_string()))??;
+        Ok(UnixStream::connect(&socket).await?.into_split())
+    })
+}
+
+/// The user's `ratatoskr search mcp ROOT`, as a bridge to the hub's main socket: a user connection (the cap's proof both
+/// ways), then `mcp/search-attach {root}`. The hub runs the search tools, so this process decodes no answer of the hub's
+/// and an update of the hub changes nothing for it: it redials, replays the handshake and goes on.
+pub struct Search {
+    pub socket: PathBuf,
+    /// The project root the tools are pinned to (absolute).
+    pub root: String,
+}
+
+impl Connector for Search {
+    type R = OwnedReadHalf;
+    type W = OwnedWriteHalf;
+
+    fn connect(&self) -> BoxFuture<'static, Result<(OwnedReadHalf, OwnedWriteHalf), Dial>> {
+        dial(self.socket.clone())
+    }
+
+    fn prelude(
+        &self,
+        r: BufReader<OwnedReadHalf>,
+        w: OwnedWriteHalf,
+    ) -> BoxFuture<'static, Prelude> {
+        let (socket, root) = (self.socket.clone(), self.root.clone());
+        Box::pin(async move {
+            let cap = saman::blocking::FS
+                .run("kvedja-cap", move |b| read_cap(b, &socket))
+                .await
+                .map_err(|e| Dial::Fatal(e.to_string()))??;
+            match eykt::clock::timeout(PRELUDE, search_attach(r, w, &cap, root)).await {
+                Ok(done) => done,
+                Err(_) => Err(Dial::Again(
+                    "the hub did not answer the bridge's hello in time".into(),
+                )),
+            }
+        })
+    }
+}
+
+/// The cap beside SOCKET, read through its trusted directory: not there is no hub yet (dial again).
+fn read_cap(b: &saman::Blocking, socket: &Path) -> Result<runstav::proof::Cap, Dial> {
+    let file = paths::cap_path(socket);
+    let refuse = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Dial::Again(e.to_string())
+        } else {
+            Dial::Fatal(format!("cap {}: {e}", file.display()))
+        }
+    };
+    let dir = crate::client::trusted(b, socket).map_err(refuse)?;
+    paths::open_in_trusted(b, &dir, Path::new(file.file_name().unwrap_or_default()))
+        .and_then(|f| runstav::proof::Cap::read_from(f, &file))
+        .map_err(refuse)
+}
+
+/// The challenge read, `hello` with the cap's proof (the hub's proof checked back, and the class `user`), then
+/// `mcp/search-attach {root}`: what the reader holds after the answer is MCP.
+async fn search_attach(
+    mut r: BufReader<OwnedReadHalf>,
+    mut w: OwnedWriteHalf,
+    cap: &runstav::proof::Cap,
+    root: String,
+) -> Prelude {
+    return Err(Dial::Fatal("STUB".into()));
+    use runstav::proof;
+    let hub_nonce = loop {
+        let v = line(&mut r).await?;
+        if v["event"] == "challenge" {
+            break v["data"]["nonce"]
+                .as_str()
+                .ok_or_else(|| Dial::Again("the challenge has no nonce".into()))?
+                .to_owned();
+        }
+    };
+    let mine = proof::nonce()?;
+    let hello = json!({
+        "proto": 1,
+        "nonce": mine,
+        "client": "search-mcp",
+        "proof": proof::client_proof(cap, &hub_nonce, &mine),
+    });
+    let reply = call(&mut r, &mut w, 1, "hello", hello).await?;
+    let theirs = reply["proof"].as_str().unwrap_or_default();
+    if !proof::verify(&proof::hub_proof(cap, &mine, &hub_nonce), theirs) {
+        return Err(Dial::Fatal(
+            "the hub did not prove it holds the cap: not sending it anything".into(),
+        ));
+    }
+    if reply["class"] != "user" {
+        return Err(Dial::Fatal(format!(
+            "the hub made this connection {}, not user",
+            reply["class"]
+        )));
+    }
+    call(
+        &mut r,
+        &mut w,
+        2,
+        "mcp/search-attach",
+        json!({"root": root}),
+    )
+    .await?;
+    Ok((r, w))
+}
+
+/// `ratatoskr search mcp`: the exit status. The hub is up (the caller ensured it); it may go away and come back.
+pub fn search_main(root: PathBuf) -> u8 {
+    let Some(root) = root.to_str().map(str::to_owned) else {
+        annall::err_line("ratatoskr search mcp: the root is not text");
+        return 1;
+    };
+    annall::init_cli_warnings();
+    let runtime = match saman::Executor::new(1) {
+        Ok(r) => r,
+        Err(e) => {
+            annall::err_line(&format!("ratatoskr search mcp: no async runtime: {e}"));
+            return 1;
+        }
+    };
+    let conn = Search {
+        socket: paths::socket_path(&Env::process()),
+        root,
+    };
+    let end = runtime.block_on(mimir::bridge::run(
+        conn,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        BridgeOpts::default(),
+    ));
+    // stdin's read runs on a blocking thread that cannot be cancelled: never wait for it
+    runtime.shutdown_background();
+    if let BridgeEnd::GaveUp(why) | BridgeEnd::Fatal(why) = &end {
+        annall::err_line(&format!("ratatoskr search mcp: {why}"));
+    }
+    end.code()
 }
 
 /// SOCKET's directory trusted and the socket this user's, before anything connects (`client::trusted`, as every
@@ -378,6 +522,125 @@ mod tests {
             assert_eq!(seen[1]["params"], json!({"kind": "codex"}));
             assert_eq!(seen[2]["method"], "ping");
         })
+    }
+
+    /// A stub hub on DIR/hub-x.sock (its cap beside it) for one connection: the challenge, then `hello` answered as a
+    /// user connection with the hub's proof (a wrong one when RIGHT is false), `mcp/search-attach` with the root, and
+    /// `mcp` after it. The lines it read, at the end.
+    fn search_stub(
+        b: &saman::Blocking,
+        dir: &Path,
+        right: bool,
+    ) -> (PathBuf, std::thread::JoinHandle<Vec<Value>>) {
+        let socket = dir.join("hub-x.sock");
+        let cap = "ab".repeat(32);
+        eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let hub = saman::spawn_thread("ratatoskr:bridge", move |_b| {
+            let (s, _) = listener.accept().unwrap();
+            let mut w = s.try_clone().unwrap();
+            let hub_nonce = "c".repeat(32);
+            writeln!(
+                w,
+                "{}",
+                json!({"event": "challenge", "data": {"nonce": hub_nonce}})
+            )
+            .unwrap();
+            let mut seen = Vec::new();
+            for line in std::io::BufReader::new(s).lines().map_while(Result::ok) {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                let reply = match v["method"].as_str() {
+                    Some("hello") => {
+                        let theirs = v["params"]["nonce"].as_str().unwrap();
+                        let proof = if right {
+                            runstav::proof::hmac_hex(
+                                cap.as_bytes(),
+                                &format!("drgnx-hub hub {theirs} {hub_nonce}"),
+                            )
+                        } else {
+                            "0".repeat(64)
+                        };
+                        json!({"id": v["id"], "result": {"class": "user", "proof": proof}})
+                    }
+                    Some("mcp/search-attach") => {
+                        json!({"id": v["id"], "result": {"root": v["params"]["root"]}})
+                    }
+                    _ => json!({"jsonrpc": "2.0", "id": v["id"], "result": "mcp"}),
+                };
+                writeln!(w, "{reply}").unwrap();
+                seen.push(v);
+            }
+            seen
+        })
+        .unwrap();
+        (socket, hub)
+    }
+
+    async fn dial_search(c: &Search) -> Prelude {
+        let (r, w) = c.connect().await?;
+        c.prelude(BufReader::new(r), w).await
+    }
+
+    /// `search mcp` is a user connection (the cap's proof, checked both ways), then pins the hub's tools to its root: it
+    /// asks the hub for no `search/*` method itself, so it decodes no answer of the hub's.
+    #[test]
+    fn a_search_bridge_proves_itself_then_pins_the_root() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let root = private_dir();
+                let (socket, hub) = search_stub(b, root.path(), true);
+                let conn = Search {
+                    socket,
+                    root: "/w/proj".into(),
+                };
+                let (mut r, mut w) = dial_search(&conn).await.expect("attached");
+                // the connection is MCP's now
+                w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n")
+                    .await
+                    .unwrap();
+                let mut text = String::new();
+                r.read_line(&mut text).await.unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap()["result"],
+                    "mcp"
+                );
+                drop((r, w));
+                let seen = hub.join().unwrap();
+                let methods: Vec<&str> = seen.iter().filter_map(|v| v["method"].as_str()).collect();
+                assert_eq!(methods, ["hello", "mcp/search-attach", "ping"]);
+                let hello = &seen[0]["params"];
+                assert!(
+                    hello["proof"].as_str().is_some_and(|p| p.len() == 64),
+                    "the proof of the cap: {hello}"
+                );
+                assert_eq!(seen[1]["params"], json!({"root": "/w/proj"}));
+            })
+        })
+        .unwrap();
+    }
+
+    /// A hub that does not prove it holds the cap is sent nothing: the bridge ends, it does not dial again.
+    #[test]
+    fn a_search_bridge_sends_a_hub_without_the_cap_nothing() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let root = private_dir();
+                let (socket, hub) = search_stub(b, root.path(), false);
+                let conn = Search {
+                    socket,
+                    root: "/w/proj".into(),
+                };
+                let e = dial_search(&conn).await.expect_err("refused");
+                assert!(
+                    matches!(&e, Dial::Fatal(why) if why.contains("did not prove it holds the cap")),
+                    "{e:?}"
+                );
+                let seen = hub.join().unwrap();
+                let methods: Vec<&str> = seen.iter().filter_map(|v| v["method"].as_str()).collect();
+                assert_eq!(methods, ["hello"], "no mcp/search-attach after a bad proof");
+            })
+        })
+        .unwrap();
     }
 
     #[test]

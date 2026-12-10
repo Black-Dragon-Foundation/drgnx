@@ -1573,6 +1573,36 @@ impl Sessions {
         }
     }
 
+    /// The connection of a user's `ratatoskr search mcp`, after `mcp/search-attach`'s answer: the search tools, pinned to
+    /// ROOT and answered by this hub, until it closes or the hub ends ([`Sessions::end_outside`]). The client decodes
+    /// none of the answers, so a client of another build works with this hub.
+    pub async fn serve_search<R, W>(&self, root: PathBuf, r: R, w: W)
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let Some(front) = self.front.get().cloned() else {
+            tracing::warn!("a search bridge came before the hub bound: closed");
+            return;
+        };
+        tracing::info!(root = %root.display(), "a search bridge attached");
+        let ctx = Arc::new(crate::search::mcp::SearchCtx {
+            root,
+            backend: Arc::new(crate::search::mcp::HubBackend(front)),
+        });
+        let tools = self
+            .search_tools
+            .get_or_init(crate::search::mcp::tools)
+            .clone();
+        let serve = mimir::serve(ctx, tools, ServerInfo::default(), r, w, Limits::default());
+        tokio::select! {
+            end = serve => tracing::info!(?end, "a search bridge ended"),
+            () = self.outside_end.cancelled() => {
+                tracing::info!("closed a search bridge: the hub ends");
+            }
+        }
+    }
+
     /// The tools an outside bridge WHO is served: a bound one's (its role as read at `mcp/attach`) has the plan and
     /// record tools; the hub reads the binding again at each of their calls.
     #[cfg(test)]
