@@ -42,8 +42,7 @@ pub(super) fn recheck_in(readings: &[Reading], overriding: bool) -> Option<Durat
 /// Whether an answer says `store-busy`: tier 1 is BEHIND and the code store's thread says its disk is saturated (a fresh
 /// reading: a stale one is no evidence of the disk now).
 pub(super) fn store_busy(reading: &Reading, behind: bool) -> bool {
-    let _unjudged = (reading, behind);
-    false
+    behind && matches!(reading.effective(), Pressure::Saturated { .. })
 }
 
 /// The wire's entry for STORE's reading: the state, the reason in words, and the seconds since the thread measured.

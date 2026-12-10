@@ -158,8 +158,11 @@ impl Delta {
                 true
             }
             (Delta::Snapshot, Delta::Snapshot) => true,
-            // the stub of the red run: the newer pressure does not replace the older yet
-            (Delta::Pressure { .. }, Delta::Pressure { .. }) => false,
+            // a pressure fact is the whole state of its store: the newer replaces the older
+            (this @ Delta::Pressure { .. }, other @ Delta::Pressure { .. }) => {
+                *this = other.clone();
+                true
+            }
             _ => false,
         }
     }

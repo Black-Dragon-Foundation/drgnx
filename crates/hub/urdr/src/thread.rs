@@ -192,6 +192,8 @@ pub struct Handle {
     pressure: watch::Receiver<Reading>,
     /// The thread's owner of its pressure fact on the bus, once the hub gives a bus ([`Handle::publish_pressure`]).
     sink: Arc<std::sync::OnceLock<straumr::Volatile>>,
+    /// The store's folder and file (`code/ab12.db`): the name of its fact.
+    name: Arc<str>,
 }
 
 impl Store {
@@ -236,7 +238,7 @@ impl Store {
         let sink = Arc::new(std::sync::OnceLock::new());
         let out = Out {
             watch: pressure_tx,
-            name,
+            name: name.clone(),
             bus: sink.clone(),
         };
         let asker = tx.clone();
@@ -336,6 +338,7 @@ impl Store {
             checkpoints,
             pressure,
             sink,
+            name: name.into(),
         };
         Ok((Store { tx, thread, beat }, handle))
     }
@@ -395,8 +398,14 @@ impl Handle {
     /// A store whose pressure never leaves `normal` publishes nothing: the fact is absent. Once only; a second call
     /// changes nothing.
     pub fn publish_pressure(&self, bus: &straumr::Bus) {
-        // the red stub: nothing is published yet
-        let _stub = (bus, &self.sink);
+        // two handles of one store race here: the first sets the owner, the other's is dropped before it publishes
+        if self.sink.get().is_none() {
+            let fact = format!("store-pressure/{}", self.name);
+            let owner = straumr::Volatile::new(bus, &fact, crate::migrate::new_instance());
+            if self.sink.set(owner).is_err() {
+                tracing::debug!(fact, "the store's pressure fact has an owner already");
+            }
+        }
     }
 
     /// The thread takes EVENT as a measurement of its own (a test's way to put a store under pressure without a slow disk).
