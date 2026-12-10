@@ -31,7 +31,7 @@ pub use rusqlite::types::Value;
 pub use rusqlite::{Connection, Transaction, params_from_iter};
 pub use schema::Schema;
 pub use stopper::Stopper;
-pub use thread::{Handle, Store};
+pub use thread::{Handle, Lane, Store};
 
 pub type Result<T> = std::result::Result<T, Error>;
 

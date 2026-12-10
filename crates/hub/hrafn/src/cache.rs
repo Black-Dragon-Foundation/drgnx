@@ -567,6 +567,7 @@ impl VectorCache {
         let idle = i64::try_from(idle.as_millis()).unwrap_or(i64::MAX);
         Ok(self
             .handle
+            .background()
             .write(move |c| {
                 let due: Vec<(String, String)> = c
                     .prepare(
@@ -664,6 +665,7 @@ impl VectorCache {
         let cap = i64::try_from(cap_bytes).unwrap_or(i64::MAX);
         Ok(self
             .handle
+            .background()
             .write(move |c| {
                 let unheld = |kind: KeyKind| {
                     format!(
