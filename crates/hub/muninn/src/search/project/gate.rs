@@ -76,6 +76,8 @@ impl Project {
         {
             lags.push(Lagging::of(LagWhy::BasePass));
         }
+        // one lag of each reason: a failed tick and a failed diff are one lag of the base's pass
+        lags.dedup_by(|a, b| a.why == b.why && a.files.is_empty() && b.files.is_empty());
         let owed = inner.store.owed_paths().await?;
         if !owed.is_empty() {
             lags.push(Lagging::with_files(LagWhy::Owed, owed));

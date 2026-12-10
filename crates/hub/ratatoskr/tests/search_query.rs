@@ -764,17 +764,19 @@ fn query(c: &mut Client, id: u64, root: &Path, extra: Value) -> Value {
     call(c, id, "search/query", p)
 }
 
-/// The worktree's answer once its overlay is seeded (watched, or unwatched where the budget is spent).
+/// The worktree's answer once its overlay is seeded (watched, or unwatched where the budget is spent) and nothing lags:
+/// an answer over a base that is not built yet is live and says `base-pass`, so it is not the one the tests compare.
 fn seeded_answer(c: &mut Client, wt: &Path) -> Value {
     let mut id = 100;
     skuld::wait_until(
-        "the worktree's view is seeded",
+        "the worktree's view is seeded and exact",
         FAILED_AFTER.as_secs(),
         || {
             id += 1;
             let a = query(c, id, wt, json!({}));
-            let state = a["result"]["view"]["state"].clone();
-            (state == "live" || state == "unwatched").then_some(a)
+            let view = &a["result"]["view"];
+            let state = view["state"].clone();
+            ((state == "live" || state == "unwatched") && view["lags"].is_null()).then_some(a)
         },
     )
 }
@@ -807,8 +809,9 @@ fn query_in_a_worktree_answers_from_its_view() {
             Some("core/branch.el"),
             "{a}"
         );
-        let line = a["result"]["lag_line"].as_str().unwrap();
-        assert!(line.contains("worktree: 1 files differ"), "{line}");
+        // nothing lags: the view carries no lag, and its line (printed by every tool) says "exact"
+        assert!(view["lags"].is_null(), "{a}");
+        assert!(view["at"].is_string(), "the commit the rows are of: {a}");
         for (id, b) in [
             (2, query(&mut c, 2, &wt, json!({"base": true}))),
             (3, query(&mut c, 3, &proj, json!({}))),
@@ -890,8 +893,9 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
             );
             assert!(!failed, "{text}");
             assert!(text.starts_with("core/branch.el:"), "{text}");
+            // the view line names the worktree, its commit and the base's, and says "exact" (nothing lags)
             assert!(
-                text.contains("worktree: 2 files differ from the base"),
+                text.contains(": 2 files differ from the base at ") && text.contains("; exact"),
                 "{text}"
             );
             let (failed, text) = tool!(
@@ -908,7 +912,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
             );
             assert!(!failed, "{text}");
             assert!(text.contains("core/branch.el"), "{text}");
-            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            assert!(text.contains(": 2 files differ from the base"), "{text}");
             let (failed, text) = tool!(
                 client,
                 "outline",
@@ -922,10 +926,10 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
                 json!({"name": "drgnx-branch-only", "worktree": wt})
             );
             assert!(!failed, "{text}");
-            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            assert!(text.contains(": 2 files differ from the base"), "{text}");
             let (failed, text) = tool!(client, "repo_map", json!({"worktree": wt}));
             assert!(!failed, "{text}");
-            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            assert!(text.contains(": 2 files differ from the base"), "{text}");
             client.cancel().await.unwrap();
             hub.end(b);
         })
@@ -1051,8 +1055,10 @@ fn a_path_query_answers_that_file_first() {
     .unwrap();
 }
 
-/// Pattern C (h6 T1, T5). Every answer says its epoch and whether it is complete: while a worktree's diff is not yet
-/// applied (it is seeding, the base answers) the answer is not complete, and once it is seeded it is.
+/// Pattern C (h6 T1, T5). Every answer says its epoch and whether it is complete: while something lags (a worktree's diff
+/// is not yet applied and the base answers, or the base's first pass has not ended) the answer is not complete and the
+/// view names the lag, and once the view is exact it is complete. The first answer may already be live: the query-time
+/// gate seeds the tree and waits for it.
 #[test]
 fn an_answer_over_a_pending_tree_diff_is_incomplete() {
     saman::entry(|b2| {
@@ -1060,7 +1066,11 @@ fn an_answer_over_a_pending_tree_diff_is_incomplete() {
         let (_proj, wt) = project_with_tree(b2, &root);
         let (hub, mut c) = ready(b2, &root, 1);
         let first = query(&mut c, 1, &wt, json!({"mode": "text"}));
-        assert_eq!(first["result"]["view"]["state"], "seeding", "{first}");
+        let view = &first["result"]["view"];
+        assert!(
+            view["state"] == "seeding" || view["lags"].is_array(),
+            "an answer over a pending diff names why: {first}"
+        );
         assert_eq!(first["result"]["complete"], false, "{first}");
         assert!(first["result"]["epoch"].is_u64(), "{first}");
         let a = seeded_answer(&mut c, &wt);
