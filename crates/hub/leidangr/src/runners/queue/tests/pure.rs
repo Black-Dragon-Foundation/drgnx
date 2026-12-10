@@ -113,7 +113,7 @@ async fn a_rows_job_on_r1(
     let (q, rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
-        local: local_runner(dir),
+        local: one_slot_runner(dir),
         store: dir.join("jobs.db"),
     });
     if restore {
@@ -282,7 +282,7 @@ fn learned_placement_comes_back_after_a_restart() {
             Queue::for_test(QueueCfg {
                 hub_id: "h".into(),
                 exec_root: dir.path().to_path_buf(),
-                local: local_runner(dir.path()),
+                local: one_slot_runner(dir.path()),
                 store: dir.path().join("jobs.db"),
             })
             .0

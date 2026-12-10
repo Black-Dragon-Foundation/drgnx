@@ -65,7 +65,7 @@ fn test_queue_unrestored(
     let (q, rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
-        local: local_runner(dir),
+        local: one_slot_runner(dir),
         store: dir.join("jobs.db"),
     });
     if busy {
@@ -76,7 +76,7 @@ fn test_queue_unrestored(
 
 /// This machine's runner with one slot over DIR. The helpers here are called from sync tests and from inside a test's
 /// runtime alike: its open is a step on a thread of its own ([`crate::blocking`]).
-fn local_runner(dir: &std::path::Path) -> LocalRunner {
+fn one_slot_runner(dir: &std::path::Path) -> LocalRunner {
     let at = dir.to_path_buf();
     crate::blocking(move |b| LocalRunner::new(b, super::super::local::Admission::Fixed(1), &at))
 }

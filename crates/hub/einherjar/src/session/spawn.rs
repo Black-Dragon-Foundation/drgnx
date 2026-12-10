@@ -403,9 +403,9 @@ pub(super) fn kept_env(front: &dyn Host, sid: &str, meta: &Value) -> Vec<(String
 }
 
 /// The writing style of a session: OVER (the session's own choice: a style's name, `""` for none) else the setting
-/// `ai.writing-style` in effect for PROJECT.  A name that no style has is refused and names the styles that exist.
-pub(super) fn resolve_style(
-    b: &saman::Blocking,
+/// `ai.writing-style` in effect for PROJECT.  A name that no style has is refused and names the styles that exist.  The
+/// style's file is read on the FS class.
+pub(super) async fn resolve_style(
     front: &dyn Host,
     project: Option<&str>,
     over: Option<&str>,
@@ -418,7 +418,13 @@ pub(super) fn resolve_style(
             .and_then(|(v, _)| v.as_str().map(str::to_string))
             .unwrap_or_default(),
     };
-    hattr::styles::of_setting(b, &name).map_err(|e| invalid("style", e.message()))
+    saman::blocking::FS
+        .run("einherjar-style", move |b| {
+            hattr::styles::of_setting(b, &name)
+        })
+        .await
+        .map_err(|e| internal(format!("the writing style was not read: {e}")))?
+        .map_err(|e| invalid("style", e.message()))
 }
 
 /// What a session's start kept of its style: the session's own choice (`style` of `agents/start`), in its notes.
@@ -493,7 +499,7 @@ pub(crate) async fn prepare(
         .map_err(|e| internal(format!("the session's lock files: {e}")))?
         .with_gateway_env(profile);
     // the writing style: the session's own choice, else the setting of its project
-    let style_text = resolve_style(front, project.as_deref(), style)?;
+    let style_text = resolve_style(front, project.as_deref(), style).await?;
     let (styled, style_applied) = plan.with_style(profile, style_text.as_ref());
     let name = profile.name.clone();
     plan = crate::clock::blocking(move |b| {
@@ -1148,6 +1154,7 @@ pub(super) async fn launch_steps(
     front
         .traces()
         .open(front, sid, cwd, &run, prep.trace.clone())
+        .await
         .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
     // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
     // the spec goes in and comes back: a spec with `pass_fds` is never cloned

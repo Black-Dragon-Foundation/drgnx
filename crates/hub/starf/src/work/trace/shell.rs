@@ -168,10 +168,9 @@ pub struct Traces {
 
 impl Traces {
     /// Session SID's tracing in MODE, its opens kept under DIR (the session's folder). A traced mode binds and serves
-    /// `trace.sock` in RUN (the session dir) at once, before the agent starts: call it inside the runtime.
-    pub fn open(
+    /// `trace.sock` in RUN (the session dir) at once, before the agent starts (the bind runs on the FS class).
+    pub async fn open(
         &self,
-        b: &saman::Blocking,
         front: &dyn Host,
         sid: &str,
         dir: &Path,
@@ -179,7 +178,13 @@ impl Traces {
         mode: TraceMode,
     ) -> io::Result<Arc<SessionTrace>> {
         self.end(sid);
-        let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let at = dir.to_path_buf();
+        let root = saman::blocking::FS
+            .run("starf-trace-root", move |_b| {
+                std::fs::canonicalize(&at).unwrap_or(at)
+            })
+            .await
+            .unwrap_or_else(|_| dir.to_path_buf());
         let home = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
         let learned = lock(&self.learned).entry(root.clone()).or_default().clone();
         let socket = mode
@@ -200,8 +205,7 @@ impl Traces {
             server: Mutex::new(None),
         });
         if let Some(sock) = &socket {
-            let listener =
-                tokio::net::UnixListener::from_std(stofn::socket::bind_socket(b, sock)?)?;
+            let listener = stofn::socket::bind_socket_async(sock).await?;
             let me = st.clone();
             *lock(&st.server) = Some(crate::clock::spawn_untracked(
                 module_path!(),
