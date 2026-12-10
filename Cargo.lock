@@ -4603,6 +4603,7 @@ version = "0.1.0"
 dependencies = [
  "annall",
  "bytemuck",
+ "eitri",
  "glitnir",
  "kvardi",
  "mot",
