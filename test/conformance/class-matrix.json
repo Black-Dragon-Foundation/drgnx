@@ -280,6 +280,7 @@
   "runners/bench": ["user"],
   "runners/check": ["user"],
   "runners/disk": ["user", "agent"],
+  "runners/disk/why": ["user", "agent"],
   "runners/feature": ["user"],
   "runners/graph": ["user", "agent"],
   "runners/keys": ["user"],

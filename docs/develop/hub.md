@@ -1878,6 +1878,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/bench` | user | `{name: Id}` | `Runner` | yes |
 | `runners/check` | user | `{name: Id}` | `Runner` | yes |
 | `runners/disk` | user, agent | `{name?: Id}` | `{machines?: [MachineDisk]}` | no |
+| `runners/disk/why` | user, agent | `{id: string, name: Id}` | `{lines?: [string]}` | no |
 | `runners/feature` | user | `{feature: string, name: Id, on: boolean, project: string}` | `Runner` | yes |
 | `runners/graph` | user, agent | `{around?: string, at?: natnum, depth?: natnum}` | `{edges?: [GraphEdge], nodes?: [GraphNode]}` | no |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
