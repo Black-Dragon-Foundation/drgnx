@@ -884,9 +884,12 @@ impl Front {
                 Err(e) => Err(e),
             },
             // the answer goes out first; the connection then carries the search tools, pinned to the root
-            Params::McpSearchAttach(p) => Ok(json!(SearchAttachAnswer {
-                root: p.root.as_str().to_owned()
-            })),
+            Params::McpSearchAttach(p) => {
+                s.search_root = Some(PathBuf::from(p.root.as_str()));
+                Ok(json!(SearchAttachAnswer {
+                    root: p.root.as_str().to_owned()
+                }))
+            }
             // the gateway's
             Params::Spend(p) => arm!(self.gate.spend(&caller, p).await.map(|r| json!(r))),
             Params::GatewayRegister(p) => {

@@ -162,7 +162,6 @@ async fn search_attach(
     cap: &runstav::proof::Cap,
     root: String,
 ) -> Prelude {
-    return Err(Dial::Fatal("STUB".into()));
     use runstav::proof;
     let hub_nonce = loop {
         let v = line(&mut r).await?;
