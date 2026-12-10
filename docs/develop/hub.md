@@ -359,7 +359,15 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   `Busy`, label `write`) for the control thread. A failed write is logged and tried again at the next change. The
   writer is owned by the hub's `run` (`Recorder`): the stop path ends it (one last diff, awaited) just before
   `runtime.db`'s thread stops, after every child of the hub has ended, so a clean stop leaves no row of an ended child;
-  a start that ends early drops it, which ends it too. At a forced end the rows stay, and the next start reaps them. The
+  a start that ends early drops it, which ends it too. At a forced end the rows stay, and the next start reaps them.
+  **One owner per process** (`draugr::groups::Owner`, set through `Opts::owner` at the spawn and kept in the row's
+  `purpose`): a `child` row (`Owner::Hub`) is a process of the hub's own work; it must not outlive the hub, so the stop
+  waits for it, the forced end ends it, and the next start reaps it. A `job` row (`Owner::JobStore`) is a job's process
+  (`leidangr` spawns it so): it outlives the hub on purpose. The stop does not wait for it, the forced end leaves it, and
+  the next start's reap leaves its row. The job store then adopts it by pid and start time (`exec` `reattach` registers
+  the group again as the job store's, so the writer makes its row again, and removes it when the job ends); the job rows
+  no live job-store group matches are ended (their group killed) and deleted, so no job process is left that nobody will
+  reap (`proc_record::end_unadopted_jobs`, run when the runner opens). The
   terminal worker (`spawn_std`) is not recorded: it outlives the hub by design. **The window left open:** a hub killed
   between a child's spawn and its row's commit leaves that one child unrecorded.
 - **The orphan reaper:** at start Ratatoskr reaps the process rows (pid, start time, pgid, boot id) a crashed run
@@ -871,7 +879,7 @@ restart asked by the user clears the count. The control thread keeps the list in
 start; the file is written behind by the record thread (`hub-control-record`), so a slow disk never stops the pings.
 
 **The forced end.** A stop that is asked for and not done in 10 s ends the hub: the store threads get 5 s to drain
-(`urdr::Stopper`), the live process groups that `draugr` started are ended, and the process exits 75 on a restart and 0
+(`urdr::Stopper`), the live process groups of the hub's own children (`Owner::Hub`; a job's process outlives the hub and is left) are ended, and the process exits 75 on a restart and 0
 on a stop. A panic of the control thread exits 70.
 
 **The bridge's own tools.** `ratatoskr mcp-bridge --outside` adds `hub_status` and `hub_stacks` to every `tools/list`

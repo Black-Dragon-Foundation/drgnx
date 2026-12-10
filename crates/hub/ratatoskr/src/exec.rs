@@ -212,6 +212,24 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
             hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
         r.open(b, dirs.hub.join("exec"), hooks);
+        // the open adopted the jobs it could (each is registered again as the job store's group): a job row left by the
+        // last hub that no live group of the job store matches is a process nobody will reap, and it ends now. A job
+        // started since the open is a live group too, so its row is left alone
+        if let Some(db) = f.core.agents.db().cloned() {
+            let shots = crate::clock::Shots::new(&f.tree, "exec:end-unadopted");
+            shots.spawn("exec:end-unadopted", async move {
+                // asked per row, after the rows are read: a job started in between is live in the table by then
+                if let Err(e) = crate::proc_record::end_unadopted_jobs(&db, &|p, s| {
+                    draugr::groups::live_of(draugr::groups::Owner::JobStore)
+                        .iter()
+                        .any(|r| r.pid == Some(p) && r.start_time == Some(s))
+                })
+                .await
+                {
+                    tracing::warn!("{e}");
+                }
+            });
+        }
         // the job keys' events go to the user's connections, their audit to the graph
         if let Some(q) = r.queue() {
             let editors = f.editors.clone();

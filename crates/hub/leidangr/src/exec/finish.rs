@@ -783,6 +783,11 @@ impl Inner {
                     continue;
                 }
                 running.insert(id.clone());
+                // its group is the job store's again: the hub's writer records it, and the next hub finds the row
+                let adopted_pid = m.pid.filter(|_| alive);
+                if let Some(p) = adopted_pid {
+                    draugr::groups::register(p, draugr::groups::Owner::JobStore);
+                }
                 // it still takes its room here (a server takes none)
                 if m.timebox_s.is_some() {
                     let own = job.map_or(forseti::Priority::P1, |j| j.own);
@@ -790,6 +795,10 @@ impl Inner {
                 }
                 self.tasks.spawn("exec:watch", async move {
                     crate::clock::real_long(me.watch(&id, None, None, None, None)).await;
+                    // the job ended: its row goes with its group
+                    if let Some(p) = adopted_pid {
+                        draugr::groups::forget(p);
+                    }
                 });
             }
         }

@@ -61,7 +61,7 @@ pub fn drain(drains: &[Drain], within: Duration) -> Vec<&'static str> {
 /// The groups the forced end ends: the hub's children. A job's process outlives the hub on purpose (the next hub's job
 /// store adopts it), so it is not among them.
 pub(crate) fn groups_to_end() -> Vec<draugr::Record> {
-    draugr::groups::live()
+    draugr::groups::live_of(draugr::groups::Owner::Hub)
 }
 
 /// The whole forced end: drains, groups, then the process ends. RESTART: exit 75, else 0.

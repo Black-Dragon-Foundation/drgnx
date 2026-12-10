@@ -475,7 +475,12 @@ impl Inner {
             spec.user.nice,
             &self.hooks.shell_env,
         );
-        let mut child = match draugr::spawn_pinned(wrapped).await {
+        // a job's process outlives the hub: its group is the job store's (adopted by the next hub, never reaped by it)
+        let job_opts = draugr::Opts {
+            owner: draugr::groups::Owner::JobStore,
+            ..draugr::Opts::default()
+        };
+        let mut child = match draugr::spawn_pinned_with(wrapped, &job_opts).await {
             Ok(c) => c,
             Err(e) => {
                 if let Some(r) = relay {

@@ -82,7 +82,6 @@ static TABLE: [Slot; SLOTS] = [const {
 /// The child PID, which leads its own process group, is live from now on. A pid whose start time cannot be read is not
 /// recorded: it could not be told from a reused one.
 pub fn register(pid: i32, owner: Owner) {
-    let _unused = owner;
     let Ok(start) = crate::starttime::start_time(pid) else {
         return;
     };
@@ -97,6 +96,8 @@ pub fn register(pid: i32, owner: Owner) {
                 .compare_exchange(old, pid, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
+            // the owner is set before the start time, which is what makes the slot visible to [`live_all`]
+            slot.owner.store(owner as u8, Ordering::Release);
             slot.start.store(start, Ordering::Release);
             bump();
             return;
@@ -118,8 +119,13 @@ pub fn forget(pid: i32) {
     }
 }
 
-/// The groups that are live now, as records for [`crate::reap::reap_blocking`].
+/// The groups that are live now, of every owner, as records for [`crate::reap::reap_blocking`].
 pub fn live() -> Vec<Record> {
+    live_all().into_iter().map(|(_, r)| r).collect()
+}
+
+/// The groups that are live now with their owners, for the `proc` rows' writer.
+pub fn live_all() -> Vec<(Owner, Record)> {
     let boot_id = crate::starttime::boot_id().ok();
     TABLE
         .iter()
@@ -129,20 +135,24 @@ pub fn live() -> Vec<Record> {
             if pid == 0 {
                 return None;
             }
+            let owner = match slot.owner.load(Ordering::Acquire) {
+                1 => Owner::JobStore,
+                _ => Owner::Hub,
+            };
             let start_time = crate::starttime::start_time(pid).ok()?;
-            (start_time == start).then(|| Record {
-                pid: Some(pid),
-                start_time: Some(start_time),
-                pgid: Some(pid),
-                boot_id: boot_id.clone(),
+            (start_time == start).then(|| {
+                (
+                    owner,
+                    Record {
+                        pid: Some(pid),
+                        start_time: Some(start_time),
+                        pgid: Some(pid),
+                        boot_id: boot_id.clone(),
+                    },
+                )
             })
         })
         .collect()
-}
-
-/// The groups that are live now with their owners, for the `proc` rows' writer.
-pub fn live_all() -> Vec<(Owner, Record)> {
-    live().into_iter().map(|r| (Owner::Hub, r)).collect()
 }
 
 /// The groups of OWNER that are live now.

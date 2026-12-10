@@ -108,7 +108,8 @@ pub async fn run<W, F>(
                 let drained = timeout(STOP_DRAIN, async {
                     loop {
                         sync(&mut written, &beat, &mut write).await;
-                        if draugr::groups::live().is_empty() || changes.changed().await.is_err() {
+                        // a job's process outlives the hub: only the hub's own children are waited for
+                        if draugr::groups::live_of(Owner::Hub).is_empty() ||changes.changed().await.is_err() {
                             return;
                         }
                     }
@@ -209,43 +210,78 @@ pub async fn end_unadopted_jobs(
     db: &urdr::Handle,
     adopted: &(dyn Fn(i32, u64) -> bool + Sync),
 ) -> villa::Result<usize> {
-    let _unused = (db, adopted);
-    Ok(0)
+    let rows = read_rows(db, true).await?;
+    let (mine, left): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .partition(|r| matches!((r.pid, r.start_time), (Some(p), Some(s)) if adopted(p, s)));
+    let killed = reap_and_log(&left, "ended a job process nobody adopted").await;
+    let gone: Vec<(Option<i32>, Option<i64>)> = left
+        .iter()
+        .map(|r| (r.pid, r.start_time.and_then(|t| i64::try_from(t).ok())))
+        .collect();
+    db.write(move |c| {
+        for (pid, start) in &gone {
+            c.execute(
+                "delete from proc where purpose = 'job' and pid is ?1 and start_time is ?2",
+                rusqlite::params![pid, start],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's job rows: {e}")))?;
+    drop(mine);
+    Ok(killed)
 }
 
-/// Every process group `runtime.db` recorded (a crashed hub's, or an older hub's Lisp backend, purpose `backend`)
-/// reaped: a live one whose pid, start time and boot still match is killed, a reused pid is left alone.  The rows go.
-/// How many groups were killed (each is logged once).
-pub async fn reap_recorded(db: &urdr::Handle) -> villa::Result<usize> {
-    let rows: Vec<draugr::Record> = db
-        .read(|c| {
-            let mut st = c.prepare("select pid, start_time, pgid, boot_id from proc")?;
-            let rows = st
-                .query_map([], |r| {
-                    let int = |i: usize| r.get::<_, Option<i64>>(i).ok().flatten();
-                    Ok(draugr::Record {
-                        pid: int(0).and_then(|p| i32::try_from(p).ok()),
-                        start_time: int(1).and_then(|t| u64::try_from(t).ok()),
-                        pgid: int(2).and_then(|p| i32::try_from(p).ok()),
-                        boot_id: r.get::<_, Option<String>>(3).ok().flatten(),
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .map_err(|e| villa::Error::invalid(format!("cannot read runtime.db's processes: {e}")))?;
-    let outcomes = draugr::reap(&rows, &draugr::RealSignaller).await;
+/// The `proc` rows: those of the job store (`job`) when JOBS, else every other (the hub's children, an older hub's backend).
+async fn read_rows(db: &urdr::Handle, jobs: bool) -> villa::Result<Vec<draugr::Record>> {
+    db.read(move |c| {
+        let mut st = c.prepare(if jobs {
+            "select pid, start_time, pgid, boot_id from proc where purpose = 'job'"
+        } else {
+            "select pid, start_time, pgid, boot_id from proc where purpose is not 'job'"
+        })?;
+        let rows = st
+            .query_map([], |r| {
+                let int = |i: usize| r.get::<_, Option<i64>>(i).ok().flatten();
+                Ok(draugr::Record {
+                    pid: int(0).and_then(|p| i32::try_from(p).ok()),
+                    start_time: int(1).and_then(|t| u64::try_from(t).ok()),
+                    pgid: int(2).and_then(|p| i32::try_from(p).ok()),
+                    boot_id: r.get::<_, Option<String>>(3).ok().flatten(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+    .await
+    .map_err(|e| villa::Error::invalid(format!("cannot read runtime.db's processes: {e}")))
+}
+
+/// Reap ROWS and log each; how many groups were killed.
+async fn reap_and_log(rows: &[draugr::Record], what: &str) -> usize {
+    let outcomes = draugr::reap(rows, &draugr::RealSignaller).await;
     let mut killed = 0;
     for (r, o) in rows.iter().zip(&outcomes) {
         if *o == draugr::ReapOutcome::Killed {
             killed += 1;
-            tracing::warn!(pid = ?r.pid, pgid = ?r.pgid, "killed an orphan a crashed or older hub left");
+            tracing::warn!(pid = ?r.pid, pgid = ?r.pgid, "{what}");
         } else {
             tracing::info!(pid = ?r.pid, outcome = ?o, "a recorded process");
         }
     }
-    db.write(|c| Ok(c.execute("delete from proc", [])?))
+    killed
+}
+
+/// Every process group of the hub `runtime.db` recorded (a crashed hub's, or an older hub's Lisp backend, purpose
+/// `backend`) reaped: a live one whose pid, start time and boot still match is killed, a reused pid is left alone. Their
+/// rows go. A `job` row is left: a job's process outlives the hub, and the job store adopts or ends it
+/// ([`end_unadopted_jobs`]). How many groups were killed (each is logged once).
+pub async fn reap_recorded(db: &urdr::Handle) -> villa::Result<usize> {
+    let rows = read_rows(db, false).await?;
+    let killed = reap_and_log(&rows, "killed an orphan a crashed or older hub left").await;
+    db.write(|c| Ok(c.execute("delete from proc where purpose is not 'job'", [])?))
         .await
         .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's processes: {e}")))?;
     Ok(killed)
