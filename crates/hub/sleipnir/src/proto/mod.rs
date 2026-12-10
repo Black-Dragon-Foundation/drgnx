@@ -168,6 +168,15 @@ mod tests {
                 "build:s1".to_string(),
                 forseti::disk::state::ItemState::Making,
             )]),
+            values: std::collections::BTreeMap::from([(
+                "build:s1".to_string(),
+                forseti::disk::value::ItemValue {
+                    per_gb: 12.5,
+                    prior: true,
+                    cost_s: Some(60.0),
+                    uses: 2.0,
+                },
+            )]),
             foreign: vec![forseti::disk::Foreign {
                 what: "podman images".into(),
                 bytes: 3 << 30,

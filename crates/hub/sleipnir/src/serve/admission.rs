@@ -341,8 +341,8 @@ impl<W: Write + 'static> Serve<W> {
                 r: o.r,
                 why: "the disk guard is freeing space".into(),
                 reason: Some(forseti::WaitReason::DiskLow {
-                    step: 0,
-                    freeing: 0,
+                    step: self.disk.freeing.0,
+                    freeing: self.disk.freeing.1,
                 }),
             });
         }

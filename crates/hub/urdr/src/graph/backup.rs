@@ -21,7 +21,8 @@ pub struct Report {
     pub ms: f64,
 }
 
-/// How many backups rotation keeps: the one policy of every backup that urdr rotates (runner disk spec §12). The
+/// How many backups rotation keeps: the one policy of every backup that urdr rotates (runner disk spec §12). Its numbers
+/// are the hub's `disk.kinds.store-backup` settings (`forseti::disk::policy::rotation`); urdr holds none of its own. The
 /// nightly copies of `work.db` and the records backups (`records-backup/<date>`) keep the newest `daily` and the
 /// `weekly` newest Sundays; the update's backup sets (`backup/pre-<commit>/`) keep the newest `sets`, and the oldest of
 /// those goes while they use more than `max_bytes`.
@@ -34,17 +35,6 @@ pub struct Policy {
     pub sets: u32,
     /// What the kept update sets may use together; the newest set stays whatever its size.
     pub max_bytes: u64,
-}
-
-impl Default for Policy {
-    fn default() -> Self {
-        Policy {
-            daily: 7,
-            weekly: 4,
-            sets: 3,
-            max_bytes: 5 << 30,
-        }
-    }
 }
 
 /// Make DIR (and its parents) if missing, and set DIR to 0700.
@@ -608,6 +598,16 @@ mod tests {
         })
     }
 
+    /// A policy the tests give: urdr has none of its own.
+    fn policy() -> Policy {
+        Policy {
+            daily: 7,
+            weekly: 4,
+            sets: 3,
+            max_bytes: 5 << 30,
+        }
+    }
+
     #[test]
     fn rotation_keeps_7_daily_4_weekly() {
         saman::entry(|b| {
@@ -625,7 +625,7 @@ mod tests {
                 eitri::replace_file(b, &backups.join(n), b"x").unwrap();
             }
             eitri::replace_file(b, &backups.join("notes.txt"), b"x").unwrap();
-            let removed = rotate(&backups, Policy::default()).unwrap();
+            let removed = rotate(&backups, policy()).unwrap();
             let mut left: Vec<String> = std::fs::read_dir(&backups)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -650,7 +650,7 @@ mod tests {
             assert_eq!(dated, want);
             assert_eq!(removed.len(), 60 - want.len());
             // Idempotent.
-            assert!(rotate(&backups, Policy::default()).unwrap().is_empty());
+            assert!(rotate(&backups, policy()).unwrap().is_empty());
             let mode = std::fs::metadata(&backups).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         })
@@ -687,8 +687,7 @@ mod tests {
     }
 
     fn one_policy_serves_all(b: &saman::Blocking) {
-        let p = Policy::default();
-        assert_eq!((p.daily, p.weekly, p.sets, p.max_bytes), (7, 4, 3, 5 << 30));
+        let p = policy();
         let d = tempfile::tempdir().unwrap();
         // 2026-10-01 is a Thursday: the Sundays are the 4th and the 11th
         let nightly = d.path().join("nightly");

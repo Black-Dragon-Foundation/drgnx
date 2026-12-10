@@ -35,6 +35,44 @@ pub struct Value {
     pub prior: bool,
 }
 
+/// One item's value as a runner's report carries it to the hub's `runner disk` (spec §5.5): the value per gigabyte (the
+/// kind's prior when nothing was measured), the measured cost and the decayed use count.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemValue {
+    pub per_gb: f64,
+    /// `per_gb` rests on the kind's prior cost.
+    pub prior: bool,
+    /// What it costs to make again, seconds; none: not measured.
+    #[serde(default)]
+    pub cost_s: Option<f64>,
+    /// The uses as they stand at the time of the report.
+    pub uses: f64,
+}
+
+/// The value of each of ENTRIES at NOW under POLICY's rules for its kind, by item id.
+pub fn item_values(
+    entries: &[Entry],
+    now: u64,
+    policy: &super::policy::DiskPolicy,
+) -> std::collections::BTreeMap<String, ItemValue> {
+    entries
+        .iter()
+        .map(|e| {
+            let k = policy.kind(e.item.kind);
+            let v = value(e, now, &k, 1.0);
+            (
+                e.item.id.clone(),
+                ItemValue {
+                    per_gb: v.per_gb,
+                    prior: v.prior,
+                    cost_s: e.cost_s,
+                    uses: decay(e.uses, e.decayed_at, now, k.half_life_s),
+                },
+            )
+        })
+        .collect()
+}
+
 /// USES as they stand at NOW, when they were last decayed at DECAYED_AT: halved for each HALF_LIFE_S since. A
 /// DECAYED_AT after NOW counts as NOW, so an item never gains value without a use.
 pub fn decay(uses: f64, decayed_at: u64, now: u64, half_life_s: u64) -> f64 {

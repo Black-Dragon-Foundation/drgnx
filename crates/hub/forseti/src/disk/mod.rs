@@ -466,6 +466,9 @@ pub struct DiskReport {
     /// The state of each changed item, with its reason (`kept: in budget`, `doomed`, `held by a job`).
     #[serde(default)]
     pub states: BTreeMap<String, state::ItemState>,
+    /// The value of each item (spec §5.5), by id.
+    #[serde(default)]
+    pub values: BTreeMap<String, value::ItemValue>,
     /// What other programs hold on the disk (spec §5.5): listed, never planned.
     #[serde(default)]
     pub foreign: Vec<Foreign>,

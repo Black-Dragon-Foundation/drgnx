@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use forseti::disk::ItemKind;
 use forseti::disk::plan::{Version, versions_to_drop};
 use forseti::disk::policy::hub_defaults;
-use urdr::graph::backup::Policy;
+use leidangr::runners::disk_policy::builtin_backup_policy;
 
 use super::swap::Layout;
 
@@ -158,9 +158,11 @@ pub fn clean(
             out.versions.push(name);
         }
     }
-    // backup sets: urdr's one rotation (the newest sets stay, the oldest goes while they use too much)
-    let removed = urdr::graph::backup::rotate_sets(b, &layout.backup_root(), Policy::default())
-        .map_err(|e| villa::Error::io(format!("{}: {e}", layout.backup_root().display())))?;
+    // backup sets: urdr's one rotation (the newest sets stay, the oldest goes while they use too much); the hub is
+    // stopped, so the built-in numbers of `disk.kinds.store-backup` apply
+    let removed =
+        urdr::graph::backup::rotate_sets(b, &layout.backup_root(), builtin_backup_policy())
+            .map_err(|e| villa::Error::io(format!("{}: {e}", layout.backup_root().display())))?;
     for dir in removed {
         say(&format!("removed the old backup set {}", name_of(&dir)));
         out.backup_sets.push(name_of(&dir));

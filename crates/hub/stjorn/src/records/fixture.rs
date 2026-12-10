@@ -150,6 +150,7 @@ impl Fix {
                 only,
                 one: None,
                 dry,
+                rotation: None,
             },
             Ears {
                 emit: &emit,

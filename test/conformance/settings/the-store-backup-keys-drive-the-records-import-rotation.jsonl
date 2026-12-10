@@ -1,0 +1,12 @@
+{"scenario": "settings/the-store-backup-keys-drive-the-records-import-rotation", "requires": ["v1"], "doc": "The records import backs up a new file, then rotates the older records backups by urdr's one policy, which `disk.kinds.store-backup` sets (runner disk spec §12): with keep-newest = 1, the older weekday backups go and today's stays."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "[disk.kinds.store-backup]\nkeep-newest = 1\n"}
+{"do": "write_file", "path": "$ROOT/proj/docs/specs/a.md", "text": "# A spec\n\nIts text.\n"}
+{"do": "write_file", "path": "$STATE/hub/records-backup/2020-01-01/f", "text": "x"}
+{"do": "write_file", "path": "$STATE/hub/records-backup/2020-01-02/f", "text": "x"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/import", "params": {"root": "$ROOT/proj"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"dry_run": false}}}
+{"do": "file", "path": "$STATE/hub/records-backup/2020-01-01", "exists": false}
+{"do": "file", "path": "$STATE/hub/records-backup/2020-01-02", "exists": false}

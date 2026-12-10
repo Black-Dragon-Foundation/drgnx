@@ -876,6 +876,22 @@ pub fn format_disk(v: &Value) -> String {
         if !extra.is_empty() {
             line(format!("  {}", extra.join(" · ")));
         }
+        // the policy the hub resolved for the disk (spec §5.5): the three floors and what drgnx may keep
+        if let (Some(s), Some(low), Some(high)) = (
+            m["stop_floor"].as_u64(),
+            m["clean_below"].as_u64(),
+            m["clean_to"].as_u64(),
+        ) {
+            line(format!(
+                "  S {} · F_low {} · F_high {}",
+                gb(s),
+                gb(low),
+                gb(high)
+            ));
+        }
+        if let Some(t) = m["budget"].as_u64() {
+            line(format!("  keeps at most {}", gb(t)));
+        }
         let fs = m["fs"].as_array().cloned().unwrap_or_default();
         for f in &fs {
             for l in format_fs(f) {
@@ -900,6 +916,9 @@ pub fn format_disk(v: &Value) -> String {
                 size(n("bytes")),
                 size(n("evictable_bytes"))
             ));
+            if let Some(b) = c["budget"].as_u64().filter(|b| *b > 0) {
+                line(format!("    budget {}", gb(b)));
+            }
         }
         for i in m["items"].as_array().cloned().unwrap_or_default() {
             let raw = i["id"].as_str().unwrap_or("");
@@ -917,6 +936,26 @@ pub fn format_disk(v: &Value) -> String {
                 size(i["bytes"].as_u64().unwrap_or(0)),
                 i["state"].as_str().unwrap_or("")
             ));
+            if let Some(reason) = i["reason"].as_str() {
+                line(format!("      {reason}"));
+            }
+            if let Some(v) = i["value"].as_f64() {
+                let mut parts = vec![if i["prior"].as_bool().unwrap_or(false) {
+                    format!("value (prior) {v:.1}/GB")
+                } else {
+                    format!("value {v:.1}/GB")
+                }];
+                if let Some(c) = i["cost_s"].as_f64() {
+                    parts.push(format!("cost {c:.0} s"));
+                }
+                if let Some(u) = i["uses"].as_f64() {
+                    parts.push(format!("uses {u:.1}"));
+                }
+                if let Some(s) = i["style"].as_str() {
+                    parts.push(format!("style {s}"));
+                }
+                line(format!("      {}", parts.join(" · ")));
+            }
         }
     }
     out
@@ -1553,6 +1592,51 @@ vm · 100.0 GB free of 900.0 GB · ours 1.0 GB
     read-only
 ";
         assert_eq!(text, want);
+    }
+
+    /// [D] golden (spec §5.5): `runner disk` adds the floors `S`, `F_low` and `F_high`, the total, each kind's budget and,
+    /// per item, the reason of its state, its value (or `(prior)`), cost, uses and style, within the width. A runner whose
+    /// hub has no policy for it shows none of them.
+    #[test]
+    fn runner_disk_shows_the_floors_budgets_and_item_values() {
+        let text = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 412_000_000_000u64, "total": 1_000_000_000_000u64, "ours": 15_500_000_000u64,
+            "stop_floor": 20_000_000_000u64, "clean_below": 80_000_000_000u64, "clean_to": 120_000_000_000u64,
+            "budget": 500_000_000_000u64,
+            "classes": [
+                {"kind": "cache", "items": 2, "bytes": 10_500_000_000u64, "evictable_bytes": 5_000_000_000u64,
+                 "budget": 75_000_000_000u64}
+            ],
+            "items": [
+                {"id": "cache:a", "kind": "cache", "owner": "p", "bytes": 5_000_000_000u64, "last_used": 1,
+                 "state": "evictable", "reason": "planned: past max-age", "value": 12.4, "cost_s": 3110.0,
+                 "uses": 2.1, "style": "value"},
+                {"id": "cache:b", "kind": "cache", "owner": "p", "bytes": 5_500_000_000u64, "last_used": 2,
+                 "state": "idle", "value": 600.0, "prior": true, "uses": 1.0, "style": "lru"}
+            ]
+        }]}));
+        for want in [
+            "  S 20.0 GB · F_low 80.0 GB · F_high 120.0 GB\n",
+            "  keeps at most 500.0 GB\n",
+            "    budget 75.0 GB\n",
+            "      planned: past max-age\n",
+            "      value 12.4/GB · cost 3110 s · uses 2.1 · style value\n",
+            "      value (prior) 600.0/GB · uses 1.0 · style lru\n",
+        ] {
+            assert!(text.contains(want), "{want:?} is not in\n{text}");
+        }
+        for l in text.lines() {
+            assert!(l.chars().count() <= WIDTH, "{l:?} is over {WIDTH} columns");
+        }
+        let plain = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 1u64, "total": 2u64, "ours": 1u64,
+            "classes": [{"kind": "cache", "items": 1, "bytes": 1u64, "evictable_bytes": 0}],
+            "items": [{"id": "cache:a", "kind": "cache", "owner": "p", "bytes": 1u64, "last_used": 1, "state": "idle"}]
+        }]}));
+        assert!(
+            !plain.contains("budget") && !plain.contains("value"),
+            "{plain}"
+        );
     }
 
     /// [D] golden: `runner disk` prints each runner's free space, what drgnx keeps, the quota and btrfs's unallocated

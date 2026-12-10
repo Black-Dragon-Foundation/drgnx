@@ -5892,13 +5892,19 @@ report, its items, the pins it was sent and the user's pins.
 Methods (`runstav::methods::runners`): `runners/disk {name?}` reads (the user and agents); `runners/reclaim {name,
 dry_run}` and `runners/pin {name, id, on}` are the user's alone. A pin on an `unknown` item or a source's item is
 refused; one on an item the hub hasn't heard of is not found. The CLI: `runner disk [NAME] [--json]` (per machine its
-free space, what drgnx keeps, the quota and btrfs's unallocated space; per kind its size and what may go; every item
-with its size and state), `runner reclaim NAME [--dry-run]`, `runner pin NAME ID on|off`.
+free space, what drgnx keeps, the quota and btrfs's unallocated space, the floors and the total of the policy the hub
+resolves for the disk; per kind its size, its budget and what may go; every item with its size and state, its reason,
+and its value, cost, uses and style from the runner's `values` in the report), `runner reclaim NAME [--dry-run]`,
+`runner pin NAME ID on|off`.
 `runners/disk/why {name, id}` (the user and agents; CLI `runner disk-why NAME ID`) answers the lines of `DiskRegister::why`: the
 item's state with its reason, the step and rule that planned it, a refusal, and the policy notices that name its kind.
-The hub's own sources (job folders, models, debug runs; records and recordings report only) run through
+The hub's own sources (job folders, models, debug runs; records, recordings, the shadow repositories of the step
+snapshots and the vector caches report only: `ratatoskr::reported_disk`) run through
 `DiskRegister::run_sources` under the machine `hub`; `ratatoskr::hub_disk` registers the settings policy and the sources
-at the hub's start, and backups are rotated by `urdr::graph::backup` only.
+at the hub's start, and backups are rotated by `urdr::graph::backup` only, with the numbers of
+`disk.kinds.store-backup` (`forseti::disk::policy::rotation`, read through `leidangr::runners::disk_policy::backup_policy`;
+the update uses the built-in ones). The job folders keep 14 days (`keep` and `max-age`, no count of newest folders);
+all debug runs keep at most 4 GB, and a project's own cap is its child key `disk.kinds.debug-run.max`.
 
 Tests: `runners::disk::` [D] (reports, reclaim orders, pins, every eviction recorded, a source item removed only
 through its source after `live`, a report-only item never ordered); `runners::queue::tests::disk_pins` [D] (pins at a

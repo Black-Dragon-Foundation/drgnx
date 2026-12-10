@@ -461,6 +461,9 @@ pub struct DiskClass {
     pub bytes: u64,
     /// What may go now (past its age, not pinned or in use).
     pub evictable_bytes: u64,
+    /// The kind's soft budget there (its share of `budget`; none: the hub has no policy for the machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
 }
 
 /// One item on a machine's disk.
@@ -475,6 +478,24 @@ pub struct DiskEntry {
     pub last_used: u64,
     /// `active`, `idle`, `evictable` or `pinned`; `refused: REASON` for an item the runner refused to remove.
     pub state: String,
+    /// What the runner says of the state (`in budget`, `held by a job`, `planned: past max-age`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// CPU-seconds saved per gigabyte it holds (none: the runner has not said).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// The value rests on the kind's prior cost: nothing was measured.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prior: bool,
+    /// What it costs to make the item again, seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_s: Option<f64>,
+    /// Its decayed use count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<f64>,
+    /// The style of its kind there: `value`, `lru` or `never`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// One machine's disk, as its runner last reported it (bytes; GB is 10⁹).
@@ -498,6 +519,18 @@ pub struct MachineDisk {
     /// The storage may vanish (an instance store, a hosted runner's work disk): nothing is pinned there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ephemeral: bool,
+    /// The policy's stop floor `S`: below it running jobs stop (none: the hub has no policy for the machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_floor: Option<u64>,
+    /// `F_low`: below it cleanup starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_below: Option<u64>,
+    /// `F_high`: cleanup goes on until this much is free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_to: Option<u64>,
+    /// What drgnx may keep there, all kinds (`disk.total`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub classes: Vec<DiskClass>,
     #[serde(default, deserialize_with = "null_as_empty")]

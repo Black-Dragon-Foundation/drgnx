@@ -130,6 +130,9 @@ pub(super) struct DiskState {
     pub last_pass: Instant,
     /// A pass runs on its thread.
     pub guarding: bool,
+    /// The running pass's plan: the step of its first removal and the bytes it frees ([`freeing_of`]); `(0, 0)` while no
+    /// pass runs or the plan is not made yet.
+    pub freeing: (u8, u64),
     /// The hub's orders that came while a pass ran.
     pub pending: Vec<(u64, Vec<fplan::Evict>)>,
     /// The items as the last report had them.
@@ -173,6 +176,7 @@ impl DiskState {
             pins,
             last_pass: now,
             guarding: false,
+            freeing: (0, 0),
             pending: vec![],
             reported: BTreeMap::new(),
             gone: BTreeSet::new(),
@@ -520,6 +524,8 @@ pub(super) struct DiskRead {
     profile: forseti::Profile,
     /// Every item's state, as the register has it.
     states: BTreeMap<String, forseti::disk::state::ItemState>,
+    /// Every item's value under the policy now.
+    values: BTreeMap<String, forseti::disk::value::ItemValue>,
     /// What other programs hold, never planned.
     foreign: Vec<forseti::disk::Foreign>,
 }
@@ -602,6 +608,7 @@ impl Ctx {
         let paths: Vec<std::path::PathBuf> = policy.report_paths.iter().map(Into::into).collect();
         foreign.extend(paths_foreign(b, &paths, &out_of_time));
         Some(DiskRead {
+            values: forseti::disk::value::item_values(&reg.kept(), epoch_s(), &policy),
             states: reg.states().into_iter().collect(),
             items,
             df,
@@ -775,6 +782,21 @@ struct GuardIn {
     events: Option<std::sync::mpsc::Sender<Event>>,
 }
 
+/// The step of the first removal of PLAN and the bytes of the items it removes (ITEMS: the register now), as a waiting
+/// job's text names them ([`forseti::WaitReason::DiskLow`]). Step 0: the plan removes nothing.
+pub(super) fn freeing_of(plan: &[fplan::Evict], items: &[DiskItem]) -> (u8, u64) {
+    let Some(first) = plan.first() else {
+        return (0, 0);
+    };
+    let ids: BTreeSet<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+    let bytes = items
+        .iter()
+        .filter(|i| ids.contains(i.id.as_str()))
+        .map(|i| i.bytes)
+        .sum();
+    (first.step, bytes)
+}
+
 /// What a pass did: for the hub's order NUMBER, the removals DONE, and the `evicting` items a pass driven by hand
 /// kept for the loop to send.
 struct GuardOut {
@@ -834,6 +856,14 @@ impl Ctx {
         let mut going: Vec<sg::Going> = vec![];
         let done = match events {
             Some(tx) => {
+                // the loop learns what the pass frees before the first removal: an offer that waits names it
+                let items = Register::open(b, &root)
+                    .map(|r| r.items())
+                    .unwrap_or_default();
+                let (step, bytes) = freeing_of(&plan, &items);
+                if tx.send(Event::Freeing { step, bytes }).is_err() {
+                    tracing::debug!("the disk guard's plan came after serve ended");
+                }
                 // the hub hears which artifacts go before the first removal: the loop sends it in order
                 let mut evicting = |items: &[sg::Going]| {
                     let f = Frame::Evicting {
@@ -1235,9 +1265,15 @@ impl<W: Write + 'static> Serve<W> {
         )
     }
 
+    /// The running pass says what it frees (its first step, the bytes): an offer refused meanwhile names them.
+    pub(super) fn freeing(&mut self, step: u8, bytes: u64) {
+        self.disk.freeing = (step, bytes);
+    }
+
     /// No pass runs now: an order that waited runs next.
     fn guard_idle(&mut self) -> Next {
         self.disk.guarding = false;
+        self.disk.freeing = (0, 0);
         if self.disk.pending.is_empty() {
             return Next::Go;
         }
@@ -1249,6 +1285,7 @@ impl<W: Write + 'static> Serve<W> {
     /// an order that waited runs next.
     pub(super) fn guarded(&mut self, number: Option<u64>, done: Vec<Evicted>) -> Next {
         self.disk.guarding = false;
+        self.disk.freeing = (0, 0);
         self.disk.last_pass = Instant::now();
         for e in done.iter().filter(|e| e.refused.is_none()) {
             self.mark(&e.id, "evicted", &e.why.text());
@@ -1330,6 +1367,7 @@ impl<W: Write + 'static> Serve<W> {
             policy_hash,
             profile,
             states,
+            values,
             foreign,
         } = read;
         let now: BTreeMap<String, DiskItem> =
@@ -1364,6 +1402,7 @@ impl<W: Write + 'static> Serve<W> {
             policy_hash,
             profile: Some(profile),
             states,
+            values,
             foreign,
         };
         self.disk.reported = now;
@@ -1645,6 +1684,141 @@ mod tests {
         );
         assert_eq!(plan[0].why, fplan::Why::Ordered("reclaim".into()));
         assert_eq!(plan[0].rule, "reclaim");
+    }
+
+    // [D] pure (spec §5.5): the wait text of a job that waits on the disk guard comes from the pass's plan: the step of
+    // its first removal and the bytes of the items it removes (an item the plan does not name adds nothing); an empty
+    // plan says step 0
+    #[test]
+    fn the_guard_names_its_step_and_what_it_frees() {
+        let evict = |id: &str, step: u8| fplan::Evict {
+            id: id.into(),
+            step,
+            why: fplan::Why::Step(step),
+            score: None,
+            rule: "disk.clean-below".into(),
+        };
+        let sized = |id: &str, bytes: u64| DiskItem {
+            bytes,
+            ..item(id.into(), ItemKind::Cache)
+        };
+        let items = [sized("a", 3 * GB), sized("b", 4 * GB), sized("c", 100 * GB)];
+        let plan = [evict("b", 3), evict("a", 5)];
+        assert_eq!(freeing_of(&plan, &items), (3, 7 * GB));
+        assert_eq!(freeing_of(&[], &items), (0, 0));
+    }
+
+    // [D] tmpfs root, the fake machine (spec §5.5): a pass on a live link tells the loop its step and the bytes it
+    // frees before its first removal (`Event::Freeing`), and an offer the loop refuses while the pass runs names them
+    // in its `disk-low` wait reason
+    #[test]
+    fn an_offer_refused_during_a_pass_names_the_passs_step_and_bytes() {
+        use crate::proto::{Frame, FrameReader, JobRef, Nonce};
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                saman::lock(&self.0).extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("root");
+            let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let cfg = crate::serve::Config {
+                root: root.clone(),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                profile: forseti::Profile::Dedicated,
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                reserve_mib: None,
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                scheduler: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let mut s = Serve::with_platform(b, cfg, Sink(out.clone()), Box::new(fake)).unwrap();
+            std::fs::create_dir_all(root.join("caches/big")).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            reg.add(
+                b,
+                DiskItem {
+                    bytes: 3 * GB,
+                    ..item("cache:big".into(), ItemKind::Cache)
+                },
+                Path::new("caches/big"),
+            )
+            .unwrap();
+            drop(reg);
+            // the pass, on a live link: it tells the loop before it removes anything
+            let (tx, rx) = std::sync::mpsc::channel();
+            let plan = vec![fplan::Evict {
+                id: "cache:big".into(),
+                step: 3,
+                why: fplan::Why::Step(3),
+                score: None,
+                rule: "disk.clean-below".into(),
+            }];
+            let pass = GuardIn {
+                order: Some((1, plan)),
+                idle: true,
+                held: BTreeSet::new(),
+                pins: Pins::default(),
+                events: Some(tx),
+            };
+            drop(s.ctx().guard(b, pass));
+            let (step, bytes) = rx
+                .try_iter()
+                .find_map(|e| match e {
+                    Event::Freeing { step, bytes } => Some((step, bytes)),
+                    _ => None,
+                })
+                .expect("the pass sent no `freeing` event");
+            assert_eq!((step, bytes), (3, 3 * GB));
+            // the loop takes it, and an offer that comes while the pass runs is refused with it
+            s.disk.guarding = true;
+            s.freeing(step, bytes);
+            let r = JobRef {
+                job: "j1".into(),
+                attempt: 1,
+                nonce: Nonce([1; 16]),
+            };
+            s.offer(
+                r,
+                super::super::tests_spec(),
+                forseti::Priority::P3,
+                None,
+                String::new(),
+                None,
+            );
+            let sent = saman::lock(&out).clone();
+            let mut frames = FrameReader::new(std::io::BufReader::new(std::io::Cursor::new(sent)));
+            let mut reason = None;
+            while let Ok(Some(f)) = frames.read() {
+                if let Frame::Refuse {
+                    reason: Some(w), ..
+                } = f
+                {
+                    reason = Some(w);
+                }
+            }
+            assert!(
+                matches!(
+                    reason,
+                    Some(forseti::WaitReason::DiskLow { step: 3, freeing }) if freeing == 3 * GB
+                ),
+                "{reason:?}"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure over a temp folder (spec §8): what other programs hold is listed, the user's report paths sized within the

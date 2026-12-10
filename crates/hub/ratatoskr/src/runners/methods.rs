@@ -628,6 +628,10 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
             btrfs_unallocated: v.btrfs_unallocated,
             fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
             ephemeral: v.ephemeral,
+            stop_floor: v.policy.as_ref().map(|p| p.stop_floor),
+            clean_below: v.policy.as_ref().map(|p| p.clean_below),
+            clean_to: v.policy.as_ref().map(|p| p.clean_to),
+            budget: v.policy.as_ref().map(|p| p.total),
             classes: v
                 .classes
                 .iter()
@@ -636,22 +640,35 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
                     items: c.items,
                     bytes: c.bytes,
                     evictable_bytes: c.evictable_bytes,
+                    budget: v.policy.as_ref().map(|p| p.budget(c.kind)),
                 })
                 .collect(),
             items: v
                 .items
                 .iter()
-                .map(|(i, s)| DiskEntry {
-                    id: i.id.clone(),
-                    kind: i.kind.name().into(),
-                    owner: i.owner.clone(),
-                    bytes: i.bytes,
-                    last_used: i.last_used,
-                    // an item the runner refused to remove says why, until the runner reports it changed
-                    state: match v.refused.get(&i.id) {
-                        Some(why) => format!("refused: {why}"),
-                        None => crate::runners::disk::state_word(*s).into(),
-                    },
+                .map(|(i, s)| {
+                    let value = v.values.get(&i.id);
+                    DiskEntry {
+                        id: i.id.clone(),
+                        kind: i.kind.name().into(),
+                        owner: i.owner.clone(),
+                        bytes: i.bytes,
+                        last_used: i.last_used,
+                        // an item the runner refused to remove says why, until the runner reports it changed
+                        state: match v.refused.get(&i.id) {
+                            Some(why) => format!("refused: {why}"),
+                            None => crate::runners::disk::state_word(*s).into(),
+                        },
+                        reason: v.reasons.get(&i.id).cloned(),
+                        value: value.map(|x| x.per_gb),
+                        prior: value.is_some_and(|x| x.prior),
+                        cost_s: value.and_then(|x| x.cost_s),
+                        uses: value.map(|x| x.uses),
+                        style: v
+                            .policy
+                            .as_ref()
+                            .map(|p| format!("{:?}", p.kind(i.kind).style).to_lowercase()),
+                    }
                 })
                 .collect(),
         })

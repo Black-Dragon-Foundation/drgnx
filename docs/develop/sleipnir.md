@@ -1162,7 +1162,9 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 `serve` runs the guard (above) on its own register:
 
 - **Before admission.** Below the evict floor an offer starts a pass and is refused with `WaitReason::DiskLow` ("the
-  disk guard is freeing space"); the hub offers again.
+  disk guard is freeing space"); the hub offers again. While a pass runs, the refusal carries the step of the pass's first
+  removal and the bytes its plan frees: the pass thread tells the loop (`Event::Freeing`, from `freeing_of`) before its
+  first removal, and the loop keeps them in `DiskState::freeing` until the pass ends.
 - **At the check interval** (`disk.check`, `check_interval`): `auto` checks every 60 s at or below `clean_below`,
   else in a quarter of the time the fill rate needs to reach it (60 s to 30 min); `every = S` every S seconds;
   `events` never on a timer. A timer pass runs `reconcile` (an unknown folder is reported, kept), `measure` for at most

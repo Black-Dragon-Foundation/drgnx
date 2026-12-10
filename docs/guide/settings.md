@@ -224,6 +224,14 @@ user file alone.
   `.min-age`, `.half-life`, `.cost-prior`, and `.share` for the kinds that stand for a budget class. The kinds are the
   ones `drgnx runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
   `vector-cache`, ...).
+- **Backups.** The `disk.kinds.store-backup` keys set the one rotation of every backup copy drgnx keeps (the nightly
+  copies of the work database, the records backups, the update's backup sets): `.keep-newest` is the newest daily copies
+  (default 7), `.keep-weekly` the Sundays besides them (4), `.keep-sets` the update's sets (3) and `.max` what those sets
+  may use together (5 GB, a size in bytes). The disk engine lists the backups and never removes one; the backup code does.
+  An update, which runs while the hub is stopped, uses the built-in numbers.
+- **Step snapshots and the vector cache.** The disk engine lists the shadow repositories of the step snapshots
+  (`shadow-repo`) and Hrafn's vector caches (`vector-cache`) with their sizes and never removes one; their owners keep
+  them under `agents.checkpoint-cap` and `search.cache-cap`.
 - **One machine.** `disk.machine` is a table by machine name; its keys are the ones above without `disk.`, and its
   `kinds` table is `kinds.<kind>.<field>`. It wins over the global keys, for that machine only.
 - **A project's share.** In your project-local file, `disk.share` (every kind) or `disk.kinds.<kind>.share` gives the

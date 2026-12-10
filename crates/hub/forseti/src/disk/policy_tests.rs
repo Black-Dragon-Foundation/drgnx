@@ -292,3 +292,42 @@ fn kind_shares_over_100_percent_scale_to_100() {
     assert!((sum - 1.0).abs() < 1e-9, "{sum}");
     assert_eq!(notices.len(), 1, "{notices:?}");
 }
+
+/// [D] pure (spec §12): the one backup rotation is the `store-backup` kind's: 7 daily, 4 Sundays, 3 update sets and 5 GiB
+/// when nothing is set, and each set key changes its own number.
+#[test]
+fn the_backup_rotation_follows_the_store_backup_keys() {
+    assert_eq!(
+        rotation(&raw()),
+        Rotation {
+            daily: 7,
+            weekly: 4,
+            sets: 3,
+            max_bytes: 5 << 30
+        }
+    );
+    let mut kinds = BTreeMap::new();
+    kinds.insert(
+        ItemKind::StoreBackup,
+        RawKind {
+            keep_newest: Some(10),
+            max: Some(Size::Bytes(GB)),
+            ..RawKind::default()
+        },
+    );
+    let set = RawPolicy {
+        kinds,
+        keep_weekly: Some(2),
+        keep_sets: Some(1),
+        ..raw()
+    };
+    assert_eq!(
+        rotation(&set),
+        Rotation {
+            daily: 10,
+            weekly: 2,
+            sets: 1,
+            max_bytes: GB
+        }
+    );
+}

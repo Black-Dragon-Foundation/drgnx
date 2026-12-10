@@ -256,7 +256,7 @@ pub async fn serve(
         Params::GraphSql(p) => sql(tools, p).await,
         Params::GraphExport(p) => export_of(w, tools, p).await,
         Params::GraphImport(p) => import(w, tools, p).await,
-        Params::GraphBackup(_) => backup_now(tools).await,
+        Params::GraphBackup(_) => backup_now(tools, hub).await,
         Params::GraphCompact(p) => compact_of(w, tools, caller, p).await,
         Params::GraphScrub(_) => scrub_of(w).await,
         Params::GraphSettings(p) => settings(hub, caller, p).await,
@@ -1967,14 +1967,20 @@ async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value
 }
 
 /// `graph/backup`: `<data>/backup/work-YYYYMMDD.db`, then the rotation.
-async fn backup_now(tools: &Coord) -> Result<Value, Error> {
+async fn backup_now(tools: &Coord, hub: &Arc<hattr::Settings>) -> Result<Value, Error> {
     let (g, _) = store(tools)?;
-    Ok(json!(run_backup(&g).await))
+    Ok(json!(run_backup(&g, hub).await))
 }
 
-/// A checked copy in `<data>/backup/` and the rotation after it, logged and recorded for `status.store` and the
-/// doctor (the nightly timer's body, and `graph/backup`'s).
-pub async fn run_backup(g: &GraphStore) -> api::BackupAnswer {
+/// The rotation of the backups under the hub's settings now (`disk.kinds.store-backup`, spec §12).
+pub fn backup_policy(hub: &hattr::Settings) -> backup::Policy {
+    leidangr::runners::disk_policy::backup_policy(&hub.stack().snapshot())
+}
+
+/// A checked copy in `<data>/backup/` and the rotation the hub's settings give after it ([`backup_policy`]), logged and
+/// recorded for `status.store` and the doctor (the nightly timer's body, and `graph/backup`'s).
+pub async fn run_backup(g: &GraphStore, hub: &hattr::Settings) -> api::BackupAnswer {
+    let policy = backup_policy(hub);
     let dir = data_dir(g).join("backup");
     let day: String = stund::rfc3339(now() as u64)
         .chars()
@@ -1983,7 +1989,7 @@ pub async fn run_backup(g: &GraphStore) -> api::BackupAnswer {
         .collect();
     let r = backup::vacuum_into(&g.pool, dir.join(format!("work-{day}.db"))).await;
     let removed = if r.ok {
-        backup::rotate(&dir, backup::Policy::default()).unwrap_or_else(|e| {
+        backup::rotate(&dir, policy).unwrap_or_else(|e| {
             tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
             Vec::new()
         })

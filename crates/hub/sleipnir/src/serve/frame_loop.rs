@@ -151,6 +151,7 @@ fn run_with<R: Read + Send + 'static>(
                 }
             }
             Ok(Event::Cleaned) => s.cleaned(b2),
+            Ok(Event::Freeing { step, bytes }) => s.freeing(step, bytes),
             // an end without `bye` is the hub's link-lost; the attempts run on in their units
             Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
             Ok(Event::Broken(e)) => {

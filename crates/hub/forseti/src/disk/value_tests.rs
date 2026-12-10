@@ -137,3 +137,29 @@ fn a_cloned_borrow_counts_as_neither() {
     assert_eq!((c.cold.clone(), c.warm.clone()), (vec![500.0], vec![100.0]));
     assert!(close(saving(&c).unwrap(), 400.0));
 }
+
+/// [D] pure (spec §5.5): a report carries each item's value per gigabyte, its measured cost and its decayed uses; an item
+/// with no measured cost shows the kind's prior and says so.
+#[test]
+fn a_report_carries_each_items_value_cost_and_uses() {
+    use super::policy::{OwnerCaps, RawPolicy, resolve};
+    let (policy, _) = resolve(
+        1000 * GB,
+        crate::model::Profile::Dedicated,
+        &RawPolicy::default(),
+        OwnerCaps::default(),
+    );
+    let mut measured = entry(GB, Some(100.0), 2.0, NOW);
+    measured.item.id = "cache:measured".into();
+    let mut unknown = entry(GB, None, 1.0, NOW);
+    unknown.item.id = "cache:unknown".into();
+    let got = item_values(&[measured, unknown], NOW, &policy);
+    assert_eq!(got.len(), 2, "{got:?}");
+    let m = got["cache:measured"];
+    assert!(close(m.per_gb, 200.0) && !m.prior, "{m:?}");
+    assert_eq!(m.cost_s, Some(100.0));
+    assert!(close(m.uses, 2.0));
+    let u = got["cache:unknown"];
+    assert!(close(u.per_gb, 600.0) && u.prior, "{u:?}");
+    assert_eq!(u.cost_s, None);
+}
