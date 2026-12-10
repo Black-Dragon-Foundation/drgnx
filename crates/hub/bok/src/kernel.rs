@@ -252,7 +252,11 @@ impl Kernel {
                 // kernel's own before the hub connects to it
                 let block = match claimed {
                     Some(b) => b,
-                    None => stofn::ports::machine().claim()?,
+                    None => {
+                        saman::blocking::FS
+                            .run("claim", move |b2| stofn::ports::machine().claim(b2))
+                            .await??
+                    }
                 };
                 let p = block.ports();
                 let ports = [p[0], p[1], p[2], p[3], p[4]];

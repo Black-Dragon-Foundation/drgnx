@@ -343,7 +343,7 @@ impl Book {
     }
 
     /// Write the notebook to its file by a temporary file and a rename.
-    pub fn save(&mut self) -> villa::Result<()> {
+    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         let text = self.render();
         let dir = self
             .path
@@ -365,7 +365,7 @@ impl Book {
         let mode = std::fs::metadata(&self.path)
             .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
             .unwrap_or(0o644);
-        eitri::write_regular(d.as_fd(), Path::new(name), text.as_bytes(), mode)
+        eitri::write_regular(b, d.as_fd(), Path::new(name), text.as_bytes(), mode)
             .map_err(|e| villa::Error::io(format!("{}: {e}", self.path.display())))
     }
 }

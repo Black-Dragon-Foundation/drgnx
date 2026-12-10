@@ -93,12 +93,17 @@ impl Store {
 
     /// Append ENTRIES (index, entry), redacted.  A batch after the first starts on a line of its own (a blank line
     /// between batches, which [`Store::load`] skips), so a line a hub left torn when it died never swallows the next.
-    pub fn append(&self, sid: &str, entries: &[(u64, Entry)]) -> std::io::Result<()> {
+    pub fn append(
+        &self,
+        b: &saman::Blocking,
+        sid: &str,
+        entries: &[(u64, Entry)],
+    ) -> std::io::Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
         self.ensure()?;
-        let mut f = eitri::open_append(&self.file(sid, "jsonl"), Some(0o600))
+        let mut f = eitri::open_append(b, &self.file(sid, "jsonl"), Some(0o600))
             .map_err(std::io::Error::from)?;
         let mut buf = String::new();
         if f.metadata()?.len() > 0 {

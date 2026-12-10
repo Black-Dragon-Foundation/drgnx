@@ -350,7 +350,8 @@ async fn download(
     to: &Path,
     limits: Limits,
 ) -> Result<String, InstallError> {
-    let file = eitri::create_exclusive(to, 0o600)
+    let file = eitri::create_exclusive_async(to, 0o600)
+        .await
         .map_err(std::io::Error::from)
         .map_err(|e| io_err(to, e))?;
     let mut sink = Sink {
@@ -394,7 +395,8 @@ async fn download(
 /// URL's body into the new file TO, over https only, hashed as it comes: its sha256 as lower-case hex.  Debug: Install
 /// Adapter's downloads (`debug/install.rs`) go through here too.
 pub async fn fetch(url: &str, to: &Path, limits: Limits) -> Result<String, InstallError> {
-    let file = eitri::create_exclusive(to, 0o600)
+    let file = eitri::create_exclusive_async(to, 0o600)
+        .await
         .map_err(std::io::Error::from)
         .map_err(|e| io_err(to, e))?;
     let mut sink = Sink {
@@ -1008,7 +1010,9 @@ mod tests {
             });
             let get = |path: &'static str| async move {
                 let dir = tempfile::tempdir().unwrap();
-                let file = eitri::create_exclusive(&dir.path().join("d"), 0o600).unwrap();
+                let file = eitri::create_exclusive_async(&dir.path().join("d"), 0o600)
+                    .await
+                    .unwrap();
                 let mut sink = Sink {
                     file,
                     hasher: Sha256::new(),
@@ -1041,7 +1045,9 @@ mod tests {
             assert!(matches!(get("/ftp").await, Err(InstallError::NotHttps(_))));
             // without the test's plain http an `http://` start is refused before any request
             let dir = tempfile::tempdir().unwrap();
-            let file = eitri::create_exclusive(&dir.path().join("d"), 0o600).unwrap();
+            let file = eitri::create_exclusive_async(&dir.path().join("d"), 0o600)
+                .await
+                .unwrap();
             let mut sink = Sink {
                 file,
                 hasher: Sha256::new(),

@@ -729,8 +729,8 @@ fn only_regular_notebook_files_ending_in_ipynb_are_opened() {
         let slot = Arc::new(Mutex::new(None));
         let s2 = slot.clone();
         let (a, b) = (fifo.clone(), zero.clone());
-        saman::spawn_thread("ratatoskr:tests", move |_b| {
-            *saman::lock(&s2) = Some((read_notebook(&a), read_notebook(&b)))
+        saman::spawn_thread("ratatoskr:tests", move |b| {
+            *saman::lock(&s2) = Some((read_notebook(b, &a), read_notebook(b, &b)))
         })
         .unwrap();
         let (f, z) = skuld::wait_until("the reads", 30, || saman::lock(&slot).take());

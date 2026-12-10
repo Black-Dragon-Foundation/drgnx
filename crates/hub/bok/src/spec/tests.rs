@@ -247,55 +247,61 @@ fn a_kernelspec_names_its_transport_ipc_unless_it_says_it_cannot() {
 
 #[test]
 fn a_tcp_connection_file_names_loopback_and_its_five_ports_and_goes_with_the_connection() {
-    let t = tempfile::tempdir().unwrap();
-    let folder = private_folder(&t.path().join("s")).unwrap();
-    let ports = [47001, 47002, 47003, 47004, 47005];
-    let c = Connection::create_tcp(&folder, "k1", "python3", ports).unwrap();
-    assert_eq!(fs::metadata(&c.path).unwrap().mode() & 0o777, 0o600);
-    let v: serde_json::Value = serde_json::from_slice(&fs::read(&c.path).unwrap()).unwrap();
-    assert_eq!(v["transport"], "tcp");
-    assert_eq!(v["ip"], "127.0.0.1", "loopback only, never a wildcard");
-    for (ch, port) in CHANNELS.iter().zip(ports) {
-        assert_eq!(v[format!("{ch}_port")], port);
-    }
-    assert_eq!(v["key"], c.key.to_connection_file());
-    assert_eq!(c.endpoint(1), "tcp://127.0.0.1:47001");
-    assert_eq!(c.endpoint(4), "tcp://127.0.0.1:47004");
-    // a file that exists is never overwritten, as for ipc
-    assert!(Connection::create_tcp(&folder, "k1", "p", ports).is_err());
-    let path = c.path.clone();
-    drop(c);
-    assert!(!path.exists());
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let folder = private_folder(&t.path().join("s")).unwrap();
+        let ports = [47001, 47002, 47003, 47004, 47005];
+        let c = Connection::create_tcp(b, &folder, "k1", "python3", ports).unwrap();
+        assert_eq!(fs::metadata(&c.path).unwrap().mode() & 0o777, 0o600);
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(&c.path).unwrap()).unwrap();
+        assert_eq!(v["transport"], "tcp");
+        assert_eq!(v["ip"], "127.0.0.1", "loopback only, never a wildcard");
+        for (ch, port) in CHANNELS.iter().zip(ports) {
+            assert_eq!(v[format!("{ch}_port")], port);
+        }
+        assert_eq!(v["key"], c.key.to_connection_file());
+        assert_eq!(c.endpoint(1), "tcp://127.0.0.1:47001");
+        assert_eq!(c.endpoint(4), "tcp://127.0.0.1:47004");
+        // a file that exists is never overwritten, as for ipc
+        assert!(Connection::create_tcp(b, &folder, "k1", "p", ports).is_err());
+        let path = c.path.clone();
+        drop(c);
+        assert!(!path.exists());
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_connection_file_is_0600_ipc_holds_the_key_and_goes_with_the_connection() {
-    let t = tempfile::tempdir().unwrap();
-    let folder = private_folder(&t.path().join("s")).unwrap();
-    let c = Connection::create(&folder, "k1", "python3").unwrap();
-    let meta = fs::metadata(&c.path).unwrap();
-    assert_eq!(meta.mode() & 0o777, 0o600);
-    assert_eq!(c.path, folder.join("kernel-k1.json"));
-    let v: serde_json::Value = serde_json::from_slice(&fs::read(&c.path).unwrap()).unwrap();
-    assert_eq!(v["transport"], "ipc");
-    assert_eq!(v["ip"], c.prefix.to_str().unwrap());
-    assert!(c.prefix.starts_with(&folder));
-    assert_eq!(v["signature_scheme"], "hmac-sha256");
-    assert_eq!(v["kernel_name"], "python3");
-    assert_eq!(v["key"], c.key.to_connection_file());
-    let ports: Vec<u64> = CHANNELS
-        .iter()
-        .map(|ch| v[format!("{ch}_port")].as_u64().unwrap())
-        .collect();
-    assert_eq!(ports, [1, 2, 3, 4, 5]);
-    assert_eq!(
-        c.socket("iopub").unwrap(),
-        PathBuf::from(format!("{}-2", c.prefix.display()))
-    );
-    assert!(c.socket("nope").is_none());
-    let path = c.path.clone();
-    drop(c);
-    assert!(!path.exists(), "the file goes when the connection does");
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let folder = private_folder(&t.path().join("s")).unwrap();
+        let c = Connection::create(b, &folder, "k1", "python3").unwrap();
+        let meta = fs::metadata(&c.path).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600);
+        assert_eq!(c.path, folder.join("kernel-k1.json"));
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(&c.path).unwrap()).unwrap();
+        assert_eq!(v["transport"], "ipc");
+        assert_eq!(v["ip"], c.prefix.to_str().unwrap());
+        assert!(c.prefix.starts_with(&folder));
+        assert_eq!(v["signature_scheme"], "hmac-sha256");
+        assert_eq!(v["kernel_name"], "python3");
+        assert_eq!(v["key"], c.key.to_connection_file());
+        let ports: Vec<u64> = CHANNELS
+            .iter()
+            .map(|ch| v[format!("{ch}_port")].as_u64().unwrap())
+            .collect();
+        assert_eq!(ports, [1, 2, 3, 4, 5]);
+        assert_eq!(
+            c.socket("iopub").unwrap(),
+            PathBuf::from(format!("{}-2", c.prefix.display()))
+        );
+        assert!(c.socket("nope").is_none());
+        let path = c.path.clone();
+        drop(c);
+        assert!(!path.exists(), "the file goes when the connection does");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -303,7 +309,7 @@ fn the_ipc_socket_files_a_kernel_left_go_with_the_connection() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
         let folder = private_folder(&t.path().join("s")).unwrap();
-        let c = Connection::create(&folder, "k1", "python3").unwrap();
+        let c = Connection::create(b, &folder, "k1", "python3").unwrap();
         let socks: Vec<PathBuf> = CHANNELS.iter().filter_map(|ch| c.socket(ch)).collect();
         for s in &socks {
             eitri::fs::write(b, s, b"").unwrap();
@@ -316,30 +322,39 @@ fn the_ipc_socket_files_a_kernel_left_go_with_the_connection() {
 
 #[test]
 fn a_connection_file_is_never_overwritten_and_each_has_its_own_key() {
-    let t = tempfile::tempdir().unwrap();
-    let folder = private_folder(&t.path().join("s")).unwrap();
-    let a = Connection::create(&folder, "k1", "p").unwrap();
-    let before = fs::read(&a.path).unwrap();
-    assert!(Connection::create(&folder, "k1", "p").is_err(), "O_EXCL");
-    assert_eq!(fs::read(&a.path).unwrap(), before);
-    // a planted link at the name is not followed
-    symlink(t.path().join("victim"), folder.join("kernel-k2.json")).unwrap();
-    assert!(Connection::create(&folder, "k2", "p").is_err());
-    assert!(!t.path().join("victim").exists());
-    let b = Connection::create(&folder, "k3", "p").unwrap();
-    assert_ne!(a.key.to_connection_file(), b.key.to_connection_file());
+    saman::entry(|b2| {
+        let t = tempfile::tempdir().unwrap();
+        let folder = private_folder(&t.path().join("s")).unwrap();
+        let a = Connection::create(b2, &folder, "k1", "p").unwrap();
+        let before = fs::read(&a.path).unwrap();
+        assert!(
+            Connection::create(b2, &folder, "k1", "p").is_err(),
+            "O_EXCL"
+        );
+        assert_eq!(fs::read(&a.path).unwrap(), before);
+        // a planted link at the name is not followed
+        symlink(t.path().join("victim"), folder.join("kernel-k2.json")).unwrap();
+        assert!(Connection::create(b2, &folder, "k2", "p").is_err());
+        assert!(!t.path().join("victim").exists());
+        let b = Connection::create(b2, &folder, "k3", "p").unwrap();
+        assert_ne!(a.key.to_connection_file(), b.key.to_connection_file());
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_id_that_would_escape_or_a_path_too_long_for_a_socket_is_refused() {
-    let t = tempfile::tempdir().unwrap();
-    let folder = private_folder(&t.path().join("s")).unwrap();
-    for id in ["", "../x", "a/b", "a b", ".."] {
-        assert!(Connection::create(&folder, id, "p").is_err(), "{id:?}");
-    }
-    let long = "x".repeat(MAX_SOCKET_PATH);
-    let err = Connection::create(&folder, &long, "p").unwrap_err();
-    assert!(err.message().contains("socket path"), "{err}");
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let folder = private_folder(&t.path().join("s")).unwrap();
+        for id in ["", "../x", "a/b", "a b", ".."] {
+            assert!(Connection::create(b, &folder, id, "p").is_err(), "{id:?}");
+        }
+        let long = "x".repeat(MAX_SOCKET_PATH);
+        let err = Connection::create(b, &folder, &long, "p").unwrap_err();
+        assert!(err.message().contains("socket path"), "{err}");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -347,7 +362,7 @@ fn the_sweep_removes_only_connection_files_of_kernels_that_are_gone() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
         let folder = private_folder(&t.path().join("s")).unwrap();
-        let live = Connection::create(&folder, "live", "p").unwrap();
+        let live = Connection::create(b, &folder, "live", "p").unwrap();
         let dead = folder.join("kernel-dead.json");
         eitri::fs::write(b, &dead, "{}").unwrap();
         let other = folder.join("notes.txt");
