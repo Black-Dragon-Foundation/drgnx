@@ -106,3 +106,23 @@ fn reclaim_is_planned_by_the_runner() {
         assert_eq!(got.ok().and_then(Result::ok), Some(plan));
     })
 }
+
+/// [D] pure (spec §5.5): a job that waits for disk space says which step of the pass is freeing it and how much; before
+/// a pass runs, it says only that the disk is below its floor
+#[test]
+fn the_wait_text_names_the_step() {
+    use crate::runners::queue::wait_text;
+    use forseti::WaitReason;
+    let idle = wait_text(&WaitReason::DiskLow {
+        step: 0,
+        freeing: 0,
+    });
+    assert_eq!(idle, "the disk is below its floor");
+    let busy = wait_text(&WaitReason::DiskLow {
+        step: 1,
+        freeing: 12_500_000_000,
+    });
+    assert!(busy.contains("below its floor"), "{busy}");
+    assert!(busy.contains("step 1"), "{busy}");
+    assert!(busy.contains("12.5 GB"), "{busy}");
+}

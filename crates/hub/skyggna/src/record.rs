@@ -1187,6 +1187,59 @@ impl Records {
     }
 }
 
+impl Records {
+    /// Run ID's record from disk, with its start opened (none: no such run, or no key to open it).
+    pub fn run_meta(&self, b: &saman::Blocking, id: &str) -> Option<RunMeta> {
+        self.read_meta(b, id).map(|m| self.opened(m))
+    }
+
+    /// Whether run ID is being recorded now.
+    pub fn is_recording(&self, id: &str) -> bool {
+        lock(&self.live).contains_key(id)
+    }
+
+    /// The ids of the runs the disk engine never plans (they are its active pins): a run being recorded, one whose end
+    /// was not recorded, a pinned one and one whose task is still open.
+    pub async fn kept_ids(self: &Arc<Self>) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
+    /// Run ID removed: its three files and its snapshot ref, the record told it is gone. The bytes the files held. The
+    /// disk engine decides which run goes ([`RunMeta`] says what keeps one); this is only the removal, which needs git
+    /// for the ref.
+    pub fn remove_run(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64> {
+        if !safe(id) {
+            return Err(villa::Error::refused(format!("{id:?} is not a run's name")));
+        }
+        let snapshot = self.read_meta(b, id).and_then(|m| m.snapshot);
+        let mut freed = 0;
+        for ext in ["drun", "drun.idx", "json"] {
+            let file = self.file(id, ext);
+            match std::fs::metadata(&file) {
+                Ok(m) => {
+                    freed += m.len();
+                    std::fs::remove_file(&file)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(s) = snapshot {
+            annall::done(
+                crate::timeline::snapshot::drop_kept(
+                    b,
+                    &s.checkpoints,
+                    &s.source,
+                    &format!("refs/drgnx/debug/{id}"),
+                ),
+                "crate::timeline::snapshot::drop_kept",
+            );
+        }
+        self.opts.store.gone(id);
+        Ok(freed)
+    }
+}
+
 impl Runs for Records {
     fn capture(&self, b: &saman::Blocking, id: &str, index: u64) -> Option<Value> {
         self.reader(b, id).ok()?.stop(index).map(|(_, c)| c)

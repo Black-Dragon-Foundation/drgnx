@@ -353,6 +353,38 @@ fn runs_are_kept_14_days_unless_pinned_or_their_task_is_open() {
     })
 }
 
+/// [D] a temp runs folder (runner disk spec §12): the runs the disk engine never plans are the ones with no recorded end,
+/// the pinned ones and the ones whose task is open; a run of a closed task and a plain old one are the engine's to plan.
+#[test]
+fn a_debug_run_of_an_open_task_is_kept() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let runs = d.path().join("runs");
+        let now = 2_000_000_000.0;
+        let mut opts = Opts::new(runs.clone(), d.path().join("cp"));
+        opts.task_open = Arc::new(|t| Box::pin(async move { t == "task:open" }));
+        let mut pinned = meta("r-pinned", "/p", Some(20.0), now);
+        pinned.pinned = true;
+        let mut open = meta("r-open", "/p", Some(20.0), now);
+        open.task = Some("task:open".into());
+        let mut closed = meta("r-closed", "/p", Some(20.0), now);
+        closed.task = Some("task:done".into());
+        for m in [
+            meta("r-old", "/p", Some(15.0), now),
+            meta("r-new", "/p", Some(1.0), now),
+            meta("r-live", "/p", None, now),
+            pinned,
+            open,
+            closed,
+        ] {
+            put_run(&runs, &m, 10).await;
+        }
+        let rec = record::Records::new(opts, Arc::new(Events::default()));
+        let kept: Vec<String> = rec.kept_ids().await.into_iter().collect();
+        assert_eq!(kept, ["r-live", "r-open", "r-pinned"]);
+    })
+}
+
 #[test]
 fn a_project_past_its_cap_loses_its_oldest_runs() {
     saman::block_on_current(async move {

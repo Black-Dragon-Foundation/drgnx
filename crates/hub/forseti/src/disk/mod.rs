@@ -126,13 +126,19 @@ pub enum ItemKind {
     Mirror,
     /// The files of one revision of a model.
     Model,
+    /// A recorded debugger run (its files and snapshot refs): the project owns it.
+    DebugRun,
+    /// A shadow repository of the step snapshots: its owner removes inside it; the engine reports its size.
+    ShadowRepo,
+    /// A vector cache of the search index: rows inside a store; the engine reports its file size.
+    VectorCache,
     /// A folder where items live that nothing registered: reported and kept.
     Unknown,
 }
 
 impl ItemKind {
     /// Every kind, in the order a report lists them.
-    pub const ALL: [ItemKind; 17] = [
+    pub const ALL: [ItemKind; 20] = [
         ItemKind::JobFolder,
         ItemKind::Output,
         ItemKind::Artifact,
@@ -149,6 +155,9 @@ impl ItemKind {
         ItemKind::Telemetry,
         ItemKind::Mirror,
         ItemKind::Model,
+        ItemKind::DebugRun,
+        ItemKind::ShadowRepo,
+        ItemKind::VectorCache,
         ItemKind::Unknown,
     ];
 
@@ -171,6 +180,9 @@ impl ItemKind {
             ItemKind::Telemetry => "telemetry",
             ItemKind::Mirror => "mirror",
             ItemKind::Model => "model",
+            ItemKind::DebugRun => "debug-run",
+            ItemKind::ShadowRepo => "shadow-repo",
+            ItemKind::VectorCache => "vector-cache",
             ItemKind::Unknown => "unknown",
         }
     }
@@ -194,9 +206,13 @@ pub enum KindRule {
 pub const fn rule_of(k: ItemKind) -> KindRule {
     match k {
         ItemKind::BuildDir | ItemKind::Output => KindRule::BuildAge,
-        ItemKind::StreamLog | ItemKind::Version => KindRule::Pinned,
+        ItemKind::StreamLog | ItemKind::Version | ItemKind::ShadowRepo | ItemKind::VectorCache => {
+            KindRule::Pinned
+        }
         ItemKind::Recording => KindRule::RecordingAge,
-        ItemKind::Telemetry | ItemKind::Mirror | ItemKind::Model => KindRule::OtherAge,
+        ItemKind::Telemetry | ItemKind::Mirror | ItemKind::Model | ItemKind::DebugRun => {
+            KindRule::OtherAge
+        }
         ItemKind::JobFolder
         | ItemKind::Artifact
         | ItemKind::Slot

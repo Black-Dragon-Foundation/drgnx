@@ -718,7 +718,10 @@ mod tests {
             )
             .unwrap_err()
             .reason,
-            Some(WaitReason::DiskLow)
+            Some(WaitReason::DiskLow {
+                step: 0,
+                freeing: 0
+            })
         );
         // a broken facts file is a loud refusal, never the host's figures
         facts("{");

@@ -6,5 +6,6 @@ pub use muninn::search::*;
 
 pub mod mcp;
 pub mod methods;
+pub mod models_disk;
 
 pub use methods::Hub;

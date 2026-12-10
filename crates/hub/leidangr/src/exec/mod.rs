@@ -18,6 +18,7 @@
 
 pub mod ask;
 pub mod container;
+pub mod disk;
 pub mod ends;
 pub mod feed;
 mod finish;

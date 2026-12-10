@@ -266,6 +266,32 @@ pub fn reclaim_plan(
     Vec::new()
 }
 
+/// What podman holds, from the JSON of `podman system df --format json` (an array of `{Type, RawSize, RawReclaimable}`):
+/// one entry per kind of thing that takes space, with the command for the user that would free it (never run here).
+pub fn podman_foreign(_json: &str) -> Vec<forseti::disk::Foreign> {
+    Vec::new()
+}
+
+/// What the user's `disk.report-paths` hold: each path sized by [`eitri::tree_blocks`], which OUT_OF_TIME stops (the
+/// check's time budget); a path that was not read to its end is marked, a path that is not there is left out.
+pub fn paths_foreign(
+    _paths: &[std::path::PathBuf],
+    _out_of_time: &dyn Fn() -> bool,
+) -> Vec<forseti::disk::Foreign> {
+    Vec::new()
+}
+
+/// FOREIGN with the rest: what `TOTAL` holds that is neither free (FREE), drgnx's (OURS) nor in FOREIGN, as "other
+/// programs" (none when it is nothing).
+pub fn with_the_rest(
+    foreign: Vec<forseti::disk::Foreign>,
+    _total: u64,
+    _free: u64,
+    _ours: u64,
+) -> Vec<forseti::disk::Foreign> {
+    foreign
+}
+
 /// The number of the next `disk` report: it grows with each one, and a restarted runner starts above any it sent before
 /// (the time in milliseconds is the floor), so the hub never takes a new runner's report for an old one.
 pub fn next_round(_last: u64, _now_ms: u64) -> u64 {
@@ -1402,6 +1428,67 @@ mod tests {
         );
         assert_eq!(plan[0].why, fplan::Why::Ordered("reclaim".into()));
         assert_eq!(plan[0].rule, "reclaim");
+    }
+
+    // [D] pure over a temp folder (spec §8): what other programs hold is listed, the user's report paths sized within the
+    // time budget, and the rest of the disk is "other programs". Nothing here is an item: the plan takes entries, which
+    // `Foreign` is not, so no entry of it is ever planned; the bytes drgnx keeps are what its items say.
+    #[test]
+    fn foreign_entries_are_listed_and_never_planned() {
+        let json = r#"[
+            {"Type":"Images","Total":4,"Active":1,"RawSize":3221225472,"Reclaimable":"2.1GB (65%)","RawReclaimable":2147483648},
+            {"Type":"Containers","Total":0,"Active":0,"RawSize":0,"RawReclaimable":0},
+            {"Type":"Local Volumes","Total":1,"Active":0,"RawSize":1048576,"RawReclaimable":1048576}
+        ]"#;
+        let got = podman_foreign(json);
+        assert_eq!(got.len(), 2, "a kind with no bytes is left out: {got:?}");
+        assert_eq!(got[0].bytes, 3_221_225_472);
+        assert!(got[0].what.starts_with("podman images"), "{}", got[0].what);
+        assert!(
+            got[0].what.contains("podman image prune"),
+            "{}",
+            got[0].what
+        );
+        assert_eq!(got[1].bytes, 1_048_576);
+        assert!(
+            got[1].what.contains("podman volume prune"),
+            "{}",
+            got[1].what
+        );
+        assert!(podman_foreign("not json").is_empty());
+        // the user's paths
+        let d = tempfile::tempdir().unwrap();
+        let there = d.path().join("builder");
+        std::fs::create_dir_all(&there).unwrap();
+        eitri::replace_file(&there.join("big"), &vec![1u8; 64 * 1024]).unwrap();
+        let missing = d.path().join("missing");
+        let paths = [there.clone(), missing];
+        let sized = paths_foreign(&paths, &|| false);
+        assert_eq!(sized.len(), 1, "{sized:?}");
+        assert_eq!(sized[0].what, there.display().to_string());
+        assert!(sized[0].bytes >= 64 * 1024, "{}", sized[0].bytes);
+        let cut = paths_foreign(&paths, &|| true);
+        assert_eq!(cut.len(), 1);
+        assert!(
+            cut[0].what.ends_with("(not read to its end)"),
+            "{}",
+            cut[0].what
+        );
+        // the rest: 1000 total, 300 free, 400 ours, 100 foreign: 200 are other programs
+        let all = with_the_rest(
+            vec![forseti::disk::Foreign {
+                what: "podman images".into(),
+                bytes: 100,
+            }],
+            1000,
+            300,
+            400,
+        );
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[1].what, "other programs");
+        assert_eq!(all[1].bytes, 200);
+        // nothing is left over: no entry
+        assert_eq!(with_the_rest(vec![], 1000, 600, 400).len(), 0);
     }
 
     // [D] pure (spec §6.2): a report's round grows with each report and a restarted runner starts above its last

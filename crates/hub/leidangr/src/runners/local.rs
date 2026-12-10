@@ -824,7 +824,10 @@ mod tests {
         disk.disk_free_gb = 10;
         assert_eq!(
             admit_on(&job(), Priority::P3, &unknown(), &disk, &limits),
-            Err(WaitReason::DiskLow)
+            Err(WaitReason::DiskLow {
+                step: 0,
+                freeing: 0
+            })
         );
     }
 

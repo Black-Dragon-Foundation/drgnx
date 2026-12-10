@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::runners::disk::{DiskRegister, DiskSource};
-use forseti::disk::{DiskRules, Evicted, ItemKind, Why};
+use forseti::disk::{Evicted, ItemKind, Why};
 use sleipnir::sync::guard::{self, Df};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,13 @@ fn low() -> Df {
 }
 
 fn run(b: &saman::Blocking, reg: &mut DiskRegister) -> Vec<Evicted> {
-    reg.run_sources(b, low(), &DiskRules::standard(), now())
+    pass(b, reg, low())
+}
+
+/// A pass of the hub's sources at DF, under the hub's own policy, with no job running.
+fn pass(b: &saman::Blocking, reg: &mut DiskRegister, df: Df) -> Vec<Evicted> {
+    let policy = reg.hub_policy(df.total, None);
+    reg.run_sources(b, df, &policy, &std::collections::BTreeSet::new(), now())
 }
 
 struct Fx {
@@ -149,11 +155,48 @@ fn a_backup_older_than_3_days_goes_only_through_the_source() {
             total: 1000 * guard::GB,
             avail: 500 * guard::GB,
         };
-        assert!(
-            reg.run_sources(b, high, &DiskRules::standard(), now())
-                .is_empty()
-        );
+        assert!(pass(b, &mut reg, high).is_empty());
         assert!(old2.exists());
+    })
+    .unwrap();
+}
+
+// [D] a temp state folder, the register with a source (runner disk spec §12): the engine reports the backups, with
+// their sizes, and never removes one at any free space (urdr's backup policy rotates them); the source itself refuses
+#[test]
+fn the_engine_never_removes_a_backup() {
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let old = fx.records_backup(b, "2026-11-01", 40 * DAY);
+        let nightly: Vec<PathBuf> = ["20261001", "20261002", "20261003"]
+            .iter()
+            .enumerate()
+            .map(|(n, d)| fx.nightly(b, d, (40 + n as u64) * DAY))
+            .collect();
+        let src = fx.source();
+        assert!(src.reports_only());
+        for id in ["records-backup/2026-11-01", "store-backup/work-20261003.db"] {
+            let e = src.remove(b, id).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Refused, "{id}: {e}");
+        }
+        let mut reg = DiskRegister::new();
+        reg.add_source(Arc::new(src));
+        let done = run(b, &mut reg);
+        assert!(done.is_empty(), "below the stop floor too: {done:?}");
+        assert!(old.exists() && nightly.iter().all(|p| p.exists()));
+        let hub = reg.machine(crate::runners::disk::HUB_MACHINE).unwrap();
+        let mut ids: Vec<&str> = hub.items.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                "records-backup/2026-11-01",
+                "store-backup/work-20261001.db",
+                "store-backup/work-20261002.db",
+                "store-backup/work-20261003.db"
+            ]
+        );
+        assert!(hub.items.values().all(|i| i.bytes > 0));
     })
     .unwrap();
 }
@@ -417,7 +460,7 @@ fn a_recording_older_than_30_days_goes_through_the_source() {
             total: 1000 * guard::GB,
             avail: 500 * guard::GB,
         };
-        let done = reg.run_sources(b, high, &DiskRules::standard(), now());
+        let done = pass(b, &mut reg, high);
         assert!(!old.exists(), "unused 31 days: removed");
         assert!(mid.exists(), "10 days is not past the recording age");
         assert_eq!(done.len(), 1, "{done:?}");

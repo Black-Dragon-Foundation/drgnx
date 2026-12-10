@@ -21,12 +21,19 @@ pub struct Report {
     pub ms: f64,
 }
 
-/// How many dated copies rotation keeps.
+/// How many backups rotation keeps: the one policy of every backup that urdr rotates (runner disk spec §12). The
+/// nightly copies of `work.db` and the records backups (`records-backup/<date>`) keep the newest `daily` and the
+/// `weekly` newest Sundays; the update's backup sets (`backup/pre-<commit>/`) keep the newest `sets`, and the oldest of
+/// those goes while they use more than `max_bytes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub daily: u32,
     /// The Sundays.
     pub weekly: u32,
+    /// The update's backup sets kept.
+    pub sets: u32,
+    /// What the kept update sets may use together; the newest set stays whatever its size.
+    pub max_bytes: u64,
 }
 
 impl Default for Policy {
@@ -34,6 +41,8 @@ impl Default for Policy {
         Policy {
             daily: 7,
             weekly: 4,
+            sets: 3,
+            max_bytes: 5 << 30,
         }
     }
 }
@@ -284,6 +293,20 @@ pub fn rotate(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
+/// Keep POLICY's records backups in DIR (`<date>` and `<date>-<n>` folders, as `YYYY-MM-DD`): the same rule as
+/// [`rotate`]. Other names stay untouched. The folders removed.
+pub fn rotate_dated(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
+    std::hint::black_box((dir, policy));
+    Ok(Vec::new())
+}
+
+/// Keep POLICY's update backup sets in DIR (`pre-<commit>` folders): the newest `sets` (by their time), then the oldest
+/// of those goes while they use more than `max_bytes` (the newest never goes). The folders removed.
+pub fn rotate_sets(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
+    std::hint::black_box((dir, policy));
+    Ok(Vec::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,5 +549,101 @@ mod tests {
         assert!(rotate(&backups, Policy::default()).unwrap().is_empty());
         let mode = std::fs::metadata(&backups).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The set DIR/NAME, a sparse file of BYTES apparent bytes inside, its folder time SECS seconds after a fixed start.
+    fn set(b: &saman::Blocking, dir: &Path, name: &str, bytes: u64, secs: u64) {
+        let d = dir.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        eitri::fs::append(b, d.join("t.db"), true)
+            .unwrap()
+            .set_len(bytes)
+            .unwrap();
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs);
+        std::fs::File::open(&d).unwrap().set_modified(when).unwrap();
+    }
+
+    /// [D] a temp folder (runner disk spec §12): one policy (7 daily, 4 weekly, 3 sets, 5 GiB) rotates the nightly
+    /// copies, the records backups (`<date>` folders, a second one of a day as `<date>-2`) and the update's sets; each
+    /// leaves the names that are not its own alone, and the newest set stays whatever its size.
+    #[test]
+    fn one_backup_policy_serves_nightly_records_and_update_sets() {
+        saman::entry(one_policy_serves_all).unwrap();
+    }
+
+    fn one_policy_serves_all(b: &saman::Blocking) {
+        let p = Policy::default();
+        assert_eq!((p.daily, p.weekly, p.sets, p.max_bytes), (7, 4, 3, 5 << 30));
+        let d = tempfile::tempdir().unwrap();
+        // 2026-10-01 is a Thursday: the Sundays are the 4th and the 11th
+        let nightly = d.path().join("nightly");
+        let records = d.path().join("records");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::create_dir_all(&nightly).unwrap();
+        for day in 1..=12u32 {
+            eitri::replace_file(&nightly.join(format!("work-202610{day:02}.db")), b"x").unwrap();
+            std::fs::create_dir_all(records.join(format!("2026-10-{day:02}"))).unwrap();
+        }
+        std::fs::create_dir_all(records.join("2026-10-12-2")).unwrap();
+        std::fs::create_dir_all(records.join("notes")).unwrap();
+        // the newest 7 days, plus the Sundays among the rest: the 4th and the 11th are within or newest; 6 down to 1 go
+        // but the 4th (a Sunday) stays
+        let gone_nightly = rotate(&nightly, p).unwrap();
+        assert_eq!(gone_nightly.len(), 4, "{gone_nightly:?}");
+        assert_eq!(
+            names_in(&nightly),
+            [
+                "work-20261004.db",
+                "work-20261006.db",
+                "work-20261007.db",
+                "work-20261008.db",
+                "work-20261009.db",
+                "work-20261010.db",
+                "work-20261011.db",
+                "work-20261012.db"
+            ]
+        );
+        let gone_records = rotate_dated(&records, p).unwrap();
+        assert_eq!(gone_records.len(), 5, "{gone_records:?}");
+        assert_eq!(
+            names_in(&records),
+            [
+                "2026-10-04",
+                "2026-10-07",
+                "2026-10-08",
+                "2026-10-09",
+                "2026-10-10",
+                "2026-10-11",
+                "2026-10-12",
+                "2026-10-12-2",
+                "notes"
+            ]
+        );
+        // the sets: the newest 3 stay; of those the oldest goes while they use over 5 GiB; a set alone over it stays
+        let sets = d.path().join("sets");
+        let gib = 1u64 << 30;
+        for (n, name) in ["pre-a", "pre-b", "pre-c", "pre-d", "pre-e"]
+            .iter()
+            .enumerate()
+        {
+            set(b, &sets, name, 2 * gib, n as u64 + 1);
+        }
+        std::fs::create_dir_all(sets.join("other")).unwrap();
+        let gone_sets = rotate_sets(&sets, p).unwrap();
+        assert_eq!(gone_sets.len(), 3, "{gone_sets:?}");
+        assert_eq!(names_in(&sets), ["other", "pre-d", "pre-e"]);
+        let alone = d.path().join("alone");
+        set(b, &alone, "pre-x", 6 * gib, 1);
+        assert!(rotate_sets(&alone, p).unwrap().is_empty());
+        assert_eq!(names_in(&alone), ["pre-x"]);
     }
 }
