@@ -4,7 +4,6 @@
 #![cfg(feature = "sync")]
 
 mod capture {
-    use std::fs;
     use std::path::Path;
 
     use sleipnir::sync::capture::capture;
