@@ -14,8 +14,8 @@ pub struct Compacted {
 /// `VACUUM` the file at PATH, only when this is the one connection to it: the connection takes the file's lock
 /// (exclusive locking mode) first, and another connection, open or in the middle of a write, makes this
 /// `Error::Refused` with the file untouched.
-pub fn compact(path: &Path) -> Result<Compacted> {
-    let before = size_of(path);
+pub fn compact(b: &saman::Blocking, path: &Path) -> Result<Compacted> {
+    let before = size_of(b, path);
     let refused = |e: rusqlite::Error| {
         Error::Refused(format!(
             "{}: another connection holds the store: {e}",
@@ -33,12 +33,12 @@ pub fn compact(path: &Path) -> Result<Compacted> {
     }
     Ok(Compacted {
         before,
-        after: size_of(path),
+        after: size_of(b, path),
     })
 }
 
-fn size_of(path: &Path) -> u64 {
-    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+fn size_of(b: &saman::Blocking, path: &Path) -> u64 {
+    eitri::fs::metadata(b, path).map(|m| m.len()).unwrap_or(0)
 }
 
 #[cfg(test)]

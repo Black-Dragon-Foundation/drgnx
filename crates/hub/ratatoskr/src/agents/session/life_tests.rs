@@ -166,11 +166,11 @@ async fn until_resuming(s: &std::sync::Arc<Session>) {
 /// Whether a process of a fixture's mock agent still runs (its command line names the fixture's folder DIR).
 fn mock_runs_in(dir: &std::path::Path) -> bool {
     let mark = dir.to_string_lossy().into_owned();
-    std::fs::read_dir("/proc")
+    eitri::fs::read_dir("/proc")
         .unwrap()
         .filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
-        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .filter_map(|e| eitri::fs::read(e.path().join("cmdline")).ok())
         .any(|c| String::from_utf8_lossy(&c).contains(&mark))
 }
 
@@ -395,7 +395,7 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
             "agents.profiles.mock-claude = { provider = \"claude\", command = [\"/nonexistent/agent\"] }\n",
         ).await
         .unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let fx = fx.restart().await;
         let cell = fx
             .front
@@ -444,8 +444,8 @@ fn failed_resume_attempt_keeps_the_socket() {
             .expect("the socket stays bound while the session lives, process or not");
         let client = tokio::net::UnixStream::connect(&socket).await.unwrap();
         // the agent no longer has the conversation: its resume is refused
-        for f in std::fs::read_dir(fx.dir.path().join("state")).unwrap() {
-            std::fs::remove_file(f.unwrap().path()).unwrap();
+        for f in eitri::fs::read_dir(fx.dir.path().join("state")).unwrap() {
+            eitri::fs::remove_file(f.unwrap().path()).unwrap();
         }
         agents
             .send(&sid, "after the refused resume".into())

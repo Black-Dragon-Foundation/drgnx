@@ -289,7 +289,7 @@ async fn rows(f: &dyn Host) -> Result<Vec<Row>, Error> {
 
 /// PATH by its true name (as written when it does not exist).
 fn true_path(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    eitri::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// The tasks under way or queued; with FILES, each with its agent's edited and read files.

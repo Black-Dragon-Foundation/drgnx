@@ -48,7 +48,7 @@ fn sandbox() -> Sandbox {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let state = dir.path().join("state");
-    std::fs::create_dir_all(&home).unwrap();
+    eitri::fs::create_dir_all(&home).unwrap();
     let env = Env::new(
         &[
             (stig::HOME_VAR, home.to_str().unwrap()),

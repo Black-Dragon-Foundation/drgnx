@@ -65,7 +65,7 @@ pub struct Running {
 /// The socket directory's state.
 fn socket_dir(socket: &Path, uid: u32) -> Value {
     let dir = socket.parent().unwrap_or(Path::new("/"));
-    match std::fs::symlink_metadata(dir) {
+    match eitri::fs::symlink_metadata(dir) {
         Ok(m) => {
             let mode = m.permissions().mode() & 0o777;
             json!({
@@ -506,7 +506,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     if v["store"].get("wal_bytes").is_none() {
         let mut wal = work.as_os_str().to_owned();
         wal.push("-wal");
-        if let Ok(m) = std::fs::metadata(&wal) {
+        if let Ok(m) = eitri::fs::metadata(&wal) {
             v["store"]["wal_bytes"] = json!(m.len());
         }
     }
@@ -519,7 +519,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     }
     // the last backup: the hub's word, else the newest dated copy on disk
     let backup = data.join("backup");
-    let mut dated: Vec<(u64, String)> = std::fs::read_dir(&backup)
+    let mut dated: Vec<(u64, String)> = eitri::fs::read_dir(&backup)
         .into_iter()
         .flatten()
         .flatten()
@@ -827,7 +827,7 @@ fn bounded(limit: Duration, f: impl FnOnce() -> Check + Send + 'static) -> Bound
 impl BoundedCheck {
     fn wait(self) -> Check {
         let left = self.limit.saturating_sub(self.started.elapsed());
-        self.rx.recv_timeout(left).unwrap_or_else(|_| {
+        saman::recv_timeout(&self.rx, left).unwrap_or_else(|_| {
             Check::failed(
                 format!(
                     "the sandbox check did not answer within {} ms",
@@ -902,7 +902,7 @@ fn exe_mode_line(mode: &Value) -> String {
 /// removed?}]`. A pack that is not built reads as text until `drgnx packs sync` has built it; one you removed stays
 /// removed (`removed: true`).
 fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
-    let removed = std::fs::read(paths::config_dir(env).join("drgnx.lock.eld"))
+    let removed = eitri::fs::read(paths::config_dir(env).join("drgnx.lock.eld"))
         .map(|b| skald::registry::removed_from_lock(&b))
         .unwrap_or_default();
     // the doctor loads the set itself, as the hub's next start would (the hub's own is its `search.packs`)
@@ -1127,7 +1127,7 @@ mod tests {
     fn a_slow_check_is_a_failed_one_at_the_bound() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let slow = bounded(Duration::from_millis(20), move || {
-            annall::done(held.recv(), "doctor");
+            annall::done(saman::recv(&held), "doctor");
             Check::failed("late".into(), None)
         })
         .wait();
@@ -1162,8 +1162,8 @@ mod tests {
         saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("r");
-        std::fs::create_dir(&run).unwrap();
-        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::create_dir(&run).unwrap();
+        eitri::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
         let uid = rustix::process::geteuid().as_raw();
         let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
         let env = Env::new(
@@ -1176,8 +1176,8 @@ mod tests {
             uid,
         );
         let sock_dir = paths::socket_path(&env).parent().unwrap().to_path_buf();
-        std::fs::create_dir_all(&sock_dir).unwrap();
-        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::create_dir_all(&sock_dir).unwrap();
+        eitri::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let v = report(b, &env, Path::new("/opt/ratatoskr"), None, &working());
         assert_eq!(v["binary"]["path"], "/opt/ratatoskr");
         assert_eq!(v["binary"]["commit"], crate::version::COMMIT);
@@ -1200,7 +1200,7 @@ mod tests {
         assert!(!text(&v, &working()).contains("writing: ?"));
         assert!(v.get("running").is_none());
         // too open: not ok
-        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let open = report(b, &env, Path::new("/b"), None, &working());
         assert_eq!(open["socket_dir"]["ok"], false);
         assert_eq!(open["socket_dir"]["mode"], "0755");
@@ -1275,13 +1275,13 @@ mod tests {
                 rustix::process::geteuid().as_raw(),
             );
             let config = paths::config_dir(&env);
-            std::fs::create_dir_all(&config).unwrap();
+            eitri::fs::create_dir_all(&config).unwrap();
             let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
             let toml = "[work]\nonly-user-closes = true\n";
             eitri::replace_file(b, &config.join("settings.el"), el.as_bytes()).unwrap();
             eitri::replace_file(b, &config.join("settings.toml"), toml.as_bytes()).unwrap();
             let listing = || {
-                let mut names: Vec<String> = std::fs::read_dir(&config)
+                let mut names: Vec<String> = eitri::fs::read_dir(&config)
                     .unwrap()
                     .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                     .collect();
@@ -1316,9 +1316,9 @@ mod tests {
                 dir.path().join("h"),
                 dir.path().join("c"),
             );
-            std::fs::create_dir_all(data.join("backup")).unwrap();
-            std::fs::create_dir_all(home.join("org")).unwrap();
-            std::fs::create_dir_all(&config).unwrap();
+            eitri::fs::create_dir_all(data.join("backup")).unwrap();
+            eitri::fs::create_dir_all(home.join("org")).unwrap();
+            eitri::fs::create_dir_all(&config).unwrap();
             eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
             let wal = eitri::create_exclusive(b, &data.join("work.db-wal"), 0o666)
                 .map_err(std::io::Error::from)
@@ -1328,7 +1328,7 @@ mod tests {
             // an opt-in file anyone can write is refused with a warning
             let allow = config.join("personal-notes-allow.json");
             eitri::fs::write(b, &allow, "[]").unwrap();
-            std::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o666)).unwrap();
+            eitri::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o666)).unwrap();
             let path = |p: &Path| p.to_string_lossy().into_owned();
             let env = Env::new(
                 &[
@@ -1372,7 +1372,7 @@ mod tests {
             let dir = tempfile::tempdir_in(here.parent().unwrap()).unwrap();
             let path = |p: &Path| p.to_string_lossy().into_owned();
             let (data, state) = (dir.path().join("d"), dir.path().join("s"));
-            std::fs::create_dir_all(&data).unwrap();
+            eitri::fs::create_dir_all(&data).unwrap();
             let env = Env::new(
                 &[
                     ("DRGNX_DATA_DIR", &path(&data)),
@@ -1382,7 +1382,7 @@ mod tests {
             );
             eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
             let code = paths::state_dir(&env).join("code");
-            std::fs::create_dir_all(&code).unwrap();
+            eitri::fs::create_dir_all(&code).unwrap();
             let install = urdr::schema::Install {
                 commit: "c0",
                 backup_root: data.join("scratch-backup"),

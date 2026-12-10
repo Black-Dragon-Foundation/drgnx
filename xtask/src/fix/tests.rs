@@ -172,13 +172,13 @@ fn squash(text: &str) -> String {
 /// A temp copy of the case's `in` crate.
 fn copy_case(case: &str) -> tempfile::TempDir {
     fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for e in std::fs::read_dir(from).unwrap().flatten() {
+        eitri::fs::create_dir_all(to).unwrap();
+        for e in eitri::fs::read_dir(from).unwrap().flatten() {
             let (src, dst) = (e.path(), to.join(e.file_name()));
             if src.is_dir() {
                 copy(&src, &dst);
             } else {
-                std::fs::copy(&src, &dst).unwrap();
+                eitri::fs::copy(&src, &dst).unwrap();
             }
         }
     }

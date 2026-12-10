@@ -82,11 +82,12 @@ fn version_output(program: &Path, deadline: Duration) -> Result<String, Refusal>
         new_session: false,
     };
     // on a thread of its own with its own pool: the caller may be on a runtime's thread
-    let answer = saman::spawn_thread("bwrap-version", move |_b| version_run(spec, deadline))
-        .map_err(|e| failed(format!("cannot run it ({e})")))?
-        .join()
-        .map_err(|_| failed("cannot run it (its thread panicked)".into()))?
-        .map_err(failed)?;
+    let answer = saman::join(
+        saman::spawn_thread("bwrap-version", move |_b| version_run(spec, deadline))
+            .map_err(|e| failed(format!("cannot run it ({e})")))?,
+    )
+    .map_err(|_| failed("cannot run it (its thread panicked)".into()))?
+    .map_err(failed)?;
     String::from_utf8(answer).map_err(|_| failed("its output is not UTF-8".into()))
 }
 
@@ -249,9 +250,11 @@ pub(crate) fn private_roots(dests: &[&Path]) -> Result<Vec<PrivateRoot>, Refusal
             .iter()
             .copied()
             .filter(|d| d.starts_with(root) && *d != root)
-            .filter(|d| fs::symlink_metadata(d).is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+            .filter(|d| {
+                eitri::fs::symlink_metadata(d).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            })
             .collect();
-        if missing.is_empty() || !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        if missing.is_empty() || !eitri::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
             continue;
         }
         out.push(PrivateRoot {
@@ -273,7 +276,7 @@ fn root_entries(root: &Path, missing: &[&Path]) -> Result<Vec<RootEntry>, Refusa
             root.display()
         ))
     };
-    let mut names: Vec<std::ffi::OsString> = fs::read_dir(root)
+    let mut names: Vec<std::ffi::OsString> = eitri::fs::read_dir(root)
         .map_err(|e| cannot(root, e.to_string()))?
         .map(|e| {
             e.map(|e| e.file_name())
@@ -287,10 +290,10 @@ fn root_entries(root: &Path, missing: &[&Path]) -> Result<Vec<RootEntry>, Refusa
         if missing.iter().any(|d| d.starts_with(&at)) {
             continue;
         }
-        let meta = fs::symlink_metadata(&at).map_err(|e| cannot(&at, e.to_string()))?;
+        let meta = eitri::fs::symlink_metadata(&at).map_err(|e| cannot(&at, e.to_string()))?;
         let kind = meta.file_type();
         if kind.is_symlink() {
-            let target = fs::read_link(&at).map_err(|e| cannot(&at, e.to_string()))?;
+            let target = eitri::fs::read_link(&at).map_err(|e| cannot(&at, e.to_string()))?;
             entries.push(RootEntry::Link { name, target });
         } else if kind.is_dir() || kind.is_file() {
             entries.push(RootEntry::Bind { name });
@@ -383,9 +386,11 @@ pub fn host_layout(b: &saman::Blocking) -> HostLayout {
     let usr_links = USR_MERGED
         .iter()
         .copied()
-        .filter(|x| fs::symlink_metadata(format!("/{x}")).is_ok_and(|m| m.file_type().is_symlink()))
+        .filter(|x| {
+            eitri::fs::symlink_metadata(format!("/{x}")).is_ok_and(|m| m.file_type().is_symlink())
+        })
         .collect();
-    let resolver = fs::canonicalize("/etc/resolv.conf")
+    let resolver = eitri::fs::canonicalize("/etc/resolv.conf")
         .ok()
         .filter(|r| resolver_bindable(r) && eitri::system_owned_file(b, r, sys_uid_max(b)).is_ok());
     HostLayout {
@@ -437,13 +442,13 @@ mod tests {
     fn a_private_root_puts_each_entry_back_and_never_follows_a_link() {
         saman::entry(|b| {
             let (dir, _) = script(b, "true");
-            let root = fs::canonicalize(dir.path()).unwrap();
+            let root = eitri::fs::canonicalize(dir.path()).unwrap();
             eitri::replace_file(b, &root.join("a"), b"x").unwrap();
-            fs::create_dir(root.join("d")).unwrap();
-            fs::create_dir(root.join("codex")).unwrap();
+            eitri::fs::create_dir(root.join("d")).unwrap();
+            eitri::fs::create_dir(root.join("codex")).unwrap();
             eitri::replace_file(b, &root.join("codex/own.toml"), b"x").unwrap();
-            std::os::unix::fs::symlink("../nowhere", root.join("l")).unwrap();
-            std::os::unix::fs::symlink("d", root.join("ld")).unwrap();
+            eitri::fs::symlink("../nowhere", root.join("l")).unwrap();
+            eitri::fs::symlink("d", root.join("ld")).unwrap();
             let missing = root.join("codex/requirements.toml");
             let got = root_entries(&root, &[&missing]).unwrap();
             let os = std::ffi::OsString::from;
@@ -473,7 +478,7 @@ mod tests {
     fn a_private_root_with_an_entry_that_cannot_be_put_back_is_refused() {
         saman::entry(|b| {
             let (dir, _) = script(b, "true");
-            let root = fs::canonicalize(dir.path()).unwrap();
+            let root = eitri::fs::canonicalize(dir.path()).unwrap();
             let fifo = std::ffi::CString::new(root.join("pipe").to_str().unwrap()).unwrap();
             // SAFETY: a valid NUL-terminated path.
             assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
@@ -484,8 +489,8 @@ mod tests {
                 "{}",
                 e.message
             );
-            let _sock = std::os::unix::net::UnixListener::bind(root.join("sock")).unwrap();
-            fs::remove_file(root.join("pipe")).unwrap();
+            let _sock = eitri::socket::listen_unix(root.join("sock")).unwrap();
+            eitri::fs::remove_file(root.join("pipe")).unwrap();
             let e = root_entries(&root, &[&missing]).unwrap_err();
             assert!(e.message.contains("sock"), "{}", e.message);
             // an unreadable root is refused too
@@ -512,7 +517,7 @@ mod tests {
         let got = private_roots(&[missing]).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].root, etc);
-        let mut listed: Vec<std::ffi::OsString> = fs::read_dir(etc)
+        let mut listed: Vec<std::ffi::OsString> = eitri::fs::read_dir(etc)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
@@ -530,7 +535,7 @@ mod tests {
         );
         for e in &got[0].entries {
             if let RootEntry::Link { name, target } = e {
-                assert_eq!(&fs::read_link(etc.join(name)).unwrap(), target);
+                assert_eq!(&eitri::fs::read_link(etc.join(name)).unwrap(), target);
             }
         }
     }
@@ -540,7 +545,7 @@ mod tests {
         let dir = tempfile::Builder::new().prefix("glp-").tempdir().unwrap();
         let p = dir.path().join("prog");
         eitri::replace_file(b, &p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         (dir, p)
     }
 
@@ -575,7 +580,7 @@ mod tests {
     impl Fx {
         fn new(b2: &saman::Blocking) -> Fx {
             let dir = tempfile::Builder::new().prefix("glp-").tempdir().unwrap();
-            let b = fs::canonicalize(dir.path()).unwrap();
+            let b = eitri::fs::canonicalize(dir.path()).unwrap();
             for d in [
                 "home/u/proj/cache",
                 "home/u/tools",
@@ -585,7 +590,7 @@ mod tests {
                 "bin",
                 "canary",
             ] {
-                fs::create_dir_all(b.join(d)).unwrap();
+                eitri::fs::create_dir_all(b.join(d)).unwrap();
             }
             for f in ["home/u/proj/.env", "rt/s/S1/proxy.sock", "bin/ratatoskr"] {
                 eitri::replace_file(b2, &b.join(f), b"x").unwrap();
@@ -666,7 +671,7 @@ mod tests {
     }
 
     fn id(p: &Path) -> (u64, u64) {
-        let m = fs::symlink_metadata(p).unwrap();
+        let m = eitri::fs::symlink_metadata(p).unwrap();
         (m.dev(), m.ino())
     }
 
@@ -707,7 +712,7 @@ mod tests {
             let task = fx.p("home/u/proj");
             let before = id(&task);
             eitri::rename_dir(b, &task, &fx.p("home/u/proj.old")).unwrap();
-            std::os::unix::fs::symlink(fx.p("canary"), &task).unwrap();
+            eitri::fs::symlink(fx.p("canary"), &task).unwrap();
             let w = opened.mounts().iter().find(|m| m.source == task).unwrap();
             assert_eq!(fd_id(&w.fd), before);
             assert_ne!(fd_id(&w.fd), id(&fx.p("canary")));
@@ -762,7 +767,7 @@ mod tests {
             let valid = fx.valid();
             let task = fx.p("home/u/proj");
             eitri::rename_dir(b, &task, &fx.p("home/u/proj.old")).unwrap();
-            std::os::unix::fs::symlink(fx.p("canary"), &task).unwrap();
+            eitri::fs::symlink(fx.p("canary"), &task).unwrap();
             let r = open_sources(b, &valid, &fx.helper()).expect_err("a link");
             assert_eq!(r.rule, Rule::NotCanonical, "{}", r.message);
             assert!(r.message.contains("write[0]"), "{}", r.message);
@@ -837,8 +842,8 @@ mod tests {
                 opts.contains(&format!("--tmpfs {}", cache.display())),
                 "{opts}"
             );
-            fs::remove_dir(&cache).unwrap();
-            std::os::unix::fs::symlink(fx.p("canary"), &cache).unwrap();
+            eitri::fs::remove_dir(&cache).unwrap();
+            eitri::fs::symlink(fx.p("canary"), &cache).unwrap();
             let r = open_sources(b, &valid, &fx.helper()).expect_err("a link");
             assert_eq!(r.rule, Rule::NotCanonical, "{}", r.message);
             assert!(r.message.contains("hide[1]"), "{}", r.message);
@@ -884,10 +889,10 @@ mod tests {
     /// A fake bwrap that would leave a marker if run; owned by a user, so it is never run.
     fn fake(b: &saman::Blocking, dir: &Path, name: &str, body: &str) -> PathBuf {
         let d = dir.join(name);
-        fs::create_dir(&d).unwrap();
+        eitri::fs::create_dir(&d).unwrap();
         let p = d.join("bwrap");
         eitri::replace_file(b, &p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
 
@@ -969,11 +974,11 @@ mod tests {
         saman::entry(|b| {
             let layout = host_layout(b);
             for x in USR_MERGED {
-                let link =
-                    fs::symlink_metadata(format!("/{x}")).is_ok_and(|m| m.file_type().is_symlink());
+                let link = eitri::fs::symlink_metadata(format!("/{x}"))
+                    .is_ok_and(|m| m.file_type().is_symlink());
                 assert_eq!(layout.usr_links.contains(x), link, "/{x}");
             }
-            let real = fs::canonicalize("/etc/resolv.conf").ok();
+            let real = eitri::fs::canonicalize("/etc/resolv.conf").ok();
             let trusted = real.as_deref().is_some_and(|r| {
                 resolver_bindable(r) && eitri::system_owned_file(b, r, sys_uid_max(b)).is_ok()
             });
@@ -985,7 +990,7 @@ mod tests {
                         r.starts_with("/run/") && !r.starts_with("/run/user"),
                         "{r:?}"
                     );
-                    assert!(fs::metadata(r).unwrap().is_file(), "{r:?}");
+                    assert!(eitri::fs::metadata(r).unwrap().is_file(), "{r:?}");
                 }
                 None => assert!(!trusted, "{real:?} should have been bound"),
             }

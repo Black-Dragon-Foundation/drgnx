@@ -879,7 +879,7 @@ async fn agent_conn(sh: Arc<Shared>, conn: u64, fut: fastwebsockets::upgrade::Up
 pub fn test_endpoint(socket: &std::path::Path) -> villa::Result<String> {
     use std::io::Read;
     let mut secret = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
+    eitri::fs::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut secret))
         .map_err(|e| villa::Error::io(format!("/dev/urandom: {e}")))?;
     let listener = UnixListener::bind(socket)

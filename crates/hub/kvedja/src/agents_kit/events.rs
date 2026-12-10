@@ -317,7 +317,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+    eitri::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 /// The files of the git work tree around CWD that changed since STAMP's time: the tracked ones modified and the new
@@ -362,7 +362,7 @@ pub fn stamp_path(state: &Path, kind: &str, session: &str) -> PathBuf {
 /// The stamp at P touched: written again, so its time is now.
 pub fn touch(b: &saman::Blocking, p: &Path) -> villa::Result<()> {
     if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(dir)?;
     }
     eitri::fs::write(b, p, b"")?;
     Ok(())

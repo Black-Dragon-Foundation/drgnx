@@ -94,7 +94,7 @@ pub(super) struct QRoute(pub(super) Weak<Queue>);
 fn path_of(q: &Queue, r: &JobRef, late: bool) -> Option<PathBuf> {
     let path = log_file(&q.exec_root, r, late);
     if let Some(dir) = path.parent()
-        && let Err(e) = std::fs::create_dir_all(dir)
+        && let Err(e) = eitri::fs::create_dir_all(dir)
     {
         tracing::warn!("runners: {}: {e}", dir.display());
         return None;
@@ -194,7 +194,7 @@ impl QRoute {
             )));
         }
         let skip = (rd.consumed - offset) as usize;
-        let before = std::fs::metadata(path).map_or(0, |m| m.len());
+        let before = eitri::fs::metadata(path).map_or(0, |m| m.len());
         if skip < bytes.len() {
             let out = rd.r.redact(&bytes[skip..]);
             rd.consumed += (bytes.len() - skip) as u64;
@@ -205,7 +205,7 @@ impl QRoute {
             }
         }
         // the copy's own offsets: a redacted log may be shorter or longer than the runner's
-        let after = std::fs::metadata(path).map_or(before, |m| m.len());
+        let after = eitri::fs::metadata(path).map_or(before, |m| m.len());
         Some(Ok(Appended {
             from: before,
             to: after,

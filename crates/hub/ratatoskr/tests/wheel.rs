@@ -37,7 +37,7 @@ fn restart_while_held_stays_held() {
     let root = Root::new(b);
     let socket = root.socket();
     let config = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&config).unwrap();
+    eitri::fs::create_dir_all(&config).unwrap();
     let settings = config.join("settings.toml");
     // `--state`: the mock keeps its sessions on disk, so the second hub's mock can resume the first one's (a Claude-kind
     // mock without it answers a resume of an unknown conversation with -32002, as Claude Code does)
@@ -51,9 +51,9 @@ fn restart_while_held_stays_held() {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    eitri::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
     let work = root.dir.path().join("h/work");
-    std::fs::create_dir_all(&work).unwrap();
+    eitri::fs::create_dir_all(&work).unwrap();
 
     let mut hub = Hub::start(b, &root, 1);
     hub.wait_ready(b, &socket);

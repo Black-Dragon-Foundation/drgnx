@@ -114,19 +114,19 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     // the hub reaches r1 over the harness's ssh: its key and config (absolute paths) under the hub's HOME
     let harness_ssh = PathBuf::from(std::env::var(stig::HOME_VAR).unwrap()).join(".ssh");
     let ssh = root.dir.path().join("h/.ssh");
-    std::fs::create_dir_all(&ssh).unwrap();
+    eitri::fs::create_dir_all(&ssh).unwrap();
     for f in ["config", "id_ed25519", "id_ed25519-cert.pub", "known_hosts"] {
-        std::fs::copy(harness_ssh.join(f), ssh.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+        eitri::fs::copy(harness_ssh.join(f), ssh.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
     }
     // the hub binary in a folder of its own, with the runner bundle where the hub looks for it (`bundle/` beside its
     // build folder): the shared test-hooks `sleipnir`
     let hub_dir = root.dir.path().join("b");
     let bin = hub_dir.join("debug/ratatoskr");
     let bundle = hub_dir.join("bundle").join(std::env::consts::ARCH);
-    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(&bundle).unwrap();
-    std::fs::copy(hub_binary(), &bin).expect("the hub binary beside the test's deps/");
-    std::fs::copy(Path::new(&share).join("sleipnir"), bundle.join("sleipnir"))
+    eitri::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(&bundle).unwrap();
+    eitri::fs::copy(hub_binary(), &bin).expect("the hub binary beside the test's deps/");
+    eitri::fs::copy(Path::new(&share).join("sleipnir"), bundle.join("sleipnir"))
         .expect("fleet.sh test puts sleipnir in the share");
     let digest =
         on_r1(b, "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'");
@@ -166,7 +166,7 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     );
     // the project: one stage that needs no tool, in the runner's base image
     let wt = top.join("p");
-    std::fs::create_dir_all(wt.join(".drgnx")).unwrap();
+    eitri::fs::create_dir_all(wt.join(".drgnx")).unwrap();
     eitri::fs::write(b, wt.join("README"), "real path\n").unwrap();
     eitri::fs::write(b,
         wt.join(".drgnx/jobs.toml"),

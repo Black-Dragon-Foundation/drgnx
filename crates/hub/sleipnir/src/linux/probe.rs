@@ -23,7 +23,7 @@ fn usable(_b: &saman::Blocking, p: &Path) -> bool {
 
 /// The names in DIR that start with PREFIX, sorted.
 fn named(dir: &Path, prefix: &str) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(dir)
+    let mut v: Vec<String> = eitri::fs::read_dir(dir)
         .map(|d| {
             d.flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -323,7 +323,7 @@ impl Probe {
     /// A graphical session of this user: a Wayland socket in the runtime dir, or an X display.
     pub fn graphical(&self) -> bool {
         let has = |dir: &Path, prefix: &str| {
-            fs::read_dir(dir).is_ok_and(|d| {
+            eitri::fs::read_dir(dir).is_ok_and(|d| {
                 d.flatten().any(|e| {
                     e.file_name().to_string_lossy().starts_with(prefix)
                         && !e.file_name().to_string_lossy().ends_with(".lock")
@@ -359,7 +359,7 @@ impl Probe {
     /// The render node of a real driver this user can open (`/dev/dri/renderD128`): the one a `render` job is given.
     pub fn render_node(&self, b: &saman::Blocking, dev: &Path) -> Option<String> {
         let shares_only = |node: &str| {
-            fs::read_link(
+            eitri::fs::read_link(
                 self.sys_root
                     .join("class/drm")
                     .join(node)
@@ -736,7 +736,7 @@ pub fn power_at(sys_root: &std::path::Path) -> Power {
         on_ac: true,
     };
     let mut mains_online = false;
-    let Ok(dir) = fs::read_dir(sys_root.join("class/power_supply")) else {
+    let Ok(dir) = eitri::fs::read_dir(sys_root.join("class/power_supply")) else {
         return p;
     };
     for e in dir.flatten() {
@@ -1333,7 +1333,7 @@ mod tests {
         saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let cg = d.path().join("cg");
-        fs::create_dir_all(&cg).unwrap();
+        eitri::fs::create_dir_all(&cg).unwrap();
         for (f, s) in [
             ("memory.current", "3145728\n"),
             ("memory.stat", "anon 1048576\nfile 1048576\n"),
@@ -1385,7 +1385,7 @@ mod tests {
         };
         let supply = |sys: &Path, name: &str, kind: &str, online: Option<&str>| {
             let p = sys.join("class/power_supply").join(name);
-            fs::create_dir_all(&p).unwrap();
+            eitri::fs::create_dir_all(&p).unwrap();
             eitri::replace_file(b,
                 std::path::Path::new(&p.join("type")),
                 format!("{kind}\n").as_bytes(),
@@ -1400,7 +1400,7 @@ mod tests {
             }
         };
         let desktop = d.path().join("sys-desktop");
-        fs::create_dir_all(&desktop).unwrap();
+        eitri::fs::create_dir_all(&desktop).unwrap();
         assert_eq!(
             probe(&desktop).power(),
             Power {
@@ -1433,8 +1433,8 @@ mod tests {
 
         // the machine state: memory, pressure (the user's apps' only when the limits read them), boot, others
         let pr = d.path().join("proc");
-        fs::create_dir_all(pr.join("pressure")).unwrap();
-        fs::create_dir_all(pr.join("sys/kernel/random")).unwrap();
+        eitri::fs::create_dir_all(pr.join("pressure")).unwrap();
+        eitri::fs::create_dir_all(pr.join("sys/kernel/random")).unwrap();
         eitri::replace_file(b,
             std::path::Path::new(&pr.join("meminfo")),
             "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n".as_bytes(),
@@ -1449,7 +1449,7 @@ mod tests {
             eitri::replace_file(b, std::path::Path::new(&pr.join("pressure").join(f)), format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n").as_bytes())
             .unwrap();
         }
-        fs::create_dir_all(d.path().join("mgr/app.slice")).unwrap();
+        eitri::fs::create_dir_all(d.path().join("mgr/app.slice")).unwrap();
         eitri::replace_file(b,
             std::path::Path::new(&d.path().join("mgr/app.slice/memory.pressure")),
             "some avg10=7.00 avg60=0 avg300=0 total=0\n".as_bytes(),
@@ -1495,7 +1495,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let mgr = d.path().join("mgr");
-            fs::create_dir_all(&mgr).unwrap();
+            eitri::fs::create_dir_all(&mgr).unwrap();
             let p = Probe {
                 name: "m".into(),
                 proc_root: d.path().join("proc"),
@@ -1526,7 +1526,7 @@ mod tests {
             .unwrap();
             p.island_cpuset(b).unwrap();
             // a manager that can't be read is no cpuset either
-            fs::remove_file(mgr.join("cgroup.controllers")).unwrap();
+            eitri::fs::remove_file(mgr.join("cgroup.controllers")).unwrap();
             assert!(p.island_cpuset(b).is_err());
         })
         .unwrap();
@@ -1537,7 +1537,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let (dev, sys) = (d.path().join("dev"), d.path().join("sys"));
-            fs::create_dir_all(dev.join("dri")).unwrap();
+            eitri::fs::create_dir_all(dev.join("dri")).unwrap();
             let p = Probe {
                 name: "m".into(),
                 proc_root: d.path().join("proc"),
@@ -1553,12 +1553,9 @@ mod tests {
                 |path: &Path| eitri::replace_file(b, std::path::Path::new(&path), b"").unwrap();
             let driver = |n: &str, name: &str| {
                 let at = sys.join("class/drm").join(n).join("device");
-                fs::create_dir_all(&at).unwrap();
-                std::os::unix::fs::symlink(
-                    format!("../../../bus/drivers/{name}"),
-                    at.join("driver"),
-                )
-                .unwrap();
+                eitri::fs::create_dir_all(&at).unwrap();
+                eitri::fs::symlink(format!("../../../bus/drivers/{name}"), at.join("driver"))
+                    .unwrap();
             };
             assert!(p.devices(b, &dev).is_empty());
             assert!(p.devices(b, &d.path().join("missing")).is_empty());
@@ -1574,14 +1571,14 @@ mod tests {
             assert!(p.devices(b, &dev).is_empty(), "nvidia-uvm is no card");
             node(&dev.join("nvidia0"));
             assert_eq!(p.devices(b, &dev), ["gpu"]);
-            fs::remove_file(dev.join("nvidia0")).unwrap();
+            eitri::fs::remove_file(dev.join("nvidia0")).unwrap();
             node(&dev.join("dri/renderD129"));
             driver("renderD129", "amdgpu");
             assert_eq!(p.devices(b, &dev), ["gpu"]);
             node(&dev.join("kvm"));
             assert_eq!(p.devices(b, &dev), ["gpu", "kvm"]);
             for n in ["dri/renderD129", "nvidiactl"] {
-                fs::remove_file(dev.join(n)).unwrap();
+                eitri::fs::remove_file(dev.join(n)).unwrap();
             }
             assert_eq!(p.devices(b, &dev), ["kvm"]);
             node(&dev.join("udmabuf"));

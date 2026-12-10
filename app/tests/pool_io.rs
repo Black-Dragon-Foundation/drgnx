@@ -63,8 +63,8 @@ fn hold(work: &saman::Executor) -> Arc<Latch> {
 }
 
 fn folder(p: &Path) -> PathBuf {
-    std::fs::create_dir_all(p).unwrap();
-    std::fs::canonicalize(p).unwrap()
+    eitri::fs::create_dir_all(p).unwrap();
+    eitri::fs::canonicalize(p).unwrap()
 }
 
 /// The pool of the hub link: one worker, outside the test's thread.
@@ -111,7 +111,7 @@ fn the_first_render_does_not_wait_for_its_cost_model() {
             "a model before the pool was free"
         );
         release.open();
-        thread.join().expect("the model's thread ended");
+        saman::join(thread).expect("the model's thread ended");
         app.poll_hub(b).unwrap();
         assert!(
             app.take_cost_model().is_some(),

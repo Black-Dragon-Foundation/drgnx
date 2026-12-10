@@ -1529,7 +1529,7 @@ mod tests {
 
     fn reduced_plan_net(dir: &Path, net: Net) -> LandlockPlan {
         for d in ["w", "t", "run", "out"] {
-            std::fs::create_dir(dir.join(d)).unwrap();
+            eitri::fs::create_dir(dir.join(d)).unwrap();
         }
         let p = |s: &str| dir.join(s);
         let run = p("run");
@@ -1564,15 +1564,15 @@ mod tests {
             in_child(b, "writes_outside_roots_denied", 1, &[], || {
                 let dir = fixture_dir();
                 let (inside, outside) = (dir.path().join("in"), dir.path().join("out"));
-                std::fs::create_dir(&inside).unwrap();
-                std::fs::create_dir(&outside).unwrap();
+                eitri::fs::create_dir(&inside).unwrap();
+                eitri::fs::create_dir(&outside).unwrap();
                 restrict(b, &write_plan(1, &inside), None).unwrap();
                 assert_eq!(
                     write_errno(eitri::replace_file(b, &outside.join("f"), b"x")),
                     Some(libc::EACCES)
                 );
                 assert_eq!(
-                    errno(std::fs::create_dir(outside.join("d"))),
+                    errno(eitri::fs::create_dir(outside.join("d"))),
                     Some(libc::EACCES)
                 );
             });
@@ -1586,13 +1586,13 @@ mod tests {
             in_child(b, "writes_inside_allowed", 1, &[], || {
                 let dir = fixture_dir();
                 let inside = dir.path().join("in");
-                std::fs::create_dir(&inside).unwrap();
+                eitri::fs::create_dir(&inside).unwrap();
                 let applied = restrict(b, &write_plan(1, &inside), None).unwrap();
                 assert_eq!(applied.abi, effective_abi(kernel_abi(), None));
                 eitri::replace_file(b, &inside.join("f"), b"x").unwrap();
-                std::fs::create_dir(inside.join("d")).unwrap();
+                eitri::fs::create_dir(inside.join("d")).unwrap();
                 eitri::rename_file(b, &inside.join("f"), &inside.join("d/g")).unwrap();
-                std::fs::remove_file(inside.join("d/g")).unwrap();
+                eitri::fs::remove_file(inside.join("d/g")).unwrap();
             });
         })
         .unwrap();
@@ -1605,7 +1605,7 @@ mod tests {
             in_child(b, "below_min_abi_refused", 1, &[], || {
                 let dir = fixture_dir();
                 let inside = dir.path().join("in");
-                std::fs::create_dir(&inside).unwrap();
+                eitri::fs::create_dir(&inside).unwrap();
                 let err = restrict(b, &write_plan(99, &inside), None).unwrap_err();
                 assert!(
                     matches!(err, LandlockError::BelowFloor { need: 99, .. }),
@@ -1649,13 +1649,16 @@ mod tests {
                     dir.path().join("run/hub.sock"),
                 );
                 let (_l1, _l2) = (
-                    UnixListener::bind(&user).unwrap(),
-                    UnixListener::bind(&run).unwrap(),
+                    eitri::socket::listen_unix(&user).unwrap(),
+                    eitri::socket::listen_unix(&run).unwrap(),
                 );
-                UnixStream::connect(&user).expect("control: reachable before");
+                eitri::socket::connect_unix(&user).expect("control: reachable before");
                 assert_eq!(restrict(b, &p, None).unwrap().abi, 9);
-                assert_eq!(errno(UnixStream::connect(&user)), Some(libc::EACCES));
-                UnixStream::connect(&run).expect("the run source is reached");
+                assert_eq!(
+                    errno(eitri::socket::connect_unix(&user)),
+                    Some(libc::EACCES)
+                );
+                eitri::socket::connect_unix(&run).expect("the run source is reached");
                 // The write root is still writable, and the host's /tmp is not.
                 eitri::replace_file(b, &dir.path().join("w/f"), b"x").unwrap();
                 assert_eq!(
@@ -1700,14 +1703,14 @@ mod tests {
                             mac_loopback_ports: vec![],
                         },
                     );
-                    TcpStream::connect(other.local_addr().unwrap())
+                    eitri::socket::connect_tcp(other.local_addr().unwrap())
                         .expect("control: reachable before");
                     assert_eq!(restrict(b, &p, None).unwrap().abi, 9);
                     assert_eq!(
-                        errno(TcpStream::connect(other.local_addr().unwrap())),
+                        errno(eitri::socket::connect_tcp(other.local_addr().unwrap())),
                         Some(libc::EACCES)
                     );
-                    TcpStream::connect(relay_up.local_addr().unwrap())
+                    eitri::socket::connect_tcp(relay_up.local_addr().unwrap())
                         .expect("a relay port is reached");
                     drop(
                         TcpListener::bind(("127.0.0.1", relay_free))
@@ -1741,7 +1744,7 @@ mod tests {
                         errno(TcpListener::bind(("127.0.0.1", relay_free))),
                         Some(libc::EACCES)
                     );
-                    TcpStream::connect(relay_up.local_addr().unwrap())
+                    eitri::socket::connect_tcp(relay_up.local_addr().unwrap())
                         .expect("connects are unchanged");
                     // Gate review M12: the second layer scopes signals, so the relay is out of reach.
                     assert!(!signal(), "the relay can still be signalled");
@@ -1786,14 +1789,14 @@ mod tests {
                 use std::os::unix::net::{UnixListener, UnixStream};
                 let dir = fixture_dir();
                 let (own, other) = (dir.path().join("own"), dir.path().join("other"));
-                std::fs::create_dir(&own).unwrap();
-                std::fs::create_dir(&other).unwrap();
+                eitri::fs::create_dir(&own).unwrap();
+                eitri::fs::create_dir(&other).unwrap();
                 let sock = other.join("hub.sock");
-                let _unix = UnixListener::bind(&sock).unwrap();
+                let _unix = eitri::socket::listen_unix(&sock).unwrap();
                 let web = TcpListener::bind("127.0.0.1:0").unwrap();
                 let provider = TcpListener::bind("127.0.0.1:0").unwrap();
-                UnixStream::connect(&sock).expect("control: reachable before");
-                TcpStream::connect(provider.local_addr().unwrap())
+                eitri::socket::connect_unix(&sock).expect("control: reachable before");
+                eitri::socket::connect_tcp(provider.local_addr().unwrap())
                     .expect("control: reachable before");
                 let p = browser_plan(&BrowserInputs {
                     own_dir: own.clone(),
@@ -1803,19 +1806,23 @@ mod tests {
                     ..browser_inputs(Tier::Full)
                 });
                 assert_eq!(restrict(b, &p, None).unwrap().abi, 9);
-                assert_eq!(errno(UnixStream::connect(&sock)), Some(libc::EACCES));
                 assert_eq!(
-                    errno(TcpStream::connect(provider.local_addr().unwrap())),
+                    errno(eitri::socket::connect_unix(&sock)),
                     Some(libc::EACCES)
                 );
-                TcpStream::connect(web.local_addr().unwrap()).expect("the web port is reached");
+                assert_eq!(
+                    errno(eitri::socket::connect_tcp(provider.local_addr().unwrap())),
+                    Some(libc::EACCES)
+                );
+                eitri::socket::connect_tcp(web.local_addr().unwrap())
+                    .expect("the web port is reached");
                 assert_eq!(errno(TcpListener::bind("127.0.0.1:0")), Some(libc::EACCES));
                 eitri::replace_file(b, &own.join("f"), b"x").expect("its own dir is written");
                 assert_eq!(
                     write_errno(eitri::replace_file(b, &other.join("f"), b"x")),
                     Some(libc::EACCES)
                 );
-                assert_eq!(errno(std::fs::read_dir(&other)), Some(libc::EACCES));
+                assert_eq!(errno(eitri::fs::read_dir(&other)), Some(libc::EACCES));
             });
         })
         .unwrap();
@@ -1876,11 +1883,11 @@ mod tests {
             in_child(b, "reduced_proc_other_environ_denied", 9, &env, || {
                 let pid = std::env::var("GLP_SLEEP_PID").unwrap();
                 let environ = format!("/proc/{pid}/environ");
-                let before = std::fs::read(&environ).expect("control: readable before");
+                let before = eitri::fs::read(&environ).expect("control: readable before");
                 assert!(String::from_utf8_lossy(&before).contains("c4n4ry"));
                 let dir = fixture_dir();
                 restrict(b, &reduced_plan_in(dir.path()), None).unwrap();
-                assert_eq!(errno(std::fs::read(&environ)), Some(libc::EACCES));
+                assert_eq!(errno(eitri::fs::read(&environ)), Some(libc::EACCES));
             });
         })
         .unwrap();
@@ -1899,7 +1906,7 @@ mod tests {
                 let pid = std::env::var("GLP_SLEEP_PID").unwrap();
                 let dir = fixture_dir();
                 restrict(b, &reduced_plan_in(dir.path()), None).unwrap();
-                let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
+                let cmdline = eitri::fs::read(format!("/proc/{pid}/cmdline"))
                     .expect("the gap: cmdline readable");
                 assert_eq!(cmdline, b"sleep\x0060\x00");
             });

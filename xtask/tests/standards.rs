@@ -16,13 +16,13 @@ fn get(b: &saman::Blocking, path: impl AsRef<Path>) -> std::io::Result<String> {
 }
 
 fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
+    eitri::fs::create_dir_all(to).unwrap();
+    for e in eitri::fs::read_dir(from).unwrap().flatten() {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if src.is_dir() {
             copy(&src, &dst);
         } else {
-            std::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(&src, &dst).unwrap();
         }
     }
 }
@@ -62,7 +62,7 @@ fn lines<'a>(out: &'a str, file: &str, tag: &str) -> Vec<&'a str> {
 fn table_row_missing_doc_fails() {
     saman::entry(|b| {
     let ws = fixture(b);
-    std::fs::remove_file(ws.path().join("docs/develop/standards/logging.md")).unwrap();
+    eitri::fs::remove_file(ws.path().join("docs/develop/standards/logging.md")).unwrap();
     let (code, out) = run(b, ws.path(), &[]);
     assert_eq!(code, 1, "{out}");
     assert!(
@@ -201,7 +201,7 @@ fn reactive_with_dev_dep_on_glitnir(b: &saman::Blocking, ws: &Path, row: &str) {
 /// Two files that break `no-env-home` (the fixture's `home.rs` does) under `crates/bad/src/gone/`.
 fn gone_folder(b: &saman::Blocking, ws: &Path) -> std::path::PathBuf {
     let dir = ws.join("crates/bad/src/gone");
-    std::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(&dir).unwrap();
     let home = get(b, ws.join("crates/bad/src/home.rs")).unwrap();
     put(b, dir.join("a.rs"), &home).unwrap();
     put(b, dir.join("b.rs"), &home).unwrap();
@@ -505,7 +505,7 @@ fn a_member_without_the_workspace_lints_fails() {
     saman::entry(|b| {
     let ws = fixture(b);
     let dir = ws.path().join("crates/unmarked");
-    std::fs::create_dir_all(dir.join("src")).unwrap();
+    eitri::fs::create_dir_all(dir.join("src")).unwrap();
     put(
         b,
         dir.join("Cargo.toml"),
@@ -540,7 +540,7 @@ fn a_separate_workspace_is_scanned_and_takes_lints() {
     saman::entry(|b| {
         let ws = fixture(b);
         let dir = ws.path().join("crates/sep");
-        std::fs::create_dir_all(dir.join("src")).unwrap();
+        eitri::fs::create_dir_all(dir.join("src")).unwrap();
         put(
             b,
             dir.join("Cargo.toml"),

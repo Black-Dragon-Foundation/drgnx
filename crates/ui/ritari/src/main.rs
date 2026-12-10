@@ -181,8 +181,9 @@ fn main() {
         restart::listen(&mut state).unwrap_or_else(|e| die(format!("{e:?}")));
 
         // the control socket
-        let _first_run = std::fs::remove_file(&args.control);
-        let listener = UnixListener::bind(&args.control).unwrap_or_else(|e| die(e.to_string()));
+        let _first_run = eitri::fs::remove_file(&args.control);
+        let listener =
+            eitri::socket::listen_unix(&args.control).unwrap_or_else(|e| die(e.to_string()));
         listener.set_nonblocking(true).unwrap();
         let conn_handle = handle.clone();
         handle
@@ -237,9 +238,10 @@ fn main() {
 
         drop(event_loop);
         let runtime = stig::system_runtime_dir().unwrap_or_default();
-        let _socket_may_be_gone = std::fs::remove_file(runtime.join(&args.socket));
-        let _lock_may_be_gone = std::fs::remove_file(runtime.join(format!("{}.lock", args.socket)));
-        let _control_may_be_gone = std::fs::remove_file(&args.control);
+        let _socket_may_be_gone = eitri::fs::remove_file(runtime.join(&args.socket));
+        let _lock_may_be_gone =
+            eitri::fs::remove_file(runtime.join(format!("{}.lock", args.socket)));
+        let _control_may_be_gone = eitri::fs::remove_file(&args.control);
     })
     .unwrap_or_else(|e| panic!("{e}"));
 }

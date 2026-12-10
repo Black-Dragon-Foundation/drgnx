@@ -9,19 +9,19 @@ use stofn::proc::Command;
 fn put(b: &saman::Blocking, path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
     let path = path.as_ref();
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).unwrap();
+        eitri::fs::create_dir_all(dir).unwrap();
     }
     eitri::fs::write(b, path, text).unwrap();
 }
 
 fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
+    eitri::fs::create_dir_all(to).unwrap();
+    for e in eitri::fs::read_dir(from).unwrap().flatten() {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if src.is_dir() {
             copy(&src, &dst);
         } else {
-            std::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(&src, &dst).unwrap();
         }
     }
 }

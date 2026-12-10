@@ -274,13 +274,13 @@ pub fn launch_on(
         .ok_or_else(|| refusal("no sandbox backend here"))?;
     let new_dir = paths::session_dir(env, &paths::socket_path(env), &shape.sid)
         .ok()
-        .filter(|d| std::fs::symlink_metadata(d).is_err());
+        .filter(|d| eitri::fs::symlink_metadata(d).is_err());
     let launched = launch_in(b, env, sb, target, plan, shape);
     if launched.is_err()
         && let Some(d) = new_dir
     {
         // empty, as it was just made; one that something filled since is left
-        annall::done(std::fs::remove_dir(d), "std::fs::remove_dir");
+        annall::done(eitri::fs::remove_dir(d), "std::fs::remove_dir");
     }
     launched
 }

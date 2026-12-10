@@ -18,7 +18,7 @@ fn every_test_file_is_a_module_here_or_a_declared_binary() {
     let manifest = include_str!("../Cargo.toml");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut unlisted = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
+    for entry in eitri::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "rs") {
             continue;

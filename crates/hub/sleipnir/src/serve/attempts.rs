@@ -65,7 +65,7 @@ pub fn dir(root: &Path, id: &str, attempt: u32) -> PathBuf {
 }
 
 pub fn read_meta(dir: &Path) -> io::Result<Meta> {
-    serde_json::from_slice(&fs::read(dir.join(META))?).map_err(io::Error::other)
+    serde_json::from_slice(&eitri::fs::read(dir.join(META))?).map_err(io::Error::other)
 }
 
 /// Writes META by rename, so a reader sees the old record or the new one.
@@ -135,7 +135,7 @@ pub fn scan_held(
     active: &dyn Fn(&str) -> bool,
     held: &dyn Fn(&JobRef) -> bool,
 ) -> Vec<Found> {
-    let Ok(rd) = fs::read_dir(jobs(root)) else {
+    let Ok(rd) = eitri::fs::read_dir(jobs(root)) else {
         return vec![];
     };
     let now = stund::wall();
@@ -144,7 +144,7 @@ pub fn scan_held(
         .filter_map(|e| {
             let dir = e.path();
             let meta = read_meta(&dir).ok()?;
-            let age_s = fs::metadata(dir.join(META))
+            let age_s = eitri::fs::metadata(dir.join(META))
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| now.duration_since(t).ok())
@@ -152,7 +152,9 @@ pub fn scan_held(
                 .unwrap_or(0);
             Some(Found {
                 state: state(&dir, &meta, active, held(&meta.r)),
-                log_len: fs::metadata(dir.join(LOG)).map(|m| m.len()).unwrap_or(0),
+                log_len: eitri::fs::metadata(dir.join(LOG))
+                    .map(|m| m.len())
+                    .unwrap_or(0),
                 collected: dir.join(COLLECTED).exists(),
                 age_s,
                 dir,

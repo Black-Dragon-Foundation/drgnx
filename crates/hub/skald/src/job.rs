@@ -153,7 +153,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The sha256 of a file, in hex.
 pub fn file_sha256(path: &Path) -> Result<String, JobError> {
-    let bytes = std::fs::read(path).map_err(|e| io(&path.display().to_string(), e))?;
+    let bytes = eitri::fs::read(path).map_err(|e| io(&path.display().to_string(), e))?;
     Ok(hex(&Sha256::digest(&bytes)))
 }
 
@@ -166,7 +166,7 @@ pub fn tree_hash(dir: &Path) -> Result<String, JobError> {
         dir: &Path,
         out: &mut Vec<(String, bool, String)>,
     ) -> Result<(), JobError> {
-        for entry in std::fs::read_dir(dir).map_err(|e| io(&dir.display().to_string(), e))? {
+        for entry in eitri::fs::read_dir(dir).map_err(|e| io(&dir.display().to_string(), e))? {
             let entry = entry.map_err(|e| io("reading a folder", e))?;
             let path = entry.path();
             let rel = path
@@ -177,7 +177,7 @@ pub fn tree_hash(dir: &Path) -> Result<String, JobError> {
             if dir == root && rel == ".git" {
                 continue;
             }
-            let meta = std::fs::symlink_metadata(&path).map_err(|e| io(&rel, e))?;
+            let meta = eitri::fs::symlink_metadata(&path).map_err(|e| io(&rel, e))?;
             if meta.is_dir() {
                 walk(root, &path, out)?;
             } else if meta.is_file() {
@@ -257,7 +257,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Result<String, String>
 
 /// Removes the folder PATH and all under it; a folder that is not there is already as wanted.
 fn remove_tree(path: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(path)
+    if let Err(e) = eitri::fs::remove_dir_all(path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(path = %path.display(), error = %e, "could not remove a work folder");
@@ -270,7 +270,7 @@ fn fs_err(what: &str, e: eitri::FsError) -> JobError {
 
 /// REPO at COMMIT into DEST: a shallow fetch of the bare commit (GitHub and GitLab allow it), else a full fetch.
 pub fn fetch(b: &saman::Blocking, repo: &str, commit: &str, dest: &Path) -> Result<(), JobError> {
-    std::fs::create_dir_all(dest).map_err(|e| io("work folder", e))?;
+    eitri::fs::create_dir_all(dest).map_err(|e| io("work folder", e))?;
     let f = |m: String| JobError::Fetch(m);
     git(b, dest, &["init", "-q"]).map_err(f)?;
     if git(
@@ -351,7 +351,7 @@ fn build(
         return Err(b(format!("{name}: no parser.c in {}", src.display())));
     }
     let objdir = work.join("obj");
-    std::fs::create_dir_all(&objdir).map_err(|e| io("object folder", e))?;
+    eitri::fs::create_dir_all(&objdir).map_err(|e| io("object folder", e))?;
     let base = |cpp: bool| {
         let mut c = cc::Build::new();
         c.target(env!("SKALD_TARGET"))
@@ -593,10 +593,10 @@ pub fn run(
     queries: &[Query],
     opts: &Options,
 ) -> Result<Vec<Staged>, JobError> {
-    std::fs::create_dir_all(&opts.staging).map_err(|e| io("staging folder", e))?;
+    eitri::fs::create_dir_all(&opts.staging).map_err(|e| io("staging folder", e))?;
     let work = Work(opts.staging.join(format!(".work-{}", std::process::id())));
     remove_tree(&work.0);
-    std::fs::create_dir_all(&work.0).map_err(|e| io("work folder", e))?;
+    eitri::fs::create_dir_all(&work.0).map_err(|e| io("work folder", e))?;
 
     let mut built: Vec<(Staged, PathBuf)> = Vec::new();
     for u in units {
@@ -642,7 +642,7 @@ pub fn run(
             });
         }
         let lib_dir = work.0.join(format!("lib-{}", u.name));
-        std::fs::create_dir_all(&lib_dir).map_err(|e| io("library folder", e))?;
+        eitri::fs::create_dir_all(&lib_dir).map_err(|e| io("library folder", e))?;
         let lib = lib_dir.join(format!("libtree-sitter-{}.{LIB_EXT}", u.name));
         build(
             b,
@@ -684,7 +684,7 @@ pub fn run(
         if dest.exists() {
             continue;
         }
-        std::fs::create_dir_all(dest.parent().expect("a folder"))
+        eitri::fs::create_dir_all(dest.parent().expect("a folder"))
             .map_err(|e| io("grammars folder", e))?;
         eitri::rename_dir(b, lib_dir, dest)
             .map_err(|e| fs_err(&format!("moving {} into place", s.name), e))?;

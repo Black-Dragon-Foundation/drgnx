@@ -584,7 +584,7 @@ impl ShellBackend for WaylandShell {
             .display()
             .sync(qh, crate::wayland::reader::Synced(tx));
         self.flush()?;
-        rx.recv_timeout(timeout).map_err(|_| ShellError::Timeout)
+        saman::recv_timeout(&rx, timeout).map_err(|_| ShellError::Timeout)
     }
 
     /// Works on a lost connection too: it touches nothing.

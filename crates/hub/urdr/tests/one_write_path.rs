@@ -15,7 +15,7 @@ const TABLES: [&str; 9] = [
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return;
     };
     for entry in rd.flatten() {

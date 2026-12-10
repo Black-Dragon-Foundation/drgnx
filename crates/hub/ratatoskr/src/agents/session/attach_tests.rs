@@ -64,7 +64,7 @@ impl Fx {
         let db = dir.path().join("work.db");
         let p = |s: &str| dir.path().join(s);
         for d in ["config", "work", "state", "home", "hub"] {
-            std::fs::create_dir_all(p(d)).unwrap();
+            eitri::fs::create_dir_all(p(d)).unwrap();
         }
         let front = std::sync::Arc::new(Front::new(
             runstav::proof::Cap::generate().unwrap(),
@@ -195,7 +195,7 @@ impl Fx {
 /// The settings FILE with TEXT, readable by its owner only.
 fn settings_file(b: &saman::Blocking, file: &std::path::Path, text: String) {
     eitri::fs::write(b, file, text).unwrap();
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    eitri::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 fn fork_of(source: &str, at: Option<&str>) -> Attach {
@@ -253,7 +253,7 @@ fn fork_failure_falls_back_to_summary() {
         let (mut src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
         let source = src.acp.0.to_string();
         // the provider's transcript is gone
-        std::fs::remove_file(fx.dir.path().join("state").join(format!("{source}.json"))).unwrap();
+        eitri::fs::remove_file(fx.dir.path().join("state").join(format!("{source}.json"))).unwrap();
         src.end_net().await;
         drop(src);
         let (mut l, _rx2) = fx
@@ -420,13 +420,13 @@ fn the_hubs_end_ends_each_sessions_network() {
             .unwrap()
             .join(runstav::paths::SESSION_PROXY_SOCKET);
         assert!(
-            std::fs::symlink_metadata(&sock).is_ok(),
+            eitri::fs::symlink_metadata(&sock).is_ok(),
             "no proxy socket at {}",
             sock.display()
         );
         agents.shutdown().await;
         assert!(
-            std::fs::symlink_metadata(&sock).is_err(),
+            eitri::fs::symlink_metadata(&sock).is_err(),
             "the session's proxy socket stays after the hub's end"
         );
         fx.front.end_now().await;

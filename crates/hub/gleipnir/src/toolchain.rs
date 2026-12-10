@@ -66,7 +66,7 @@ pub fn roots(
         if !pd.is_absolute() {
             continue;
         }
-        let Ok(dir) = fs::canonicalize(pd) else {
+        let Ok(dir) = eitri::fs::canonicalize(pd) else {
             continue;
         };
         if !dir.starts_with(&ctx.home) || ctx.excluded(&dir) || ctx.closed(&dir) {
@@ -80,13 +80,15 @@ pub fn roots(
         } else {
             dirs.extend(from_layout);
         }
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        let Ok(rd) = eitri::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
             let p = entry.path();
-            if !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            if !eitri::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
                 continue;
             }
-            let Ok(target) = fs::canonicalize(&p) else {
+            let Ok(target) = eitri::fs::canonicalize(&p) else {
                 continue;
             };
             if !target.starts_with(&ctx.home) || ctx.excluded(&target) || ctx.closed(&target) {
@@ -128,7 +130,7 @@ pub fn hide_list(roots: &Roots) -> Vec<PathBuf> {
     for root in &roots.dirs {
         for name in SECRET_FILES {
             let p = root.join(name);
-            if let Ok(t) = fs::canonicalize(&p) {
+            if let Ok(t) = eitri::fs::canonicalize(&p) {
                 out.insert(t);
             }
         }
@@ -147,13 +149,15 @@ fn scanned(name: &std::ffi::OsStr) -> bool {
 /// Every entry of `dir` named by [`scanned`], and the directories below it down to [`SCAN_DEPTH`]. A link is
 /// hidden at its true name, as the fixed places are, but never walked into.
 fn scan(dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
+        return;
+    };
     for entry in rd.flatten() {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         if scanned(&entry.file_name()) && !kind.is_dir() {
-            if let Ok(t) = fs::canonicalize(entry.path()) {
+            if let Ok(t) = eitri::fs::canonicalize(entry.path()) {
                 out.insert(t);
             }
         } else if kind.is_dir() && depth < SCAN_DEPTH {
@@ -199,7 +203,7 @@ pub fn readable(roots: Roots, ctx: &Context, target: Target) -> Roots {
 }
 
 fn canon(p: &Path) -> PathBuf {
-    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    eitri::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 struct Ctx {
@@ -242,7 +246,7 @@ impl Ctx {
         if name_secret || !self.plain_dir_ok(p) {
             return false;
         }
-        fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        eitri::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
 
     /// The roots of the layout `p` (a true name under the home) lies in; empty when it lies in none.
@@ -310,8 +314,8 @@ mod tests {
 
     fn fx() -> Fx {
         let t = tempfile::Builder::new().prefix("glt-").tempdir().unwrap();
-        let home = fs::canonicalize(t.path()).unwrap().join("home");
-        fs::create_dir_all(&home).unwrap();
+        let home = eitri::fs::canonicalize(t.path()).unwrap().join("home");
+        eitri::fs::create_dir_all(&home).unwrap();
         Fx { _t: t, home }
     }
 
@@ -320,20 +324,20 @@ mod tests {
             self.home.join(rel)
         }
         fn dir(&self, rel: &str) -> PathBuf {
-            fs::create_dir_all(self.p(rel)).unwrap();
+            eitri::fs::create_dir_all(self.p(rel)).unwrap();
             self.p(rel)
         }
         fn file(&self, b: &saman::Blocking, rel: &str, mode: u32) -> PathBuf {
             let p = self.p(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
             eitri::replace_file(b, &p, b"x").unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
             p
         }
         fn link(&self, rel: &str, to: &Path) {
             let p = self.p(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            symlink(to, p).unwrap();
+            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::symlink(to, p).unwrap();
         }
     }
 

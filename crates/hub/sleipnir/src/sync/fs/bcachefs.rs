@@ -16,14 +16,14 @@ pub fn read(b: &saman::Blocking, m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsR
     }) else {
         return;
     };
-    let Ok(fss) = std::fs::read_dir(ctx.roots.sys.join("fs/bcachefs")) else {
+    let Ok(fss) = eitri::fs::read_dir(ctx.roots.sys.join("fs/bcachefs")) else {
         return;
     };
     let is_member = |fs: &Path| {
-        std::fs::read_dir(fs).is_ok_and(|d| {
+        eitri::fs::read_dir(fs).is_ok_and(|d| {
             d.filter_map(|e| e.ok()).any(|e| {
                 e.file_name().to_string_lossy().starts_with("dev-")
-                    && std::fs::read_link(e.path().join("block"))
+                    && eitri::fs::read_link(e.path().join("block"))
                         .ok()
                         .and_then(|t| t.file_name().map(|n| n.to_string_lossy() == dev))
                         .unwrap_or(false)
@@ -67,12 +67,9 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let fs = d.path().join("sys/fs/bcachefs/aaaa-bbbb");
-            std::fs::create_dir_all(fs.join("dev-0")).unwrap();
-            std::os::unix::fs::symlink(
-                "../../../devices/pci0/nvme/nvme1n1",
-                fs.join("dev-0/block"),
-            )
-            .unwrap();
+            eitri::fs::create_dir_all(fs.join("dev-0")).unwrap();
+            eitri::fs::symlink("../../../devices/pci0/nvme/nvme1n1", fs.join("dev-0/block"))
+                .unwrap();
             put(
                 b,
                 d.path(),
@@ -95,7 +92,7 @@ mod tests {
                     r.notes
                 );
             });
-            std::fs::remove_file(fs.join("rebalance_status")).unwrap();
+            eitri::fs::remove_file(fs.join("rebalance_status")).unwrap();
             m.ctx(&roots, |ctx| {
                 let r = super::super::read(b, Path::new("/pool/x"), &mounts, ctx).unwrap();
                 assert!(r.adapter && r.notes.is_empty(), "{:?}", r.notes);

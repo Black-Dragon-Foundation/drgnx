@@ -55,8 +55,8 @@ fn claude_rules_are_read_like_the_lisp_does() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (home, cwd) = (d.path().join("home"), d.path().join("wt"));
-        std::fs::create_dir_all(cwd.join(".claude")).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
+        eitri::fs::create_dir_all(cwd.join(".claude")).unwrap();
+        eitri::fs::create_dir_all(&home).unwrap();
         eitri::fs::write(
             b,
             home.join("settings.json"),
@@ -532,7 +532,7 @@ fn gemini_admin_policy_shadowed_is_not_enforced() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let policies = d.path().join("etc/gemini-cli/policies");
-        std::fs::create_dir_all(&policies).unwrap();
+        eitri::fs::create_dir_all(&policies).unwrap();
         eitri::fs::write(b, policies.join("notes.txt"), "").unwrap();
         let g = profile(&["gemini", "--acp"], None, &[], None);
         assert_eq!(locked(b, &g, &["read"], d.path()).enforced, Enforced::Yes);

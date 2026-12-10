@@ -103,7 +103,7 @@ fn title_row_is_the_designs() {
         let mut app = shown(b, (1440, 900));
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
+        eitri::fs::create_dir(&project).unwrap();
         app.open_path(&project).unwrap();
         app.commit().expect("a frame for the new title");
         let text = app.window_text(W);
@@ -157,7 +157,7 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         let mut app = shown(b, (1440, 900));
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
+        eitri::fs::create_dir(&project).unwrap();
         app.open_path(&project).unwrap();
         app.commit().expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
@@ -332,7 +332,7 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
         let (mut app, f) = first_frame(b, (1440, 900));
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
+        eitri::fs::create_dir(&project).unwrap();
         app.open_path(&project).unwrap();
         app.commit();
         let text = app.window_text(W);
@@ -563,7 +563,7 @@ fn a_nameless_button_built_later_is_a_notice_at_the_next_frame() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let chrome = dir.path().join("chrome");
-        std::fs::create_dir(&chrome).unwrap();
+        eitri::fs::create_dir(&chrome).unwrap();
         // the first presentation (no data) is clean; with something that needs the user, the second button has no name
         eitri::replace_file(
             b,

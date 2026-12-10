@@ -46,7 +46,7 @@ mod tests {
             let file = dir.path().join("runtime.db");
             let conn = open_store(b, &spec(&file)).unwrap();
             assert_eq!(
-                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
                 0o600
             );
             let mode: String = conn

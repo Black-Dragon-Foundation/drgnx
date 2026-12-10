@@ -386,7 +386,7 @@ impl Search {
                 let rr = hrafn_embed::RERANK_MODEL;
                 let path = self.models.join(rr.id).join(rr.file);
                 let at = path.clone();
-                let whole = crate::clock::blocking(move |_b| std::fs::metadata(at))
+                let whole = crate::clock::blocking(move |_b| eitri::fs::metadata(at))
                     .await
                     .is_ok_and(|m| m.is_ok_and(|m| m.len() == rr.bytes));
                 if whole {

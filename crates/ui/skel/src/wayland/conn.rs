@@ -45,7 +45,7 @@ pub fn connect(display: Option<&CStr>) -> ShellResult<Connection> {
             .ok_or(ShellError::Unsupported)?
             .join(name)
     };
-    let stream = UnixStream::connect(path).map_err(|_| ShellError::Unsupported)?;
+    let stream = eitri::socket::connect_unix(path).map_err(|_| ShellError::Unsupported)?;
     Connection::from_socket(stream).map_err(|_| ShellError::Unsupported)
 }
 

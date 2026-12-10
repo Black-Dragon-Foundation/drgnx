@@ -26,7 +26,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 
 fn write(b: &saman::Blocking, dir: &Path, name: &str, text: &str) {
     let p = dir.join(name);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write(b, p, text).unwrap();
 }
 
@@ -70,7 +70,7 @@ fn changed_lists_modified_added_and_untracked_counts_deleted_and_follows_renames
         git(b, p, &["add", "new.txt"]); // added
         write(b, p, "sub/untracked.txt", "u\n"); // untracked, in a folder
         write(b, p, "noise.log", "ignored\n");
-        std::fs::remove_file(p.join("b.txt")).unwrap(); // deleted
+        eitri::fs::remove_file(p.join("b.txt")).unwrap(); // deleted
         git(b, p, &["mv", "old.txt", "renamed.txt"]); // renamed
         let l = files(b, p, ScopeKind::Changed, None).unwrap();
         assert_eq!(l.top, top(&d));

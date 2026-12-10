@@ -387,7 +387,7 @@ impl Store {
         let f = f.clone();
         disk.push(format!("breakpoints {}", f.display()), move |b| {
             if let Some(dir) = f.parent() {
-                std::fs::create_dir_all(dir)?;
+                eitri::fs::create_dir_all(dir)?;
             }
             eitri::fs::write_atomic(b, &f, &text)
         });

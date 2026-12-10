@@ -37,7 +37,7 @@ pub struct Stamp {
 
 impl Stamp {
     fn of(path: &Path) -> std::io::Result<Stamp> {
-        let m = std::fs::metadata(path)?;
+        let m = eitri::fs::metadata(path)?;
         Ok(Stamp {
             dev: m.dev(),
             ino: m.ino(),
@@ -315,7 +315,7 @@ mod tests {
         eitri::fs::write_async(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n"))
             .await
             .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
 

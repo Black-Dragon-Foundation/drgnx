@@ -1225,9 +1225,9 @@ impl Queue {
         let file = |ext: &str| returned_file(&dir, p.what, ext);
         if p.offset == 0 {
             // the job's folder holds its log once a line came; a job that printed nothing has none yet
-            std::fs::create_dir_all(&dir)?;
+            eitri::fs::create_dir_all(&dir)?;
             for ext in ["", ".part", ".left", ".kept"] {
-                annall::done(std::fs::remove_file(file(ext)), "std::fs::remove_file");
+                annall::done(eitri::fs::remove_file(file(ext)), "std::fs::remove_file");
             }
             if !p.left.is_empty() {
                 let lines: String = p
@@ -1242,7 +1242,7 @@ impl Queue {
             }
         }
         let part = file(".part");
-        let have = std::fs::metadata(&part).map_or(0, |m| m.len());
+        let have = eitri::fs::metadata(&part).map_or(0, |m| m.len());
         if have != p.offset {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -1256,9 +1256,9 @@ impl Queue {
         if p.offset + (p.bytes.len() as u64) < p.total {
             return Ok(());
         }
-        let whole = std::fs::read(&part)?;
+        let whole = eitri::fs::read(&part)?;
         if whole.len() as u64 != p.total || sha2::Sha256::digest(&whole)[..] != p.sha256.0[..] {
-            annall::done(std::fs::remove_file(&part), "std::fs::remove_file");
+            annall::done(eitri::fs::remove_file(&part), "std::fs::remove_file");
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 "its size or sha256 isn't what the runner announced",
@@ -1362,7 +1362,7 @@ impl Queue {
                 let Some((keys, job, attempt, runner)) = notices else {
                     return;
                 };
-                let log = std::fs::read(&path).unwrap_or_default();
+                let log = eitri::fs::read(&path).unwrap_or_default();
                 let found = redact::notices(&log);
                 // one notice per log: the first line, and how many more
                 if let Some(first) = found.first() {
@@ -2074,7 +2074,7 @@ impl Queue {
                         st,
                         "a requeued attempt's rows",
                         move |b| {
-                            let mut log = std::fs::read(rename(b)).unwrap_or_default();
+                            let mut log = eitri::fs::read(rename(b)).unwrap_or_default();
                             log.truncate(
                                 log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
                             );

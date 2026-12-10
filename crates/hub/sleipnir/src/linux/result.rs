@@ -108,7 +108,7 @@ impl ResultJson {
 
     /// Reads DIR's.
     pub fn read(dir: &Path) -> io::Result<ResultJson> {
-        serde_json::from_slice(&std::fs::read(dir.join(RESULT))?).map_err(io::Error::other)
+        serde_json::from_slice(&eitri::fs::read(dir.join(RESULT))?).map_err(io::Error::other)
     }
 }
 

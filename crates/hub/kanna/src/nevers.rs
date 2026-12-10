@@ -184,7 +184,7 @@ fn address_changes(tree: &saman::tree::Tree) -> Changes {
             let one = 1u64.to_ne_bytes();
             // SAFETY: write(2) of eight live bytes to the eventfd, which `wake` keeps open (the thread's copy too).
             unsafe { libc::write(wake.as_raw_fd(), one.as_ptr().cast(), one.len()) };
-            annall::done(thread.join(), "host-addrs");
+            annall::done(saman::join(thread), "host-addrs");
         },
     );
     Some(rx)
@@ -340,11 +340,17 @@ async fn read_machine_ports() -> Result<Vec<u16>, String> {
     let all: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("podman machine inspect: {e}"))?;
     let m = all.get(0).unwrap_or(&all);
-    let config = m["ConfigDir"]["Path"]
+    let file = m["ConfigDir"]["Path"]
         .as_str()
         .zip(m["Name"].as_str())
-        .and_then(|(d, n)| std::fs::read(std::path::Path::new(d).join(format!("{n}.json"))).ok())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        .map(|(d, n)| std::path::Path::new(d).join(format!("{n}.json")));
+    let config = match file {
+        Some(file) => eitri::fs::read_async(file)
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()),
+        None => None,
+    };
     machine_ports(m, config.as_ref())
 }
 

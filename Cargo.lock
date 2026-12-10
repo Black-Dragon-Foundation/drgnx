@@ -3589,6 +3589,7 @@ dependencies = [
  "serde_json",
  "skuld",
  "stund",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -3762,7 +3763,9 @@ name = "hulda"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
  "raun",
+ "saman",
  "stig",
  "tracing",
  "villa",
@@ -6646,8 +6649,10 @@ dependencies = [
 name = "saga"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "proptest",
  "pulldown-cmark",
+ "saman",
  "stund",
  "villa",
 ]
@@ -7835,6 +7840,7 @@ name = "tafl"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
  "proptest",
  "raun",
  "saman",

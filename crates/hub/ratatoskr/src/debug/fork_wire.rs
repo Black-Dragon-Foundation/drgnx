@@ -262,8 +262,8 @@ pub(super) fn in_slots(slots: &Path, tree: &Path) -> villa::Result<PathBuf> {
             tree.display()
         ))
     };
-    let slots = std::fs::canonicalize(slots).map_err(|_| refuse())?;
-    let t = std::fs::canonicalize(tree).map_err(|_| refuse())?;
+    let slots = eitri::fs::canonicalize(slots).map_err(|_| refuse())?;
+    let t = eitri::fs::canonicalize(tree).map_err(|_| refuse())?;
     if t != slots && t.starts_with(&slots) {
         Ok(t)
     } else {

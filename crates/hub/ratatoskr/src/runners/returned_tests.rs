@@ -18,11 +18,11 @@ fn returned(b: &saman::Blocking, change: impl Fn(&Path)) -> (tempfile::TempDir, 
         t.path().join("job"),
     );
     for d in [&tree, &base, &copy] {
-        fs::create_dir_all(d.join("src")).unwrap();
+        eitri::fs::create_dir_all(d.join("src")).unwrap();
         eitri::fs::write(b, d.join("README"), "one\n").unwrap();
         eitri::fs::write(b, d.join("src/a.rs"), "fn a() {}\n").unwrap();
     }
-    fs::create_dir(&job).unwrap();
+    eitri::fs::create_dir(&job).unwrap();
     change(&copy);
     let c = sleipnir::sync::returned::changes(&base, &copy, &["**".to_string()]).unwrap();
     eitri::fs::write(b, super::queue::returned_file(&job, "patch", ""), c.patch).unwrap();

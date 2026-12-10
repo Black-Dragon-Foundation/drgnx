@@ -161,7 +161,7 @@ mod tests {
 
     fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str, message: &str) -> String {
         let p = dir.join(file);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(b, p, text).unwrap();
         sh(b, dir, &["add", "-A"]);
         sh(b, dir, &["commit", "-q", "-m", message]);

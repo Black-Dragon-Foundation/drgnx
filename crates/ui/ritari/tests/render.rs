@@ -14,7 +14,7 @@ fn snapshot(env: &Env) -> (u32, u32, Vec<u32>) {
         reply["w"].as_u64().unwrap() as u32,
         reply["h"].as_u64().unwrap() as u32,
     );
-    let bytes = std::fs::read(path).unwrap();
+    let bytes = eitri::fs::read(path).unwrap();
     assert_eq!(bytes.len(), (w * h * 4) as usize);
     let px = bytes
         .as_chunks::<4>()

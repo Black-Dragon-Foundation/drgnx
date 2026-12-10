@@ -161,7 +161,7 @@ fn the_setting_takes_a_style_the_user_added() {
         let root = tempfile::tempdir().unwrap();
         stig::init_for_test(root.path());
         let dir = styles::user_dir();
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         eitri::fs::write(b, dir.join("mine.md"), file("mine", "Be brief.")).unwrap();
         let mut v = defaults().values.clone();
         overrides::from_json("ai.writing-style", &json!("mine"), &mut v).unwrap();
@@ -187,7 +187,7 @@ fn a_file_that_names_no_style_has_a_problem_at_its_line() {
         let file = dir.path().join(load::FILE);
         let put = |text: &str| {
             eitri::fs::write(b, &file, text).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            eitri::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         };
         put("# mine\nai.writing-style = \"nope\"\n");
         let l = Settings::load(b, dir.path(), &Kv::default());

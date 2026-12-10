@@ -602,7 +602,7 @@ impl<W: Write + 'static> Serve<W> {
                 tree.display()
             )));
         }
-        fs::create_dir_all(attempts::jobs(&cfg.root))
+        eitri::fs::create_dir_all(attempts::jobs(&cfg.root))
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         let scheduler = cfg.scheduler();
         let mut limits = cfg.limits(platform.limits(b, cfg.profile))?;

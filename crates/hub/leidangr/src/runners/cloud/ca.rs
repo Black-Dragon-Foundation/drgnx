@@ -353,7 +353,7 @@ impl Agent {
         let dir = runtime_dir.join("drgnx-runners");
         crate::runners::ssh_config::private_dir(&dir)?;
         let sock = dir.join("agent.sock");
-        match std::fs::remove_file(&sock) {
+        match eitri::fs::remove_file(&sock) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -420,7 +420,7 @@ impl Drop for Agent {
     fn drop(&mut self) {
         annall::done(self.child.kill(), "ca");
         annall::done(self.child.wait(), "ca");
-        annall::done(std::fs::remove_file(&self.sock), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&self.sock), "std::fs::remove_file");
     }
 }
 
@@ -595,7 +595,7 @@ mod tests {
 
     /// Every file under DIR (to depth 4) that holds NEEDLE.
     fn files_holding(dir: &Path, needle: &[u8], depth: u32, hits: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = eitri::fs::read_dir(dir) else {
             return;
         };
         for e in entries.flatten() {
@@ -604,7 +604,7 @@ mod tests {
                 files_holding(&e.path(), needle, depth - 1, hits);
             } else if t.is_file()
                 && e.metadata().is_ok_and(|m| m.len() < 16 << 20)
-                && std::fs::read(e.path())
+                && eitri::fs::read(e.path())
                     .is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
             {
                 hits.push(e.path());
@@ -660,7 +660,7 @@ mod tests {
         saman::entry(|b| {
             let runtime = tempfile::tempdir().unwrap();
             let users = runtime.path().join("users-agent.sock");
-            let fake = std::os::unix::net::UnixListener::bind(&users).unwrap();
+            let fake = eitri::socket::listen_unix(&users).unwrap();
             fake.set_nonblocking(true).unwrap();
             // SAFETY: no other test of this crate reads SSH_AUTH_SOCK from the process environment (the sandbox reads its
             // own copy of the environment); it is set for this test's children to inherit if anything let them.

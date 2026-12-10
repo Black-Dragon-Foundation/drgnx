@@ -132,8 +132,8 @@ impl Race {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let config = dir.path().join("config");
-        std::fs::create_dir_all(home.join("org")).unwrap();
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(home.join("org")).unwrap();
+        eitri::fs::create_dir_all(&config).unwrap();
         eitri::fs::write_async(home.join("org/reading.org"), format!("* {CANARY}\n"))
             .await
             .unwrap();
@@ -166,7 +166,7 @@ impl Race {
     }
 
     fn reading(&self) -> PathBuf {
-        std::fs::canonicalize(self.home.join("org/reading.org")).unwrap()
+        eitri::fs::canonicalize(self.home.join("org/reading.org")).unwrap()
     }
 
     fn writer(&self) -> urdr::graph::WriterHandle {
@@ -220,7 +220,7 @@ fn backups_held_after_a_no_are_offered_again() {
         .unwrap();
         put_parsed(&race.w, &race.coord, p).await.unwrap();
         let backup = race.dir.path().join("backup/old.db");
-        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(backup.parent().unwrap()).unwrap();
         eitri::fs::write_async(&backup, format!("row {CANARY} end"))
             .await
             .unwrap();
@@ -267,7 +267,7 @@ fn held_copies_survive_a_restart() {
         .unwrap();
         put_parsed(&race.w, &race.coord, p).await.unwrap();
         let backup = race.dir.path().join("backup/old.db");
-        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(backup.parent().unwrap()).unwrap();
         eitri::fs::write_async(&backup, format!("row {CANARY} end"))
             .await
             .unwrap();
@@ -329,8 +329,8 @@ fn a_record_resolved_before_a_deny_entry_stores_nothing() {
     saman::block_on_current(async move {
         let race = Race::new().await;
         let repo = race.dir.path().join("w/repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let repo = std::fs::canonicalize(&repo).unwrap();
+        eitri::fs::create_dir_all(&repo).unwrap();
+        let repo = eitri::fs::canonicalize(&repo).unwrap();
         race.w
             .db
             .write(system(), |tx| {
@@ -814,7 +814,7 @@ fn settings_are_user_only() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(&config).unwrap();
         let at = dir.path().to_path_buf();
         let (_store, runtime) = crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
             .await
@@ -855,7 +855,7 @@ fn a_projects_own_value_beats_the_users_for_its_tasks_only() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(&config).unwrap();
         let at = dir.path().to_path_buf();
         let ((_store, runtime), door) = crate::clock::blocking(move |b| {
             (
@@ -869,8 +869,8 @@ fn a_projects_own_value_beats_the_users_for_its_tasks_only() {
         hub.bind_projects(door);
         hub.open(config, runtime);
         let (mine, theirs) = (dir.path().join("mine"), dir.path().join("theirs"));
-        std::fs::create_dir_all(&mine).unwrap();
-        std::fs::create_dir_all(&theirs).unwrap();
+        eitri::fs::create_dir_all(&mine).unwrap();
+        eitri::fs::create_dir_all(&theirs).unwrap();
         let set = |on, project: Option<&Path>| api::SettingsParams {
             get: None,
             set: Some(api::SettingsSet {
@@ -897,8 +897,8 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
     let id = made["id"].as_str().unwrap().to_owned();
     let backup = dir.path().join("backup/old.db");
     let sessions = dir.path().join("hub/sessions");
-    std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(&sessions).unwrap();
+    eitri::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(&sessions).unwrap();
     let transcript = sessions.join("s1.jsonl");
     eitri::fs::write_async(&backup, format!("row {TEXT} end"))
         .await

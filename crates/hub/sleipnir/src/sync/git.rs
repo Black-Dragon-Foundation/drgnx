@@ -33,7 +33,7 @@ pub const HARDENING: [&str; 6] = [
 /// cache or job folder under it ever has a repository above it.
 pub fn git_above(path: &Path) -> Option<PathBuf> {
     path.ancestors()
-        .find(|p| fs::symlink_metadata(p.join(".git")).is_ok())
+        .find(|p| eitri::fs::symlink_metadata(p.join(".git")).is_ok())
         .map(Path::to_path_buf)
 }
 
@@ -49,11 +49,11 @@ impl Git {
     /// file names (a linked worktree). Never used for a slot: a slot's `.git` is deleted, never read.
     pub fn for_worktree(top: &Path) -> io::Result<Git> {
         let dot = top.join(".git");
-        let meta = fs::symlink_metadata(&dot)?;
+        let meta = eitri::fs::symlink_metadata(&dot)?;
         let git_dir = if meta.is_dir() {
             dot
         } else if meta.is_file() {
-            let text = fs::read(&dot)?;
+            let text = eitri::fs::read(&dot)?;
             let rest = text.strip_prefix(b"gitdir: ").ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -188,17 +188,17 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let clean = d.path().join("clean/deep/er");
-            fs::create_dir_all(&clean).unwrap();
+            eitri::fs::create_dir_all(&clean).unwrap();
             assert_eq!(git_above(&clean), None);
             let tree = d.path().join("tree");
             let inside = tree.join("a/b");
-            fs::create_dir_all(tree.join(".git")).unwrap();
-            fs::create_dir_all(&inside).unwrap();
+            eitri::fs::create_dir_all(tree.join(".git")).unwrap();
+            eitri::fs::create_dir_all(&inside).unwrap();
             assert_eq!(git_above(&inside), Some(tree.clone()));
             assert_eq!(git_above(&tree), Some(tree.clone()), "the work tree itself");
             // a linked worktree has a `.git` file
             let linked = d.path().join("linked");
-            fs::create_dir_all(linked.join("x")).unwrap();
+            eitri::fs::create_dir_all(linked.join("x")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&linked.join(".git")),
@@ -208,8 +208,8 @@ mod tests {
             assert_eq!(git_above(&linked.join("x")), Some(linked));
             // the nearest one
             let nested = tree.join("a/inner");
-            fs::create_dir_all(nested.join(".git")).unwrap();
-            fs::create_dir_all(nested.join("c")).unwrap();
+            eitri::fs::create_dir_all(nested.join(".git")).unwrap();
+            eitri::fs::create_dir_all(nested.join("c")).unwrap();
             assert_eq!(git_above(&nested.join("c")), Some(nested));
         })
         .unwrap();

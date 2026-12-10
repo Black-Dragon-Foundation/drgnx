@@ -106,7 +106,7 @@ fn an_input_job_is_readable_after_it_failed() {
             now() as u64,
         );
         let dir = r.inner.get().unwrap().dir("xin1");
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         eitri::fs::write_async(dir.join("log"), "start\ncurl: (6) could not resolve host\n")
             .await
             .unwrap();

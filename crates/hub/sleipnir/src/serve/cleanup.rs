@@ -230,13 +230,13 @@ pub fn units(b: &saman::Blocking, prefix: &str) -> Vec<Unit> {
 /// The folders under `<root>/bin`, each with whether a running process's executable is in it.
 pub fn bundles(root: &Path) -> Vec<Bundle> {
     let bin = root.join("bin");
-    let Ok(rd) = fs::read_dir(&bin) else {
+    let Ok(rd) = eitri::fs::read_dir(&bin) else {
         return vec![];
     };
-    let exes: Vec<PathBuf> = fs::read_dir("/proc")
+    let exes: Vec<PathBuf> = eitri::fs::read_dir("/proc")
         .map(|d| {
             d.flatten()
-                .filter_map(|e| fs::read_link(e.path().join("exe")).ok())
+                .filter_map(|e| eitri::fs::read_link(e.path().join("exe")).ok())
                 .collect()
         })
         .unwrap_or_default();

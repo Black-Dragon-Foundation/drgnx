@@ -500,7 +500,7 @@ impl<W: Write + 'static> Serve<W> {
 
 /// Up to MAX bytes of the file at PATH from OFFSET.
 fn read_at(path: &Path, offset: u64, max: usize) -> std::io::Result<Vec<u8>> {
-    let mut f = std::fs::File::open(path)?;
+    let mut f = eitri::fs::open(path)?;
     f.seek(SeekFrom::Start(offset))?;
     let mut buf = Vec::with_capacity(max);
     f.take(max as u64).read_to_end(&mut buf)?;

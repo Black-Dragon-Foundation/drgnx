@@ -36,11 +36,11 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 
 /// A git repository at DIR holding FILES.
 fn repo(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(dir).unwrap();
     git(b, dir, &["init", "-q"]);
     for (p, text) in files {
         let f = dir.join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::fs::write(b, f, text).unwrap();
     }
     git(b, dir, &["add", "-A"]);
@@ -130,7 +130,7 @@ fn project(b: &saman::Blocking, root: &Root, name: &str) -> PathBuf {
 /// The hub's `settings.toml`.
 fn settings(b: &saman::Blocking, root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(&dir).unwrap();
     eitri::fs::write(b, dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
@@ -580,7 +580,7 @@ fn plant_engine(b: &saman::Blocking, root: &Root) -> PathBuf {
     let cache = root.dir.path().join("h/xk/drgnx");
     let gguf = hrafn_embed::default_gguf();
     let file = engine_install::gguf_path(&cache.join("models"), gguf);
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(file.parent().unwrap()).unwrap();
     eitri::create_exclusive(b, &file, 0o666)
         .map_err(std::io::Error::from)
         .unwrap()
@@ -589,7 +589,7 @@ fn plant_engine(b: &saman::Blocking, root: &Root) -> PathBuf {
     let asset = hrafn_embed::engine_here().expect("an engine for this machine");
     let dir = engine_install::dir_for(&cache, asset);
     let exe = dir.join("bin").join(asset.binary);
-    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     let ran = root.dir.path().join("engine-ran");
     eitri::fs::write(
         b,
@@ -597,7 +597,7 @@ fn plant_engine(b: &saman::Blocking, root: &Root) -> PathBuf {
         format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", ran.display()),
     )
     .unwrap();
-    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     eitri::fs::write(b, dir.join(engine_install::MARKER), asset.sha256).unwrap();
     ran
 }
@@ -845,7 +845,7 @@ fn status_lists_the_trees() {
         let t = &trees[0];
         assert!(t["worktree"].is_string(), "{s}");
         // the tree's true path: a temp root reached through a link (macOS's /var) is listed as /private/var
-        let true_root = std::fs::canonicalize(&wt).unwrap();
+        let true_root = eitri::fs::canonicalize(&wt).unwrap();
         assert_eq!(t["root"], true_root.to_str().unwrap(), "{s}");
         assert_eq!(t["door"], "cli", "{s}");
         assert_eq!(t["differing_files"], 1, "{s}");
@@ -880,7 +880,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let (proj, wt) = project_with_tree(b, &root);
-            std::fs::remove_file(wt.join("core/hub.el")).unwrap();
+            eitri::fs::remove_file(wt.join("core/hub.el")).unwrap();
             let (hub, mut c) = ready(b, &root, 1);
             seeded_answer(&mut c, &wt);
             let (_sid, sock) = session(&mut c, 1, &proj);
@@ -955,7 +955,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
             )],
         );
         let plain = root.dir.path().join("h/plain");
-        std::fs::create_dir_all(&plain).unwrap();
+        eitri::fs::create_dir_all(&plain).unwrap();
         let (hub, mut c) = ready(b, &root, 1);
         let (_sid, sock) = session(&mut c, 1, &proj);
         let client = mcp!(&sock.with_file_name("search.sock"));
@@ -1171,7 +1171,7 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
                     ("core/a.el", ";;; a.el\n(defun a () 1)\n"),
                 ],
             );
-            std::fs::create_dir_all(dir.join("build")).unwrap();
+            eitri::fs::create_dir_all(dir.join("build")).unwrap();
             eitri::fs::write_async(dir.join("build/ok.txt"), "zebrafinch kept\n")
                 .await
                 .unwrap();

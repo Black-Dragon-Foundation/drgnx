@@ -161,7 +161,7 @@ pub struct ContainerJob {
 pub(crate) fn fake_platform(features: &'static [&'static str]) -> crate::runners::here::Platforms {
     Arc::new(move |cfg: &sleipnir::serve::Config| {
         let runtime = cfg.root.join("run");
-        std::fs::create_dir_all(&runtime)
+        eitri::fs::create_dir_all(&runtime)
             .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
         // a host that meets the runner contract: its health check passes, so the machine's runner takes jobs
         let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
@@ -1244,7 +1244,7 @@ impl Runner {
         let (i, id) = (self.inner.get()?.clone(), id.to_string());
         crate::clock::blocking(move |b| {
             let files = i.moved(b, &id)?;
-            let text = std::fs::read(i.dir(&id).join(FACTS_MOVED)).ok()?;
+            let text = eitri::fs::read(i.dir(&id).join(FACTS_MOVED)).ok()?;
             Some((files, serde_json::from_slice(&text).ok()?))
         })
         .await
@@ -1466,7 +1466,7 @@ impl Runner {
     /// recorded by its true name, and a tree may be named through a link (macOS's `/var` is `/private/var`).
     pub async fn busy_in_tree(&self, top: &Path) -> bool {
         let t = top.to_path_buf();
-        let real = crate::clock::blocking(move |_b| std::fs::canonicalize(&t).unwrap_or(t))
+        let real = crate::clock::blocking(move |_b| eitri::fs::canonicalize(&t).unwrap_or(t))
             .await
             .unwrap_or_else(|_| top.to_path_buf());
         let busy = self.busy_in(&real).await;
@@ -1576,7 +1576,7 @@ impl Runner {
         let Some(f) = self
             .inner
             .get()
-            .and_then(|i| std::fs::File::open(i.dir(id).join("log")).ok())
+            .and_then(|i| eitri::fs::open(i.dir(id).join("log")).ok())
         else {
             return vec![];
         };
@@ -1706,7 +1706,7 @@ impl Runner {
 fn log_tell(queue: Arc<Queue>, id: &str, log: PathBuf) -> LogTell {
     let job = id.to_string();
     Box::new(move |b| {
-        let len = std::fs::metadata(&log).map_or(0, |m| m.len());
+        let len = eitri::fs::metadata(&log).map_or(0, |m| m.len());
         queue
             .feed()
             .wrote(b, &job, 1, &log, len, crate::runners::link::wall_ms());
@@ -1802,7 +1802,7 @@ fn unsandboxed_for_tests(_hooks: &Hooks) -> bool {
 /// The rows of the whole log at PATH (`vordr::rows`), read a line at a time; none when it cannot be read.
 fn rows_of(path: &Path) -> Vec<vordr::rows::Row> {
     use std::io::BufRead;
-    let Ok(f) = std::fs::File::open(path) else {
+    let Ok(f) = eitri::fs::open(path) else {
         return Vec::new();
     };
     let mut r = std::io::BufReader::new(f);
@@ -1824,7 +1824,7 @@ fn tail_of(path: &Path) -> String {
 /// The last MAX bytes of the file at PATH (seeking from its end; nothing when it cannot be read).
 fn tail_bytes(path: &Path, max: u64) -> Vec<u8> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Ok(mut f) = eitri::fs::open(path) else {
         return Vec::new();
     };
     let len = f.metadata().map_or(0, |m| m.len());
@@ -1979,7 +1979,7 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &Ask) -> Result<UserJo
 /// CWD (a true name) when it is WORKTREE or inside it, else a refusal that says so.
 pub fn confined(cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
     let real = |p: &Path| {
-        std::fs::canonicalize(p).map_err(|_| {
+        eitri::fs::canonicalize(p).map_err(|_| {
             error(
                 ErrorCode::InvalidParams,
                 format!("{} is not a folder", p.display()),

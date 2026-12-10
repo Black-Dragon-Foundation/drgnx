@@ -186,7 +186,7 @@ impl Ctx {
         };
         let made = ["src", platform::OUTPUTS_DIR]
             .iter()
-            .try_for_each(|d| fs::create_dir_all(dir.join(d)))
+            .try_for_each(|d| eitri::fs::create_dir_all(dir.join(d)))
             .and_then(|()| attempts::write_meta(b, &dir, &meta));
         if let Err(e) = made {
             self.unreserve(&o.r);

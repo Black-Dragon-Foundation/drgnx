@@ -23,13 +23,14 @@ pub fn size_of(manifest: &Manifest, dir: &Path) -> u64 {
     manifest
         .sha256
         .keys()
-        .filter_map(|rel| std::fs::metadata(dir.join(rel)).ok())
+        .filter_map(|rel| eitri::fs::metadata(dir.join(rel)).ok())
         .map(|m| m.len())
         .sum()
 }
 
 fn made(path: &Path) -> villa::Result<()> {
-    std::fs::create_dir_all(path).map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
+    eitri::fs::create_dir_all(path)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
 }
 
 /// The build in FROM as a version of LAYOUT. ASK is `<bin> version --json` of a binary: the staged one must say it is the
@@ -56,19 +57,19 @@ pub fn stage(
     }
     let new = layout.staging(&id);
     if new.exists() {
-        std::fs::remove_dir_all(&new)
+        eitri::fs::remove_dir_all(&new)
             .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
     }
     made(&new)?;
     let copied = copy_and_judge(b, &manifest, from, &new, ask);
     if let Err(e) = copied {
         // a half version never stays: the next update starts from nothing
-        annall::done(std::fs::remove_dir_all(&new), "stage cleanup");
+        annall::done(eitri::fs::remove_dir_all(&new), "stage cleanup");
         return Err(e);
     }
     if dest.exists() {
         // a version of this name that failed its checks is no use
-        std::fs::remove_dir_all(&dest)
+        eitri::fs::remove_dir_all(&dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(b, &new, &dest)?;
@@ -91,7 +92,8 @@ pub fn adopt_flat(
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<Option<String>> {
     let bin = layout.stable();
-    if layout.current_id().is_some() || !std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file())
+    if layout.current_id().is_some()
+        || !eitri::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file())
     {
         return Ok(None);
     }
@@ -107,7 +109,7 @@ pub fn adopt_flat(
     let id = version_id(&commit, &build_id);
     let (dest, new) = (layout.version(&id), layout.staging(&id));
     if new.exists() {
-        std::fs::remove_dir_all(&new)
+        eitri::fs::remove_dir_all(&new)
             .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
     }
     made(&new.join("bin"))?;
@@ -120,11 +122,11 @@ pub fn adopt_flat(
         m.write(b, &new)
     });
     if let Err(e) = copied {
-        annall::done(std::fs::remove_dir_all(&new), "adopt cleanup");
+        annall::done(eitri::fs::remove_dir_all(&new), "adopt cleanup");
         return Err(e);
     }
     if dest.exists() {
-        std::fs::remove_dir_all(&dest)
+        eitri::fs::remove_dir_all(&dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(b, &new, &dest)?;
@@ -142,7 +144,7 @@ fn copy_flat(b: &saman::Blocking, layout: &Layout, bin: &Path, new: &Path) -> vi
 /// The files under FROM copied to TO, a name with `.bak-` in it left out (a backup the user made by hand); links are
 /// not followed. No FROM: nothing to copy.
 fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
-    let Ok(entries) = std::fs::read_dir(from) else {
+    let Ok(entries) = eitri::fs::read_dir(from) else {
         return Ok(());
     };
     for e in entries.flatten() {
@@ -183,7 +185,7 @@ fn copy_and_judge(
     hlaup::copy(b, &from.join(manifest::FILE), &new.join(manifest::FILE))
         .map_err(|e| villa::Error::io(format!("{}: {e}", manifest::FILE)))?;
     judged(b, manifest, new, ask)?;
-    std::fs::File::open(new)
+    eitri::fs::open(new)
         .and_then(|d| d.sync_all())
         .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))
 }

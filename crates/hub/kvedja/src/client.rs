@@ -80,7 +80,7 @@ pub fn connect(b: &saman::Blocking, socket: &Path, within: Duration) -> villa::R
         }
         _ => {}
     }
-    let s = UnixStream::connect(socket)
+    let s = eitri::socket::connect_unix(socket)
         .map_err(|e| villa::Error::io(format!("{}: {e}", socket.display())))?;
     s.set_write_timeout(Some(within))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -264,7 +264,7 @@ mod tests {
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
         eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = eitri::socket::listen_unix(&socket).unwrap();
         let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = taken.clone();
         saman::spawn_thread("ratatoskr:client", move |_b| {
@@ -317,7 +317,7 @@ mod tests {
         taken: &std::sync::atomic::AtomicUsize,
         own: &std::cell::Cell<usize>,
     ) -> usize {
-        let s = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let s = eitri::socket::connect_unix(socket).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         let mut challenge = String::new();
         BufReader::new(s).read_line(&mut challenge).unwrap();
@@ -327,7 +327,7 @@ mod tests {
     }
 
     fn private(dir: &Path) {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]
@@ -335,7 +335,7 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("drgnx");
-            std::fs::create_dir(&dir).unwrap();
+            eitri::fs::create_dir(&dir).unwrap();
             private(&dir);
             let (socket, taken) = stub(b, &dir, None);
             // a private directory: served
@@ -350,7 +350,7 @@ mod tests {
             let own = std::cell::Cell::new(0);
             let before = taken_by_the_code(&socket, &taken, &own);
             // open to others: each path refuses and nothing connects
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(ping(b, &socket, Duration::from_secs(2)), None);
             assert!(!v0_call(b, &socket, "shutdown"));
             let e = Client::user_at(b, &socket, Duration::from_secs(2))
@@ -369,7 +369,7 @@ mod tests {
             // a link to the private directory is refused too
             private(&dir);
             let link = root.path().join("link");
-            std::os::unix::fs::symlink(&dir, &link).unwrap();
+            eitri::fs::symlink(&dir, &link).unwrap();
             let via = link.join("hub-x.sock");
             assert_eq!(ping(b, &via, Duration::from_secs(2)), None);
             assert!(
@@ -402,13 +402,13 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("drgnx");
-            std::fs::create_dir(&dir).unwrap();
+            eitri::fs::create_dir(&dir).unwrap();
             private(&dir);
             let (socket, taken) = stub(b, &dir, None);
             let elsewhere = root.path().join("elsewhere.cap");
             eitri::fs::write(b, &elsewhere, "ab".repeat(32)).unwrap();
-            std::fs::remove_file(dir.join("hub-x.cap")).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, dir.join("hub-x.cap")).unwrap();
+            eitri::fs::remove_file(dir.join("hub-x.cap")).unwrap();
+            eitri::fs::symlink(&elsewhere, dir.join("hub-x.cap")).unwrap();
             assert!(Client::user_at(b, &socket, Duration::from_secs(2)).is_err());
             assert_eq!(
                 taken_by_the_code(&socket, &taken, &std::cell::Cell::new(0)),
@@ -424,7 +424,7 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("drgnx");
-            std::fs::create_dir(&dir).unwrap();
+            eitri::fs::create_dir(&dir).unwrap();
             private(&dir);
             let (socket, _) = stub(
                 b,

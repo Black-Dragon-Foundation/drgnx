@@ -414,7 +414,7 @@ pub fn run(
     layout: &Layout,
     args: &Args,
 ) -> UpdateEnd {
-    if let Err(e) = std::fs::create_dir_all(&layout.root) {
+    if let Err(e) = eitri::fs::create_dir_all(&layout.root) {
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
     }
     // step 1: one update at a time; the kernel drops the lock with the process

@@ -447,15 +447,18 @@ pub fn deletable_copies(work_db: &Path) -> Vec<PathBuf> {
 /// (`canonicalize`) inside WORK_DB's resolved folder, and is one of the copies as listed.
 pub fn delete_copies(work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
     use std::path::Component;
-    let Some(data) = work_db.parent().and_then(|d| std::fs::canonicalize(d).ok()) else {
+    let Some(data) = work_db
+        .parent()
+        .and_then(|d| eitri::fs::canonicalize(d).ok())
+    else {
         return Vec::new();
     };
     let safe = |p: &PathBuf| {
         p.is_absolute()
             && p.components()
                 .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-            && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
-            && std::fs::canonicalize(p).is_ok_and(|real| real.starts_with(&data))
+            && eitri::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+            && eitri::fs::canonicalize(p).is_ok_and(|real| real.starts_with(&data))
     };
     let wanted: Vec<&PathBuf> = wanted.iter().filter(|p| safe(p)).collect();
     let mut gone = Vec::new();
@@ -463,7 +466,7 @@ pub fn delete_copies(work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
         if !wanted.contains(&&f) {
             continue;
         }
-        match std::fs::remove_file(&f) {
+        match eitri::fs::remove_file(&f) {
             Ok(()) => gone.push(f),
             Err(e) => tracing::warn!("cannot delete {}: {e}", f.display()),
         }
@@ -473,7 +476,7 @@ pub fn delete_copies(work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
 
 /// FILE's `(mtime, size)`; `None` when it is missing or cannot be read.
 fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(file).ok()?;
+    let meta = eitri::fs::metadata(file).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 

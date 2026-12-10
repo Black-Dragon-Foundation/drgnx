@@ -218,9 +218,9 @@ fn a_runner_jobs_log_is_pushed() {
                     && c.at_ms == 1_700_000_000_000 && c.attempt == r.attempt),
             "{events:?}"
         );
-        assert_eq!(std::fs::read(&log).unwrap(), b"hello\n");
+        assert_eq!(eitri::fs::read(&log).unwrap(), b"hello\n");
         assert_eq!(
-            std::fs::read(dir.path().join("x1").join("log.at"))
+            eitri::fs::read(dir.path().join("x1").join("log.at"))
                 .unwrap()
                 .len(),
             16

@@ -863,7 +863,7 @@ const GEMINI_POLICY_DROPPED: &str =
 
 /// Whether DIR (Gemini's system policies) holds a `.toml`, which makes Gemini ignore `--admin-policy`.
 fn gemini_shadowed(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
+    eitri::fs::read_dir(dir).is_ok_and(|entries| {
         entries
             .flatten()
             .any(|e| e.path().extension().is_some_and(|x| x == "toml"))
@@ -1057,7 +1057,7 @@ impl LaunchPlan {
         else {
             return Ok(());
         };
-        std::fs::create_dir_all(home)?;
+        eitri::fs::create_dir_all(home)?;
         runstav::paths::private_dir(b, home)?;
         for (path, _) in self.ro_files.iter().filter(|(p, _)| p.starts_with(home)) {
             if path.symlink_metadata().is_err() {
@@ -1368,18 +1368,18 @@ pub fn claude_project(login_dir: &Path, cwd: &Path) -> Option<PathBuf> {
 /// The deny and ask rules of one Claude settings file, `(deny, ask)`; none when it is not a regular file (a link is
 /// not followed), is over [`SETTINGS_MAX`], is outside WITHIN (when given, links resolved) or does not parse.
 fn rules_of(file: &Path, within: Option<&Path>) -> Option<(Vec<String>, Vec<String>)> {
-    let meta = std::fs::symlink_metadata(file).ok()?;
+    let meta = eitri::fs::symlink_metadata(file).ok()?;
     if !meta.is_file() || meta.len() > SETTINGS_MAX {
         return None;
     }
     if let Some(w) = within
-        && !std::fs::canonicalize(file)
+        && !eitri::fs::canonicalize(file)
             .ok()?
-            .starts_with(std::fs::canonicalize(w).ok()?)
+            .starts_with(eitri::fs::canonicalize(w).ok()?)
     {
         return None;
     }
-    let v: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let v: Value = serde_json::from_slice(&eitri::fs::read(file).ok()?).ok()?;
     let perms = v.get("permissions")?.as_object()?;
     let strings = |k: &str| -> Vec<String> {
         perms
@@ -1399,7 +1399,7 @@ fn rules_of(file: &Path, within: Option<&Path>) -> Option<(Vec<String>, Vec<Stri
 /// dotfile managers make one) and of CWD's `.claude/settings.json` and `.claude/settings.local.json` (never through
 /// a link), without duplicates (`drgnx-agents--claude-deny-ask`).
 pub fn claude_deny_ask(config_dir: &Path, cwd: &Path) -> (Vec<String>, Vec<String>) {
-    let user = std::fs::canonicalize(config_dir.join("settings.json"))
+    let user = eitri::fs::canonicalize(config_dir.join("settings.json"))
         .unwrap_or_else(|_| config_dir.join("settings.json"));
     let all = [
         rules_of(&user, None),

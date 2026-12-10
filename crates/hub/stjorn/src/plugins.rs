@@ -1029,8 +1029,8 @@ pub fn install(
     })?;
     let stage = parent.join(format!(".plugin-new-{name}-{}", std::process::id()));
     let old = parent.join(format!(".plugin-old-{name}-{}", std::process::id()));
-    annall::done(std::fs::remove_dir_all(&stage), "std::fs::remove_dir_all");
-    annall::done(std::fs::remove_dir_all(&old), "std::fs::remove_dir_all");
+    annall::done(eitri::fs::remove_dir_all(&stage), "std::fs::remove_dir_all");
+    annall::done(eitri::fs::remove_dir_all(&old), "std::fs::remove_dir_all");
     let made = (|| -> villa::Result<()> {
         private_dir(&stage)?;
         let pinned =
@@ -1046,9 +1046,9 @@ pub fn install(
         eitri::fs::rename(b, &stage, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))
     })();
-    annall::done(std::fs::remove_dir_all(&old), "std::fs::remove_dir_all");
+    annall::done(eitri::fs::remove_dir_all(&old), "std::fs::remove_dir_all");
     if let Err(e) = made {
-        annall::done(std::fs::remove_dir_all(&stage), "std::fs::remove_dir_all");
+        annall::done(eitri::fs::remove_dir_all(&stage), "std::fs::remove_dir_all");
         return Err(e);
     }
     Ok(Installation {
@@ -1066,7 +1066,7 @@ fn private_dir(dir: &Path) -> villa::Result<()> {
         .mode(0o700)
         .create(dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    eitri::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
 }
 
@@ -1083,5 +1083,5 @@ pub fn remove(root: &Path, name: &str) -> villa::Result<()> {
             "no plugin {name} is installed"
         )));
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
+    eitri::fs::remove_dir_all(&dir).map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
 }

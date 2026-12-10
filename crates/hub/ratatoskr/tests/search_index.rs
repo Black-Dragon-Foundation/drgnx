@@ -125,9 +125,7 @@ impl Worker {
 
     /// The next line; `None` at the end of the output.
     fn line(&self) -> Option<Value> {
-        self.lines
-            .recv_timeout(BOUND)
-            .expect("the worker said nothing")
+        saman::recv_timeout(&self.lines, BOUND).expect("the worker said nothing")
     }
 
     fn exit(&mut self) -> ExitStatus {
@@ -137,7 +135,7 @@ impl Worker {
             annall::done(tx.send(child.wait()), "tx send");
         })
         .unwrap();
-        rx.recv_timeout(BOUND)
+        saman::recv_timeout(&rx, BOUND)
             .expect("the worker never exited")
             .unwrap()
     }
@@ -343,7 +341,7 @@ fn power(b: &saman::Blocking, on_ac: bool) -> TempDir {
         ("AC", "Mains", if on_ac { "1" } else { "0" }),
         ("BAT0", "Battery", "1"),
     ] {
-        std::fs::create_dir_all(ps.join(name)).unwrap();
+        eitri::fs::create_dir_all(ps.join(name)).unwrap();
         eitri::fs::write(b, ps.join(name).join("type"), format!("{ty}\n")).unwrap();
         eitri::fs::write(b, ps.join(name).join("online"), format!("{online}\n")).unwrap();
     }
@@ -486,11 +484,11 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 }
 
 fn repo_at(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(dir).unwrap();
     git(b, dir, &["init", "-q"]);
     for (p, c) in files {
         let f = dir.join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::fs::write(b, f, c).unwrap();
     }
     git(b, dir, &["add", "-A"]);
@@ -641,7 +639,7 @@ fn worktree_maps_to_the_main_store() {
             let (wt_root, wt_id) = project_id(&door, &wt).await.unwrap();
             assert_eq!(wt_id, main_id);
             assert_eq!(wt_root, main_root);
-            assert_eq!(main_root, std::fs::canonicalize(&f.root).unwrap());
+            assert_eq!(main_root, eitri::fs::canonicalize(&f.root).unwrap());
             // minted: `p` and 12 hex
             assert_eq!(main_id.len(), 13);
             assert!(
@@ -671,20 +669,20 @@ fn worktree_without_its_main_checkout_is_its_own_root() {
                 &f.root,
                 &["worktree", "add", "-q", "-b", "alone", wt.to_str().unwrap()],
             );
-            for e in std::fs::read_dir(&f.root).unwrap().flatten() {
+            for e in eitri::fs::read_dir(&f.root).unwrap().flatten() {
                 if e.file_name() != ".git" {
                     let p = e.path();
                     if p.is_dir() {
-                        std::fs::remove_dir_all(p).unwrap();
+                        eitri::fs::remove_dir_all(p).unwrap();
                     } else {
-                        std::fs::remove_file(p).unwrap();
+                        eitri::fs::remove_file(p).unwrap();
                     }
                 }
             }
             let (root, _) = project_id(&norn::project::Door::in_dir(b, f.state.path()), &wt)
                 .await
                 .unwrap();
-            assert_eq!(root, std::fs::canonicalize(&wt).unwrap());
+            assert_eq!(root, eitri::fs::canonicalize(&wt).unwrap());
             let mut s = project_spec(b, &f, vec![], Path::new("/nonexistent"));
             s.root = root;
             let p = Project::open(s).await.unwrap();
@@ -737,7 +735,7 @@ fn denied_root_refused_and_canary_never_embedded() {
         );
 
         // HOME as a repository holding ~/org
-        std::fs::remove_dir_all(home.path().join("org/proj/.git")).unwrap();
+        eitri::fs::remove_dir_all(home.path().join("org/proj/.git")).unwrap();
         eitri::fs::write_async(home.path().join("org/notes.org"), format!("* {canary}\n")).await.unwrap();
         repo_at(b, home.path(), &[("src/a.el", "(defun a-home () 1)\n")]);
         let p = Project::open(spec_for(home.path().to_path_buf()))
@@ -1089,13 +1087,13 @@ fn a_worktree_named_through_a_link_is_seeded() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, trees) = with_trees(b, 1).await;
             let link = f.home.path().join("link");
-            std::os::unix::fs::symlink(f.home.path().join("src"), &link).unwrap();
+            eitri::fs::symlink(f.home.path().join("src"), &link).unwrap();
             let via = link.join(trees[0].file_name().unwrap());
             edit(b, &trees[0], "core/f1.el", "wt-only-fn");
             let key = seeded(&p, &via).await;
             let v = p.view_for(&via, false).await.unwrap();
             assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
-            assert_eq!(v.root, std::fs::canonicalize(&trees[0]).unwrap());
+            assert_eq!(v.root, eitri::fs::canonicalize(&trees[0]).unwrap());
             assert_eq!(tree_rows(&p, &key).await.len(), 1);
         })
     })
@@ -1248,7 +1246,7 @@ fn files_in_new_directories_are_in_the_next_answer() {
 /// A file ROOT/REL, its directories made.
 fn edit_new(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
     let dir = root.join(rel).parent().unwrap().to_path_buf();
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(dir).unwrap();
     edit(b, root, rel, name);
 }
 
@@ -1435,14 +1433,14 @@ fn an_evicted_tree_never_answers_as_exact_from_base_data() {
 /// Every regular file under ROOT (not `.git`), relative, with its bytes.
 fn files_of(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
+        for e in eitri::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
             if p.file_name().is_some_and(|n| n == ".git") {
                 continue;
             }
             if p.is_dir() {
                 walk(root, &p, out);
-            } else if let Ok(b) = std::fs::read(&p) {
+            } else if let Ok(b) = eitri::fs::read(&p) {
                 let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
                 out.insert(rel, b);
             }
@@ -1526,12 +1524,12 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                         4 => {
                             // a directory that lives for no time
                             let d = t.join(format!("short-{step}"));
-                            std::fs::create_dir(&d).unwrap();
+                            eitri::fs::create_dir(&d).unwrap();
                             eitri::fs::write_async(d.join("x.el"), ";;; x\n")
                                 .await
                                 .unwrap();
-                            std::fs::remove_file(d.join("x.el")).unwrap();
-                            std::fs::remove_dir(&d).unwrap();
+                            eitri::fs::remove_file(d.join("x.el")).unwrap();
+                            eitri::fs::remove_dir(&d).unwrap();
                         }
                         5 => {
                             git(b, &t, &["add", "-A"]);
@@ -1837,7 +1835,7 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
             assert_eq!(p.refresh_now().await.unwrap().files_changed, 3);
             assert!(base_names(&p).await.contains(&"f1-run".to_string()));
             let toml = f.root.join(".drgnx/search.toml");
-            std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(toml.parent().unwrap()).unwrap();
             eitri::fs::write_async(&toml, "ignore = [\"core/f1.el\"]\n")
                 .await
                 .unwrap();
@@ -1850,7 +1848,7 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
             eitri::fs::write_async(&toml, "ignore = [\n").await.unwrap();
             let e = p.refresh_now().await.unwrap_err();
             assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
-            std::fs::remove_file(&toml).unwrap();
+            eitri::fs::remove_file(&toml).unwrap();
             // f1 back, the rules file gone
             assert_eq!(p.refresh_now().await.unwrap().files_changed, 2);
             assert!(base_names(&p).await.contains(&"f1-run".to_string()));

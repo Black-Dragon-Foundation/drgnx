@@ -953,7 +953,7 @@ async fn write_render(
     crate::clock::blocking(move |b| -> villa::Result<()> {
         f.hit();
         if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+            eitri::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
         }
         eitri::fs::write(b, &s, &text).map_err(|e| io(&s, e))
     })

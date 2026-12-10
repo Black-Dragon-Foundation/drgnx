@@ -144,7 +144,7 @@ impl Ctx {
         let mut sent = 0;
         let mut at_end = false;
         let mut feed = p.tests.take(dir, meta, offset);
-        if let Ok(mut f) = fs::File::open(dir.join(LOG)) {
+        if let Ok(mut f) = eitri::fs::open(dir.join(LOG)) {
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
             while sent < CHUNKS_PER_TICK {
                 let want = len.saturating_sub(offset).min(MAX_CHUNK as u64) as usize;
@@ -193,7 +193,7 @@ impl Ctx {
         meta: &Meta,
         pool: Option<PoolLent>,
     ) -> Finished {
-        let mut result: serde_json::Value = fs::read(dir.join(RESULT))
+        let mut result: serde_json::Value = eitri::fs::read(dir.join(RESULT))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(serde_json::Value::Null);

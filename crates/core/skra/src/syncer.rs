@@ -28,7 +28,7 @@ static SYNCER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
 pub(crate) fn queue() -> villa::Result<&'static Sender<Job>> {
     let q = SYNCER.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
-        saman::spawn_thread("skra-syncer", move |_b| run(rx))
+        saman::spawn_thread("skra-syncer", move |b| run(b, rx))
             .ok()
             .map(|_| tx)
     });
@@ -40,8 +40,8 @@ fn is_flush(j: &Job) -> bool {
     matches!(j, Job::Flush { .. })
 }
 
-fn run(rx: Receiver<Job>) {
-    while let Ok(first) = rx.recv() {
+fn run(b: &saman::Blocking, rx: Receiver<Job>) {
+    while let Ok(first) = saman::recv(b, &rx) {
         let started = stund::real::Instant::now();
         let mut flush = is_flush(&first);
         let mut writes = usize::from(!flush);
@@ -51,7 +51,7 @@ fn run(rx: Receiver<Job>) {
             if left.is_zero() {
                 break;
             }
-            match rx.recv_timeout(left) {
+            match saman::recv_timeout(b, &rx, left) {
                 Ok(j) => {
                     flush = is_flush(&j);
                     writes += usize::from(!flush);

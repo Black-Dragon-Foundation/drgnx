@@ -953,7 +953,7 @@ mod tests {
                 }
             }
         }
-        waiter.join().unwrap();
+        saman::join(waiter).unwrap();
         assert!(
             !stop.load(Ordering::SeqCst),
             "the stress test passed its {DEADLINE:?} deadline at round {round} of {ROUNDS}"

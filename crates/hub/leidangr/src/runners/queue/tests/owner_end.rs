@@ -612,8 +612,8 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
 fn writers_of(b: &saman::Blocking, path: &std::path::Path) -> usize {
     let want = path.canonicalize().unwrap();
     let mut n = 0;
-    for fd in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
-        if std::fs::read_link(fd.path()).is_ok_and(|to| to == want) {
+    for fd in eitri::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        if eitri::fs::read_link(fd.path()).is_ok_and(|to| to == want) {
             let info = eitri::read_string(
                 b,
                 // by pid: `eitri` refuses a link in the path, and `/proc/self` is one

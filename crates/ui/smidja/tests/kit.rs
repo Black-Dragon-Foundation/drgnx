@@ -20,7 +20,7 @@ fn smidja_has_no_editor_names() {
     saman::entry(|b| {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut found = Vec::new();
-        for entry in std::fs::read_dir(&src).expect("the sources") {
+        for entry in eitri::fs::read_dir(b, &src).expect("the sources") {
             let path = entry.expect("an entry").path();
             if path.extension().is_none_or(|e| e != "rs") {
                 continue;

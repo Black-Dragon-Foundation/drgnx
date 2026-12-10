@@ -29,7 +29,7 @@ pub struct Host {
 impl Host {
     /// This machine's facts.
     pub fn read(b: &saman::Blocking) -> Host {
-        let mut render_nodes: Vec<(PathBuf, bool)> = std::fs::read_dir("/dev/dri")
+        let mut render_nodes: Vec<(PathBuf, bool)> = eitri::fs::read_dir("/dev/dri")
             .into_iter()
             .flatten()
             .flatten()
@@ -48,7 +48,7 @@ impl Host {
         render_nodes.sort();
         let icds = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"]
             .iter()
-            .filter_map(|d| std::fs::read_dir(d).ok())
+            .filter_map(|d| eitri::fs::read_dir(d).ok())
             .flatten()
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
@@ -142,14 +142,14 @@ pub fn lib_path(server: &Path) -> std::ffi::OsString {
     let own = server.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut dirs = vec![own.clone()];
     if let Some(bin) = own.parent() {
-        let mut siblings: Vec<PathBuf> = std::fs::read_dir(bin)
+        let mut siblings: Vec<PathBuf> = eitri::fs::read_dir(bin)
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.is_dir() && p != &own)
             .filter(|p| {
-                std::fs::read_dir(p)
+                eitri::fs::read_dir(p)
                     .into_iter()
                     .flatten()
                     .flatten()
@@ -446,7 +446,7 @@ mod tests {
     fn script(b: &saman::Blocking, dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
         eitri::fs::write(b, &p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
 

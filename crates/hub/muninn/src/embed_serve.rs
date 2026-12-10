@@ -507,7 +507,7 @@ fn certificate(
             .and_then(|()| write_private(b, dir, "cert.der", made.cert.der()))
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let read = |p: &Path| eitri::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     Ok((
         CertificateDer::from(read(&cert)?),
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(read(&key)?)),

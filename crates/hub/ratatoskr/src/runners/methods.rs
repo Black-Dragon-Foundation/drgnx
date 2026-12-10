@@ -307,7 +307,7 @@ mod on {
             .recursive(true)
             .create(&dir)
             .map_err(fail)?;
-        let m = std::fs::symlink_metadata(&dir).map_err(fail)?;
+        let m = eitri::fs::symlink_metadata(&dir).map_err(fail)?;
         if !m.is_dir() || m.uid() != rustix::process::getuid().as_raw() || m.mode() & 0o077 != 0 {
             return Err(error(
                 ErrorCode::Internal,

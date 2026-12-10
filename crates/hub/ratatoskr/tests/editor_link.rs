@@ -21,7 +21,7 @@ const CALL: Duration = Duration::from_secs(30);
 
 /// A git repository at DIR holding one file.
 fn repo(b: &saman::Blocking, dir: &Path) {
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(dir).unwrap();
     eitri::fs::write(b, dir.join("a.rs"), "fn alpha() {}\n").unwrap();
     for args in [
         &["init", "-q"][..],

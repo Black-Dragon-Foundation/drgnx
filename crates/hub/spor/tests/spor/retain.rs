@@ -23,12 +23,12 @@ fn compact_all(b: &saman::Blocking, st: &mut Store, s: StreamId, keep: &Keep) ->
 
 /// Every byte of every file under `root`.
 fn files(root: &Path, out: &mut Vec<Vec<u8>>) {
-    for e in std::fs::read_dir(root).expect("a folder").flatten() {
+    for e in eitri::fs::read_dir(root).expect("a folder").flatten() {
         let p = e.path();
         if p.is_dir() {
             files(&p, out);
         } else {
-            out.push(std::fs::read(&p).expect("a file"));
+            out.push(eitri::fs::read(&p).expect("a file"));
         }
     }
 }

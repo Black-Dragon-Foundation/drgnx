@@ -75,7 +75,7 @@ fn worker() -> Who {
 /// Session SID's web proxy in its own dir under DIR, upstreams sent to REDIRECT when given.
 async fn web(f: &Front, dir: &Path, sid: &str, redirect: Option<SocketAddr>) -> WebProxy {
     let sdir = dir.join(sid);
-    std::fs::create_dir_all(&sdir).unwrap();
+    eitri::fs::create_dir_all(&sdir).unwrap();
     start(
         sid,
         &sdir,
@@ -528,7 +528,7 @@ fn the_socket_is_0600_and_goes_with_the_proxy() {
         let w = web(&f, dir.path(), "s1", None).await;
         let path = w.socket().to_path_buf();
         assert_eq!(path, dir.path().join("s1").join("web.sock"));
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let mode = eitri::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         w.end().await;
         assert!(!path.exists());

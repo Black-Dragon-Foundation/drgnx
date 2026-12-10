@@ -134,7 +134,7 @@ mod window {
         }
 
         fn control(&self, req: &str) -> String {
-            let mut s = UnixStream::connect(self.dir.path().join("control")).unwrap();
+            let mut s = eitri::socket::connect_unix(self.dir.path().join("control")).unwrap();
             writeln!(s, "{req}").unwrap();
             let mut line = String::new();
             BufReader::new(s).read_line(&mut line).unwrap();
@@ -222,7 +222,7 @@ mod window {
         let mut out = Vec::new();
         let mut todo = vec![dir.to_path_buf()];
         while let Some(d) = todo.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
+            for e in eitri::fs::read_dir(&d).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() {
                     todo.push(p);
@@ -400,7 +400,7 @@ mod window {
             let rec = Recorder::start("mutter");
             let home = tempfile::tempdir().unwrap();
             let config = home.path().join(".config/drgnx");
-            std::fs::create_dir_all(&config).unwrap();
+            eitri::fs::create_dir_all(&config).unwrap();
             eitri::fs::write(b, config.join("settings.toml"), "render.gpu = \"always\"\n").unwrap();
             let ed = editor(&rec, home.path(), &[], &[]);
             rec.wait_buffer_commits(1);
@@ -414,7 +414,7 @@ mod window {
             }
             close(&rec, ed);
             let cache = home.path().join(".cache");
-            let outside: Vec<PathBuf> = std::fs::read_dir(&cache)
+            let outside: Vec<PathBuf> = eitri::fs::read_dir(&cache)
                 .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<PathBuf>>())
                 .unwrap_or_default()
                 .into_iter()

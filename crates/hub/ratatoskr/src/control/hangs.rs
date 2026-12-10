@@ -109,7 +109,7 @@ impl Hangs {
 
 /// The record thread's loop: the newest list wins over the lists that waited behind it.
 fn serve(b: &saman::Blocking, rx: Receiver<Out>, sink: &mut impl FnMut(&saman::Blocking, Out)) {
-    while let Ok(mut out) = rx.recv() {
+    while let Ok(mut out) = saman::recv(&rx) {
         while let Ok(next) = rx.try_recv() {
             if matches!((&out, &next), (Out::Times(_), Out::Times(_))) {
                 out = next;
@@ -154,7 +154,7 @@ mod tests {
         let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
         let mut hangs = Hangs::with_sink(vec![100], move |_b, _out| {
             // the first request waits here, as a disk that does not answer
-            saman::delivered(hold_rx.recv(), "test: the hold");
+            saman::delivered(saman::recv(&hold_rx), "test: the hold");
         });
         hangs.add(200);
         hangs.add(300);
@@ -173,7 +173,7 @@ mod tests {
     fn a_full_record_channel_never_holds_the_control_thread() {
         let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
         let mut hangs = Hangs::with_sink(Vec::new(), move |_b, _out| {
-            saman::delivered(hold_rx.recv(), "test: the hold");
+            saman::delivered(saman::recv(&hold_rx), "test: the hold");
         });
         let (done_tx, done) = std::sync::mpsc::channel::<usize>();
         let calls = saman::spawn_thread("hangs-test-calls", move |_b| {
@@ -184,11 +184,11 @@ mod tests {
         })
         .unwrap();
         // a bound on a failure only: the calls end at once when no call waits
-        let ended = done.recv_timeout(std::time::Duration::from_secs(30));
+        let ended = saman::recv_timeout(&done, std::time::Duration::from_secs(30));
         // the record thread is let go before any assert, so a failure does not leave a thread waiting
         drop(hold_tx);
         assert!(ended.is_ok(), "a change waited for room in a full channel");
-        calls.join().unwrap();
+        saman::join(calls).unwrap();
     }
 
     // the file follows the list, and a start reads it back once

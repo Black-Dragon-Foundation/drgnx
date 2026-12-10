@@ -79,7 +79,7 @@ pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
     let mut n = 0;
     let mut stack: Vec<PathBuf> = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
-        let Ok(rd) = fs::read_dir(from.join(&rel)) else {
+        let Ok(rd) = eitri::fs::read_dir(from.join(&rel)) else {
             continue;
         };
         for e in rd.flatten() {
@@ -92,10 +92,10 @@ pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
                 if k.paths.iter().any(|g| forseti::artifact::glob_match(g, &s)) {
                     let to = out.join(&r);
                     if let Some(d) = to.parent() {
-                        fs::create_dir_all(d)
+                        eitri::fs::create_dir_all(d)
                             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
                     }
-                    fs::copy(e.path(), &to)
+                    eitri::fs::copy(e.path(), &to)
                         .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
                     n += 1;
                 }
@@ -186,7 +186,7 @@ mod tests {
             );
             // and the build commits nothing
             let root = t.path().join("runner");
-            fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
             let store = Store::at(&root);
             let mut reg = Register::open(b, &root).unwrap();
             let k = ArtifactKey("e".repeat(64));
@@ -241,12 +241,12 @@ mod tests {
                 "other/y",
             ] {
                 let p = build.join(f);
-                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
                 eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&f))
                     .unwrap();
             }
             let out = t.path().join("out");
-            fs::create_dir(&out).unwrap();
+            eitri::fs::create_dir(&out).unwrap();
             let k = Keep {
                 from: "inst".into(),
                 paths: vec!["bin/tool".into(), "lib/**".into()],
@@ -255,7 +255,7 @@ mod tests {
             let mut got: Vec<String> = vec![];
             let mut stack = vec![out.clone()];
             while let Some(d) = stack.pop() {
-                for e in fs::read_dir(&d).unwrap().flatten() {
+                for e in eitri::fs::read_dir(&d).unwrap().flatten() {
                     if e.file_type().unwrap().is_dir() {
                         stack.push(e.path());
                     } else {
@@ -297,7 +297,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("runner");
             let build = t.path().join("build");
-            fs::create_dir_all(build.join("bin")).unwrap();
+            eitri::fs::create_dir_all(build.join("bin")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&build.join("bin/hub")),
@@ -310,7 +310,7 @@ mod tests {
                 "y".as_bytes(),
             )
             .unwrap();
-            fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
             let store = Store::at(&root);
             let mut reg = Register::open(b, &root).unwrap();
             let k = ArtifactKey("f".repeat(64));

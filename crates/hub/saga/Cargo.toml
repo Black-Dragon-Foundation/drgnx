@@ -15,6 +15,8 @@ villa.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 stund.workspace = true
+eitri.workspace = true  # the test that lists tests/*.rs reads the folder
+saman.workspace = true  # the token that read takes
 
 
 # every tests/*.rs not named below, as modules of one binary: `cargo test -p saga --test it <file>::`

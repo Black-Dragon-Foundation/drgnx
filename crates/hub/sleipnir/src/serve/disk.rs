@@ -1518,7 +1518,7 @@ mod tests {
                 eitri::replace_file(b, &part.path().join("f"), project.as_bytes()).unwrap();
                 dirs.push(part.commit(b, &mut reg, 1).unwrap());
             }
-            std::fs::create_dir_all(t.path().join("jobs/x1")).unwrap();
+            eitri::fs::create_dir_all(t.path().join("jobs/x1")).unwrap();
             reg.add(
                 b,
                 item("jobs/x1".into(), ItemKind::JobFolder),
@@ -1595,7 +1595,7 @@ mod tests {
                 image_pins(b, t.path(), &pinned),
                 BTreeSet::from([format!("image:{image_id}")])
             );
-            std::fs::create_dir_all(t.path().join("cache/c")).unwrap();
+            eitri::fs::create_dir_all(t.path().join("cache/c")).unwrap();
             reg.add(
                 b,
                 DiskItem {
@@ -1746,7 +1746,7 @@ mod tests {
             };
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
             let mut s = Serve::with_platform(b, cfg, Sink(out.clone()), Box::new(fake)).unwrap();
-            std::fs::create_dir_all(root.join("caches/big")).unwrap();
+            eitri::fs::create_dir_all(root.join("caches/big")).unwrap();
             let mut reg = Register::open(b, &root).unwrap();
             reg.add(
                 b,
@@ -1854,7 +1854,7 @@ mod tests {
         // the user's paths
         let d = tempfile::tempdir().unwrap();
         let there = d.path().join("builder");
-        std::fs::create_dir_all(&there).unwrap();
+        eitri::fs::create_dir_all(&there).unwrap();
         eitri::replace_file(b, &there.join("big"), &vec![1u8; 64 * 1024]).unwrap();
         let missing = d.path().join("missing");
         let paths = [there.clone(), missing];
@@ -1980,7 +1980,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let mut reg = Register::open(b, t.path()).unwrap();
-            std::fs::create_dir_all(t.path().join("jobs/old.1")).unwrap();
+            eitri::fs::create_dir_all(t.path().join("jobs/old.1")).unwrap();
             reg.add(
                 b,
                 DiskItem {
@@ -2028,7 +2028,7 @@ mod tests {
             const DEC1: u64 = 1_796_083_200;
             let t = tempfile::tempdir().unwrap();
             let dir = t.path().join("telemetry");
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(&dir).unwrap();
             for f in ["2026-11-01.bin", "2026-12-01.bin"] {
                 eitri::fs::write(b, dir.join(f), "x").unwrap();
             }

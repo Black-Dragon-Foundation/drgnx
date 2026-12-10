@@ -135,7 +135,7 @@ fn shell_ping_reports_pong() {
         saman::spawn_thread("ritari-test", move |_b| send(&path, json!({"cmd": "ping"}))).unwrap();
     env.queue.blocking_dispatch(&mut env.client).unwrap(); // the ping; the handler answers with the pong
     env.roundtrip();
-    let reply = asker.join().unwrap();
+    let reply = saman::join(asker).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["pong_ms"].is_f64(), "{reply}");
 }

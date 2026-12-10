@@ -791,14 +791,14 @@ async fn proposed(w: &Writer, caller: &Caller, p: api::ProposedParams) -> Result
 
 /// The regular `*.jsonl` files in DIR (the session transcripts), sorted.
 fn transcripts(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+        .filter(|p| eitri::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
         .collect();
     out.sort();
     out
@@ -905,7 +905,7 @@ async fn excise_of(
     for f in holding {
         if p.rotate_backups == Some(true) {
             let gone = f.clone();
-            match crate::clock::blocking(move |_b| std::fs::remove_file(&gone)).await {
+            match crate::clock::blocking(move |_b| eitri::fs::remove_file(&gone)).await {
                 Ok(Ok(())) => {
                     a.backups_removed.push(show(&f));
                     continue;

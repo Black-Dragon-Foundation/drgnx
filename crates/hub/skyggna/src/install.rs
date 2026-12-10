@@ -180,8 +180,8 @@ struct Gone(PathBuf);
 
 impl Drop for Gone {
     fn drop(&mut self) {
-        annall::done(fs::remove_dir_all(&self.0), "fs::remove_dir_all");
-        annall::done(fs::remove_file(&self.0), "fs::remove_file");
+        annall::done(eitri::fs::remove_dir_all(&self.0), "fs::remove_dir_all");
+        annall::done(eitri::fs::remove_file(&self.0), "fs::remove_file");
     }
 }
 
@@ -368,7 +368,7 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
         ));
     }
     let new_dir = partial.clone();
-    crate::clock::blocking(move |_b| fs::create_dir(&new_dir))
+    crate::clock::blocking(move |_b| eitri::fs::create_dir(&new_dir))
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?
         .map_err(|e| io_err(&partial, e))?;
@@ -441,7 +441,7 @@ fn commit(b: &saman::Blocking, s: &Staged) -> villa::Result<()> {
 
 /// Takes a committed folder out again and brings back the one it replaced.
 fn rollback(b: &saman::Blocking, s: &Staged) {
-    annall::done(fs::remove_dir_all(&s.dest), "fs::remove_dir_all");
+    annall::done(eitri::fs::remove_dir_all(&s.dest), "fs::remove_dir_all");
     if s.old.exists() {
         annall::done(eitri::fs::rename(b, &s.old, &s.dest), "eitri::fs::rename");
     }
@@ -449,7 +449,7 @@ fn rollback(b: &saman::Blocking, s: &Staged) {
 
 /// FROM copied to the new file TO: its sha256.
 fn copy_hashed(b2: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<String> {
-    let mut src = File::open(from).map_err(|e| io_err(from, e))?;
+    let mut src = eitri::fs::open(from).map_err(|e| io_err(from, e))?;
     let mut out = eitri::create_exclusive(b2, to, 0o600)
         .map_err(std::io::Error::from)
         .map_err(|e| io_err(to, e))?;

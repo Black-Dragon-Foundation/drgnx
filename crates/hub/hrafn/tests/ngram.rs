@@ -14,7 +14,7 @@ use std::path::Path;
 
 fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 

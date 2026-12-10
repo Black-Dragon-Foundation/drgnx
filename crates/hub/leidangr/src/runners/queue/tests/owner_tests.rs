@@ -351,10 +351,13 @@ fn write_log_never_waits_on_the_owner() {
     });
     gate.release();
     if let Ok(w) = writer {
-        annall::done(w.join().map_err(|_| "the writer panicked"), "writer ended");
+        annall::done(
+            saman::join(w).map_err(|_| "the writer panicked"),
+            "writer ended",
+        );
     }
     assert!(wrote, "the log frame waited for the owner's tick");
-    let kept = std::fs::read(dir.path().join("x1").join("log")).unwrap_or_default();
+    let kept = eitri::fs::read(dir.path().join("x1").join("log")).unwrap_or_default();
     assert_eq!(kept, b"hello", "the hub's copy holds the bytes");
 }
 

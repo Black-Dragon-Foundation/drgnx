@@ -72,7 +72,7 @@ impl Machine {
 
     /// The repo store `<state>/code/ID.db`, tier 1 over FILES only.
     async fn repo(&self, b: &saman::Blocking, id: &str, files: &[(&str, &str)]) -> CodeStore {
-        std::fs::create_dir_all(self.dir.path().join("code")).unwrap();
+        eitri::fs::create_dir_all(self.dir.path().join("code")).unwrap();
         let s = CodeStore::open(b, &self.dir.path().join(format!("code/{id}.db"))).unwrap();
         let texts: HashMap<String, String> = files
             .iter()
@@ -192,7 +192,7 @@ fn export_names_the_warning_and_the_fingerprint() {
             assert!(e.keys > 3);
             let sha: String = {
                 use sha2::{Digest, Sha256};
-                Sha256::digest(std::fs::read(&out).unwrap())
+                Sha256::digest(eitri::fs::read(&out).unwrap())
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect()

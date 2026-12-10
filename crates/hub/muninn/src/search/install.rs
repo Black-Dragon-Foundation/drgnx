@@ -255,7 +255,7 @@ impl Installs {
             return None;
         };
         if let Some(file) = files(assets).into_iter().find_map(|(p, size)| {
-            let there = std::fs::metadata(&p)
+            let there = eitri::fs::metadata(&p)
                 .is_ok_and(|m| m.is_file() && size.is_none_or(|s| s == m.len()));
             (!there).then(|| p.display().to_string())
         }) {
@@ -315,21 +315,22 @@ pub fn place(
         file: file.name.to_string(),
     };
     let sum = |p: &Path| hrafn_embed::cache::sha256_file(p).map_err(io);
-    if std::fs::metadata(&source).map_err(io)?.len() != file.bytes || sum(&source)? != file.sha256 {
+    if eitri::fs::metadata(&source).map_err(io)?.len() != file.bytes || sum(&source)? != file.sha256
+    {
         return Err(corrupt());
     }
     let dest = dir.join(file.name);
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
+        eitri::fs::create_dir_all(parent).map_err(io)?;
     }
     let part = dir.join(format!("{}.import", file.name));
     if part.exists() {
-        std::fs::remove_file(&part).map_err(io)?;
+        eitri::fs::remove_file(&part).map_err(io)?;
     }
-    if std::fs::hard_link(&source, &part).is_err() {
-        std::fs::copy(&source, &part).map_err(io)?;
+    if eitri::fs::hard_link(&source, &part).is_err() {
+        eitri::fs::copy(&source, &part).map_err(io)?;
         if sum(&part)? != file.sha256 {
-            annall::done(std::fs::remove_file(&part), "std::fs::remove_file");
+            annall::done(eitri::fs::remove_file(&part), "std::fs::remove_file");
             return Err(corrupt());
         }
     }
@@ -486,7 +487,7 @@ mod tests {
             };
             let ready = i.ready("m", files).await.unwrap();
             assert_eq!((ready.sha.as_str(), ready.assets.len()), ("s", 1));
-            std::fs::remove_file(&file).unwrap();
+            eitri::fs::remove_file(&file).unwrap();
             assert_eq!(i.ready("m", files).await, None);
             assert_eq!(
                 i.row("m").await,

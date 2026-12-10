@@ -164,7 +164,7 @@ fn the_rules_hold_over_random_intents_on_the_tafl_models() {
         .wait_timeout_while(g, BOUND, |ended| !*ended)
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert!(!r.timed_out(), "the walk hung: {}", saman::lock(&progress));
-    walk.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+    saman::join(walk).unwrap_or_else(|e| std::panic::resume_unwind(e));
 }
 
 /// Which part of the data of two workbench states differs (a state's whole `Debug` is far too long to print).
@@ -306,11 +306,12 @@ fn a_notice_posted_from_a_pool_task_shows_at_the_next_frame() {
         "nothing posted: the lists are of this version"
     );
     let posted = n.clone();
-    saman::spawn_thread("test:post", move |_b| {
-        posted.post(note("hub", "from the pool", None));
-    })
-    .expect("a thread")
-    .join()
+    saman::join(
+        saman::spawn_thread("test:post", move |_b| {
+            posted.post(note("hub", "from the pool", None));
+        })
+        .expect("a thread"),
+    )
     .expect("the thread posted");
     assert!(
         rows.sync(&mut e, &n),
@@ -366,7 +367,7 @@ fn notices_have_one_store() {
         let mut stack = vec![src];
         let mut found = Vec::new();
         while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("a folder") {
+            for entry in eitri::fs::read_dir(&dir).expect("a folder") {
                 let path = entry.expect("an entry").path();
                 if path.is_dir() {
                     stack.push(path);

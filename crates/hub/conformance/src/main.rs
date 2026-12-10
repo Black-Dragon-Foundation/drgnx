@@ -74,7 +74,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         }
     }
     // hubs run with their root as the working directory: paths must not be relative to this one
-    let absolute = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let absolute = |p: PathBuf| eitri::fs::canonicalize(&p).unwrap_or(p);
     Ok(Args {
         hub_bin: absolute(hub_bin.ok_or("--hub-bin is required")?),
         scenarios: scenarios.ok_or("--scenarios is required")?,
@@ -176,8 +176,8 @@ fn connect_as(argv: &[String]) -> Result<(), String> {
         [flag, p] if flag == "--socket" => p,
         _ => return Err("connect-as --socket PATH".into()),
     };
-    let sock = std::os::unix::net::UnixStream::connect(path)
-        .map_err(|e| format!("cannot connect to {path}: {e}"))?;
+    let sock =
+        eitri::socket::connect_unix(path).map_err(|e| format!("cannot connect to {path}: {e}"))?;
     let mut to_hub = sock.try_clone().map_err(|e| e.to_string())?;
     // detached: it ends with stdin
     saman::spawn_thread("domr-relay", move |_b| {
@@ -315,7 +315,7 @@ fn run(b: &saman::Blocking) -> ExitCode {
     };
     let cfg = exec::Config {
         hub_bin: args.hub_bin.clone(),
-        scenarios: std::fs::canonicalize(&args.scenarios)
+        scenarios: eitri::fs::canonicalize(&args.scenarios)
             .unwrap_or_else(|_| args.scenarios.clone()),
         evidence: std::env::var_os("DRGNX_CONFORMANCE_EVIDENCE").map_or_else(
             || PathBuf::from("target/conformance-evidence"),

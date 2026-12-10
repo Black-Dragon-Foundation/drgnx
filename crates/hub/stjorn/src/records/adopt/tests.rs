@@ -17,7 +17,7 @@ pub(crate) const SMALL: &str = "# W\n\n### Task 1: a\n\n**Status:** review — b
 /// TEXT written at REL under the fixture's root, its folders made: its path.
 pub(crate) async fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
     let p = f.root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write_async(&p, text.to_owned()).await.unwrap();
     p
 }
@@ -229,7 +229,7 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
             "{notes:?}"
         );
         // rendered from the records, the file stays what it was (deleted, it is rendered again)
-        std::fs::remove_file(&ledger).unwrap();
+        eitri::fs::remove_file(&ledger).unwrap();
         crate::records::mirror::file_seen(
             f.mirrors.lane(),
             &f.db,
@@ -458,7 +458,7 @@ fn a_denied_root_is_not_adopted_again() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let home = f._dir.path().join("home");
-        std::fs::create_dir_all(home.join("org")).unwrap();
+        eitri::fs::create_dir_all(home.join("org")).unwrap();
         let deny = DenyList::load(&home, &f._dir.path().join("config"));
         let err = readopt(f.mirrors.lane(), &f.db, &home.join("org"), &deny)
             .await

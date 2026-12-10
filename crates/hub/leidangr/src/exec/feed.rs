@@ -263,7 +263,7 @@ impl LogFeed {
         // between them: a write told (`wrote`) before this lock is in the log's end read below, one told after it finds
         // the entry
         let mut subs = saman::lock(&self.subs);
-        let len = std::fs::metadata(path).map_or(0, |m| m.len());
+        let len = eitri::fs::metadata(path).map_or(0, |m| m.len());
         let first = super::logbytes::first_of(b, path);
         let (from, pruned) = if at < first {
             (first, Some(first))

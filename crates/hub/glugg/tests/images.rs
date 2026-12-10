@@ -145,7 +145,7 @@ fn b64(b: &[u8]) -> String {
 }
 
 fn canvas(file: &str) -> Pixels {
-    decode_png(&std::fs::read(file).expect("canvas file"), 1 << 30).expect("a PNG")
+    decode_png(&eitri::fs::read(file).expect("canvas file"), 1 << 30).expect("a PNG")
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn a_kitty_png_is_drawn_as_row_slices_of_a_private_canvas() {
         assert_eq!(v0[5].as_str(), Some("[image 20×40]"));
         // the slice covers the image's two cells
         assert_eq!((s[0].1, s[0].2), (0, 2));
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &Path| eitri::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(Path::new(&file)), 0o600);
         assert_eq!(mode(&dir.path().join("t.img")), 0o700);
         let c = canvas(&file);
@@ -225,7 +225,7 @@ fn decrqss_still_answers_and_a_save_file_is_refused() {
         assert_eq!(m.texts()[0], "x");
         assert!(
             !dir.path().join("t.img").exists()
-                || std::fs::read_dir(dir.path().join("t.img"))
+                || eitri::fs::read_dir(dir.path().join("t.img"))
                     .unwrap()
                     .next()
                     .is_none()

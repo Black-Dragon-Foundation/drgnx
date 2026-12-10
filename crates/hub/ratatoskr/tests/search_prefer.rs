@@ -379,7 +379,7 @@ fn model_dir() -> PathBuf {
 /// The built-in model's worker, on the CPU path.
 fn builtin(dir: &Path) -> WorkerEmbedder {
     let power = dir.join("power");
-    std::fs::create_dir_all(&power).unwrap();
+    eitri::fs::create_dir_all(&power).unwrap();
     WorkerEmbedder::new(WorkerSpec {
         exe: PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr")),
         model: BUILTIN.into(),

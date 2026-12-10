@@ -544,12 +544,12 @@ mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let sock = dir.path().join("p.sock");
-            let ul = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            let ul = eitri::socket::listen_unix(&sock).unwrap();
             let tl = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = tl.local_addr().unwrap();
             // the client: its head, then 32 MiB without reading (more than both sockets' buffers), then its answer
             let client = saman::spawn_thread("flooding-client", move |_b| {
-                let mut c = std::net::TcpStream::connect(addr).unwrap();
+                let mut c = eitri::socket::connect_tcp(addr).unwrap();
                 c.write_all(b"HEAD\n").unwrap();
                 let sent = c.write_all(&vec![b'x'; 32 << 20]).map_err(|e| e.kind());
                 let mut got = Vec::new();
@@ -570,7 +570,7 @@ mod tests {
                 let mut head = [0u8; 5];
                 server.read_exact(&mut head).unwrap();
                 head_tx.send(()).unwrap();
-                go_rx.recv().unwrap();
+                saman::recv(&go_rx).unwrap();
                 server.write_all(b"403\n").unwrap();
                 // closed with the flood unread
                 drop(server);
@@ -581,12 +581,12 @@ mod tests {
             head_rx.await.unwrap();
             // this thread is the relay's: held here, it runs again only after the answer and the close
             go_tx.send(()).unwrap();
-            gone_rx.recv().unwrap();
+            saman::recv(&gone_rx).unwrap();
             relay.await.unwrap();
-            srv.join().unwrap();
+            saman::join(srv).unwrap();
             // the client's flood was read to its end (a relay that closed with it unread resets the connection, and a reset
             // can take the answer with it), and the answer arrived
-            let (sent, got) = client.join().unwrap();
+            let (sent, got) = saman::join(client).unwrap();
             assert_eq!(sent, Ok(()), "the client's connection was reset");
             assert_eq!(got, b"403\n");
         });

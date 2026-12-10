@@ -177,7 +177,7 @@ pub trait Replay: Send + Sync {
 
 /// The tracer's files written into DIR (`<tree>/.drgnx-origin`): the folder to put first on `PYTHONPATH`.
 pub fn write_tracer(b: &saman::Blocking, dir: &Path) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
+    eitri::fs::create_dir_all(dir)?;
     eitri::fs::write(b, dir.join("drgnx_origin.py"), TRACER)?;
     eitri::fs::write(b, dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
     Ok(dir.to_owned())
@@ -213,7 +213,7 @@ pub fn read_trace(b: &saman::Blocking, tree: &Path, root: &Path) -> villa::Resul
 
 /// RECS' files as the project's: a file under TREE (the replay's copy, as named or as resolved) is named under ROOT.
 pub fn rebase(recs: &mut [Rec], tree: &Path, root: &Path) {
-    let real = std::fs::canonicalize(tree).ok();
+    let real = eitri::fs::canonicalize(tree).ok();
     for r in recs {
         let file = Path::new(&r.file);
         let rel = file

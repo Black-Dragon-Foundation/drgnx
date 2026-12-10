@@ -504,8 +504,8 @@ fn the_pause_dance_swaps_a_path_for_a_link() {
         let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let (task, target) = (root.join("task"), root.join("elsewhere"));
-        std::fs::create_dir(&task).unwrap();
-        std::fs::create_dir(&target).unwrap();
+        eitri::fs::create_dir(&task).unwrap();
+        eitri::fs::create_dir(&target).unwrap();
         // A stand-in for `ratatoskr --pause-before-spawn`: writes "opened", waits for a line.
         let f2 = fifo.clone();
         let pool = saman::Executor::new(1).unwrap();

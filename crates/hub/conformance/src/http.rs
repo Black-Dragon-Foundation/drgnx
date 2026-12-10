@@ -64,9 +64,11 @@ impl Exchange {
     /// `to` is `tcp:HOST:PORT` or `unix:PATH`.
     pub(crate) fn connect(to: &str) -> R<Exchange> {
         let stream = if let Some(addr) = to.strip_prefix("tcp:") {
-            Stream::Tcp(TcpStream::connect(addr).map_err(|e| format!("connect {to}: {e}"))?)
+            Stream::Tcp(eitri::socket::connect_tcp(addr).map_err(|e| format!("connect {to}: {e}"))?)
         } else if let Some(path) = to.strip_prefix("unix:") {
-            Stream::Unix(UnixStream::connect(path).map_err(|e| format!("connect {to}: {e}"))?)
+            Stream::Unix(
+                eitri::socket::connect_unix(path).map_err(|e| format!("connect {to}: {e}"))?,
+            )
         } else {
             return Err(format!("\"to\" is tcp:HOST:PORT or unix:PATH, not {to:?}"));
         };
@@ -296,9 +298,9 @@ pub(crate) fn expect(ex: &mut Exchange, want: &Want, caps: &mut Captures, within
 // ------------------------------------------------------------------------------------------ file_grep
 
 fn walk(base: &Path, comps: &[&str], out: &mut Vec<PathBuf>) {
-    let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    let is_file = |p: &Path| eitri::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     let children = |p: &Path| {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(p)
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(p)
             .into_iter()
             .flatten()
             .flatten()
@@ -318,7 +320,7 @@ fn walk(base: &Path, comps: &[&str], out: &mut Vec<PathBuf>) {
             walk(base, rest, out);
         }
         for c in children(base) {
-            if std::fs::symlink_metadata(&c).is_ok_and(|m| m.is_dir()) {
+            if eitri::fs::symlink_metadata(&c).is_ok_and(|m| m.is_dir()) {
                 walk(&c, comps, out);
             } else if rest.is_empty() && is_file(&c) {
                 out.push(c);
@@ -355,7 +357,7 @@ pub(crate) fn file_grep_absent(patterns: &[String], text: &[u8]) -> R {
     for pattern in patterns {
         for f in expand(pattern) {
             seen += 1;
-            let bytes = match std::fs::read(&f) {
+            let bytes = match eitri::fs::read(&f) {
                 Ok(b) => b,
                 // the hub's own file that went between the walk and the read (an atomic write's temp file, a finished
                 // job's folder): it holds nothing now
@@ -447,7 +449,7 @@ pub(crate) fn wait_capture(
     let mut seen = vec![];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
+        match saman::recv_timeout(&rx, left) {
             Ok(line) => {
                 if let Some(m) = capture_line(pattern, &line)? {
                     return Ok(m);
@@ -493,7 +495,7 @@ mod tests {
     fn globs_and_grep_find_bytes() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(d.path().join("a/b")).unwrap();
+            eitri::fs::create_dir_all(d.path().join("a/b")).unwrap();
             eitri::fs::write(b, d.path().join("a/x.log"), b"hello secret!").unwrap();
             eitri::fs::write(b, d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
             let root = d.path().display();

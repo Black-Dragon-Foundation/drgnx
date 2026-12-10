@@ -207,7 +207,7 @@ impl ChromeDocs {
     /// Every file of the folder that names a part is loaded; any other `.luau` file is said once and left alone.
     fn load_overrides(&mut self, b: &saman::Blocking, e: &mut Engine) {
         let Some(dir) = self.dir.clone() else { return };
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+        let Ok(rd) = eitri::fs::read_dir(&dir) else {
             return;
         };
         let mut names: Vec<PathBuf> = rd.flatten().map(|f| f.path()).collect();

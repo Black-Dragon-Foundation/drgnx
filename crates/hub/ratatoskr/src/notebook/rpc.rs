@@ -270,11 +270,11 @@ mod tests {
         // made 0700 when missing
         let made = runtime_dir(None, &fallback).unwrap();
         assert_eq!(
-            std::fs::metadata(&made).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata(&made).unwrap().permissions().mode() & 0o777,
             0o700
         );
         // a loose one, or a link, is refused
-        std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(
             runtime_dir(None, &fallback)
                 .unwrap_err()
@@ -282,7 +282,7 @@ mod tests {
                 .contains("0700")
         );
         let link = t.path().join("link");
-        std::os::unix::fs::symlink(&made, &link).unwrap();
+        eitri::fs::symlink(&made, &link).unwrap();
         assert!(
             runtime_dir(None, &link)
                 .unwrap_err()

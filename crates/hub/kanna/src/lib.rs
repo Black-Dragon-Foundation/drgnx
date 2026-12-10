@@ -36,7 +36,7 @@ impl Secret {
     pub fn new() -> std::io::Result<Secret> {
         use std::io::Read;
         let mut b = [0u8; 32];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+        eitri::fs::open("/dev/urandom")?.read_exact(&mut b)?;
         Ok(Secret(b))
     }
 
@@ -507,7 +507,7 @@ mod tests {
             assert_eq!(stops.load(Ordering::SeqCst), after_first);
             until(after_first + 1).await;
             // the cgroup goes: the watch ends
-            std::fs::remove_file(&file).unwrap();
+            eitri::fs::remove_file(&file).unwrap();
             stund::real::timeout(Duration::from_secs(10), watch)
                 .await
                 .expect("the watch ended")

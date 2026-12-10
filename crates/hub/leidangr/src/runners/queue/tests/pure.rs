@@ -194,7 +194,7 @@ async fn a_rows_job_on_r1(
         Some("r1".into())
     );
     // every listed row reached the hub's copy before the link was lost
-    std::fs::create_dir_all(dir.join("x1")).unwrap();
+    eitri::fs::create_dir_all(dir.join("x1")).unwrap();
     let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
     eitri::fs::write_async(dir.join("x1/log"), rows)
         .await
@@ -254,7 +254,7 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
         ] = &out[..]
         else {
             let job = q.core(|st| st.job("x1").map(|j| (j.attempt, j.phase)));
-            let files: Vec<_> = std::fs::read_dir(dir.path().join("x1"))
+            let files: Vec<_> = eitri::fs::read_dir(dir.path().join("x1"))
                 .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
                 .unwrap_or_default();
             panic!(
@@ -412,7 +412,7 @@ fn a_local_job_counts_what_its_slice_uses() {
         let manager = dir.path().join("cg");
         let slice = crate::exec::unit::job_slice_name("x1");
         let at = manager.join(sleipnir::linux::probe::slice_path(&slice));
-        std::fs::create_dir_all(&at).unwrap();
+        eitri::fs::create_dir_all(&at).unwrap();
         eitri::fs::write(b, at.join("memory.current"), format!("{}\n", 3u64 << 30)).unwrap();
         eitri::fs::write(
             b,
@@ -1284,7 +1284,7 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
             },
             BTreeMap::new(),
         );
-        std::fs::create_dir_all(dir.path().join("x1")).unwrap();
+        eitri::fs::create_dir_all(dir.path().join("x1")).unwrap();
         eitri::fs::write(b, dir.path().join("x1/log"), "boxed out\n").unwrap();
         q.ended_on_owner("x1", Exited::new(Verdict::Timeout, 3.0), 104);
         q.release_on_owner("x1");

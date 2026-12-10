@@ -29,7 +29,7 @@ impl DiskSource for ModelsSource {
 
     fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
         use std::os::unix::fs::MetadataExt;
-        let entries = match std::fs::read_dir(&self.root) {
+        let entries = match eitri::fs::read_dir(&self.root) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
@@ -38,7 +38,7 @@ impl DiskSource for ModelsSource {
         for e in entries.flatten() {
             let path = e.path();
             let (Ok(md), Some(dir)) = (
-                std::fs::symlink_metadata(&path),
+                eitri::fs::symlink_metadata(&path),
                 e.file_name().to_str().map(str::to_owned),
             ) else {
                 continue;
@@ -72,7 +72,7 @@ impl DiskSource for ModelsSource {
 
     /// The folders of the revisions the pin table names: the models Hrafn serves from now.
     fn active(&self, _b: &saman::Blocking) -> BTreeSet<String> {
-        std::fs::read_dir(&self.root)
+        eitri::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
             .flatten()
@@ -108,9 +108,9 @@ mod tests {
     /// The model folder NAME under ROOT with a file in it, last used AGE seconds before NOW.
     fn model(b: &saman::Blocking, root: &std::path::Path, name: &str, age: u64) -> PathBuf {
         let dir = root.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         eitri::replace_file(b, &dir.join("model.safetensors"), &[b'm'; 8192]).unwrap();
-        std::fs::File::open(&dir)
+        eitri::fs::open(&dir)
             .unwrap()
             .set_modified(UNIX_EPOCH + Duration::from_secs(NOW - age))
             .unwrap();

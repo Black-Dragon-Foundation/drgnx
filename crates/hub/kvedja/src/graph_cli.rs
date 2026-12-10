@@ -1620,7 +1620,7 @@ mod tests {
             format!("{root}/docs/plans/moved.md"),
             format!("{root}/docs/plans/kept.md"),
         );
-        std::fs::create_dir_all(dir.path().join("docs/plans")).unwrap();
+        eitri::fs::create_dir_all(dir.path().join("docs/plans")).unwrap();
         eitri::fs::write(b, &kept, "# K\n").unwrap();
         let mut c = urdr::Connection::open_in_memory().unwrap();
         c.execute_batch(GRAPH_DDL).unwrap();

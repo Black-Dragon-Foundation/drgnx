@@ -2270,9 +2270,7 @@ mod tests {
             .collect();
         let (mut passed, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         for lane in lanes {
-            let (p, s, f) = lane
-                .join()
-                .expect("a lane of cases ended without panicking");
+            let (p, s, f) = saman::join(lane).expect("a lane of cases ended without panicking");
             passed.extend(p);
             skipped.extend(s);
             failed.extend(f);

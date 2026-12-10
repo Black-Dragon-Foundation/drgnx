@@ -279,7 +279,7 @@ pub(crate) fn absolute(p: &Path) -> PathBuf {
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
     };
-    std::fs::canonicalize(&p).unwrap_or(p)
+    eitri::fs::canonicalize(&p).unwrap_or(p)
 }
 
 /// What one hook call came to: the rule that decided it, every rule that fired, and what to print.
@@ -687,7 +687,7 @@ fn handle_with(
             ] {
                 if let Some(n) = n {
                     if let Some(dir) = path.parent() {
-                        std::fs::create_dir_all(dir)?;
+                        eitri::fs::create_dir_all(dir)?;
                     }
                     eitri::fs::write(b, path, n.to_string())?;
                     fired.push(word.to_owned());
@@ -733,7 +733,7 @@ pub(crate) fn record_payload(
             .collect()
     };
     let folder = dir.join(word(kind));
-    std::fs::create_dir_all(&folder)?;
+    eitri::fs::create_dir_all(&folder)?;
     let mut n = 1u32;
     while !eitri::create_new(b, &folder.join(format!(".{n:06}")), 0o600)
         .map_err(|e| villa::Error::invalid(e.to_string()))?
@@ -1205,7 +1205,7 @@ mod tests {
             .collect();
         let mut all: Vec<PathBuf> = workers
             .into_iter()
-            .flat_map(|h| h.join().unwrap())
+            .flat_map(|h| saman::join(h).unwrap())
             .collect();
         assert_eq!(all.len(), 40);
         all.sort();

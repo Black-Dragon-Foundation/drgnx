@@ -81,22 +81,22 @@ const FORMS: &[(&str, &str, Shape)] = &[
     ("std::fs::File::open", "eitri::fs::open", Shape::Path),
     (
         "std::os::unix::net::UnixListener::bind",
-        "stofn::socket::listen_unix",
+        "eitri::socket::listen_unix",
         Shape::Path,
     ),
     (
         "std::os::unix::net::UnixStream::connect",
-        "stofn::socket::connect_unix",
+        "eitri::socket::connect_unix",
         Shape::Path,
     ),
     (
         "std::net::TcpStream::connect",
-        "stofn::socket::connect_tcp",
+        "eitri::socket::connect_tcp",
         Shape::Path,
     ),
     (
         "std::net::TcpStream::connect_timeout",
-        "stofn::socket::connect_tcp_timeout",
+        "eitri::socket::connect_tcp_timeout",
         Shape::Path,
     ),
     (

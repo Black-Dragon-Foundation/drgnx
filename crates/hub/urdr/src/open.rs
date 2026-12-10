@@ -366,7 +366,7 @@ mod tests {
             (clock.sleepers() == 1).then_some(())
         });
         clock.advance(BUSY);
-        let err = opener.join().unwrap();
+        let err = saman::join(opener).unwrap();
         assert!(
             matches!(&err, Error::Busy { store, waited } if store == "r.db" && *waited == BUSY),
             "{err:?}"
@@ -393,12 +393,12 @@ mod tests {
                 )
                 .unwrap();
             }
-            let before = std::fs::read(&file).unwrap();
+            let before = eitri::fs::read(&file).unwrap();
             assert!(matches!(
                 open_store(b, &spec(file.clone(), 6)),
                 Err(Error::Schema { found: 5 })
             ));
-            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert_eq!(eitri::fs::read(&file).unwrap(), before);
             // Schema 6: opens read-write, and the data is writable.
             Connection::open(&file)
                 .unwrap()

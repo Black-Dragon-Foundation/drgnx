@@ -65,7 +65,7 @@ async task has none:
   (`crates/std/saman/tests/ui/token_across_await.rs`), and a call without it does not compile
   (`crates/hub/draugr/tests/ui/no_token.rs`).
 - The helpers that take it: every function of `eitri::fs`; `eitri::{open_path, read_regular, remove_beneath,
-  exchange}`; `stofn::socket`'s binds and connects; `saman::join`, `saman::recv` and `saman::recv_timeout`;
+  exchange}`; `eitri::socket`'s binds and connects (and `stofn::socket::bind_socket`); `saman::join`, `saman::recv` and `saman::recv_timeout`;
   `draugr::run` and `run_with_input`; `stofn::proc::Command::output` and `status`;
   `ratatoskr::streams::Service::call_sync`; `norn::project::run_blocking`; and norn's `Door::*_blocking`.
 - Each helper has an async form for a task: the same name with `_async` (`eitri::fs::write_async`,
@@ -99,7 +99,7 @@ async task has none:
 - **The blocking `std` calls are banned outside their owner** (clippy `disallowed-methods`, in the generated
   `clippy.toml` of every crate but the owner, so a call with no token does not compile): the `std::fs` reads, removes,
   folders, status calls and `File::open` (owner `eitri`, [files](files.md)); `UnixListener::bind`,
-  `UnixStream::connect` and `TcpStream::connect` (owner `stofn`, [sockets](sockets.md)); and, owner `saman`,
+  `UnixStream::connect` and `TcpStream::connect` (owner `eitri`, [sockets](sockets.md)); and, owner `saman`,
   `JoinHandle::join` (`saman::join(b, handle)`), `mpsc::Receiver::recv` (`saman::recv(b, &rx)`) and `recv_timeout`
   (`saman::recv_timeout(b, &rx, within)`). The test that every crate bans each path:
   `crates/hub/eitri/tests/blocking_ban.rs`. `cargo xtask fix paths,blocking` rewrites the calls.

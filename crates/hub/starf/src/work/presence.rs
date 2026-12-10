@@ -454,7 +454,7 @@ pub fn touches_of_detail(d: &norn::write::work::StepDetail, dir: &Path) -> Vec<T
 /// `/private/tmp/…`).
 pub fn place(dir: &Path, p: &str) -> RepoPath {
     let joined = dir.join(p);
-    if let Ok(c) = std::fs::canonicalize(&joined) {
+    if let Ok(c) = eitri::fs::canonicalize(&joined) {
         return c.to_string_lossy().into_owned();
     }
     let mut out = PathBuf::new();
@@ -471,7 +471,7 @@ pub fn place(dir: &Path, p: &str) -> RepoPath {
     let mut at = out.as_path();
     while let Some(parent) = at.parent() {
         rest.extend(at.file_name());
-        if let Ok(mut c) = std::fs::canonicalize(parent) {
+        if let Ok(mut c) = eitri::fs::canonicalize(parent) {
             c.extend(rest.iter().rev());
             return c.to_string_lossy().into_owned();
         }

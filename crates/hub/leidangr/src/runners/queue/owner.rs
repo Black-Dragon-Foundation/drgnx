@@ -817,7 +817,7 @@ impl Queue {
         }
         self.stop_soon();
         let thread = saman::lock(&self.owner).take()?;
-        let ended = match thread.join() {
+        let ended = match saman::join(thread) {
             Ok(ended) => ended,
             Err(_) => {
                 tracing::error!("runners: the queue's owner thread ended in a panic");

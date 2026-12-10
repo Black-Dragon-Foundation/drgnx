@@ -237,7 +237,7 @@ impl Stage {
             NARROW => self.work.join("narrow"),
             s => self.work.join(format!("slot-{s}")),
         };
-        std::fs::create_dir_all(&dir)
+        eitri::fs::create_dir_all(&dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
         let what = crate::timeline::snapshot::Restore {
             to: tree,
@@ -251,13 +251,16 @@ impl Stage {
 
     /// The slots' folders removed (the trees stay, for narrowing).  Blocking.
     pub fn drop_slots(&self) {
-        let Ok(rd) = std::fs::read_dir(&self.work) else {
+        let Ok(rd) = eitri::fs::read_dir(&self.work) else {
             return;
         };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with("slot-") || name == "narrow" {
-                annall::done(std::fs::remove_dir_all(e.path()), "std::fs::remove_dir_all");
+                annall::done(
+                    eitri::fs::remove_dir_all(e.path()),
+                    "std::fs::remove_dir_all",
+                );
             }
         }
     }
@@ -310,10 +313,10 @@ impl Stage {
     ) -> villa::Result<String> {
         let repo = self.repo();
         let tmp = self.work.join("narrow-index");
-        std::fs::create_dir_all(&tmp)
+        eitri::fs::create_dir_all(&tmp)
             .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
         let (index, patch) = (tmp.join("index"), tmp.join("patch"));
-        annall::done(std::fs::remove_file(&index), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&index), "std::fs::remove_file");
         let mut text = String::new();
         let mut last: Option<&str> = None;
         for h in hunks {
@@ -336,7 +339,7 @@ impl Stage {
             &p,
         ])?;
         let tree = git(&["write-tree"]);
-        annall::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
+        annall::done(eitri::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
         tree
     }
 }

@@ -437,7 +437,7 @@ mod tests {
     fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all(&wt).unwrap();
         (d, root, wt)
     }
 
@@ -452,7 +452,7 @@ mod tests {
             eitri::fs::write(b, wt.join("a.txt"), "one\n2\n").unwrap();
             eitri::fs::write(b, wt.join("b.txt"), "y\n").unwrap();
             let t = take(b, &root, &wt, "s1", 1, &[]).unwrap();
-            std::fs::remove_dir_all(&wt).unwrap();
+            eitri::fs::remove_dir_all(&wt).unwrap();
             let d = snapshot::patch(b, &root, &wt, &base, &t, "a.txt").unwrap();
             assert!(d.contains("-two\n+2\n"), "{d}");
             assert!(!d.contains("b.txt"), "{d}");

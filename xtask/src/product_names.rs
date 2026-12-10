@@ -26,7 +26,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         out.push(dir.to_path_buf());
         return;
     }
-    let Ok(read) = std::fs::read_dir(dir) else {
+    let Ok(read) = eitri::fs::read_dir(dir) else {
         return;
     };
     for e in read.flatten() {

@@ -10,7 +10,7 @@ const MOCK: &str = env!("CARGO_BIN_EXE_ratatoskr-mock");
 
 /// A recording of one connection whose last exchange (a prompt and its answer) the replay below never sends.
 fn recording(b: &saman::Blocking, dir: &std::path::Path) {
-    std::fs::create_dir_all(dir.join("acp")).unwrap();
+    eitri::fs::create_dir_all(dir.join("acp")).unwrap();
     let manifest = json!({"format": "drgnx-recording", "version": 1, "status": "complete",
         "provenance": "mock", "roots": {}, "connections": [{"n": 1}]});
     eitri::fs::write(b, dir.join("manifest.json"), manifest.to_string()).unwrap();
@@ -47,7 +47,7 @@ fn replay_ended(b: &saman::Blocking, strict: bool, term: bool) -> (Option<i32>, 
 /// connection just before it signals the agent's group, so it may reach the agent after the SIGTERM. The replay below
 /// sends everything but it.
 fn recording_ending_in_a_cancel(b: &saman::Blocking, dir: &std::path::Path) {
-    std::fs::create_dir_all(dir.join("acp")).unwrap();
+    eitri::fs::create_dir_all(dir.join("acp")).unwrap();
     let manifest = json!({"format": "drgnx-recording", "version": 1, "status": "complete",
         "provenance": "mock", "roots": {}, "connections": [{"n": 1}]});
     eitri::fs::write(b, dir.join("manifest.json"), manifest.to_string()).unwrap();
@@ -122,7 +122,7 @@ fn a_replay_under_another_root_sends_its_own_paths() {
     saman::entry(|b| {
     let root = tempfile::tempdir().unwrap();
     let run = root.path().join("run");
-    std::fs::create_dir_all(run.join("acp")).unwrap();
+    eitri::fs::create_dir_all(run.join("acp")).unwrap();
     let manifest = json!({"format": "drgnx-recording", "version": 1, "status": "complete",
         "provenance": "mock", "roots": {"$HOME": "/rec/base"}, "connections": [{"n": 1}]});
     eitri::fs::write(b, run.join("manifest.json"), manifest.to_string()).unwrap();

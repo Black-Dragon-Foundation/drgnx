@@ -97,7 +97,7 @@ pub fn unpack(
     dest: &Path,
     limits: Limits,
 ) -> Result<(), InstallError> {
-    let file = File::open(zip).map_err(|e| io_err(zip, e))?;
+    let file = eitri::fs::open(b, zip).map_err(|e| io_err(zip, e))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| InstallError::Archive(e.to_string()))?;
     if archive.len() > limits.entries {
@@ -138,14 +138,14 @@ pub fn unpack(
         }
         let target = dest.join(&name);
         if entry.is_dir() {
-            fs::create_dir_all(&target).map_err(|e| io_err(&target, e))?;
+            eitri::fs::create_dir_all(b, &target).map_err(|e| io_err(&target, e))?;
             continue;
         }
         if !seen.insert(name.clone()) {
             return Err(InstallError::Unsafe(format!("entry {raw:?} appears twice")));
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+            eitri::fs::create_dir_all(b, parent).map_err(|e| io_err(parent, e))?;
         }
         let perm = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
         let mut out = eitri::create_exclusive(b, &target, perm)
@@ -173,7 +173,8 @@ pub fn unpack_tgz(
     limits: Limits,
     root: Option<&Path>,
 ) -> Result<(), InstallError> {
-    let file = File::open(tgz).map_err(|e| InstallError::Io(format!("{}: {e}", tgz.display())))?;
+    let file =
+        eitri::fs::open(b, tgz).map_err(|e| InstallError::Io(format!("{}: {e}", tgz.display())))?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let entries = archive
         .entries()
@@ -212,7 +213,7 @@ pub fn unpack_tgz(
         let target = dest.join(&name);
         let kind = entry.header().entry_type();
         if kind.is_dir() {
-            fs::create_dir_all(&target)
+            eitri::fs::create_dir_all(b, &target)
                 .map_err(|e| InstallError::Io(format!("{}: {e}", target.display())))?;
             continue;
         }
@@ -266,10 +267,10 @@ pub fn unpack_tgz(
                 return Err(InstallError::Unsafe(format!("entry {raw:?} appears twice")));
             }
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
+                eitri::fs::create_dir_all(b, parent)
                     .map_err(|e| InstallError::Io(format!("{}: {e}", parent.display())))?;
             }
-            std::os::unix::fs::symlink(&to, &target)
+            eitri::fs::symlink(b, &to, &target)
                 .map_err(|e| InstallError::Io(format!("{}: {e}", target.display())))?;
             links.insert(name);
             continue;
@@ -288,7 +289,7 @@ pub fn unpack_tgz(
             return Err(InstallError::Unsafe(format!("entry {raw:?} appears twice")));
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
+            eitri::fs::create_dir_all(b, parent)
                 .map_err(|e| InstallError::Io(format!("{}: {e}", parent.display())))?;
         }
         let mode = entry.header().mode().unwrap_or(0o644);

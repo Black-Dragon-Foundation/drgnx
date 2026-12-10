@@ -34,7 +34,7 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
         saman::Executor::new(2).unwrap().drive(async {
             let root = Root::new(b);
             let proj: PathBuf = root.dir.path().join("h").join("proj");
-            std::fs::create_dir_all(&proj).unwrap();
+            eitri::fs::create_dir_all(&proj).unwrap();
             let mut hub = Hub::start(b, &root, 1);
             hub.wait_ready(b, &root.socket());
             let link = Link::open_at(

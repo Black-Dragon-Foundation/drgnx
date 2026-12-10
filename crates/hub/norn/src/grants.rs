@@ -2146,7 +2146,7 @@ mod tests {
         )
         .unwrap();
         let home = _d.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
+        eitri::fs::create_dir_all(&home).unwrap();
         let deny = crate::deny::DenyList::load(&home, &_d.path().join("config"));
         let file = "/w/a/.drgnx/settings.toml";
         let opt = |id: String| json!({"id": id, "kind": "option", "data": {"value": "80", "file": file, "line": 1}});

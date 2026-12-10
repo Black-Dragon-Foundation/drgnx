@@ -557,7 +557,7 @@ async fn count(port: u16, text: String) -> Result<usize, EmbedError> {
 
 /// The model's size in bytes (0 when the file is not there: a test's engine).
 fn gguf_bytes(spec: &EngineSpec) -> u64 {
-    std::fs::metadata(&spec.gguf).map_or(0, |m| m.len())
+    eitri::fs::metadata(&spec.gguf).map_or(0, |m| m.len())
 }
 
 /// DEVICE's free memory in MiB: the spec's own read, else as the engine lists it (`--list-devices`); none when neither

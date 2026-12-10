@@ -194,7 +194,7 @@ fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
             .trim()
             .to_owned()
     };
-    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+    let Ok(tasks) = eitri::fs::read_dir(format!("/proc/{pid}/task")) else {
         return out;
     };
     let mut rows: Vec<String> = tasks
@@ -400,7 +400,7 @@ fn glob_file(path: &str) -> String {
     if !name.contains(['*', '?']) {
         return path.to_string();
     }
-    let mut hits: Vec<String> = std::fs::read_dir(dir)
+    let mut hits: Vec<String> = eitri::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -549,7 +549,7 @@ fn proc_strings(pid: u32, environ: bool) -> R<Vec<String>> {
         "/proc/{pid}/{}",
         if environ { "environ" } else { "cmdline" }
     );
-    let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = eitri::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
     Ok(bytes
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
@@ -635,7 +635,7 @@ fn environ_refused(b: &saman::Blocking, pid: u32) -> R {
             Err(std::io::Error::other(stderr.trim().to_string()))
         }
     } else {
-        std::fs::read(&path).map(drop)
+        eitri::fs::read(&path).map(drop)
     };
     match read {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
@@ -711,7 +711,7 @@ impl Runner<'_> {
         // the hub under test (its test-hooks build's `debug-mock` is the mock debug adapter)
         // absolute: a helper started in another directory runs it too
         let hub_bin =
-            std::fs::canonicalize(&self.cfg.hub_bin).unwrap_or_else(|_| self.cfg.hub_bin.clone());
+            eitri::fs::canonicalize(&self.cfg.hub_bin).unwrap_or_else(|_| self.cfg.hub_bin.clone());
         m.insert("HUB_BIN".into(), hub_bin.to_string_lossy().into_owned());
         // ratatoskr-mock is built beside domr
         if let Some(dir) = std::env::current_exe()
@@ -883,22 +883,22 @@ impl Runner<'_> {
 
     fn remove(&mut self, step: &Step) -> R {
         let path = self.path_of(step, "path")?;
-        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+        eitri::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Copy the hub under test to `to` (mode 0755): a binary that a scenario can replace on disk.
     fn install_bin(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let to = self.path_of(step, "to")?;
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            eitri::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // run by the scenario: copied through hlaup, never held open for writing by another thread's fork
         hlaup::copy(b, &self.cfg.hub_bin, &to).map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
+        eitri::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
         // the copy on the disk in this step: hundreds of MB left to write back made the row's next timed step (a
         // bridge's first fsync behind them) wait seconds under a full run's load
-        std::fs::File::open(&to)
+        eitri::fs::open(&to)
             .and_then(|f| f.sync_all())
             .map_err(|e| format!("{}: {e}", to.display()))
     }
@@ -1570,7 +1570,7 @@ impl Runner<'_> {
         }
         if let Some(mode) = str_of(&step.obj, "mode") {
             let bits = u32::from_str_radix(mode, 8).map_err(|_| format!("bad mode {mode:?}"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits))
+            eitri::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits))
                 .map_err(|e| format!("chmod {path}: {e}"))?;
         } else if owner.is_none() {
             return Err("chmod needs \"mode\" (an octal string) or \"owner\"".into());
@@ -2065,7 +2065,7 @@ impl Runner<'_> {
             }
         }
         let path = glob_file(&pattern);
-        let meta = std::fs::metadata(&path);
+        let meta = eitri::fs::metadata(&path);
         if !want {
             return if meta.is_err() {
                 Ok(())
@@ -2184,9 +2184,9 @@ impl Runner<'_> {
             .current_root(None)?
             .ok_or("runner_listen needs a `root` step first")?;
         let dir = root.path().join("link");
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        eitri::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let socket = dir.join(format!("{name}.sock"));
-        let listener = std::os::unix::net::UnixListener::bind(&socket)
+        let listener = eitri::socket::listen_unix(&socket)
             .map_err(|e| format!("{}: {e}", socket.display()))?;
         listener
             .set_nonblocking(true)
@@ -2240,7 +2240,7 @@ impl Runner<'_> {
             None => self.text(idx, step, "text")?,
         };
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            eitri::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
         // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
@@ -2253,7 +2253,7 @@ impl Runner<'_> {
         if let Some(mode) = str_of(&step.obj, "mode") {
             let mode = u32::from_str_radix(mode, 8)
                 .map_err(|_| format!("\"mode\" is octal, not {mode:?}"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+            eitri::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(())
@@ -2545,7 +2545,7 @@ impl Runner<'_> {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(self.text(idx, step, "path")?);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            eitri::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let db = urdr::open_fixture(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
@@ -2610,8 +2610,8 @@ impl Runner<'_> {
             .ok_or("the hub has no $SOCKET")?;
         let ctl = runstav::paths::ctl_path(Path::new(&socket));
         let method = self.text(Some(idx), step, "method")?;
-        let mut stream = std::os::unix::net::UnixStream::connect(&ctl)
-            .map_err(|e| format!("{}: {e}", ctl.display()))?;
+        let mut stream =
+            eitri::socket::connect_unix(&ctl).map_err(|e| format!("{}: {e}", ctl.display()))?;
         let within = ms(&step.obj, "within_ms", 5000);
         stream
             .set_read_timeout(Some(within))
@@ -2931,7 +2931,7 @@ mod tests {
     #[test]
     fn the_root_is_its_own_true_name() {
         let r = Root::new().unwrap();
-        assert_eq!(std::fs::canonicalize(r.path()).unwrap(), r.path());
+        assert_eq!(eitri::fs::canonicalize(r.path()).unwrap(), r.path());
     }
 
     #[test]

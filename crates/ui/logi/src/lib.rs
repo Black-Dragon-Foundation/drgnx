@@ -118,7 +118,7 @@ impl Gpu {
         };
         let made = match within {
             None => answer.try_recv().ok(),
-            Some(d) => answer.recv_timeout(d).ok(),
+            Some(d) => saman::recv_timeout(&answer, d).ok(),
         };
         match made {
             None => {}

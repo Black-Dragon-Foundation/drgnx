@@ -218,7 +218,7 @@ fn device(b: &saman::Blocking, m: &Mount, roots: &Roots, r: &mut FsReading) {
     if let Some(ctl) = f[2].strip_prefix("nvme").map(|rest| {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         format!("nvme{digits}")
-    }) && let Ok(dir) = std::fs::read_dir(roots.sys.join("class/nvme").join(&ctl))
+    }) && let Ok(dir) = eitri::fs::read_dir(roots.sys.join("class/nvme").join(&ctl))
     {
         let mut hwmons: Vec<PathBuf> = dir
             .filter_map(|e| e.ok())
@@ -250,7 +250,7 @@ pub(crate) fn block_name(source: &str) -> Option<String> {
     if !source.starts_with("/dev/") {
         return None;
     }
-    let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real = eitri::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     real.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
@@ -358,7 +358,7 @@ pub(crate) mod fixture {
     /// Writes TEXT at REL under DIR, making the folders.
     pub fn put(b: &saman::Blocking, dir: &Path, rel: &str, text: &str) {
         let p = dir.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text)).unwrap();
     }
 

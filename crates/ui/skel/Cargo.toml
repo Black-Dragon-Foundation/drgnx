@@ -43,6 +43,7 @@ villa.workspace = true
 stig.workspace = true
 annall.workspace = true
 kvardi.workspace = true
+eitri.workspace = true  # the compositor socket's connect
 glitnir = { path = "../glitnir", version = "0.1.0" }
 mot = { path = "../../std/mot", version = "0.1.0" }  # the corner caps' gap colour
 wayland-client = { version = "0.31", optional = true }
@@ -57,7 +58,6 @@ libc = { workspace = true }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }
 
 [dev-dependencies]
-eitri.workspace = true
 raun.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

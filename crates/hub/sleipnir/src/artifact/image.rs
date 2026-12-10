@@ -440,7 +440,7 @@ pub fn job_argv(
                 proxy: None,
                 from: from.map(str::to_string),
             };
-            std::fs::create_dir_all(&req.cache)
+            eitri::fs::create_dir_all(&req.cache)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", req.cache.display())))?;
             strings(podman::build_argv(&req, ra).map_err(|r| bad(r.message))?)
         }
@@ -500,7 +500,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         for (p, c) in files {
             let f = t.path().join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
             eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&c)).unwrap();
         }
         let script =

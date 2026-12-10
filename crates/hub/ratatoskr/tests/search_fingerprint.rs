@@ -107,7 +107,7 @@ fn repo(b: &saman::Blocking, dir: &Path) {
             .unwrap();
         assert!(st.success(), "git {args:?}");
     };
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(dir).unwrap();
     git(&["init", "-q"]);
     add_files(b, dir, 3, "one");
     git(&["add", "-A"]);
@@ -117,7 +117,7 @@ fn repo(b: &saman::Blocking, dir: &Path) {
 fn add_files(b: &saman::Blocking, dir: &Path, n: usize, tag: &str) {
     for i in 0..n {
         let f = dir.join(format!("core/{tag}{i}.el"));
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::fs::write(
             b,
             f,
@@ -129,7 +129,7 @@ fn add_files(b: &saman::Blocking, dir: &Path, n: usize, tag: &str) {
 
 /// The vector cache files of STATE (`STATE/vectors/*.db`).
 fn cache_files(state: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(state.join("vectors")) else {
+    let Ok(rd) = eitri::fs::read_dir(state.join("vectors")) else {
         return Vec::new();
     };
     rd.filter_map(|e| e.ok().map(|e| e.path()))

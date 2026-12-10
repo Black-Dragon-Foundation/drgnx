@@ -132,7 +132,7 @@ use tokio::sync::{mpsc, watch};
 pub fn mock_main(script: &std::ffi::OsStr) -> std::process::ExitCode {
     use std::process::ExitCode;
     let shown = std::path::Path::new(script).display().to_string();
-    let script: vor::mock::Script = match std::fs::read(script)
+    let script: vor::mock::Script = match eitri::fs::read(script)
         .map_err(|e| e.to_string())
         .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
     {
@@ -395,7 +395,7 @@ fn root_key(root: &str) -> u64 {
 /// damaged one is moved aside). A file of another name is not a store.
 fn load_stores(b: &saman::Blocking, dir: &std::path::Path) -> BTreeMap<u64, Store> {
     let mut out = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(dir) else {
         return out;
     };
     for e in entries.filter_map(Result::ok) {
@@ -444,7 +444,7 @@ impl Debug {
             Ok(thread) => tree.blocking(
                 saman::tree::Spec::new("debug-breakpoints-load", saman::tree::Kind::Thread),
                 move || {
-                    if thread.join().is_err() {
+                    if saman::join(thread).is_err() {
                         tracing::warn!(target: "drgnx::debug", "the breakpoints' load panicked");
                     }
                 },
@@ -1965,7 +1965,7 @@ fn terminal_args(a: &Value) -> (String, Vec<String>, Vec<(String, String)>) {
 /// DIR and its parents made, on the blocking pool (an async caller never blocks on the disk).
 pub(crate) async fn make_dirs(dir: &std::path::Path) -> std::io::Result<()> {
     let dir = dir.to_path_buf();
-    crate::clock::blocking(move |_b| std::fs::create_dir_all(&dir))
+    crate::clock::blocking(move |_b| eitri::fs::create_dir_all(&dir))
         .await
         .map_err(std::io::Error::other)?
 }

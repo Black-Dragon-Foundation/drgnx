@@ -25,7 +25,7 @@ const CONFIG_DIRS: &[(&str, u32)] = &[("projects", 2), ("workspaces", 1)];
 
 /// The targets of the links among the entries of DIR, and, DEPTH levels down, of those in its folders.
 fn linked_entries(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {
@@ -107,14 +107,14 @@ fn followed(p: &Path, links: &mut u32) -> Option<PathBuf> {
             Component::Normal(name) => {
                 out.push(name);
                 // A link is followed; anything else, there or not, stays as written.
-                if let Ok(m) = std::fs::symlink_metadata(&out)
+                if let Ok(m) = eitri::fs::symlink_metadata(&out)
                     && m.file_type().is_symlink()
                 {
                     *links += 1;
                     if *links > MAX_LINKS {
                         return None;
                     }
-                    let target = std::fs::read_link(&out).ok()?;
+                    let target = eitri::fs::read_link(&out).ok()?;
                     out.pop();
                     out = followed(&out.join(target), links)?;
                 }
@@ -150,11 +150,11 @@ pub fn settings_pins(write_roots: &[PathBuf]) -> Vec<Bind> {
 
 /// What to pin for `p`: itself, its target when it is a link into one of `roots`, or nothing.
 fn pin_source(p: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
-    let meta = std::fs::symlink_metadata(p).ok()?;
+    let meta = eitri::fs::symlink_metadata(p).ok()?;
     if !meta.file_type().is_symlink() {
         return Some(p.to_path_buf());
     }
-    let target = std::fs::canonicalize(p).ok()?;
+    let target = eitri::fs::canonicalize(p).ok()?;
     roots
         .iter()
         .any(|r| target.starts_with(r))

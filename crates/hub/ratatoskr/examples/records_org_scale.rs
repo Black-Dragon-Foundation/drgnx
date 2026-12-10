@@ -30,7 +30,7 @@ fn io(e: std::io::Error) -> villa::Error {
 
 fn put(b: &saman::Blocking, path: &Path, text: &str) -> villa::Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(io)?;
+        eitri::fs::create_dir_all(dir).map_err(io)?;
     }
     eitri::fs::write(b, path, text).map_err(io)
 }
@@ -204,21 +204,21 @@ fn run(b: &saman::Blocking) -> villa::Result<()> {
     // absolute: the deny list (personal notes) compares absolute paths
     let tree = std::path::absolute(tree).map_err(io)?;
     if tree.exists() {
-        std::fs::remove_dir_all(&tree).map_err(io)?;
+        eitri::fs::remove_dir_all(&tree).map_err(io)?;
     }
     let root = tree.join("folder");
     let bytes = generate(b, &root)?;
     let mut runs: Vec<[f64; 4]> = Vec::new();
     for r in 0..reps {
         let state = tree.join(format!("state-{r}"));
-        std::fs::create_dir_all(&state).map_err(io)?;
+        eitri::fs::create_dir_all(&state).map_err(io)?;
         let one = saman::apart(b, "records-rep", rep(&root, &state))??;
         annall::cli_out(&format!(
             "rep {r}: cold {:.0} ms, again {:.0} ms, sync_all {:.0} ms, status {:.0} ms",
             one[0], one[1], one[2], one[3]
         ))?;
         runs.push(one);
-        std::fs::remove_dir_all(&state).map_err(io)?;
+        eitri::fs::remove_dir_all(&state).map_err(io)?;
     }
     let col = |i: usize| median(runs.iter().map(|r| r[i]).collect());
     let report = json!({
@@ -232,6 +232,6 @@ fn run(b: &saman::Blocking) -> villa::Result<()> {
         "reps": reps as f64,
     });
     put(b, Path::new(out), &report.to_string())?;
-    std::fs::remove_dir_all(&tree).map_err(io)?;
+    eitri::fs::remove_dir_all(&tree).map_err(io)?;
     Ok(())
 }

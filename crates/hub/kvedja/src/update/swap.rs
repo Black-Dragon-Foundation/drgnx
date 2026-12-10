@@ -57,7 +57,7 @@ impl Layout {
 
     /// The version folder the link LINK names (none: no link, or not a link into `versions/`).
     fn target_of(&self, link: &Path) -> Option<String> {
-        let to = std::fs::read_link(link).ok()?;
+        let to = eitri::fs::read_link(link).ok()?;
         to.file_name().map(|n| n.to_string_lossy().into_owned())
     }
 
@@ -72,7 +72,7 @@ impl Layout {
 
 /// The link NAME in the folder DIR made to hold TARGET, renamed over an old one.
 fn set_link(b: &saman::Blocking, dir: &Path, name: &str, target: &str) -> villa::Result<()> {
-    std::fs::create_dir_all(dir)
+    eitri::fs::create_dir_all(dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     let pinned = eitri::open_path(b, dir, eitri::Kind::Dir)?;
     eitri::symlink_beneath(

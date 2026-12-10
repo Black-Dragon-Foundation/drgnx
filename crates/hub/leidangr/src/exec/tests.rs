@@ -201,7 +201,7 @@ fn a_queue_that_does_not_open_leaves_the_runners_down_with_the_reason() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         // a folder where the file belongs: SQLite cannot open it
-        std::fs::create_dir(d.path().join("jobs.db")).unwrap();
+        eitri::fs::create_dir(d.path().join("jobs.db")).unwrap();
         let r = Arc::new(open(d.path()));
         assert!(!r.is_open(), "the queue did not open");
         let why = r.down().expect("the runners are down").to_string();
@@ -900,10 +900,10 @@ fn exec_runs_in_the_starters_sandbox() {
             "{} is not built (cargo test builds it with the package's tests)",
             hub.display()
         );
-        crate::idle::pin_exe_for_test(std::fs::canonicalize(&hub).unwrap());
+        crate::idle::pin_exe_for_test(eitri::fs::canonicalize(&hub).unwrap());
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let wt = d.path().join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all(&wt).unwrap();
         // the hub's dirs (state, runtime, tmp) are the tempdir's, never $HOME's; the session dir is made the way a
         // session start makes it. The `--ignored` lane runs one test at a time (`--test-threads 1`), so nothing reads
         // the environment meanwhile; the tests after this one in the same process read it again, so the guard puts the
@@ -1292,9 +1292,9 @@ fn a_session_job_outside_its_worktree_is_refused() {
             d.path().join("other"),
         );
         for p in [&inside, &outside] {
-            std::fs::create_dir_all(p).unwrap();
+            eitri::fs::create_dir_all(p).unwrap();
         }
-        std::os::unix::fs::symlink(&outside, wt.join("escape")).unwrap();
+        eitri::fs::symlink(&outside, wt.join("escape")).unwrap();
         let session = || Starter::Session("S1".into());
         let mut s = spec(session(), &outside, "true", Duration::from_secs(30));
         s.worktree = Some(wt.clone());
@@ -1556,7 +1556,7 @@ fn a_log_that_is_not_text_is_read_with_replacements() {
         let d = tempfile::tempdir().unwrap();
         let r = open(d.path());
         let dir = d.path().join("exec/xbytes");
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         eitri::fs::write_async(dir.join("log"), b"one\n\xff two\nthree\n")
             .await
             .unwrap();
@@ -1575,7 +1575,7 @@ fn the_end_of_a_log_is_its_last_bytes() {
         let d = tempfile::tempdir().unwrap();
         let r = open(d.path());
         let dir = d.path().join("exec/xtail");
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         eitri::fs::write_async(dir.join("log"), "one\ntwo\nthree\nh\u{e9}llo\n")
             .await
             .unwrap();
@@ -1670,7 +1670,7 @@ fn net_hooks_on(b: &saman::Blocking, d: &Path, info: &str) -> Hooks {
     ferja::frame::encode(&ferja::frame::Frame::ready(net::LISTEN), &mut ready);
     hlaup::write(b, &d.join("ready"), ready).unwrap();
     let px = d.join("px");
-    std::fs::create_dir_all(&px).unwrap();
+    eitri::fs::create_dir_all(&px).unwrap();
     for arch in ["amd64", "arm64"] {
         hlaup::write(b, &ferja::image::binary_for(&px, arch), b"px").unwrap();
     }
@@ -1927,7 +1927,7 @@ fn left_starting(
     keys: &[&str],
 ) -> crate::runners::queue::TestQueue {
     let exec = root.join("exec");
-    std::fs::create_dir_all(exec.join(id)).unwrap();
+    eitri::fs::create_dir_all(exec.join(id)).unwrap();
     let (q, _links) = Queue::for_test(QueueCfg {
         hub_id: "hub".into(),
         exec_root: exec.clone(),
@@ -2431,7 +2431,7 @@ fn repo_with_a_commit_on(b: &saman::Blocking, dir: &Path) -> String {
         );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     };
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(dir).unwrap();
     git(&["init", "-q"]);
     eitri::fs::write(b, dir.join("a.txt"), "a\n").unwrap();
     git(&["add", "a.txt"]);
@@ -2709,7 +2709,7 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
                 .map(str::to_string)
         })
         .await;
-        assert_eq!(std::fs::read(dir.join("drgnx-key")).unwrap(), b"key");
+        assert_eq!(eitri::fs::read(dir.join("drgnx-key")).unwrap(), b"key");
         assert!(sidecar.ends_with("--keys drgnx-key"), "{sidecar}");
         let name = container::name_of(&id).unwrap();
         let job = skuld::wait_until_async("the job's run", 30, || async {
@@ -2816,7 +2816,7 @@ fn an_ended_job_is_busy_in_its_tree_until_its_end_is_taken() {
         let r = open(d.path());
         r.settling();
         let tree = d.path().join("tree");
-        std::fs::create_dir_all(tree.join("sub")).unwrap();
+        eitri::fs::create_dir_all(tree.join("sub")).unwrap();
         let id = run_to_done(&r, &tree.join("sub"), "exit 1").await;
         assert!(
             r.busy_in_tree(&tree).await,
@@ -2846,8 +2846,8 @@ fn a_tree_named_through_a_link_is_busy_with_its_jobs() {
         let d = tempfile::tempdir().unwrap();
         let r = open(d.path());
         r.settling();
-        std::fs::create_dir_all(d.path().join("real/tree")).unwrap();
-        std::os::unix::fs::symlink(d.path().join("real"), d.path().join("link")).unwrap();
+        eitri::fs::create_dir_all(d.path().join("real/tree")).unwrap();
+        eitri::fs::symlink(d.path().join("real"), d.path().join("link")).unwrap();
         let id = run_to_done(&r, &d.path().join("link/tree"), "exit 1").await;
         assert!(
             r.busy_in_tree(&d.path().join("link/tree")).await,

@@ -81,9 +81,9 @@ fn the_host_starts_under_its_layer() {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = std::fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(dir.path()).unwrap();
         for d in ["home", "wt", "run", "t"] {
-            std::fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b.join(d)).unwrap();
         }
         let s = |rel: &str| b.join(rel).to_str().unwrap().to_owned();
         let env = Env::new(
@@ -236,9 +236,9 @@ fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
         .prefix("glp-")
         .tempdir_in("/tmp")
         .unwrap();
-    let b = std::fs::canonicalize(dir.path()).unwrap();
+    let b = eitri::fs::canonicalize(dir.path()).unwrap();
     for d in ["home", "wt", "run", "t"] {
-        std::fs::create_dir_all(b.join(d)).unwrap();
+        eitri::fs::create_dir_all(b.join(d)).unwrap();
     }
     let s = |rel: &str| b.join(rel).to_str().unwrap().to_owned();
     let env = Env::new(
@@ -272,7 +272,7 @@ fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
             "build gleipnir-probe first: {}",
             built.display()
         );
-        std::fs::create_dir_all(b.join("bin")).unwrap();
+        eitri::fs::create_dir_all(b.join("bin")).unwrap();
         hlaup::copy(b2, &built, &b.join("bin/gleipnir-probe")).unwrap();
         read.push(b.join("bin"));
     }
@@ -315,7 +315,7 @@ fn chromiums_under(b: &saman::Blocking, pid: i32) -> Vec<i32> {
 fn procs_under(b: &saman::Blocking, pid: i32, name: &str) -> Vec<i32> {
     let mut parent = std::collections::HashMap::new();
     let mut named = Vec::new();
-    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+    for e in eitri::fs::read_dir("/proc").unwrap().flatten() {
         let Some(p) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
             continue;
         };
@@ -334,7 +334,7 @@ fn procs_under(b: &saman::Blocking, pid: i32, name: &str) -> Vec<i32> {
             .and_then(|(_, rest)| rest.split_whitespace().next())
             == Some("Z");
         if !zombie
-            && std::fs::read(format!("/proc/{p}/cmdline"))
+            && eitri::fs::read(format!("/proc/{p}/cmdline"))
                 .is_ok_and(|c| String::from_utf8_lossy(&c).contains(name))
         {
             named.push(p);
@@ -413,7 +413,7 @@ fn a_hub_restart_leaves_no_chromium() {
                 });
                 // the agent is not the browser's: it runs on until its session ends
                 assert!(
-                    std::fs::metadata(format!("/proc/{pid}")).is_ok(),
+                    eitri::fs::metadata(format!("/proc/{pid}")).is_ok(),
                     "the sandbox ended with the browser"
                 );
                 // SAFETY: the sandbox's own process group, which draugr made.
@@ -508,11 +508,11 @@ fn the_check_takes_a_screenshot() {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = std::fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(dir.path()).unwrap();
         for d in ["home", "run", "t"] {
-            std::fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b.join(d)).unwrap();
         }
-        std::fs::set_permissions(b.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions(b.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
         let env = Env::new(
             &[
                 (stig::HOME_VAR, b.join("home").to_str().unwrap()),

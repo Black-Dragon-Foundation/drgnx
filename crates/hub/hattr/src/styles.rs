@@ -95,7 +95,7 @@ pub fn user_dir() -> PathBuf {
 /// The names of the styles that exist with the user's folder DIR: the shipped ones, then the user's, sorted, each once.
 pub fn names_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = BUILTIN.iter().map(|(n, _)| (*n).to_string()).collect();
-    if let Ok(entries) = std::fs::read_dir(dir) {
+    if let Ok(entries) = eitri::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let file = entry.file_name();
             let Some(stem) = file.to_str().and_then(|f| f.strip_suffix(".md")) else {

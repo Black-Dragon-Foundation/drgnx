@@ -73,7 +73,7 @@ impl Import {
 
     /// The bytes here: the offset the next chunk must have.
     pub fn have(&self) -> u64 {
-        std::fs::metadata(&self.file).map_or(0, |m| m.len())
+        eitri::fs::metadata(&self.file).map_or(0, |m| m.len())
     }
 
     /// Adds BYTES at OFFSET (refused unless OFFSET is [`Import::have`]). Returns the bytes here after.
@@ -92,7 +92,7 @@ impl Import {
             )));
         }
         let dir = self.store.dir();
-        std::fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+        eitri::fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
         let mut f = eitri::open_append(b, &self.file, Some(0o600))
             .map_err(|e| villa::Error::io(format!("{}: {e}", self.file.display())))?;
         std::io::Write::write_all(&mut f, bytes).map_err(|e| io_err(&self.file, e))?;
@@ -115,7 +115,7 @@ impl Import {
 
     /// The stream file is removed (the copy ended, well or not).
     fn drop_stream(&self) {
-        if let Err(e) = std::fs::remove_file(&self.file)
+        if let Err(e) = eitri::fs::remove_file(&self.file)
             && e.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(file = %self.file.display(), error = %e, "an import's stream stays");
@@ -149,7 +149,7 @@ impl Import {
             Begun::Present(at) => return Ok(at),
             Begun::Part(p) => p,
         };
-        let f = std::fs::File::open(&self.file).map_err(|e| io_err(&self.file, e))?;
+        let f = eitri::fs::open(&self.file).map_err(|e| io_err(&self.file, e))?;
         let mut a = tar::Archive::new(f);
         a.set_preserve_permissions(true);
         a.set_preserve_mtime(false);
@@ -244,9 +244,9 @@ mod tests {
             ("z", "zz", 0o600),
         ] {
             let p = part.path().join(path);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
             eitri::replace_file(b, &p, text.as_bytes()).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
         }
         let done = part.commit(b, &mut reg, 10).unwrap();
         let digest = content_digest(&done).unwrap();
@@ -285,12 +285,12 @@ mod tests {
                 Some(there.clone())
             );
             assert_eq!(content_digest(&there).unwrap(), digest);
-            let mode = fs::metadata(there.join("bin/tool"))
+            let mode = eitri::fs::metadata(there.join("bin/tool"))
                 .unwrap()
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o111, 0o111, "{mode:o}");
-            assert_eq!(fs::read(there.join("share/a.txt")).unwrap(), b"a");
+            assert_eq!(eitri::fs::read(there.join("share/a.txt")).unwrap(), b"a");
             assert!(reg.get(&item_id(Variant::Gate, "p", &k)).is_some());
         })
         .unwrap();
@@ -323,7 +323,7 @@ mod tests {
             );
             assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
             assert!(reg.get(&item_id(Variant::Gate, "p", &k)).is_none());
-            let left: Vec<_> = fs::read_dir(store.dir())
+            let left: Vec<_> = eitri::fs::read_dir(store.dir())
                 .map(|d| d.flatten().map(|e| e.file_name()).collect())
                 .unwrap_or_default();
             assert!(left.is_empty(), "{left:?}");

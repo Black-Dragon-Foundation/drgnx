@@ -328,7 +328,7 @@ mod tests {
     /// a thread of its own ([`crate::blocking`]).
     fn repo(dir: &Path, name: &str, seed: &str, origin: Option<&str>) -> PathBuf {
         let r = dir.join(name);
-        std::fs::create_dir_all(&r).unwrap();
+        eitri::fs::create_dir_all(&r).unwrap();
         let (at, seed, origin) = (r.clone(), seed.to_string(), origin.map(str::to_string));
         crate::blocking(move |b| {
             git_on(b, &at, &["init", "-q"]);
@@ -477,7 +477,7 @@ mod tests {
             assert_eq!(id(&p.resolve(&r).await), added.id);
             assert_eq!(id(&p.resolve(&w).await), added.id);
             // a folder inside a worktree is the worktree's
-            std::fs::create_dir_all(w.join("sub")).unwrap();
+            eitri::fs::create_dir_all(w.join("sub")).unwrap();
             assert_eq!(id(&p.resolve(&w.join("sub")).await), added.id);
         });
     }
@@ -588,7 +588,7 @@ mod tests {
             silent.store(false, Ordering::SeqCst);
             // a folder that is no repository is a tree in no project
             let plain = t.path().join("plain");
-            std::fs::create_dir_all(&plain).unwrap();
+            eitri::fs::create_dir_all(&plain).unwrap();
             assert_eq!(p.resolve(&plain).await, Resolved::NotRegistered);
         });
     }
@@ -602,7 +602,7 @@ mod tests {
             let r = repo(t.path(), "r", "a", Some("o"));
             let added = p.add(&r, None).await.unwrap();
             assert_eq!(id(&p.resolve(&r).await), added.id);
-            std::fs::remove_dir_all(&r).unwrap();
+            eitri::fs::remove_dir_all(&r).unwrap();
             let again = repo(t.path(), "r", "b", Some("o"));
             assert_eq!(p.resolve(&again).await, Resolved::NotRegistered);
         });

@@ -76,14 +76,14 @@ impl Default for Blocks {
 
 /// DIR, made shared and sticky when missing: every account may add a lock file and none may delete another's (or a
 /// held lock could be deleted and its name locked again). An existing one that is not a sticky directory is refused.
-fn lock_dir(dir: &Path) -> villa::Result<()> {
-    match std::fs::create_dir(dir) {
-        Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777))
+fn lock_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
+    match eitri::fs::create_dir(b, dir) {
+        Ok(()) => eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o1777))
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(villa::Error::io(format!("{}: {e}", dir.display()))),
     }
-    let m = std::fs::symlink_metadata(dir)
+    let m = eitri::fs::symlink_metadata(b, dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     if !m.is_dir() || m.permissions().mode() & 0o1000 == 0 {
         return Err(villa::Error::io(format!(
@@ -148,7 +148,7 @@ impl Blocks {
 
     /// The first block no session holds whose ports are all free; an error naming the range when there is none.
     pub fn claim(&self, b: &saman::Blocking) -> villa::Result<Block> {
-        lock_dir(&self.dir).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        lock_dir(b, &self.dir).map_err(|e| villa::Error::invalid(e.to_string()))?;
         let mut taken = saman::lock(&self.taken);
         let mut first = self.range.start;
         while first.saturating_add(self.len) <= self.range.end {
@@ -364,16 +364,17 @@ fn listener_pids(b: &saman::Blocking, port: u16) -> villa::Result<Vec<Option<i32
         return Ok(vec![]);
     }
     let mut found: Vec<Option<i32>> = vec![None; inodes.len()];
-    let procs = std::fs::read_dir("/proc").map_err(|e| villa::Error::io(format!("/proc: {e}")))?;
+    let procs =
+        eitri::fs::read_dir(b, "/proc").map_err(|e| villa::Error::io(format!("/proc: {e}")))?;
     for p in procs.flatten() {
         let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
             continue;
         };
-        let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else {
+        let Ok(fds) = eitri::fs::read_dir(b, p.path().join("fd")) else {
             continue;
         };
         for fd in fds.flatten() {
-            if let Ok(l) = std::fs::read_link(fd.path())
+            if let Ok(l) = eitri::fs::read_link(b, fd.path())
                 && let Some(i) = inodes.iter().position(|s| l.as_os_str() == s.as_str())
             {
                 found[i] = Some(pid);

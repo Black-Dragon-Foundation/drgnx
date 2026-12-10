@@ -561,7 +561,7 @@ pub fn load_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Row>> {
         }
     }
     for (d, p) in dirs {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&d)
+        let mut files: Vec<PathBuf> = eitri::fs::read_dir(&d)
             .map_err(|e| villa::Error::invalid(format!("{}: {e}", d.display())))?
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|f| f.extension().is_some_and(|x| x == "jsonl"))

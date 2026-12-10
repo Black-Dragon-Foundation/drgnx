@@ -296,7 +296,7 @@ pub fn serve(b2: &saman::Blocking, cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) 
             .recursive(true)
             .mode(0o700)
             .create(&d)
-            .and_then(|()| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)));
+            .and_then(|()| eitri::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)));
         if let Err(e) = made {
             return fail(format!("{}: {e}", d.display()));
         }
@@ -351,7 +351,7 @@ pub fn serve(b2: &saman::Blocking, cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) 
     );
     let mut browser: Option<Browser> = None;
     let code = loop {
-        let frames = match from_hub.recv() {
+        let frames = match saman::recv(&from_hub) {
             Ok(FromHub::Frames(f)) => f,
             Ok(FromHub::End(code)) => break code,
             Err(_) => break EXIT_OK,
@@ -692,7 +692,7 @@ impl Browser {
                         annall::done(g.write_all(&held.to_ne_bytes()), "host");
                     }
                 });
-                annall::done(drained.recv_timeout(DRAIN), "host");
+                annall::done(saman::recv_timeout(&drained, DRAIN), "host");
                 live.store(false, Ordering::Release);
                 annall::err_line(&format!(
                     "ratatoskr browser-host: the browser exited (code {code:?}, signal {signal:?})"
@@ -747,9 +747,12 @@ impl Browser {
         ));
         self.signal(libc::SIGTERM);
         drop(self.to_chrome.take());
-        if let Err(RecvTimeoutError::Timeout) = self.done.recv_timeout(self.grace) {
+        if let Err(RecvTimeoutError::Timeout) = saman::recv_timeout(&self.done, self.grace) {
             self.signal(libc::SIGKILL);
-            annall::done(self.done.recv_timeout(Duration::from_secs(5)), "host");
+            annall::done(
+                saman::recv_timeout(&self.done, Duration::from_secs(5)),
+                "host",
+            );
         }
     }
 
@@ -1154,7 +1157,7 @@ mod tests {
             skuld::wait_until("the host's exit", within.as_secs().max(1), || {
                 h.is_finished().then_some(())
             });
-            h.join().unwrap()
+            saman::join(h).unwrap()
         }
     }
 
@@ -1178,7 +1181,7 @@ mod tests {
     fn group_gone(b: &saman::Blocking, pid: libc::pid_t) -> bool {
         let pgrp = pid.to_string();
         skuld::wait_until("no live process in the group", 2, || {
-            let alive = std::fs::read_dir("/proc")
+            let alive = eitri::fs::read_dir("/proc")
                 .unwrap()
                 .filter_map(Result::ok)
                 .any(|e| {
@@ -1203,7 +1206,7 @@ mod tests {
             fx.ready.read_to_string(&mut line).unwrap();
             assert_eq!(line, "ready\n", "ready, then the pipe closed");
             for sub in ["profile", "downloads"] {
-                let m = std::fs::metadata(fx.bdir().join(sub)).unwrap();
+                let m = eitri::fs::metadata(fx.bdir().join(sub)).unwrap();
                 assert!(m.is_dir());
                 assert_eq!(m.permissions().mode() & 0o777, 0o700, "{sub}");
             }
@@ -1216,7 +1219,7 @@ mod tests {
             assert_eq!(e["line"], "fake-chromium: up");
             let tail = eitri::fs::read_to_string(b2, fx.bdir().join(STDERR_TAIL_FILE)).unwrap();
             assert!(tail.contains("fake-chromium: up"), "{tail:?}");
-            let argv = std::fs::read(fx.bdir().join("argv")).unwrap();
+            let argv = eitri::fs::read(fx.bdir().join("argv")).unwrap();
             let argv: Vec<String> = argv
                 .split(|&b| b == 0)
                 .filter(|a| !a.is_empty())
@@ -1274,7 +1277,7 @@ mod tests {
             struct Release(PathBuf);
             impl Drop for Release {
                 fn drop(&mut self) {
-                    annall::done(std::fs::remove_file(&self.0), "std::fs::remove_file");
+                    annall::done(eitri::fs::remove_file(&self.0), "std::fs::remove_file");
                 }
             }
             let release = Release(hold);
@@ -1486,7 +1489,7 @@ mod tests {
             drop(fx.hub);
             let h = fx.host.take().unwrap();
             skuld::wait_until("the host's exit", 20, || h.is_finished().then_some(()));
-            assert_eq!(h.join().unwrap(), EXIT_OK);
+            assert_eq!(saman::join(h).unwrap(), EXIT_OK);
             assert!(group_gone(b, pid), "no browser process is left");
         })
         .unwrap();
@@ -1517,7 +1520,7 @@ mod tests {
         fx.start();
         fx.cdp(r#"{"id":1,"method":"Browser.getVersion"}"#);
         fx.reply(1);
-        let raw = std::fs::read(fx.bdir().join("environ")).unwrap();
+        let raw = eitri::fs::read(fx.bdir().join("environ")).unwrap();
         let mut env: Vec<String> = raw
             .split(|&b| b == 0)
             .filter(|a| !a.is_empty())

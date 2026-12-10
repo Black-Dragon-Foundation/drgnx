@@ -26,7 +26,7 @@ impl Home {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let state = tmp.path().join("state");
-        std::fs::create_dir_all(&home).unwrap();
+        eitri::fs::create_dir_all(&home).unwrap();
         let history = History::default();
         // the env overrides as the user may set them: Codex's home moved, Claude's and Gemini's where they default
         let codex = home.join("codex-home");
@@ -46,7 +46,7 @@ impl Home {
 
     fn write(&self, b: &saman::Blocking, rel: &str, text: &str) -> PathBuf {
         let p = self.home.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(b, &p, text).unwrap();
         p
     }
@@ -140,7 +140,7 @@ fn the_index_is_the_users_alone() {
         let h = Home::new();
         h.claude(b, "5f0c", "count the apples");
         h.history.scan(b).unwrap();
-        let mode = std::fs::metadata(h.state.join(DB))
+        let mode = eitri::fs::metadata(h.state.join(DB))
             .unwrap()
             .permissions()
             .mode();
@@ -156,9 +156,9 @@ fn a_scan_changes_no_byte_and_no_time_of_the_files() {
         let a = h.claude(b2, "5f0c", "count the apples");
         let b = h.write(b2, ".gemini/tmp/ab12/chats/session-x.jsonl", &gemini_text());
         let look = |p: &Path| {
-            let m = std::fs::metadata(p).unwrap();
+            let m = eitri::fs::metadata(p).unwrap();
             (
-                std::fs::read(p).unwrap(),
+                eitri::fs::read(p).unwrap(),
                 mtime_of(&m),
                 m.permissions().mode(),
             )
@@ -191,7 +191,7 @@ fn an_append_is_read_on_from_its_offset_and_found() {
     // read on, not again: the reader kept its place at the file's end
     let i = lock(&h.history.state);
     let (_, rd) = i.readers.iter().find(|(q, _)| *q == p).unwrap();
-    assert_eq!(rd.offset(), std::fs::metadata(&p).unwrap().len());
+    assert_eq!(rd.offset(), eitri::fs::metadata(&p).unwrap().len());
 }).unwrap();
 }
 
@@ -216,7 +216,7 @@ fn a_shrunk_file_is_read_again_and_a_deleted_one_goes() {
             .all(|x| x.session.id != "5f0c")
     );
     assert_eq!(h.history.search(b, "rake").unwrap().len(), 1);
-    std::fs::remove_file(&p).unwrap();
+    eitri::fs::remove_file(&p).unwrap();
     h.history.scan(b).unwrap();
     assert_eq!(h.list().len(), 1);
     assert!(h.history.search(b, "rake").unwrap().is_empty());
@@ -243,7 +243,7 @@ fn search_finds_every_word_and_the_index_holds_no_key() {
         h.history.search(b, "\"unbalanced").unwrap();
         // the key never reached the index: not as text, not in the file
         assert!(ids("Zk3Qw9Lm2Xv8Rt5Yp7Hn4Bd6Fg1Jc0Ua").is_empty());
-        let raw = std::fs::read(h.state.join(DB)).unwrap();
+        let raw = eitri::fs::read(h.state.join(DB)).unwrap();
         assert!(!raw.windows(10).any(|w| w == b"Zk3Qw9Lm2X"));
     })
     .unwrap();
@@ -261,7 +261,7 @@ fn a_grant_is_one_regular_file_under_its_root() {
         );
         // a link to it, a folder, a file outside the root
         let link = p.with_file_name("link.jsonl");
-        std::os::unix::fs::symlink(&p, &link).unwrap();
+        eitri::fs::symlink(&p, &link).unwrap();
         assert!(checked_file(b, &root, &link).is_err());
         assert!(checked_file(b, &root, p.parent().unwrap()).is_err());
         let out = h.write(b, "elsewhere/x.jsonl", "{}\n");
@@ -283,7 +283,7 @@ fn a_link_above_the_root_is_the_machines_and_one_below_it_is_refused() {
         let h = Home::new();
         let p = h.claude(b, "5f0c", "count the apples");
         let linked = h.home.with_file_name("linked-home");
-        std::os::unix::fs::symlink(&h.home, &linked).unwrap();
+        eitri::fs::symlink(&h.home, &linked).unwrap();
         let via_link = linked.join(p.strip_prefix(&h.home).unwrap());
         let real = p.canonicalize().unwrap();
         assert_eq!(
@@ -297,8 +297,7 @@ fn a_link_above_the_root_is_the_machines_and_one_below_it_is_refused() {
         assert_eq!(checked_file(b, &linked.join(".claude"), &p), Ok(real));
         // a folder below the root that is a link to another folder of the root
         let root = h.home.join(".claude");
-        std::os::unix::fs::symlink(p.parent().unwrap(), root.join("projects/-w-elsewhere"))
-            .unwrap();
+        eitri::fs::symlink(p.parent().unwrap(), root.join("projects/-w-elsewhere")).unwrap();
         assert!(checked_file(b, &root, &root.join("projects/-w-elsewhere/5f0c.jsonl")).is_err());
     })
     .unwrap();
@@ -371,19 +370,19 @@ fn an_unchanged_scan_opens_no_file_and_writes_nothing() {
         assert_eq!(reads, 2);
         let db = h.state.join(DB);
         // the index's mtime moved into the past, so a write would show without waiting for a clock tick
-        let past = std::fs::metadata(&db).unwrap().modified().unwrap()
+        let past = eitri::fs::metadata(&db).unwrap().modified().unwrap()
             - std::time::Duration::from_secs(3600);
         eitri::open_existing(b, &db)
             .map_err(std::io::Error::from)
             .unwrap()
             .set_modified(past)
             .unwrap();
-        let before = std::fs::metadata(&db).unwrap().modified().unwrap();
+        let before = eitri::fs::metadata(&db).unwrap().modified().unwrap();
         let (n, changed) = h.history.scan_changed(b).unwrap();
         assert_eq!((n, changed), (2, false), "nothing changed");
         assert_eq!(h.history.reads(), reads, "no file was opened");
         assert_eq!(
-            std::fs::metadata(&db).unwrap().modified().unwrap(),
+            eitri::fs::metadata(&db).unwrap().modified().unwrap(),
             before,
             "the index was not written"
         );
@@ -396,7 +395,7 @@ fn an_unchanged_scan_opens_no_file_and_writes_nothing() {
         assert!(h.history.scan_changed(b).unwrap().1);
         assert_eq!(h.history.reads(), reads + 1);
         // a file gone is dropped and reported
-        std::fs::remove_file(&p).unwrap();
+        eitri::fs::remove_file(&p).unwrap();
         assert_eq!(h.history.scan_changed(b).unwrap(), (1, true));
     })
     .unwrap();
@@ -410,7 +409,7 @@ fn a_session_older_than_the_cap_is_neither_listed_nor_searchable() {
         let fresh = h.claude(b, "new1", "count the quinces");
         let back = |p: &Path, days: u64| {
             // from the file's own mtime (just made), so no clock is read
-            let t = std::fs::metadata(p).unwrap().modified().unwrap()
+            let t = eitri::fs::metadata(p).unwrap().modified().unwrap()
                 - std::time::Duration::from_secs(days * 86_400);
             eitri::open_existing(b, p)
                 .map_err(std::io::Error::from)
@@ -522,7 +521,7 @@ fn a_touched_scan_reads_only_the_folders_the_os_named_and_a_full_scan_reads_all(
         assert!(h.history.scan_changed(b).unwrap().1);
         assert_eq!(h.history.reads(), reads + 2);
         // a file taken away is seen when its folder is named
-        std::fs::remove_file(&pb).unwrap();
+        eitri::fs::remove_file(&pb).unwrap();
         assert_eq!(h.history.scan_touched(b, &[pb]).unwrap(), (1, true));
     })
     .unwrap();
@@ -554,7 +553,7 @@ fn a_held_scan_does_not_stop_the_calls_of_the_handlers() {
                 })
                 .unwrap();
             });
-            let got = answered.recv_timeout(std::time::Duration::from_secs(10));
+            let got = saman::recv_timeout(&answered, std::time::Duration::from_secs(10));
             // released first, so that a call that waited ends and the scope can join it
             drop(held);
             assert_eq!(

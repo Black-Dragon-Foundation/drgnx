@@ -140,7 +140,7 @@ fn the_ui_thread_never_waits_on_the_raster() {
             .unwrap();
         }
         drop(done);
-        watchdog.join().unwrap();
+        saman::join(watchdog).unwrap();
         assert!(
             !opened.load(Ordering::SeqCst),
             "a UI step waited on the raster"

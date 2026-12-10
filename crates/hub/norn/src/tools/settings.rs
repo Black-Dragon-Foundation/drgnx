@@ -667,7 +667,7 @@ mod tests {
             let hub = Arc::new(hub);
             let coord = Arc::new(Coord::new(db.clone(), hub.clone()).with_graph(graph));
             let home = dir.path().join("alpha");
-            std::fs::create_dir_all(&home).unwrap();
+            eitri::fs::create_dir_all(&home).unwrap();
             let sha = format!("{:040x}", 0xa1fa_u128);
             saman::lock(coord.projects()).insert(
                 home.clone(),

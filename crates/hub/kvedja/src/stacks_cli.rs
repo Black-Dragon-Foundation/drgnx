@@ -22,7 +22,7 @@ pub const WAIT: Duration = Duration::from_secs(15);
 
 /// The dumps in DIR now, by name.
 fn dumps_in(dir: &Path) -> BTreeSet<PathBuf> {
-    std::fs::read_dir(dir)
+    eitri::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)

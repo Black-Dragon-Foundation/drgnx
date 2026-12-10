@@ -113,7 +113,7 @@ fn seal_verifies_and_a_flipped_byte_fails() {
         take(b, &mut st, s, &evs[3..]);
         st.verify(b, s).expect("two good seals verify");
         let path = seg_path(d.path(), s);
-        let mut bytes = std::fs::read(&path).expect("the segment");
+        let mut bytes = eitri::fs::read(&path).expect("the segment");
         let at = bytes.len() / 2;
         bytes[at] ^= 0x01;
         eitri::fs::write(b, &path, &bytes).expect("a flipped byte");

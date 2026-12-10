@@ -203,14 +203,15 @@ pub fn fetched(
     env: &runstav::paths::Env,
 ) -> Vec<hrafn::chunk::worker::Fetched> {
     use hrafn::chunk::worker::{Fetched, Init};
-    let Ok(active) = std::fs::read(runstav::paths::state_dir(env).join("packs/active.eld")) else {
+    let Ok(active) = eitri::fs::read(runstav::paths::state_dir(env).join("packs/active.eld"))
+    else {
         return Vec::new();
     };
     let Ok(packs) = skald::registry::active_from(&active) else {
         return Vec::new();
     };
     let grammars = runstav::paths::data_dir(env).join("grammars");
-    let locked = std::fs::read(runstav::paths::config_dir(env).join("drgnx.lock.eld"))
+    let locked = eitri::fs::read(runstav::paths::config_dir(env).join("drgnx.lock.eld"))
         .ok()
         .and_then(|b| skald::registry::from_lock(&b, &grammars).ok())
         .unwrap_or_default();
@@ -219,7 +220,7 @@ pub fn fetched(
         if skald::builtin::get(&p.name).is_some() {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&p.manifest) else {
+        let Ok(bytes) = eitri::fs::read(&p.manifest) else {
             continue;
         };
         let Ok(m) = skald::read(&bytes) else { continue };
@@ -397,7 +398,7 @@ pub mod fixture {
         let grammars =
             PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
         let loaded = skald::registry::Grammars::load_lock(&lock, &grammars).unwrap();
-        let entry = skald::registry::from_lock(&std::fs::read(lock).unwrap(), &grammars)
+        let entry = skald::registry::from_lock(&eitri::fs::read(lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
             .find(|e| e.name == "c-sharp")

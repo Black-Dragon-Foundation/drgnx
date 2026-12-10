@@ -163,8 +163,8 @@ pub fn true_name(p: &Path) -> Option<PathBuf> {
             Component::Normal(name) => {
                 out.push(name);
                 if !missing {
-                    match std::fs::symlink_metadata(&out) {
-                        Ok(_) => out = std::fs::canonicalize(&out).ok()?,
+                    match eitri::fs::symlink_metadata(&out) {
+                        Ok(_) => out = eitri::fs::canonicalize(&out).ok()?,
                         Err(_) => missing = true,
                     }
                 }
@@ -277,7 +277,7 @@ pub fn to_draugr(inv: Invocation) -> draugr::Spec {
 pub fn mac_context(b: &saman::Blocking) -> gleipnir::sbpl::MacContext {
     let developer_dir = draugr::git::developer_dir(b)
         .ok()
-        .and_then(|d| std::fs::canonicalize(d).ok());
+        .and_then(|d| eitri::fs::canonicalize(b, d).ok());
     gleipnir::sbpl::MacContext {
         developer_dir,
         ..Default::default()
@@ -641,7 +641,7 @@ mod run {
         )?)
         .write_all(b"opened\n")?;
         let mut line = String::new();
-        io::BufReader::new(std::fs::File::open(fifo)?).read_line(&mut line)?;
+        io::BufReader::new(eitri::fs::open(fifo)?).read_line(&mut line)?;
         Ok(())
     }
 }
@@ -697,7 +697,7 @@ fn pin_protected(
             let made = if is_file {
                 eitri::fs::write(b, &p, b"")
             } else {
-                std::fs::create_dir(&p)
+                eitri::fs::create_dir(&p)
             };
             made.map_err(|e| Refusal {
                 rule: Rule::Setup,
@@ -725,7 +725,7 @@ pub fn remove_stubs(b: &saman::Blocking, scratch: &Path, worktree: &Path) {
         return;
     };
     remove_listed(b, text.lines(), worktree);
-    annall::done(std::fs::remove_file(list), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(list), "std::fs::remove_file");
 }
 
 /// How many stubs SCRATCH's list names now: a one-shot run in the session's tree (a commit) takes this mark before its
@@ -750,7 +750,7 @@ pub fn remove_stubs_since(b: &saman::Blocking, scratch: &Path, worktree: &Path, 
     let kept: String = lines[..mark].iter().map(|l| format!("{l}\n")).collect();
     annall::done(
         if kept.is_empty() {
-            std::fs::remove_file(&list)
+            eitri::fs::remove_file(&list)
         } else {
             eitri::fs::write(b, &list, kept)
         },
@@ -791,13 +791,13 @@ pub fn remove_made(b: &saman::Blocking, list: &Path) {
     if let Some(worktree) = lines.next() {
         remove_listed(b, lines, Path::new(worktree));
     }
-    annall::done(std::fs::remove_file(list), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(list), "std::fs::remove_file");
 }
 
 /// The stubs LINES name in WORKTREE removed, when still empty and not in the git index.
 fn remove_listed<'a>(b: &saman::Blocking, lines: impl Iterator<Item = &'a str>, worktree: &Path) {
     let index = git_dirs(b, worktree)
-        .and_then(|g| std::fs::read(g.gitdir.join("index")).ok())
+        .and_then(|g| eitri::fs::read(g.gitdir.join("index")).ok())
         .unwrap_or_default();
     for line in lines {
         let p = Path::new(line);
@@ -816,9 +816,9 @@ fn remove_listed<'a>(b: &saman::Blocking, lines: impl Iterator<Item = &'a str>, 
         }
         annall::done(
             if m.is_file() && m.len() == 0 {
-                std::fs::remove_file(p)
+                eitri::fs::remove_file(p)
             } else if m.is_dir() {
-                std::fs::remove_dir(p)
+                eitri::fs::remove_dir(p)
             } else {
                 Ok(())
             },
@@ -841,7 +841,7 @@ pub fn git_dirs(b: &saman::Blocking, worktree: &Path) -> Option<GitDirs> {
     let dot = worktree.join(".git");
     let meta = dot.symlink_metadata().ok()?;
     if meta.is_dir() {
-        let d = std::fs::canonicalize(&dot).ok()?;
+        let d = eitri::fs::canonicalize(&dot).ok()?;
         return Some(GitDirs {
             gitdir: d.clone(),
             common: d,
@@ -849,9 +849,9 @@ pub fn git_dirs(b: &saman::Blocking, worktree: &Path) -> Option<GitDirs> {
     }
     let text = eitri::fs::read_to_string(b, &dot).ok()?;
     let path = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-    let gitdir = std::fs::canonicalize(worktree.join(path)).ok()?;
+    let gitdir = eitri::fs::canonicalize(worktree.join(path)).ok()?;
     let common = match eitri::fs::read_to_string(b, gitdir.join("commondir")) {
-        Ok(c) => std::fs::canonicalize(gitdir.join(c.trim())).ok()?,
+        Ok(c) => eitri::fs::canonicalize(gitdir.join(c.trim())).ok()?,
         Err(_) => gitdir.clone(),
     };
     Some(GitDirs { gitdir, common })
@@ -864,7 +864,7 @@ pub fn git_dirs(b: &saman::Blocking, worktree: &Path) -> Option<GitDirs> {
 /// of a linked worktree is the user's repository and is not given to a sandboxed agent at all (it could rewrite
 /// the user's branches), so nothing there is pinned or opened.  Every pin exists (a missing `hooks` folder is made).
 pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
-    let (Some(g), Ok(real)) = (git_dirs(b, worktree), std::fs::canonicalize(worktree)) else {
+    let (Some(g), Ok(real)) = (git_dirs(b, worktree), eitri::fs::canonicalize(worktree)) else {
         return vec![];
     };
     if !g.gitdir.starts_with(&real) || !g.common.starts_with(&real) {
@@ -879,7 +879,7 @@ pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
     // a repository always has a hooks folder; make it if it is gone, so a hook cannot be added later
     let hooks = g.common.join("hooks");
     if !hooks.exists() {
-        annall::done(std::fs::create_dir(&hooks), "std::fs::create_dir");
+        annall::done(eitri::fs::create_dir(&hooks), "std::fs::create_dir");
     }
     for dir in [&g.common, &g.gitdir] {
         for n in ["hooks", "config", "config.worktree"] {
@@ -890,7 +890,7 @@ pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
     for kind in ["worktrees", "modules"] {
         let mut todo = vec![(g.common.join(kind), 0usize)];
         while let Some((dir, depth)) = todo.pop() {
-            let Ok(rd) = std::fs::read_dir(&dir) else {
+            let Ok(rd) = eitri::fs::read_dir(&dir) else {
                 continue;
             };
             for e in rd.flatten() {
@@ -1089,7 +1089,7 @@ pub fn toolchain(
         (Some(dir), Some(name)) => dir.join(name),
         _ => return Err(refused(&hit, "its folder cannot be named")),
     };
-    let real = std::fs::canonicalize(&program).map_err(|e| refused(&program, &e.to_string()))?;
+    let real = eitri::fs::canonicalize(&program).map_err(|e| refused(&program, &e.to_string()))?;
     let mut dirs = path_dirs;
     if let Some(dir) = program.parent().filter(|d| !dirs.iter().any(|p| p == d)) {
         dirs.push(dir.to_path_buf());
@@ -1151,7 +1151,7 @@ pub fn toolchain(
 /// An executable regular file (a link followed).
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    eitri::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// The system trees a sandbox of `target` shows read-only: bwrap's binds (`/usr`, its `SYSTEM_READS` and the
@@ -1320,7 +1320,7 @@ fn resume_grant(
                 && let Some(stem) = file.file_stem()
             {
                 let subs = file.with_file_name(stem).join("subagents");
-                if let Ok(rd) = std::fs::read_dir(&subs) {
+                if let Ok(rd) = eitri::fs::read_dir(&subs) {
                     let into = own.join(stem).join("subagents");
                     for e in rd.flatten() {
                         if e.file_type().is_ok_and(|t| t.is_file()) {
@@ -1528,7 +1528,7 @@ fn read_login_entry(p: &Path, target: gleipnir::Target, g: &mut LoginGrants) {
         g.read.push(p.to_path_buf());
         return;
     }
-    let Ok(real) = std::fs::canonicalize(p) else {
+    let Ok(real) = eitri::fs::canonicalize(p) else {
         return;
     };
     g.read.push(real.clone());

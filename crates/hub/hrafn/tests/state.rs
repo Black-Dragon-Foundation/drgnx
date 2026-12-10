@@ -84,7 +84,7 @@ struct Fx {
 
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("code")).unwrap();
+    eitri::fs::create_dir_all(dir.path().join("code")).unwrap();
     let s = crate::open_store_on(&dir.path().join("code/a.db"))
         .await
         .unwrap();

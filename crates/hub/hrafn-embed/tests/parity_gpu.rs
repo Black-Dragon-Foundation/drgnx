@@ -312,7 +312,7 @@ fn full_references(model: &mut LocalEmbedder, id: &str) {
     let path = PathBuf::from(std::env::var("DRGNX_TEST_MODELS").unwrap())
         .join("reference")
         .join(format!("{id}.json"));
-    let r: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let r: Value = serde_json::from_slice(&eitri::fs::read(path).unwrap()).unwrap();
     for (texts, vectors) in [("chunks", "chunk_vectors"), ("queries", "query_vectors")] {
         let mut worst = 1f32;
         for (t, v) in r[texts]

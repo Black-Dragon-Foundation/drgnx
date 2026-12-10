@@ -378,7 +378,7 @@ mod tests {
     const CANARY: &str = "glp-canary-5d1e0b7a";
 
     fn devnull() -> OwnedFd {
-        File::open("/dev/null").unwrap().into()
+        eitri::fs::open("/dev/null").unwrap().into()
     }
 
     fn isolated() -> Net {

@@ -109,7 +109,7 @@ fn run_fd(b2: &saman::Blocking, spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outc
     if o.canary_fd7 {
         // a descriptor the helper was not told about, open and not close-on-exec
         pass.push(draugr::PassFd {
-            fd: Arc::new(OwnedFd::from(std::fs::File::open("/dev/null").unwrap())),
+            fd: Arc::new(OwnedFd::from(eitri::fs::open("/dev/null").unwrap())),
             target: 7,
         });
     }
@@ -154,8 +154,8 @@ fn run_fd(b2: &saman::Blocking, spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outc
         // SAFETY: a signal to the process group our own child led.
         unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
     }
-    let stdout = out.join().unwrap();
-    err.join().unwrap();
+    let stdout = saman::join(out).unwrap();
+    saman::join(err).unwrap();
     let stderr = tail();
     Outcome {
         status,
@@ -551,7 +551,7 @@ enum AtSocket {
 fn supervise(sock: &Path, shut: bool) -> std::thread::JoinHandle<AtSocket> {
     use gleipnir::trace as gt;
     use std::io::Write;
-    let l = std::os::unix::net::UnixListener::bind(sock).unwrap();
+    let l = eitri::socket::listen_unix(sock).unwrap();
     saman::spawn_thread("supervise", move |_b| {
         let Ok((s, _)) = l.accept() else {
             return AtSocket::Nothing;
@@ -597,10 +597,10 @@ fn supervise(sock: &Path, shut: bool) -> std::thread::JoinHandle<AtSocket> {
 /// reached (it has exited, so it never will), and is then nothing.
 fn supervised(sock: &Path, h: std::thread::JoinHandle<AtSocket>) -> AtSocket {
     annall::done(
-        std::os::unix::net::UnixStream::connect(sock),
+        eitri::socket::connect_unix(sock),
         "std::os::unix::net::UnixStream::connect",
     );
-    h.join().unwrap()
+    saman::join(h).unwrap()
 }
 
 /// A whole-tree spec (pattern C, handshake: the helper offers and parks on the reply; nothing waits on time). The
@@ -671,7 +671,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
         );
         assert_eq!(status_field(&o.stdout, "NoNewPrivs:"), Some(1));
         // The fd cannot arrive (the supervisor's read side is shut before it answers): setup fails, nothing runs.
-        std::fs::remove_file(&sock).unwrap();
+        eitri::fs::remove_file(&sock).unwrap();
         let touched = root.join("touched");
         let h = supervise(&sock, true);
         let o = run(
@@ -715,7 +715,7 @@ fn a_reduced_run_end_to_end() {
         let dir = fixture();
         let root = dir.path().canonicalize().unwrap();
         for d in ["home", "w", "t", "out"] {
-            std::fs::create_dir(root.join(d)).unwrap();
+            eitri::fs::create_dir(root.join(d)).unwrap();
         }
         let ctx = gleipnir::validate::Context {
             home: root.join("home"),
@@ -957,9 +957,9 @@ fn a_browser_child_is_layered_before_it_runs() {
     );
     let dir = fixture();
     let run_dir = dir.path().join("run");
-    std::fs::create_dir(&run_dir).unwrap();
+    eitri::fs::create_dir(&run_dir).unwrap();
     let sock = run_dir.join("hub.sock");
-    let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let _listener = eitri::socket::listen_unix(&sock).unwrap();
     let mut s = spec(dir.path());
     s.landlock.unix_connect_roots = vec![run_dir.clone()];
     let script = format!(

@@ -41,10 +41,10 @@ fn a_worker_held_in_sync_work_is_named_with_its_task() {
             Named::new(Cow::Borrowed("test:holder"), async move {
                 tx.send(()).unwrap();
                 // sync work on the worker, until the test frees it: what the watchdog is for
-                annall::done(freed.recv(), "tests");
+                annall::done(saman::recv(&freed), "tests");
             }),
         );
-        rx.recv().unwrap();
+        saman::recv(&rx).unwrap();
         // the kernel's view of the held thread once it waits: asleep in the wait's syscall (Linux reads /proc)
         skuld::wait_until("the holder asleep in its wait", 30, || {
             let held: Vec<_> = holders(Duration::ZERO)
@@ -125,7 +125,7 @@ fn a_stall_line_names_the_frames_of_the_held_thread() {
             parked_in_a_sync_wait(&held);
         }),
     );
-    let worker = rx.recv().unwrap();
+    let worker = saman::recv(&rx).unwrap();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let dog =
         rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), true) });
@@ -165,7 +165,7 @@ fn a_thread_that_blocks_the_signal_gives_no_frames_and_the_verdict_goes_on() {
             parked_in_a_sync_wait(&held);
         })
         .unwrap();
-        let (tid, thread) = rx.recv().unwrap();
+        let (tid, thread) = saman::recv(&rx).unwrap();
         let started = stund::real::instant();
         let said = frames::top(b, tid);
         let took = started.elapsed();
@@ -176,7 +176,7 @@ fn a_thread_that_blocks_the_signal_gives_no_frames_and_the_verdict_goes_on() {
         assert!(took < Duration::from_secs(5), "took {took:?}");
         release.store(true, Ordering::Release);
         thread.unpark();
-        blocker.join().unwrap();
+        saman::join(blocker).unwrap();
     })
     .unwrap();
 }
@@ -216,7 +216,7 @@ fn held_worker_lines(bound: Duration) -> Vec<String> {
             parked_in_a_sync_wait(&held);
         }),
     );
-    let worker = rx.recv().unwrap();
+    let worker = saman::recv(&rx).unwrap();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let dog =
         rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), false) });

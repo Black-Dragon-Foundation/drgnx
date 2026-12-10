@@ -727,7 +727,7 @@ impl VectorCache {
         if let Some(store) = taken {
             match saman::spawn_thread("hrafn-cache-shutdown", move |_b| store.shutdown()) {
                 Ok(thread) => {
-                    if thread.join().is_err() {
+                    if saman::join(thread).is_err() {
                         tracing::warn!("the cache's shutdown thread panicked");
                     }
                 }

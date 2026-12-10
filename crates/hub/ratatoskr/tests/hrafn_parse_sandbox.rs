@@ -33,9 +33,9 @@ impl Fx {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = std::fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(dir.path()).unwrap();
         for d in ["home", "run", "t"] {
-            std::fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b.join(d)).unwrap();
         }
         Fx { _dir: dir, b }
     }
@@ -76,7 +76,7 @@ fn lib_of(name: &str) -> (PathBuf, String) {
             .join("fixtures")
             .join(format!("lib{fx}.so"))
     } else {
-        skald::registry::from_lock(&std::fs::read(&lock).unwrap(), &grammars)
+        skald::registry::from_lock(&eitri::fs::read(&lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
             .find(|e| e.name == name)
@@ -176,7 +176,7 @@ fn bait(b: &saman::Blocking, fx: &Fx) -> Bait {
     eitri::fs::write(b, &secret, "do not read me").unwrap();
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let sock = fx.p("run/bait.sock");
-    let unix = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let unix = eitri::socket::listen_unix(&sock).unwrap();
     let env = vec![
         (
             "PROBE_SECRET".to_owned(),
@@ -250,7 +250,7 @@ fn leftovers(lib: &Path) -> Vec<PathBuf> {
         Path::new("/usr"),
         Path::new("/var/tmp"),
     ] {
-        if let Ok(rd) = std::fs::read_dir(dir) {
+        if let Ok(rd) = eitri::fs::read_dir(dir) {
             out.extend(rd.flatten().map(|e| e.path()).filter(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
@@ -263,7 +263,7 @@ fn leftovers(lib: &Path) -> Vec<PathBuf> {
 
 fn clean(lib: &Path) {
     for p in leftovers(lib) {
-        annall::done(std::fs::remove_file(p), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(p), "std::fs::remove_file");
     }
 }
 

@@ -324,7 +324,7 @@ fn dated(name: &str) -> bool {
 /// The run whose hub was started on ROOT (its `root.txt` names it; the newest by name), when there is one:
 /// `agents run --root ROOT` adds its line to that run's `runs.jsonl`.
 pub fn run_of_root(b: &saman::Blocking, root: &Path, env: &Env) -> Option<PathBuf> {
-    std::fs::read_dir(recordings_dir(env))
+    eitri::fs::read_dir(recordings_dir(env))
         .ok()?
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -345,7 +345,7 @@ pub fn find_run(name: &str, env: &Env) -> Option<PathBuf> {
     if has(&plain) {
         return Some(plain);
     }
-    std::fs::read_dir(&dir)
+    eitri::fs::read_dir(&dir)
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().into_string().ok())
@@ -590,7 +590,7 @@ mod tests {
                 "2026-12-06-kimi-two",
                 "plain",
             ] {
-                std::fs::create_dir_all(dir.path().join(d)).unwrap();
+                eitri::fs::create_dir_all(dir.path().join(d)).unwrap();
                 eitri::fs::write(b, dir.path().join(d).join("manifest.json"), "{}").unwrap();
             }
             assert_eq!(

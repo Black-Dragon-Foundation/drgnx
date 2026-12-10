@@ -22,7 +22,7 @@ impl Recorder {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let socket = format!("nh-test-{}-{n}", std::process::id());
         let dir = std::env::temp_dir().join(&socket);
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         let profile_path = dir.join("profile.json");
         eitri::replace_file(b, &profile_path, profile.to_string().as_bytes()).unwrap();
         let control = dir.join("control");
@@ -44,7 +44,7 @@ impl Recorder {
     }
 
     fn control(&self, req: Value) -> Value {
-        let mut s = UnixStream::connect(self.dir.join("control")).unwrap();
+        let mut s = eitri::socket::connect_unix(self.dir.join("control")).unwrap();
         writeln!(s, "{req}").unwrap();
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
@@ -52,14 +52,15 @@ impl Recorder {
     }
 
     fn connect(&self) -> Connection {
-        Connection::from_socket(UnixStream::connect(self.dir.join(&self.socket)).unwrap()).unwrap()
+        Connection::from_socket(eitri::socket::connect_unix(self.dir.join(&self.socket)).unwrap())
+            .unwrap()
     }
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&self.dir);
+        let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&self.dir);
     }
 }
 

@@ -38,12 +38,12 @@ fn a_query_is_answered_while_the_writer_is_held() {
                 .handle()
                 .read(move |_| {
                     held_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
+                    saman::recv(&release_rx).unwrap();
                     Ok(())
                 })
                 .await
         });
-        saman::spawn_blocking("pool-test", move |_b| held_rx.recv().unwrap())
+        saman::spawn_blocking("pool-test", move |_b| saman::recv(&held_rx).unwrap())
             .await
             .unwrap();
         let done = Arc::new(AtomicBool::new(false));
@@ -95,7 +95,10 @@ fn a_read_pairs_the_index_and_the_snapshot_of_one_epoch() {
         r.store.on_read_begin(move || {
             if !once.swap(true, Ordering::SeqCst) {
                 annall::done(ready_tx.send(()), "pool test: the read began");
-                annall::done(saman::lock(&go_rx).recv(), "pool test: the commit landed");
+                annall::done(
+                    saman::recv(&saman::lock(&go_rx)),
+                    "pool test: the commit landed",
+                );
             }
         });
         let asker = Arc::clone(&r);

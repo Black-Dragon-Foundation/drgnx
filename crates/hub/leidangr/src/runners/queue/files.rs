@@ -34,7 +34,7 @@ impl Files {
     pub(crate) fn start() -> villa::Result<Files> {
         let (tx, rx) = std::sync::mpsc::channel::<Work>();
         let thread = saman::spawn_thread("queue-files", move |b| {
-            while let Ok(w) = rx.recv() {
+            while let Ok(w) = saman::recv(&rx) {
                 w(b);
             }
         })?;
@@ -59,7 +59,7 @@ impl Files {
         let Some(thread) = saman::lock(&self.thread).take() else {
             return true;
         };
-        thread.join().is_ok()
+        saman::join(thread).is_ok()
     }
 }
 

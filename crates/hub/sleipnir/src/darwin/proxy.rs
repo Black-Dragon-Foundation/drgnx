@@ -150,7 +150,7 @@ mod tests {
     use std::os::fd::IntoRawFd;
 
     fn answer(port: u16, target: &str) -> String {
-        let mut c = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let mut c = eitri::socket::connect_tcp((Ipv4Addr::LOCALHOST, port)).unwrap();
         write!(c, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").unwrap();
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
@@ -226,7 +226,7 @@ mod tests {
             let e = take(b, fd, Some(not_v6), port, d.path()).err().unwrap();
             assert!(e.message().contains(&format!("not [::1]:{port}")), "{e}");
 
-            let file = fs::File::open(d.path().join(ALLOW)).unwrap().into_raw_fd();
+            let file = eitri::fs::open(d.path().join(ALLOW)).unwrap().into_raw_fd();
             assert!(take(b, file, None, port, d.path()).is_err());
             assert!(take(b, 1_000_000, None, port, d.path()).is_err());
 

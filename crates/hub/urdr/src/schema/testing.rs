@@ -30,7 +30,7 @@ pub fn dump_matches(b: &saman::Blocking, s: &Schema, manifest: &str) {
     let file = dump_dir(manifest, s).join(format!("{}.sql", s.target()));
     if std::env::var_os("UPDATE_SCHEMA_DUMPS").is_some() {
         if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).expect("the dump folder");
+            eitri::fs::create_dir_all(b, dir).expect("the dump folder");
         }
         eitri::replace_file(b, &file, want.as_bytes()).expect("the dump is written");
     }
@@ -47,7 +47,7 @@ pub fn dump_matches(b: &saman::Blocking, s: &Schema, manifest: &str) {
 /// A file built from every committed dump (from `base` to the target) is migrated to a schema equal to a fresh one.
 pub fn migrated_equals_fresh(b: &saman::Blocking, s: &Schema, manifest: &str, scratch: &Path) {
     let dir = dump_dir(manifest, s);
-    let mut numbers: Vec<u32> = std::fs::read_dir(&dir)
+    let mut numbers: Vec<u32> = eitri::fs::read_dir(b, &dir)
         .unwrap_or_else(|e| panic!("{}: no dumps: {e}", dir.display()))
         .flatten()
         .filter_map(|e| {
@@ -74,7 +74,7 @@ pub fn migrated_equals_fresh(b: &saman::Blocking, s: &Schema, manifest: &str, sc
     let want = check::normalized(&check::fresh(s).expect("a fresh schema")).expect("normalized");
     for n in numbers {
         let tmp = scratch.join(n.to_string());
-        std::fs::create_dir_all(&tmp).expect("a folder");
+        eitri::fs::create_dir_all(b, &tmp).expect("a folder");
         let path = tmp.join(s.slug());
         let sql = eitri::read_string(b, &dir.join(format!("{n}.sql")), 4 << 20).expect("the dump");
         {

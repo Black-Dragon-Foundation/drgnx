@@ -58,7 +58,7 @@ pub fn features(files: &[String]) -> Vec<String> {
 
 /// The record files under ROOT, by name (none when there is no folder).
 pub fn installed(root: &Path) -> Vec<String> {
-    std::fs::read_dir(env_dir(root))
+    eitri::fs::read_dir(env_dir(root))
         .map(|d| {
             d.filter_map(|e| e.ok())
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -228,7 +228,7 @@ pub fn install(
             let failed = (|| -> Result<(), String> {
                 parse_pin(pin).ok_or_else(|| format!("{pin:?} is not NAME@VERSION"))?;
                 for d in [&dir, &tools.join("home")] {
-                    std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                    eitri::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
                 }
                 run(&["install", pin])?;
                 let out = run(&["env", "--json", pin])?;
@@ -366,7 +366,7 @@ mod tests {
     fn records_by_feature() {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(env_dir(root.path())).unwrap();
+            eitri::fs::create_dir_all(env_dir(root.path())).unwrap();
             let rec = Record {
                 path: vec!["/x/bin".into()],
                 env: vec![],
@@ -415,14 +415,14 @@ mod tests {
         let (dir, src) = (root.join("jobs/j1.1"), root.join("slots/s1"));
         let (home, tmp) = sandbox::home_tmp(&dir);
         for d in [&src, &home, &tmp] {
-            std::fs::create_dir_all(d).unwrap();
+            eitri::fs::create_dir_all(b, d).unwrap();
         }
         let tools_dir = root.join("tools");
         // the brew shim links to the runner's sleipnir, inside the root's bin (the bundle, as staging puts it)
         let exe =
             PathBuf::from(std::env::var("SLEIPNIR_BIN").expect("SLEIPNIR_BIN: a built sleipnir"));
         let staged = root.join("bin/b1/sleipnir");
-        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, staged.parent().unwrap()).unwrap();
         hlaup::copy(&exe, &staged).unwrap();
         let shim = crate::darwin::brew::ensure_shim(b, &root, &staged).unwrap();
         let spec = sandbox::spec(&sandbox::Job {
@@ -575,9 +575,10 @@ mod tests {
             assert!(!Path::new(&path).exists(), "{path}");
         }
         // the folder may never have been made (the job could not): nothing to clean up then
-        drop(std::fs::remove_dir(format!(
-            "/private/tmp/sh-thd-dir-{tag}"
-        )));
+        drop(eitri::fs::remove_dir(
+            b,
+            format!("/private/tmp/sh-thd-dir-{tag}"),
+        ));
     }
 
     /// [D] The install: mise runs in the root with its folders and its HOME there, and each pin is recorded; a
@@ -601,7 +602,7 @@ mod tests {
              esac\n",
         )
         .unwrap();
-        std::fs::create_dir_all(root.as_path().join("tools")).unwrap();
+        eitri::fs::create_dir_all(root.as_path().join("tools")).unwrap();
         let out = saman::entry(|b| {
             install(
                 b,

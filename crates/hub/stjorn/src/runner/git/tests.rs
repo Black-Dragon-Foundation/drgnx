@@ -48,8 +48,8 @@ fn env_in(b: &saman::Blocking) -> Env {
     let home = dir.path().join("home");
     let repo = dir.path().join("repo");
     let root = dir.path().join("trees");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
+    eitri::fs::create_dir_all(&home).unwrap();
+    eitri::fs::create_dir_all(&repo).unwrap();
     sh_in(b, &home, &repo, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, repo.join("x.txt"), "one\ntwo\nthree\n").unwrap();
     sh_in(b, &home, &repo, &["add", "-A"]);
@@ -73,7 +73,7 @@ async fn commit(e: &Env, tree: &TaskTree, file: &str, body: &str) {
     let (file, body) = (file.to_owned(), body.to_owned());
     crate::clock::blocking(move |b| {
         let p = path.join(&file);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(b, p, body).unwrap();
         sh_in(b, &home, &path, &["add", "-A"]);
         sh_in(b, &home, &path, &["commit", "-q", "-m", &file]);
@@ -336,12 +336,12 @@ fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
             .unwrap();
         let dot = a.path.join(".git");
         let loose = dot.join("refs/heads").join(&a.branch);
-        annall::done(std::fs::remove_file(&loose), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&loose), "std::fs::remove_file");
         mkfifo(&loose);
         let tip = snapshot_tip(b, &a.path, &a.branch);
-        std::fs::remove_file(&loose).unwrap();
+        eitri::fs::remove_file(&loose).unwrap();
         annall::done(
-            std::fs::remove_file(dot.join("packed-refs")),
+            eitri::fs::remove_file(dot.join("packed-refs")),
             "std::fs::remove_file",
         );
         mkfifo(&dot.join("packed-refs"));
@@ -354,8 +354,7 @@ fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
         tx.send((tip, packed)).unwrap();
     })
     .unwrap();
-    let got = rx
-        .recv_timeout(Duration::from_secs(60))
+    let got = saman::recv_timeout(&rx, Duration::from_secs(60))
         .expect("a FIFO at a ref file blocked the hub's read");
     assert_eq!(got, (None, None));
 }
@@ -580,7 +579,7 @@ fn snapshot_bundle_fsck() {
         )
         .await;
         let bundle = h.write_bundle(&t2, true).await.unwrap();
-        let mut bytes = std::fs::read(&bundle).unwrap();
+        let mut bytes = eitri::fs::read(&bundle).unwrap();
         let n = bytes.len();
         bytes[n - 5] ^= 0xff;
         eitri::fs::write_async(&bundle, bytes).await.unwrap();

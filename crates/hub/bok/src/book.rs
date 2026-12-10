@@ -370,7 +370,7 @@ pub fn write_text(b: &saman::Blocking, path: &Path, text: &str) -> villa::Result
         rustix::fs::Mode::empty(),
     )
     .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-    let mode = std::fs::metadata(path)
+    let mode = eitri::fs::metadata(path)
         .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
         .unwrap_or(0o644);
     eitri::write_regular(b, d.as_fd(), Path::new(name), text.as_bytes(), mode)

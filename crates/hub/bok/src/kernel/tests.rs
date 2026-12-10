@@ -89,7 +89,7 @@ async fn bind(folder: &Path, id: &str) -> Peer {
 async fn key_of(folder: &Path, id: &str) -> Key {
     let path = folder.join(format!("kernel-{id}.json"));
     skuld::wait_until_async("the connection file", 30, || async {
-        let v: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+        let v: Value = serde_json::from_slice(&eitri::fs::read(&path).ok()?).ok()?;
         Key::from_connection_file(v["key"].as_str()?)
     })
     .await
@@ -508,8 +508,8 @@ fn start_checks_the_private_folder_itself() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tmp();
         let folder = d.path().join("loose");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        eitri::fs::create_dir(&folder).unwrap();
+        eitri::fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         let e = Kernel::start(
             &spec("sleep 600", Interrupt::Signal),

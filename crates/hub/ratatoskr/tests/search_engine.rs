@@ -93,7 +93,7 @@ impl Rig {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         Rig { dir, exe, log }
     }
 
@@ -775,7 +775,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
             );
             let ps = power.path().join("class/power_supply");
             for (name, ty) in [("AC", "Mains"), ("BAT0", "Battery")] {
-                std::fs::create_dir_all(ps.join(name)).unwrap();
+                eitri::fs::create_dir_all(ps.join(name)).unwrap();
                 eitri::fs::write_async(ps.join(name).join("type"), format!("{ty}\n"))
                     .await
                     .unwrap();
@@ -784,7 +784,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                     .unwrap();
             }
             let root = home.path().join("src/p");
-            std::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
             let git = |args: &[&str]| {
                 let st = ratatoskr::proc::Command::new("git")
                     .arg("-C")
@@ -940,7 +940,7 @@ fn dying_rig(b: &saman::Blocking) -> Rig {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     Rig { dir, exe, log }
 }
 
@@ -1915,7 +1915,7 @@ fn n_concurrent_reads_of_a_device_start_at_most_one_probe() {
 
 /// The next message on a test's channel.
 fn soft_recv(rx: &Mutex<std::sync::mpsc::Receiver<()>>) {
-    saman::lock(rx).recv().unwrap();
+    saman::recv(&saman::lock(rx)).unwrap();
 }
 
 /// The device's free memory as a native read (`nvidia-smi`, sysfs) says it: RIG's running servers take [`OWN_MIB`]
@@ -1992,11 +1992,11 @@ const OWN_MIB: u64 = 1748;
 /// RIG's servers that run now (not its `--list-devices` probes), from `/proc`.
 fn servers_of(rig: &Rig) -> u64 {
     let log = rig.log.display().to_string();
-    let Ok(dir) = std::fs::read_dir("/proc") else {
+    let Ok(dir) = eitri::fs::read_dir("/proc") else {
         return 0;
     };
     dir.filter_map(Result::ok)
-        .filter_map(|d| std::fs::read(d.path().join("cmdline")).ok())
+        .filter_map(|d| eitri::fs::read(d.path().join("cmdline")).ok())
         .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
         .filter(|c| c.contains(&log) && !c.contains("--list-devices"))
         .count() as u64

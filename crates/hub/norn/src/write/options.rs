@@ -482,7 +482,7 @@ mod tests {
         saman::entry(|b| {
         let (_d, _p, mut conn) = db();
         // eitri refuses a link in any component of a path: the checkout's own are resolved first
-        let path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+        let path = eitri::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
             .unwrap()
             .join("../../../test/fixtures/secret-cases.json");
         let table: Value =

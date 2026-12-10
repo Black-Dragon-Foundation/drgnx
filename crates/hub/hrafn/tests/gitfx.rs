@@ -35,11 +35,12 @@ pub fn run(
         pass_fds: vec![],
         new_session: false,
     };
-    saman::spawn_thread("hrafn-fixture", move |b| {
-        draugr::run_with_input(b, spec, input, DEADLINE)
-    })
-    .unwrap()
-    .join()
+    saman::join(
+        saman::spawn_thread("hrafn-fixture", move |b| {
+            draugr::run_with_input(b, spec, input, DEADLINE)
+        })
+        .unwrap(),
+    )
     .unwrap()
     .unwrap_or_else(|e| panic!("{program}: {e}"))
 }

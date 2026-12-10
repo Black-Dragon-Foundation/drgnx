@@ -432,7 +432,7 @@ impl DenyList {
             return Err("not an absolute or ~ path".into());
         }
         let real = resolve(&path).ok_or("cannot be resolved")?;
-        match fs::metadata(&real) {
+        match eitri::fs::metadata(&real) {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => return Err("not a regular file (a folder opens nothing)".into()),
             Err(_) => return Err("no such file".into()),
@@ -583,7 +583,7 @@ fn resolve_at(path: &Path, links: u32) -> Option<PathBuf> {
     if links > MAX_LINKS {
         return None;
     }
-    if let Ok(real) = fs::canonicalize(path) {
+    if let Ok(real) = eitri::fs::canonicalize(path) {
         return Some(real);
     }
     let mut cur = PathBuf::new();
@@ -597,9 +597,9 @@ fn resolve_at(path: &Path, links: u32) -> Option<PathBuf> {
             }
             Component::Normal(name) => {
                 let next = cur.join(name);
-                cur = match fs::canonicalize(&next) {
+                cur = match eitri::fs::canonicalize(&next) {
                     Ok(real) => real,
-                    Err(_) => match fs::read_link(&next) {
+                    Err(_) => match eitri::fs::read_link(&next) {
                         Ok(target) => resolve_at(&cur.join(target), links + 1)?,
                         Err(_) => next,
                     },
@@ -670,7 +670,7 @@ fn user_entry(home: &Path, value: &Value) -> Result<(UserEntry, Option<String>),
         let warning = format!("{raw}: cannot be resolved; kept as written");
         return Ok((UserEntry { kind, path }, Some(warning)));
     };
-    let warning = match (kind, fs::metadata(&real)) {
+    let warning = match (kind, eitri::fs::metadata(&real)) {
         (EntryKind::File, Ok(meta)) if meta.is_dir() => {
             Some(format!("{raw}: a folder, listed as a file"))
         }
@@ -683,7 +683,7 @@ fn user_entry(home: &Path, value: &Value) -> Result<(UserEntry, Option<String>),
 /// The names in DIR that PATTERN matches now (DIR itself when it cannot be read).
 fn glob_matches(dir: &Path, pattern: &str) -> Vec<PathBuf> {
     let pattern = fold(Path::new(pattern)).to_string_lossy().into_owned();
-    match fs::read_dir(dir) {
+    match eitri::fs::read_dir(dir) {
         Ok(entries) => entries
             .filter_map(Result::ok)
             .filter(|e| wildcard(&pattern, &fold(Path::new(&e.file_name())).to_string_lossy()))
@@ -731,13 +731,13 @@ enum Config {
 
 fn read_json(path: &Path) -> Config {
     // Checked before opening, so a FIFO in its place never blocks the hub.
-    match fs::metadata(path) {
+    match eitri::fs::metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Config::Missing,
         Err(e) => return Config::Bad(format!("cannot be read ({e})")),
         Ok(meta) if !meta.is_file() => return Config::Bad("not a regular file".into()),
         Ok(_) => {}
     }
-    let file = match fs::File::open(path) {
+    let file = match eitri::fs::open(path) {
         Ok(file) => file,
         Err(e) => return Config::Bad(format!("cannot be read ({e})")),
     };
@@ -801,8 +801,8 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
             let (home, config) = (root.join("home"), root.join("config"));
-            fs::create_dir_all(&home).unwrap();
-            fs::create_dir_all(&config).unwrap();
+            eitri::fs::create_dir_all(&home).unwrap();
+            eitri::fs::create_dir_all(&config).unwrap();
             Home {
                 _dir: dir,
                 home,
@@ -820,24 +820,24 @@ mod tests {
 
         fn file(&self, b: &saman::Blocking, rel: &str) {
             let path = self.home.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
             eitri::replace_file(b, &path, b"fixture\n").unwrap();
         }
 
         fn dir(&self, rel: &str) {
-            fs::create_dir_all(self.home.join(rel)).unwrap();
+            eitri::fs::create_dir_all(self.home.join(rel)).unwrap();
         }
 
         fn link(&self, at: &str, to: &str) {
             let path = self.home.join(at);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            symlink(self.sub(to), path).unwrap();
+            eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            eitri::fs::symlink(self.sub(to), path).unwrap();
         }
 
         fn config_file(&self, b: &saman::Blocking, name: &str, text: &str, mode: u32) {
             let path = self.config.join(name);
             eitri::replace_file(b, &path, self.sub(text).as_bytes()).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         }
 
         fn allow(&self, b: &saman::Blocking, paths: &[&str]) {
@@ -857,7 +857,7 @@ mod tests {
 
     fn fixtures() -> PathBuf {
         // eitri refuses a link in any component of a path: the checkout's own are resolved first
-        fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+        eitri::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
             .unwrap()
             .join("../../../test/fixtures")
     }

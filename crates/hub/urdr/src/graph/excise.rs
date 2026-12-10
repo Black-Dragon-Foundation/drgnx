@@ -5,7 +5,6 @@
 //! them still hold an excised value (a byte search), and [`redact`] rewrites a file (a transcript) without them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -439,25 +438,25 @@ fn run(
 /// The files outside WORK_DB that may keep copies of its content, sorted: every regular file under `<data>/backup/`
 /// (the dated copies) and every regular file under `<data>/export/` (`<data>` is WORK_DB's directory). Links are not
 /// followed.
-pub fn kept_copies(work_db: &Path) -> Vec<PathBuf> {
-    fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = fs::read_dir(dir) else {
+pub fn kept_copies(b2: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
+    fn files_under(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = eitri::fs::read_dir(b, dir) else {
             return;
         };
         let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         paths.sort();
         for p in paths {
-            match fs::symlink_metadata(&p) {
+            match eitri::fs::symlink_metadata(b, &p) {
                 Ok(m) if m.is_file() => out.push(p),
-                Ok(m) if m.is_dir() => files_under(&p, out),
+                Ok(m) if m.is_dir() => files_under(b, &p, out),
                 _ => {}
             }
         }
     }
     let data = work_db.parent().unwrap_or(Path::new("."));
     let mut out = Vec::new();
-    files_under(&data.join("backup"), &mut out);
-    files_under(&data.join("export"), &mut out);
+    files_under(b2, &data.join("backup"), &mut out);
+    files_under(b2, &data.join("export"), &mut out);
     out
 }
 
@@ -469,8 +468,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Whether the file at PATH holds any of NEEDLES, read a chunk at a time (a needle across two chunks is found).
-fn holds(path: &Path, needles: &[&[u8]]) -> io::Result<bool> {
-    let mut f = fs::File::open(path)?;
+fn holds(b: &saman::Blocking, path: &Path, needles: &[&[u8]]) -> io::Result<bool> {
+    let mut f = eitri::fs::open(b, path)?;
     let keep = needles.iter().map(|n| n.len()).max().unwrap_or(1) - 1;
     let mut chunk = vec![0u8; CHUNK];
     let mut buf: Vec<u8> = Vec::with_capacity(CHUNK + keep);
@@ -492,7 +491,7 @@ fn holds(path: &Path, needles: &[&[u8]]) -> io::Result<bool> {
 
 /// The FILES that hold any of NEEDLES (a byte search over backups and exports). A file that is gone is left out; one
 /// that cannot be read is listed, since it cannot be shown not to hold them.
-pub fn holding(files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
+pub fn holding(b: &saman::Blocking, files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
     let needles: Vec<&[u8]> = needles
         .iter()
         .filter(|n| !n.is_empty())
@@ -503,7 +502,7 @@ pub fn holding(files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
     }
     files
         .iter()
-        .filter(|f| match holds(f, &needles) {
+        .filter(|f| match holds(b, f, &needles) {
             Ok(held) => held,
             Err(e) => e.kind() != ErrorKind::NotFound,
         })
@@ -520,7 +519,7 @@ pub fn redact(
     needles: &[Vec<u8>],
     marker: &str,
 ) -> io::Result<bool> {
-    let mut text = fs::read(path)?;
+    let mut text = eitri::fs::read(b, path)?;
     let mut sorted: Vec<&[u8]> = needles
         .iter()
         .filter(|n| !n.is_empty())
@@ -637,7 +636,7 @@ mod tests {
     }
 
     fn bytes(path: &Path) -> Vec<u8> {
-        fs::read(path).unwrap_or_default()
+        eitri::fs::read(path).unwrap_or_default()
     }
 
     fn wal(path: &Path) -> PathBuf {
@@ -1262,8 +1261,8 @@ mod tests {
             let data = dir.path();
             let backup = data.join("backup");
             let export = data.join("export").join("e1");
-            fs::create_dir_all(&backup).unwrap();
-            fs::create_dir_all(&export).unwrap();
+            eitri::fs::create_dir_all(&backup).unwrap();
+            eitri::fs::create_dir_all(&export).unwrap();
             let mut held = title.clone().into_bytes();
             held.splice(0..0, vec![0u8; CHUNK - 5]); // across a chunk boundary
             eitri::replace_file_async(&backup.join("work-20261020.db"), &held)
@@ -1320,14 +1319,14 @@ mod tests {
                 format!("{line}{{\"text\":\"plain\"}}\n").as_bytes(),
             )
             .unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            eitri::fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
             let mut needles = BTreeSet::new();
             push_needle(&title, &mut needles);
             let needles: Vec<Vec<u8>> = needles.into_iter().collect();
             assert!(redact(b, &file, &needles, "[excised 9]").unwrap());
             let text = eitri::read_string(b, &file, crate::graph::READ_CAP).unwrap();
             assert_eq!(text, "{\"text\":\"[excised 9]\"}\n{\"text\":\"plain\"}\n");
-            let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            let mode = eitri::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
             assert!(!tmp_of(&file).exists());
             assert!(

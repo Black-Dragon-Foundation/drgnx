@@ -747,7 +747,7 @@ impl Front {
             }
             let mut wal = w.path().as_os_str().to_owned();
             wal.push("-wal");
-            st.wal_bytes = Some(std::fs::metadata(PathBuf::from(wal)).map_or(0, |m| m.len()));
+            st.wal_bytes = Some(eitri::fs::metadata(PathBuf::from(wal)).map_or(0, |m| m.len()));
         }
         st
     }
@@ -1545,7 +1545,7 @@ fn not_a_view(view: &str) -> Error {
 
 /// The file an editor names as open, resolved as the pair door resolves a write's path (a link to it is the file).
 fn opened(file: &runstav::types::AbsPath) -> PathBuf {
-    std::fs::canonicalize(file.as_str()).unwrap_or_else(|_| PathBuf::from(file.as_str()))
+    eitri::fs::canonicalize(file.as_str()).unwrap_or_else(|_| PathBuf::from(file.as_str()))
 }
 
 /// EVENT with DATA as the line a subscriber gets: `kall`'s.
@@ -1917,35 +1917,37 @@ mod tests {
     /// coordination servers) runs with its whole frame on it.
     #[test]
     fn every_method_is_served_within_a_small_stack() {
-        saman::spawn_thread_with_stack("small-stack", Some(DISPATCH_STACK), |_b| {
-            saman::block_on_current(async {
-                let dir = tempfile::tempdir().unwrap();
-                let f = front_on(dir.path()).await;
-                let mut s = Session::new(f.next_conn(), Socket::Main);
-                s.class = Class::User;
-                let out = Arc::new(Outbox::new(s.conn));
-                let mut tried = Vec::new();
-                for m in registry::registry() {
-                    if ["shutdown", "restart"].contains(&m.name) || (m.decode)(&json!({})).is_err()
-                    {
-                        continue;
+        saman::join(
+            saman::spawn_thread_with_stack("small-stack", Some(DISPATCH_STACK), |_b| {
+                saman::block_on_current(async {
+                    let dir = tempfile::tempdir().unwrap();
+                    let f = front_on(dir.path()).await;
+                    let mut s = Session::new(f.next_conn(), Socket::Main);
+                    s.class = Class::User;
+                    let out = Arc::new(Outbox::new(s.conn));
+                    let mut tried = Vec::new();
+                    for m in registry::registry() {
+                        if ["shutdown", "restart"].contains(&m.name)
+                            || (m.decode)(&json!({})).is_err()
+                        {
+                            continue;
+                        }
+                        tried.push(m.name);
+                        let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
+                        stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
+                            .await
+                            .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
+                        answers(&out);
                     }
-                    tried.push(m.name);
-                    let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
-                    stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
-                        .await
-                        .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
-                    answers(&out);
-                }
-                // the dispatchers on the way: the front's, the agent core's, the store's, the coordination notice
-                for name in ["ping", "agents/list", "graph/backup", "coord/notify"] {
-                    assert!(tried.contains(&name), "{name} not tried: {tried:?}");
-                }
-                f.end_now().await;
-            });
-        })
-        .unwrap()
-        .join()
+                    // the dispatchers on the way: the front's, the agent core's, the store's, the coordination notice
+                    for name in ["ping", "agents/list", "graph/backup", "coord/notify"] {
+                        assert!(tried.contains(&name), "{name} not tried: {tried:?}");
+                    }
+                    f.end_now().await;
+                });
+            })
+            .unwrap(),
+        )
         .unwrap();
     }
 

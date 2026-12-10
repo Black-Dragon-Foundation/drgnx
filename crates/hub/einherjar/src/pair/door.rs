@@ -953,7 +953,7 @@ async fn disk_text(real: &Path) -> Option<String> {
     let real = real.to_path_buf();
     crate::clock::blocking(move |b| {
         let small =
-            std::fs::metadata(&real).is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
+            eitri::fs::metadata(&real).is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
         if !small {
             return None;
         }
@@ -1379,10 +1379,10 @@ mod tests {
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
             eitri::fs::write_async(&outside, "secret\n").await.unwrap();
-            std::os::unix::fs::symlink(root.join("a.txt"), root.join("in.txt")).unwrap();
-            std::os::unix::fs::symlink(&outside, root.join("out.txt")).unwrap();
-            std::os::unix::fs::symlink(root.join("nothing"), root.join("dangling.txt")).unwrap();
-            std::fs::hard_link(root.join("a.txt"), root.join("hard.txt")).unwrap();
+            eitri::fs::symlink(root.join("a.txt"), root.join("in.txt")).unwrap();
+            eitri::fs::symlink(&outside, root.join("out.txt")).unwrap();
+            eitri::fs::symlink(root.join("nothing"), root.join("dangling.txt")).unwrap();
+            eitri::fs::hard_link(root.join("a.txt"), root.join("hard.txt")).unwrap();
             let link = root.join("in.txt").to_string_lossy().into_owned();
             door.read("s1", &root, &eff, &link).await.unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1447,7 +1447,7 @@ mod tests {
                 "secret\n"
             );
             assert!(!root.join("nothing").exists());
-            std::fs::remove_file(&outside).unwrap();
+            eitri::fs::remove_file(&outside).unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
         })
     }
@@ -1461,7 +1461,7 @@ mod tests {
             let (_d, root, door, _out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+            eitri::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
             let user =
                 rustix::fs::setxattr(&f, "user.drgnx", b"kept", rustix::fs::XattrFlags::empty());
             if let Err(e) = &user {

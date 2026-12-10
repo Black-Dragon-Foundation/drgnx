@@ -214,7 +214,7 @@ fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     git(dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
     git(dir.path(), &["add", "-A"]);
@@ -307,7 +307,7 @@ async fn store_of(d: &Path) -> CodeStore {
 
 async fn index(s: &CodeStore, d: &Path, l: &[Listed]) {
     let root = d.to_path_buf();
-    let read = hrafn::read_with(move |_, p| std::fs::read(root.join(p)));
+    let read = hrafn::read_with(move |_, p| eitri::fs::read(root.join(p)));
     refresh(s, l, &read, &[]).await.unwrap();
 }
 
@@ -400,10 +400,10 @@ fn toml_that_cannot_be_read_turns_search_off() {
         let d = repo(b, &[("a.rs", "fn a() {}\n")]);
         let toml = d.path().join(".drgnx/search.toml");
         // a directory where the file should be
-        std::fs::create_dir_all(&toml).unwrap();
+        eitri::fs::create_dir_all(&toml).unwrap();
         let e = run(b, d.path(), &Config::default()).unwrap_err();
         assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
-        std::fs::remove_dir(&toml).unwrap();
+        eitri::fs::remove_dir(&toml).unwrap();
         // the other ways a file is unreadable: empty, not TOML, a key that is none of the three, a list that holds a
         // number, a value that is no list, over 64 KiB
         let big = format!("ignore = [\"{}\"]\n", "x".repeat(70 * 1024));
@@ -443,7 +443,7 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
         ("licence-check/LICENSE", "text\n"),
     ]);
     let toml = d.path().join(".drgnx/search.toml");
-    std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(toml.parent().unwrap()).unwrap();
     eitri::replace_file(b, &toml, b"# the team's rules\nignore = [\"notes/\", \"!licence-check/LICENSE\"]\nno-embed = [\"*.json\"]\n")
     .unwrap();
     let mut snap = Snapshot::default();
@@ -482,7 +482,7 @@ fn why_names_the_layer_that_decided() {
                 ("data/t.json", "{}\n"),
             ],
         );
-        std::fs::create_dir_all(d.path().join(".drgnx")).unwrap();
+        eitri::fs::create_dir_all(d.path().join(".drgnx")).unwrap();
         eitri::replace_file(
             b2,
             &d.path().join(".drgnx/search.toml"),

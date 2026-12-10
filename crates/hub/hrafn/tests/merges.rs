@@ -130,7 +130,7 @@ fn a_revert_during_a_chunked_merge_is_found_after_it() {
     saman::block_on_current(async {
         let r = Repo::new(&files()).await;
         nine_passes(&r).await;
-        let original = std::fs::read(r.root.join("m/g0.txt")).unwrap();
+        let original = eitri::fs::read(r.root.join("m/g0.txt")).unwrap();
         put_async(&r.root, "m/g0.txt", b"merge file 0 changedzero\n").await;
         assert_eq!(save(&r, &[("m/g0.txt", 1)]).await.fast, ["m/g0.txt"]);
         begun(&r).await;

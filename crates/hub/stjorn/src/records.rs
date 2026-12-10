@@ -124,7 +124,7 @@ struct Found {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return;
     };
     for e in rd.flatten() {
@@ -176,7 +176,7 @@ impl Rules<'_> {
     /// Why the file P is skipped: over [`MAX_RECORD_BYTES`] (by its size, never read), or git-ignored (a file outside
     /// the root, a spec a plan names elsewhere, only by its size).
     fn limit(&self, p: &Path) -> Option<SkipWhy> {
-        if std::fs::metadata(p).is_ok_and(|m| m.len() > MAX_RECORD_BYTES) {
+        if eitri::fs::metadata(p).is_ok_and(|m| m.len() > MAX_RECORD_BYTES) {
             return Some(SkipWhy::TooBig);
         }
         p.strip_prefix(self.root)
@@ -359,12 +359,12 @@ fn walk_scan(
     skips: &mut Vec<Skipped>,
 ) {
     let root = rules.root;
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+        let Ok(meta) = eitri::fs::symlink_metadata(&p) else {
             continue;
         };
         let name = e.file_name().to_string_lossy().into_owned();
@@ -381,7 +381,7 @@ fn walk_scan(
                 && !SKIP.contains(&name.as_str())
                 && !(name == "tmp" && in_claude)
             {
-                let linked = std::fs::symlink_metadata(p.join(".git")).is_ok_and(|m| m.is_file());
+                let linked = eitri::fs::symlink_metadata(p.join(".git")).is_ok_and(|m| m.is_file());
                 walk_scan(b, rules, &p, depth - 1, ledgers_only || linked, out, skips);
             }
         } else if meta.is_file()
@@ -482,9 +482,9 @@ fn backup(hub: &Path, root: &Path, found: &[Found], at: f64) -> Result<PathBuf, 
     }
     for (from, to, rel) in copies {
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| err(format!("backup: {e}")))?;
+            eitri::fs::create_dir_all(parent).map_err(|e| err(format!("backup: {e}")))?;
         }
-        std::fs::copy(from, &to).map_err(|e| err(format!("backup of {}: {e}", rel.display())))?;
+        eitri::fs::copy(from, &to).map_err(|e| err(format!("backup of {}: {e}", rel.display())))?;
     }
     Ok(dir)
 }
@@ -922,7 +922,7 @@ impl Mirrors {
         let _q = self.read_queue.lock().await;
         let at = path.to_path_buf();
         let too_big = crate::clock::blocking(move |_b| {
-            std::fs::metadata(&at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
+            eitri::fs::metadata(&at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
         })
         .await
         .map_err(err)?;
@@ -994,7 +994,7 @@ fn sdd_plan_named_by(b: &saman::Blocking, ledger: &Path) -> Option<PathBuf> {
 /// The sdd ledger that names the plan PLAN: `.superpowers/sdd/*/progress.md` of the plan's folder or an ancestor.
 fn sdd_ledger_of(b: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
     for a in plan.parent()?.ancestors() {
-        let Ok(dirs) = std::fs::read_dir(a.join(".superpowers/sdd")) else {
+        let Ok(dirs) = eitri::fs::read_dir(a.join(".superpowers/sdd")) else {
             continue;
         };
         let mut found: Vec<PathBuf> = dirs
@@ -1682,7 +1682,7 @@ async fn ledger_branch(
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?;
         let same =
-            |a: &str, b: &str| std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok();
+            |a: &str, b: &str| eitri::fs::canonicalize(a).ok() == eitri::fs::canonicalize(b).ok();
         if same(&git_dir, &common) {
             return None;
         }
@@ -2036,7 +2036,7 @@ pub async fn pass(front: &dyn Host) {
 /// A copy of the graph store (`work.db`) beside the backed-up files.
 async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
     let at = dir.to_path_buf();
-    crate::clock::blocking(move |_b| std::fs::create_dir_all(&at))
+    crate::clock::blocking(move |_b| eitri::fs::create_dir_all(&at))
         .await
         .map_err(err)?
         .map_err(|e| err(format!("backup: {e}")))?;

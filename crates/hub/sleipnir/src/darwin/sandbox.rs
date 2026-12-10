@@ -46,14 +46,14 @@ pub fn mac_context(
     let user_dir = u
         .parent()
         .filter(|_| u.is_absolute())
-        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| eitri::fs::canonicalize(p).ok())
         .ok_or_else(|| {
             villa::Error::unavailable(format!(
                 "the account's per-user folder {darwin_user_dir:?} can't be resolved"
             ))
         })?;
     Ok(gleipnir::sbpl::MacContext {
-        developer_dir: std::fs::canonicalize(developer_dir.trim()).ok(),
+        developer_dir: eitri::fs::canonicalize(developer_dir.trim()).ok(),
         build: Some(gleipnir::sbpl::MacBuild { user_dir }),
         ..Default::default()
     })
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn a_jobs_context_has_the_build_addition() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("0")).unwrap();
+        eitri::fs::create_dir_all(d.path().join("0")).unwrap();
         let darwin = format!("{}/0/", d.path().display());
         let m = mac_context("/nowhere/Developer", &darwin).unwrap();
         assert_eq!(m.build.unwrap().user_dir, d.path().canonicalize().unwrap());

@@ -530,7 +530,7 @@ impl Project {
         let base = match spec.base {
             Some(b) => {
                 let b2 = b.clone();
-                let real = crate::clock::blocking(move |_b| std::fs::canonicalize(&b2).ok())
+                let real = crate::clock::blocking(move |_b| eitri::fs::canonicalize(&b2).ok())
                     .await
                     .ok()
                     .flatten();
@@ -734,7 +734,7 @@ impl Project {
                 if inner.ending.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
-                let ev = match rx.recv_timeout(Duration::from_millis(100)) {
+                let ev = match saman::recv_timeout(&rx, Duration::from_millis(100)) {
                     Ok(ev) => ev,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
@@ -1182,7 +1182,7 @@ impl Project {
                     hrafn::Watch::end(&**w);
                 }
                 for t in threads {
-                    annall::done(t.join(), "project");
+                    annall::done(saman::join(t), "project");
                 }
             })
             .await,
@@ -1292,8 +1292,8 @@ impl Project {
         let key = super::key::worktree_key(&given_root, &given_git);
         let (troot, git_dir) = clock::blocking(move |_b| {
             Ok::<_, io::Error>((
-                std::fs::canonicalize(&given_root)?,
-                std::fs::canonicalize(&given_git)?,
+                eitri::fs::canonicalize(&given_root)?,
+                eitri::fs::canonicalize(&given_git)?,
             ))
         })
         .await
@@ -1578,8 +1578,8 @@ fn tree_of(
 ) -> io::Result<Option<(PathBuf, PathBuf)>> {
     let mut at = Some(given);
     while let Some(d) = at {
-        if std::fs::symlink_metadata(d.join(".git")).is_ok() {
-            if std::fs::canonicalize(d)? == main {
+        if eitri::fs::symlink_metadata(d.join(".git")).is_ok() {
+            if eitri::fs::canonicalize(d)? == main {
                 return Ok(None);
             }
             return Ok(stofn::gitdirs::git_dirs(b, d).map(|(g, _)| (d.to_path_buf(), g)));

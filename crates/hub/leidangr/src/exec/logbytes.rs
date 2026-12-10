@@ -59,7 +59,7 @@ pub fn time_of(b: &saman::Blocking, path: &Path, offset: u64) -> u64 {
 /// The bytes from FROM to TO of the file at PATH (fewer when it is shorter; none when it cannot be read).
 pub fn read_range(path: &Path, from: u64, to: u64) -> Vec<u8> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Ok(mut f) = eitri::fs::open(path) else {
         return vec![];
     };
     let mut buf = Vec::new();
@@ -75,7 +75,7 @@ pub fn read_range(path: &Path, from: u64, to: u64) -> Vec<u8> {
 /// first byte starts there.
 pub fn read(b2: &saman::Blocking, path: &Path, at: u64, max: u64) -> LogBytes {
     let first = first_of(b2, path);
-    let len = std::fs::metadata(path).map_or(0, |m| m.len());
+    let len = eitri::fs::metadata(path).map_or(0, |m| m.len());
     let at = at.max(first).min(len);
     let bytes = read_range(path, at, at.saturating_add(max).min(len));
     // a cut that ends inside a character leaves it for the next read (unless nothing else is there)
@@ -182,7 +182,7 @@ mod tests {
             );
             assert_eq!(rest.times.len(), 2);
             // a log with no notes (a job that ran here and wrote its file itself): no times
-            std::fs::remove_file(dir.path().join("log.at")).unwrap();
+            eitri::fs::remove_file(dir.path().join("log.at")).unwrap();
             assert!(read(b, &log, 0, 1 << 20).times.is_empty());
         })
         .unwrap();

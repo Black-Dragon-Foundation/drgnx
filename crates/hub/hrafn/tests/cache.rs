@@ -110,7 +110,7 @@ fn put_get_round_trip() {
             c.get(KeyKind::Path, &[key(1)]).await.unwrap(),
             [stored(key(1), [0.0, 0.0, 1.0, 0.0])]
         );
-        let mode = std::fs::metadata(c.path()).unwrap().permissions().mode() & 0o777;
+        let mode = eitri::fs::metadata(c.path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 
         // rows already quantized go in as they are
@@ -174,8 +174,8 @@ fn wrong_fingerprint_file_is_refused() {
         c.shutdown();
         // b's file name, a's file
         let b = VectorCache::file_of(dir.path(), &fp('b'));
-        std::fs::copy(&a, &b).unwrap();
-        let before = std::fs::read(&b).unwrap();
+        eitri::fs::copy(&a, &b).unwrap();
+        let before = eitri::fs::read(&b).unwrap();
         for refused in [
             crate::open_writer_on(dir.path(), &fp('b'), REC).await,
             crate::open_on(dir.path(), &fp('b'), REC).await,
@@ -186,7 +186,7 @@ fn wrong_fingerprint_file_is_refused() {
                 Ok(_) => panic!("a file of another fingerprint was opened"),
             }
         }
-        assert_eq!(std::fs::read(&b).unwrap(), before, "nothing written");
+        assert_eq!(eitri::fs::read(&b).unwrap(), before, "nothing written");
         // a's own fingerprint still opens it
         let again = writer_on(dir.path()).await;
         assert_eq!(again.has(KeyKind::Chunk, &[key(1)]).await.unwrap(), [true]);
@@ -439,7 +439,7 @@ fn gone_checkout_stops_protecting_after_tree_idle() {
             [false]
         );
         // the checkout comes back and refreshes: live again before anything was collected
-        std::fs::create_dir_all(&path).unwrap();
+        eitri::fs::create_dir_all(&path).unwrap();
         c.hold("s1", &path, KeyKind::Chunk, &[], &[], at + idle + 1)
             .await
             .unwrap();
@@ -447,7 +447,7 @@ fn gone_checkout_stops_protecting_after_tree_idle() {
             c.referenced(KeyKind::Chunk, &[key(1)]).await.unwrap(),
             [true]
         );
-        std::fs::remove_dir_all(&path).unwrap();
+        eitri::fs::remove_dir_all(&path).unwrap();
         assert_eq!(c.release_gone(at + 3 * idle, IDLE).await.unwrap(), 1);
         c.collect(0).await.unwrap();
         assert_eq!(kept(&c).await, [false, false, false, false]);

@@ -328,7 +328,7 @@ mod tests {
         inner.stdin_null = false;
         inner.pass_fds = vec![draugr::PassFd {
             fd: std::sync::Arc::new(std::os::fd::OwnedFd::from(
-                std::fs::File::open("/dev/null").unwrap(),
+                eitri::fs::open("/dev/null").unwrap(),
             )),
             target: 5,
         }];

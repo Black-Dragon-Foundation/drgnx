@@ -100,8 +100,8 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        eitri::fs::create_dir_all(&work).unwrap();
+        eitri::fs::create_dir_all(dir.path().join("state")).unwrap();
         git_at(&work, &["init", "-q", "-b", "main"]).await;
         eitri::fs::write_async(work.join("a.txt"), "one\n")
             .await
@@ -199,8 +199,8 @@ fn an_edit_step_rescans_the_files_it_named() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(dir.path().join("state")).unwrap();
+        eitri::fs::create_dir_all(&work).unwrap();
+        eitri::fs::create_dir_all(dir.path().join("state")).unwrap();
         git_at(&work, &["init", "-q", "-b", "main"]).await;
         eitri::fs::write_async(work.join("a.txt"), "one\n")
             .await
@@ -232,7 +232,7 @@ fn an_edit_step_rescans_the_files_it_named() {
             .unwrap();
         let later = std::time::UNIX_EPOCH
             + std::time::Duration::from_secs_f64(crate::clock::wall_secs() + 3600.0);
-        std::fs::File::open(work.join("note.txt"))
+        eitri::fs::open(work.join("note.txt"))
             .unwrap()
             .set_modified(later)
             .unwrap();

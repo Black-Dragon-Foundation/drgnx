@@ -13,7 +13,7 @@ fn main() {
     let Some(path) = std::env::args().nth(1) else {
         die(2, "usage: vor-mock SCRIPT.json");
     };
-    let script: Script = match std::fs::read(&path)
+    let script: Script = match eitri::fs::read(&path)
         .map_err(|e| e.to_string())
         .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
     {

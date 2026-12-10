@@ -21,9 +21,9 @@ impl Fx {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(dir.path()).unwrap();
         for d in ["w", "r", "t", "rt/s/S1", "bin", "elsewhere"] {
-            fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b.join(d)).unwrap();
         }
         for f in [
             "rt/s/S1/proxy.sock",
@@ -128,7 +128,7 @@ impl Fx {
 /// A program only root can change, standing in for bwrap (never run here): `/usr/bin/env`'s true name, since it is a
 /// link where coreutils comes from uutils (Ubuntu 26.04) and `trusted_program` refuses links.
 fn system_program() -> PathBuf {
-    fs::canonicalize("/usr/bin/env").unwrap()
+    eitri::fs::canonicalize("/usr/bin/env").unwrap()
 }
 
 fn prep(

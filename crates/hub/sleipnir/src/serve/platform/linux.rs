@@ -142,7 +142,7 @@ impl LinuxPlatform {
         };
         let dir = self.exe.parent().unwrap_or(Path::new("."));
         let bin = ferja::image::binary_for(dir, arch);
-        let px = fs::read(&bin).map_err(|e| {
+        let px = eitri::fs::read(&bin).map_err(|e| {
             villa::Error::unavailable(format!(
                 "drgnx could not build its proxy image: {}: {e}",
                 bin.display()
@@ -310,7 +310,7 @@ impl Platform for LinuxPlatform {
                 .find_map(|c| c.stats.as_ref())
         {
             let host = dir.join("cache-stats");
-            std::fs::create_dir_all(&host)
+            eitri::fs::create_dir_all(&host)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
             let dest = format!("{}/{}", cachestats::INSIDE, cachestats::FILE);
             r.argv = cachestats::wrap_argv(&s.command, &dest, std::mem::take(&mut r.argv));
@@ -400,7 +400,7 @@ impl Platform for LinuxPlatform {
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
         if meta.spec.derived.tmp_disk {
             let tmp = dir.join("tmp");
-            std::fs::create_dir_all(&tmp)
+            eitri::fs::create_dir_all(&tmp)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
             ra.tmp = Some(tmp);
         }
@@ -895,7 +895,7 @@ impl Platform for LinuxPlatform {
             return None;
         }
         // a mapper name (`/dev/mapper/luks-…`) is a link to its `dm-N`, which sysfs lists
-        let dev = fs::canonicalize(&source).unwrap_or_else(|_| PathBuf::from(&source));
+        let dev = eitri::fs::canonicalize(&source).unwrap_or_else(|_| PathBuf::from(&source));
         let name = dev.file_name()?.to_str()?;
         unallocated(b, Path::new("/sys/fs/btrfs"), name)
     }
@@ -1000,13 +1000,13 @@ pub(in crate::serve) fn unallocated(b: &saman::Blocking, btrfs: &Path, dev: &str
             .parse()
             .ok()
     };
-    for fs_dir in fs::read_dir(btrfs).ok()?.flatten() {
+    for fs_dir in eitri::fs::read_dir(btrfs).ok()?.flatten() {
         let devices = fs_dir.path().join("devices");
         if !devices.join(dev).exists() {
             continue;
         }
         let mut size = 0u64;
-        for d in fs::read_dir(&devices).ok()?.flatten() {
+        for d in eitri::fs::read_dir(&devices).ok()?.flatten() {
             // a block device's size is in 512-byte sectors
             size = size.saturating_add(read(d.path().join("size"))?.saturating_mul(512));
         }

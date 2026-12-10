@@ -103,7 +103,7 @@ impl Inner {
     /// not known, so it is no one's evidence).
     pub(super) async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
         let path = self.dir(id).join(FACTS);
-        let text = crate::clock::blocking(move |_b| std::fs::read(path))
+        let text = crate::clock::blocking(move |_b| eitri::fs::read(path))
             .await
             .ok()?
             .ok()?;
@@ -235,13 +235,13 @@ impl Inner {
     /// The spec with its folders made true names, and a session's job confined: its CWD is the session's worktree or
     /// inside it (a link out of it is resolved first), else refused.  A user's job works in the CWD it names.
     fn confine(mut spec: ExecSpec) -> Result<ExecSpec, Refusal> {
-        let cwd = std::fs::canonicalize(&spec.cwd)
+        let cwd = eitri::fs::canonicalize(&spec.cwd)
             .ok()
             .filter(|c| c.is_dir())
             .ok_or_else(|| refusal(format!("{} is not a folder", spec.cwd.display())))?;
         match (&spec.starter, spec.worktree.take()) {
             (Starter::Session(_) | Starter::Sealed(_), Some(wt)) => {
-                let wt = std::fs::canonicalize(&wt)
+                let wt = eitri::fs::canonicalize(&wt)
                     .map_err(|_| refusal(format!("{} is not a folder", wt.display())))?;
                 if !cwd.starts_with(&wt) {
                     return Err(refusal(format!(

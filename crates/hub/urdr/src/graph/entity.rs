@@ -1015,7 +1015,7 @@ mod tests {
     fn in_file(conn: &Connection, path: &std::path::Path, token: &str) -> bool {
         conn.query_row("pragma wal_checkpoint(truncate)", [], |_| Ok(()))
             .unwrap();
-        let bytes = std::fs::read(path).unwrap();
+        let bytes = eitri::fs::read(path).unwrap();
         bytes.windows(token.len()).any(|w| w == token.as_bytes())
     }
 

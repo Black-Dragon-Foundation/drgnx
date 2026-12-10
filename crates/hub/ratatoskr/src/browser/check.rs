@@ -47,17 +47,17 @@ pub fn write(b: &saman::Blocking, env: &Env, result: &CheckResult) -> std::io::R
     use std::os::unix::fs::PermissionsExt;
     let path = result_path(env);
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     eitri::fs::write(b, &tmp, serde_json::to_vec(result)?)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    eitri::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     eitri::fs::rename(b, &tmp, &path)
 }
 
 /// The last result, when there is one and it reads.
 pub fn read(env: &Env) -> Option<CheckResult> {
-    serde_json::from_slice(&std::fs::read(result_path(env)).ok()?).ok()
+    serde_json::from_slice(&eitri::fs::read(result_path(env)).ok()?).ok()
 }
 
 fn failed(browser: Option<Value>, why: String) -> CheckResult {
@@ -168,9 +168,12 @@ async fn attempt(
             .flatten();
     annall::done(
         crate::clock::blocking(move |_b| {
-            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+            annall::done(eitri::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
             if let Some(scratch) = scratch {
-                annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+                annall::done(
+                    eitri::fs::remove_dir_all(scratch),
+                    "std::fs::remove_dir_all",
+                );
             }
         })
         .await,

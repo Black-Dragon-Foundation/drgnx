@@ -27,7 +27,7 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 fn write(b: &saman::Blocking, root: &Path, files: &[(&str, &str)]) {
     for (p, c) in files {
         let f = root.join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
 }
@@ -63,7 +63,7 @@ async fn stamp_of(root: &Path) -> hrafn::stamp::Stamp {
 }
 
 fn remove(root: &Path, p: &str) {
-    std::fs::remove_file(root.join(p)).unwrap();
+    eitri::fs::remove_file(root.join(p)).unwrap();
 }
 
 fn commit(root: &Path, msg: &str) -> String {
@@ -107,7 +107,7 @@ impl Fixture {
         // under the temp dir's real path: a root with a link in its path is refused
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let main = dir.path().join("main");
-        std::fs::create_dir(&main).unwrap();
+        eitri::fs::create_dir(&main).unwrap();
         git_out(&main, &["init", "-q", "-b", "main"]);
         write_async(&main, files).await;
         commit(&main, "one");
@@ -164,7 +164,7 @@ impl Fixture {
         refresh(
             &self.store,
             &listed,
-            &hrafn::read_with(move |_, p| std::fs::read(main.join(p))),
+            &hrafn::read_with(move |_, p| eitri::fs::read(main.join(p))),
             &[],
         )
         .await
@@ -609,10 +609,10 @@ fn crash_mid_seed_reseeds() {
         } = f;
         let path = _dir.path().join("code.db");
         let store = Arc::into_inner(store).expect("the fixture holds the store's one handle");
-        saman::spawn_thread("hrafn-test-shutdown", move |_b| store.shutdown())
-            .unwrap()
-            .join()
-            .unwrap();
+        saman::join(
+            saman::spawn_thread("hrafn-test-shutdown", move |_b| store.shutdown()).unwrap(),
+        )
+        .unwrap();
         let store = Arc::new(crate::open_store_on(&path).await.unwrap());
         let f = Fixture {
             _dir,
@@ -690,13 +690,13 @@ fn links_are_never_admitted_by_either_door() {
             ("gix", Arc::new(GixDoor)),
         ] {
             let f = fixture().await;
-            std::os::unix::fs::symlink("a.txt", f.main.join("l1")).unwrap();
+            eitri::fs::symlink("a.txt", f.main.join("l1")).unwrap();
             commit(&f.main, "a link");
             f.refresh_base().await;
             git_out(&f.t, &["merge", "-q", "--ff-only", "main"]);
             remove(&f.t, "b.txt");
-            std::os::unix::fs::symlink("a.txt", f.t.join("b.txt")).unwrap();
-            std::os::unix::fs::symlink("c.txt", f.t.join("l2")).unwrap();
+            eitri::fs::symlink("a.txt", f.t.join("b.txt")).unwrap();
+            eitri::fs::symlink("c.txt", f.t.join("l2")).unwrap();
             write_async(&f.t, &[("d.txt", "delta-t\n")]).await;
             overlay::seed(&f.cx(door)).await.unwrap();
             let rows = f.rows().await;
@@ -733,7 +733,7 @@ fn base_refresh_reuses_tree_content() {
             &listed,
             &hrafn::read_with(move |_, p| {
                 saman::lock(&heard).push(p.to_string());
-                std::fs::read(main.join(p))
+                eitri::fs::read(main.join(p))
             }),
             &[],
         )
@@ -870,9 +870,9 @@ impl Renaming {
     fn rename(&self, b: &saman::Blocking) {
         if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
             // the rename's effect: the target has the bytes, the temporary name is gone
-            let bytes = std::fs::read(&self.from).unwrap();
+            let bytes = eitri::fs::read(&self.from).unwrap();
             eitri::replace_file(b, &self.to, &bytes).unwrap();
-            std::fs::remove_file(&self.from).unwrap();
+            eitri::fs::remove_file(&self.from).unwrap();
         }
     }
 }
@@ -1034,7 +1034,7 @@ impl Mover {
             refresh(
                 &self.store,
                 &listed,
-                &hrafn::read_with(move |_, p| std::fs::read(main.join(p))),
+                &hrafn::read_with(move |_, p| eitri::fs::read(main.join(p))),
                 &[],
             )
             .await
@@ -1078,7 +1078,7 @@ fn a_base_save_between_the_seeds_read_and_write_leaves_the_tree_its_own_bytes() 
 /// A tree whose row of b.txt is stale: T differed from the base once, and equals it again.
 async fn stale_row_fixture() -> Fixture {
     let f = fixture().await;
-    let base_bytes = std::fs::read(f.main.join("b.txt")).unwrap();
+    let base_bytes = eitri::fs::read(f.main.join("b.txt")).unwrap();
     write_async(&f.t, &[("b.txt", "beta-of-the-tree\n")]).await;
     overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
     assert!(f.rows().await.contains_key("b.txt"));
@@ -1117,7 +1117,7 @@ fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
     saman::block_on_current(async {
         let f = stale_row_fixture().await;
         let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let first = String::from_utf8(std::fs::read(f.t.join("b.txt")).unwrap()).unwrap();
+        let first = String::from_utf8(eitri::fs::read(f.t.join("b.txt")).unwrap()).unwrap();
         // in round R the base moves from what the diff read (the content of round R - 1) to the content of round R, and the
         // tree's file keeps the content the diff read: each round finds the path equal and finds it moved at the write
         let content = move |r: usize| match r {

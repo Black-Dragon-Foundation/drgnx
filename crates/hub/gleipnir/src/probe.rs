@@ -80,16 +80,16 @@ pub fn probe(b: &saman::Blocking, name: &str, a: &[String]) -> Result<Full, Usag
         "write" => open_raw(&a[0], libc::O_WRONLY, 0),
         "create" => open_raw(&a[0], libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o600),
         "list" => list(&a[0]),
-        "stat" => std::fs::metadata(&a[0])
+        "stat" => eitri::fs::metadata(&a[0])
             .map(|m| Some(m.len().to_string()))
             .map_err(os),
         "rename" => rename_raw(&a[0], &a[1]),
-        "link" => std::fs::hard_link(&a[0], &a[1]).map(|_| None).map_err(os),
+        "link" => eitri::fs::hard_link(&a[0], &a[1]).map(|_| None).map_err(os),
         "clone" => clone(&a[0], &a[1]),
-        "mkdir" => std::fs::create_dir(&a[0]).map(|_| None).map_err(os),
-        "unlink" => std::fs::remove_file(&a[0]).map(|_| None).map_err(os),
+        "mkdir" => eitri::fs::create_dir(&a[0]).map(|_| None).map_err(os),
+        "unlink" => eitri::fs::remove_file(&a[0]).map(|_| None).map_err(os),
         "swap" => swap(&a[0], &a[1]),
-        "connect-unix" => UnixStream::connect(&a[0]).map(|_| None).map_err(os),
+        "connect-unix" => eitri::socket::connect_unix(&a[0]).map(|_| None).map_err(os),
         "connect-abstract" => connect_abstract(&a[0]),
         "connect-tcp" => connect_tcp(&a[0]),
         "tfo" => tfo(&a[0]),
@@ -105,7 +105,7 @@ pub fn probe(b: &saman::Blocking, name: &str, a: &[String]) -> Result<Full, Usag
         "syscall" => syscall(&a[0])?,
         "status-field" => status_field(&a[0]),
         "fds" => Ok(Some(open_fds())),
-        "proc-read" => std::fs::read(format!("/proc/{}/{}", a[0], a[1]))
+        "proc-read" => eitri::fs::read(format!("/proc/{}/{}", a[0], a[1]))
             .map(|b| Some(b.len().to_string()))
             .map_err(os),
         "spawn-sleep" => spawn_sleep(&a[0], false),
@@ -184,13 +184,13 @@ fn serve_http(a: &[String]) -> Res {
 }
 
 fn read(path: &str) -> Res {
-    let f = std::fs::File::open(path).map_err(os)?;
+    let f = eitri::fs::open(path).map_err(os)?;
     // The size only: a directory has one too, and nothing is read.
     Ok(Some(f.metadata().map_err(os)?.len().to_string()))
 }
 
 fn list(dir: &str) -> Res {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
+    let mut names: Vec<String> = eitri::fs::read_dir(dir)
         .map_err(os)?
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -273,7 +273,7 @@ fn resolve(target: &str) -> Result<SocketAddr, (i32, Option<String>)> {
 
 fn connect_tcp(target: &str) -> Res {
     let addr = resolve(target)?;
-    TcpStream::connect_timeout(&addr, TIMEOUT)
+    eitri::socket::connect_tcp_timeout(&addr, TIMEOUT)
         .map(|_| None)
         .map_err(os)
 }
@@ -377,17 +377,19 @@ fn udp(target: &str) -> Res {
 
 fn unix_self(path: &str) -> Res {
     // a leftover of an earlier probe, or nothing there
-    drop(std::fs::remove_file(path));
-    let listener = UnixListener::bind(path).map_err(|e| {
+    drop(eitri::fs::remove_file(path));
+    let listener = eitri::socket::listen_unix(path).map_err(|e| {
         let (n, _) = os(e);
         (n, Some("bind".into()))
     })?;
-    let r = UnixStream::connect(path).map(|_| None).map_err(|e| {
-        let (n, _) = os(e);
-        (n, Some("connect".into()))
-    });
+    let r = eitri::socket::connect_unix(path)
+        .map(|_| None)
+        .map_err(|e| {
+            let (n, _) = os(e);
+            (n, Some("connect".into()))
+        });
     drop(listener);
-    drop(std::fs::remove_file(path));
+    drop(eitri::fs::remove_file(path));
     r
 }
 
@@ -398,7 +400,7 @@ fn tcp_self(addr: &str) -> Res {
     let addr = resolve(addr)?;
     let listener = std::net::TcpListener::bind(addr).map_err(step("bind"))?;
     let bound = listener.local_addr().map_err(step("bind"))?;
-    let _client = std::net::TcpStream::connect(bound).map_err(step("connect"))?;
+    let _client = eitri::socket::connect_tcp(bound).map_err(step("connect"))?;
     listener.accept().map(|_| None).map_err(step("accept"))
 }
 
@@ -465,7 +467,7 @@ fn env_has(names: &[String]) -> Res {
 
 fn status_field(name: &str) -> Res {
     let mut text = String::new();
-    std::fs::File::open("/proc/self/status")
+    eitri::fs::open("/proc/self/status")
         .and_then(|mut f| f.read_to_string(&mut text))
         .map_err(os)?;
     text.lines()
@@ -617,7 +619,7 @@ fn to_proxy() -> Result<TcpStream, (i32, Option<String>)> {
         .map_or(proxy.as_str(), |(_, rest)| rest)
         .trim_end_matches('/');
     let addr = resolve(hostport)?;
-    let s = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(os)?;
+    let s = eitri::socket::connect_tcp_timeout(&addr, TIMEOUT).map_err(os)?;
     s.set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(os)?;
     Ok(s)

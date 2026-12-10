@@ -14,7 +14,7 @@ use sleipnir::serve::platform::Platform;
 fn platform() -> Platforms {
     Arc::new(|cfg: &Config| {
         let runtime = cfg.root.join("run");
-        std::fs::create_dir_all(&runtime)
+        eitri::fs::create_dir_all(&runtime)
             .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
         let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
         fake.rows = vec!["u1::t".into(), "u2::t".into()];

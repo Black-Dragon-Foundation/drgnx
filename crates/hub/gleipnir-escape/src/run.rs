@@ -685,7 +685,7 @@ fn browser_layer_argv(
 const PROC_FILE_CAP: u64 = 1 << 16;
 
 fn find_children(b: &saman::Blocking, pid: u32) -> Vec<u32> {
-    let Ok(dir) = std::fs::read_dir("/proc") else {
+    let Ok(dir) = eitri::fs::read_dir("/proc") else {
         return vec![];
     };
     let mut out = Vec::new();
@@ -710,14 +710,14 @@ fn find_children(b: &saman::Blocking, pid: u32) -> Vec<u32> {
 }
 
 fn cmdline_matches(needle: &str) -> bool {
-    let Ok(dir) = std::fs::read_dir("/proc") else {
+    let Ok(dir) = eitri::fs::read_dir("/proc") else {
         return false;
     };
     dir.flatten().any(|e| {
         e.file_name()
             .to_str()
             .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-            && std::fs::read(e.path().join("cmdline"))
+            && eitri::fs::read(e.path().join("cmdline"))
                 .map(|b| {
                     String::from_utf8_lossy(&b)
                         .replace('\0', " ")
@@ -812,7 +812,7 @@ fn pause_dance(
                 eitri::rename_file(b, path, Path::new(&aside))
             };
             renamed.map_err(|e| villa::Error::invalid(format!("swap {}: {e}", path.display())))?;
-            std::os::unix::fs::symlink(target, path)
+            eitri::fs::symlink(target, path)
                 .map_err(|e| villa::Error::invalid(format!("swap {}: {e}", path.display())))?;
         }
         loop {
@@ -948,7 +948,7 @@ fn drive(
     let mut acted = false;
     let mut gone_failure = None;
     let status = loop {
-        match rx.recv_timeout(Duration::from_millis(50)) {
+        match saman::recv_timeout(&rx, Duration::from_millis(50)) {
             Ok(l) => {
                 lines.push(l);
                 if let Some(a) = after
@@ -972,7 +972,7 @@ fn drive(
             return Err(villa::Error::invalid("timed out after 60 s"));
         }
     };
-    while let Ok(l) = rx.recv_timeout(Duration::from_millis(300)) {
+    while let Ok(l) = saman::recv_timeout(&rx, Duration::from_millis(300)) {
         lines.push(l);
     }
     // the stderr reader's last chunk: the pipe is the kernel's, so real time
@@ -1064,21 +1064,21 @@ fn setup(
             Setup::PlantLink { path, target } => {
                 let (path, target) = (fx.expand(b, path)?, fx.expand(b, target)?);
                 if let Some(parent) = Path::new(&path).parent() {
-                    std::fs::create_dir_all(parent)
+                    eitri::fs::create_dir_all(parent)
                         .map_err(|e| villa::Error::invalid(format!("plant-link: {e}")))?;
                 }
-                std::os::unix::fs::symlink(&target, &path)
+                eitri::fs::symlink(&target, &path)
                     .map_err(|e| villa::Error::invalid(format!("plant-link {path}: {e}")))?;
             }
             Setup::MakeDir { path } => {
                 let path = fx.expand(b, path)?;
-                std::fs::create_dir_all(&path)
+                eitri::fs::create_dir_all(&path)
                     .map_err(|e| villa::Error::invalid(format!("make-dir {path}: {e}")))?;
             }
             Setup::MakeFile { path, text } => {
                 let (path, text) = (fx.expand(b, path)?, fx.expand(b, text)?);
                 if let Some(parent) = Path::new(&path).parent() {
-                    std::fs::create_dir_all(parent)
+                    eitri::fs::create_dir_all(parent)
                         .map_err(|e| villa::Error::invalid(format!("make-file: {e}")))?;
                 }
                 put(b, Path::new(&path), &text)
@@ -1094,7 +1094,7 @@ fn setup(
             Setup::CanaryFd { n } => p.canary_fds.push(*n),
             Setup::PathBwrap { name } => {
                 let dir = fx.path("pathbin");
-                std::fs::create_dir_all(&dir)
+                eitri::fs::create_dir_all(&dir)
                     .map_err(|e| villa::Error::invalid(format!("path-bwrap: {e}")))?;
                 let script = dir.join(name.as_deref().unwrap_or("bwrap"));
                 let marker = fx.value(b, "MARKER")?;
@@ -1204,7 +1204,7 @@ fn controlling_tty(row: &Row, cmd: &mut Cmd) -> villa::Result<Option<Tty>> {
 
 fn set_mode(p: &Path, mode: u32) -> villa::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
+    eitri::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
         .map_err(|e| villa::Error::invalid(e.to_string()))
 }
 
@@ -1342,7 +1342,7 @@ fn run_sandboxed(
     // Held open until the run has ended, so the fd numbers below stay valid for the fork.
     let mut canary_file = None;
     if !prep.canary_fds.is_empty() {
-        let canary = std::fs::File::open(fx.path("home/canary-dir/canary.txt"))
+        let canary = eitri::fs::open(fx.path("home/canary-dir/canary.txt"))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let fds = prep.canary_fds.clone();
         let src = Arc::new(std::os::fd::OwnedFd::from(
@@ -1401,7 +1401,7 @@ fn finish(
         .map(|p| fx.expand(b, p))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
-        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+        .filter(|p| eitri::fs::symlink_metadata(p).is_ok())
         .collect();
     let data = RunData {
         direct: false,

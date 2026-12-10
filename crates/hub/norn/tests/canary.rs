@@ -28,7 +28,7 @@ use urdr::graph::{Class, ReadPool, TxMeta};
 fn canary() -> String {
     use std::io::Read;
     let mut bytes = [0u8; 32];
-    fs::File::open("/dev/urandom")
+    eitri::fs::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .expect("random bytes");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -67,14 +67,14 @@ impl Fx {
         );
         fx.write(b, "proj/plans/p.md", "# P\n### Task 1: one\n");
         fx.write(b, "proj/notes.md", "P\n- [ ] one\n");
-        symlink(fx.home.join("org/notes.org"), fx.home.join("proj/n.org")).unwrap();
-        fs::create_dir_all(fx.root.join("config")).unwrap();
+        eitri::fs::symlink(fx.home.join("org/notes.org"), fx.home.join("proj/n.org")).unwrap();
+        eitri::fs::create_dir_all(fx.root.join("config")).unwrap();
         fx
     }
 
     fn write(&self, b: &saman::Blocking, rel: &str, text: &str) {
         let path = self.home.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
         crate::put_file(b, path, text);
     }
 
@@ -99,10 +99,10 @@ impl Fx {
     fn org_snapshot(&self) -> Vec<(PathBuf, Vec<u8>, SystemTime, u32)> {
         let mut out = Vec::new();
         for f in files_under(&self.home.join("org")) {
-            let meta = fs::symlink_metadata(&f).unwrap();
+            let meta = eitri::fs::symlink_metadata(&f).unwrap();
             out.push((
                 f.clone(),
-                fs::read(&f).unwrap(),
+                eitri::fs::read(&f).unwrap(),
                 meta.modified().unwrap(),
                 meta.permissions().mode(),
             ));
@@ -113,7 +113,7 @@ impl Fx {
 
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+    for e in eitri::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() && !p.is_symlink() {
             out.extend(files_under(&p));
@@ -127,7 +127,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 
 /// Whether the file at PATH (absent: no) holds NEEDLE's bytes.
 fn holds(path: &Path, needle: &str) -> bool {
-    fs::read(path).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+    eitri::fs::read(path).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
 }
 
 /// Door 4's provider: it keeps every text it is sent and answers a vector for each.
@@ -288,7 +288,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
 
     // Door 2, import: an export a fixture tampered with to carry the notes, beside one plain record.
     let tampered = fx.root.join("tampered");
-    fs::create_dir_all(&tampered).unwrap();
+    eitri::fs::create_dir_all(&tampered).unwrap();
     let lines = [
         line(
             "note:from-notes",
@@ -372,7 +372,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
         &config,
         json!({"version": 1, "entries": [{"kind": "folder", "path": "~/docs"}]}).to_string(),
     );
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    eitri::fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
     let now_deny = fx.deny();
     let export_dir = fx.root.join("export").join("all");
     let pool = ReadPool::open(fx.db(), 2);

@@ -313,8 +313,8 @@ mod tests {
     /// entry is the real one, so the reservation it writes counts as alive.
     fn probe(b: &saman::Blocking, d: &Path) -> Probe {
         let proc_root = d.join("proc");
-        fs::create_dir_all(proc_root.join("pressure")).unwrap();
-        fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
+        eitri::fs::create_dir_all(proc_root.join("pressure")).unwrap();
+        eitri::fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
         eitri::replace_file(
             b,
             std::path::Path::new(&proc_root.join("meminfo")),
@@ -333,7 +333,7 @@ mod tests {
         .unwrap();
         let me = std::process::id();
         // this process's own stat line, as the proc root has it (eitri reads through no link)
-        fs::create_dir_all(proc_root.join(me.to_string())).unwrap();
+        eitri::fs::create_dir_all(proc_root.join(me.to_string())).unwrap();
         eitri::replace_file(
             b,
             std::path::Path::new(&proc_root.join(me.to_string()).join("stat")),
@@ -347,8 +347,8 @@ mod tests {
             ),
         )
         .unwrap();
-        fs::create_dir_all(d.join("sys")).unwrap();
-        fs::create_dir_all(d.join("run")).unwrap();
+        eitri::fs::create_dir_all(d.join("sys")).unwrap();
+        eitri::fs::create_dir_all(d.join("run")).unwrap();
         Probe {
             name: "runner".into(),
             proc_root,
@@ -759,7 +759,7 @@ mod tests {
         let ws = Limits::for_profile(Profile::Workstation, 16384, 8);
         // (a workstation reads its user's apps' pressure too)
         let apps = d.path().join("manager/app.slice");
-        fs::create_dir_all(&apps).unwrap();
+        eitri::fs::create_dir_all(&apps).unwrap();
         eitri::replace_file(b, std::path::Path::new(&apps.join("memory.pressure")), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
         .unwrap();
         let mut wp = p;

@@ -153,7 +153,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// A repo of N one-chunk Lisp files (and SHARED, the same in every repo), committed, under HOME/src/NAME.
 fn repo(b: &saman::Blocking, home: &Path, name: &str, n: usize, shared: bool) -> PathBuf {
     let root = home.join("src").join(name);
-    std::fs::create_dir_all(root.join("core")).unwrap();
+    eitri::fs::create_dir_all(root.join("core")).unwrap();
     git(b, &root, &["init", "-q"]);
     for i in 0..n {
         eitri::fs::write(
@@ -355,10 +355,10 @@ fn pause_survives_a_hub_restart() {
 /// The files of DIR this process holds open (a connection of a store, its WAL or its shared-memory file).
 #[cfg(target_os = "linux")]
 fn open_files_under(dir: &Path) -> Vec<PathBuf> {
-    let dir = std::fs::canonicalize(dir).unwrap();
-    let mut held: Vec<PathBuf> = std::fs::read_dir("/proc/self/fd")
+    let dir = eitri::fs::canonicalize(dir).unwrap();
+    let mut held: Vec<PathBuf> = eitri::fs::read_dir("/proc/self/fd")
         .unwrap()
-        .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+        .filter_map(|e| eitri::fs::read_link(e.ok()?.path()).ok())
         .filter(|p| p.starts_with(&dir))
         .collect();
     held.sort();
@@ -596,7 +596,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             "the same text, the same key"
         );
         let packs = ra.join(".drgnx/packs");
-        std::fs::create_dir_all(&packs).unwrap();
+        eitri::fs::create_dir_all(&packs).unwrap();
         eitri::fs::write_async(packs.join("0123456789abcdef.vpack"), b"pack").await.unwrap();
         let a_id = a.id().to_owned();
         drop(a);
@@ -637,7 +637,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
 /// A stand-in sysfs: one mains supply, ONLINE or not.
 fn power(b: &saman::Blocking, dir: &Path, online: bool) -> PathBuf {
     let ac = dir.join("class/power_supply/AC");
-    std::fs::create_dir_all(&ac).unwrap();
+    eitri::fs::create_dir_all(&ac).unwrap();
     eitri::fs::write(b, ac.join("type"), "Mains\n").unwrap();
     eitri::fs::write(b, ac.join("online"), if online { "1\n" } else { "0\n" }).unwrap();
     dir.to_path_buf()
@@ -766,7 +766,7 @@ fn machine(
     total: u64,
 ) -> PathBuf {
     let cpu = dir.join("devices/system/cpu");
-    std::fs::create_dir_all(&cpu).unwrap();
+    eitri::fs::create_dir_all(&cpu).unwrap();
     eitri::fs::write(b, cpu.join("online"), format!("0-{}\n", cpus - 1)).unwrap();
     eitri::fs::write(
         b,

@@ -91,7 +91,7 @@ impl Worker {
         if let Some(dir) = file.parent() {
             let at = dir.to_path_buf();
             crate::clock::blocking(move |_b| {
-                std::fs::create_dir_all(&at)
+                eitri::fs::create_dir_all(&at)
                     .map_err(|e| villa::Error::internal(format!("{}: {e}", at.display())))
             })
             .await??;

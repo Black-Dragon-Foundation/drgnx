@@ -8,7 +8,7 @@ use std::path::Path;
 use super::Finding;
 use super::table::{Member, Table, rel};
 
-pub fn check(root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
+pub fn check(b: &saman::Blocking, root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
     let by_name: BTreeMap<&str, &Member> = members.iter().map(|m| (m.name.as_str(), m)).collect();
     let mut out = Vec::new();
     for layer in &table.layer {
@@ -31,7 +31,7 @@ pub fn check(root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
             if layer.may_not_depend.iter().any(|n| n == name) {
                 let manifest = top.dir.join("Cargo.toml");
                 out.push(Finding {
-                    line: line_of(&manifest, via),
+                    line: line_of(b, &manifest, via),
                     file: rel(root, &manifest).into(),
                     id: "standards".into(),
                     rule: "layer".into(),
@@ -55,11 +55,11 @@ pub fn check(root: &Path, table: &Table, members: &[Member]) -> Vec<Finding> {
 }
 
 /// The line of MANIFEST that names DEP, else 1.
-fn line_of(manifest: &Path, dep: &str) -> usize {
-    std::fs::read(manifest)
+fn line_of(b: &saman::Blocking, manifest: &Path, dep: &str) -> usize {
+    eitri::fs::read(b, manifest)
         .ok()
-        .and_then(|b| {
-            String::from_utf8_lossy(&b)
+        .and_then(|bytes| {
+            String::from_utf8_lossy(&bytes)
                 .lines()
                 .position(|l| l.trim_start().starts_with(dep))
                 .map(|i| i + 1)

@@ -98,6 +98,6 @@ fn serve(b: &saman::Blocking) -> villa::Result<glugg::run::Exit> {
     opts.img_dir = Some(std::path::Path::new(&socket).with_extension("img"));
     let worker = worker::Worker::new(b, &opts)?;
     let exit = glugg::run::run(b, worker, pty, None, Some(listener)).map_err(villa::Error::from);
-    glugg::removed(std::fs::remove_file(&socket), "the worker's socket");
+    glugg::removed(eitri::fs::remove_file(&socket), "the worker's socket");
     exit
 }

@@ -27,7 +27,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// HOME/src/p: a repo of one file, committed.
 fn repo(b: &saman::Blocking, home: &Path) -> PathBuf {
     let root = home.join("src/p");
-    std::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(&root).unwrap();
     git(b, &root, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, root.join("a.el"), "(defun a-run () \"Run a.\" 1)\n").unwrap();
     git(b, &root, &["add", "-A"]);
@@ -134,7 +134,7 @@ fn hub_with_open_project(
         true,
         "{a}\nthe hub's stderr:\n{}\nits log:\n{}",
         hub.stderr_text(b),
-        std::fs::read_dir(root.dir.path().join("s/drgnx/hub/log"))
+        eitri::fs::read_dir(root.dir.path().join("s/drgnx/hub/log"))
             .into_iter()
             .flatten()
             .flatten()

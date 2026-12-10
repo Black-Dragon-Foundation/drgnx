@@ -23,10 +23,12 @@ pub const DISK_START: &str = "disk-start";
 
 /// The bytes of the regular files under DIR, never following a link.
 pub fn size(dir: &Path) -> u64 {
-    let Ok(rd) = fs::read_dir(dir) else { return 0 };
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
+        return 0;
+    };
     let mut n = 0;
     for e in rd.flatten() {
-        let Ok(m) = fs::symlink_metadata(e.path()) else {
+        let Ok(m) = eitri::fs::symlink_metadata(e.path()) else {
             continue;
         };
         if m.is_dir() {
@@ -67,7 +69,7 @@ pub fn over_cap(b: &saman::Blocking, dir: &Path) -> bool {
 
 /// The running attempt under `<root>/jobs/` that grew most.
 pub fn grew_most(b2: &saman::Blocking, root: &Path) -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = fs::read_dir(root.join("jobs"))
+    let mut dirs: Vec<PathBuf> = eitri::fs::read_dir(root.join("jobs"))
         .ok()?
         .flatten()
         .map(|e| e.path())
@@ -130,7 +132,7 @@ pub fn check(
         let Some(most) = grew_most(b, root) else {
             return false;
         };
-        if fs::canonicalize(&most).ok() != fs::canonicalize(dir).ok() {
+        if eitri::fs::canonicalize(&most).ok() != eitri::fs::canonicalize(dir).ok() {
             return false;
         }
         format!("infra: {}", infra::DISK)
@@ -204,7 +206,7 @@ mod tests {
             let jobs = t.path().join("jobs");
             let mk = |n: &str, start: Option<u64>, add: usize| {
                 let d = jobs.join(n);
-                fs::create_dir_all(d.join("target")).unwrap();
+                eitri::fs::create_dir_all(d.join("target")).unwrap();
                 eitri::replace_file(
                     b2,
                     std::path::Path::new(&d.join("target/out")),
@@ -259,7 +261,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let d = t.path().join("a1.1");
-            fs::create_dir_all(d.join("tree.upper")).unwrap();
+            eitri::fs::create_dir_all(d.join("tree.upper")).unwrap();
             eitri::replace_file(b, std::path::Path::new(&d.join(DISK_START)), "0".as_bytes())
                 .unwrap();
             eitri::replace_file(
@@ -340,7 +342,7 @@ mod tests {
             };
             let mk = |n: &str, add: usize| {
                 let d = root.join("jobs").join(n);
-                fs::create_dir_all(&d).unwrap();
+                eitri::fs::create_dir_all(&d).unwrap();
                 eitri::replace_file(b, std::path::Path::new(&d.join(DISK_START)), "0".as_bytes())
                     .unwrap();
                 eitri::replace_file(

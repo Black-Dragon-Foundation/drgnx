@@ -436,7 +436,7 @@ impl Settings {
         let who = self.identify(b, root)?;
         let (main, id) = (who.root, who.id);
         let served = Served {
-            worktree: std::fs::canonicalize(root)?,
+            worktree: eitri::fs::canonicalize(root)?,
             local: self
                 .store
                 .get()
@@ -538,7 +538,7 @@ impl Settings {
         };
         if !local.exists() {
             if let Some(parent) = local.parent() {
-                std::fs::create_dir_all(parent)
+                eitri::fs::create_dir_all(parent)
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
             }
             let header = format!("# root = {}\n", json!(main.to_string_lossy()));
@@ -611,7 +611,7 @@ impl Settings {
         let Some((dir, _)) = self.store.get() else {
             return Vec::new();
         };
-        let Ok(entries) = std::fs::read_dir(dir.join(load::PROJECTS_DIR)) else {
+        let Ok(entries) = eitri::fs::read_dir(dir.join(load::PROJECTS_DIR)) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -781,7 +781,7 @@ impl Settings {
         };
         // a fresh install has no config folder until the first file is written
         let made = |dir: PathBuf| {
-            std::fs::create_dir_all(&dir)
+            eitri::fs::create_dir_all(&dir)
                 .map(|()| dir.clone())
                 .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))
         };
@@ -822,7 +822,7 @@ impl Settings {
                     .ok_or_else(|| villa::Error::refused("The project is not served."))?;
                 let file = worktree.join(load::PROJECT_FILE);
                 if let Some(parent) = file.parent() {
-                    std::fs::create_dir_all(parent)
+                    eitri::fs::create_dir_all(parent)
                         .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
                 }
                 self.stack
@@ -884,7 +884,7 @@ impl Settings {
             )),
             // a fresh install has no config folder until the first file is written
             (None, Some((dir, _))) => {
-                std::fs::create_dir_all(dir)
+                eitri::fs::create_dir_all(dir)
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))?;
                 self.stack.set(b, KEY, json!(on), skipan::Level::User)
             }

@@ -208,7 +208,7 @@ fn leaf_in(
     ctx: &Ctx,
     out: &mut Walked,
 ) {
-    if std::fs::metadata(dir).is_err() {
+    if eitri::fs::metadata(dir).is_err() {
         w.dirs.remove(dir);
         return;
     }
@@ -241,7 +241,7 @@ fn parent_of(path: &str) -> PathBuf {
 
 /// The folders in DIR (not links).
 fn dirs_in(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return Vec::new();
     };
     rd.flatten()
@@ -251,7 +251,7 @@ fn dirs_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn files_in(dir: &Path, p: Provider, want: impl Fn(&str) -> bool, out: &mut Vec<Found>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return;
     };
     for e in rd.flatten() {
@@ -319,7 +319,7 @@ fn remove_index(db_path: &Path) {
 /// The index at PATH, made with mode 0600 when missing (and set back to it when it is not).
 pub fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Connection> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
+        eitri::fs::create_dir_all(dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     }
     let f = eitri::open_append(b, path, Some(0o600))

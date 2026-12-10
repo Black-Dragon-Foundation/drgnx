@@ -152,7 +152,7 @@ fn plugin_in(
         Some(extra) => {
             let root = dir.join("plugins");
             let dir = root.join("http-ability");
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(&dir).unwrap();
             let manifest = eitri::fs::read_to_string(b, from.join("plugin.json"))
                 .unwrap()
                 .replace(
@@ -161,7 +161,7 @@ fn plugin_in(
                 );
             assert!(manifest.contains(extra), "the fixture's manifest moved");
             eitri::fs::write(b, dir.join("plugin.json"), manifest).unwrap();
-            std::fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
+            eitri::fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
             root
         }
     };

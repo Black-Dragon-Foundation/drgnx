@@ -88,7 +88,7 @@ impl Gate {
         saman::delivered(saman::lock(&self.said).send(call), "the test's ear");
         if call == self.held {
             // a gate the test dropped is open for good
-            let _opened = saman::lock(&self.open).recv().is_ok();
+            let _opened = saman::recv(&saman::lock(&self.open)).is_ok();
         }
     }
 }

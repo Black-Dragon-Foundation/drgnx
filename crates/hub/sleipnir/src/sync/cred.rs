@@ -71,8 +71,8 @@ pub(crate) fn serve(
     helper: &Path,
 ) -> Result<Served> {
     let dir = root.join("run");
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    eitri::fs::create_dir_all(&dir)?;
+    eitri::fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     match cred {
@@ -87,8 +87,8 @@ pub(crate) fn serve(
                 quoted(&sock)?
             );
             remove_if_there(&sock)?;
-            let l = UnixListener::bind(&sock)?;
-            fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
+            let l = eitri::socket::listen_unix(&sock)?;
+            eitri::fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
             let stop = Arc::new(AtomicBool::new(false));
             let token = SecretString::from(token.expose_secret().to_owned());
             let st = stop.clone();
@@ -98,7 +98,7 @@ pub(crate) fn serve(
                 move || {
                     stop.store(true, Ordering::SeqCst);
                     // wakes the accept, which then sees the stop (a failed connect: the thread already ended)
-                    drop(UnixStream::connect(&at));
+                    drop(eitri::socket::connect_unix(&at));
                 },
                 move |_b| {
                     for s in l.incoming() {
@@ -240,7 +240,7 @@ fn forget(sock: &Path) {
 }
 
 fn remove_if_there(p: &Path) -> io::Result<()> {
-    match fs::remove_file(p) {
+    match eitri::fs::remove_file(p) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -254,7 +254,7 @@ pub fn helper(sock: &Path, op: &str) -> io::Result<()> {
         return Ok(());
     }
     let mut token = Vec::new();
-    UnixStream::connect(sock)?.read_to_end(&mut token)?;
+    eitri::socket::connect_unix(sock)?.read_to_end(&mut token)?;
     let mut msg = b"username=x-access-token\npassword=".to_vec();
     msg.extend_from_slice(&token);
     msg.push(b'\n');

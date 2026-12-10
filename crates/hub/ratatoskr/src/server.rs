@@ -129,11 +129,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
     let true_hub_dir = hub_dir.clone();
-    let hub_dir = match crate::clock::blocking(move |_b| std::fs::canonicalize(true_hub_dir)).await
-    {
-        Ok(Ok(real)) => real,
-        _ => hub_dir,
-    };
+    let hub_dir =
+        match crate::clock::blocking(move |_b| eitri::fs::canonicalize(true_hub_dir)).await {
+            Ok(Ok(real)) => real,
+            _ => hub_dir,
+        };
     let log_at = log_dir.clone();
     let started = crate::clock::blocking(move |b| log::init(b, &log_at)).await;
     let _log = match started
@@ -1232,7 +1232,7 @@ async fn hold_store(db: &urdr::Handle) {
             h.read(move |_| {
                 annall::done(held.send(()), "held send");
                 // only SIGUSR1 releases it: a runtime that ends (the sender dropped) leaves it held, as a hung job
-                if released.recv().is_err() {
+                if saman::recv(&released).is_err() {
                     loop {
                         std::thread::park();
                     }
@@ -1592,7 +1592,7 @@ fn bind_agent(
     let dir = paths::make_session_dir(b, env, socket, &a.sid)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let path = dir.join(paths::SESSION_HUB_SOCKET);
-    match std::fs::remove_file(&path) {
+    match eitri::fs::remove_file(&path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -1603,7 +1603,7 @@ fn bind_agent(
     }
     let listener = UnixListener::bind(&path)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", path.display())))?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", path.display())))?;
     tracing::info!(sid = a.sid, "agent socket {}", path.display());
     let s = Socket::Agent {
@@ -1616,7 +1616,7 @@ fn bind_agent(
 /// The session dirs this hub made, with what is in them (under the lock: they are ours).
 fn remove_all(dirs: &[PathBuf]) {
     for f in dirs {
-        match std::fs::remove_dir_all(f) {
+        match eitri::fs::remove_dir_all(f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", f.display());
             }
@@ -1642,7 +1642,7 @@ where
 
 /// Under the lock: the stale socket removed, the cap written, the socket bound and made 0600.
 fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
-    match std::fs::remove_file(socket) {
+    match eitri::fs::remove_file(socket) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -1656,7 +1656,7 @@ fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(U
         .map_err(|e| villa::Error::invalid(format!("cannot write {}: {e}", cap_path.display())))?;
     let listener = UnixListener::bind(socket)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", socket.display())))?;
     Ok((listener, cap))
 }
@@ -1666,7 +1666,7 @@ fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Resu
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(&tmp), "std::fs::remove_file");
     let written = (|| {
         let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text)?;
@@ -1674,14 +1674,14 @@ fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Resu
         eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {
-        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&tmp), "std::fs::remove_file");
     }
     written
 }
 
 fn remove(socket: &Path, cap: &Path) {
     for f in [socket, cap] {
-        match std::fs::remove_file(f) {
+        match eitri::fs::remove_file(f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", f.display());
             }
@@ -1763,7 +1763,7 @@ mod tests {
             );
         } else {
             assert!(
-                std::fs::read_link(format!("/proc/{pid}/exe")).is_err(),
+                eitri::fs::read_link(format!("/proc/{pid}/exe")).is_err(),
                 "another process reads the hub's /proc/PID/exe"
             );
         }
@@ -1843,7 +1843,7 @@ mod tests {
             let d = done.clone();
             let tree = Tree::strict("test", Mode::InOrder);
             tree.blocking(Spec::new("a test thread", Kind::Store), move || {
-                annall::done(released.recv(), "server");
+                annall::done(saman::recv(&released), "server");
                 d.store(true, Ordering::SeqCst);
             });
             let abandon = saman::Cancel::new();

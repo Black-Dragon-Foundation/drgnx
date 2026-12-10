@@ -49,7 +49,7 @@ pub fn make(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Overla
     let o = at(dir, name);
     remove(b, &o);
     for d in [&o.upper, &o.work] {
-        std::fs::create_dir_all(d)
+        eitri::fs::create_dir_all(d)
             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
     }
     Ok(o)
@@ -61,11 +61,11 @@ pub fn make(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Overla
 /// attempt folder later.
 pub fn remove(b: &saman::Blocking, o: &Overlay) {
     for d in [&o.upper, &o.work] {
-        if std::fs::symlink_metadata(d).is_err() {
+        if eitri::fs::symlink_metadata(d).is_err() {
             continue;
         }
         open_up(d);
-        if std::fs::remove_dir_all(d).is_ok() {
+        if eitri::fs::remove_dir_all(d).is_ok() {
             continue;
         }
         let args = [
@@ -91,7 +91,7 @@ pub fn remove(b: &saman::Blocking, o: &Overlay) {
 /// folder left at mode 0 can be removed; one this user can't change is left as it is.
 fn open_up(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    let Ok(m) = std::fs::symlink_metadata(dir) else {
+    let Ok(m) = eitri::fs::symlink_metadata(dir) else {
         return;
     };
     if !m.is_dir() {
@@ -99,11 +99,11 @@ fn open_up(dir: &Path) {
     }
     let mode = m.permissions().mode();
     if mode & 0o700 != 0o700
-        && std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700)).is_err()
+        && eitri::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700)).is_err()
     {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return;
     };
     for e in rd.flatten() {
@@ -174,7 +174,7 @@ pub fn report_text(
 pub fn set_disk_cap(b: &saman::Blocking, dir: &Path, gib: u32) -> villa::Result<()> {
     let f = dir.join(DISK_CAP);
     if gib == 0 {
-        return match std::fs::remove_file(&f) {
+        return match eitri::fs::remove_file(&f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(villa::Error::io(format!("{}: {e}", f.display())))
             }
@@ -339,10 +339,10 @@ mod tests {
             let o = make(b, d.path(), "tree").unwrap();
             assert!(o.upper.starts_with(d.path()) && o.work.starts_with(d.path()));
             assert!(o.upper.is_dir() && o.work.is_dir());
-            std::fs::create_dir_all(o.upper.join("packages/app/node_modules")).unwrap();
+            eitri::fs::create_dir_all(o.upper.join("packages/app/node_modules")).unwrap();
             let locked = o.work.join("work");
-            std::fs::create_dir_all(locked.join("x")).unwrap();
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            eitri::fs::create_dir_all(locked.join("x")).unwrap();
+            eitri::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
             remove(b, &o);
             assert!(!o.upper.exists() && !o.work.exists(), "the layer is gone");
         })

@@ -16,7 +16,7 @@ fn repo_root() -> PathBuf {
 
 fn fixture(name: &str) -> Arc<Vec<u8>> {
     let p = repo_root().join("test/fixtures/fonts").join(name);
-    Arc::new(std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
+    Arc::new(eitri::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
 }
 
 fn inter(px: f32) -> Font {

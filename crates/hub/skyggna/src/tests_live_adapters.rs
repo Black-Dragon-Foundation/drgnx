@@ -240,9 +240,9 @@ fn js_debug() -> Found {
 
 fn live_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("drgnx-live-adapters-{name}-{}", std::process::id()));
-    annall::done(std::fs::remove_dir_all(&d), "std::fs::remove_dir_all");
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::canonicalize(&d).unwrap()
+    annall::done(eitri::fs::remove_dir_all(&d), "std::fs::remove_dir_all");
+    eitri::fs::create_dir_all(&d).unwrap();
+    eitri::fs::canonicalize(&d).unwrap()
 }
 
 async fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
@@ -417,9 +417,9 @@ fn line_of(f: &Value) -> u32 {
 }
 
 fn path_is(f: &Value, file: &Path) -> bool {
-    f["path"]
-        .as_str()
-        .is_some_and(|p| Path::new(p) == file || std::fs::canonicalize(p).is_ok_and(|c| c == file))
+    f["path"].as_str().is_some_and(|p| {
+        Path::new(p) == file || eitri::fs::canonicalize(p).is_ok_and(|c| c == file)
+    })
 }
 
 /// Whether frame F is an exception filter's stop: reason `exception`, or (CodeLLDB, whose filters are breakpoints on

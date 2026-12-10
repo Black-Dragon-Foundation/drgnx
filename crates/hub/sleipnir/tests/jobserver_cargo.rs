@@ -29,7 +29,7 @@ fn main() {
 "#;
 
 fn started(gate: &Path) -> usize {
-    std::fs::read_dir(gate.join("started")).map_or(0, Iterator::count)
+    eitri::fs::read_dir(gate.join("started")).map_or(0, Iterator::count)
 }
 
 /// Waits until at least N build scripts have started; the build's own end is the only other way out.
@@ -59,7 +59,7 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     let ws = t.path().join("ws");
     let gate = t.path().join("gate");
     for d in [&ws, &gate.join("started")] {
-        std::fs::create_dir_all(d).unwrap();
+        eitri::fs::create_dir_all(d).unwrap();
     }
     let members: Vec<String> = (0..CRATES).map(|i| format!("\"c{i}\"")).collect();
     eitri::replace_file(b,
@@ -73,7 +73,7 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     .unwrap();
     for i in 0..CRATES {
         let c = ws.join(format!("c{i}"));
-        std::fs::create_dir_all(c.join("src")).unwrap();
+        eitri::fs::create_dir_all(c.join("src")).unwrap();
         eitri::replace_file(b, std::path::Path::new(&c.join("Cargo.toml")), format!(
                 "[package]\nname = \"c{i}\"\nversion = \"0.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n"
             ).as_bytes())

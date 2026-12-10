@@ -708,7 +708,7 @@ pub(super) mod tests {
             "the frame was logged once the class was free"
         );
         assert_eq!(upto, Some(5));
-        assert_eq!(std::fs::read(&log).unwrap(), b"hello");
+        assert_eq!(eitri::fs::read(&log).unwrap(), b"hello");
     }
 
     // [C] handshake (the file class held): a log frame waits for its append, and the reader does not wait with it: a ping
@@ -805,14 +805,14 @@ pub(super) mod tests {
             assert_eq!(end(append_timed(b, &log, 0, 5, b"hello ").unwrap()), 6);
             assert_eq!(end(append_timed(b, &log, 3, 5, b"lo world").unwrap()), 11);
             assert!(append_timed(b, &log, 20, 5, b"gap").is_err());
-            assert_eq!(std::fs::read(&log).unwrap(), b"hello world");
+            assert_eq!(eitri::fs::read(&log).unwrap(), b"hello world");
         })
         .unwrap();
     }
 
     /// The `log.at` records of the log at LOG, as `(to, at_ms)`.
     fn times_of(log: &Path) -> Vec<(u64, u64)> {
-        std::fs::read(times_file(log))
+        eitri::fs::read(times_file(log))
             .unwrap_or_default()
             .chunks(16)
             .map(|c| {
@@ -862,7 +862,7 @@ pub(super) mod tests {
             assert_eq!(&t[..2], &[(4, 1_000), (8, 2_000)]);
             assert_eq!(t[2].0, 14);
             assert!(t[2].1 >= before && t[2].1 <= wall_ms(), "{t:?}");
-            assert_eq!(std::fs::read(&log).unwrap(), b"one\ntwo\nthree\n");
+            assert_eq!(eitri::fs::read(&log).unwrap(), b"one\ntwo\nthree\n");
         })
         .unwrap();
     }

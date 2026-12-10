@@ -30,7 +30,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 
 fn put(b: &saman::Blocking, dir: &Path, rel: &str, text: &str) {
     let p = dir.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write(b, p, text).unwrap();
 }
 
@@ -50,7 +50,7 @@ const RUNNERS: &str = "crates/hub/leidangr/src/runners/q.rs";
 /// `mod` line to lib.rs and changes the lock, hub.md, the runners and the settings.
 fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let r = dir.join("repo");
-    std::fs::create_dir_all(&r).unwrap();
+    eitri::fs::create_dir_all(&r).unwrap();
     git(b, &r, &["init", "-q", "-b", "rel/0.1.0"]);
     commit(
         b,
@@ -105,7 +105,7 @@ async fn fixed() -> (Fix, PathBuf) {
 /// [`put`] from a test on a runtime.
 async fn put_on(dir: &Path, rel: &str, text: &str) {
     let p = dir.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write_async(p, text).await.unwrap();
 }
 

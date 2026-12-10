@@ -15,7 +15,7 @@ fn a_read_only_connection_closing_last_never_checkpoints() {
     writer
         .execute_batch("create table t(x); insert into t values (1);")
         .unwrap();
-    let main = fs::read(&file).unwrap();
+    let main = eitri::fs::read(&file).unwrap();
 
     let reader = open_readonly(&file).unwrap();
     let n: i64 = reader
@@ -23,11 +23,11 @@ fn a_read_only_connection_closing_last_never_checkpoints() {
         .unwrap();
     assert_eq!(n, 1);
     drop(writer); // the writer closes first: the reader still has the file open
-    assert_eq!(fs::read(&file).unwrap(), main);
-    assert!(fs::metadata(&wal).unwrap().len() > 0);
+    assert_eq!(eitri::fs::read(&file).unwrap(), main);
+    assert!(eitri::fs::metadata(&wal).unwrap().len() > 0);
     drop(reader); // the reader closes last
-    assert_eq!(fs::read(&file).unwrap(), main);
-    assert!(fs::metadata(&wal).unwrap().len() > 0);
+    assert_eq!(eitri::fs::read(&file).unwrap(), main);
+    assert!(eitri::fs::metadata(&wal).unwrap().len() > 0);
 }
 
 #[test]

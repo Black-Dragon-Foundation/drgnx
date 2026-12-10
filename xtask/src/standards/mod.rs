@@ -142,7 +142,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             });
         }
     }
-    findings.extend(deps::check(&a.root, &table, &members));
+    findings.extend(deps::check(b, &a.root, &table, &members));
     for (file, krate) in rust_files(b, &scanned) {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
@@ -270,7 +270,7 @@ fn walk(
         Some(Replaced::Files(files)) => skip.extend(files.iter().map(|f| dir.join(f))),
         None => {}
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();

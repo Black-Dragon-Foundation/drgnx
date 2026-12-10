@@ -225,22 +225,24 @@ const TRUNCATED: &str = r#"{"truncated":true}"#;
 impl Writer {
     /// Start the writer thread on PATH; it opens the file and runs OPEN before the first request.
     pub fn spawn(
+        b: &saman::Blocking,
         path: impl Into<PathBuf>,
         opts: WriterOpts,
         open: OpenRule,
     ) -> crate::Result<(Writer, WriterHandle)> {
-        spawn(path.into(), opts, open, Hooks::default())
+        spawn(b, path.into(), opts, open, Hooks::default())
     }
 
     /// [`Writer::spawn`] with test seams.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn spawn_with_hooks(
+        b: &saman::Blocking,
         path: impl Into<PathBuf>,
         opts: WriterOpts,
         open: OpenRule,
         hooks: Hooks,
     ) -> crate::Result<(Writer, WriterHandle)> {
-        spawn(path.into(), opts, open, hooks)
+        spawn(b, path.into(), opts, open, hooks)
     }
 
     /// A handle that asks the thread to stop, and says when it has, with no runtime ([`crate::Stopper`]): the hub's
@@ -264,6 +266,7 @@ impl Writer {
 }
 
 fn spawn(
+    b2: &saman::Blocking,
     path: PathBuf,
     opts: WriterOpts,
     rule: OpenRule,
@@ -320,7 +323,7 @@ fn spawn(
     // the open and the start's give-back are one step of the start: the caller is on a blocking thread (the hub's
     // `open_store`, a test's own thread), never on a runtime worker. A thread that ended before it said so (a panic) leaves
     // nothing to wait for
-    if ready_rx.recv().is_err() {
+    if saman::recv(b2, &ready_rx).is_err() {
         tracing::warn!("the urdr writer thread ended during its open");
     }
     let handle = WriterHandle {
@@ -538,8 +541,10 @@ struct State {
     hooked: bool,
 }
 
-fn file_id(path: &Path) -> Option<(u64, u64)> {
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+fn file_id(b: &saman::Blocking, path: &Path) -> Option<(u64, u64)> {
+    eitri::fs::metadata(b, path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
 }
 
 /// The write connection: a missing file is made 0600 first; WAL, `synchronous`, `secure_delete=ON`, busy timeout.
@@ -718,7 +723,7 @@ impl State {
                 OpenOutcome::NotReady(format!("{}: cannot open: {e}", self.path.display()))
             }
             Ok(mut conn) => {
-                self.id = file_id(&self.path);
+                self.id = file_id(b, &self.path);
                 let rule = self.rule.clone();
                 let path = self.path.clone();
                 let out = catch_unwind(AssertUnwindSafe(|| rule(b, &mut conn, &path)))
@@ -791,7 +796,7 @@ impl State {
         match &self.outcome {
             Some(OpenOutcome::Failed(_)) => {}
             Some(OpenOutcome::Ready { .. }) => {
-                let now = file_id(&self.path);
+                let now = file_id(b, &self.path);
                 if now.is_none() || now != self.id {
                     self.open(b);
                 }
@@ -821,7 +826,7 @@ impl State {
                 Some(m) => m,
                 None => {
                     beat.idle();
-                    match rx.recv() {
+                    match saman::recv(b, &rx) {
                         Ok(m) => m,
                         Err(_) => return,
                     }
@@ -854,7 +859,7 @@ impl State {
                                 TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
                             })
                         } else {
-                            rx.recv_timeout(left)
+                            saman::recv_timeout(b, &rx, left)
                         };
                         match next {
                             Ok(Msg::Write {
@@ -1168,7 +1173,7 @@ pub(crate) mod tests {
                 saman::lock(&h.sizes).push(n);
                 if h.armed.swap(false, Ordering::SeqCst) {
                     saman::lock(&h.reached).send(()).unwrap();
-                    saman::lock(&h.release).recv().unwrap();
+                    saman::recv(&saman::lock(&h.release)).unwrap();
                 }
             })),
             ..Hooks::default()
@@ -1178,7 +1183,7 @@ pub(crate) mod tests {
 
     /// Wait on a std channel without blocking the test's runtime (spawned writes still get to run).
     async fn reached(rx: mpsc::Receiver<()>) {
-        saman::spawn_blocking("urdr-test", move |_b| rx.recv().unwrap())
+        saman::spawn_blocking("urdr-test", move |_b| saman::recv(&rx).unwrap())
             .await
             .unwrap();
     }
@@ -1219,7 +1224,7 @@ pub(crate) mod tests {
                             saman::delivered(held_tx.send(()), "test: the commit started");
                             // a bound on a failure only: the test releases the hook as soon as it has looked
                             saman::delivered(
-                                released.recv_timeout(Duration::from_secs(30)),
+                                saman::recv_timeout(&released, Duration::from_secs(30)),
                                 "test: the release",
                             );
                             false
@@ -1259,7 +1264,7 @@ pub(crate) mod tests {
                         saman::delivered(held_tx.send(()), "test: the maintenance began");
                         // a bound on a failure only: the test releases the hook as soon as it has looked
                         saman::delivered(
-                            released.recv_timeout(Duration::from_secs(30)),
+                            saman::recv_timeout(&released, Duration::from_secs(30)),
                             "test: the release",
                         );
                     }
@@ -1782,7 +1787,7 @@ pub(crate) mod tests {
                 .value;
             // secure_delete on; WAL; synchronous FULL (2) by default.
             assert_eq!(pragmas, ("1".into(), "wal".into(), "2".into()));
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            let mode = eitri::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "a file the writer makes is the user's only");
             stop(w).await;
         })
@@ -1860,7 +1865,7 @@ pub(crate) mod tests {
         h.write(meta(), drop_all()).await.unwrap();
         assert_eq!(h.checkpoint().await.unwrap().blocked_by, None);
         stop(w).await;
-        let size = std::fs::metadata(&path).unwrap().len();
+        let size = eitri::fs::metadata(&path).unwrap().len();
         (path.clone(), size, count(&path, "pragma freelist_count"))
     }
 
@@ -1872,11 +1877,11 @@ pub(crate) mod tests {
             let (w, h, path) = spawn_at(&dir, opts(256, 5), Hooks::default());
             h.write(meta(), fill(200_000)).await.unwrap();
             h.checkpoint().await.unwrap();
-            let big = std::fs::metadata(&path).unwrap().len();
+            let big = eitri::fs::metadata(&path).unwrap().len();
             h.write(meta(), drop_all()).await.unwrap();
             h.checkpoint().await.unwrap();
             assert_eq!(
-                std::fs::metadata(&path).unwrap().len(),
+                eitri::fs::metadata(&path).unwrap().len(),
                 big,
                 "the file did not shrink: no VACUUM ran"
             );
@@ -1900,7 +1905,7 @@ pub(crate) mod tests {
             // the stop is queued behind the thread's start, and joined: the start's work is done when it returns
             stop(w).await;
             assert_eq!(count(&path, "pragma freelist_count"), 0);
-            assert!(std::fs::metadata(&path).unwrap().len() < big);
+            assert!(eitri::fs::metadata(&path).unwrap().len() < big);
         })
     }
 
@@ -1921,8 +1926,7 @@ pub(crate) mod tests {
                 before_maintain: Some(Arc::new(move || {
                     saman::delivered(in_tx.send(()), "the test's give-back signal");
                     // bounded: a start that never goes on fails the test in seconds
-                    saman::lock(&go_rx)
-                        .recv_timeout(Duration::from_secs(10))
+                    saman::recv_timeout(&saman::lock(&go_rx), Duration::from_secs(10))
                         .expect("the test released the give-back");
                 })),
                 ..Hooks::default()
@@ -1935,23 +1939,21 @@ pub(crate) mod tests {
             })
             .unwrap();
             // the give-back began (the hook ran inside it) ...
-            in_rx
-                .recv_timeout(Duration::from_secs(10))
+            saman::recv_timeout(&in_rx, Duration::from_secs(10))
                 .expect("the start gave space back");
             // ... and the start has not handed out its store: no handle yet, while the file is still unvacuumed
             assert!(
                 matches!(
-                    out_rx.recv_timeout(Duration::from_millis(300)),
+                    saman::recv_timeout(&out_rx, Duration::from_millis(300)),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 ),
                 "the start returned its handle while it was still giving space back"
             );
             go_tx.send(()).unwrap();
-            let (w, h) = out_rx
-                .recv_timeout(Duration::from_secs(10))
+            let (w, h) = saman::recv_timeout(&out_rx, Duration::from_secs(10))
                 .expect("the start ended after the give-back")
                 .unwrap();
-            starter.join().unwrap();
+            saman::join(starter).unwrap();
             // when the handle is there the give-back is done, and the status says what it did
             assert_eq!(count(&path, "pragma freelist_count"), 0);
             let gave = h
@@ -1961,7 +1963,7 @@ pub(crate) mod tests {
             assert!(gave.bytes > 0, "{gave:?}");
             // the file shrinks in its own file once the writer's close has checkpointed the VACUUM's pages
             stop(w).await;
-            assert!(std::fs::metadata(&path).unwrap().len() < big);
+            assert!(eitri::fs::metadata(&path).unwrap().len() < big);
         })
     }
 
@@ -1985,7 +1987,7 @@ pub(crate) mod tests {
             let (w, _h, _) = spawn_at(&dir, opts(256, 5), Hooks::default());
             stop(w).await;
             assert_eq!(count(&path, "pragma freelist_count"), free);
-            assert_eq!(std::fs::metadata(&path).unwrap().len(), big);
+            assert_eq!(eitri::fs::metadata(&path).unwrap().len(), big);
         })
     }
 

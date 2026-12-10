@@ -25,7 +25,7 @@ impl Rig {
 
     async fn put(&self, name: &str, manifest: &str, wasm: &[u8]) {
         let d = self.root().join(name);
-        std::fs::create_dir_all(&d).unwrap();
+        eitri::fs::create_dir_all(&d).unwrap();
         eitri::fs::write_async(d.join("plugin.json"), manifest.to_owned())
             .await
             .unwrap();
@@ -152,7 +152,7 @@ async fn start(dir: &Path) -> (urdr::Store, urdr::Store, urdr::Handle, Plugins) 
 
 async fn install_alpha(dir: &Path) {
     let d = dir.join("plugins").join("alpha");
-    std::fs::create_dir_all(&d).unwrap();
+    eitri::fs::create_dir_all(&d).unwrap();
     eitri::fs::write_async(d.join("plugin.json"), manifest("alpha", ECHO))
         .await
         .unwrap();
@@ -395,7 +395,7 @@ fn broken_and_removed_plugins() {
 
         let h = hash_of(&s.rows, "good");
         r.plugins.approve("good", &h).await.unwrap();
-        std::fs::remove_dir_all(r.root().join("good")).unwrap();
+        eitri::fs::remove_dir_all(r.root().join("good")).unwrap();
         let s = r.plugins.sync().await.unwrap();
         assert!(s.changes.contains(&Change {
             name: "good".into(),
@@ -732,7 +732,7 @@ fn http_with_no_session_and_no_job_is_refused() {
 
 fn source(b: &saman::Blocking, dir: &Path, manifest: &str, wasm: &[u8]) -> PathBuf {
     let s = dir.join("src");
-    std::fs::create_dir_all(&s).unwrap();
+    eitri::fs::create_dir_all(&s).unwrap();
     eitri::fs::write(b, s.join("plugin.json"), manifest).unwrap();
     eitri::fs::write(b, s.join("plugin.wasm"), wasm).unwrap();
     s
@@ -762,13 +762,13 @@ fn install_copies_refuses_an_existing_name_and_replaces_with_a_flag() {
         assert_eq!(got.version, "1.0.0");
         assert_eq!(got.hash, hex(&brokkr::plugin_hash(m.as_bytes(), b"one")));
         let dest = r.root().join("alpha");
-        assert_eq!(std::fs::read(dest.join("plugin.wasm")).unwrap(), b"one");
+        assert_eq!(eitri::fs::read(dest.join("plugin.wasm")).unwrap(), b"one");
         assert_eq!(
-            std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
             0o700
         );
         assert_eq!(
-            std::fs::metadata(r.root()).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata(r.root()).unwrap().permissions().mode() & 0o777,
             0o700
         );
 
@@ -782,19 +782,19 @@ fn install_copies_refuses_an_existing_name_and_replaces_with_a_flag() {
         let e = installed(&r.root(), &src, false).await.unwrap_err();
         assert!(e.message().contains("--replace"), "{e}");
         assert_eq!(
-            std::fs::read(dest.join("plugin.wasm")).unwrap(),
+            eitri::fs::read(dest.join("plugin.wasm")).unwrap(),
             b"one",
             "nothing changed"
         );
         let again = installed(&r.root(), &src, true).await.unwrap();
         assert_ne!(again.hash, got.hash);
-        assert_eq!(std::fs::read(dest.join("plugin.wasm")).unwrap(), b"two");
+        assert_eq!(eitri::fs::read(dest.join("plugin.wasm")).unwrap(), b"two");
         assert_eq!(
             state(&r.plugins.sync().await.unwrap().rows, "alpha"),
             PluginState::Changed
         );
         // no staging folder is left beside the plugins
-        let left: Vec<_> = std::fs::read_dir(r.dir.path().join("data"))
+        let left: Vec<_> = eitri::fs::read_dir(r.dir.path().join("data"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
@@ -816,7 +816,7 @@ fn install_refuses_what_does_not_read() {
                 .contains("plugin.json")
         );
         eitri::fs::write(b, src.join("plugin.json"), manifest("alpha", "")).unwrap();
-        std::fs::remove_file(src.join("plugin.wasm")).unwrap();
+        eitri::fs::remove_file(src.join("plugin.wasm")).unwrap();
         assert!(
             install(b, &root, &src, false)
                 .unwrap_err()
@@ -824,7 +824,7 @@ fn install_refuses_what_does_not_read() {
                 .contains("plugin.wasm")
         );
         eitri::fs::write(b, dir.path().join("elsewhere"), b"x").unwrap();
-        std::os::unix::fs::symlink(dir.path().join("elsewhere"), src.join("plugin.wasm")).unwrap();
+        eitri::fs::symlink(dir.path().join("elsewhere"), src.join("plugin.wasm")).unwrap();
         assert!(
             install(b, &root, &src, false).is_err(),
             "a link is never followed"

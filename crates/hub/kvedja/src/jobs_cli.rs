@@ -963,7 +963,7 @@ fn write_ended_logs(
         let Some(bytes) = st.log.as_ref().and_then(|l| eitri::fs::read(b, l).ok()) else {
             continue;
         };
-        std::fs::create_dir_all(out)?;
+        eitri::fs::create_dir_all(out)?;
         eitri::fs::write(b, out.join(format!("{}.log", st.stage)), bytes)?;
         written.push(st.stage.clone());
     }
@@ -1086,7 +1086,7 @@ pub fn remove_worktree(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
             .current_dir(dir)
             .output(b)
     };
-    let abs = std::fs::canonicalize(path)
+    let abs = eitri::fs::canonicalize(path)
         .map_err(|e| villa::Error::not_found(format!("{}: {e}", path.display())))?;
     let common = git(
         &abs,
@@ -1271,10 +1271,10 @@ fn follow_check(
         }
         wait_change(client)?;
     };
-    std::fs::create_dir_all(out)?;
+    eitri::fs::create_dir_all(out)?;
     for st in &state.stages {
         if let Some(log) = &st.log
-            && let Ok(bytes) = std::fs::read(log)
+            && let Ok(bytes) = eitri::fs::read(log)
         {
             eitri::fs::write(b, out.join(format!("{}.log", st.stage)), bytes)?;
         }
@@ -2657,7 +2657,7 @@ lane = "timing"
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let repo = dir.path().join("repo");
-            std::fs::create_dir_all(&repo).unwrap();
+            eitri::fs::create_dir_all(&repo).unwrap();
             git(b, &repo, &["init", "-q", "-b", "main"]);
             eitri::fs::write(b, repo.join("a.txt"), "a").unwrap();
             git(b, &repo, &["add", "."]);

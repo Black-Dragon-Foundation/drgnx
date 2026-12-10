@@ -84,7 +84,7 @@ impl UsageReport {
 
 /// The golden at PATH.
 pub fn read_usages(path: &Path) -> io::Result<Vec<UsageCase>> {
-    let f = std::io::BufReader::new(std::fs::File::open(path)?);
+    let f = std::io::BufReader::new(eitri::fs::open(path)?);
     f.lines()
         .filter(|l| l.as_ref().map_or(true, |l| !l.trim().is_empty()))
         .map(|l| serde_json::from_str(&l?).map_err(io::Error::other))

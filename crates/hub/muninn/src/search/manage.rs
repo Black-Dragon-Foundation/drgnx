@@ -240,8 +240,8 @@ fn remove_files(state: &Path, id: &str, base: Option<&Path>) -> villa::Result<De
         packs: 0,
     };
     for f in store_files(state, id) {
-        if let Ok(m) = std::fs::metadata(&f) {
-            std::fs::remove_file(&f)
+        if let Ok(m) = eitri::fs::metadata(&f) {
+            eitri::fs::remove_file(&f)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
             gone.bytes += m.len();
         }
@@ -249,19 +249,19 @@ fn remove_files(state: &Path, id: &str, base: Option<&Path>) -> villa::Result<De
     if let Some(packs) = base.map(|b| b.join(".drgnx/packs"))
         && packs.is_dir()
     {
-        for e in std::fs::read_dir(&packs)
+        for e in eitri::fs::read_dir(&packs)
             .map_err(|e| villa::Error::io(format!("{}: {e}", packs.display())))?
             .flatten()
         {
             let p = e.path();
-            if let Ok(m) = std::fs::metadata(&p) {
+            if let Ok(m) = eitri::fs::metadata(&p) {
                 gone.bytes += m.len();
                 if p.extension().is_some_and(|x| x == "vpack") {
                     gone.packs += 1;
                 }
             }
         }
-        std::fs::remove_dir_all(&packs)
+        eitri::fs::remove_dir_all(&packs)
             .map_err(|e| villa::Error::io(format!("{}: {e}", packs.display())))?;
     }
     Ok(gone)

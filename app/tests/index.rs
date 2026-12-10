@@ -103,8 +103,8 @@ fn status(state: Value, files: u64) -> Value {
 
 fn folder(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
-    std::fs::create_dir_all(&p).unwrap();
-    std::fs::canonicalize(p).unwrap()
+    eitri::fs::create_dir_all(&p).unwrap();
+    eitri::fs::canonicalize(p).unwrap()
 }
 
 fn change(version: u64) -> Value {

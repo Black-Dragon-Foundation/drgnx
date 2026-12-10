@@ -35,10 +35,10 @@ fn cause(step: &str) -> Cause {
 async fn fx(files: &[(&str, &str)]) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("work");
-    std::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(&root).unwrap();
     for (p, t) in files {
         let f = root.join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::fs::write_async(f, t).await.unwrap();
     }
     let at = dir.path().join("streams");
@@ -75,7 +75,7 @@ impl Fx {
             tree.on_agent_write(b, &rel, text.as_bytes(), "s1", cause(&step), 1.0)
                 .unwrap();
             let p = root.join(&rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
             eitri::fs::write(b, p, text).unwrap();
         })
         .await

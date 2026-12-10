@@ -36,9 +36,9 @@ fn write_out(ctl: &mut UnixStream, out: Vec<Out>) -> io::Result<()> {
 /// peer as well.
 pub fn listen(path: &std::path::Path) -> io::Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
-    crate::removed(std::fs::remove_file(path), "a stale socket");
-    let l = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    crate::removed(eitri::fs::remove_file(path), "a stale socket");
+    let l = eitri::socket::listen_unix(path)?;
+    eitri::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(l)
 }
 

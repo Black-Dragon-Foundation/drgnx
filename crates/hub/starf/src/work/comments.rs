@@ -462,7 +462,7 @@ pub async fn reanchor(db: &CoordDb, path: &Path) -> Result<usize, CoordError> {
 
 /// PATH by its true name (as written when it does not exist).
 fn true_path(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    eitri::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// The top of the git checkout FILE is in (the first folder up with a `.git`).

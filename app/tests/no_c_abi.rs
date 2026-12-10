@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 fn rust_files(dir: &Path, skip: Option<&Path>, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap() {
+    for e in eitri::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         if Some(p.as_path()) == skip {
             continue;

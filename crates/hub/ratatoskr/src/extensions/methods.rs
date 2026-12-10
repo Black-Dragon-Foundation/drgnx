@@ -65,7 +65,7 @@ impl RealFiles {
         if !plain(archive) || !plain(name) {
             return None;
         }
-        let file = std::fs::File::open(
+        let file = eitri::fs::open(
             self.readmes
                 .join(archive)
                 .join(format!("{name}-readme.txt")),
@@ -79,7 +79,7 @@ impl RealFiles {
 
 impl Files for RealFiles {
     fn stat(&self, src: Src) -> Option<Sig> {
-        let m = std::fs::metadata(self.path(src)).ok()?;
+        let m = eitri::fs::metadata(self.path(src)).ok()?;
         let mtime_ns = m
             .modified()
             .ok()
@@ -93,14 +93,14 @@ impl Files for RealFiles {
 
     fn read(&self, src: Src) -> io::Result<Vec<u8>> {
         let path = self.path(src);
-        let size = std::fs::metadata(path)?.len();
+        let size = eitri::fs::metadata(path)?.len();
         if size > src.max() as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("larger than {} bytes", src.max()),
             ));
         }
-        std::fs::read(path)
+        eitri::fs::read(path)
     }
 }
 

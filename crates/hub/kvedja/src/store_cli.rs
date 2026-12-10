@@ -269,7 +269,7 @@ mod tests {
 
     fn work_db_at_19(b: &saman::Blocking, env: &Env) -> PathBuf {
         let data = runstav::paths::data_dir(env);
-        std::fs::create_dir_all(&data).unwrap();
+        eitri::fs::create_dir_all(&data).unwrap();
         let file = data.join("work.db");
         norn::schema::make_file(b, &file).unwrap();
         let c = urdr::Connection::open(&file).unwrap();
@@ -354,10 +354,11 @@ mod tests {
                 false,
             );
             assert_eq!(code, 0);
-            let backups: Vec<_> = std::fs::read_dir(runstav::paths::data_dir(&env).join("backup"))
-                .unwrap()
-                .flatten()
-                .collect();
+            let backups: Vec<_> =
+                eitri::fs::read_dir(runstav::paths::data_dir(&env).join("backup"))
+                    .unwrap()
+                    .flatten()
+                    .collect();
             assert_eq!(backups.len(), 1, "one snapshot folder");
             let copy = backups[0].path().join("work.db");
             let old = urdr::Connection::open(&copy).unwrap();
@@ -387,7 +388,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
             let file = work_db_at_19(b, &env);
-            let before = std::fs::read(&file).unwrap();
+            let before = eitri::fs::read(&file).unwrap();
             let code = run_with(
                 b,
                 &env,
@@ -398,7 +399,7 @@ mod tests {
                 false,
             );
             assert_eq!(code, 1);
-            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert_eq!(eitri::fs::read(&file).unwrap(), before);
             assert!(!runstav::paths::data_dir(&env).join("backup").exists());
         })
         .unwrap();
@@ -411,10 +412,10 @@ mod tests {
             let env = data_env(d.path());
             let file = work_db_at_19(b, &env);
             let copy = d.path().join("copy.db");
-            std::fs::copy(&file, &copy).unwrap();
+            eitri::fs::copy(&file, &copy).unwrap();
             let socket = runstav::paths::socket_path(&env);
-            std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-            std::fs::set_permissions(
+            eitri::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+            eitri::fs::set_permissions(
                 socket.parent().unwrap(),
                 std::os::unix::fs::PermissionsExt::from_mode(0o700),
             )
@@ -422,7 +423,7 @@ mod tests {
             let _hub =
                 crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
                     .expect("the lock of a running hub");
-            let before = std::fs::read(&file).unwrap();
+            let before = eitri::fs::read(&file).unwrap();
             let code = run_with(
                 b,
                 &env,
@@ -435,7 +436,7 @@ mod tests {
             );
             assert_eq!(code, 1);
             assert_eq!(
-                std::fs::read(&file).unwrap(),
+                eitri::fs::read(&file).unwrap(),
                 before,
                 "the file is untouched"
             );
@@ -451,8 +452,8 @@ mod tests {
             let env = data_env(d.path());
             let file = work_db_at_19(b, &env);
             let socket = runstav::paths::socket_path(&env);
-            std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-            std::fs::set_permissions(
+            eitri::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+            eitri::fs::set_permissions(
                 socket.parent().unwrap(),
                 std::os::unix::fs::PermissionsExt::from_mode(0o700),
             )
@@ -460,7 +461,7 @@ mod tests {
             let hub =
                 crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
                     .expect("the lock of a running hub");
-            let before = std::fs::read(&file).unwrap();
+            let before = eitri::fs::read(&file).unwrap();
             let code = run_with(
                 b,
                 &env,
@@ -473,7 +474,7 @@ mod tests {
             );
             assert_eq!(code, 1, "a hub runs");
             assert_eq!(
-                std::fs::read(&file).unwrap(),
+                eitri::fs::read(&file).unwrap(),
                 before,
                 "the file is untouched"
             );
@@ -500,8 +501,8 @@ mod tests {
 
     fn lock_dir(env: &Env) -> PathBuf {
         let socket = runstav::paths::socket_path(env);
-        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-        std::fs::set_permissions(
+        eitri::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        eitri::fs::set_permissions(
             socket.parent().unwrap(),
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
@@ -570,21 +571,21 @@ mod tests {
             let env = data_env(d.path());
             let file = work_db_at_19(b, &env);
             let path = lock_dir(&env);
-            let before = std::fs::read(&file).unwrap();
+            let before = eitri::fs::read(&file).unwrap();
             // a hub holds the lock; the descriptor is another file (nobody holds that one's lock: only the file check refuses)
             let hub = crate::lock::acquire(b, &path, &crate::lock::System).unwrap();
-            let other = std::fs::File::open(&file).unwrap().into_raw_fd();
+            let other = eitri::fs::open(&file).unwrap().into_raw_fd();
             assert_eq!(apply_with_fd(b, &env, other), 1, "not the lock file");
             // the lock file, open, while a hub holds it through another open file
-            let not_held = std::fs::File::open(&path).unwrap().into_raw_fd();
+            let not_held = eitri::fs::open(&path).unwrap().into_raw_fd();
             assert_eq!(apply_with_fd(b, &env, not_held), 1, "another file holds it");
             // no such descriptor
             assert_eq!(apply_with_fd(b, &env, 999), 1, "not open");
             drop(hub);
             // the lock file, open, but held by nobody
-            let unheld = std::fs::File::open(&path).unwrap().into_raw_fd();
+            let unheld = eitri::fs::open(&path).unwrap().into_raw_fd();
             assert_eq!(apply_with_fd(b, &env, unheld), 1, "nothing holds the lock");
-            assert_eq!(std::fs::read(&file).unwrap(), before, "nothing changed");
+            assert_eq!(eitri::fs::read(&file).unwrap(), before, "nothing changed");
         })
         .unwrap();
     }
@@ -596,7 +597,7 @@ mod tests {
             let env = data_env(d.path());
             let file = work_db_at_19(b, &env);
             let copy = d.path().join("copy.db");
-            std::fs::copy(&file, &copy).unwrap();
+            eitri::fs::copy(&file, &copy).unwrap();
             {
                 let c = urdr::Connection::open(&copy).unwrap();
                 c.execute("insert into event (at, kind) values (2.0, 'copy')", [])

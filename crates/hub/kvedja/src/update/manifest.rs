@@ -56,7 +56,7 @@ fn hash_of(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
 
 /// Every regular file under DIR/REL, as paths under DIR (links are not followed and not listed).
 fn files_under(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> villa::Result<()> {
-    let Ok(entries) = std::fs::read_dir(dir.join(rel)) else {
+    let Ok(entries) = eitri::fs::read_dir(dir.join(rel)) else {
         return Ok(());
     };
     for e in entries.flatten() {
@@ -138,7 +138,7 @@ impl Manifest {
 /// folder a development build runs from). The link is followed first, so the install's stable path
 /// (`bin/ratatoskr -> ../current/bin/ratatoskr`) finds the bundle of the version `current` names, on Linux and on macOS.
 pub fn bundle_beside(exe: &Path) -> PathBuf {
-    let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let real = eitri::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     real.parent()
         .and_then(Path::parent)
         .map_or_else(|| PathBuf::from("bundle"), |d| d.join("bundle"))

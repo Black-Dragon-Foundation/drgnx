@@ -1266,7 +1266,7 @@ fn append_end(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> std:
 fn nonce() -> Nonce {
     let mut b = [0u8; 16];
     use std::io::Read;
-    if let Err(e) = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
+    if let Err(e) = eitri::fs::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
         panic!("runners: no random bytes for a nonce: {e}");
     }
     Nonce(b)
@@ -1570,8 +1570,7 @@ impl Queue {
         // it starts read it too: `saman::spawn_thread` carries it
         let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
             .and_then(|t| {
-                t.join()
-                    .map_err(|_| villa::Error::internal("the queue's open panicked"))
+                saman::join(t).map_err(|_| villa::Error::internal("the queue's open panicked"))
             });
         match opened {
             Ok(Ok((owner, rx))) => (TestQueue::of(owner), rx),
@@ -1834,7 +1833,7 @@ impl Queue {
             .current(&r.job)
             .is_some_and(|(n, _)| n != r.attempt);
         let consumed = if from_copy {
-            std::fs::metadata(log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
+            eitri::fs::metadata(log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
         } else {
             0
         };

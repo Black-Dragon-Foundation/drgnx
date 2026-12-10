@@ -40,7 +40,7 @@ pub(super) fn run(
 
 /// TO as a place to export into: absent or an empty folder.
 fn fresh(to: &Path) -> villa::Result<()> {
-    match std::fs::read_dir(to) {
+    match eitri::fs::read_dir(to) {
         Ok(mut d) => match d.next() {
             Some(_) => Err(villa::Error::invalid(format!(
                 "{} is not empty",
@@ -56,7 +56,7 @@ fn fresh(to: &Path) -> villa::Result<()> {
 /// The files under DIR as `(path relative to DIR, size)`, folders first-to-last in name order.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, u64)>) -> villa::Result<()> {
     let mut names: Vec<(String, bool, u64)> = Vec::new();
-    for e in std::fs::read_dir(dir)
+    for e in eitri::fs::read_dir(dir)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", dir.display())))?
         .filter_map(Result::ok)
     {
@@ -99,7 +99,7 @@ fn put(b: &saman::Blocking, to: &Path, files: &[(String, Vec<u8>)]) -> villa::Re
     for (rel, bytes) in files {
         let path = to.join(rel);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
+            eitri::fs::create_dir_all(parent)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", parent.display())))?;
         }
         eitri::fs::write(b, &path, bytes)?;
@@ -150,7 +150,7 @@ pub(super) fn export_run(b: &saman::Blocking, run: &Path, to: &Path) -> villa::R
         .collect();
     let mut out = Vec::new();
     for (rel, _) in &found {
-        let bytes = std::fs::read(run.join(rel))
+        let bytes = eitri::fs::read(run.join(rel))
             .map_err(|e| villa::Error::invalid(format!("{rel}: {e}")))?;
         let text_file = rel.ends_with(".jsonl") || rel.ends_with(".json");
         let bytes = match (rel.as_str(), text_file, String::from_utf8(bytes)) {
@@ -183,7 +183,7 @@ pub(super) fn export_hooks(
     home: Option<&str>,
 ) -> villa::Result<()> {
     fresh(to)?;
-    let mut names: Vec<String> = std::fs::read_dir(src)
+    let mut names: Vec<String> = eitri::fs::read_dir(src)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", src.display())))?
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().into_string().ok())
@@ -240,9 +240,9 @@ mod tests {
     /// A run in DIR/run whose roots are DIR/r/{state,data,home,tmp}; PROVENANCE says what made it.
     fn make_run(b: &saman::Blocking, dir: &Path, provenance: &str, llm: &str) -> PathBuf {
         let run = dir.join("run");
-        std::fs::create_dir_all(run.join("acp")).unwrap();
-        std::fs::create_dir_all(run.join("effects/1-4/files")).unwrap();
-        std::fs::create_dir_all(run.join("bundle")).unwrap();
+        eitri::fs::create_dir_all(run.join("acp")).unwrap();
+        eitri::fs::create_dir_all(run.join("effects/1-4/files")).unwrap();
+        eitri::fs::create_dir_all(run.join("bundle")).unwrap();
         let r = dir.join("r");
         let roots = Roots::new([
             ("$STATE", r.join("state").to_string_lossy().into_owned()),
@@ -343,7 +343,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let run = make_run(b, dir.path(), "mock", "{\"seq\":1}\n");
             let src = dir.path().join("hooks/kimi");
-            std::fs::create_dir_all(&src).unwrap();
+            eitri::fs::create_dir_all(&src).unwrap();
             let home = dir.path().join("hm");
             let wt = home.join("work/scratch");
             let cli = dir.path().join("r/home/.kimi");
@@ -386,7 +386,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let run = make_run(b, dir.path(), "mock", "{\"seq\":1}\n");
             let src = dir.path().join("hooks");
-            std::fs::create_dir_all(&src).unwrap();
+            eitri::fs::create_dir_all(&src).unwrap();
             // another user's folder next to HOME: HOME's parent stays in the text
             let home = dir.path().join("homes/me");
             let other = dir.path().join("homes/someone/.cache/x");

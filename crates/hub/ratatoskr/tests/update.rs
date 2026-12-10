@@ -116,7 +116,7 @@ fn install_of(env: &Env) -> urdr::schema::Install {
 /// `t.db` made at number 1 with one row; its path.
 fn old_file(b: &saman::Blocking, env: &Env) -> PathBuf {
     let path = plan::files_of(env, &AT_1).remove(0);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let (conn, opened) = urdr::schema::open(b, &AT_1, &path, &install_of(env)).unwrap();
     conn.unwrap_or_else(|| panic!("{opened:?} at {}", path.display()))
         .execute_batch("insert into t values (7);")
@@ -139,8 +139,8 @@ fn look(path: &Path) -> (Option<u32>, i64) {
 /// A build folder for COMMIT: `bin/ratatoskr`, `bundle/x86_64/sleipnir` and a manifest naming the commit and build.
 fn build(b2: &saman::Blocking, dir: &Path, commit: &str) -> PathBuf {
     let b = dir.join(format!("build-{commit}"));
-    std::fs::create_dir_all(b.join("bin")).unwrap();
-    std::fs::create_dir_all(b.join("bundle/x86_64")).unwrap();
+    eitri::fs::create_dir_all(b.join("bin")).unwrap();
+    eitri::fs::create_dir_all(b.join("bundle/x86_64")).unwrap();
     eitri::fs::write(b2, b.join("bin/ratatoskr"), format!("hub of {commit}")).unwrap();
     eitri::fs::write(
         b2,
@@ -422,7 +422,7 @@ fn a_second_update_exits_3_with_the_first_pid() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
-        std::fs::create_dir_all(&fake.layout.root).unwrap();
+        eitri::fs::create_dir_all(&fake.layout.root).unwrap();
         // the first update holds the lock
         let _first =
             ratatoskr::lock::acquire(b2, &fake.layout.lock(), &ratatoskr::lock::System).unwrap();
@@ -569,15 +569,15 @@ fn swap_renames_current_and_keeps_previous() {
         assert_eq!(ids(&fake.layout), (Some(c2.clone()), Some(c1)));
         // the links are relative and the stable path leads through `current`
         assert_eq!(
-            std::fs::read_link(fake.layout.current()).unwrap(),
+            eitri::fs::read_link(fake.layout.current()).unwrap(),
             PathBuf::from(format!("versions/{c2}"))
         );
         assert_eq!(
-            std::fs::read_link(fake.layout.stable()).unwrap(),
+            eitri::fs::read_link(fake.layout.stable()).unwrap(),
             PathBuf::from("../current/bin/ratatoskr")
         );
         assert_eq!(
-            eitri::fs::read_to_string(b, std::fs::canonicalize(fake.layout.stable()).unwrap())
+            eitri::fs::read_to_string(b, eitri::fs::canonicalize(fake.layout.stable()).unwrap())
                 .unwrap(),
             "hub of c2"
         );
@@ -601,7 +601,7 @@ fn flat_install(b: &saman::Blocking, fake: &Fake) {
         ("bin/ratatoskr.bak-1", "older hub"),
         ("bundle/x86_64.bak-1/sleipnir", "older sleipnir"),
     ] {
-        std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
         eitri::fs::write(b, root.join(rel), text).unwrap();
     }
 }
@@ -673,7 +673,7 @@ fn a_failed_first_update_from_the_flat_layout_rolls_back_to_the_old_binary() {
         );
         assert_eq!(fake.current_commit(b), "old");
         assert_eq!(
-            eitri::fs::read_to_string(b, std::fs::canonicalize(fake.layout.stable()).unwrap())
+            eitri::fs::read_to_string(b, eitri::fs::canonicalize(fake.layout.stable()).unwrap())
                 .unwrap(),
             "old hub"
         );
@@ -720,8 +720,8 @@ fn shipped_icons() -> PathBuf {
 }
 
 fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
+    eitri::fs::create_dir_all(to).unwrap();
+    for e in eitri::fs::read_dir(from).unwrap().flatten() {
         let dest = to.join(e.file_name());
         if e.path().is_dir() {
             copy_tree(b, &e.path(), &dest);
@@ -748,7 +748,7 @@ fn build_with_editor(
         format!("#!/bin/sh\n[ \"$1\" = --self-check ] || exit 2\necho '{says}' >&2\nexit {code}\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     copy_tree(b2, &shipped_icons(), &b.join("share/icons/hicolor"));
     let mut m = Manifest::compute(b2, &b, &format!("b-{commit}")).unwrap();
     m.commit = commit.into();
@@ -776,7 +776,7 @@ fn an_update_whose_editor_fails_its_self_check_rolls_back_and_keeps_the_session(
         ));
         // a session file of the user: the update must not touch it
         let session = paths::data_dir(&fake.env).join("sessions/s1.json");
-        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(session.parent().unwrap()).unwrap();
         eitri::fs::write(b, &session, r#"{"open":"notes.md"}"#).unwrap();
         let before = eitri::fs::read(b, &session).unwrap();
         let b2 = build_with_editor(b, d.path(), "c2", 1, "no font was found for the code role");
@@ -925,7 +925,7 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
             let fake = Fake::new(d.path());
             *fake.schemas.borrow_mut() = vec![&AT_2];
             let file = old_file(b2, &fake.env);
-            let before = std::fs::read(&file).unwrap();
+            let before = eitri::fs::read(&file).unwrap();
             fake.interrupt_at.set(Some(at));
             let b = build(b2, d.path(), "c1");
             match fake.update(b2, &fake.from(&b)) {
@@ -939,7 +939,7 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
             assert_eq!(fake.layout.current_id(), None, "{at:?}");
             assert!(!fake.layout.stable().exists(), "{at:?}");
             assert_eq!(
-                std::fs::read(&file).unwrap(),
+                eitri::fs::read(&file).unwrap(),
                 before,
                 "{at:?}: the store file"
             );
@@ -1195,7 +1195,7 @@ fn runtime_at_c1(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     ));
     *fake.schemas.borrow_mut() = vec![&RT_2];
     let file = plan::files_of(&fake.env, &RT_1).remove(0);
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let (conn, opened) = urdr::schema::open(b, &RT_1, &file, &install_of(&fake.env)).unwrap();
     drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
     put_allow_row(&file, "p", "net", &["old.test:443"]);
@@ -1306,7 +1306,7 @@ fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
         let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         let jobs = plan::files_of(&fake.env, &JOBS_1).remove(0);
-        std::fs::create_dir_all(jobs.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(jobs.parent().unwrap()).unwrap();
         let (conn, opened) = urdr::schema::open(b, &JOBS_1, &jobs, &install_of(&fake.env)).unwrap();
         drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
         // the user's writes after the update go to jobs.db
@@ -1530,7 +1530,7 @@ fn an_offline_runner_is_named_and_gets_no_job_until_upgraded() {
 
 fn version_dir(b: &saman::Blocking, layout: &Layout, id: &str, age: u64) {
     let dir = layout.version(id);
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    eitri::fs::create_dir_all(dir.join("bin")).unwrap();
     eitri::fs::write(b, dir.join("bin/ratatoskr"), id).unwrap();
     aged(&dir, age);
 }
@@ -1538,14 +1538,11 @@ fn version_dir(b: &saman::Blocking, layout: &Layout, id: &str, age: u64) {
 /// DIR's modification time, AGE seconds after a fixed start.
 fn aged(dir: &Path, age: u64) {
     let when = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + age);
-    std::fs::File::open(dir)
-        .unwrap()
-        .set_modified(when)
-        .unwrap();
+    eitri::fs::open(dir).unwrap().set_modified(when).unwrap();
 }
 
 fn names(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
+    let mut v: Vec<String> = eitri::fs::read_dir(dir)
         .map(|d| {
             d.flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -1564,7 +1561,7 @@ fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
         for i in 1..=8u64 {
             version_dir(b, &layout, &format!("v{i}"), i);
             let set = layout.backup_root().join(format!("pre-c{i}"));
-            std::fs::create_dir_all(&set).unwrap();
+            eitri::fs::create_dir_all(&set).unwrap();
             eitri::fs::write(b, set.join("t.db"), "x").unwrap();
             aged(&set, i);
         }
@@ -1619,7 +1616,7 @@ fn update_clean_uses_the_version_rule() {
 /// A backup set of BYTES apparent bytes (a sparse file), AGE seconds old.
 fn big_set(b: &saman::Blocking, layout: &Layout, name: &str, bytes: u64, age: u64) {
     let set = layout.backup_root().join(name);
-    std::fs::create_dir_all(&set).unwrap();
+    eitri::fs::create_dir_all(&set).unwrap();
     let f = eitri::fs::append(b, set.join("t.db"), true).unwrap();
     f.set_len(bytes).unwrap();
     aged(&set, age);
@@ -1664,7 +1661,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
             layout.root.join("bundle/x86_64.bak-20261101"),
         ];
         for p in debris.iter().chain(&theirs) {
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
             eitri::fs::write(b, p, "old").unwrap();
         }
         let mut said = Vec::new();
@@ -1709,15 +1706,15 @@ fn bundles_follows_a_symlinked_current() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
-        std::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
-        std::fs::create_dir_all(layout.version("v1").join("bundle")).unwrap();
+        eitri::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
+        eitri::fs::create_dir_all(layout.version("v1").join("bundle")).unwrap();
         eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
         swap(b, &layout, "v1").unwrap();
         // the stable path is a link through `current`: the bundle is the version's, not one beside the link
         let found = manifest::bundle_set(b, &layout.stable(), "c1", 2).dir;
         assert_eq!(
             found,
-            std::fs::canonicalize(layout.version("v1").join("bundle")).unwrap()
+            eitri::fs::canonicalize(layout.version("v1").join("bundle")).unwrap()
         );
     })
     .unwrap();
@@ -1730,7 +1727,7 @@ fn a_bundle_of_another_build_is_foreign_to_the_hub() {
         let layout = Layout::new(&d.path().join("data"));
         // the version `current` names was built at c1 (a manifest beside its bin and bundle)
         let built = build(b, d.path(), "c1");
-        std::fs::create_dir_all(layout.versions()).unwrap();
+        eitri::fs::create_dir_all(layout.versions()).unwrap();
         eitri::fs::rename(b, &built, layout.version("v1")).unwrap();
         swap(b, &layout, "v1").unwrap();
         let proto = Manifest::read(b, &layout.version("v1"))
@@ -1760,11 +1757,11 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
         let d = tempfile::tempdir().unwrap();
         let env = env_in(d.path());
         let layout = Layout::new(&paths::data_dir(&env));
-        std::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
+        eitri::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
         eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
         swap(b, &layout, "v1").unwrap();
         // the supervisor's unit names the stable path, so a swap of `current` is what its restart starts
-        let exe = std::fs::canonicalize(layout.stable()).unwrap();
+        let exe = eitri::fs::canonicalize(layout.stable()).unwrap();
         assert_eq!(ratatoskr::supervise::unit_exe(&env, &exe), layout.stable());
         // a binary outside the install keeps its own path
         let dev = d.path().join("target/ratatoskr");
@@ -1781,13 +1778,13 @@ fn verify_fails_on_one_changed_byte() {
         let m = Manifest::read(b2, &b).unwrap();
         m.verify(b2, &b).unwrap();
         let file = b.join("bundle/x86_64/sleipnir");
-        let mut bytes = std::fs::read(&file).unwrap();
+        let mut bytes = eitri::fs::read(&file).unwrap();
         bytes[0] ^= 1;
         eitri::fs::write(b2, &file, bytes).unwrap();
         let err = m.verify(b2, &b).unwrap_err().to_string();
         assert!(err.contains("sleipnir"), "{err}");
         // a file that is gone is named too
-        std::fs::remove_file(&file).unwrap();
+        eitri::fs::remove_file(&file).unwrap();
         assert!(
             m.verify(b2, &b)
                 .unwrap_err()
@@ -1826,14 +1823,14 @@ fn a_foreign_manifest_is_named() {
 /// Every file under DIR with its bytes.
 fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
+    if let Ok(entries) = eitri::fs::read_dir(dir) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if e.path().is_dir() {
                 out.extend(tree(&e.path()));
             } else if !name.ends_with("-wal") && !name.ends_with("-shm") {
                 // a read-only open of a WAL file makes its side files; they are no store content
-                out.push((e.path(), std::fs::read(e.path()).unwrap_or_default()));
+                out.push((e.path(), eitri::fs::read(e.path()).unwrap_or_default()));
             }
         }
     }
@@ -1872,7 +1869,7 @@ static MIGRATES_OLD: Schema = schema("g.db", 1, &[], Class::Source);
 /// A file of SCHEMA's kind made at the schema OLD names.
 fn made_at(b: &saman::Blocking, env: &Env, old: &Schema) {
     let path = plan::files_of(env, old).remove(0);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let (conn, _) = urdr::schema::open(b, old, &path, &install_of(env)).unwrap();
     drop(conn);
 }
@@ -1966,14 +1963,14 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
         c.execute_batch("drop table junk; pragma wal_checkpoint(TRUNCATE);")
             .unwrap();
         drop(c);
-        let big = std::fs::metadata(&path).unwrap().len();
+        let big = eitri::fs::metadata(&path).unwrap().len();
         // only keeping (the file is at the target): the size stays
         plan::apply_with(b, &env, &[&AT_1], "c1", false).unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), big);
+        assert_eq!(eitri::fs::metadata(&path).unwrap().len(), big);
         // migrating: smaller afterwards, the rows are there
         let done = plan::apply_with(b, &env, &[&AT_2], "c1", false).unwrap();
         assert_eq!(done[0].outcome, "migrated");
-        assert!(std::fs::metadata(&path).unwrap().len() < big / 2);
+        assert!(eitri::fs::metadata(&path).unwrap().len() < big / 2);
         assert_eq!(look(&path), (Some(2), 3001));
     })
     .unwrap();

@@ -106,7 +106,7 @@ fn walk(root: &Path) -> io::Result<BTreeMap<String, Found>> {
         } else {
             root.join(rel)
         };
-        for e in fs::read_dir(dir)? {
+        for e in eitri::fs::read_dir(dir)? {
             let e = e?;
             let Some(name) = e.file_name().to_str().map(str::to_owned) else {
                 out.insert(
@@ -190,7 +190,7 @@ pub fn changes(slot: &Path, copy: &Path, writes: &[String]) -> io::Result<Change
         }
         let read = |root: &Path, f: Option<&Found>| -> io::Result<Option<(Vec<u8>, u32)>> {
             match f {
-                Some(Found::File(m)) => Ok(Some((fs::read(root.join(path))?, *m))),
+                Some(Found::File(m)) => Ok(Some((eitri::fs::read(root.join(path))?, *m))),
                 _ => Ok(None),
             }
         };
@@ -267,7 +267,7 @@ pub fn outputs(copy: &Path, outputs: &[String]) -> io::Result<Outputs> {
             out.left.push((path, why.to_owned()));
             continue;
         };
-        let bytes = fs::read(copy.join(&path))?;
+        let bytes = eitri::fs::read(copy.join(&path))?;
         let mut parents: Vec<String> = Vec::new();
         let mut at = path.as_str();
         while let Some((dir, _)) = at.rsplit_once('/') {
@@ -342,9 +342,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         for (p, text, mode) in files {
             let f = d.path().join(p);
-            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
             eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text)).unwrap();
-            fs::set_permissions(&f, fs::Permissions::from_mode(*mode)).unwrap();
+            eitri::fs::set_permissions(&f, fs::Permissions::from_mode(*mode)).unwrap();
         }
         d
     }
@@ -405,7 +405,7 @@ mod tests {
                 b,
                 &[("w/bin", "a\0c", 0o644), ("w/tab\tname", "x\n", 0o644)],
             );
-            symlink("/etc/passwd", copy.path().join("w/link")).unwrap();
+            eitri::fs::symlink("/etc/passwd", copy.path().join("w/link")).unwrap();
             let c = changes(slot.path(), copy.path(), &["w/".into()]).unwrap();
             assert!(c.patch.is_empty(), "{}", String::from_utf8_lossy(&c.patch));
             assert_eq!(
@@ -447,7 +447,7 @@ mod tests {
                     ("src/x.rs", "fn main() {}\n", 0o644),
                 ],
             );
-            symlink("/etc/passwd", copy.path().join("dist/leak")).unwrap();
+            eitri::fs::symlink("/etc/passwd", copy.path().join("dist/leak")).unwrap();
             let o = outputs(copy.path(), &["dist/".into()]).unwrap();
             assert_eq!(
                 o.left,

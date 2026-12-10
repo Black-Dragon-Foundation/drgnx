@@ -159,7 +159,7 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
     }
@@ -252,7 +252,7 @@ fn a_real_ipykernel_lives_over_ipc() {
         let (_keep, folder) = a_real_kernel_lives(Transport::Ipc).await;
         // the sockets were files in the 0700 folder, and went with the kernel
         assert!(
-            std::fs::read_dir(&folder)
+            eitri::fs::read_dir(&folder)
                 .unwrap()
                 .flatten()
                 .all(|e| !e.file_name().to_string_lossy().starts_with("k-live-"))
@@ -269,7 +269,7 @@ fn a_real_ipykernel_lives_over_tcp() {
         let (_keep, folder) = a_real_kernel_lives(Transport::Tcp).await;
         // no socket files in the folder: the sockets were loopback ports, released with the kernel
         assert!(
-            std::fs::read_dir(&folder)
+            eitri::fs::read_dir(&folder)
                 .unwrap()
                 .flatten()
                 .all(|e| !e.file_name().to_string_lossy().starts_with("k-live"))

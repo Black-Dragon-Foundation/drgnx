@@ -59,7 +59,7 @@ fn grammars() -> skald::registry::Grammars {
 
 fn csharp_lib() -> (PathBuf, String) {
     let (lock, grammars) = lock_paths();
-    let e = skald::registry::from_lock(&std::fs::read(lock).unwrap(), &grammars)
+    let e = skald::registry::from_lock(&eitri::fs::read(lock).unwrap(), &grammars)
         .unwrap()
         .into_iter()
         .find(|e| e.name == "c-sharp")

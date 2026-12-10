@@ -38,9 +38,9 @@ pub struct Policy {
 }
 
 /// Make DIR (and its parents) if missing, and set DIR to 0700.
-pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+pub(crate) fn private_dir(b: &saman::Blocking, dir: &Path) -> std::io::Result<()> {
+    eitri::fs::create_dir_all(b, dir)?;
+    eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o700))
 }
 
 /// DEST with `.tmp` appended to its file name.
@@ -52,8 +52,8 @@ pub(crate) fn tmp_of(dest: &Path) -> PathBuf {
 
 /// Remove the file at PATH if it is there; a file that cannot be removed is logged, never the caller's error (the
 /// caller is already reporting the failure that made it a leftover).
-pub(crate) fn discard(path: &Path) {
-    match std::fs::remove_file(path) {
+pub(crate) fn discard(b: &saman::Blocking, path: &Path) {
+    match eitri::fs::remove_file(b, path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
@@ -62,14 +62,25 @@ pub(crate) fn discard(path: &Path) {
     }
 }
 
-fn size(path: &Path) -> u64 {
-    std::fs::metadata(path).map_or(0, |m| m.len())
+fn size(b: &saman::Blocking, path: &Path) -> u64 {
+    eitri::fs::metadata(b, path).map_or(0, |m| m.len())
 }
 
-fn report(path: PathBuf, started: Instant, result: Result<(), String>) -> Report {
+fn report(
+    b: &saman::Blocking,
+    path: PathBuf,
+    started: Instant,
+    result: Result<(), String>,
+) -> Report {
+    let bytes = if result.is_ok() { size(b, &path) } else { 0 };
+    report_sized(path, started, result, bytes)
+}
+
+/// [`report`] for a caller that has no token: it asked the copy's size on a pool thread.
+fn report_sized(path: PathBuf, started: Instant, result: Result<(), String>, bytes: u64) -> Report {
     let ok = result.is_ok();
     Report {
-        bytes: if ok { size(&path) } else { 0 },
+        bytes,
         path,
         ok,
         error: result.err(),
@@ -152,9 +163,9 @@ async fn vacuum_verified(
     let done = pool
         .with(move |b, conn| -> Result<(), String> {
             if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-                private_dir(parent).map_err(|e| e.to_string())?;
+                private_dir(b, parent).map_err(|e| e.to_string())?;
             }
-            match std::fs::remove_file(&tmp) {
+            match eitri::fs::remove_file(b, &tmp) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.to_string()),
@@ -169,7 +180,7 @@ async fn vacuum_verified(
                 .execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()])
                 .map_err(|e| e.to_string())
                 .and_then(|_| {
-                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                    eitri::fs::set_permissions(b, &tmp, std::fs::Permissions::from_mode(0o600))
                         .map_err(|e| e.to_string())
                 })
                 .and_then(|_| {
@@ -181,7 +192,7 @@ async fn vacuum_verified(
                 })
                 .and_then(|_| eitri::rename_file(b, &tmp, &target).map_err(|e| e.to_string()));
             if copied.is_err() {
-                discard(&tmp);
+                discard(b, &tmp);
             }
             copied
         })
@@ -190,7 +201,13 @@ async fn vacuum_verified(
         Ok(r) => r,
         Err(e) => Err(e.to_string()),
     };
-    report(dest, started, result)
+    let bytes = if result.is_ok() {
+        let copy = dest.clone();
+        pool.with(move |b, _| size(b, &copy)).await.unwrap_or(0)
+    } else {
+        0
+    };
+    report_sized(dest, started, result, bytes)
 }
 
 fn check_inner(copies: Option<&Copies>, dest: &Path) -> Result<(), String> {
@@ -224,13 +241,13 @@ fn check_inner(copies: Option<&Copies>, dest: &Path) -> Result<(), String> {
 
 /// `integrity_check` and the FTS index check of the copy DEST; a failed check deletes it (an older copy at another
 /// name stays).
-pub fn check(dest: &Path) -> Report {
+pub fn check(b: &saman::Blocking, dest: &Path) -> Report {
     let started = Instant::now();
     let result = check_inner(None, dest);
     if result.is_err() {
-        discard(dest);
+        discard(b, dest);
     }
-    report(dest.to_path_buf(), started, result)
+    report(b, dest.to_path_buf(), started, result)
 }
 
 /// `work-YYYYMMDD.db` → (date as a number, is a Sunday).
@@ -293,10 +310,10 @@ fn unkept(mut items: Vec<(u64, bool, PathBuf)>, policy: Policy) -> Vec<PathBuf> 
 
 /// Keep POLICY's `work-YYYYMMDD.db` copies in DIR (made 0700), never touching other names; the files removed.
 /// Kept: the newest `daily` copies, and the newest `weekly` Sundays among the rest too.
-pub fn rotate(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
-    private_dir(dir)?;
+pub fn rotate(b: &saman::Blocking, dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
+    private_dir(b, dir)?;
     let mut copies: Vec<(u64, bool, PathBuf)> = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in eitri::fs::read_dir(b, dir)? {
         let entry = entry?;
         let name = entry.file_name();
         if let Some((n, sunday)) = name.to_str().and_then(parse_name) {
@@ -305,14 +322,14 @@ pub fn rotate(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
     }
     let removed = unkept(copies, policy);
     for path in &removed {
-        std::fs::remove_file(path)?;
+        eitri::fs::remove_file(b, path)?;
     }
     Ok(removed)
 }
 
 /// The entries of DIR; none for a folder that is not there.
-fn entries_of(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
-    match std::fs::read_dir(dir) {
+fn entries_of(b: &saman::Blocking, dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    match eitri::fs::read_dir(b, dir) {
         Ok(rd) => rd.collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
@@ -333,7 +350,7 @@ pub fn rotate_dated(
     policy: Policy,
 ) -> std::io::Result<Vec<PathBuf>> {
     let mut backups: Vec<(u64, bool, PathBuf)> = Vec::new();
-    for entry in entries_of(dir)? {
+    for entry in entries_of(b, dir)? {
         let name = entry.file_name();
         let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
         if let (true, Some((key, sunday))) = (is_dir, name.to_str().and_then(parse_dated)) {
@@ -348,17 +365,17 @@ pub fn rotate_dated(
 }
 
 /// The bytes the files under PATH say they have (their length, no link followed).
-fn apparent_bytes(path: &Path) -> u64 {
-    let Ok(md) = std::fs::symlink_metadata(path) else {
+fn apparent_bytes(b: &saman::Blocking, path: &Path) -> u64 {
+    let Ok(md) = eitri::fs::symlink_metadata(b, path) else {
         return 0;
     };
     if !md.is_dir() {
         return md.len();
     }
-    entries_of(path)
+    entries_of(b, path)
         .unwrap_or_default()
         .iter()
-        .map(|e| apparent_bytes(&e.path()))
+        .map(|e| apparent_bytes(b, &e.path()))
         .sum()
 }
 
@@ -372,7 +389,7 @@ pub fn rotate_sets(
     use std::os::unix::fs::MetadataExt;
     // (time, path, bytes), newest first
     let mut sets: Vec<(i64, PathBuf, u64)> = Vec::new();
-    for entry in entries_of(dir)? {
+    for entry in entries_of(b, dir)? {
         let is_set = entry.file_type().is_ok_and(|t| t.is_dir())
             && entry
                 .file_name()
@@ -380,7 +397,7 @@ pub fn rotate_sets(
                 .is_some_and(|n| n.starts_with("pre-"));
         if is_set && let Ok(md) = entry.metadata() {
             let path = entry.path();
-            let bytes = apparent_bytes(&path);
+            let bytes = apparent_bytes(b, &path);
             sets.push((md.mtime(), path, bytes));
         }
     }
@@ -480,7 +497,7 @@ mod tests {
             assert!(c.ok, "{c:?}");
             assert!(dest.exists());
             assert!(!tmp_of(&dest).exists());
-            let mode = std::fs::metadata(dest.parent().unwrap())
+            let mode = eitri::fs::metadata(dest.parent().unwrap())
                 .unwrap()
                 .permissions()
                 .mode();
@@ -519,7 +536,7 @@ mod tests {
             let p = pool.clone();
             let copy = saman::spawn("urdr-test", async move { vacuum_into(&p, d).await });
             // the copy is in its first step, held: it cannot finish by itself now
-            saman::spawn_blocking("urdr-test", move |_b| seen.recv().unwrap())
+            saman::spawn_blocking("urdr-test", move |_b| saman::recv(&seen).unwrap())
                 .await
                 .unwrap();
             pool.copies().interrupt(&dest);
@@ -587,11 +604,11 @@ mod tests {
             let pool = ReadPool::open(&path, 1);
             let dest = dir.path().join("backup").join("work-20261023.db");
             assert!(vacuum_into(&pool, dest.clone()).await.ok);
-            let before = std::fs::read(&dest).unwrap();
+            let before = eitri::fs::read(&dest).unwrap();
             let r = vacuum_verified(&pool, dest.clone(), |_, _| Err("bad copy".into())).await;
             assert!(!r.ok);
             assert_eq!(r.error.as_deref(), Some("bad copy"));
-            assert_eq!(std::fs::read(&dest).unwrap(), before);
+            assert_eq!(eitri::fs::read(&dest).unwrap(), before);
             assert!(!tmp_of(&dest).exists());
             drop(h);
             w.shutdown();
@@ -613,7 +630,7 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let backups = dir.path().join("backup");
-            std::fs::create_dir_all(&backups).unwrap();
+            eitri::fs::create_dir_all(&backups).unwrap();
             // 60 days from 2026-09-01 (a Tuesday) to 2026-10-30.
             let mut names = Vec::new();
             let first = stund::days_from_civil(2026, 9, 1);
@@ -626,7 +643,7 @@ mod tests {
             }
             eitri::replace_file(b, &backups.join("notes.txt"), b"x").unwrap();
             let removed = rotate(&backups, policy()).unwrap();
-            let mut left: Vec<String> = std::fs::read_dir(&backups)
+            let mut left: Vec<String> = eitri::fs::read_dir(&backups)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
                 .collect();
@@ -651,14 +668,14 @@ mod tests {
             assert_eq!(removed.len(), 60 - want.len());
             // Idempotent.
             assert!(rotate(&backups, policy()).unwrap().is_empty());
-            let mode = std::fs::metadata(&backups).unwrap().permissions().mode();
+            let mode = eitri::fs::metadata(&backups).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         })
         .unwrap();
     }
 
     fn names_in(dir: &Path) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(dir)
+        let mut v: Vec<String> = eitri::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
@@ -669,13 +686,13 @@ mod tests {
     /// The set DIR/NAME, a sparse file of BYTES apparent bytes inside, its folder time SECS seconds after a fixed start.
     fn set(b: &saman::Blocking, dir: &Path, name: &str, bytes: u64, secs: u64) {
         let d = dir.join(name);
-        std::fs::create_dir_all(&d).unwrap();
+        eitri::fs::create_dir_all(&d).unwrap();
         eitri::fs::append(b, d.join("t.db"), true)
             .unwrap()
             .set_len(bytes)
             .unwrap();
         let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs);
-        std::fs::File::open(&d).unwrap().set_modified(when).unwrap();
+        eitri::fs::open(&d).unwrap().set_modified(when).unwrap();
     }
 
     /// [D] a temp folder (runner disk spec §12): one policy (7 daily, 4 weekly, 3 sets, 5 GiB) rotates the nightly
@@ -692,14 +709,14 @@ mod tests {
         // 2026-10-01 is a Thursday: the Sundays are the 4th and the 11th
         let nightly = d.path().join("nightly");
         let records = d.path().join("records");
-        std::fs::create_dir_all(&records).unwrap();
-        std::fs::create_dir_all(&nightly).unwrap();
+        eitri::fs::create_dir_all(&records).unwrap();
+        eitri::fs::create_dir_all(&nightly).unwrap();
         for day in 1..=12u32 {
             eitri::replace_file(b, &nightly.join(format!("work-202610{day:02}.db")), b"x").unwrap();
-            std::fs::create_dir_all(records.join(format!("2026-10-{day:02}"))).unwrap();
+            eitri::fs::create_dir_all(records.join(format!("2026-10-{day:02}"))).unwrap();
         }
-        std::fs::create_dir_all(records.join("2026-10-12-2")).unwrap();
-        std::fs::create_dir_all(records.join("notes")).unwrap();
+        eitri::fs::create_dir_all(records.join("2026-10-12-2")).unwrap();
+        eitri::fs::create_dir_all(records.join("notes")).unwrap();
         // the newest 7 days, plus the Sundays among the rest: the 4th and the 11th are within or newest; 6 down to 1 go
         // but the 4th (a Sunday) stays
         let gone_nightly = rotate(&nightly, p).unwrap();
@@ -742,7 +759,7 @@ mod tests {
         {
             set(b, &sets, name, 2 * gib, n as u64 + 1);
         }
-        std::fs::create_dir_all(sets.join("other")).unwrap();
+        eitri::fs::create_dir_all(sets.join("other")).unwrap();
         let gone_sets = rotate_sets(b, &sets, p).unwrap();
         assert_eq!(gone_sets.len(), 3, "{gone_sets:?}");
         assert_eq!(names_in(&sets), ["other", "pre-d", "pre-e"]);

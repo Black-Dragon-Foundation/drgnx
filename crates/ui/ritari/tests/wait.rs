@@ -27,7 +27,7 @@ fn wait_for_a_popup_answers_with_its_id() {
     let _popup = pxs.get_popup(Some(&xs), &positioner, &env.qh, ());
     surface.commit();
     env.roundtrip();
-    let reply = asker.join().unwrap();
+    let reply = saman::join(asker).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
         reply["id"].as_u64(),

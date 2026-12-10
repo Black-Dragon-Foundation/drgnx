@@ -53,7 +53,7 @@ fn vars(dir: &std::path::Path) -> Vars {
 
 fn tmp(b: &saman::Blocking) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(d.path().join("src")).unwrap();
+    eitri::fs::create_dir_all(d.path().join("src")).unwrap();
     eitri::fs::write(b, d.path().join("src/main.py"), "").unwrap();
     d
 }
@@ -145,8 +145,8 @@ fn paths_are_given_by_their_true_names() {
             .parent()
             .unwrap()
             .join(format!("link-{}", std::process::id()));
-        annall::done(std::fs::remove_file(&link), "std::fs::remove_file");
-        std::os::unix::fs::symlink(d.path(), &link).unwrap();
+        annall::done(eitri::fs::remove_file(&link), "std::fs::remove_file");
+        eitri::fs::symlink(d.path(), &link).unwrap();
         let mut v = vars(&link);
         v.file = Some(link.join("src/main.py"));
         let out = launch::substitute(
@@ -155,7 +155,7 @@ fn paths_are_given_by_their_true_names() {
             &HashMap::new(),
         )
         .unwrap();
-        std::fs::remove_file(&link).unwrap();
+        eitri::fs::remove_file(&link).unwrap();
         let real = d.path().canonicalize().unwrap();
         assert_eq!(out["w"], json!(real.display().to_string()));
         assert_eq!(

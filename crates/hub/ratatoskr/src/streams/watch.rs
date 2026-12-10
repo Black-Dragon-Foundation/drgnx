@@ -71,7 +71,7 @@ impl Receiver {
     /// The next words, all that are queued, as one: the paths of them, or none when any of them said that words were
     /// lost (or the queue overflowed). None when the producer is gone and nothing is queued.
     fn next(&self) -> Option<Vec<PathBuf>> {
-        let mut paths = self.rx.recv().ok()?;
+        let mut paths = saman::recv(&self.rx).ok()?;
         let mut lost = paths.is_empty();
         while let Ok(more) = self.rx.try_recv() {
             lost |= more.is_empty();
@@ -118,7 +118,7 @@ impl Service {
             return Err(villa::Error::cancelled("the streams service has ended"));
         }
         let dir = self.journal_dir(root);
-        std::fs::create_dir_all(&dir)?;
+        eitri::fs::create_dir_all(&dir)?;
         {
             let mut w = saman::lock(&self.watcher);
             if w.is_none() {

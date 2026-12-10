@@ -43,7 +43,7 @@ impl TestFeed {
 
     /// Reads the log's first UPTO bytes: the hub that reattaches at an offset still gets the whole progress.
     pub(super) fn prime(&mut self, log: &Path, upto: u64, now_ms: u64) {
-        let Ok(mut f) = fs::File::open(log) else {
+        let Ok(mut f) = eitri::fs::open(log) else {
             return;
         };
         let mut left = upto;
@@ -134,7 +134,7 @@ impl Attempt {
             });
         }
         self.feed = feed;
-        let at = fs::read(dir.join(jobexec::ACTIVE))
+        let at = eitri::fs::read(dir.join(jobexec::ACTIVE))
             .ok()
             .and_then(|b| String::from_utf8_lossy(&b).trim().parse::<u128>().ok())
             .unwrap_or(0);

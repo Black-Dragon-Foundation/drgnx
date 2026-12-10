@@ -146,7 +146,7 @@ fn the_backup_is_written_first() {
         // record file per open would fill the disk), and one with a new file backs up again, never over the first
         let r2 = f.import(None, false).await;
         assert!(r2.backup.is_none(), "{:?}", r2.backup);
-        std::fs::create_dir_all(f.root.join("docs/specs")).unwrap();
+        eitri::fs::create_dir_all(f.root.join("docs/specs")).unwrap();
         eitri::fs::write_async(f.root.join("docs/specs/new.md"), "# New spec\n\nText.\n")
             .await
             .unwrap();
@@ -212,7 +212,7 @@ fn the_hub_never_commits() {
         git(&f.root, &["commit", "-q", "-m", "records"]).await;
         let (log, index) = (
             git(&f.root, &["log", "--format=%H"]).await,
-            std::fs::read(f.root.join(".git/index")).unwrap(),
+            eitri::fs::read(f.root.join(".git/index")).unwrap(),
         );
         f.import(None, false).await;
         // a changed file, imported again: the graph changes and the view is rewritten
@@ -223,7 +223,7 @@ fn the_hub_never_commits() {
             .unwrap();
         f.import(None, false).await;
         assert_eq!(git(&f.root, &["log", "--format=%H"]).await, log);
-        assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
+        assert_eq!(eitri::fs::read(f.root.join(".git/index")).unwrap(), index);
     })
 }
 
@@ -323,14 +323,14 @@ fn an_sdd_progress_ledger_is_named_for_its_plan_by_its_first_line() {
         let pp = f.root.join("docs/plans/drgnx/pair.md");
         eitri::fs::write_async(&pp, plan).await.unwrap();
         let dir = f.root.join(".superpowers/sdd/pair");
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         eitri::fs::write_async(
             dir.join("progress.md"),
             "# SDD ledger — plan: docs/plans/drgnx/pair.md\nTask 1: complete (commit abc1234, tests ok)\n",
         ).await
         .unwrap();
         // a progress.md outside .superpowers/sdd is no ledger
-        std::fs::create_dir_all(f.root.join("notes")).unwrap();
+        eitri::fs::create_dir_all(f.root.join("notes")).unwrap();
         eitri::fs::write_async(
             f.root.join("notes/progress.md"),
             "# SDD ledger — plan: docs/plans/drgnx/pair.md\nTask 2: complete (commit 1234567)\n",
@@ -479,7 +479,7 @@ fn discover_finds_what_the_lisp_walk_found() {
         let root = dir.path().join("proj");
         let w = |rel: &str, text: &str| {
             let p = root.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
             eitri::fs::write(b, p, text).unwrap();
         };
         let plan = "# P\n\n### Task 1: a\n\n- [ ] x\n";
@@ -518,9 +518,9 @@ fn discover_finds_what_the_lisp_walk_found() {
         w("wt/docs/plans/copy2.md", plan);
         w("wt/docs/plans/copy.ledger.md", ledger);
         // a link is not followed
-        std::fs::create_dir_all(dir.path().join("outside/plans")).unwrap();
+        eitri::fs::create_dir_all(dir.path().join("outside/plans")).unwrap();
         eitri::fs::write(b, dir.path().join("outside/plans/o.md"), plan).unwrap();
-        std::os::unix::fs::symlink(dir.path().join("outside"), root.join("linked")).unwrap();
+        eitri::fs::symlink(dir.path().join("outside"), root.join("linked")).unwrap();
         let mut got: Vec<String> = discover(
             b,
             &root,
@@ -690,7 +690,7 @@ async fn gitc(repo: &Path, args: &[&str]) -> String {
 /// TEXT written at REL under ROOT, its folders made.
 async fn put_at(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write_async(p, text.to_owned()).await.unwrap();
 }
 
@@ -889,7 +889,7 @@ fn a_commit_two_ledgers_name_stays_when_either_goes() {
         let f = fixed().await;
         let (_first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
         let sdd = f.root.join(".superpowers/sdd/pair");
-        std::fs::create_dir_all(&sdd).unwrap();
+        eitri::fs::create_dir_all(&sdd).unwrap();
         let text = eitri::fs::read_to_string_async(&lp).await.unwrap();
         let named = text.replacen(
             "plan: pair.md",
@@ -945,7 +945,7 @@ fn a_file_that_left_is_forgotten() {
             .unwrap();
         f.import(None, false).await;
         assert!(live_of(&f, &p).await > 0);
-        std::fs::remove_file(&p).unwrap();
+        eitri::fs::remove_file(&p).unwrap();
         f.import(None, false).await;
         assert_eq!(live_of(&f, &p).await, 0);
     })
@@ -962,7 +962,7 @@ fn a_file_changed_inside_one_tick_is_read_again() {
             .await
             .unwrap();
         f.import(None, false).await;
-        let before = std::fs::metadata(&p).unwrap().modified().unwrap();
+        let before = eitri::fs::metadata(&p).unwrap().modified().unwrap();
         eitri::fs::write_async(&p, "# Tick\n\n### Task 1: b\n\n- [ ] x\n")
             .await
             .unwrap();
@@ -1067,7 +1067,7 @@ fn a_ledger_that_goes_keeps_what_was_recorded() {
         })
         .await
         .unwrap();
-        std::fs::remove_file(&lp).unwrap();
+        eitri::fs::remove_file(&lp).unwrap();
         // the plan alone is read again (a hub change event, not an import): the marks of the ledger that went are gone
         f.sync(&f.root.join("docs/plans/drgnx/pair.md")).await;
         assert_eq!(ledger_of(&f, "1").await, "none");
@@ -1102,14 +1102,14 @@ fn a_spec_outside_specs_follows_its_plans() {
             [("Sub plan".to_owned(), "Loose spec".to_owned())]
         );
         // the spec is deleted: the plan is a root
-        std::fs::remove_file(f.root.join("sub/docs/design/s.md")).unwrap();
+        eitri::fs::remove_file(f.root.join("sub/docs/design/s.md")).unwrap();
         f.import(None, false).await;
         assert!(derives_of(&f).await.is_empty());
         // back again, then the plan goes: the spec goes with its last plan
         put_at(&f.root, "sub/docs/design/s.md", "# Loose spec\n").await;
         f.import(None, false).await;
         assert_eq!(derives_of(&f).await.len(), 1);
-        std::fs::remove_file(f.root.join("sub/docs/plans/x.md")).unwrap();
+        eitri::fs::remove_file(f.root.join("sub/docs/plans/x.md")).unwrap();
         f.import(None, false).await;
         assert_eq!(live_of(&f, &f.root.join("sub/docs/design/s.md")).await, 0);
     })
@@ -1123,7 +1123,7 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
         let f = fixed().await;
         let home = f._dir.path().join("home");
         let proj = home.join("org/proj");
-        std::fs::create_dir_all(proj.join("docs/plans")).unwrap();
+        eitri::fs::create_dir_all(proj.join("docs/plans")).unwrap();
         eitri::fs::write_async(
             proj.join("docs/plans/p.md"),
             "# P\n\n### Task 1: a\n\n- [ ] x\n",
@@ -1170,13 +1170,13 @@ fn a_spec_a_plan_names_inside_org_is_never_read() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let home = f._dir.path().join("home");
-        std::fs::create_dir_all(home.join("org")).unwrap();
+        eitri::fs::create_dir_all(home.join("org")).unwrap();
         let secret = home.join("org/secret.md");
         eitri::fs::write_async(&secret, "# Secret spec\n")
             .await
             .unwrap();
-        std::fs::create_dir_all(f.root.join("docs/specs")).unwrap();
-        std::os::unix::fs::symlink(&secret, f.root.join("docs/specs/link.md")).unwrap();
+        eitri::fs::create_dir_all(f.root.join("docs/specs")).unwrap();
+        eitri::fs::symlink(&secret, f.root.join("docs/specs/link.md")).unwrap();
         eitri::fs::write_async(
             f.root.join("docs/plans/drgnx/named.md"),
             format!(
@@ -1228,13 +1228,13 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
         use std::os::unix::fs::PermissionsExt;
         let f = fixed().await;
         let home = f._dir.path().join("home");
-        std::fs::create_dir_all(home.join("org")).unwrap();
+        eitri::fs::create_dir_all(home.join("org")).unwrap();
         let reading = home.join("org/reading.md");
         eitri::fs::write_async(&reading, "# Reading spec\n")
             .await
             .unwrap();
         let config = f._dir.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(&config).unwrap();
         let allow = config.join("personal-notes-allow.json");
         eitri::fs::write_async(
             &allow,
@@ -1242,7 +1242,7 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
         )
         .await
         .unwrap();
-        std::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o600)).unwrap();
         eitri::fs::write_async(
             f.root.join("docs/plans/drgnx/reads.md"),
             format!(
@@ -1281,7 +1281,7 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
 fn an_org_spec_a_plan_names_is_followed() {
     saman::block_on_current(async move {
         let f = fixed().await;
-        std::fs::create_dir_all(f.root.join("notes")).unwrap();
+        eitri::fs::create_dir_all(f.root.join("notes")).unwrap();
         eitri::fs::write_async(f.root.join("notes/s.org"), "# Org spec\n")
             .await
             .unwrap();
@@ -1307,7 +1307,7 @@ fn a_spec_outside_the_root_keeps_its_text_and_is_backed_up_beside() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let elsewhere = f._dir.path().join("elsewhere/s.md");
-        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
         eitri::fs::write_async(&elsewhere, "# Far spec\n\nIts text.\n")
             .await
             .unwrap();
@@ -1349,7 +1349,7 @@ fn a_backup_onto_its_source_is_refused_and_writes_nothing() {
     saman::entry(|b| {
         let f = fix(b);
         let elsewhere = f._dir.path().join("elsewhere/s.md");
-        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
         eitri::fs::write(b, &elsewhere, "# Far spec\n\nIts text.\n").unwrap();
         let climbing = f
             .root
@@ -1377,7 +1377,7 @@ fn a_backup_onto_its_source_is_refused_and_writes_nothing() {
 fn a_spec_named_through_dot_dot_is_its_plain_path() {
     saman::block_on_current(async move {
         let f = fixed().await;
-        std::fs::create_dir_all(f.root.join("notes")).unwrap();
+        eitri::fs::create_dir_all(f.root.join("notes")).unwrap();
         eitri::fs::write_async(f.root.join("notes/s.md"), "# Dot spec\n")
             .await
             .unwrap();
@@ -1417,7 +1417,7 @@ fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
         let f = fixed().await;
         let home = f._dir.path().join("home");
         let org = home.join("org");
-        std::fs::create_dir_all(org.join("docs/plans")).unwrap();
+        eitri::fs::create_dir_all(org.join("docs/plans")).unwrap();
         eitri::fs::write_async(
             org.join("docs/plans/p.md"),
             "# P\n\n### Task 1: a\n\n- [ ] x\n",
@@ -1519,9 +1519,9 @@ fn a_root_named_plans_classifies_by_its_own_paths() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("plans");
-        std::fs::create_dir_all(root.join("notes")).unwrap();
+        eitri::fs::create_dir_all(root.join("notes")).unwrap();
         eitri::fs::write(b, root.join("notes/n.md"), "# Notes\n\n### Task 1: a\n").unwrap();
-        std::fs::create_dir_all(root.join("sub/plans")).unwrap();
+        eitri::fs::create_dir_all(root.join("sub/plans")).unwrap();
         eitri::fs::write(b, root.join("sub/plans/p.md"), "# P\n\n### Task 1: a\n").unwrap();
         let got: Vec<String> = discover(
             b,
@@ -1571,7 +1571,7 @@ fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_mer
         )
         .await;
         let dir = wt.join("docs/plans/drgnx");
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         let (pp, lp) = (dir.join("pair.md"), dir.join("pair.ledger.md"));
         eitri::fs::write_async(&pp, "# Pair\n\n### Task 1: one\n\n- [ ] a\n")
             .await
@@ -1765,7 +1765,7 @@ fn adoption_alone_writes_no_byte() {
                 let p = f.root.join(rel);
                 out.push((
                     eitri::fs::read_to_string_async(&p).await.unwrap(),
-                    std::fs::metadata(&p).unwrap().modified().unwrap(),
+                    eitri::fs::metadata(&p).unwrap().modified().unwrap(),
                 ));
             }
             out
@@ -1808,7 +1808,7 @@ const PLAN: &str = "# P\n\n### Task 1: a\n\n- [ ] x\n";
 
 fn put(b: &saman::Blocking, f: &Fix, rel: &str, text: &str) {
     let p = f.root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write(b, p, text).unwrap();
 }
 
@@ -1980,7 +1980,7 @@ fn a_path_outside_the_root_is_refused() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let other = f._dir.path().join("elsewhere/docs/plans/x/a.md");
-        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(other.parent().unwrap()).unwrap();
         eitri::fs::write_async(&other, PLAN).await.unwrap();
         for p in [other, f.root.join("docs/plans/../../../org2/a.md")] {
             let e = import_path(&f, &p).await.unwrap_err();
@@ -2212,13 +2212,17 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
+        for e in eitri::fs::read_dir(&d).unwrap().flatten() {
             let p = e.path();
-            let m = std::fs::symlink_metadata(&p).unwrap();
+            let m = eitri::fs::symlink_metadata(&p).unwrap();
             if m.is_dir() {
                 todo.push(p);
             } else {
-                out.push((p.clone(), std::fs::read(&p).unwrap(), m.modified().unwrap()));
+                out.push((
+                    p.clone(),
+                    eitri::fs::read(&p).unwrap(),
+                    m.modified().unwrap(),
+                ));
             }
         }
     }
@@ -2346,7 +2350,7 @@ fn forget_root_writes_the_project_local_file_and_leaves_the_repository() {
         .unwrap();
         assert_eq!(adopt, Some(serde_json::json!(false)));
         let projects = f._dir.path().join("config/projects");
-        let files: Vec<PathBuf> = std::fs::read_dir(&projects)
+        let files: Vec<PathBuf> = eitri::fs::read_dir(&projects)
             .unwrap()
             .flatten()
             .map(|e| e.path().join("settings.toml"))
@@ -2369,7 +2373,7 @@ fn a_repositorys_own_file_can_turn_adopt_off() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let own = f.root.join(".drgnx");
-        std::fs::create_dir_all(&own).unwrap();
+        eitri::fs::create_dir_all(&own).unwrap();
         eitri::fs::write_async(own.join("settings.toml"), "[records]\nadopt = false\n")
             .await
             .unwrap();

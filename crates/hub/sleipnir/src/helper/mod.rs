@@ -193,6 +193,6 @@ fn serve(b: &saman::Blocking, a: &Args) -> Result<(), String> {
     }
     store.clear();
     // the socket file goes with the helper; a leftover is removed with the attempt's folder
-    drop(std::fs::remove_file(a.dir.join(keys::HELPER_SOCK)));
+    drop(eitri::fs::remove_file(a.dir.join(keys::HELPER_SOCK)));
     Ok(())
 }

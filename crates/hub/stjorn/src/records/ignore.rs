@@ -28,7 +28,7 @@ impl Ignore {
     pub fn load(root: &Path) -> villa::Result<Ignore> {
         let mut lines: Vec<String> = DEFAULT_IGNORE.iter().map(|s| (*s).to_owned()).collect();
         let file = root.join(RECORDS_TOML);
-        match std::fs::read(&file) {
+        match eitri::fs::read(&file) {
             Ok(bytes) => lines.extend(
                 Self::file_lines(&bytes).map_err(|e| villa::Error::invalid(e.to_string()))?,
             ),
@@ -118,7 +118,7 @@ pub struct GitIgnore {
 
 /// FILE's bytes, none when it is not there.
 fn read_opt(file: &Path) -> villa::Result<Option<Vec<u8>>> {
-    match std::fs::read(file) {
+    match eitri::fs::read(file) {
         Ok(b) => Ok(Some(b)),
         // `.git` is a file in a linked worktree: no `info/exclude` under it
         Err(e)
@@ -230,7 +230,7 @@ mod tests {
 
     fn put(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
         let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(b, p, text).unwrap();
     }
 

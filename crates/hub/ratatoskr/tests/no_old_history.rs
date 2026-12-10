@@ -14,7 +14,7 @@ fn root() -> PathBuf {
 }
 
 fn manifests(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(read) = std::fs::read_dir(dir) else {
+    let Ok(read) = eitri::fs::read_dir(dir) else {
         return;
     };
     for e in read.flatten() {

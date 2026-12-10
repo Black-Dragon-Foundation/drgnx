@@ -158,7 +158,7 @@ mod tests {
             );
 
             // the stats command fails: the job's exit stands, and there is no stats file
-            std::fs::remove_file(&f.file).unwrap();
+            eitri::fs::remove_file(&f.file).unwrap();
             let bad = wrap_argv(&words(&["sh", "-c", "echo half; exit 1"]), &dest, job);
             assert_eq!(
                 run(b, &bad).code(),

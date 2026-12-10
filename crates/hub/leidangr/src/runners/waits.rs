@@ -168,7 +168,7 @@ pub fn write_report(
     why: &str,
     body: &str,
 ) -> villa::Result<(PathBuf, String)> {
-    std::fs::create_dir_all(dir)?;
+    eitri::fs::create_dir_all(dir)?;
     let path = report_path(dir, now, job);
     eitri::replace_file(
         b,
@@ -292,7 +292,7 @@ mod tests {
                     path.display()
                 )
             );
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            assert_eq!(eitri::fs::read_dir(&dir).unwrap().count(), 1);
         })
         .unwrap();
     }

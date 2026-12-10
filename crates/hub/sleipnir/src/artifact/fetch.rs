@@ -60,7 +60,7 @@ fn walk(
     bytes: &mut u64,
 ) -> villa::Result<()> {
     let io = |p: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
-    for e in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
+    for e in eitri::fs::read_dir(dir).map_err(|e| io(dir, e))? {
         let e = e.map_err(|e| io(dir, e))?;
         let name = e.file_name().to_string_lossy().into_owned();
         if rel.is_empty() && name == RECORD {
@@ -72,16 +72,16 @@ fn walk(
         } else {
             format!("{rel}/{name}")
         };
-        let kind = std::fs::symlink_metadata(&path).map_err(|e| io(&path, e))?;
+        let kind = eitri::fs::symlink_metadata(&path).map_err(|e| io(&path, e))?;
         if kind.is_dir() {
             walk(&path, &at, out, bytes)?;
         } else if kind.is_symlink() {
-            let target = std::fs::read_link(&path).map_err(|e| io(&path, e))?;
+            let target = eitri::fs::read_link(&path).map_err(|e| io(&path, e))?;
             let text = target.to_string_lossy().into_owned();
             *bytes += text.len() as u64;
             out.insert(at, hex(&Sha256::digest(text.as_bytes())));
         } else if kind.is_file() {
-            let mut f = std::fs::File::open(&path).map_err(|e| io(&path, e))?;
+            let mut f = eitri::fs::open(&path).map_err(|e| io(&path, e))?;
             let mut h = Sha256::new();
             let mut buf = vec![0u8; 64 * 1024];
             loop {
@@ -169,7 +169,7 @@ mod tests {
                 .unwrap()
                 .part()
                 .unwrap();
-            fs::create_dir_all(part.path().join("vendor/a")).unwrap();
+            eitri::fs::create_dir_all(part.path().join("vendor/a")).unwrap();
             eitri::fs::write(b, part.path().join("vendor/a/lib.rs"), b"pub fn a() {}").unwrap();
             eitri::fs::write(b, part.path().join("Cargo.lock"), b"lock").unwrap();
             let mut reg = Register::open(b, t.path()).unwrap();

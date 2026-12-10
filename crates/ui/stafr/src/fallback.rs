@@ -119,7 +119,7 @@ impl Faces {
             return Some(i);
         }
         let ft = self.lib.new_face(file, index as isize).ok()?;
-        let data = Arc::new(std::fs::read(file).ok()?);
+        let data = Arc::new(eitri::fs::read(file).ok()?);
         let face_index = (index & 0xFFFF) as u32;
         let mut hb = harfrust::Font::new(data.to_vec(), face_index)?;
         let family = ft.family_name().unwrap_or_default();

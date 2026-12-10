@@ -2468,7 +2468,7 @@ mod tests {
         saman::Executor::new(2).unwrap().block_on(async move {
             let d = tempfile::tempdir().unwrap();
             let repo = d.path().join("repo");
-            std::fs::create_dir_all(&repo).unwrap();
+            eitri::fs::create_dir_all(&repo).unwrap();
             sh(&repo, &["init", "-q", "-b", "main"]).await;
             sh(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]).await;
             struct NoPolicy;
@@ -2517,7 +2517,7 @@ mod tests {
                 assert_eq!(a, b);
                 assert!(a.join(".git").exists(), "{job}: the tree is there");
                 // its folder gone while git still lists it: made again
-                std::fs::remove_dir_all(&a).unwrap();
+                eitri::fs::remove_dir_all(&a).unwrap();
                 assert!(
                     job_tree(&git, &repo, &job, &t1)
                         .await

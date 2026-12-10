@@ -37,9 +37,9 @@ fn load(tuning: Tuning) -> LocalEmbedder {
 }
 
 fn corpus(b: &saman::Blocking) -> Vec<String> {
-    let mut files: Vec<_> = std::fs::read_dir("../../../core")
+    let mut files: Vec<_> = eitri::fs::read_dir("../../../core")
         .unwrap()
-        .map(|e| std::fs::canonicalize(e.unwrap().path()).unwrap())
+        .map(|e| eitri::fs::canonicalize(e.unwrap().path()).unwrap())
         .filter(|p| p.extension().is_some_and(|e| e == "el"))
         .collect();
     files.sort();
@@ -78,7 +78,7 @@ fn in_batches(ids: &[Vec<u32>], budget: usize) -> Vec<Vec<Vec<u32>>> {
 }
 
 fn vram_mb() -> u64 {
-    let Ok(cards) = std::fs::read_dir("/sys/class/drm") else {
+    let Ok(cards) = eitri::fs::read_dir("/sys/class/drm") else {
         return 0;
     };
     let used = cards.flatten().filter_map(|c| {
@@ -331,7 +331,7 @@ fn stall_probe() {
             .unwrap()
         };
         // The client alone, then against the embedder at each budget. The child's exit ends each round.
-        let idle = client().join().unwrap();
+        let idle = saman::join(client()).unwrap();
         annall::cli_out(&format!(
             "idle: {}",
             String::from_utf8_lossy(&idle.stdout)
@@ -354,7 +354,7 @@ fn stall_probe() {
                     }
                 }
             }
-            let output = child.join().unwrap();
+            let output = saman::join(child).unwrap();
             let line = String::from_utf8_lossy(&output.stdout);
             let probe = line.lines().find(|l| l.starts_with("PROBE")).unwrap_or("?");
             annall::cli_out(&format!("budget {budget}: worst submit {worst:?}; {probe}")).unwrap();

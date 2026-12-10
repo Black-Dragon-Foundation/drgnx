@@ -231,9 +231,9 @@ impl KeyStore {
 pub fn bind(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<UnixListener> {
     let tmp = dir.join(format!(".{name}.tmp"));
     // a socket left by an earlier helper of this attempt; none is the usual case
-    drop(fs::remove_file(&tmp));
-    let l = UnixListener::bind(&tmp)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    drop(eitri::fs::remove_file(&tmp));
+    let l = eitri::socket::listen_unix(&tmp)?;
+    eitri::fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
     eitri::rename_socket(
         b,
         std::path::Path::new(&tmp),
@@ -382,7 +382,7 @@ pub fn hand(sock: &Path, name: &str, value: &[u8]) -> io::Result<()> {
             "not a key name",
         ));
     }
-    let mut s = UnixStream::connect(sock)?;
+    let mut s = eitri::socket::connect_unix(sock)?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     s.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut msg = format!("key {name} {}\n", value.len()).into_bytes();

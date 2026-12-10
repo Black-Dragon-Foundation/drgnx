@@ -87,7 +87,7 @@ impl From<WriteError> for CoordError {
 }
 
 fn file_id(path: &Path) -> Option<(u64, u64)> {
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    eitri::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// The read connection.
@@ -442,7 +442,7 @@ pub(crate) mod tests {
                 let replace = |next: &Path| {
                     for ext in ["-wal", "-shm"] {
                         crate::removed(
-                            std::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
+                            eitri::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
                             "a stale work.db sidecar",
                         );
                     }
@@ -495,7 +495,7 @@ pub(crate) mod tests {
                     db.tick_with(|p| {
                         saman::delivered(reached_tx.send(()), "test: the open began");
                         saman::delivered(
-                            released.recv_timeout(Duration::from_secs(30)),
+                            saman::recv_timeout(&released, Duration::from_secs(30)),
                             "test: the release",
                         );
                         open(b, p)
@@ -503,7 +503,7 @@ pub(crate) mod tests {
                 })
                 .unwrap()
             };
-            let began = reached.recv_timeout(Duration::from_secs(10)).is_ok();
+            let began = saman::recv_timeout(&reached, Duration::from_secs(10)).is_ok();
             let (done_tx, done) = mpsc::channel::<()>();
             let looking = {
                 let db = db.clone();
@@ -513,11 +513,11 @@ pub(crate) mod tests {
                 })
                 .unwrap()
             };
-            let answered = done.recv_timeout(Duration::from_secs(10)).is_ok();
+            let answered = saman::recv_timeout(&done, Duration::from_secs(10)).is_ok();
             // let everything go before any assert, so a failure leaves no thread waiting
             saman::delivered(release.send(()), "test: the release send");
-            ticking.join().unwrap();
-            looking.join().unwrap();
+            saman::join(ticking).unwrap();
+            saman::join(looking).unwrap();
             assert!(began, "the tick did not open the replaced file");
             assert!(answered, "a look at the state waited for the open");
         })
@@ -561,7 +561,7 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(kv, SCHEMA.to_string());
             let other = dir.path().join("other").join("work.db");
-            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(other.parent().unwrap()).unwrap();
             make(&other, 6);
             job_task(&urdr::Connection::open(&other).unwrap(), "j#1");
             let o2 = other.clone();

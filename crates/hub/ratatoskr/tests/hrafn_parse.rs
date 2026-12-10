@@ -84,7 +84,7 @@ fn lib_of(name: &str) -> (PathBuf, String) {
             .join(format!("lib{fx}.so"))
     } else {
         let entries =
-            skald::registry::from_lock(&std::fs::read(&lock).unwrap(), &grammars).unwrap();
+            skald::registry::from_lock(&eitri::fs::read(&lock).unwrap(), &grammars).unwrap();
         entries
             .into_iter()
             .find(|e| e.name == name)
@@ -262,9 +262,9 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
         let libdir = data_dir(&env).join("grammars/c-sharp/abc123");
         // the platform's library name, as the lock's reader builds it (`.dylib` on macOS)
         let lib_name = format!("libtree-sitter-c-sharp.{}", skald::job::LIB_EXT);
-        std::fs::create_dir_all(&libdir).unwrap();
-        std::fs::copy(&real_lib, libdir.join(&lib_name)).unwrap();
-        std::fs::create_dir_all(config_dir(&env)).unwrap();
+        eitri::fs::create_dir_all(&libdir).unwrap();
+        eitri::fs::copy(&real_lib, libdir.join(&lib_name)).unwrap();
+        eitri::fs::create_dir_all(config_dir(&env)).unwrap();
         eitri::fs::write(
             b2,
             config_dir(&env).join("drgnx.lock.eld"),
@@ -273,7 +273,7 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
         .unwrap();
         // the fetched pack's folder: the csharp pack under another name and extension
         let pack = dir.path().join("packs/csx");
-        std::fs::create_dir_all(pack.join("queries")).unwrap();
+        eitri::fs::create_dir_all(pack.join("queries")).unwrap();
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
         let manifest = eitri::fs::read_to_string(b2, src.join("pack.eld"))
             .unwrap()
@@ -281,7 +281,7 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
             .replace(":extensions (\"cs\")", ":extensions (\"xcs\")");
         eitri::fs::write(b2, pack.join("pack.eld"), manifest).unwrap();
         for f in ["chunks.scm", "tags.scm"] {
-            std::fs::copy(src.join("queries").join(f), pack.join("queries").join(f)).unwrap();
+            eitri::fs::copy(src.join("queries").join(f), pack.join("queries").join(f)).unwrap();
         }
         let active = format!(
             "(:version 1 :packs ((csx :manifest \"{m}\" :grammars ((c-sharp . \"{l}\")))
@@ -292,7 +292,7 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
             src = src.display(),
             dir = dir.path().display(),
         );
-        std::fs::create_dir_all(state_dir(&env).join("packs")).unwrap();
+        eitri::fs::create_dir_all(state_dir(&env).join("packs")).unwrap();
         eitri::fs::write(b2, state_dir(&env).join("packs/active.eld"), active).unwrap();
 
         let got = ratatoskr::parse_worker::fetched(b2, &env);
@@ -311,7 +311,7 @@ fn the_hub_finds_the_fetched_packs_in_active_eld() {
                 .is_some_and(|t| t.contains("@reference.call"))
         );
         // no library, no pack
-        std::fs::remove_file(libdir.join(&lib_name)).unwrap();
+        eitri::fs::remove_file(libdir.join(&lib_name)).unwrap();
         assert!(ratatoskr::parse_worker::fetched(b2, &env).is_empty());
     })
     .unwrap();
@@ -330,13 +330,13 @@ fn the_library_loaded_is_the_one_hashed_whatever_the_path_becomes() {
         let (other, _) = lib_of("fixture:loopy");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("libx.so");
-        std::fs::copy(&real, &path).unwrap();
+        eitri::fs::copy(&real, &path).unwrap();
         let mut input = Vec::new();
         write_frame(&mut input, &serde_json::to_vec(&csharp_init(b)).unwrap()).unwrap();
         let mut out = Vec::new();
         let swap = || {
             let tmp = dir.path().join("swap");
-            std::fs::copy(&other, &tmp).unwrap();
+            eitri::fs::copy(&other, &tmp).unwrap();
             eitri::fs::rename(b, &tmp, &path).unwrap();
         };
         let code = serve_with(&path, "c-sharp", &sha, &mut &input[..], &mut out, &swap);

@@ -57,7 +57,7 @@ fn now_ms() -> u64 {
 
 /// The documents that have a journal under `root`: one folder for each, named by the document's id in 16 hex digits.
 pub(super) fn docs_in(root: &Path) -> villa::Result<Vec<DocId>> {
-    let rd = match std::fs::read_dir(root) {
+    let rd = match eitri::fs::read_dir(root) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),

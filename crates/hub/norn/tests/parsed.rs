@@ -40,14 +40,14 @@ impl Fx {
 fn fx(b: &saman::Blocking) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    std::fs::create_dir_all(home.join("org")).unwrap();
+    eitri::fs::create_dir_all(home.join("org")).unwrap();
     crate::put_file(
         b,
         home.join("org/notes.org"),
         format!("* {CANARY} private\n"),
     );
     let plans = dir.path().join("work/docs/plans");
-    std::fs::create_dir_all(&plans).unwrap();
+    eitri::fs::create_dir_all(&plans).unwrap();
     let plan = plans.join("p.md");
     crate::put_file(b, &plan, "# P\n### Task 1: one\n- [ ] a\n");
     let file = dir.path().join("work/notes.md");
@@ -988,7 +988,7 @@ fn record_refuses_a_denied_repo_or_a_denied_task_alone() {
         let p = &f.file;
         put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
         let org_repo = f.home.join("org/proj");
-        std::fs::create_dir_all(&org_repo).unwrap();
+        eitri::fs::create_dir_all(&org_repo).unwrap();
         let task = format!("todo:{p}#2");
         let repo = Path::new(p).parent().unwrap().display().to_string();
         let notes_task = format!("todo:{}#1", f.notes());

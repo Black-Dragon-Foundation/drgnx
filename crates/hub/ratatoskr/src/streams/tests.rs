@@ -405,7 +405,7 @@ fn a_bad_record_gives_a_row_a_bus_change_and_a_moved_position() {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            let end = std::fs::metadata(root.join(format!("{:016x}", 1)).join("0000.seg"))
+            let end = eitri::fs::metadata(root.join(format!("{:016x}", 1)).join("0000.seg"))
                 .unwrap()
                 .len();
             assert_eq!(pos.offset, end, "the position is past the bad record");
@@ -461,7 +461,7 @@ fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            let end = std::fs::metadata(h.root.join(format!("{:016x}", 2)).join("0000.seg"))
+            let end = eitri::fs::metadata(h.root.join(format!("{:016x}", 2)).join("0000.seg"))
                 .unwrap()
                 .len();
             assert_eq!(
@@ -699,7 +699,7 @@ fn the_hub_never_writes_an_editor_journal() {
                     let mut out = Vec::new();
                     let mut stack = vec![dir];
                     while let Some(p) = stack.pop() {
-                        for ent in std::fs::read_dir(&p).unwrap() {
+                        for ent in eitri::fs::read_dir(&p).unwrap() {
                             let path = ent.unwrap().path();
                             if path.is_dir() {
                                 stack.push(path);
@@ -860,7 +860,7 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
             "fn a() {}\n",
             "the worktree is the stream's text"
         );
-        std::fs::create_dir_all(wt.join("docs")).unwrap();
+        eitri::fs::create_dir_all(wt.join("docs")).unwrap();
         eitri::fs::write_async(wt.join("docs/x.md"), "stray\n")
             .await
             .unwrap();
@@ -891,7 +891,7 @@ fn a_direct_write_inside_declared_paths_is_attributed_to_the_agent() {
         let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
         let wt = svc.worktree(s, Need::Agent).await.unwrap();
         assert!(wt.starts_with(svc.dir()), "{}", wt.display());
-        std::fs::create_dir_all(wt.join("src")).unwrap();
+        eitri::fs::create_dir_all(wt.join("src")).unwrap();
         eitri::fs::write_async(wt.join("src/b.rs"), "fn b() {}\n")
             .await
             .unwrap();
@@ -1077,7 +1077,7 @@ fn the_seal_key_is_made_only_when_there_is_none() {
 
         // a key that cannot be read for another reason (here: a folder in its place) is an error too, never a new key
         let other = tempfile::tempdir().unwrap();
-        std::fs::create_dir(other.path().join("seal.key")).unwrap();
+        eitri::fs::create_dir(other.path().join("seal.key")).unwrap();
         assert!(
             seal_key(b, other.path()).is_err(),
             "an unreadable key is not replaced by a new one"

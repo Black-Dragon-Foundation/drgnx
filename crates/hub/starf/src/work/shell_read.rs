@@ -1187,7 +1187,7 @@ pub fn resolve_with_home(
 ) -> Resolved {
     let roots: Vec<PathBuf> = roots
         .iter()
-        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .filter_map(|r| eitri::fs::canonicalize(r).ok())
         .collect();
     let mut cwds: Vec<Option<PathBuf>> = vec![Some(realpath(cwd))];
     for (i, cd) in p.cds.iter().enumerate() {
@@ -1314,13 +1314,13 @@ fn collect(
 /// The tail of a path that does not exist yet is joined, lexically, onto the real path of its longest existing part, so
 /// a symlink on the way is followed and a `..` cannot hide where it lands.
 fn realpath(p: &Path) -> PathBuf {
-    if let Ok(c) = std::fs::canonicalize(p) {
+    if let Ok(c) = eitri::fs::canonicalize(p) {
         return c;
     }
     let mut cur = p.to_path_buf();
     let mut tail: Vec<OsString> = Vec::new();
     loop {
-        if let Ok(c) = std::fs::canonicalize(&cur) {
+        if let Ok(c) = eitri::fs::canonicalize(&cur) {
             cur = c;
             break;
         }
@@ -1383,7 +1383,7 @@ fn walk(cur: PathBuf, comps: &[String], limit: usize, out: &mut Vec<PathBuf>, ov
         walk(cur.join(c), rest, limit, out, over);
         return;
     }
-    let Ok(rd) = std::fs::read_dir(&cur) else {
+    let Ok(rd) = eitri::fs::read_dir(&cur) else {
         return;
     };
     let mut names: Vec<String> = rd
@@ -1633,11 +1633,11 @@ mod tests {
 
     fn tree(b: &saman::Blocking) -> Tree {
         let dir = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let base = eitri::fs::canonicalize(dir.path()).unwrap();
         let ws = base.join("ws");
         let outside = base.join("outside");
         for d in [ws.join("sub"), ws.join("many"), outside.clone()] {
-            std::fs::create_dir_all(d).unwrap();
+            eitri::fs::create_dir_all(d).unwrap();
         }
         for f in ["a.txt", "b.txt", "sub/c.txt"] {
             eitri::fs::write(b, ws.join(f), "x").unwrap();
@@ -1648,8 +1648,8 @@ mod tests {
         eitri::fs::write(b, outside.join("secret.txt"), "x").unwrap();
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
-            std::os::unix::fs::symlink(outside.join("secret.txt"), ws.join("linkfile")).unwrap();
+            eitri::fs::symlink(&outside, ws.join("link")).unwrap();
+            eitri::fs::symlink(outside.join("secret.txt"), ws.join("linkfile")).unwrap();
         }
         Tree {
             _dir: dir,

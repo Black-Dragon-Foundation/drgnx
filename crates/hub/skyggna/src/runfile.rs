@@ -167,7 +167,7 @@ impl RunFile {
         key: &Key,
     ) -> std::io::Result<RunFile> {
         if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d)?;
+            eitri::fs::create_dir_all(d)?;
         }
         let salt = super::runkey::new_salt();
         let mut head = MAGIC.to_vec();
@@ -411,7 +411,7 @@ impl Reader {
     pub fn open(path: &Path, key: &Key) -> Result<Reader, Unread> {
         let head = {
             let mut h = [0u8; HEAD];
-            let mut f = std::fs::File::open(path).map_err(Unread::Io)?;
+            let mut f = eitri::fs::open(path).map_err(Unread::Io)?;
             std::io::Read::read_exact(&mut f, &mut h).map_err(|_| Unread::Sealed)?;
             h
         };
@@ -423,11 +423,11 @@ impl Reader {
     }
 
     fn with(path: &Path, key: Arc<FileKey>) -> Result<Reader, Unread> {
-        let bytes = std::fs::read(path).map_err(Unread::Io)?;
+        let bytes = eitri::fs::read(path).map_err(Unread::Io)?;
         if !bytes.starts_with(MAGIC) || bytes.len() < HEAD {
             return Err(Unread::Sealed);
         }
-        let index: Index = match std::fs::read(idx_path(path)) {
+        let index: Index = match eitri::fs::read(idx_path(path)) {
             Ok(sealed) => {
                 let text = key.open(INDEX_AAD, &sealed).ok_or(Unread::Sealed)?;
                 serde_json::from_slice(&text).map_err(|_| Unread::Sealed)?

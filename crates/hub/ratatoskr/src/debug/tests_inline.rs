@@ -333,7 +333,7 @@ fn a_fetched_packs_function_shows_its_values_through_its_worker() {
 fn a_stop_gives_its_event_with_the_changes_since_the_last_stop() {
     saman::entry(|b| {
         let dir = std::env::temp_dir().join(format!("drgnx-inline-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.py");
         eitri::fs::write(b, &path, "def f():\n    a = 1\n    a = 2\n    return a\n").unwrap();
         let stop = |epoch: u64, line: i64, a: &str| Stop {
@@ -378,7 +378,7 @@ fn a_stop_gives_its_event_with_the_changes_since_the_last_stop() {
         let other = i.at_stop(b, &set(), "d2", &stop(1, 4, "2"));
         assert_eq!(other["lines"][0]["changed"], json!([]));
         // a frame with no file, or a file gone: no lines (the editor clears its values)
-        std::fs::remove_file(&path).unwrap();
+        eitri::fs::remove_file(&path).unwrap();
         assert_eq!(
             i.at_stop(b, &set(), "d1", &stop(3, 4, "2"))["lines"],
             json!([])

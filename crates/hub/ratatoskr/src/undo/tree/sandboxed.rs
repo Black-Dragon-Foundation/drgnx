@@ -18,9 +18,9 @@ impl Fx {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = std::fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(dir.path()).unwrap();
         for d in ["home", "run", "t"] {
-            std::fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b.join(d)).unwrap();
         }
         Fx { _dir: dir, b }
     }
@@ -46,7 +46,7 @@ impl Fx {
     async fn repo(&self, rel: &str) -> PathBuf {
         let d = self.p(rel);
         crate::clock::blocking(move |b| {
-            std::fs::create_dir_all(&d).unwrap();
+            eitri::fs::create_dir_all(&d).unwrap();
             git(b, &d, &["init", "-q", "-b", "main"]);
             eitri::fs::write(b, d.join("a.txt"), "one").unwrap();
             git(b, &d, &["add", "a.txt"]);
@@ -155,7 +155,7 @@ fn commit_for_a_finished_worker_uses_its_entity() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let fx = Fx::new();
             let wt = fx.repo("wt").await;
-            std::fs::remove_file(wt.join("a.txt")).unwrap();
+            eitri::fs::remove_file(wt.join("a.txt")).unwrap();
             eitri::fs::write_async(wt.join("b.txt"), "new")
                 .await
                 .unwrap();
@@ -225,7 +225,7 @@ fn commit_failure_is_reported_not_fatal() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let fx = Fx::new();
             let wt = fx.p("wt");
-            std::fs::create_dir_all(&wt).unwrap();
+            eitri::fs::create_dir_all(&wt).unwrap();
             git_on(&wt, &["init", "-q", "-b", "main"]).await;
             eitri::fs::write_async(wt.join("a.txt"), "two")
                 .await

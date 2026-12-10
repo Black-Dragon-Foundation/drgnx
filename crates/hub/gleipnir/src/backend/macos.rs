@@ -144,7 +144,7 @@ fn within(p: &Path, dir: &Path) -> bool {
 fn write_profile(b: &saman::Blocking, dir: &Path, text: &str) -> io::Result<PathBuf> {
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
-        io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut bytes)?;
+        io::Read::read_exact(&mut eitri::fs::open("/dev/urandom")?, &mut bytes)?;
         let file = dir.join(format!(
             "{PROFILE_PREFIX}{:016x}.sb",
             u64::from_ne_bytes(bytes)
@@ -189,9 +189,9 @@ mod tests {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let root = fs::canonicalize(top.path()).unwrap();
+        let root = eitri::fs::canonicalize(top.path()).unwrap();
         for d in ["task", "home", "tmp", "objects", "run/s/S1"] {
-            fs::create_dir_all(root.join(d)).unwrap();
+            eitri::fs::create_dir_all(root.join(d)).unwrap();
         }
         let spec = Spec {
             read: vec![],
@@ -226,7 +226,7 @@ mod tests {
     }
 
     fn entries(d: &Path) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = fs::read_dir(d)
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(d)
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
@@ -255,7 +255,7 @@ mod tests {
             let target = s.write[0].join("victim");
             eitri::replace_file(b, &target, b"keep").unwrap();
             let planted = run_dir.join("profile-0000000000000000.sb");
-            std::os::unix::fs::symlink(&target, &planted).unwrap();
+            eitri::fs::symlink(&target, &planted).unwrap();
             let valid = ValidSpec::assume_valid(s.clone(), Target::Macos);
             let r = prepare(b, &valid, &mac, &fake_sandbox_exec(), &cmd).unwrap();
             let file = r.profile_file.clone().unwrap();
@@ -287,7 +287,7 @@ mod tests {
                     ("CANARY".into(), "x y".into())
                 ]
             );
-            let meta = fs::symlink_metadata(&file).unwrap();
+            let meta = eitri::fs::symlink_metadata(&file).unwrap();
             assert!(meta.is_file());
             assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
             assert_eq!(
@@ -295,12 +295,12 @@ mod tests {
                 sbpl::profile(&valid, &mac).unwrap()
             );
             assert_eq!(eitri::read_string(b, &target, 1 << 20).unwrap(), "keep");
-            assert!(fs::symlink_metadata(&planted).unwrap().is_symlink());
+            assert!(eitri::fs::symlink_metadata(&planted).unwrap().is_symlink());
             // A second run in the same session (a wider spec, started at once) gets a file of its own: the first run's
             // file still holds the first profile (gate review S7: two starts never swap policies).
             let mut wider = s.clone();
             wider.write.push(s.tmp.clone().unwrap().join("more"));
-            fs::create_dir(&wider.write[1]).unwrap();
+            eitri::fs::create_dir(&wider.write[1]).unwrap();
             let wider = ValidSpec::assume_valid(wider, Target::Macos);
             let r2 = prepare(b, &wider, &mac, &fake_sandbox_exec(), &cmd).unwrap();
             let file2 = r2.profile_file.clone().unwrap();
@@ -344,7 +344,7 @@ mod tests {
             // A session dir under a writable root (validation refuses it; refused here too) is never written to.
             let mut under = s.clone();
             let inside = s.write[0].join("run");
-            fs::create_dir(&inside).unwrap();
+            eitri::fs::create_dir(&inside).unwrap();
             under.run = Some(bind(Mode::Ro, &inside));
             under.sockets = vec![];
             let v3 = ValidSpec::assume_valid(under, Target::Macos);
@@ -352,7 +352,7 @@ mod tests {
             assert!(entries(&inside).is_empty());
             let mut in_tmp = s.clone();
             let t = s.tmp.clone().unwrap().join("S1");
-            fs::create_dir(&t).unwrap();
+            eitri::fs::create_dir(&t).unwrap();
             in_tmp.run = Some(bind(Mode::Ro, &t));
             in_tmp.sockets = vec![];
             let v4 = ValidSpec::assume_valid(in_tmp, Target::Macos);
@@ -369,7 +369,7 @@ mod tests {
                     s.binds[0].source.clone(),
                 ] {
                     let sub = dir.join(format!("run-{home_mode:?}-{bind_mode:?}"));
-                    fs::create_dir(&sub).unwrap();
+                    eitri::fs::create_dir(&sub).unwrap();
                     let mut x = s.clone();
                     x.home.as_mut().unwrap().mode = home_mode;
                     x.binds[0].mode = bind_mode;

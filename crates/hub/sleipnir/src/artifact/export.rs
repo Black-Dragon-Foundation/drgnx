@@ -66,7 +66,7 @@ pub fn write_tar(dir: &Path, out: &mut dyn Write) -> villa::Result<u64> {
                     h.set_entry_type(tar::EntryType::Regular);
                     h.set_mode(mode);
                     h.set_size(size);
-                    let f = std::fs::File::open(&path).map_err(|e| tar_err(&rel, e))?;
+                    let f = eitri::fs::open(&path).map_err(|e| tar_err(&rel, e))?;
                     b.append_data(&mut h, &rel, f)
                         .map_err(|e| tar_err(&rel, e))?;
                 }
@@ -142,19 +142,19 @@ pub fn stage(
         villa::Error::io(format!("{}: {e}", p.display())).with_source(e)
     };
     let dir = reg.root().join(DIR);
-    std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+    eitri::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
     let name = format!(
         "{}.tar",
         crate::artifact::store::Store::name(project, variant, kind, key)
     );
     let path = dir.join(&name);
-    if let Err(e) = std::fs::remove_file(&path)
+    if let Err(e) = eitri::fs::remove_file(&path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         return Err(io(&path, e));
     }
     save(&path)?;
-    let total = std::fs::metadata(&path).map_err(|e| io(&path, e))?.len();
+    let total = eitri::fs::metadata(&path).map_err(|e| io(&path, e))?.len();
     let id = staging_id(variant, project, key);
     reg.transition(
         b,
@@ -194,7 +194,7 @@ pub fn unstage(b: &saman::Blocking, reg: &mut Register, staged: &Staged) {
     if let Err(e) = reg.remove(b, &staged.id) {
         tracing::warn!(id = %staged.id, error = %e, "the export's staging item stays");
     }
-    if let Err(e) = std::fs::remove_file(&staged.path)
+    if let Err(e) = eitri::fs::remove_file(&staged.path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(path = %staged.path.display(), error = %e, "the export's staging file stays");

@@ -231,7 +231,7 @@ pub(super) fn files_job(
         // the key is here already: the download goes to a folder of its attempt's, which [`done`] never commits
         Begun::Present(_) => {
             let spare = dir.join(OUTPUTS_DIR).join("present");
-            std::fs::create_dir_all(&spare)
+            eitri::fs::create_dir_all(&spare)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
             spare
         }
@@ -353,13 +353,13 @@ pub(super) fn prepare(
         outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
     }
     for o in &outputs {
-        std::fs::create_dir_all(&o.host)
+        eitri::fs::create_dir_all(&o.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", o.host.display())))?;
     }
     // an artifact build writes its build folder (`{build}`), which `done` reads its `keep` from
     if spec.derived.build.is_some() {
         let host = build_dir(dir);
-        std::fs::create_dir_all(&host)
+        eitri::fs::create_dir_all(&host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
         outputs.push(OutputMount {
             host,
@@ -369,7 +369,7 @@ pub(super) fn prepare(
     let mut caches = vec![];
     for m in mounts.iter().filter(|m| m.kind == MountKind::Cache) {
         for d in std::iter::once(&m.host).chain(m.gate_ro.as_ref().map(|(h, _)| h)) {
-            std::fs::create_dir_all(d)
+            eitri::fs::create_dir_all(d)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
         }
         caches.push(CacheMount {
@@ -398,7 +398,7 @@ pub(super) fn prepare(
             // the key is here already: the build writes a folder of its attempt's, which [`done`] never commits
             Begun::Present(_) => {
                 let spare = dir.join(OUTPUTS_DIR).join("present");
-                std::fs::create_dir_all(&spare)
+                eitri::fs::create_dir_all(&spare)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
                 spare
             }
@@ -475,7 +475,7 @@ fn host_stage(
         ..Ctx::default()
     };
     for (o, m) in spec.derived.outputs.iter().zip(&outputs) {
-        std::fs::create_dir_all(&m.host)
+        eitri::fs::create_dir_all(&m.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", m.host.display())))?;
         ctx.outputs
             .insert(o.name.clone(), m.host.display().to_string());
@@ -486,7 +486,7 @@ fn host_stage(
         .iter()
         .zip(mounts.iter().filter(|m| m.kind == MountKind::Cache))
     {
-        std::fs::create_dir_all(&m.host)
+        eitri::fs::create_dir_all(&m.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", m.host.display())))?;
         ctx.caches
             .insert(c.name.clone(), m.host.display().to_string());
@@ -587,7 +587,7 @@ fn use_of(
             let cow = job_dir.join("cow").join(&u.name);
             let (upper, work) = (cow.join("upper"), cow.join("work"));
             for d in [&upper, &work] {
-                std::fs::create_dir_all(d)
+                eitri::fs::create_dir_all(d)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
             }
             uses.push(UseMount::Cow {
@@ -676,7 +676,7 @@ fn image_job(
     }];
     let mounts = cache::mounts_for(&job, &[], &specs);
     let host = &mounts[0].host;
-    std::fs::create_dir_all(host)
+    eitri::fs::create_dir_all(host)
         .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
     cache::register(
         b2,
@@ -893,8 +893,8 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (root, dir) = (t.path().join("runner"), t.path().join("job"));
-            std::fs::create_dir_all(&root).unwrap();
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&dir).unwrap();
             let store = Store::at(&root);
             for (kind, c) in [("command", 'a'), ("image", 'b')] {
                 let key = ArtifactKey(c.to_string().repeat(64));
@@ -921,7 +921,7 @@ mod tests {
                 .unwrap();
                 let at = part.commit(b, &mut reg, 1).unwrap();
                 let before = (
-                    std::fs::read_dir(store.dir()).unwrap().count(),
+                    eitri::fs::read_dir(store.dir()).unwrap().count(),
                     Register::open(b, &root).unwrap().items(),
                 );
                 let end = done(b, &root, &dir, &spec, true);
@@ -939,7 +939,7 @@ mod tests {
                     "first"
                 );
                 let after = (
-                    std::fs::read_dir(store.dir()).unwrap().count(),
+                    eitri::fs::read_dir(store.dir()).unwrap().count(),
                     Register::open(b, &root).unwrap().items(),
                 );
                 assert_eq!(before, after, "{kind}: the store is unchanged");
@@ -955,7 +955,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("runner");
-            std::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
             let store = Store::at(&root);
             let key = ArtifactKey("b".repeat(64));
             let part = store
@@ -991,7 +991,7 @@ mod tests {
     fn folders(t: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let f = (t.join("runner"), t.join("job"), t.join("src"));
         for d in [&f.0, &f.1, &f.2] {
-            std::fs::create_dir_all(d).unwrap();
+            eitri::fs::create_dir_all(d).unwrap();
         }
         f
     }
@@ -1127,7 +1127,7 @@ mod tests {
                 jobs: 1,
             };
             let dir2 = t.path().join("job2");
-            std::fs::create_dir_all(&dir2).unwrap();
+            eitri::fs::create_dir_all(&dir2).unwrap();
             prepare(b, &root, &dir2, &src, &bad, &at2, &ra).unwrap();
             done(b, &root, &dir2, &bad, false).unwrap();
             assert!(committed(&store, p, bad.role, "fetch", &bkey).is_none());
@@ -1303,7 +1303,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (root, dir_a, src) = folders(t.path());
             let dir_b = t.path().join("job2");
-            std::fs::create_dir_all(&dir_b).unwrap();
+            eitri::fs::create_dir_all(&dir_b).unwrap();
             let plan = |dir: &Path, c: char, role: Role, id: &str| {
                 let at = Attempt {
                     id,
@@ -1422,7 +1422,7 @@ mod tests {
                 t.path().join("src"),
             );
             for d in [&root, &dir, &src] {
-                std::fs::create_dir_all(d).unwrap();
+                eitri::fs::create_dir_all(d).unwrap();
             }
             let mut spec = crate::serve::tests_spec();
             spec.derived.tools = vec!["gotestsum".into()];

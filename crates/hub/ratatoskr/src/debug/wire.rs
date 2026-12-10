@@ -149,7 +149,7 @@ fn bad(path: &str, message: impl ToString) -> Error {
 fn read_launch(b: &saman::Blocking, root: &str) -> (Option<LaunchFile>, Option<DebugFileError>) {
     let path = Path::new(root).join(".vscode/launch.json");
     let shown = path.display().to_string();
-    let text = match std::fs::metadata(&path) {
+    let text = match eitri::fs::metadata(&path) {
         Err(_) => return (None, None),
         Ok(m) if m.len() > LAUNCH_MAX => {
             return (

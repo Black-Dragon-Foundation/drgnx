@@ -233,7 +233,7 @@ fn http(method: &str, url: &str, headers: &[(&str, &str)]) -> io::Result<(u16, S
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| bad("no address"))?;
-    let mut s = std::net::TcpStream::connect_timeout(&sock, to)?;
+    let mut s = eitri::socket::connect_tcp_timeout(&sock, to)?;
     s.set_read_timeout(Some(to))?;
     s.set_write_timeout(Some(to))?;
     let mut req = format!(
@@ -368,7 +368,7 @@ fn put(b: &saman::Blocking, dir: &Path, name: &str, text: &str) -> io::Result<()
 /// The attempts under ROOT the hub hasn't collected: running, or a result waiting for the hub.
 pub fn jobs(root: &Path) -> usize {
     use crate::serve::attempts::{COLLECTED, META, jobs};
-    fs::read_dir(jobs(root)).map_or(0, |rd| {
+    eitri::fs::read_dir(jobs(root)).map_or(0, |rd| {
         rd.flatten()
             .filter(|e| {
                 let d = e.path();
@@ -443,7 +443,7 @@ fn booted(b: &saman::Blocking, args: &Args, now: u64) -> u64 {
 
 /// Runs the watchdog with ARGS until it is stopped (it never exits on its own once it has started).
 pub fn run(b: &saman::Blocking, args: Args) -> i32 {
-    if let Err(e) = fs::create_dir_all(&args.dir) {
+    if let Err(e) = eitri::fs::create_dir_all(&args.dir) {
         annall::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
         return 1;
     }
@@ -500,7 +500,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
             }
             None if idle.is_some() => {
                 // a mark already gone is as good as removed
-                if let Err(e) = fs::remove_file(args.dir.join(IDLE))
+                if let Err(e) = eitri::fs::remove_file(args.dir.join(IDLE))
                     && e.kind() != io::ErrorKind::NotFound
                 {
                     annall::eline!("sleipnir watchdog: removing the idle mark: {e}");

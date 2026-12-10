@@ -488,7 +488,10 @@ impl Terms {
         self.send_event(t.owner, "term/exit", data);
         if let Some(dir) = self.dir() {
             Record::remove(dir, id);
-            annall::done(std::fs::remove_file(&t.rec.socket), "std::fs::remove_file");
+            annall::done(
+                eitri::fs::remove_file(&t.rec.socket),
+                "std::fs::remove_file",
+            );
         }
     }
 
@@ -555,7 +558,7 @@ impl Terms {
                 tracing::info!(id = %rec.id, "terminal gone while no hub ran: its record goes");
                 Record::remove(&at, &rec.id);
                 annall::done(
-                    std::fs::remove_file(&rec.socket),
+                    eitri::fs::remove_file(&rec.socket),
                     "a gone terminal's socket removed",
                 );
             }

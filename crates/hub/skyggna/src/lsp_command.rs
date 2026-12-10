@@ -134,7 +134,7 @@ fn glob(tools: &Path, rel: &str) -> villa::Result<String> {
             rel.display()
         ))
     })?;
-    let mut hits: Vec<String> = std::fs::read_dir(&dir)
+    let mut hits: Vec<String> = eitri::fs::read_dir(&dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
@@ -386,7 +386,10 @@ struct Work(PathBuf);
 
 impl Drop for Work {
     fn drop(&mut self) {
-        annall::done(std::fs::remove_dir_all(&self.0), "std::fs::remove_dir_all");
+        annall::done(
+            eitri::fs::remove_dir_all(&self.0),
+            "std::fs::remove_dir_all",
+        );
     }
 }
 
@@ -625,7 +628,7 @@ impl LspLauncher {
         if let (Some(open), Some(file)) = (&self.spec.open_file, &self.file) {
             // the file as it is on disk (at most 1 MiB): a server makes a lone file's project when the file is opened
             let path = file.clone();
-            let text = crate::clock::blocking(move |_b| std::fs::read(path))
+            let text = crate::clock::blocking(move |_b| eitri::fs::read(path))
                 .await
                 .ok()
                 .and_then(Result::ok)

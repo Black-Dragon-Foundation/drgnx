@@ -182,7 +182,7 @@ impl Socket {
 impl Drop for Socket {
     fn drop(&mut self) {
         self.task.abort();
-        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&self.path), "std::fs::remove_file");
     }
 }
 
@@ -195,9 +195,9 @@ pub fn serve(b: &saman::Blocking, path: &Path, keys: Arc<JobKeys>) -> io::Result
     tmp_name.push(path.file_name().unwrap_or_default());
     tmp_name.push(".tmp");
     let tmp = dir.join(tmp_name);
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
-    let l = std::os::unix::net::UnixListener::bind(&tmp)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    annall::done(eitri::fs::remove_file(&tmp), "std::fs::remove_file");
+    let l = eitri::socket::listen_unix(&tmp)?;
+    eitri::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     eitri::fs::rename(b, &tmp, path)?;
     l.set_nonblocking(true)?;
     let l = tokio::net::UnixListener::from_std(l)?;
@@ -330,7 +330,7 @@ mod tests {
 
     /// One request on the socket at PATH, as `drgnx-key` sends it; the whole answer.
     fn ask(path: &Path, req: &str) -> Vec<u8> {
-        let mut s = std::os::unix::net::UnixStream::connect(path).unwrap();
+        let mut s = eitri::socket::connect_unix(path).unwrap();
         s.write_all(format!("{req}\n").as_bytes()).unwrap();
         let mut out = vec![];
         std::io::BufReader::new(s).read_to_end(&mut out).unwrap();
@@ -359,7 +359,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            let mode = eitri::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
             let p = path.clone();
             let (a, b, c, e) = crate::clock::blocking(move |_b| {

@@ -128,7 +128,7 @@ fn an_unchanged_window_commits_no_frame() {
         // the next real change (the title: a project opens) damages its own bounds, not the whole window
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
+        eitri::fs::create_dir(&project).unwrap();
         assert_eq!(app.open_path(&project).unwrap(), Changed::Redraw);
         let f = app.commit().expect("a frame for the new title");
         let damage = &damage(&f);
@@ -201,7 +201,7 @@ mod live_frame_path {
         }
 
         fn control(&self, req: &str) -> String {
-            let mut s = UnixStream::connect(self.dir.path().join("control")).unwrap();
+            let mut s = eitri::socket::connect_unix(self.dir.path().join("control")).unwrap();
             writeln!(s, "{req}").unwrap();
             let mut line = String::new();
             BufReader::new(s).read_line(&mut line).unwrap();
@@ -247,7 +247,7 @@ mod live_frame_path {
                 r#"{{"cmd":"snapshot","path":"{}","format":"bgra"}}"#,
                 path.display()
             ));
-            std::fs::read(&path)
+            eitri::fs::read(&path)
                 .unwrap()
                 .as_chunks::<4>()
                 .0
@@ -384,7 +384,7 @@ mod live_frame_path {
     fn the_title_row_shows_the_project_name() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
+        eitri::fs::create_dir(&project).unwrap();
         let (commit, px) = live(1, Some(&project));
         assert_eq!(commit["title"], "orchard", "the window's title");
         let dark = theme("dark");

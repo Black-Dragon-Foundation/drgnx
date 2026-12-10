@@ -53,7 +53,7 @@ fn drgnx_key_bin() -> PathBuf {
 /// A fresh value no test output ever shows: 32 hex digits from the kernel's random source.
 fn secret() -> String {
     let mut b = [0u8; 16];
-    fs::File::open("/dev/urandom")
+    eitri::fs::open("/dev/urandom")
         .unwrap()
         .read_exact(&mut b)
         .unwrap();
@@ -66,14 +66,16 @@ fn holds(hay: &[u8], needle: &[u8]) -> bool {
 
 /// Every regular file under DIR (never following a link, none over 64 MiB) that holds NEEDLE.
 fn files_holding(dir: &Path, needle: &[u8], found: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
             files_holding(&e.path(), needle, found);
         } else if ft.is_file()
             && e.metadata().is_ok_and(|m| m.len() <= 64 << 20)
-            && fs::read(e.path()).is_ok_and(|b| holds(&b, needle))
+            && eitri::fs::read(e.path()).is_ok_and(|b| holds(&b, needle))
         {
             found.push(e.path());
         }
@@ -89,7 +91,7 @@ struct Attempt {
 
 fn attempt_in(root: &Path, id: &str) -> PathBuf {
     let dir = root.join("jobs").join(format!("{id}.1"));
-    fs::create_dir_all(dir.join("target")).unwrap();
+    eitri::fs::create_dir_all(dir.join("target")).unwrap();
     dir
 }
 
@@ -171,7 +173,7 @@ impl Drop for Helper {
 }
 
 fn uid() -> u32 {
-    fs::metadata("/proc/self").unwrap().uid()
+    eitri::fs::metadata("/proc/self").unwrap().uid()
 }
 
 /// [C] The helper, announced by its `ready` line, is not dumpable: its /proc files belong to root and its
@@ -196,16 +198,20 @@ fn helper_is_not_dumpable() {
         );
         let me = uid();
         assert_ne!(me, 0, "the row runs as the runner user");
-        let owner = |pid: u32| fs::metadata(format!("/proc/{pid}/environ")).unwrap().uid();
+        let owner = |pid: u32| {
+            eitri::fs::metadata(format!("/proc/{pid}/environ"))
+                .unwrap()
+                .uid()
+        };
         assert_eq!(owner(plain.id()), me, "a dumpable child is its user's");
-        assert!(fs::read(format!("/proc/{}/environ", plain.id())).is_ok());
+        assert!(eitri::fs::read(format!("/proc/{}/environ", plain.id())).is_ok());
         assert_ne!(
             owner(h.pid),
             me,
             "the helper's /proc files are not its user's"
         );
         assert!(
-            fs::read(format!("/proc/{}/environ", h.pid)).is_err(),
+            eitri::fs::read(format!("/proc/{}/environ", h.pid)).is_err(),
             "the helper's environment was readable"
         );
         let limits = eitri::read_string(
@@ -341,7 +347,7 @@ fn the_helper_dies_with_the_job_unit() {
             (!Path::new(&format!("/proc/{pid}")).exists()).then_some(())
         });
         assert!(
-            std::os::unix::net::UnixStream::connect(a.dir.join(keys::HELPER_SOCK)).is_err(),
+            eitri::socket::connect_unix(a.dir.join(keys::HELPER_SOCK)).is_err(),
             "the helper socket still answers"
         );
     })
@@ -387,16 +393,16 @@ fn a_job_that_grew_most_is_stopped_below_the_floor() {
         ResultJson::read(&a.dir).ok()
     });
     // the row wrote it; a missing file is no loss
-    drop(fs::remove_file(a.root.join("test-machine.json")));
+    drop(eitri::fs::remove_file(a.root.join("test-machine.json")));
     assert_eq!(
         (r.verdict, r.infra.as_deref()),
         (forseti::Verdict::Infra("disk".into()), Some("infra: disk"))
     );
-    let result_at = fs::metadata(a.dir.join("result.json"))
+    let result_at = eitri::fs::metadata(a.dir.join("result.json"))
         .unwrap()
         .modified()
         .unwrap();
-    if let Ok(m) = fs::metadata(small_dir.join("kill_reason")) {
+    if let Ok(m) = eitri::fs::metadata(small_dir.join("kill_reason")) {
         assert!(
             m.modified().unwrap() >= result_at,
             "the small job was stopped before the one that grew most"
@@ -424,7 +430,7 @@ mod relay_keys {
         let dir = std::env::var_os("DRGNX_TEST_PX_DIR")
             .map(PathBuf::from)
             .expect("DRGNX_TEST_PX_DIR: the folder of drgnx-px-<arch>-linux-musl");
-        let px = fs::read(ferja::image::binary_for(&dir, "amd64")).unwrap();
+        let px = eitri::fs::read(ferja::image::binary_for(&dir, "amd64")).unwrap();
         let env: Vec<_> = std::env::vars_os().collect();
         ferja::image::ensure_image(
             b,
@@ -504,7 +510,7 @@ mod relay_keys {
         let key_copy = dir.join("drgnx-key");
         hlaup::copy(b, &drgnx_key_bin(), &key_copy).unwrap();
         let src = dir.join("src");
-        fs::create_dir_all(&src).unwrap();
+        eitri::fs::create_dir_all(&src).unwrap();
         let req = ContainerReq {
             features: vec![],
             image: "base".into(),
@@ -613,7 +619,7 @@ mod relay_keys {
                 .trim()
                 .parse()
                 .unwrap();
-        let environ = fs::read(format!("/proc/{pid}/environ")).unwrap();
+        let environ = eitri::fs::read(format!("/proc/{pid}/environ")).unwrap();
         let want = format!("JOB_TOKEN={value}");
         assert!(
             environ.split(|b| *b == 0).any(|v| v == want.as_bytes()),
@@ -837,7 +843,9 @@ mod relay_keys {
             // a dumpable process's /proc files are its own uid's (65534 inside, a subordinate id here); a process that isn't
             // dumpable has them owned by its user namespace's root, which for rootless podman is this login
             assert_eq!(
-                fs::metadata(format!("/proc/{pid}/environ")).unwrap().uid(),
+                eitri::fs::metadata(format!("/proc/{pid}/environ"))
+                    .unwrap()
+                    .uid(),
                 uid(),
                 "the sidecar is dumpable"
             );

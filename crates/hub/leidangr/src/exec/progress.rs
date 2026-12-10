@@ -70,12 +70,12 @@ impl Watch {
 
 /// FILE as one look reads it.
 pub fn read(file: &Path) -> Seen {
-    let m = std::fs::metadata(file).ok()?;
+    let m = eitri::fs::metadata(file).ok()?;
     if m.len() > MAX_BYTES {
         return None;
     }
     let t = m.modified().ok()?;
-    std::fs::read(file).ok().map(|b| (t, b))
+    eitri::fs::read(file).ok().map(|b| (t, b))
 }
 
 #[cfg(test)]

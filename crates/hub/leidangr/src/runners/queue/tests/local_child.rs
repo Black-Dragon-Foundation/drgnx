@@ -13,7 +13,7 @@ use std::time::Duration;
 /// A bundle folder whose `sleipnir` appends `PID ARGS` to a marker and then runs BODY; the marker's path.
 fn bundle(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
     let arch = dir.join("bundles").join(std::env::consts::ARCH);
-    std::fs::create_dir_all(&arch).unwrap();
+    eitri::fs::create_dir_all(&arch).unwrap();
     let marker = dir.join("marker");
     let sleipnir = arch.join("sleipnir");
     let (at, text) = (
@@ -24,7 +24,7 @@ fn bundle(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
         ),
     );
     crate::blocking(move |b| eitri::fs::write(b, &at, text)).unwrap();
-    std::fs::set_permissions(&sleipnir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(&sleipnir, std::fs::Permissions::from_mode(0o755)).unwrap();
     (dir.join("bundles"), marker)
 }
 
@@ -54,7 +54,7 @@ fn pid_of(line: &str) -> i32 {
 /// This process's thread names.
 fn threads() -> Vec<String> {
     crate::blocking(|b| {
-        std::fs::read_dir("/proc/self/task")
+        eitri::fs::read_dir("/proc/self/task")
             .unwrap()
             .flatten()
             .filter_map(|t| eitri::read_string(b, &t.path().join("comm"), eitri::SMALL_FILE).ok())

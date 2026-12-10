@@ -23,7 +23,7 @@ const RAW: &[&str] = &[
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = fs::read_dir(dir)
+    let mut entries: Vec<_> = eitri::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();

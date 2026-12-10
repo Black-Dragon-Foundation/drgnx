@@ -64,7 +64,7 @@ fn endpoint() -> String {
 fn mock(method: &str, path: &str, body: &str) -> String {
     let base = endpoint();
     let addr = base.trim_start_matches("http://").trim_end_matches('/');
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    let mut s = eitri::socket::connect_tcp(addr).unwrap();
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: mock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
@@ -365,7 +365,7 @@ mod ca {
                 let m = start(b, "c1").await;
                 // the user's agent: a listener that records any connection
                 let users = m.runtime.path().join("users-agent.sock");
-                let fake = std::os::unix::net::UnixListener::bind(&users).unwrap();
+                let fake = eitri::socket::listen_unix(&users).unwrap();
                 fake.set_nonblocking(true).unwrap();
                 // SAFETY: the rows run one at a time (--test-threads=1); the ssh the transport starts inherits it
                 unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
@@ -625,7 +625,7 @@ mod cloud {
             "the job running on the cloud machine",
             |q, _| {
                 let on = q.row_on_owner(job)?.machine.as_deref() == Some(m.name());
-                let started = std::fs::read(&log).is_ok_and(|l| l.ends_with(b"started\n"));
+                let started = eitri::fs::read(&log).is_ok_and(|l| l.ends_with(b"started\n"));
                 (on && started).then_some(())
             },
         )

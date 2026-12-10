@@ -495,7 +495,7 @@ mod linux {
         if command.len() > HELLO_MAX {
             return Offered::Untraced(format!("the command is longer than {HELLO_MAX} bytes"));
         }
-        let s = match UnixStream::connect(sock) {
+        let s = match eitri::socket::connect_unix(sock) {
             Ok(s) => s,
             Err(e) => {
                 return Offered::Untraced(format!("no supervisor at {}: {e}", sock.display()));
@@ -886,7 +886,7 @@ mod linux {
                 if self.mems.len() >= MEMS_MAX {
                     self.mems.clear();
                 }
-                let f = File::open(format!("/proc/{pid}/mem")).ok()?;
+                let f = eitri::fs::open(format!("/proc/{pid}/mem")).ok()?;
                 self.mems.insert(pid, f);
             }
             self.mems.get(&pid)
@@ -935,7 +935,7 @@ mod linux {
         } else {
             format!("/proc/{pid}/fd/{dirfd}")
         };
-        std::fs::read_link(link).ok()
+        eitri::fs::read_link(link).ok()
     }
 
     fn read_cstr(mem: &File, mut addr: u64) -> Option<Vec<u8>> {

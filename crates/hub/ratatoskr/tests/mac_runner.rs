@@ -142,10 +142,10 @@ impl Hub {
         let bundle = std::env::var("DRGNX_TEST_MAC_BUNDLE")
             .expect("DRGNX_TEST_MAC_BUNDLE: the lane sets it");
         let bundles = dir.join("bundles");
-        std::fs::create_dir_all(bundles.join(MAC_BUNDLE)).unwrap();
-        std::fs::copy(&bundle, bundles.join(MAC_BUNDLE).join("sleipnir")).unwrap();
+        eitri::fs::create_dir_all(bundles.join(MAC_BUNDLE)).unwrap();
+        eitri::fs::copy(&bundle, bundles.join(MAC_BUNDLE).join("sleipnir")).unwrap();
         let run = dir.join("run");
-        std::fs::create_dir_all(&run).unwrap();
+        eitri::fs::create_dir_all(&run).unwrap();
         let (q, events) = Queue::for_test(QueueCfg {
             hub_id: "hub-mac-ci".into(),
             exec_root: dir.join("exec"),
@@ -284,7 +284,7 @@ impl Hub {
 /// A private project in DIR with one committed file.
 fn project(b: &saman::Blocking, dir: &Path) -> (PathBuf, PathBuf) {
     let work = dir.join("work");
-    std::fs::create_dir_all(&work).unwrap();
+    eitri::fs::create_dir_all(&work).unwrap();
     git(b, &work, &["init", "-q"]);
     eitri::fs::write(b, work.join("hello.txt"), "hello from the hub\n").unwrap();
     git(b, &work, &["add", "-A"]);

@@ -1132,10 +1132,11 @@ pub(crate) mod tests {
     /// tests call it inside their `block_on`.
     fn coord_db(dir: &Path) -> CoordDb {
         let path = dir.join("work.db");
-        saman::spawn_thread("muninn-test-db", move |b| CoordDb::spawn(b, path))
-            .expect("the open's thread")
-            .join()
-            .expect("the open ended")
+        saman::join(
+            saman::spawn_thread("muninn-test-db", move |b| CoordDb::spawn(b, path))
+                .expect("the open's thread"),
+        )
+        .expect("the open ended")
     }
 
     async fn put(db: &CoordDb, id: &str, source: Option<&str>, title: &str, data: Value) {

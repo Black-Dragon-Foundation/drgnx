@@ -1474,7 +1474,7 @@ impl Store {
         self.sink.post(Box::new(move |c| {
             saman::delivered(tx.send(f(c)), "a read of the job store");
         }));
-        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        match saman::recv_timeout(&rx, std::time::Duration::from_secs(30)) {
             Ok(r) => r,
             Err(e) => panic!("the job store's writer did not answer: {e}"),
         }

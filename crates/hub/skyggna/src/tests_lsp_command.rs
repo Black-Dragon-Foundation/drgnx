@@ -45,7 +45,7 @@ fn a_glob_names_exactly_one_file_under_the_tools_folder() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let plugins = dir.path().join("jdtls/plugins");
-        std::fs::create_dir_all(&plugins).unwrap();
+        eitri::fs::create_dir_all(&plugins).unwrap();
         eitri::fs::write(
             b,
             plugins.join("org.eclipse.equinox.launcher_1.6.900.v2024.jar"),

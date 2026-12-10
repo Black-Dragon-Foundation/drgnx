@@ -27,7 +27,7 @@ fn tidy(p: &Path) -> PathBuf {
 /// The reads block, so the caller shows the [`saman::Blocking`] token.
 pub fn git_dirs(b: &saman::Blocking, root: &Path) -> Option<(PathBuf, PathBuf)> {
     let (git_dir, common) = git_dirs_as_named(b, root)?;
-    let common = std::fs::canonicalize(&common).unwrap_or(common);
+    let common = eitri::fs::canonicalize(b, &common).unwrap_or(common);
     Some((git_dir, common))
 }
 

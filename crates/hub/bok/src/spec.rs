@@ -102,7 +102,7 @@ pub fn discover_with_skips(
 ) -> (Vec<Kernelspec>, Vec<Skipped>) {
     let (mut out, mut skipped): (Vec<Kernelspec>, Vec<Skipped>) = (Vec::new(), Vec::new());
     for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(dir) else {
+        let Ok(rd) = eitri::fs::read_dir(dir) else {
             continue;
         };
         for entry in rd.flatten() {
@@ -163,14 +163,14 @@ impl Kernelspec {
 /// The session's private folder: made 0700 if missing; refused if it is a link, is not ours or is open to others.
 pub fn private_folder(path: &Path) -> villa::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    if std::fs::symlink_metadata(path).is_err() {
+    if eitri::fs::symlink_metadata(path).is_err() {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(path)
             .map_err(|e| villa::Error::io(format!("cannot make {}: {e}", path.display())))?;
     }
-    let m = std::fs::symlink_metadata(path)
+    let m = eitri::fs::symlink_metadata(path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     if m.file_type().is_symlink() {
         return Err(villa::Error::io(format!(
@@ -313,7 +313,7 @@ impl Connection {
             .map_err(std::io::Error::from)
             .map_err(|e| villa::Error::io(format!("cannot create {}: {e}", path.display())))?;
         if let Err(e) = f.write_all(body.to_string().as_bytes()) {
-            annall::done(std::fs::remove_file(&path), "std::fs::remove_file");
+            annall::done(eitri::fs::remove_file(&path), "std::fs::remove_file");
             return Err(villa::Error::io(format!(
                 "cannot write {}: {e}",
                 path.display()
@@ -344,12 +344,12 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&self.path), "std::fs::remove_file");
         // a real kernel (ipykernel) leaves its ipc socket files behind when it ends
         if self.ports.is_none() {
             for ch in CHANNELS {
                 if let Some(s) = self.socket(ch) {
-                    annall::done(std::fs::remove_file(s), "std::fs::remove_file");
+                    annall::done(eitri::fs::remove_file(s), "std::fs::remove_file");
                 }
             }
         }
@@ -358,7 +358,7 @@ impl Drop for Connection {
 
 /// Delete the connection files in FOLDER that are not in LIVE (left by kernels that are gone); how many went.
 pub fn sweep(folder: &Path, live: &[PathBuf]) -> usize {
-    let Ok(rd) = std::fs::read_dir(folder) else {
+    let Ok(rd) = eitri::fs::read_dir(folder) else {
         return 0;
     };
     let mut gone = 0;
@@ -370,7 +370,7 @@ pub fn sweep(folder: &Path, live: &[PathBuf]) -> usize {
             && name.ends_with(".json")
             && is_file
             && !live.contains(&path)
-            && std::fs::remove_file(&path).is_ok()
+            && eitri::fs::remove_file(&path).is_ok()
         {
             gone += 1;
         }
@@ -482,7 +482,7 @@ fn read_spec(b: &saman::Blocking, dir: &Path, name: &str) -> Result<Kernelspec, 
     if !valid_name {
         return Err(None);
     }
-    let Ok(dm) = std::fs::metadata(dir) else {
+    let Ok(dm) = eitri::fs::metadata(dir) else {
         return Err(None);
     };
     if !dm.is_dir() || !dir.join("kernel.json").exists() {

@@ -155,7 +155,7 @@ fn try_lock(_b: &saman::Blocking, f: &fs::File, op: FlockOperation) -> io::Resul
 
 /// The folders under DIR, by name.
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return vec![];
     };
     let mut v: Vec<PathBuf> = rd
@@ -202,12 +202,12 @@ fn sync_mtimes(
 
 /// Removes the files under DIR that were neither read nor written since CUTOFF (epoch seconds); links are not followed.
 fn drop_unread(b: &saman::Blocking, root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
-    let Ok(rd) = fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return Ok(());
     };
     for e in rd.flatten() {
         let p = e.path();
-        let Ok(m) = fs::symlink_metadata(&p) else {
+        let Ok(m) = eitri::fs::symlink_metadata(&p) else {
             continue;
         };
         if m.is_dir() {
@@ -250,7 +250,7 @@ struct Picked {
 
 impl Pool {
     pub fn open(root: &Path, max: u32, cap_bytes: u64) -> villa::Result<Pool> {
-        fs::create_dir_all(root.join(POOL)).map_err(|e| io_err("its folder", e))?;
+        eitri::fs::create_dir_all(root.join(POOL)).map_err(|e| io_err("its folder", e))?;
         Ok(Pool {
             root: root.to_path_buf(),
             max,
@@ -285,7 +285,7 @@ impl Pool {
         worktree: &str,
     ) -> Result<Picked, BorrowError> {
         let part = self.partition(k);
-        fs::create_dir_all(&part).map_err(|e| io_err("a partition", e))?;
+        eitri::fs::create_dir_all(&part).map_err(|e| io_err("a partition", e))?;
         let gate = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
@@ -325,7 +325,7 @@ impl Pool {
         }
         let n = (1..).find(|n| !used.contains(n)).unwrap_or(1);
         let dir = part.join(format!("o{n}"));
-        fs::create_dir_all(dir.join("data")).map_err(|e| io_err("a new folder", e))?;
+        eitri::fs::create_dir_all(dir.join("data")).map_err(|e| io_err("a new folder", e))?;
         let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
         flock(&hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
@@ -398,7 +398,7 @@ impl Pool {
         let mut leases = vec![];
         for (k, d, p) in picked {
             let data = p.dir.join("data");
-            let has_files = fs::read_dir(&data).is_ok_and(|mut r| r.next().is_some());
+            let has_files = eitri::fs::read_dir(&data).is_ok_and(|mut r| r.next().is_some());
             let touched = if d.mtime {
                 sync_mtimes(b2, src, tree, p.meta.manifest.as_ref(), has_files)
             } else {
@@ -786,7 +786,7 @@ mod tests {
 
     fn write(b: &saman::Blocking, root: &Path, rel: &str, body: &str) {
         let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&body)).unwrap();
     }
 
@@ -803,7 +803,7 @@ mod tests {
     }
 
     fn mtime(p: &Path) -> i64 {
-        std::fs::metadata(p).unwrap().mtime()
+        eitri::fs::metadata(p).unwrap().mtime()
     }
 
     /// A source tree of FILES (path, content), every file backdated to second 1000; its tree as the hub freezes it
@@ -899,7 +899,7 @@ mod tests {
                 .borrow(b2, &k, &target(), src.path(), "w3", &tree)
                 .unwrap();
             assert!(c.n <= 2, "o{} is past the max", c.n);
-            let folders = std::fs::read_dir(c.path.parent().unwrap().parent().unwrap())
+            let folders = eitri::fs::read_dir(c.path.parent().unwrap().parent().unwrap())
                 .unwrap()
                 .flatten()
                 .filter(|e| e.file_type().unwrap().is_dir())

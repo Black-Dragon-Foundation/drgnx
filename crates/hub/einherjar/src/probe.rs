@@ -76,9 +76,9 @@ pub async fn probe(
     let session = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid).ok();
     annall::done(
         crate::clock::blocking(move |_b| {
-            annall::done(std::fs::remove_dir_all(&cwd), "std::fs::remove_dir_all");
+            annall::done(eitri::fs::remove_dir_all(&cwd), "std::fs::remove_dir_all");
             if let Some(dir) = session {
-                annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
+                annall::done(eitri::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
             }
         })
         .await,

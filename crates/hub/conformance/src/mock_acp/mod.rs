@@ -346,7 +346,9 @@ impl Agent {
 
     /// The next message: the queue first, then stdin.  `None` at end of input.
     fn next_message(&mut self) -> Option<Value> {
-        self.queue.pop_front().or_else(|| self.rx.recv().ok())
+        self.queue
+            .pop_front()
+            .or_else(|| saman::recv(&self.rx).ok())
     }
 
     fn serve(&mut self, b: &saman::Blocking) {
@@ -370,7 +372,7 @@ impl Agent {
     fn response(&mut self, id: u64) -> Option<Value> {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
-            match self.rx.recv_timeout(Duration::from_millis(50)) {
+            match saman::recv_timeout(&self.rx, Duration::from_millis(50)) {
                 Ok(m) if m["id"] == json!(id) && m.get("method").is_none() => return Some(m),
                 Ok(m) => self.stash(m),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -387,7 +389,7 @@ impl Agent {
             if self.cancelled.remove(sid) {
                 return true;
             }
-            match self.rx.recv_timeout(Duration::from_millis(50)) {
+            match saman::recv_timeout(&self.rx, Duration::from_millis(50)) {
                 Ok(m) => self.stash(m),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -440,7 +442,7 @@ impl Agent {
         let body = json!({"cwd": s.cwd, "turns": s.turns, "history": s.history, "bg": bg});
         // the state folder is made with the first session kept in it
         if let Some(dir) = path.parent() {
-            annall::done(std::fs::create_dir_all(dir), "make the state folder");
+            annall::done(eitri::fs::create_dir_all(dir), "make the state folder");
         }
         if let Ok(path) = std::path::absolute(&path) {
             annall::done(
@@ -1645,7 +1647,7 @@ impl Agent {
         let mut answers = std::collections::HashMap::new();
         let deadline = Instant::now() + Duration::from_secs(30);
         while answers.len() < pending.len() && Instant::now() < deadline {
-            match self.rx.recv_timeout(Duration::from_millis(50)) {
+            match saman::recv_timeout(&self.rx, Duration::from_millis(50)) {
                 Ok(m)
                     if m.get("method").is_none() && pending.iter().any(|p| m["id"] == json!(p)) =>
                 {
@@ -1780,7 +1782,7 @@ fn mcp_call(b2: &saman::Blocking, spec: Option<&Value>, tool: &str, args: &str) 
     // never turns a call into a lost one.  A tool that never answers ends with the scenario's bound.
     let mut out = "no answer".to_string();
     loop {
-        match rx.recv() {
+        match saman::recv(&rx) {
             Ok(v) if v["id"] == 2 => {
                 out = v["result"]["content"][0]["text"]
                     .as_str()
@@ -1848,7 +1850,7 @@ fn post(url: &str, auth: &str, body: &str) -> u16 {
         Some((h, p)) => (h, format!("/{p}")),
         None => (rest, "/".to_string()),
     };
-    let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
+    let Ok(mut s) = eitri::socket::connect_tcp(hostport) else {
         return 0;
     };
     annall::done(

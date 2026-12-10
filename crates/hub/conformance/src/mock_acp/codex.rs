@@ -157,7 +157,7 @@ pub fn keep_headers(b: &saman::Blocking, meta: &Value) {
         return;
     };
     let log = std::path::PathBuf::from(home).join("log");
-    annall::done(std::fs::create_dir_all(&log), "the Codex log folder");
+    annall::done(eitri::fs::create_dir_all(&log), "the Codex log folder");
     annall::done(
         eitri::fs::write(
             b,

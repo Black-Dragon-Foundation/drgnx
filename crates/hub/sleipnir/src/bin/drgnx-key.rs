@@ -46,7 +46,7 @@ fn connect(sock: &OsStr) -> io::Result<UnixStream> {
             io::ErrorKind::Unsupported,
             "abstract sockets are Linux's",
         )),
-        None => UnixStream::connect(sock),
+        None => eitri::socket::connect_unix(sock),
     }
 }
 

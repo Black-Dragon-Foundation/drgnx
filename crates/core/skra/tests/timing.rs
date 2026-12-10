@@ -27,7 +27,7 @@ fn ev(seq: u64, text: &str) -> Event {
 
 fn dir(sb: &raun::Sandbox, name: &str) -> std::path::PathBuf {
     let d = sb.home().join(name);
-    std::fs::create_dir_all(&d).expect("a folder in the sandbox");
+    eitri::fs::create_dir_all(&d).expect("a folder in the sandbox");
     d
 }
 

@@ -32,7 +32,7 @@ pub fn scan(b: &saman::Blocking, root: &Path) -> Vec<Result<Installed, (String, 
     let Ok(pinned) = eitri::open_path(b, &root, Kind::Dir) else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(&root) else {
+    let Ok(entries) = eitri::fs::read_dir(&root) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries

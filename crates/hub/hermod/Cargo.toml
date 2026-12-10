@@ -22,6 +22,7 @@ bytes = { workspace = true }              # the read buffer the line codec decod
 
 [dev-dependencies]
 eitri.workspace = true
+tempfile.workspace = true  # the mock's folder, removed when its owner drops
 skuld = { path = "../skuld", version = "0.1.0" }
 
 [lints]

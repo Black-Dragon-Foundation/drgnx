@@ -100,12 +100,12 @@ pub fn fix(b: &saman::Blocking) -> Fix {
     let root = dir.path().join("org");
     for (rel, text) in FILES {
         let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(b, p, text).unwrap();
     }
     let db = CoordDb::spawn(b, dir.path().join(urdr::graph::WORK_DB));
     let config = dir.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
+    eitri::fs::create_dir_all(&config).unwrap();
     let (_store, runtime) = vitni::runtime_db::open(b, dir.path()).unwrap();
     let settings = Arc::new(hattr::Settings::new());
     settings.bind_projects(norn::project::Door::new(db.clone()));

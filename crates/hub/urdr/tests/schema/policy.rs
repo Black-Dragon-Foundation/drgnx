@@ -38,7 +38,7 @@ fn no_temp_files(root: &Path) {
     if !root.exists() {
         return;
     }
-    for e in std::fs::read_dir(root).unwrap().flatten() {
+    for e in eitri::fs::read_dir(root).unwrap().flatten() {
         let p = e.path();
         if p.is_dir() {
             no_temp_files(&p);
@@ -114,7 +114,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
         file_at(&path, 1);
-        let before = std::fs::read(&path).unwrap();
+        let before = eitri::fs::read(&path).unwrap();
         let (conn, opened) = open(
             b,
             &bad(Class::Source),
@@ -134,7 +134,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
             "{opened:?}"
         );
         assert_eq!(
-            std::fs::read(&path).unwrap(),
+            eitri::fs::read(&path).unwrap(),
             before,
             "the live file is unchanged"
         );
@@ -147,7 +147,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
         file_at(&path, 1);
-        let before = std::fs::read(&path).unwrap();
+        let before = eitri::fs::read(&path).unwrap();
         let s = with(Class::Source, GOOD_FROM_TWO, 2, create);
         let (conn, opened) = open(b, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
         assert!(conn.is_none());
@@ -161,7 +161,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
             ),
             "{opened:?}"
         );
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(eitri::fs::read(&path).unwrap(), before);
 
         // unreadable
         let dir = tempfile::tempdir().unwrap();
@@ -172,7 +172,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
             b"this is not a database, it is a long enough text to be read as a header",
         )
         .unwrap();
-        let before = std::fs::read(&path).unwrap();
+        let before = eitri::fs::read(&path).unwrap();
         let (conn, opened) = open(
             b,
             &t(Class::Source),
@@ -192,7 +192,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
             "{opened:?}"
         );
         assert_eq!(
-            std::fs::read(&path).unwrap(),
+            eitri::fs::read(&path).unwrap(),
             before,
             "never moved, never deleted"
         );
@@ -257,7 +257,7 @@ fn a_newer_source_is_never_written_or_deleted() {
             let dir = tempfile::tempdir().unwrap();
             let path = path_in(dir.path());
             file_at(&path, 9);
-            let before = std::fs::read(&path).unwrap();
+            let before = eitri::fs::read(&path).unwrap();
             let (conn, opened) =
                 open(b, &t(Class::Source), &path, &install(dir.path(), by)).unwrap();
             assert!(conn.is_none(), "{by:?}");
@@ -271,7 +271,7 @@ fn a_newer_source_is_never_written_or_deleted() {
                 ),
                 "{by:?}: {opened:?}"
             );
-            assert_eq!(std::fs::read(&path).unwrap(), before, "{by:?}");
+            assert_eq!(eitri::fs::read(&path).unwrap(), before, "{by:?}");
         }
     })
     .unwrap();
@@ -340,10 +340,10 @@ fn a_backup_that_cannot_finish_refuses_and_leaves_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
         file_at(&path, 1);
-        let before = std::fs::read(&path).unwrap();
+        let before = eitri::fs::read(&path).unwrap();
         // `pre-test` is a regular file: the folder cannot be made
         let root = dir.path().join("backup");
-        std::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all(&root).unwrap();
         eitri::replace_file(b, &root.join("pre-test"), b"in the way").unwrap();
         let (conn, opened) = open(
             b,
@@ -364,7 +364,7 @@ fn a_backup_that_cannot_finish_refuses_and_leaves_the_file() {
             "{opened:?}"
         );
         assert_eq!(
-            std::fs::read(&path).unwrap(),
+            eitri::fs::read(&path).unwrap(),
             before,
             "the file is unchanged"
         );
@@ -409,7 +409,7 @@ fn an_install_snapshot_is_not_made_twice() {
         let inst = install(dir.path(), By::HubStart);
         let conn = urdr::open_readonly(&path).unwrap();
         let first = backup(b, &conn, &s, &path, &inst).unwrap();
-        let bytes = std::fs::read(&first.path).unwrap();
+        let bytes = eitri::fs::read(&first.path).unwrap();
         drop(conn);
         rusqlite::Connection::open(&path)
             .unwrap()
@@ -419,7 +419,7 @@ fn an_install_snapshot_is_not_made_twice() {
         let second = backup(b, &conn, &s, &path, &inst).unwrap();
         assert_eq!(second.path, first.path);
         assert_eq!(
-            std::fs::read(&second.path).unwrap(),
+            eitri::fs::read(&second.path).unwrap(),
             bytes,
             "not made again"
         );
@@ -461,7 +461,7 @@ fn sweep_deletes_the_temporary_files_of_an_earlier_run() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let pre = dir.path().join("backup").join("pre-old");
-        std::fs::create_dir_all(&pre).unwrap();
+        eitri::fs::create_dir_all(&pre).unwrap();
         eitri::replace_file(b, &pre.join("t.db.tmp"), b"half").unwrap();
         eitri::replace_file(b, &pre.join("t.db"), b"whole").unwrap();
         assert_eq!(sweep(&dir.path().join("backup")).unwrap(), 1);

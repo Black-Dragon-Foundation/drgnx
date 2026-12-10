@@ -327,7 +327,7 @@ pub fn check_answers(
 }
 
 fn true_name(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    eitri::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn base(p: &Path) -> String {

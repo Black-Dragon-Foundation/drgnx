@@ -84,7 +84,7 @@ fn rig(b: &saman::Blocking, mode: &str, port: Option<u16>) -> Rig {
 fn rig_with(b: &saman::Blocking, mode: &str, port: Option<u16>, fill: Vec<Fill>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("project");
-    std::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(&root).unwrap();
     let file = root.join("Main.java");
     eitri::fs::write(b, &file, "class Main {}").unwrap();
     let bin = Path::new(BIN);

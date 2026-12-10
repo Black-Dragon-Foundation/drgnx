@@ -272,7 +272,7 @@ impl Register {
                     let moved = if keep && !to.exists() && from.exists() {
                         eitri::rename_dir(b, &from, &to).map_err(|e| e.to_string())
                     } else if from.exists() {
-                        fs::remove_dir_all(&from).map_err(|e| e.to_string())
+                        eitri::fs::remove_dir_all(&from).map_err(|e| e.to_string())
                     } else {
                         Ok(())
                     };
@@ -337,7 +337,7 @@ impl Register {
         b: &saman::Blocking,
         f: impl FnOnce(&mut Register) -> villa::Result<T>,
     ) -> villa::Result<T> {
-        fs::create_dir_all(&self.root).map_err(|e| io_err("the runner folder", e))?;
+        eitri::fs::create_dir_all(&self.root).map_err(|e| io_err("the runner folder", e))?;
         let lock = eitri::open_lock(b, std::path::Path::new(&self.root.join(LOCK)), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         rustix::fs::flock(&lock, FlockOperation::LockExclusive)
@@ -727,7 +727,7 @@ impl Register {
                     !e.rel.as_os_str().is_empty()
                         && e.item.kind != ItemKind::Unknown
                         && matches!(e.state, ItemState::Kept { .. } | ItemState::Held { .. })
-                        && fs::symlink_metadata(root.join(&e.rel)).is_err()
+                        && eitri::fs::symlink_metadata(root.join(&e.rel)).is_err()
                 })
                 .map(|e| e.item.id.clone())
                 .collect();
@@ -740,7 +740,7 @@ impl Register {
                 .values()
                 .filter(|e| {
                     e.item.kind == ItemKind::Unknown
-                        && fs::symlink_metadata(root.join(&e.rel)).is_err()
+                        && eitri::fs::symlink_metadata(root.join(&e.rel)).is_err()
                 })
                 .map(|e| e.item.id.clone())
                 .collect();
@@ -818,7 +818,7 @@ fn covered(item: &DiskItem, rel: &Path) -> Vec<PathBuf> {
 /// The real folders (never links) in ROOT/REL, with FILES its regular files too, as paths under ROOT; none when it
 /// isn't there.
 fn children(root: &Path, rel: &Path, files: bool) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(root.join(rel)) else {
+    let Ok(rd) = eitri::fs::read_dir(root.join(rel)) else {
         return vec![];
     };
     let mut out: Vec<PathBuf> = rd
@@ -873,7 +873,7 @@ mod tests {
             let mut r = Register::open(b, root).unwrap();
             let mut art = |id: String, folder: String, file: (&str, String)| {
                 let rel = PathBuf::from("artifacts").join(&folder);
-                fs::create_dir_all(root.join(&rel)).unwrap();
+                eitri::fs::create_dir_all(root.join(&rel)).unwrap();
                 eitri::replace_file(b, &root.join(&rel).join(file.0), file.1.as_bytes()).unwrap();
                 r.add(b, item(&id, ItemKind::Artifact), &rel).unwrap();
             };
@@ -1059,9 +1059,9 @@ mod tests {
                 "cache/p/public/gate/cargo",
                 "bin/v1",
             ] {
-                fs::create_dir_all(root.join(d)).unwrap();
+                eitri::fs::create_dir_all(root.join(d)).unwrap();
             }
-            std::os::unix::fs::symlink(t.path(), root.join("jobs/link")).unwrap();
+            eitri::fs::symlink(t.path(), root.join("jobs/link")).unwrap();
             let mut r = Register::open(b, root).unwrap();
             r.add(
                 b,
@@ -1231,7 +1231,7 @@ mod tests {
                 "pool/q/private/author/tc/out/o9",
                 "telemetry",
             ] {
-                fs::create_dir_all(root.join(d)).unwrap();
+                eitri::fs::create_dir_all(root.join(d)).unwrap();
             }
             eitri::replace_file(b, &root.join("telemetry/2026-12-01.bin"), b"x").unwrap();
             let mut r = Register::open(b, root).unwrap();
@@ -1313,7 +1313,7 @@ mod tests {
             assert_eq!(r.p95(ItemKind::Slot), 0);
             for (i, kib) in [64usize, 128, 192, 256].into_iter().enumerate() {
                 let rel = format!("slots/s{i}");
-                fs::create_dir_all(root.join(&rel)).unwrap();
+                eitri::fs::create_dir_all(root.join(&rel)).unwrap();
                 eitri::replace_file(
                     b,
                     std::path::Path::new(&root.join(&rel).join("f")),
@@ -1355,7 +1355,7 @@ mod tests {
             let mut r = Register::open(b, root).unwrap();
             for n in ["a", "b", "c"] {
                 let rel = format!("jobs/{n}.1");
-                fs::create_dir_all(root.join(&rel)).unwrap();
+                eitri::fs::create_dir_all(root.join(&rel)).unwrap();
                 eitri::replace_file(
                     b,
                     std::path::Path::new(&root.join(&rel).join("f")),
@@ -1365,7 +1365,7 @@ mod tests {
                 r.add(b, item(&rel, ItemKind::JobFolder), Path::new(&rel))
                     .unwrap();
             }
-            std::os::unix::fs::symlink("/usr", root.join("jobs/a.1/out")).unwrap();
+            eitri::fs::symlink("/usr", root.join("jobs/a.1/out")).unwrap();
             // each reading moves 1 s: a 2 s budget sizes the first item only (start, then one check passes)
             let _clock = stund::on_this_thread(std::sync::Arc::new(Ticking(AtomicU64::new(0))));
             assert_eq!(r.measure(b, Duration::from_secs(2)), 1);
@@ -1395,7 +1395,7 @@ mod tests {
             for d in 0..100 {
                 let rel = format!("slots-target/s{d}");
                 let dir = root.join(&rel);
-                fs::create_dir_all(&dir).unwrap();
+                eitri::fs::create_dir_all(&dir).unwrap();
                 for f in 0..1000 {
                     eitri::replace_file(b, std::path::Path::new(&dir.join(f.to_string())), b"x")
                         .unwrap();

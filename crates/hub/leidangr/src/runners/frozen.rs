@@ -57,7 +57,7 @@ impl FrozenFiles {
                     by_path.remove(path);
                 }
                 Change::Put(sha) => {
-                    let bytes = std::fs::read(sync::blob_path(frozen, sha))
+                    let bytes = eitri::fs::read(sync::blob_path(frozen, sha))
                         .map_err(|e| villa::Error::io(format!("{path}: {e}")))?;
                     by_path.insert(path.clone(), sleipnir::sync::returned::blob_id(&bytes));
                 }
@@ -104,7 +104,7 @@ impl FrozenFiles {
     fn bytes(&self, b: &saman::Blocking, path: &str) -> Option<Vec<u8>> {
         match self.changed.get(path) {
             Some(Change::Deleted) => None,
-            Some(Change::Put(sha)) => std::fs::read(sync::blob_path(&self.frozen, sha)).ok(),
+            Some(Change::Put(sha)) => eitri::fs::read(sync::blob_path(&self.frozen, sha)).ok(),
             None => self
                 .paths
                 .contains(path)
@@ -191,7 +191,7 @@ mod tests {
     /// A repository with a committed `.drgnx/jobs.toml` and `a`, and a worktree edit of `a`.
     fn frozen_repo(b: &saman::Blocking, t: &Path) -> (PathBuf, Frozen) {
         let work = t.join("work");
-        std::fs::create_dir_all(work.join(".drgnx")).unwrap();
+        eitri::fs::create_dir_all(work.join(".drgnx")).unwrap();
         git(b, t, &["init", "-q", work.to_str().unwrap()]);
         eitri::fs::write(b, work.join(".drgnx/jobs.toml"), "project = \"p\"\n").unwrap();
         eitri::fs::write(b, work.join("a"), "one\n").unwrap();
@@ -234,7 +234,7 @@ mod tests {
             // edits after the freeze: the changed file, the committed project file, a file deleted
             eitri::fs::write(b, work.join("a"), "three\n").unwrap();
             eitri::fs::write(b, work.join(".drgnx/jobs.toml"), "project = \"other\"\n").unwrap();
-            std::fs::remove_file(work.join("new")).unwrap();
+            eitri::fs::remove_file(work.join("new")).unwrap();
             assert_eq!(files.text(b, "a").as_deref(), Some("two\n"));
             assert_eq!(files.sha256(b, "a"), before);
             assert_eq!(files.text(b, "new").as_deref(), Some("n\n"));
@@ -257,7 +257,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (work, before) = frozen_repo(b, t.path());
-            std::fs::create_dir_all(work.join(".claude/tmp/check/fx1")).unwrap();
+            eitri::fs::create_dir_all(work.join(".claude/tmp/check/fx1")).unwrap();
             eitri::fs::write(b, work.join(".claude/tmp/check/fx1/summary.txt"), "x\n").unwrap();
             let after = sync::freeze(
                 b,

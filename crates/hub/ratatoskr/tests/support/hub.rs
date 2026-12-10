@@ -29,14 +29,14 @@ impl Root {
     pub fn new(b: &saman::Blocking) -> Root {
         let dir = tempfile::Builder::new().prefix("r").tempdir().unwrap();
         for sub in ["h", "r", "s", "d", "t"] {
-            std::fs::create_dir(dir.path().join(sub)).unwrap();
+            eitri::fs::create_dir(dir.path().join(sub)).unwrap();
         }
-        std::fs::set_permissions(dir.path().join("r"), std::fs::Permissions::from_mode(0o700))
+        eitri::fs::set_permissions(dir.path().join("r"), std::fs::Permissions::from_mode(0o700))
             .unwrap();
         // the stand-in machine the hub reads for the battery, the load and the disk floor (`search::power::root`): on AC,
         // quiet, and a disk with room, whatever the build machine's own state (a full desktop disk paused tier 2)
         let q = dir.path().join("q");
-        std::fs::create_dir_all(q.join("devices/system/cpu")).unwrap();
+        eitri::fs::create_dir_all(q.join("devices/system/cpu")).unwrap();
         eitri::fs::write(b, q.join("devices/system/cpu/online"), "0-3\n").unwrap();
         eitri::fs::write(b, q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
         eitri::fs::write(b, q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
@@ -158,9 +158,9 @@ impl Hub {
     pub fn end(mut self, b: &saman::Blocking) {
         self.done = true;
         self.term();
-        if self.status.is_none() && self.ended.recv_timeout(FAILED_AFTER).is_err() {
+        if self.status.is_none() && saman::recv_timeout(&self.ended, FAILED_AFTER).is_err() {
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
-            annall::done(self.ended.recv_timeout(FAILED_AFTER), "hub");
+            annall::done(saman::recv_timeout(&self.ended, FAILED_AFTER), "hub");
         }
         if let Some(said) = stalled_in(b, &self.stalls)
             && !self.stalls_expected
@@ -233,7 +233,7 @@ impl Drop for Hub {
 
 /// Whether the hub at SOCKET answers `ping` with its pid (the challenge line comes first).
 pub fn ping(socket: &Path) -> bool {
-    let Ok(mut stream) = UnixStream::connect(socket) else {
+    let Ok(mut stream) = eitri::socket::connect_unix(socket) else {
         return false;
     };
     annall::done(

@@ -14,7 +14,8 @@ fn main() {
     let [path] = args.as_slice() else {
         usage_error("usage: dump FILE");
     };
-    let bytes = std::fs::read(path).unwrap_or_else(|e| usage_error(&format!("dump: {path}: {e}")));
+    let bytes =
+        eitri::fs::read(path).unwrap_or_else(|e| usage_error(&format!("dump: {path}: {e}")));
     match read_all(&bytes, Limits::default()) {
         Ok(nodes) => {
             for node in &nodes {

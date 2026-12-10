@@ -143,9 +143,7 @@ impl PluginKv {
             // the waiter left (the call timed out): nobody wants the answer
             drop(tx.send(answer));
         });
-        let answer = rx
-            .recv()
-            .map_err(|_| "the store's answer was lost".to_string())?;
+        let answer = saman::recv(&rx).map_err(|_| "the store's answer was lost".to_string())?;
         drop(task);
         answer.map_err(|e| e.to_string())
     }

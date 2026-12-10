@@ -60,7 +60,7 @@ pub fn facts(b: &saman::Blocking) -> HostFacts {
 pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFacts {
     // `/etc/os-release` is a link on most distributions, which `eitri` refuses: it reads the file the link names
     let read = |p: &str| {
-        let real = std::fs::canonicalize(p).ok()?;
+        let real = eitri::fs::canonicalize(p).ok()?;
         eitri::read_string(b, &real, HOST_FILE_CAP).ok()
     };
     let (ids, version) = read("/etc/os-release")
@@ -491,7 +491,7 @@ where
     // A real socket for the relay to forward to; held until the probe is over.
     let _listener = if linux {
         Some(
-            std::os::unix::net::UnixListener::bind(session.join("proxy.sock"))
+            eitri::socket::listen_unix(session.join("proxy.sock"))
                 .map_err(|e| setup(format!("cannot make the probe's socket: {e}")))?,
         )
     } else {
@@ -608,7 +608,7 @@ impl ProbeDir {
         let raw = parent.join(format!("gleipnir-check-{}-{n}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&raw)?;
         let dir = ProbeDir {
-            base: std::fs::canonicalize(&raw)?,
+            base: eitri::fs::canonicalize(&raw)?,
         };
         for d in ["w", "t", "s", "s/S1", "outside"] {
             std::fs::DirBuilder::new()
@@ -623,7 +623,7 @@ impl ProbeDir {
 
 impl Drop for ProbeDir {
     fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.base) {
+        if let Err(e) = eitri::fs::remove_dir_all(&self.base) {
             tracing::debug!(dir = %self.base.display(), error = %e, "the probe's folder was not removed");
         }
     }

@@ -299,11 +299,11 @@ struct Project {
 impl Project {
     fn new(b: &saman::Blocking, dir: &Path, runner: &str) -> Project {
         let served = dir.join("served");
-        std::fs::create_dir_all(&served).unwrap();
+        eitri::fs::create_dir_all(&served).unwrap();
         let origin = served.join("origin.git");
         git(b, dir, &["init", "-q", "--bare", origin.to_str().unwrap()]);
         let work = dir.join("work");
-        std::fs::create_dir_all(&work).unwrap();
+        eitri::fs::create_dir_all(&work).unwrap();
         git(b, &work, &["init", "-q"]);
         let port = origin_server(served);
         let url = format!("http://{}:{port}/origin.git", harness_addr(runner));
@@ -321,7 +321,7 @@ impl Project {
     fn commit(&self, b: &saman::Blocking, file: &str, text: &str) {
         let path = self.work.join(file);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
+            eitri::fs::create_dir_all(parent).unwrap();
         }
         eitri::fs::write(b, path, text).unwrap();
         git(b, &self.work, &["add", "-A"]);
@@ -618,7 +618,7 @@ mod sync_rows {
                 .unwrap();
                 q.submit_on_owner(job("xleak", "cat note.txt", p.freeze(b, true), &img), now());
                 stays_here(&q, "xleak", "leak.txt");
-                std::fs::remove_file(p.work.join("leak.txt")).unwrap();
+                eitri::fs::remove_file(p.work.join("leak.txt")).unwrap();
                 q.submit_on_owner(job("xon", "cat note.txt", p.freeze(b, true), &img), now());
                 let r = result(&q, &mut events, &mut outcomes, "xon").await;
                 assert_eq!(r["verdict"], "Pass", "{r}");

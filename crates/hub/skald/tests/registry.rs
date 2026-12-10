@@ -8,14 +8,14 @@ use skald::job::{Options, Unit, run, tree_hash};
 use skald::registry::{Entry, Grammars, MissingWhy, from_lock};
 
 fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
+    eitri::fs::create_dir_all(to).unwrap();
+    for e in eitri::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
             copy_dir(&src, &dst);
         } else {
-            std::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(&src, &dst).unwrap();
         }
     }
 }
@@ -85,8 +85,8 @@ fn built(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
     let s = &staged[0];
     let grammars = root.join("data/grammars");
     let dir = grammars.join("json").join(&commit);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(&s.lib, dir.join(s.lib.file_name().unwrap())).unwrap();
+    eitri::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::copy(&s.lib, dir.join(s.lib.file_name().unwrap())).unwrap();
     let lock = format!(
         "(:version 1 :packages nil :grammars ((json :commit \"{commit}\" :lib-sha256 \"{}\")))",
         s.lib_sha256

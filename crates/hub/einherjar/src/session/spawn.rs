@@ -144,7 +144,7 @@ pub(super) async fn spawn_spec(
     crate::clock::blocking(move |b| -> Result<(), String> {
         for (path, bytes) in files {
             if let Some(d) = path.parent() {
-                annall::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
+                annall::done(eitri::fs::create_dir_all(d), "std::fs::create_dir_all");
             }
             eitri::fs::write(b, &path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         }
@@ -174,8 +174,8 @@ pub(super) async fn spawn_spec(
         let exe = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
         let at = link.clone();
         crate::clock::blocking(move |_b| -> Result<(), String> {
-            annall::done(std::fs::remove_file(&at), "std::fs::remove_file");
-            std::os::unix::fs::symlink(&exe, &at).map_err(|e| format!("{}: {e}", at.display()))
+            annall::done(eitri::fs::remove_file(&at), "std::fs::remove_file");
+            eitri::fs::symlink(&exe, &at).map_err(|e| format!("{}: {e}", at.display()))
         })
         .await
         .map_err(|e| internal(e.to_string()))?

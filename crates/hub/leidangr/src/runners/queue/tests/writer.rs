@@ -366,10 +366,9 @@ fn a_file_effect_runs_only_after_its_ack() {
         assert!(did.try_recv().is_err(), "no file work before the ack");
         hold.release();
         q.settle();
-        did.recv_timeout(std::time::Duration::from_secs(10))
+        saman::recv_timeout(&did, std::time::Duration::from_secs(10))
             .expect("the file work after the ack");
-        let got = came
-            .recv_timeout(std::time::Duration::from_secs(10))
+        let got = saman::recv_timeout(&came, std::time::Duration::from_secs(10))
             .expect("its result on the owner");
         assert!(got >= 7, "the result came back to the owner: {got}");
     })
@@ -411,9 +410,8 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
             let t = st.handle(b, q, Msg::Tick, T0);
             saman::delivered(tx.send(t.starts), "the tick's starts");
         });
-        let starts = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the tick ran");
+        let starts =
+            saman::recv_timeout(&rx, std::time::Duration::from_secs(10)).expect("the tick ran");
         assert!(starts.is_empty(), "no start while the store is behind");
         let phase = q.job_on_owner("xs").expect("the job").phase;
         assert!(
@@ -474,7 +472,7 @@ fn a_blocking_ask_past_its_bound_gets_store_too_slow() {
         let mover = clock.clone();
         let moving = saman::spawn_thread("test-clock", move |_b| {
             while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                stopped.recv_timeout(std::time::Duration::from_millis(5))
+                saman::recv_timeout(&stopped, std::time::Duration::from_millis(5))
             {
                 mover.advance(std::time::Duration::from_secs(1));
             }
@@ -484,7 +482,7 @@ fn a_blocking_ask_past_its_bound_gets_store_too_slow() {
             .setup_ask_blocking(|b, q, st| q.submit_in(b, st, job("xu", Priority::P4, T0), T0))
             .expect_err("past its bound");
         drop(stop);
-        assert!(moving.join().is_ok());
+        assert!(saman::join(moving).is_ok());
         assert_eq!(err.kind(), villa::Kind::Timeout);
         assert!(
             err.message().contains(super::super::owner::STORE_TOO_SLOW),
@@ -506,7 +504,7 @@ fn moving_clock(
     let mover = clock.clone();
     let moving = saman::spawn_thread("test-clock", move |_b| {
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-            stopped.recv_timeout(std::time::Duration::from_millis(5))
+            saman::recv_timeout(&stopped, std::time::Duration::from_millis(5))
         {
             mover.advance(std::time::Duration::from_secs(1));
         }
@@ -543,8 +541,7 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
             saman::delivered(tx.send(()), "test stop");
         })
         .unwrap();
-        let state = forced
-            .recv_timeout(std::time::Duration::from_secs(10))
+        let state = saman::recv_timeout(&forced, std::time::Duration::from_secs(10))
             .expect("the forced end is asked for");
         assert!(
             matches!(
@@ -563,12 +560,11 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
         );
         hold.release();
         assert!(
-            done.recv_timeout(std::time::Duration::from_secs(10))
-                .is_ok(),
+            saman::recv_timeout(&done, std::time::Duration::from_secs(10)).is_ok(),
             "the owner ends once its writer ended"
         );
         drop(stop);
-        assert!(moving.join().is_ok() && stopper.join().is_ok());
+        assert!(saman::join(moving).is_ok() && saman::join(stopper).is_ok());
         let next =
             jb::Store::open_writer(b, &dir.path().join("jobs.db")).expect("the next writer opens");
         assert!(next.get("xs").is_some(), "the job is on the file");
@@ -593,8 +589,7 @@ fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
             panic!("a test's panic in a message");
         }));
         assert!(asked.is_err(), "the panic's asker gets an error");
-        let state = forced
-            .recv_timeout(std::time::Duration::from_secs(10))
+        let state = saman::recv_timeout(&forced, std::time::Duration::from_secs(10))
             .expect("the forced end is asked for");
         assert!(
             matches!(
@@ -608,7 +603,7 @@ fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
         );
         hold.release();
         drop(stop);
-        assert!(moving.join().is_ok());
+        assert!(saman::join(moving).is_ok());
         assert!(
             saman::block_on_current(q.ask_owner(|_, _, st| st.store.seq())).is_err(),
             "no rebuilt state answers"
@@ -674,10 +669,9 @@ fn the_ack_reaches_a_full_mailbox() {
         let (inside, entered_turn) = std::sync::mpsc::channel::<()>();
         q.tell_owner(move |_, _, _| {
             saman::delivered(inside.send(()), "the held turn");
-            assert!(wait.recv().is_ok(), "the test lets the held turn go");
+            assert!(saman::recv(&wait).is_ok(), "the test lets the held turn go");
         });
-        entered_turn
-            .recv_timeout(std::time::Duration::from_secs(10))
+        saman::recv_timeout(&entered_turn, std::time::Duration::from_secs(10))
             .expect("the owner took the held turn");
         // unconstrained: tokio's per-task budget would make a free permit read as pending after a hundred polls
         for _ in 0..MAILBOX {

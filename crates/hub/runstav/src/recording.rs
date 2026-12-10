@@ -1265,7 +1265,7 @@ fn lint_json(file: &str, text: &str, at: usize, v: &Value, out: &mut Vec<Finding
 /// run, and, for a recording under a repository's `test/fixtures/recordings/`, that the mocks made it.
 pub fn lint_run(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Finding>> {
     let mut files = Vec::new();
-    collect(dir, dir, &mut files).map_err(|e| {
+    collect(b, dir, dir, &mut files).map_err(|e| {
         let e = villa::Error::from(e);
         villa::Error::new(e.kind(), format!("cannot read {}", dir.display()))
             .with_detail(e.to_string())
@@ -1274,7 +1274,7 @@ pub fn lint_run(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Finding>> 
     let mut out = Vec::new();
     let mut total = 0u64;
     for rel in &files {
-        let b = std::fs::read(dir.join(rel)).map_err(|e| {
+        let b = eitri::fs::read(b, dir.join(rel)).map_err(|e| {
             let e = villa::Error::from(e);
             villa::Error::new(e.kind(), format!("cannot read {rel}")).with_detail(e.to_string())
         })?;
@@ -1364,13 +1364,18 @@ pub fn under_fixtures(dir: &Path) -> bool {
         .any(|w| w[0] == "test" && w[1] == "fixtures" && w[2] == "recordings")
 }
 
-fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
-    for e in std::fs::read_dir(dir)? {
+fn collect(
+    b: &saman::Blocking,
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+) -> std::io::Result<()> {
+    for e in eitri::fs::read_dir(b, dir)? {
         let e = e?;
         let t = e.file_type()?;
         let p = e.path();
         if t.is_dir() {
-            collect(root, &p, out)?;
+            collect(b, root, &p, out)?;
         } else if t.is_file() {
             let rel = p.strip_prefix(root).unwrap_or(&p);
             out.push(rel.to_string_lossy().into_owned());
@@ -1607,7 +1612,7 @@ mod tests {
         saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("2026-11-06-x");
-        std::fs::create_dir_all(run.join("bundle")).unwrap();
+        eitri::fs::create_dir_all(b, run.join("bundle")).unwrap();
         let m = manifest("live", "2026-11-06T00:00:00Z", "abc", "test", &roots("L"));
         crate::testfs::write(b, run.join("manifest.json"), m.to_string()).unwrap();
         let key = fake(
@@ -1684,12 +1689,12 @@ mod tests {
                 .as_bytes(),
         )
         .unwrap();
-        std::fs::remove_file(run.join("bundle/work.db")).unwrap();
+        eitri::fs::remove_file(b, run.join("bundle/work.db")).unwrap();
         assert_eq!(lint_run(b, &run).unwrap(), vec![]);
 
         // under a repository's fixtures only a recording the mocks made passes
         let fixture = dir.path().join("test/fixtures/recordings/smoke");
-        std::fs::create_dir_all(&fixture).unwrap();
+        eitri::fs::create_dir_all(b, &fixture).unwrap();
         crate::testfs::write(b, fixture.join("manifest.json"), m.to_string()).unwrap();
         let found = lint_run(b, &fixture).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
@@ -1731,7 +1736,7 @@ mod tests {
 
             let dir = tempfile::tempdir().unwrap();
             let run = dir.path().join("2026-11-06-x");
-            std::fs::create_dir_all(run.join("acp")).unwrap();
+            eitri::fs::create_dir_all(b, run.join("acp")).unwrap();
             let m = manifest("live", "2026-11-06T00:00:00Z", "abc", "test", &roots("L"));
             crate::testfs::write(b, run.join("manifest.json"), m.to_string()).unwrap();
             crate::testfs::write(b, run.join("acp/1.jsonl"), format!("{line}\n")).unwrap();

@@ -138,7 +138,7 @@ impl JobExec {
 
     /// Reads DIR's spec.
     pub fn read(dir: &Path) -> io::Result<JobExec> {
-        serde_json::from_slice(&fs::read(dir.join(SPEC))?).map_err(io::Error::other)
+        serde_json::from_slice(&eitri::fs::read(dir.join(SPEC))?).map_err(io::Error::other)
     }
 }
 
@@ -208,12 +208,12 @@ fn job_slice_dir(b: &saman::Blocking, slice: &str) -> Result<PathBuf, String> {
 }
 
 fn file_len(p: &Path) -> u64 {
-    fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+    eitri::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
 }
 
 fn read_log(p: &Path) -> Vec<u8> {
     let mut out = vec![];
-    if let Ok(f) = fs::File::open(p) {
+    if let Ok(f) = eitri::fs::open(p) {
         // a log that stops being readable part way is parsed as far as it got
         if let Err(e) = f.take(LOG_CAP).read_to_end(&mut out) {
             tracing::debug!(error = %e, "the job's log ended early");
@@ -888,7 +888,7 @@ mod tests {
         s.expect.min_ran = Some(1);
         let r = judge_run(b, d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
         assert_eq!(r.verdict, Verdict::Red, "rows asked, no report");
-        std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(host.parent().unwrap()).unwrap();
         eitri::replace_file(b, std::path::Path::new(&host), AsRef::<[u8]>::as_ref(&r#"<testsuites><testsuite name="t" tests="1"><testcase classname="a" name="b"/></testsuite></testsuites>"#))
         .unwrap();
         let r = judge_run(b, d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
@@ -1002,7 +1002,7 @@ mod tests {
                 Verdict::Evicted
             );
             // a setup refusal is infra: setup, never red
-            fs::remove_file(d.path().join(KILL_REASON)).unwrap();
+            eitri::fs::remove_file(d.path().join(KILL_REASON)).unwrap();
             let setup = Seen {
                 setup: Some("memory.swap.max is max".into()),
                 ..Default::default()

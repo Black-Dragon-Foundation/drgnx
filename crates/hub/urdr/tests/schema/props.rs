@@ -19,7 +19,7 @@ const FAIL_AT_TWO: &[Step] = &[
 ];
 
 fn read(path: &Path) -> Option<Vec<u8>> {
-    std::fs::read(path).ok()
+    eitri::fs::read(path).ok()
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn class_of(k: u8) -> Class {
 
 fn block_backups(b: &saman::Blocking, dir: &Path) {
     let root = dir.join("backup");
-    std::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(&root).unwrap();
     let pre = root.join("pre-test");
     if !pre.exists() {
         eitri::replace_file(b, &pre, b"in the way").unwrap();
@@ -180,12 +180,12 @@ fn block_backups(b: &saman::Blocking, dir: &Path) {
 fn unblock_backups(dir: &Path) {
     let pre = dir.join("backup").join("pre-test");
     if pre.is_file() {
-        std::fs::remove_file(&pre).unwrap();
+        eitri::fs::remove_file(&pre).unwrap();
     }
 }
 
 fn no_temp_files(dir: &Path) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return;
     };
     for e in rd.flatten() {
@@ -236,7 +236,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
                     p.push(ext);
                     let p = std::path::PathBuf::from(p);
                     if p.exists() {
-                        std::fs::remove_file(&p).unwrap();
+                        eitri::fs::remove_file(&p).unwrap();
                     }
                 }
                 file_at(&path, 9);

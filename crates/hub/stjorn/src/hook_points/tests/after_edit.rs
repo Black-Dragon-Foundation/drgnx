@@ -63,9 +63,9 @@ pub(super) async fn rig(approved: &[&str]) -> Rig {
             .await
             .unwrap();
         let to = root.join(name);
-        std::fs::create_dir_all(&to).unwrap();
+        eitri::fs::create_dir_all(&to).unwrap();
         for f in ["plugin.json", "plugin.wasm"] {
-            std::fs::copy(from.join(f), to.join(f)).unwrap();
+            eitri::fs::copy(from.join(f), to.join(f)).unwrap();
         }
     }
     settings

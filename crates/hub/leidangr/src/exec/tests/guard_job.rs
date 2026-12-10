@@ -58,7 +58,7 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
                         if n >= DOTS {
                             return;
                         }
-                        let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                        let len = |p: &Path| eitri::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                         let at = len(&log);
                         annall::done(
                             crate::clock::blocking(move |b| {
@@ -165,7 +165,7 @@ fn guard_open(root: &Path, slice: Option<PathBuf>) -> Runner {
 /// A fixture slice that never moves: no CPU, no IO. Its files are written on a thread of their own ([`blocking`]).
 fn idle_slice(root: &Path) -> PathBuf {
     let s = root.join("slice");
-    std::fs::create_dir_all(&s).unwrap();
+    eitri::fs::create_dir_all(&s).unwrap();
     let files = s.clone();
     blocking(move |b| {
         for (f, t) in [
@@ -230,7 +230,7 @@ fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {
         let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
         let row = ended(&r, &id).await;
         local_stuck(d.path(), &row, &id, "stall");
-        let kept: Vec<_> = std::fs::read_dir(d.path().join("reports"))
+        let kept: Vec<_> = eitri::fs::read_dir(d.path().join("reports"))
             .expect("a reports folder")
             .filter_map(Result::ok)
             .filter(|e| e.file_name().to_string_lossy().contains(&id))
@@ -276,7 +276,7 @@ fn paced_guard(root: &Path, more_output: bool) -> Runner {
                     if !more_output {
                         return;
                     }
-                    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    let len = |p: &Path| eitri::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                     let at = len(&log);
                     // on a blocking thread: the wait is a poll on the log's size, and the runtime keeps running; a job
                     // that exited prints no more (the reading after its last dot would otherwise wait out the 60 s)

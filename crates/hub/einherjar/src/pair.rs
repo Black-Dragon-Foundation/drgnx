@@ -188,7 +188,7 @@ mod tests {
     fn checkout(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("src")).unwrap();
+        eitri::fs::create_dir_all(root.join("src")).unwrap();
         eitri::fs::write(b, root.join("src/main.rs"), "fn main() {}\n").unwrap();
         (d, root)
     }
@@ -227,7 +227,7 @@ mod tests {
         saman::entry(|b| {
             let (_d, root) = checkout(b);
             let outside = tempfile::tempdir().unwrap();
-            std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+            eitri::fs::symlink(outside.path(), root.join("out")).unwrap();
             let e = chat(Preset::Autonomous);
             for (rel, why) in [
                 (".git/config", ".git"),
@@ -281,7 +281,7 @@ mod tests {
     fn read_refuses_hidden_credential_files() {
         saman::entry(|b| {
             let (_d, root) = checkout(b);
-            std::fs::create_dir_all(root.join("a/b")).unwrap();
+            eitri::fs::create_dir_all(root.join("a/b")).unwrap();
             for f in [
                 ".npmrc",
                 "a/.pypirc",

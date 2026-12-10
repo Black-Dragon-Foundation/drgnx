@@ -528,7 +528,7 @@ impl Inner {
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
-        for e in std::fs::read_dir(&self.root)
+        for e in eitri::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
             .flatten()
@@ -598,7 +598,7 @@ impl Inner {
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
-        for e in std::fs::read_dir(&self.root)
+        for e in eitri::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
             .flatten()

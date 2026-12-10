@@ -10,7 +10,7 @@ use crate::records::mirror::{self, State};
 /// The file's inode and mtime: a swapped-in render gives it a new inode.
 fn stamp(p: &Path) -> (u64, std::time::SystemTime) {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(p).unwrap();
+    let m = eitri::fs::metadata(p).unwrap();
     (m.ino(), m.modified().unwrap())
 }
 
@@ -69,7 +69,7 @@ fn a_mirrors_render_does_not_hold_the_runtime() {
 fn a_decisions_render_does_not_hold_the_runtime() {
     saman::block_on_current(async move {
         let f = fixed().await;
-        std::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
+        eitri::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
         let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
         f.db.write(user, |tx| {
             let d = norn::write::decisions::Decide {
@@ -152,7 +152,7 @@ fn the_render_digests_are_kept_newest_first() {
 fn a_decision_renders_to_its_mirror_file() {
     saman::block_on_current(async move {
         let f = fixed().await;
-        std::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
+        eitri::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
         let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
         f.db.write(user, |tx| {
             let d = norn::write::decisions::Decide {

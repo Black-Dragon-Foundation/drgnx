@@ -140,11 +140,11 @@ pub(crate) fn escapes(rules: &[Rule], key: &str, value: &Value, root: Option<&Pa
 /// Whether P, read from ROOT, stays inside ROOT once `..` and links are followed. The part of P that does not exist
 /// yet is resolved by name, since a missing name is not a link.
 fn inside(root: &Path, p: &Path) -> bool {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = eitri::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut existing = root.join(p);
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let base = loop {
-        if let Ok(c) = std::fs::canonicalize(&existing) {
+        if let Ok(c) = eitri::fs::canonicalize(&existing) {
             break c;
         }
         let Some(name) = existing.components().next_back() else {

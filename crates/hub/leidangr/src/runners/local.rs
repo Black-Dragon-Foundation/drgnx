@@ -983,7 +983,7 @@ mod tests {
             let sys = dir.path().join("sys");
             for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
                 let p = sys.join("class/power_supply").join(name);
-                std::fs::create_dir_all(&p).unwrap();
+                eitri::fs::create_dir_all(&p).unwrap();
                 eitri::fs::write(b, p.join("type"), format!("{kind}\n")).unwrap();
                 if let Some(o) = online {
                     eitri::fs::write(b, p.join("online"), format!("{o}\n")).unwrap();
@@ -1214,13 +1214,13 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("root");
             let outside = t.path().join("outside");
-            std::fs::create_dir_all(&outside).unwrap();
+            eitri::fs::create_dir_all(&outside).unwrap();
             eitri::fs::write(b, outside.join("keep"), b"x").unwrap();
             let now = 10 * 86_400;
             let mut reg = Register::open(b, &root).unwrap();
             for (rel, used) in [("idle", 0), ("busy", 0), ("young", now - 60)] {
                 let dir = root.join("slots-target").join(rel);
-                std::fs::create_dir_all(&dir).unwrap();
+                eitri::fs::create_dir_all(&dir).unwrap();
                 eitri::fs::write(b, dir.join("f"), b"bytes").unwrap();
                 let item = DiskItem {
                     id: format!("build:{rel}"),
@@ -1238,7 +1238,7 @@ mod tests {
                 reg.add(b, item, &Path::new("slots-target").join(rel))
                     .unwrap();
             }
-            std::fs::create_dir_all(root.join("stray")).unwrap();
+            eitri::fs::create_dir_all(root.join("stray")).unwrap();
             let mut pins = Pins::default();
             pins.active.insert("build:busy".into());
             // below `clean_below` (80 GB of 1 TB) and above the stop floor (20 GB) throughout: every item past its

@@ -590,7 +590,7 @@ mod host {
                 Err(AddError::Gone(_)) => return Ok(()),
                 r => r?,
             }
-            let Ok(rd) = std::fs::read_dir(dir) else {
+            let Ok(rd) = eitri::fs::read_dir(dir) else {
                 return Ok(());
             };
             for e in rd.flatten() {
@@ -1032,7 +1032,7 @@ mod inotify_backend {
                 if let Some(c) = s.cookie_of(&path)
                     && lock(&s.cookies).remove(&c)
                 {
-                    if let Err(e) = std::fs::remove_file(&path) {
+                    if let Err(e) = eitri::fs::remove_file(&path) {
                         tracing::debug!("a cookie file that was gone already: {e}");
                     }
                     saman::delivered(
@@ -1282,7 +1282,7 @@ mod tests {
 
     fn mk(root: &Path, dirs: &[&str]) {
         for d in dirs {
-            std::fs::create_dir_all(root.join(d)).unwrap();
+            eitri::fs::create_dir_all(root.join(d)).unwrap();
         }
     }
 
@@ -1516,7 +1516,7 @@ mod tests {
             let f = Fake::new(1000);
             let mut w = walker(&f, root, &[]);
             w.seed().unwrap();
-            std::fs::remove_dir_all(root.join("a")).unwrap();
+            eitri::fs::remove_dir_all(root.join("a")).unwrap();
             w.gone(&root.join("a"));
             assert!(!f.names(root).contains(&"a/b".to_string()));
             mk(root, &["a/c"]);
@@ -1537,7 +1537,7 @@ mod route_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn w(b: &saman::Blocking, p: &Path, s: &str) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::replace_file(b, p, s.as_bytes()).unwrap();
     }
 
@@ -1558,7 +1558,7 @@ mod route_tests {
         w(b, &common.join("refs/heads/main"), "aaa\n");
         w(b, &common.join("refs/heads/feat"), "bbb\n");
         w(b, &xgit.join("HEAD"), "ref: refs/heads/feat\n");
-        std::fs::create_dir_all(&xroot).unwrap();
+        eitri::fs::create_dir_all(&xroot).unwrap();
         let mut r = Router::new(&common);
         r.add(b, TreeSpec::main(root));
         r.add(b, spec("x", &xroot, &xgit));
@@ -1637,7 +1637,7 @@ mod route_tests {
             // a lock file of a ref is no change
             assert!(r.route(b, &common.join("refs/heads/feat.lock")).is_empty());
             // packed-refs: main's branch moved there, nobody else's HEAD did
-            std::fs::remove_file(common.join("refs/heads/main")).unwrap();
+            eitri::fs::remove_file(common.join("refs/heads/main")).unwrap();
             w(
                 b,
                 &common.join("packed-refs"),
@@ -1671,7 +1671,7 @@ mod route_tests {
             w(b, &common.join("refs/heads/other"), "fff\n");
             assert!(r.route(b, &common.join("refs/heads/other")).is_empty());
             // packed: the watched branch moved there
-            std::fs::remove_file(common.join("refs/heads/rel/0.1.0")).unwrap();
+            eitri::fs::remove_file(common.join("refs/heads/rel/0.1.0")).unwrap();
             w(
                 b,
                 &common.join("packed-refs"),
@@ -1785,7 +1785,7 @@ mod inotify_tests {
     fn the_inotify_backend_tags_what_it_sees() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let root = std::fs::canonicalize(t.path()).unwrap();
+            let root = eitri::fs::canonicalize(t.path()).unwrap();
             let wt = InotifyWatch::new(&root.join(".git")).unwrap();
             let rx = wt.events();
             wt.add_tree(b, TreeSpec::main(&root)).unwrap();
@@ -1798,7 +1798,7 @@ mod inotify_tests {
                 (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
             });
             // a directory made later is watched, and a file written in it is seen
-            std::fs::create_dir_all(root.join("new")).unwrap();
+            eitri::fs::create_dir_all(root.join("new")).unwrap();
             skuld::wait_until("the new directory is watched", 10, || {
                 (wt.state().watched >= 2).then_some(())
             });
@@ -1825,8 +1825,8 @@ mod inotify_tests {
         std::sync::mpsc::Receiver<WatchEvent>,
     ) {
         let t = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(t.path()).unwrap();
-        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let root = eitri::fs::canonicalize(t.path()).unwrap();
+        eitri::fs::create_dir_all(root.join(".git")).unwrap();
         let wt = InotifyWatch::new(&root.join(".git")).unwrap();
         let rx = wt.events();
         wt.add_tree(b, TreeSpec::main(&root)).unwrap();
@@ -1861,7 +1861,7 @@ mod inotify_tests {
     fn a_real_loss_is_sent_as_lost() {
         saman::entry(|b| {
             let (_t, root, wt, rx) = watched_main(b);
-            std::fs::create_dir_all(root.join("new")).unwrap();
+            eitri::fs::create_dir_all(root.join("new")).unwrap();
             wt.inject(b, Raw::DirCreated(root.join("new")), Some(libc::ENOSPC));
             let lost = skuld::wait_until("the loss is told", 10, || {
                 rx.try_recv()
@@ -1911,7 +1911,7 @@ mod inotify_tests {
                 .expect("the cookie's event");
             assert!(file < cookie, "{seen:?}");
             assert!(
-                std::fs::read_dir(root.join(".git"))
+                eitri::fs::read_dir(root.join(".git"))
                     .unwrap()
                     .flatten()
                     .all(|e| !e.file_name().to_string_lossy().starts_with("hrafn.cookie")),
@@ -1926,8 +1926,8 @@ mod inotify_tests {
     fn a_shared_directory_keeps_its_watch_until_the_last_tree_drops_it() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let root = std::fs::canonicalize(t.path()).unwrap();
-            std::fs::create_dir_all(root.join("shared")).unwrap();
+            let root = eitri::fs::canonicalize(t.path()).unwrap();
+            eitri::fs::create_dir_all(root.join("shared")).unwrap();
             let wt = InotifyWatch::new(&root.join(".git")).unwrap();
             let rx = wt.events();
             wt.add_tree(b, TreeSpec::main(&root)).unwrap();

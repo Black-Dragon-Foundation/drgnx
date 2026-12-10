@@ -279,7 +279,7 @@ fn serve_inner(
     between: &dyn Fn(),
 ) -> Result<(), String> {
     // opened once: what is hashed is what is loaded, whatever happens to the path in between
-    let mut file = std::fs::File::open(lib).map_err(|e| format!("{}: {e}", lib.display()))?;
+    let mut file = eitri::fs::open(lib).map_err(|e| format!("{}: {e}", lib.display()))?;
     let got = {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
@@ -597,7 +597,7 @@ impl Live {
         self.to_worker
             .send(body)
             .map_err(|_| "the worker's input is closed".to_owned())?;
-        match self.written.recv_timeout(within) {
+        match saman::recv_timeout(&self.written, within) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(format!("the worker did not take its input: {e}")),
             Err(_) => Err(format!(
@@ -1032,7 +1032,7 @@ impl Worker {
         if let Err(e) = live.send(init, self.start_deadline) {
             return Err(self.abandon(live, FailWhy::Input(e)));
         }
-        match live.replies.recv_timeout(self.start_deadline) {
+        match saman::recv_timeout(&live.replies, self.start_deadline) {
             Ok(Ok(b)) => match serde_json::from_slice::<Reply>(&b) {
                 Ok(Reply::Ready { .. }) => match self.transition(Event::Ready(live)) {
                     Step::Moved => Ok(()),
@@ -1081,7 +1081,7 @@ impl Worker {
         if let Err(e) = live.send(body, request_deadline) {
             return Err(self.fail_with(FailWhy::Input(e)));
         }
-        let got = match self.live().replies.recv_timeout(request_deadline) {
+        let got = match saman::recv_timeout(&self.live().replies, request_deadline) {
             Ok(Ok(b)) => match serde_json::from_slice::<Reply>(&b) {
                 Ok(r) => r,
                 Err(e) => return Err(self.fail_with(FailWhy::Unreadable(e.to_string()))),
@@ -2003,7 +2003,7 @@ mod tests {
             saman::delivered(tx.send(f(b)), "within");
         })
         .expect("a thread for the call");
-        rx.recv_timeout(Duration::from_secs(secs))
+        saman::recv_timeout(&rx, Duration::from_secs(secs))
             .expect("the hub blocked: it waited on the worker past any deadline")
     }
 
@@ -2077,7 +2077,7 @@ mod tests {
             if big_init {
                 // never reads: the init write fills the pipe and blocks
                 // the test ends it by dropping the sender; the answer is never read
-                saman::lock(&done_rx).recv().unwrap_or_default();
+                saman::recv(&saman::lock(&done_rx)).unwrap_or_default();
                 return;
             }
             if !ready(r, wr) {
@@ -2085,7 +2085,7 @@ mod tests {
             }
             // ready, then deaf: a request larger than the pipe's buffer blocks the write
             // the test ends it by dropping the sender; the answer is never read
-            saman::lock(&done_rx).recv().unwrap_or_default();
+            saman::recv(&saman::lock(&done_rx)).unwrap_or_default();
         });
         if big_init {
             w.set_init_for_test(Init {

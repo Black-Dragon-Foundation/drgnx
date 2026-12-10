@@ -298,7 +298,7 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
         let t = stund::real::instant();
         let mut bytes = 0usize;
         for p in &paths {
-            bytes += std::fs::read(r.root.join(p)).map_or(0, |b| b.len());
+            bytes += eitri::fs::read(r.root.join(p)).map_or(0, |b| b.len());
         }
         say(&format!(
             "profile: {} candidate files read ({bytes} bytes): {:?}",

@@ -35,7 +35,7 @@ impl Recorder {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let dir =
             std::env::temp_dir().join(format!("nhshell-textinput-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ritari/profiles/sway.json");
         let control = dir.join("control");
         let mut child = raun::proc::TestChild::start(
@@ -64,7 +64,7 @@ impl Recorder {
     fn control(&self, req: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let mut s = UnixStream::connect(self.dir.join("control")).unwrap();
+            let mut s = eitri::socket::connect_unix(self.dir.join("control")).unwrap();
             writeln!(s, "{req}").unwrap();
             let mut line = String::new();
             BufReader::new(s).read_line(&mut line).unwrap();
@@ -102,7 +102,7 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&self.dir);
+        let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&self.dir);
     }
 }
 

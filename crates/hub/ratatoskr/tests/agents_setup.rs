@@ -21,7 +21,7 @@ fn json_of(b: &saman::Blocking, p: &Path) -> Value {
 }
 
 fn write(b: &saman::Blocking, p: &Path, text: &str) {
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write(b, p, text).unwrap();
 }
 
@@ -35,8 +35,8 @@ fn place() -> Place {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let proj = dir.path().join("proj");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(proj.join("app")).unwrap();
+    eitri::fs::create_dir_all(&home).unwrap();
+    eitri::fs::create_dir_all(proj.join("app")).unwrap();
     Place {
         _dir: dir,
         home,

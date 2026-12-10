@@ -28,7 +28,7 @@ fn write_files(b: &saman::Blocking, home: &Path) {
             .join(".claude")
             .join("projects")
             .join(format!("-w-proj{p}"));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         for s in 0..50 {
             let id = format!("{p:03}{s:03}00-0000-4000-8000-000000000000");
             let text = format!(

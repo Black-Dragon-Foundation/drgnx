@@ -144,7 +144,7 @@ impl Saved {
 
     /// ROOT's stored searches written as BODY.
     fn write(&self, b: &saman::Blocking, root: &Path, body: &[u8]) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
+        eitri::fs::create_dir_all(&self.dir)?;
         write_atomic(b, &self.file(root), body, 0o600)
     }
 
@@ -160,7 +160,7 @@ impl Saved {
             if map.len() >= PROJECTS_MAX {
                 map.retain(|_, p| !p.pending.is_empty());
             }
-            let stored = std::fs::read(self.file(root))
+            let stored = eitri::fs::read(self.file(root))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
@@ -228,7 +228,7 @@ impl Saved {
     /// ROOT's saved searches, the hub's then the project's, and the forms of the project's file that were refused.
     /// A hub search the user shared is listed once, as the hub's (its pin is the user's), marked shared.
     pub fn list(&self, b: &saman::Blocking, root: &Path) -> (Vec<SavedSearch>, Vec<String>) {
-        let (project, problems) = match std::fs::read(root.join(PROJECT_FILE)) {
+        let (project, problems) = match eitri::fs::read(root.join(PROJECT_FILE)) {
             Ok(bytes) => read_project(&bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
             Err(e) => (Vec::new(), vec![format!("{PROJECT_FILE}: {e}")]),
@@ -316,10 +316,10 @@ impl Saved {
             .map_err(io)?
             .ok_or(ShareError::NoSuch)?;
         let path = root.join(PROJECT_FILE);
-        let (old, mode) = match std::fs::read(&path) {
+        let (old, mode) = match eitri::fs::read(&path) {
             Ok(b) => {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(&path).map_err(io)?.permissions().mode() & 0o7777;
+                let mode = eitri::fs::metadata(&path).map_err(io)?.permissions().mode() & 0o7777;
                 (b, mode)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), 0o644),
@@ -348,7 +348,7 @@ impl Saved {
                 new.push(b'\n');
             }
         }
-        std::fs::create_dir_all(path.parent().expect("a file under .drgnx")).map_err(io)?;
+        eitri::fs::create_dir_all(path.parent().expect("a file under .drgnx")).map_err(io)?;
         write_atomic(b2, &path, &new, mode).map_err(io)?;
         Ok(path)
     }

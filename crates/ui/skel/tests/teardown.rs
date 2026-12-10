@@ -9,7 +9,7 @@ use std::time::Duration;
 use stund::Instant;
 
 fn fds() -> usize {
-    std::fs::read_dir("/proc/self/fd").unwrap().count()
+    eitri::fs::read_dir("/proc/self/fd").unwrap().count()
 }
 
 fn tasks(b: &saman::Blocking) -> usize {

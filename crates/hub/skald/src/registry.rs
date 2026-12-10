@@ -117,7 +117,7 @@ impl Grammars {
 
     /// The lock in LOCK_FILE and the libraries under GRAMMARS, loaded. A lock that is missing names none.
     pub fn load_lock(lock_file: &Path, grammars: &Path) -> villa::Result<Grammars> {
-        let entries = match std::fs::read(lock_file) {
+        let entries = match eitri::fs::read(lock_file) {
             Ok(b) => from_lock(&b, grammars)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),

@@ -512,10 +512,10 @@ pub use stofn::socket::{bind_socket, bind_socket_async};
 /// A session's directory gone with what is in it, unless its agent `hub.sock` is still there (13b's: the stop
 /// removes it).
 fn remove_dir(dir: &Path) {
-    if std::fs::symlink_metadata(dir.join(paths::SESSION_HUB_SOCKET)).is_ok() {
+    if eitri::fs::symlink_metadata(dir.join(paths::SESSION_HUB_SOCKET)).is_ok() {
         return;
     }
-    match std::fs::remove_dir_all(dir) {
+    match eitri::fs::remove_dir_all(dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             tracing::warn!("cannot remove {}: {e}", dir.display());
         }
@@ -524,7 +524,7 @@ fn remove_dir(dir: &Path) {
 }
 
 fn remove_socket(path: &Path) {
-    match std::fs::remove_file(path) {
+    match eitri::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             tracing::warn!("cannot remove {}: {e}", path.display());
         }
@@ -1773,7 +1773,7 @@ mod tests {
     }
 
     fn mode(p: &Path) -> u32 {
-        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+        eitri::fs::metadata(p).unwrap().permissions().mode() & 0o777
     }
 
     fn count(db: &Path, sql: &str) -> i64 {
@@ -1975,8 +1975,7 @@ mod tests {
                 let h = hub_on().await;
                 let dir = paths::make_session_dir(b2, &h.env, &h.socket, "s1").unwrap();
                 let _agent =
-                    std::os::unix::net::UnixListener::bind(dir.join(paths::SESSION_HUB_SOCKET))
-                        .unwrap();
+                    eitri::socket::listen_unix(dir.join(paths::SESSION_HUB_SOCKET)).unwrap();
                 let a = h
                     .front
                     .mcp
@@ -2093,7 +2092,7 @@ mod tests {
             })
             .unwrap();
             // a bound on a failure only: the round ends at once when it does not wait
-            let ended = done.recv_timeout(std::time::Duration::from_secs(30));
+            let ended = saman::recv_timeout(&done, std::time::Duration::from_secs(30));
             // the table is let go before any assert, so a failure does not leave a thread waiting
             drop(held);
             assert_eq!(
@@ -2101,7 +2100,7 @@ mod tests {
                 Some(1),
                 "the round waited for the table's holder"
             );
-            round.join().unwrap();
+            saman::join(round).unwrap();
             assert_eq!(
                 published
                     .sessions
@@ -2135,15 +2134,13 @@ mod tests {
                 saman::spawn_thread("gateway-test-first", move |_b| {
                     rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
                         saman::delivered(in_serve_tx.send(()), "test: in serve");
-                        release
-                            .recv_timeout(Duration::from_secs(30))
-                            .unwrap_or_default();
+                        saman::recv_timeout(&release, Duration::from_secs(30)).unwrap_or_default();
                     }))
                     .ok()
                 })
                 .unwrap()
             };
-            let in_step = in_serve.recv_timeout(Duration::from_secs(30)).is_ok();
+            let in_step = saman::recv_timeout(&in_serve, Duration::from_secs(30)).is_ok();
             // the table is asked while the serve step is held: a try, so a held table answers none and never waits
             let during = h.front.mcp.sessions_now();
             let served_again = Arc::new(AtomicUsize::new(0));
@@ -2158,7 +2155,7 @@ mod tests {
                 .unwrap()
             };
             saman::delivered(release_tx.send(()), "test: release the serve step");
-            let (one, two) = (first.join().unwrap(), second.join().unwrap());
+            let (one, two) = (saman::join(first).unwrap(), saman::join(second).unwrap());
             assert!(in_step, "the serve step was never reached");
             assert_eq!(during, Some(1), "the table was held across the serve step");
             assert!(one.is_some(), "the first ask got no socket");

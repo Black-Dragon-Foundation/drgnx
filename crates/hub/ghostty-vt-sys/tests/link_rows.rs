@@ -264,7 +264,7 @@ fn builds_offline() {
     )
     .expect("unshare (util-linux)")
     .status;
-    if let Err(e) = std::fs::remove_dir_all(&target) {
+    if let Err(e) = eitri::fs::remove_dir_all(&target) {
         tracing::warn!("removing {}: {e}", target.display());
     }
     assert!(st.success(), "the offline build failed: {st}");

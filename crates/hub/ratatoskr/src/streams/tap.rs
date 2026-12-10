@@ -85,7 +85,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     // the tree's key among the project's watcher: main is `MAIN_TREE`, a worktree joins the one watcher under its key
     let (t, p, g) = (root.to_path_buf(), project.clone(), git_dir);
     let added = crate::clock::blocking(move |b| {
-        if std::fs::canonicalize(&t).is_ok_and(|r| r == p.base_root()) {
+        if eitri::fs::canonicalize(&t).is_ok_and(|r| r == p.base_root()) {
             return true;
         }
         let spec = hrafn::TreeSpec {
@@ -139,7 +139,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     }
     let tap = project.tap();
     match saman::spawn_thread("search:tap", move |_b| {
-        while let Ok(ev) = tap.recv() {
+        while let Ok(ev) = saman::recv(&tap) {
             if let Some(t) = touched(&ev)
                 && tx.send(t).is_err()
             {

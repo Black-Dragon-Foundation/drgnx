@@ -158,7 +158,7 @@ impl Roots {
 
 /// A regular file with an execute bit.
 fn runnable(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    eitri::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// PATH (a candidate under ROOTS) when it runs and is not a snap: a snap's browser cannot be confined by us.
@@ -171,8 +171,9 @@ fn usable(roots: &Roots, path: &Path) -> Option<PathBuf> {
     if !runnable(path) || logical(path).starts_with("/snap/") {
         return None;
     }
-    if let Ok(real) = std::fs::canonicalize(path) {
-        let prefix = std::fs::canonicalize(&roots.prefix).unwrap_or_else(|_| roots.prefix.clone());
+    if let Ok(real) = eitri::fs::canonicalize(path) {
+        let prefix =
+            eitri::fs::canonicalize(&roots.prefix).unwrap_or_else(|_| roots.prefix.clone());
         let real = real
             .strip_prefix(&prefix)
             .map_or(real.clone(), |r| Path::new("/").join(r));
@@ -248,7 +249,7 @@ pub(crate) fn browsers_dir(data_dir: &Path) -> PathBuf {
 /// The finished installs, newest first: a folder named by a version that holds `installed.json`.  A `.partial` folder
 /// is never one of them.
 pub(crate) fn installed(b2: &saman::Blocking, data_dir: &Path) -> Vec<(PathBuf, InstalledFile)> {
-    let Ok(read) = std::fs::read_dir(browsers_dir(data_dir)) else {
+    let Ok(read) = eitri::fs::read_dir(browsers_dir(data_dir)) else {
         return Vec::new();
     };
     let mut found: Vec<(Vec<u64>, PathBuf, InstalledFile)> = read
@@ -289,7 +290,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     fn script(b: &saman::Blocking, path: &Path, body: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
         hlaup::write(b, path, format!("#!/bin/sh\n{body}\n")).unwrap();
     }
 
@@ -323,7 +324,7 @@ mod tests {
         saman::entry(|b| {
             let tmp = tempfile::tempdir().unwrap();
             let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
-            std::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
             let r = roots(&root);
             // nothing anywhere
             let nf = resolve_in(b, None, &r, &data).unwrap_err();
@@ -332,7 +333,7 @@ mod tests {
             // 4: a download (the newest, by number: 157.0.9 < 157.0.10 as text would say otherwise)
             install(b, &data, "157.0.9.1", "2026-10-01");
             install(b, &data, "157.0.10.1", "2026-11-03");
-            std::fs::create_dir_all(browsers_dir(&data).join("999.0.0.1.partial")).unwrap();
+            eitri::fs::create_dir_all(browsers_dir(&data).join("999.0.0.1.partial")).unwrap();
             let f = resolve_in(b, None, &r, &data).unwrap();
             assert_eq!(f.version.as_deref(), Some("157.0.10.1"));
             assert_eq!(f.kind, Kind::HeadlessShell);
@@ -402,8 +403,8 @@ mod tests {
                 &root.join("snap/chromium/current/chrome-headless-shell"),
                 "echo s",
             );
-            std::fs::create_dir_all(root.join("bin")).unwrap();
-            symlink(
+            eitri::fs::create_dir_all(root.join("bin")).unwrap();
+            eitri::fs::symlink(
                 root.join("snap/chromium/current/chrome-headless-shell"),
                 root.join("bin/chrome-headless-shell"),
             )
@@ -434,9 +435,9 @@ mod tests {
         saman::entry(|b| {
             let tmp = tempfile::tempdir().unwrap();
             let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
-            std::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
             let dir = browsers_dir(&data).join("1.0.0.1");
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(&dir).unwrap();
             let file = InstalledFile {
                 version: "1.0.0.1".into(),
                 released: "x".into(),

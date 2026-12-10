@@ -24,7 +24,7 @@ async fn write(root: &Path, rel: &str, bytes: &[u8]) {
     let (p, bytes) = (root.join(rel), bytes.to_vec());
     saman::blocking::FS
         .run("exact-test-write", move |b| {
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
             eitri::replace_file(b, &p, &bytes).unwrap();
         })
         .await
@@ -44,7 +44,7 @@ impl Repo {
     pub(crate) async fn new(files: &[(&str, &[u8])]) -> Repo {
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root = dir.path().join("r");
-        std::fs::create_dir(&root).unwrap();
+        eitri::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         for (p, b) in files {
             write(&root, p, b).await;
@@ -76,7 +76,7 @@ impl Repo {
         refresh(
             &self.store,
             &self.listed().await,
-            &hrafn::read_with(move |_, p| std::fs::read(root.join(p))),
+            &hrafn::read_with(move |_, p| eitri::fs::read(root.join(p))),
             &[],
         )
         .await
@@ -405,7 +405,7 @@ fn edit_set_and_its_conflicts() {
         );
         assert!(check(&set, &*r.snap().await).is_empty(), "nothing moved");
         write(&r.root, "a.rs", b"let foo_1 = 2;\n").await;
-        std::fs::remove_file(r.root.join("c.rs")).unwrap();
+        eitri::fs::remove_file(r.root.join("c.rs")).unwrap();
         r.index().await;
         let newer = r.snap().await;
         let now_a = newer.get("a.rs").unwrap().blob.clone();

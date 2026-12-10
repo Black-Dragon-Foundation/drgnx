@@ -176,7 +176,7 @@ fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
         let root = dir.path().join("work");
         let w = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!(
-            std::fs::read(root.join("c.txt")).unwrap(),
+            eitri::fs::read(root.join("c.txt")).unwrap(),
             "caf\u{e9}\n".as_bytes()
         );
         let latin1: &[u8] = b"caf\xe9\n\xff\x00";
@@ -203,7 +203,7 @@ fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
         assert_eq!(text(b, &mut st, s, "keep.txt"), b"keep");
         // the bytes come back to disk as they are
         bru::materialise(b, &mut st, s, &root).unwrap();
-        assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), latin1);
+        assert_eq!(eitri::fs::read(root.join("c.txt")).unwrap(), latin1);
     })
     .unwrap();
 }
@@ -221,7 +221,7 @@ fn materialise_writes_only_changed_files() {
         let root = dir.path().join("work");
         let first = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!((first.files, first.removed), (3, 0));
-        let ino = |n: &str| std::fs::metadata(root.join(n)).unwrap().ino();
+        let ino = |n: &str| eitri::fs::metadata(root.join(n)).unwrap().ino();
         let (ia, ib, ic) = (ino("a.txt"), ino("d/b.txt"), ino("c.txt"));
         let parents = tip(b, &mut st, s, a);
         insert(
@@ -238,7 +238,7 @@ fn materialise_writes_only_changed_files() {
         );
         let second = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!((second.files, second.removed), (1, 0));
-        assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"aaa!");
+        assert_eq!(eitri::fs::read(root.join("a.txt")).unwrap(), b"aaa!");
         assert_ne!(ino("a.txt"), ia, "the changed file was replaced");
         assert_eq!(
             (ino("d/b.txt"), ino("c.txt")),
@@ -272,7 +272,7 @@ fn materialise_twice_is_materialise_once() {
         assert_eq!(twice.at, once.at);
         assert_eq!(once.at, st.stream_version(b, s).unwrap());
         assert_eq!(
-            std::fs::read(root.join("bin.dat")).unwrap(),
+            eitri::fs::read(root.join("bin.dat")).unwrap(),
             b"\x00\xe9\xff"
         );
     })

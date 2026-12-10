@@ -681,9 +681,9 @@ pub(crate) async fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lin
 
 /// FILE's text, CRLF and all; none past [`crate::work::detail::EDIT_TEXT_MAX`] bytes, empty when it is not there.
 fn read_capped(file: &Path) -> Option<String> {
-    match std::fs::metadata(file) {
+    match eitri::fs::metadata(file) {
         Ok(m) if m.len() > crate::work::detail::EDIT_TEXT_MAX => None,
-        Ok(_) => std::fs::read(file)
+        Ok(_) => eitri::fs::read(file)
             .ok()
             .map(|b| String::from_utf8_lossy(&b).into_owned()),
         Err(_) => Some(String::new()),

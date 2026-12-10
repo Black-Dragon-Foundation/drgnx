@@ -71,11 +71,11 @@ struct Fx {
 
 impl Fx {
     fn reading(&self) -> PathBuf {
-        std::fs::canonicalize(self.home.join("org/reading.org")).unwrap()
+        eitri::fs::canonicalize(self.home.join("org/reading.org")).unwrap()
     }
 
     fn notes(&self) -> PathBuf {
-        std::fs::canonicalize(self.home.join("org/notes.org")).unwrap()
+        eitri::fs::canonicalize(self.home.join("org/notes.org")).unwrap()
     }
 
     /// A plain write of the opt-in file (not a command's), its size different each time.
@@ -152,7 +152,7 @@ impl Fx {
             .unwrap();
         assert_eq!(n, 0, "a row holds the canary");
         for f in ["work.db", "work.db-wal"] {
-            let bytes = std::fs::read(self.dir.path().join(f)).unwrap_or_default();
+            let bytes = eitri::fs::read(self.dir.path().join(f)).unwrap_or_default();
             assert!(
                 !bytes.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()),
                 "{f} holds the canary"
@@ -169,7 +169,7 @@ impl Fx {
         let backup = self.dir.path().join("backup/work-pre7-19990101.db");
         let export = self.dir.path().join("export/entities.jsonl");
         for f in [&backup, &export] {
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
             put_file(b, f, format!("an old copy: {CANARY}"));
         }
         (backup, export)
@@ -180,13 +180,13 @@ async fn fx(b: &saman::Blocking) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let config = dir.path().join("config");
-    std::fs::create_dir_all(home.join("org")).unwrap();
-    std::fs::create_dir_all(&config).unwrap();
+    eitri::fs::create_dir_all(home.join("org")).unwrap();
+    eitri::fs::create_dir_all(&config).unwrap();
     put_file(b, home.join("org/reading.org"), format!("* {CANARY}\n"));
     put_file(b, home.join("org/notes.org"), "* private\n");
     let plans = dir.path().join("work/docs/plans");
-    std::fs::create_dir_all(&plans).unwrap();
-    let plan = std::fs::canonicalize(&plans).unwrap().join("p.md");
+    eitri::fs::create_dir_all(&plans).unwrap();
+    let plan = eitri::fs::canonicalize(&plans).unwrap().join("p.md");
     put_file(b, &plan, "# P\n");
     let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
     let writer = db.graph_writer().unwrap().clone();
@@ -471,7 +471,7 @@ fn delete_copies_refuses_names_that_leave_the_data_folder() {
             put_file(b, &outside, "keep me");
             // a link among the backups to a file outside, and the backup named through `..`
             let link = f.dir.path().join("backup/work-pre7-3.db");
-            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            eitri::fs::symlink(&outside, &link).unwrap();
             let dotted = f.dir.path().join("backup/../backup/work-pre7-19990101.db");
             let gone = delete_copies(
                 f.writer.path(),
@@ -506,7 +506,7 @@ fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
             let elsewhere = tempfile::tempdir().unwrap();
             let theirs = elsewhere.path().join("work-pre7-19990101.db");
             put_file(b, &theirs, "keep me");
-            std::os::unix::fs::symlink(elsewhere.path(), f.dir.path().join("backup")).unwrap();
+            eitri::fs::symlink(elsewhere.path(), f.dir.path().join("backup")).unwrap();
             let named = f.dir.path().join("backup/work-pre7-19990101.db");
             assert!(deletable_copies(f.writer.path()).contains(&named));
             assert!(delete_copies(f.writer.path(), std::slice::from_ref(&named)).is_empty());
@@ -592,7 +592,7 @@ fn a_put_in_the_writer_during_a_revoke_is_excised() {
                 .write(TxMeta::new("scan:/w", Class::System, "scan"), move |tx| {
                     let a = parsed::put(tx, &before, req)?;
                     saman::delivered(held.send(()), "the put's hold");
-                    saman::delivered(wait.recv(), "the put's release");
+                    saman::delivered(saman::recv(&wait), "the put's release");
                     Ok(a)
                 })
                 .await
@@ -620,13 +620,13 @@ fn the_applied_list_is_only_written_here() {
     saman::entry(|b| {
         // no other source names the key
         // eitri refuses a link in any component of a path: the checkout's own are resolved first
-        let manifest = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let manifest = eitri::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
         let crates = manifest.parent().unwrap();
         let here = manifest.join("src/privacy.rs");
         let mut stack = vec![crates.to_path_buf()];
         let mut others = Vec::new();
         while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            for e in eitri::fs::read_dir(&dir).unwrap().flatten() {
                 let p = e.path();
                 if p.is_dir() && p.file_name().is_some_and(|n| n != "target") {
                     stack.push(p);

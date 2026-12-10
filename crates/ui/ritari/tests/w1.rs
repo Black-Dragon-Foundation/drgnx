@@ -81,7 +81,7 @@ fn selection_read_returns_client_data() {
     })
     .unwrap();
     wait_for(&mut env, |e| !e.client.ev.sends.is_empty());
-    let reply = reader.join().unwrap();
+    let reply = saman::join(reader).unwrap();
     assert_eq!(reply, json!({"ok": true, "data": "from the client"}));
     let none = env
         .rec
@@ -121,7 +121,7 @@ fn wait_for_a_selection_answers_once_a_client_sets_one() {
     source.offer("text/plain".into());
     device.set_selection(Some(&source), 1);
     env.roundtrip();
-    let reply = asker.join().unwrap();
+    let reply = saman::join(asker).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["count"], 1, "{reply}");
     // a count already above `after` does not wait; one not above it does
@@ -200,7 +200,7 @@ fn silent_offer_times_out_cleanly() {
         started.elapsed() < Duration::from_millis(900),
         "answered promptly, not after the deadline"
     );
-    assert_eq!(reader.join().unwrap(), json!({"ok": false}));
+    assert_eq!(saman::join(reader).unwrap(), json!({"ok": false}));
     assert!(started.elapsed() >= Duration::from_millis(900));
 }
 

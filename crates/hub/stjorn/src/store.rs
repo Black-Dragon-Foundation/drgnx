@@ -32,7 +32,7 @@ impl WorkDb {
             // as the writer's own tick sees it) is opened again, not read through the unlinked old one
             let mut held: Option<(u64, u64)> = None;
             while let Some(job) = rx.blocking_recv() {
-                let now = std::fs::metadata(&path).ok().map(|m| (m.dev(), m.ino()));
+                let now = eitri::fs::metadata(&path).ok().map(|m| (m.dev(), m.ino()));
                 if conn.is_some() && now != held {
                     conn = None;
                 }

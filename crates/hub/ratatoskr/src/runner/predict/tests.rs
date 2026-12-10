@@ -209,7 +209,7 @@ fn uncommitted_work_counts() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let (main, wt) = (d.path().join("main"), d.path().join("wt"));
-        std::fs::create_dir_all(&main).unwrap();
+        eitri::fs::create_dir_all(&main).unwrap();
         sh(
             b2,
             &main,
@@ -247,7 +247,7 @@ fn uncommitted_work_counts() {
         assert_eq!(check(&base, &a, &b).unwrap(), 1);
         assert_eq!(
             crate::work::presence::main_checkout(b2, &wt.join("x.rs")),
-            std::fs::canonicalize(&main).ok()
+            eitri::fs::canonicalize(&main).ok()
         );
     })
     .unwrap();

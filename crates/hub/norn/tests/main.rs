@@ -22,7 +22,7 @@ fn every_test_file_is_a_module_here_or_a_declared_binary() {
     let manifest = include_str!("../Cargo.toml");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut unlisted = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
+    for entry in eitri::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
@@ -64,7 +64,7 @@ pub(crate) fn read_file(b: &saman::Blocking, path: impl AsRef<std::path::Path>) 
 
 /// The repository's `test/fixtures`, its checkout's own links resolved first (eitri refuses a link in any component).
 pub(crate) fn fixtures() -> std::path::PathBuf {
-    std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+    eitri::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
         .unwrap()
         .join("../../../test/fixtures")
 }
@@ -102,11 +102,12 @@ pub(crate) fn run_child(
         pass_fds: Vec::new(),
         new_session: false,
     };
-    saman::spawn_thread("test-child", move |b| {
-        draugr::run(b, spec, std::time::Duration::from_secs(60))
-    })
-    .unwrap()
-    .join()
+    saman::join(
+        saman::spawn_thread("test-child", move |b| {
+            draugr::run(b, spec, std::time::Duration::from_secs(60))
+        })
+        .unwrap(),
+    )
     .unwrap()
     .unwrap()
 }

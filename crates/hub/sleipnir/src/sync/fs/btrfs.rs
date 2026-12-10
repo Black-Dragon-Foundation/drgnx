@@ -11,7 +11,7 @@ use super::{Ctx, Mount};
 /// The allocation of the btrfs whose device is DEV (a name under `/sys/class/block`), read under SYS_BTRFS
 /// (`/sys/fs/btrfs`). None when no btrfs there lists the device. A file the kernel lacks reads as unknown.
 pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Btrfs> {
-    let fs = std::fs::read_dir(sys_btrfs)
+    let fs = eitri::fs::read_dir(sys_btrfs)
         .ok()?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
@@ -24,7 +24,7 @@ pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Bt
             .ok()
     };
     // the devices' sizes (512-byte sectors) less what every class holds on disk
-    let devices: u64 = std::fs::read_dir(fs.join("devices"))
+    let devices: u64 = eitri::fs::read_dir(fs.join("devices"))
         .ok()?
         .filter_map(|e| e.ok())
         .filter_map(|e| num(e.path().join("size")))

@@ -10,7 +10,7 @@ pub use stofn::exe::{resolve_exe, start_exe};
 /// leads to it, the watch takes STABLE, so a swap of `current` is a changed file (design §6.3). Any other binary (a
 /// development build) is watched at its own path.
 pub fn watch_path(exe: &Path, stable: &Path) -> PathBuf {
-    match std::fs::canonicalize(stable) {
+    match eitri::fs::canonicalize(stable) {
         Ok(real) if real == exe => stable.to_path_buf(),
         _ => exe.to_path_buf(),
     }

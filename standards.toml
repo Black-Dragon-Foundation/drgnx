@@ -188,7 +188,8 @@ conformance = "crates/hub/stund/tests/conformance.rs"
 [[standard]]
 id = "files"
 owner = "eitri"
-co_owners = ["hlaup"]
+# `saman` sits under eitri (eitri takes its token), so its own reads of procfs cannot go through eitri
+co_owners = ["hlaup", "saman"]
 clippy = [
     "std::fs::write",
     "std::fs::read_to_string",
@@ -224,19 +225,18 @@ co_owners = ["hlaup"]
 clippy = ["std::process::Command::new", "tokio::process::Command::new"]
 conformance = "crates/hub/draugr/tests/conformance.rs"
 
-# Sockets: a connect or a bind that blocks its thread takes the token; the session socket (remove, bind, chmod) is one call.
+# Sockets: a connect or a bind that blocks its thread takes the token (`eitri::socket`); the session socket (remove, bind,
+# chmod) is `stofn::socket::bind_socket`, built on it. eitri sits under every crate that binds or connects, so it owns the row.
 [[standard]]
 id = "sockets"
-owner = "stofn"
-# the two crates under stofn that bind or connect (a test of eitri's socket rename, draugr's own sockets): they cannot call it
-co_owners = ["eitri", "draugr"]
+owner = "eitri"
 clippy = [
     "std::os::unix::net::UnixListener::bind",
     "std::os::unix::net::UnixStream::connect",
     "std::net::TcpStream::connect",
     "std::net::TcpStream::connect_timeout",
 ]
-conformance = "crates/hub/stofn/tests/conformance.rs"
+conformance = "crates/hub/eitri/tests/sockets.rs"
 
 [[standard]]
 id = "concurrency"

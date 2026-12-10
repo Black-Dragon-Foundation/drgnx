@@ -738,7 +738,7 @@ fn the_store_is_kept_per_project_in_the_state_directory() {
         d.breakpoints("/q", Some(add_bp("/q/b.js", 8, None)), None)
             .await;
         d.written().await;
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(eitri::fs::read_dir(dir.path()).unwrap().count(), 2);
         let again = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
         assert_eq!(
             again.breakpoints("/p", None, Some("/p/a.js")).await["breakpoints"][0]["line"],
@@ -987,7 +987,7 @@ fn a_source_reference_is_fetched_from_the_adapter() {
 fn a_stop_publishes_its_inline_values() {
     saman::block_on_paused(async move {
         let dir = std::env::temp_dir().join(format!("drgnx-inline-hub-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("app.py");
         eitri::fs::write_async(&path, "def f(n):\n    total = n * 2\n    return total\n")
             .await

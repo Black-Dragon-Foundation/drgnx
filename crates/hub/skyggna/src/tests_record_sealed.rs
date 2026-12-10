@@ -31,7 +31,7 @@ async fn record_into(
     store: Arc<Store>,
 ) -> (Arc<Events>, Debug, String) {
     let project = dir.join("proj");
-    std::fs::create_dir_all(&project).unwrap();
+    eitri::fs::create_dir_all(&project).unwrap();
     let file = project.join("app.py");
     eitri::fs::write_async(&file, "x = 1\n").await.unwrap();
     let root = project.to_string_lossy().into_owned();
@@ -105,12 +105,12 @@ async fn record_into(
 /// Every file under DIR, its bytes.
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = vec![];
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for e in eitri::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
             out.extend(files(&p));
         } else {
-            out.push((p.display().to_string(), std::fs::read(&p).unwrap()));
+            out.push((p.display().to_string(), eitri::fs::read(&p).unwrap()));
         }
     }
     out
@@ -283,11 +283,11 @@ fn a_sent_run_opens_with_its_code_read_only_under_the_other_keyring() {
         let sent = sent.unwrap();
         // a code of 52 base32 letters in groups of four; the file holds nothing in plain text
         assert_eq!(sent.code.replace('-', "").len(), 52, "{}", sent.code);
-        assert!(!has(&std::fs::read(&out).unwrap(), MARKER));
+        assert!(!has(&eitri::fs::read(&out).unwrap(), MARKER));
         // another hub, another keyring, another project
         let b = d.path().join("b");
         let root_b = b.join("proj2");
-        std::fs::create_dir_all(&root_b).unwrap();
+        eitri::fs::create_dir_all(&root_b).unwrap();
         let ev2 = Arc::new(Events::default());
         let dbg2 = Debug::new(ev2, Arc::new(NoTerms));
         let mut opts = Opts::new(b.join("runs"), b.join("checkpoints"));

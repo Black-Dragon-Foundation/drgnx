@@ -27,7 +27,7 @@ fn ev(seq: u64, text: &str) -> Event {
 
 fn dir(sb: &raun::Sandbox, name: &str) -> PathBuf {
     let d = sb.home().join(name);
-    std::fs::create_dir_all(&d).expect("a folder in the sandbox");
+    eitri::fs::create_dir_all(&d).expect("a folder in the sandbox");
     d
 }
 
@@ -226,7 +226,7 @@ fn a_journal_segment_is_never_opened_through_a_link() {
         let target = sb.home().join("elsewhere.seg");
         let mut f = eitri::create_exclusive(b, &target, 0o600).expect("a file");
         f.flush().expect("flush");
-        std::os::unix::fs::symlink(&target, folder.join("0000.seg")).expect("a link");
+        eitri::fs::symlink(&target, folder.join("0000.seg")).expect("a link");
         let e =
             Journal::open(b, &root, DocId(3)).expect_err("a link at the segment's path is refused");
         assert_eq!(e.kind(), villa::Kind::Refused);

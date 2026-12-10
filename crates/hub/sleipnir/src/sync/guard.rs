@@ -403,7 +403,7 @@ fn movable(b: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> io::Result<()
     for rel in paths {
         plain(rel)?;
         let from = root.join(rel);
-        let md = match std::fs::symlink_metadata(&from) {
+        let md = match eitri::fs::symlink_metadata(&from) {
             Ok(md) => md,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
@@ -421,11 +421,11 @@ fn movable(b: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> io::Result<()
 /// at a path or in its parents is refused (`eitri::rename_dir`, `rename_file`), so nothing outside the folder moves.
 fn move_into(b: &saman::Blocking, root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
     let into = root.join(trash);
-    std::fs::create_dir_all(&into)?;
+    eitri::fs::create_dir_all(&into)?;
     for (i, rel) in paths.iter().enumerate() {
         plain(rel)?;
         let from = root.join(rel);
-        let md = match std::fs::symlink_metadata(&from) {
+        let md = match eitri::fs::symlink_metadata(&from) {
             Ok(md) => md,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
@@ -927,7 +927,7 @@ mod tests {
         let mut reg = Register::open(b, t.path()).unwrap();
         for i in items {
             let rel = Path::new("jobs").join(i.id.replace(['/', ':'], "_"));
-            fs::create_dir_all(t.path().join(&rel).join("x")).unwrap();
+            eitri::fs::create_dir_all(t.path().join(&rel).join("x")).unwrap();
             reg.add(b, i.clone(), &rel).unwrap();
         }
         (t, reg)
@@ -1298,7 +1298,7 @@ mod tests {
                 NOW,
             )
             .unwrap();
-            fs::create_dir_all(t.path().join("jobs/half")).unwrap();
+            eitri::fs::create_dir_all(t.path().join("jobs/half")).unwrap();
             reg.transition(
                 b,
                 "jobs/half",
@@ -1385,7 +1385,7 @@ mod tests {
             let root = t.path();
             let mut reg = Register::open(b, root).unwrap();
             for d in ["slots", "slots-git", "slots-target"] {
-                fs::create_dir_all(root.join(d).join("s1").join("x")).unwrap();
+                eitri::fs::create_dir_all(root.join(d).join("s1").join("x")).unwrap();
             }
             reg.add(
                 b,
@@ -1490,7 +1490,7 @@ mod tests {
             let mut reg = Register::open(b, root).unwrap();
             for sid in ["read", "built", "live", "free"] {
                 for d in ["slots", "slots-git", "slots-target"] {
-                    fs::create_dir_all(root.join(d).join(sid).join("x")).unwrap();
+                    eitri::fs::create_dir_all(root.join(d).join(sid).join("x")).unwrap();
                 }
                 reg.add(
                     b,
@@ -1570,7 +1570,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("runner");
             let outside = t.path().join("outside");
-            fs::create_dir_all(outside.join("x")).unwrap();
+            eitri::fs::create_dir_all(outside.join("x")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&outside.join("sentinel")),
@@ -1583,13 +1583,12 @@ mod tests {
                 "keep\n".as_bytes(),
             )
             .unwrap();
-            fs::create_dir_all(root.join("jobs/a.1")).unwrap();
+            eitri::fs::create_dir_all(root.join("jobs/a.1")).unwrap();
             // links a job could leave in its folder: removed as links, never followed
-            std::os::unix::fs::symlink(&outside, root.join("jobs/a.1/dir-link")).unwrap();
-            std::os::unix::fs::symlink(outside.join("sentinel"), root.join("jobs/a.1/file-link"))
-                .unwrap();
+            eitri::fs::symlink(&outside, root.join("jobs/a.1/dir-link")).unwrap();
+            eitri::fs::symlink(outside.join("sentinel"), root.join("jobs/a.1/file-link")).unwrap();
             // a link where the runner's own folder belongs
-            std::os::unix::fs::symlink(&outside, root.join("artifacts")).unwrap();
+            eitri::fs::symlink(&outside, root.join("artifacts")).unwrap();
             let mut reg = Register::open(b, &root).unwrap();
             reg.add(
                 b,
@@ -1686,7 +1685,7 @@ mod tests {
                 .unwrap(),
                 "keep\n"
             );
-            assert_eq!(fs::read_dir(&outside).unwrap().count(), 2);
+            assert_eq!(eitri::fs::read_dir(&outside).unwrap().count(), 2);
         })
         .unwrap();
     }
@@ -1770,7 +1769,7 @@ mod tests {
     fn an_unknown_item_is_never_removed_even_when_ordered() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            fs::create_dir_all(t.path().join("jobs/stray/x")).unwrap();
+            eitri::fs::create_dir_all(t.path().join("jobs/stray/x")).unwrap();
             let mut reg = Register::open(b, t.path()).unwrap();
             assert_eq!(reg.reconcile(b).len(), 1);
             let done = carry_out(
@@ -1954,7 +1953,7 @@ mod tests {
             let root = t.path();
             // an elpa-like tree: files and folders without write permission, one folder without any
             let tree = root.join("slots-target/s1/pkg/sub");
-            fs::create_dir_all(&tree).unwrap();
+            eitri::fs::create_dir_all(&tree).unwrap();
             eitri::replace_file(b, std::path::Path::new(&tree.join("a.el")), "x".as_bytes())
                 .unwrap();
             eitri::replace_file(
@@ -1963,11 +1962,12 @@ mod tests {
                 "y".as_bytes(),
             )
             .unwrap();
-            let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+            let mode =
+                |p: &Path, m| eitri::fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
             mode(&tree.join("a.el"), 0o444);
             mode(&tree, 0o555);
             let closed = root.join("slots-target/s1/pkg/closed");
-            fs::create_dir_all(closed.join("in")).unwrap();
+            eitri::fs::create_dir_all(closed.join("in")).unwrap();
             mode(&closed.join("in"), 0o500);
             mode(&closed, 0o000);
             mode(&root.join("slots-target/s1/pkg"), 0o555);
@@ -1975,9 +1975,9 @@ mod tests {
             assert!(!root.join("slots-target/s1").exists());
             // a link is still removed as a link, and what it pointed at stays
             let keep = root.join("keep");
-            fs::create_dir_all(&keep).unwrap();
-            fs::create_dir_all(root.join("slots-target/s2")).unwrap();
-            std::os::unix::fs::symlink(&keep, root.join("slots-target/s2/l")).unwrap();
+            eitri::fs::create_dir_all(&keep).unwrap();
+            eitri::fs::create_dir_all(root.join("slots-target/s2")).unwrap();
+            eitri::fs::symlink(&keep, root.join("slots-target/s2/l")).unwrap();
             remove_beneath(b, root, Path::new("slots-target/s2")).unwrap();
             assert!(keep.exists());
         })

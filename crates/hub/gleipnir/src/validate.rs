@@ -323,7 +323,7 @@ fn true_names(paths: &[Named<'_>]) -> Result<HashSet<PathBuf>, Refusal> {
     for n in paths.iter().filter(|n| n.host) {
         let mut probe = n.path;
         loop {
-            match fs::symlink_metadata(probe) {
+            match eitri::fs::symlink_metadata(probe) {
                 Ok(_) => break,
                 Err(e) if is_absent(&e) => {
                     absent.insert(n.path.to_path_buf());
@@ -337,7 +337,7 @@ fn true_names(paths: &[Named<'_>]) -> Result<HashSet<PathBuf>, Refusal> {
                 }
             }
         }
-        match fs::canonicalize(probe) {
+        match eitri::fs::canonicalize(probe) {
             Ok(true_name) if true_name == probe => {}
             Ok(true_name) => {
                 let what = if probe == n.path {
@@ -848,7 +848,7 @@ fn browser(spec: &mut Spec, target: Target) -> Result<(), Refusal> {
             ),
         );
     }
-    if !fs::metadata(&b.program).is_ok_and(|m| m.is_file()) {
+    if !eitri::fs::metadata(&b.program).is_ok_and(|m| m.is_file()) {
         return bad(
             Some(&b.program),
             format!("browser.program: {} is not a file", b.program.display()),
@@ -914,7 +914,7 @@ mod tests {
     impl Fx {
         fn new(b2: &saman::Blocking) -> Fx {
             let dir = tempfile::Builder::new().prefix("glp-").tempdir().unwrap();
-            let b = fs::canonicalize(dir.path()).unwrap();
+            let b = eitri::fs::canonicalize(dir.path()).unwrap();
             for d in [
                 "home/u/proj/docs",
                 "home/u/.ssh",
@@ -930,7 +930,7 @@ mod tests {
                 "agent",
                 "other",
             ] {
-                fs::create_dir_all(b.join(d)).unwrap();
+                eitri::fs::create_dir_all(b.join(d)).unwrap();
             }
             for f in [
                 "home/u/proj/.env",
@@ -1101,9 +1101,9 @@ mod tests {
         saman::entry(|b| {
             let fx = Fx::new(b);
             base_passes(&fx);
-            fs::create_dir_all(fx.p("other/a b")).unwrap();
-            fs::create_dir_all(fx.p("other/q\"x\\y")).unwrap();
-            std::os::unix::fs::symlink(fx.p("other"), fx.p("lnk")).unwrap();
+            eitri::fs::create_dir_all(fx.p("other/a b")).unwrap();
+            eitri::fs::create_dir_all(fx.p("other/q\"x\\y")).unwrap();
+            eitri::fs::symlink(fx.p("other"), fx.p("lnk")).unwrap();
             let s = |rel: &str| format!("{}/{rel}", fx.b.display());
             let rows: Vec<(&str, PathBuf, Option<Rule>)> = vec![
                 ("a space", s("other/a b").into(), None),
@@ -1159,9 +1159,9 @@ mod tests {
                 ),
             ];
             // `run` must be a session's dir, so its rows live in a sessions dir (x/sess), through the link `lnks`.
-            fs::create_dir_all(fx.p("x/sess/a b")).unwrap();
-            fs::create_dir_all(fx.p("x/sess/q\"x\\y")).unwrap();
-            std::os::unix::fs::symlink(fx.p("x/sess"), fx.p("lnks")).unwrap();
+            eitri::fs::create_dir_all(fx.p("x/sess/a b")).unwrap();
+            eitri::fs::create_dir_all(fx.p("x/sess/q\"x\\y")).unwrap();
+            eitri::fs::symlink(fx.p("x/sess"), fx.p("lnks")).unwrap();
             let run_rows: Vec<(&str, PathBuf, Option<Rule>)> = vec![
                 ("a space", s("x/sess/a b").into(), None),
                 ("a quote and a backslash", s("x/sess/q\"x\\y").into(), None),
@@ -1256,7 +1256,7 @@ mod tests {
     fn bwrap_dests_are_not_host_paths() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            std::os::unix::fs::symlink(fx.p("other"), fx.p("lnk")).unwrap();
+            eitri::fs::symlink(fx.p("other"), fx.p("lnk")).unwrap();
             let mut spec = fx.spec(Target::LinuxBwrap);
             spec.home.as_mut().unwrap().dest = fx.p("lnk/agent");
             spec.chdir = fx.p("lnk/agent");
@@ -1280,8 +1280,8 @@ mod tests {
             // SB-T3-2: /home → /var/home. The caller passes the true name; a spec through the link is refused.
             let fx = Fx::new(b);
             base_passes(&fx);
-            fs::create_dir_all(fx.p("var/hm/v/proj")).unwrap();
-            std::os::unix::fs::symlink(fx.p("var/hm"), fx.p("vhm")).unwrap();
+            eitri::fs::create_dir_all(fx.p("var/hm/v/proj")).unwrap();
+            eitri::fs::symlink(fx.p("var/hm"), fx.p("vhm")).unwrap();
             let ctx = Context {
                 home: fx.p("var/hm/v"),
                 ..fx.ctx()
@@ -1414,7 +1414,7 @@ mod tests {
             // An existing secret dir spelled in another case is refused either way: as a secret dir where the volume
             // keeps `.SSH` apart (Linux), as no true name where it is `.ssh` itself (macOS).
             let folds = fx.p("HOME/u").exists();
-            fs::create_dir_all(fx.p("home/u/.SSH")).unwrap();
+            eitri::fs::create_dir_all(fx.p("home/u/.SSH")).unwrap();
             let mut spec = fx.spec(Target::Macos);
             spec.read.push(fx.p("home/u/.SSH"));
             let rule = if folds {
@@ -2057,7 +2057,9 @@ mod tests {
             relay.push(RelayPort { port: 3130, socket });
         }
         let own_dir = if no_mounts(target) {
-            fs::canonicalize("/tmp").unwrap().join("drgnx-browser")
+            eitri::fs::canonicalize("/tmp")
+                .unwrap()
+                .join("drgnx-browser")
         } else {
             BROWSER_DIR_FULL.into()
         };
@@ -2198,7 +2200,7 @@ mod tests {
                 change(&|b| b.program = "chrome".into()),
                 Rule::NotCanonical,
             );
-            std::os::unix::fs::symlink(fx.p("other/chrome"), fx.p("other/link")).unwrap();
+            eitri::fs::symlink(fx.p("other/chrome"), fx.p("other/link")).unwrap();
             refused(
                 &fx,
                 "program through a link",
@@ -2290,8 +2292,8 @@ mod tests {
         saman::entry(|b| {
             let fx = Fx::new(b);
             base_passes(&fx);
-            std::os::unix::fs::symlink(fx.p("home"), fx.p("hlink")).unwrap();
-            std::os::unix::fs::symlink(fx.p("state"), fx.p("slink")).unwrap();
+            eitri::fs::symlink(fx.p("home"), fx.p("hlink")).unwrap();
+            eitri::fs::symlink(fx.p("state"), fx.p("slink")).unwrap();
             let ok = Context {
                 closed: vec![fx.p("state"), fx.p("rt"), fx.p("rt/not-yet/there")],
                 ..fx.ctx()

@@ -5,7 +5,7 @@ use ratatoskr::idle::{ExeWatch, watch_path, watch_target};
 use ratatoskr::update::swap::{Layout, swap};
 
 fn version(b: &saman::Blocking, layout: &Layout, id: &str) {
-    std::fs::create_dir_all(layout.version(id).join("bin")).unwrap();
+    eitri::fs::create_dir_all(layout.version(id).join("bin")).unwrap();
     eitri::fs::write(
         b,
         layout.version(id).join("bin/ratatoskr"),
@@ -23,7 +23,7 @@ fn a_swap_of_current_is_seen_by_the_watch() {
         version(b, &layout, "v2");
         swap(b, &layout, "v1").unwrap();
         // what the hub resolves its executable to at start
-        let exe = std::fs::canonicalize(layout.stable()).unwrap();
+        let exe = eitri::fs::canonicalize(layout.stable()).unwrap();
         assert!(
             exe.ends_with("versions/v1/bin/ratatoskr"),
             "{}",
@@ -54,7 +54,7 @@ fn the_watch_target_is_the_stable_path_of_the_data_folder() {
         version(b, &layout, "v1");
         swap(b, &layout, "v1").unwrap();
         // what the running hub knows: its resolved executable and its data folder
-        let exe = std::fs::canonicalize(layout.stable()).unwrap();
+        let exe = eitri::fs::canonicalize(layout.stable()).unwrap();
         assert_eq!(watch_target(&exe, &data), layout.stable());
         let dev = d.path().join("target/debug/ratatoskr");
         assert_eq!(watch_target(&dev, &data), dev);
@@ -70,7 +70,7 @@ fn a_binary_outside_the_install_is_watched_at_its_own_path() {
         version(b, &layout, "v1");
         swap(b, &layout, "v1").unwrap();
         let dev = d.path().join("target/debug/ratatoskr");
-        std::fs::create_dir_all(dev.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(dev.parent().unwrap()).unwrap();
         eitri::fs::write(b, &dev, "dev").unwrap();
         assert_eq!(watch_path(&dev, &layout.stable()), dev);
         // and a data folder with no install at all

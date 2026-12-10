@@ -71,8 +71,8 @@ struct Repo {
 impl Repo {
     fn new(b: &saman::Blocking) -> Repo {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap().join("proj");
-        std::fs::create_dir_all(&root).unwrap();
+        let root = eitri::fs::canonicalize(dir.path()).unwrap().join("proj");
+        eitri::fs::create_dir_all(&root).unwrap();
         let r = Repo {
             _dir: dir,
             root,
@@ -117,7 +117,7 @@ impl Repo {
 
     fn write(&self, b: &saman::Blocking, rel: &str, text: &str) {
         let p = self.root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write(b, p, text).unwrap();
     }
 
@@ -948,7 +948,7 @@ async fn project(
     permits: &Arc<Semaphore>,
 ) -> Project {
     let root = home.join("src/p");
-    std::fs::create_dir_all(root.join("core")).unwrap();
+    eitri::fs::create_dir_all(root.join("core")).unwrap();
     git_plain(b, &root, &["init", "-q", "-b", "main"]);
     for (i, word) in ["alpha", "beta", "gamma"].iter().enumerate() {
         eitri::fs::write_async(
@@ -994,7 +994,7 @@ async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
 
 fn machine(b: &saman::Blocking, dir: &Path, load: f64) -> PathBuf {
     let cpu = dir.join("devices/system/cpu");
-    std::fs::create_dir_all(&cpu).unwrap();
+    eitri::fs::create_dir_all(&cpu).unwrap();
     eitri::fs::write(b, cpu.join("online"), "0-3\n").unwrap();
     eitri::fs::write(
         b,
@@ -1195,7 +1195,7 @@ async fn fill(h: &History, caches: &Caches) {
 
 /// A repo store of one file, its vectors in the cache of the test model.
 async fn one_file_store(b: &saman::Blocking, state: &Path, caches: &Caches) -> hrafn::CodeStore {
-    std::fs::create_dir_all(state.join("code")).unwrap();
+    eitri::fs::create_dir_all(state.join("code")).unwrap();
     let s = hrafn::CodeStore::open(b, &state.join("code/s.db")).unwrap();
     let listed = vec![hrafn::Listed {
         path: "x.el".into(),

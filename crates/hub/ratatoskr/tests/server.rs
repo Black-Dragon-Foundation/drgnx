@@ -15,7 +15,7 @@ use {
 };
 
 fn mode(p: &Path) -> u32 {
-    std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+    eitri::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
 }
 
 #[test]
@@ -95,8 +95,8 @@ fn the_path_is_statted_not_proc_self_exe() {
         // `live` is a link to the system's sleep, never a file this process wrote: executing a file just written can fail
         // as busy (ETXTBSY) while another thread forks, and the link has nothing to wait for. The watch statts the path
         // (through the link); the replacement is a file of another inode.
-        std::os::unix::fs::symlink(sleep, &live).unwrap();
-        std::fs::copy(sleep, &other).unwrap();
+        eitri::fs::symlink(sleep, &live).unwrap();
+        eitri::fs::copy(sleep, &other).unwrap();
         // a running process whose image is what `live` points to
         // `spawn` can return before the exec, while /proc/PID/exe still names this test binary: wait for the exec
         let mut cmd = Command::new(&live);
@@ -116,7 +116,7 @@ fn the_path_is_statted_not_proc_self_exe() {
             "/proc/PID/exe follows the running inode, which a rename leaves alone"
         );
         // a missing file has not changed (it is looked at again later)
-        std::fs::remove_file(&live).unwrap();
+        eitri::fs::remove_file(&live).unwrap();
         assert!(!by_path.changed());
         annall::done(child.kill(), "server");
         annall::done(child.wait(), "server");
@@ -172,7 +172,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
             .arg("60")
             .spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)
             .unwrap();
-        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         // private, as a hub makes it (stop refuses a directory open to others)
         paths::private_dir(b, socket.parent().unwrap()).unwrap();
         eitri::fs::write(
@@ -224,7 +224,7 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
         assert_eq!(mode(&socket), 0o600);
         assert_eq!(mode(socket.parent().unwrap()), 0o700);
         // no temporary file of the cap's is left beside it
-        let names: Vec<String> = std::fs::read_dir(socket.parent().unwrap())
+        let names: Vec<String> = eitri::fs::read_dir(socket.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
@@ -239,7 +239,7 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
         assert!(!cap.exists(), "the cap is removed at stop");
         assert!(!socket.exists(), "the socket is removed at stop");
         // the log never holds the cap
-        for e in std::fs::read_dir(root.log_dir()).unwrap() {
+        for e in eitri::fs::read_dir(root.log_dir()).unwrap() {
             let log = eitri::fs::read_to_string(b, e.unwrap().path()).unwrap();
             assert!(!log.contains(&text), "the cap is in the log");
         }
@@ -339,7 +339,7 @@ fn a_stopped_reader_is_dropped_after_16_mib_while_another_keeps_reading() {
             "the hub logs why it dropped the reader",
             FAILED_AFTER.as_secs(),
             || {
-                let log: String = std::fs::read_dir(root.log_dir())
+                let log: String = eitri::fs::read_dir(root.log_dir())
                     .unwrap()
                     .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
                     .collect();
@@ -360,7 +360,7 @@ fn test_clock_emits_on_advance_only() {
         let root = Root::new(b);
         let socket = root.socket();
         let config = root.dir.path().join("h/c");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(&config).unwrap();
         let settings = config.join("settings.toml");
         eitri::fs::write(
             b,
@@ -371,7 +371,7 @@ fn test_clock_emits_on_advance_only() {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut hub = Hub::start_with(b, &root, 1, &["--test-clock"]);
         hub.wait_ready(b, &socket);
         let mut editor = Client::open(&socket);
@@ -434,7 +434,7 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
         let root = Root::new(b);
         let socket = root.socket();
         let config = root.dir.path().join("h/c");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(&config).unwrap();
         let settings = config.join("settings.toml");
         eitri::fs::write(
             b,
@@ -445,7 +445,7 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let mut c = Client::open(&socket);
@@ -541,7 +541,7 @@ fn read_listed(b: &saman::Blocking, mut files: Vec<std::path::PathBuf>) -> Strin
 fn log_text(b: &saman::Blocking, dir: impl AsRef<Path>) -> String {
     read_listed(
         b,
-        std::fs::read_dir(dir)
+        eitri::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect(),
@@ -557,11 +557,11 @@ fn a_listed_log_file_that_is_gone_is_not_there() {
         let (a, b) = (dir.path().join("a.log"), dir.path().join("b.log.tmp"));
         eitri::fs::write(b2, &a, "kept\n").unwrap();
         eitri::fs::write(b2, &b, "renamed away\n").unwrap();
-        let listed: Vec<_> = std::fs::read_dir(dir.path())
+        let listed: Vec<_> = eitri::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
-        std::fs::remove_file(&b).unwrap();
+        eitri::fs::remove_file(&b).unwrap();
         assert_eq!(read_listed(b2, listed), "kept\n");
     })
     .unwrap();
@@ -839,7 +839,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
         );
         // the hold is in place (its SIGUSR1 handler too) once the hub says the thread is still stopping
         let logs = |root: &Root| -> String {
-            std::fs::read_dir(root.log_dir())
+            eitri::fs::read_dir(root.log_dir())
                 .unwrap()
                 .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
                 .collect()
@@ -984,7 +984,7 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
 /// The image PID runs: `/proc/PID/exe` on Linux; macOS has no `/proc`, so `proc_pidpath`.
 #[cfg(target_os = "linux")]
 fn image_of(pid: u32) -> std::path::PathBuf {
-    std::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
+    eitri::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
 }
 
 #[cfg(target_os = "macos")]
@@ -1026,7 +1026,7 @@ fn a_child_is_its_image_once_the_exec_handshake_ends() {
             .unwrap()
         })
         .collect();
-    let early: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
+    let early: usize = threads.into_iter().map(|t| saman::join(t).unwrap()).sum();
     assert_eq!(
         early, 0,
         "children still the test binary after the exec handshake"

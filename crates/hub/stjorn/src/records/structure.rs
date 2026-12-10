@@ -583,10 +583,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("org");
         let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write_async(&p, text).await.unwrap();
         let config = dir.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(&config).unwrap();
         let at = dir.path().to_path_buf();
         let (_store, runtime, db) = crate::clock::blocking(move |b| {
             let (store, runtime) = vitni::runtime_db::open(b, &at).unwrap();
@@ -688,7 +688,7 @@ mod tests {
     fn render_of_an_unchanged_graph_is_the_file() {
         saman::block_on_current(async move {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../saga/tests/fixtures");
-            let mut names: Vec<String> = std::fs::read_dir(&dir)
+            let mut names: Vec<String> = eitri::fs::read_dir(&dir)
                 .unwrap()
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                 // a `.rs` file there is a fixture's generator (`runners_like.rs`), no corpus text

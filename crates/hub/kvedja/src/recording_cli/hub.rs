@@ -131,7 +131,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         return fail("start", format!("{} already exists", run.display()));
     }
     let root = root.clone().unwrap_or_else(|| default_root(env, name));
-    let held = std::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some());
+    let held = eitri::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some());
     if held {
         return fail(
             "start",
@@ -142,7 +142,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         Ok(e) => e,
         Err(e) => return fail("start", e),
     };
-    if let Err(e) = std::fs::create_dir_all(&run)
+    if let Err(e) = eitri::fs::create_dir_all(&run)
         .map_err(|e| e.to_string())
         .and_then(|()| {
             eitri::fs::write(b, run.join("root.txt"), format!("{}\n", root.display()))

@@ -584,7 +584,8 @@ fn golden(b: &saman::Blocking, name: &str, events: Vec<Event>, width: u32) {
                 old.crossings
             );
         }
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("the golden directory");
+        eitri::fs::create_dir_all(b, path.parent().expect("a directory"))
+            .expect("the golden directory");
         eitri::replace_file(b, &path, text.as_bytes()).expect("the golden is written");
         return;
     }

@@ -2251,7 +2251,7 @@ impl Hub {
         let path = hrafn::CodeStore::path_of(state, id);
         let bytes: u64 = super::manage::store_files(state, id)
             .iter()
-            .filter_map(|f| std::fs::metadata(f).ok())
+            .filter_map(|f| eitri::fs::metadata(f).ok())
             .map(|m| m.len())
             .sum();
         let p2 = path.clone();
@@ -2517,9 +2517,10 @@ async fn symbol_at(
     let path = Path::new(a.root.as_str()).join(rel);
     let set = set.clone();
     let name = crate::clock::blocking(move |b| {
-        let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
+        let small =
+            eitri::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
-            std::fs::read(&path).ok()?
+            eitri::fs::read(&path).ok()?
         } else {
             return None;
         };

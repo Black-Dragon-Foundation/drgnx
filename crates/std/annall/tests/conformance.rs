@@ -4,7 +4,7 @@
 
 fn log_text() -> String {
     let path = stig::state().join("log").join(annall::LOG_FILE);
-    String::from_utf8(std::fs::read(&path).unwrap_or_default()).unwrap()
+    String::from_utf8(eitri::fs::read(&path).unwrap_or_default()).unwrap()
 }
 
 #[test]

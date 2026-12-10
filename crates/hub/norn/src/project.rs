@@ -153,7 +153,7 @@ pub fn repo_of(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<String>>
     else {
         return Ok(None);
     };
-    let p = std::fs::canonicalize(common.trim())
+    let p = eitri::fs::canonicalize(common.trim())
         .map_err(|e| villa::Error::internal(format!("the git dir {}: {e}", common.trim())))?;
     Ok(Some(p.to_string_lossy().into_owned()))
 }
@@ -232,7 +232,7 @@ fn first_line(text: &str) -> Option<&str> {
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
-        .and_then(|h| std::fs::canonicalize(h).ok())
+        .and_then(|h| eitri::fs::canonicalize(h).ok())
 }
 
 /// A new project id: `p` and 12 hex digits, random, not in TAKEN (which then holds it).
@@ -289,20 +289,20 @@ pub fn observe(b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
 /// [`observe`] with GIT for the trusted git.
 fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::Result<Observed> {
     let folder =
-        || Observed::Folder(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        || Observed::Folder(eitri::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
     let Some(top) = git(dir, &["rev-parse", "--show-toplevel"])? else {
         return Ok(folder());
     };
     let Some(top) = first_line(&top) else {
         return Ok(folder());
     };
-    let top = std::fs::canonicalize(top)
+    let top = eitri::fs::canonicalize(top)
         .map_err(|e| villa::Error::io(format!("git's top-level {top}: {e}")).with_source(e))?;
     let common = git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?
-    .and_then(|out| first_line(&out).and_then(|l| std::fs::canonicalize(l).ok()));
+    .and_then(|out| first_line(&out).and_then(|l| eitri::fs::canonicalize(l).ok()));
     let key = common
         .as_deref()
         .unwrap_or(top.as_path())
@@ -315,7 +315,7 @@ fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::R
         .filter(|c| c.file_name() == Some(OsStr::new(".git")))
         .and_then(Path::parent)
         .filter(|main| {
-            std::fs::read_dir(main).is_ok_and(|d| d.flatten().any(|e| e.file_name() != ".git"))
+            eitri::fs::read_dir(main).is_ok_and(|d| d.flatten().any(|e| e.file_name() != ".git"))
         })
         .map_or_else(|| top.clone(), Path::to_path_buf);
     let slug = root
@@ -774,7 +774,7 @@ impl Door {
             .run("project-observe", move |b| {
                 door.observe_here(b, &at).map_err(|e| {
                     // the folder as git could not read it: its real path, so a known place still matches
-                    (e, std::fs::canonicalize(&at).unwrap_or(at))
+                    (e, eitri::fs::canonicalize(&at).unwrap_or(at))
                 })
             })
             .await
@@ -1123,7 +1123,7 @@ pub(crate) mod tests {
     /// A repository NAME under BASE with one commit at DATE.
     pub(crate) fn repo(b: &saman::Blocking, base: &Path, name: &str, date: Option<i64>) -> PathBuf {
         let dir = base.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         sh(b, &dir, &["init", "-q"], None);
         eitri::fs::write(b, dir.join("f"), name).unwrap();
         if let Some(d) = date {
@@ -1275,7 +1275,7 @@ pub(crate) mod tests {
             assert_eq!(a.look.key, b.look.key);
             assert_eq!(a.look.roots, b.look.roots);
             assert_eq!(b.slug, "main-repo");
-            std::fs::create_dir(wt.join("sub")).unwrap();
+            eitri::fs::create_dir(wt.join("sub")).unwrap();
             assert_eq!(repo_of_ref(b2, &wt.join("sub")).look.key, a.look.key);
             let (_d, _p, mut conn) = testkit::db();
             let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
@@ -1530,7 +1530,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
             let plain = base.path().join("plain");
-            std::fs::create_dir(&plain).unwrap();
+            eitri::fs::create_dir(&plain).unwrap();
             let (a_id, plain_id) = {
                 let door = Door::new(spawn(work.clone()).await);
                 let a = door.identify(&dir).await.unwrap();

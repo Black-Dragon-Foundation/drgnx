@@ -15,7 +15,7 @@ const KEY: &str = env!("CARGO_BIN_EXE_drgnx-key");
 fn helper(reply: &'static [u8]) -> (tempfile::TempDir, PathBuf, std::thread::JoinHandle<String>) {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("helper.sock");
-    let listener = UnixListener::bind(&sock).unwrap();
+    let listener = eitri::socket::listen_unix(&sock).unwrap();
     let served = saman::spawn_thread("key-helper", move |_b| {
         let (mut s, _) = listener.accept().unwrap();
         let mut line = String::new();
@@ -48,7 +48,7 @@ fn get_prints_the_key_and_nothing_else() {
         let out = run_key(b, &sock, &["get", "TOKEN"], &[]);
         assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
         assert_eq!(out.stdout, b"abc");
-        assert_eq!(served.join().unwrap(), "get TOKEN\n");
+        assert_eq!(saman::join(served).unwrap(), "get TOKEN\n");
     })
     .unwrap();
 }
@@ -141,7 +141,7 @@ fn exec_gives_the_key_to_the_command_and_keeps_the_rest_of_its_environment() {
         );
         assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "abc|kept");
-        assert_eq!(served.join().unwrap(), "get TOKEN\n");
+        assert_eq!(saman::join(served).unwrap(), "get TOKEN\n");
     })
     .unwrap();
 }

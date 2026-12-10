@@ -431,7 +431,7 @@ fn job_dir() -> JobDir {
         d.path().join("target"),
     );
     for p in [&dir, &source, &target] {
-        std::fs::create_dir_all(p).unwrap();
+        eitri::fs::create_dir_all(p).unwrap();
     }
     JobDir {
         dir,
@@ -568,7 +568,7 @@ fn spec(id: &str, j: &JobDir, argv: Vec<String>) -> JobExec {
 /// Starts SPEC as its unit running `sleipnir job-exec`.
 /// A file's modification time.
 fn mtime(p: &Path) -> std::time::SystemTime {
-    std::fs::metadata(p).unwrap().modified().unwrap()
+    eitri::fs::metadata(p).unwrap().modified().unwrap()
 }
 
 fn start_job(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir) {
@@ -960,7 +960,7 @@ fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
             .tempdir_in("/var/tmp")
             .unwrap();
         let tmp = disk.path().join("tmp");
-        std::fs::create_dir_all(&tmp).unwrap();
+        eitri::fs::create_dir_all(&tmp).unwrap();
         let s = spec(
             "t1",
             &j,
@@ -982,7 +982,7 @@ fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
         let r = result_of(&j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         assert_eq!(
-            std::fs::metadata(tmp.join("fill")).unwrap().len(),
+            eitri::fs::metadata(tmp.join("fill")).unwrap().len(),
             512 << 20
         );
         skuld::wait_until("the container gone", 120, || gone(b, "sltest-run-t1"));
@@ -999,7 +999,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     saman::entry(|b| {
     let j = job_dir();
     slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
-    std::fs::create_dir_all(j.source.join("packages/app")).unwrap();
+    eitri::fs::create_dir_all(j.source.join("packages/app")).unwrap();
     eitri::replace_file(b,
         std::path::Path::new(&j.source.join("packages/app/package.json")),
         "{}\n".as_bytes(),
@@ -1024,11 +1024,11 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         "packages/app/node_modules/@f/util",
     ] {
         assert!(
-            std::fs::symlink_metadata(first.upper.join(f)).is_ok(),
+            eitri::fs::symlink_metadata(first.upper.join(f)).is_ok(),
             "{f} is in the layer"
         );
         assert!(
-            std::fs::symlink_metadata(j.source.join(f)).is_err(),
+            eitri::fs::symlink_metadata(j.source.join(f)).is_err(),
             "{f} never reaches the source"
         );
     }
@@ -1040,7 +1040,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         target: j.target.clone(),
         _d: tempfile::tempdir().unwrap(),
     };
-    std::fs::create_dir_all(&k.dir).unwrap();
+    eitri::fs::create_dir_all(&k.dir).unwrap();
     let second = sleipnir::linux::overlay::make(b, &k.dir, "tree").unwrap();
     let s = spec(
         "w2",
@@ -1157,7 +1157,7 @@ fn fleet_a_crashing_child_dumps_no_core_and_ends_at_once() {
             "{r:?}"
         );
         assert!(r.wall_s < 60.0, "{r:?}");
-        let cores: Vec<_> = std::fs::read_dir(&j.target)
+        let cores: Vec<_> = eitri::fs::read_dir(&j.target)
             .unwrap()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with("core"))
@@ -1446,7 +1446,7 @@ fn a_keyed_job_refuses_without_swap_max_0() {
         let r = result_of(&j);
         assert_eq!(r.verdict, forseti::Verdict::Infra("setup".into()), "{r:?}");
         assert!(!ran.exists(), "the keyed command ran where it could swap");
-        std::fs::remove_file(j.dir.join("result.json")).unwrap();
+        eitri::fs::remove_file(j.dir.join("result.json")).unwrap();
         start_job(b, "sltest-k1-1", &s, &j);
         let r = result_of(&j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");

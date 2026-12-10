@@ -316,12 +316,12 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
         let job = saman::spawn("control-test", async move {
             h.read(move |_| {
                 saman::delivered(held.send(()), "test: the request started");
-                released.recv().expect("the test releases the request");
+                saman::recv(&released).expect("the test releases the request");
                 Ok(())
             })
             .await
         });
-        saman::spawn_blocking("control-test", move |_b| holding.recv().unwrap())
+        saman::spawn_blocking("control-test", move |_b| saman::recv(&holding).unwrap())
             .await
             .unwrap();
         let now = beat.now();
@@ -382,7 +382,7 @@ fn a_notifier_sends_to_the_socket_it_is_given() {
 fn running(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
     let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
     // the socket's folder must be private
-    std::fs::set_permissions(
+    eitri::fs::set_permissions(
         dir.path(),
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
     )
@@ -401,7 +401,7 @@ fn running(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, Arc<S
 fn the_control_thread_keeps_pinging_through_a_slow_commit() {
     saman::entry(|b| {
         let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
-        std::fs::set_permissions(
+        eitri::fs::set_permissions(
             dir.path(),
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
@@ -466,7 +466,7 @@ fn a_stall_writes_the_stall_record_with_the_beats() {
 fn a_silent_client_does_not_hold_the_control_thread() {
     saman::entry(|b2| {
         let (_dir, ctl, _stop) = running(b2);
-        let silent = UnixStream::connect(&ctl).unwrap();
+        let silent = eitri::socket::connect_unix(&ctl).unwrap();
         let pong = client::ask(b2, &ctl, "ping", Duration::from_secs(10)).unwrap();
         assert_eq!(pong["pong"], true, "{pong}");
         assert_eq!(pong["pid"], std::process::id());

@@ -53,7 +53,7 @@ impl Runs for OneRun {
 fn pin_hub() {
     let hub = skuld::workspace_bin("ratatoskr", None, None);
     assert!(hub.is_file(), "{} is not built", hub.display());
-    stofn::exe::pin_exe_for_test(std::fs::canonicalize(&hub).unwrap());
+    stofn::exe::pin_exe_for_test(eitri::fs::canonicalize(&hub).unwrap());
 }
 
 /// A tools folder as Debug: Install Adapter makes it: `venv/` with debugpy, `js-debug/`. The venv is a real one
@@ -86,8 +86,8 @@ fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
     );
     let t = at.join("tools");
     let site = t.join(format!("venv/lib/{ver}/site-packages"));
-    std::fs::create_dir_all(t.join("venv/bin")).unwrap();
-    std::fs::create_dir_all(&site).unwrap();
+    eitri::fs::create_dir_all(t.join("venv/bin")).unwrap();
+    eitri::fs::create_dir_all(&site).unwrap();
     eitri::fs::write(
         b,
         t.join("venv/pyvenv.cfg"),
@@ -97,7 +97,7 @@ fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
         ),
     )
     .unwrap();
-    std::os::unix::fs::symlink(exe, t.join("venv/bin/python3")).unwrap();
+    eitri::fs::symlink(exe, t.join("venv/bin/python3")).unwrap();
     // copied, not linked: the fork's sandbox binds the venv, and a link out of it (to a venv elsewhere) dangles there
     let copied = crate::proc::Command::new("cp")
         .args(["-r", pkg])
@@ -108,7 +108,7 @@ fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
     let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
         .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
     let release = Path::new(&js).parent().unwrap().parent().unwrap();
-    std::os::unix::fs::symlink(release, t.join("js-debug")).unwrap();
+    eitri::fs::symlink(release, t.join("js-debug")).unwrap();
     t
 }
 
@@ -163,8 +163,8 @@ async fn fixture_at(
     let base = d.path().canonicalize().unwrap();
     let home = base.as_path().join("home");
     let root = base.as_path().join("proj");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(&home).unwrap();
+    eitri::fs::create_dir_all(&root).unwrap();
     eitri::fs::write_async(
         root.join(file),
         text.replace("@ROOT@", &root.display().to_string()),
@@ -367,7 +367,7 @@ fn a_python_fork_replays_its_run_sealed() {
         assert_eq!(local(&v, "has_env"), "True");
         assert!(!f.root.join("escaped.txt").exists());
         let tree = PathBuf::from(v["tree"].as_str().unwrap());
-        assert_eq!(std::fs::read(tree.join(".env")).unwrap(), b"");
+        assert_eq!(eitri::fs::read(tree.join(".env")).unwrap(), b"");
         assert!(
             !saman::lock(&f.events.0)
                 .iter()
@@ -679,8 +679,8 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         let slots = f._dir.path().join("runs/debug-forks/slots/b1");
         // slot 1: the project as it is; the probe's values, the program's exit
         let one = slots.join("s1");
-        std::fs::create_dir_all(&one).unwrap();
-        std::fs::copy(f.root.join("stock.py"), one.join("stock.py")).unwrap();
+        eitri::fs::create_dir_all(&one).unwrap();
+        eitri::fs::copy(f.root.join("stock.py"), one.join("stock.py")).unwrap();
         let end = f
             .forks
             .run_in(
@@ -702,7 +702,7 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         assert!(!end.timed_out && end.exception_at.is_none(), "{end:?}");
         // slot 2: a version that raises (one caught on line 2 first): the watched raise is found
         let two = slots.join("s2");
-        std::fs::create_dir_all(&two).unwrap();
+        eitri::fs::create_dir_all(&two).unwrap();
         eitri::fs::write_async(
         two.join("stock.py"),
         "def f():\n    raise ValueError('x')\ntry:\n    f()\nexcept ValueError:\n    pass\nraise KeyError('y')\n",
@@ -725,7 +725,7 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         assert_eq!(end.exception_at, Some(("stock.py".into(), 7)), "{end:?}");
         // slot 3: a program that never ends: the time box
         let three = slots.join("s3");
-        std::fs::create_dir_all(&three).unwrap();
+        eitri::fs::create_dir_all(&three).unwrap();
         eitri::fs::write_async(
             three.join("stock.py"),
             "import time\nwhile True:\n    time.sleep(0.1)\n",
@@ -807,8 +807,8 @@ fn a_recorded_python_run_is_forked_end_to_end() {
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let home = d.path().join("home");
         let root = d.path().join("proj");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all(&home).unwrap();
+        eitri::fs::create_dir_all(&root).unwrap();
         let text = PY.replace("@ROOT@", &root.display().to_string());
         let file = root.join("stock.py");
         eitri::fs::write_async(&file, &text).await.unwrap();

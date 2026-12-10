@@ -232,7 +232,7 @@ mod os {
     use std::os::unix::fs::MetadataExt;
 
     pub fn pids() -> Vec<i32> {
-        fs::read_dir("/proc")
+        eitri::fs::read_dir("/proc")
             .map(|rd| {
                 rd.flatten()
                     .filter_map(|e| e.file_name().to_str()?.parse().ok())
@@ -266,14 +266,14 @@ mod os {
         Some(Proc {
             pid,
             sid: rest.get(3)?.parse().ok()?,
-            uid: fs::metadata(&dir).ok()?.uid(),
+            uid: eitri::fs::metadata(&dir).ok()?.uid(),
             start: rest.get(19)?.parse().ok()?,
             bytes: resident * page,
         })
     }
 
     pub fn environ(pid: i32) -> Vec<String> {
-        fs::read(format!("/proc/{pid}/environ"))
+        eitri::fs::read(format!("/proc/{pid}/environ"))
             .map(|b| {
                 b.split(|c| *c == 0)
                     .filter(|s| !s.is_empty())

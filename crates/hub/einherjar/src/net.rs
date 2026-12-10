@@ -262,7 +262,7 @@ pub async fn start_browser_with(
     let cdp = dir.join(runstav::paths::SESSION_CDP_SOCKET);
     let listener = stofn::socket::bind_socket_async(&cdp).await?;
     let at = cdp.clone();
-    let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&at))
+    let m = crate::clock::blocking(move |_b| eitri::fs::symlink_metadata(&at))
         .await
         .map_err(io::Error::other)??;
     b.hub.set_nonblocking(true)?;
@@ -371,7 +371,7 @@ impl SessionNet {
         let provider = bind_provider(dir, allow, pinned, tx).await?;
         let socket = dir.join(runstav::paths::SESSION_PROXY_SOCKET);
         let at = socket.clone();
-        let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&at))
+        let m = crate::clock::blocking(move |_b| eitri::fs::symlink_metadata(&at))
             .await
             .map_err(io::Error::other)??;
         let mut tasks = JoinSet::new();
@@ -457,8 +457,8 @@ impl Drop for SessionNet {
 /// same path. Blocking: a blocking thread's.
 pub(crate) fn remove_ours(files: &[(PathBuf, (u64, u64))]) {
     for (p, bound) in files {
-        if std::fs::symlink_metadata(p).is_ok_and(|m| (m.dev(), m.ino()) == *bound) {
-            annall::done(std::fs::remove_file(p), "std::fs::remove_file");
+        if eitri::fs::symlink_metadata(p).is_ok_and(|m| (m.dev(), m.ino()) == *bound) {
+            annall::done(eitri::fs::remove_file(p), "std::fs::remove_file");
         }
     }
 }
@@ -520,7 +520,7 @@ impl SecretsBus {
         const READY_FD: i32 = 3;
         let socket = dir.join(runstav::paths::SESSION_SECRETS_SOCKET);
         let stale = socket.clone();
-        crate::clock::blocking(move |_b| match std::fs::remove_file(&stale) {
+        crate::clock::blocking(move |_b| match eitri::fs::remove_file(&stale) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         })
@@ -586,7 +586,7 @@ impl SecretsBus {
             )));
         }
         let made = socket.clone();
-        let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&made))
+        let m = crate::clock::blocking(move |_b| eitri::fs::symlink_metadata(&made))
             .await
             .map_err(|e| io::Error::other(e.to_string()))??;
         Ok(SecretsBus {
@@ -674,7 +674,7 @@ pub fn session_bus(vars: impl Fn(&str) -> Option<String>) -> io::Result<String> 
     }
     let run = vars(stig::Xdg::Runtime.var()).filter(|r| !r.is_empty());
     match run.map(|r| PathBuf::from(r).join("bus")) {
-        Some(bus) if std::fs::symlink_metadata(&bus).is_ok() => {
+        Some(bus) if eitri::fs::symlink_metadata(&bus).is_ok() => {
             Ok(format!("unix:path={}", bus.display()))
         }
         _ => Err(io::Error::other(

@@ -123,7 +123,7 @@ pub fn fetch(
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
             ));
             if let Some(dir) = part.parent() {
-                std::fs::create_dir_all(dir)
+                eitri::fs::create_dir_all(dir)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
             }
             remove(&part);
@@ -236,7 +236,7 @@ fn lists_of(b: &saman::Blocking, src: &Path, pins: &[String]) -> villa::Result<S
     let mut found: Vec<(String, PathBuf)> = vec![];
     let mut stack: Vec<(String, PathBuf)> = vec![(String::new(), src.to_path_buf())];
     while let Some((rel, dir)) = stack.pop() {
-        let rd = std::fs::read_dir(&dir)
+        let rd = eitri::fs::read_dir(&dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
         for e in rd {
             let e = e.map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
@@ -270,7 +270,7 @@ fn lists_of(b: &saman::Blocking, src: &Path, pins: &[String]) -> villa::Result<S
 
 /// A part that was not kept is removed; one that is already gone is no failure.
 fn remove(p: &Path) {
-    match std::fs::remove_file(p) {
+    match eitri::fs::remove_file(p) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => annall::eline!("sleipnir files: {}: {e}", p.display()),
@@ -419,7 +419,7 @@ mod tests {
                 ]
             );
             assert_eq!(
-                std::fs::read(t.path().join("tool-1.2.tar.gz")).unwrap(),
+                eitri::fs::read(t.path().join("tool-1.2.tar.gz")).unwrap(),
                 body
             );
         })
@@ -441,12 +441,12 @@ mod tests {
                 [("model/1_Pooling/config.json".to_string(), body.len() as u64)]
             );
             assert_eq!(
-                std::fs::read(t.path().join("model/1_Pooling/config.json")).unwrap(),
+                eitri::fs::read(t.path().join("model/1_Pooling/config.json")).unwrap(),
                 body
             );
             for bad in ["../x", "/x", "a//b", ".hidden/x", "a/.b"] {
                 let out = t.path().join("out");
-                std::fs::create_dir_all(&out).unwrap();
+                eitri::fs::create_dir_all(&out).unwrap();
                 let list = format!("{URL} {} {bad}\n", sha(body));
                 let before = fake.asked.get();
                 assert!(
@@ -482,7 +482,7 @@ mod tests {
                 r.unwrap_err().to_string().contains("bad.tgz"),
                 "the file is named"
             );
-            assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 0);
+            assert_eq!(eitri::fs::read_dir(t.path()).unwrap().count(), 0);
         })
         .unwrap();
     }
@@ -583,7 +583,7 @@ mod tests {
         let r = fetch(b2, &list, t.path(), &["dl.example.test:80".to_string()], &get)
             .unwrap_or_else(|e| panic!("{e}; the proxy saw {:?}", saman::lock(&seen)));
         assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
-        assert_eq!(std::fs::read(t.path().join("tool.bin")).unwrap(), body);
+        assert_eq!(eitri::fs::read(t.path().join("tool.bin")).unwrap(), body);
         assert_eq!(
             *saman::lock(&seen),
             ["CONNECT dl.example.test:80", "CONNECT cdn.example.test:80"]
@@ -632,8 +632,8 @@ mod tests {
             });
             let t = tempfile::tempdir().unwrap();
             let (src, out) = (t.path().join("src"), t.path().join("out"));
-            std::fs::create_dir_all(src.join("lists")).unwrap();
-            std::fs::create_dir_all(&out).unwrap();
+            eitri::fs::create_dir_all(src.join("lists")).unwrap();
+            eitri::fs::create_dir_all(&out).unwrap();
             let line = format!(
                 "http://dl.example.test:{port}/tool.bin {} tool.bin\n",
                 sha(body)
@@ -664,7 +664,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
-            assert_eq!(std::fs::read(out.join("tool.bin")).unwrap(), body);
+            assert_eq!(eitri::fs::read(out.join("tool.bin")).unwrap(), body);
             let said = eitri::read_string(b, &reached, 1 << 20).unwrap();
             assert!(said.contains("dl.example.test"), "reached: {said:?}");
             // a list that names a host the entry does not list is refused before any download
@@ -675,7 +675,7 @@ mod tests {
             )
             .unwrap();
             let out2 = t.path().join("out2");
-            std::fs::create_dir_all(&out2).unwrap();
+            eitri::fs::create_dir_all(&out2).unwrap();
             let e = run_job(
                 b,
                 &Job {
@@ -691,7 +691,7 @@ mod tests {
             .unwrap_err();
             assert!(e.to_string().contains("other.example.test"), "{e}");
             assert_eq!(
-                std::fs::read_dir(&out2).unwrap().count(),
+                eitri::fs::read_dir(&out2).unwrap().count(),
                 0,
                 "nothing was downloaded"
             );

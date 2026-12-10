@@ -886,7 +886,7 @@ mod link {
             })
             .await;
             a.cut().await;
-            let held = std::fs::metadata(&path).map_or(0, |m| m.len());
+            let held = eitri::fs::metadata(&path).map_or(0, |m| m.len());
             let mut again = Link::open(b, r1, &root, prefix, hub, route);
             let listed = again.hello(hub).await;
             assert_eq!(listed.len(), 1, "{listed:?}");
@@ -897,7 +897,7 @@ mod link {
             });
             // the job parks after `started`: release it once the hub's copy shows it
             again.next("the log to show `started`", |e| match e {
-                LinkEvent::Logged { .. } => std::fs::read(&path)
+                LinkEvent::Logged { .. } => eitri::fs::read(&path)
                     .ok()
                     .filter(|l| l.ends_with(b"started\n"))
                     .map(|_| ()),
@@ -917,7 +917,7 @@ mod link {
                 .await;
             assert_eq!(result["verdict"], "Pass", "{result}");
             let theirs = sh_bytes(b, r1, &format!("cat {root}/jobs/j1.1/log"));
-            let ours = std::fs::read(&path).unwrap();
+            let ours = eitri::fs::read(&path).unwrap();
             assert!(theirs.len() > 3_500_000, "{}", theirs.len());
             assert!(
                 ours == theirs,
@@ -944,7 +944,7 @@ mod watchdog {
         let base = std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
             .expect("a fleet up with --cloud: fleet.sh test passes the mock's endpoint");
         let addr = base.trim_start_matches("http://").trim_end_matches('/');
-        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        let mut s = eitri::socket::connect_tcp(addr).unwrap();
         let req = format!(
             "POST /__mock/{name} HTTP/1.1\r\nHost: mock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
@@ -1022,7 +1022,7 @@ mod watchdog {
                 "the job running on r1",
                 |q, _| {
                     let on_r1 = q.row_on_owner("xspot")?.machine.as_deref() == Some("r1");
-                    let started = std::fs::read(&log).is_ok_and(|l| l.ends_with(b"started\n"));
+                    let started = eitri::fs::read(&log).is_ok_and(|l| l.ends_with(b"started\n"));
                     (on_r1 && started).then_some(())
                 },
             )

@@ -296,9 +296,9 @@ impl Sup {
             .prefix("glp-trace-")
             .tempdir_in("/tmp")
             .unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(dir.path()).unwrap();
         let sock = root.join("trace.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = eitri::socket::listen_unix(&sock).unwrap();
         Sup {
             dir,
             root,
@@ -309,7 +309,7 @@ impl Sup {
 
     pub fn file(&self, b: &saman::Blocking, rel: &str, text: &str) -> PathBuf {
         let p = self.root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::replace_file(b, &p, text.as_bytes()).unwrap();
         p
     }

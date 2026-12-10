@@ -275,7 +275,7 @@ impl Store {
         bus: Bus,
         synchronous_full: bool,
     ) -> villa::Result<Store> {
-        std::fs::create_dir_all(root)?;
+        eitri::fs::create_dir_all(root)?;
         let conn = urdr::open_store(
             b,
             &StoreSpec {
@@ -1078,7 +1078,7 @@ impl Store {
             let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
                 continue;
             };
-            let len = std::fs::metadata(&path)?.len();
+            let len = eitri::fs::metadata(&path)?.len();
             let mut records = Segment::reader(b, dir, &name.to_string_lossy(), 0);
             for item in records.by_ref() {
                 if let (_, Record::Event(ev)) = item? {

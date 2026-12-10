@@ -59,7 +59,7 @@ fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 
 /// A repository at `dir` with one commit; returns the commit.
 fn repo(b: &saman::Blocking, dir: &Path) -> String {
-    fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(dir).unwrap();
     user_git(b, dir, &["init", "-q"]);
     eitri::replace_file(b, std::path::Path::new(&dir.join("a")), "a\n".as_bytes()).unwrap();
     user_git(b, dir, &["add", "-A"]);
@@ -68,7 +68,7 @@ fn repo(b: &saman::Blocking, dir: &Path) -> String {
 }
 
 fn marker_script(b: &saman::Blocking, at: &Path, marker: &Path, name: &str) {
-    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(at.parent().unwrap()).unwrap();
     hlaup::write(
         b,
         at,
@@ -223,14 +223,16 @@ fn serve_one(b: &saman::Blocking, mut s: TcpStream, root: &Path, auth: &str, hit
 
 /// Every regular file under `dir` (never following a link) that holds one of `needles`.
 fn files_holding(dir: &Path, needles: &[&[u8]], found: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
             files_holding(&e.path(), needles, found);
         } else if ft.is_file()
             && e.metadata().is_ok_and(|m| m.len() <= 64 << 20)
-            && let Ok(bytes) = fs::read(e.path())
+            && let Ok(bytes) = eitri::fs::read(e.path())
             && needles
                 .iter()
                 .any(|n| bytes.windows(n.len()).any(|w| w == *n))
@@ -293,7 +295,7 @@ fn origin_fetch_with_a_token_leaves_no_file() {
             files_holding(d, &needles, &mut found);
         }
         // the folder may never have been made
-        drop(fs::remove_dir_all(&root));
+        drop(eitri::fs::remove_dir_all(&root));
         assert!(found.is_empty(), "the token is in {found:?}");
     })
     .unwrap();
@@ -402,11 +404,11 @@ exec sh -c "$last"
 /// The processes whose command line holds NEEDLE.
 fn processes_naming(needle: &str) -> Vec<u32> {
     let mut found = vec![];
-    for e in fs::read_dir("/proc").unwrap().flatten() {
+    for e in eitri::fs::read_dir("/proc").unwrap().flatten() {
         let Some(pid) = e.file_name().to_str().and_then(|p| p.parse::<u32>().ok()) else {
             continue;
         };
-        if fs::read(e.path().join("cmdline"))
+        if eitri::fs::read(e.path().join("cmdline"))
             .is_ok_and(|c| c.windows(needle.len()).any(|w| w == needle.as_bytes()))
         {
             found.push(pid);
@@ -458,8 +460,8 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         let public =
             eitri::read_string(b, std::path::Path::new(&w.join("k.pub")), eitri::SMALL_FILE)
                 .unwrap();
-        fs::remove_file(w.join("k")).unwrap();
-        fs::remove_file(w.join("k.pub")).unwrap();
+        eitri::fs::remove_file(w.join("k")).unwrap();
+        eitri::fs::remove_file(w.join("k.pub")).unwrap();
         let blob = public.split_whitespace().nth(1).unwrap().to_string();
         // the key's base64 body, line by line: none may be in any file
         let body: Vec<String> = private
@@ -469,7 +471,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
             .collect();
         assert!(!body.is_empty());
         let bin = w.join("bin");
-        fs::create_dir_all(&bin).unwrap();
+        eitri::fs::create_dir_all(&bin).unwrap();
         hlaup::write(b, &bin.join("ssh"), fake_ssh(w)).unwrap();
         let path = format!(
             "{}:{}",
@@ -480,9 +482,9 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         let url = format!("ssh://origin.invalid{}", w.join("origin.git").display());
         let fetch = |key: &str, fail: bool| {
             // left from the last fetch, or not there
-            drop(fs::remove_file(w.join("ssh.ready")));
-            drop(fs::remove_file(w.join("go")));
-            drop(fs::remove_file(w.join("fail")));
+            drop(eitri::fs::remove_file(w.join("ssh.ready")));
+            drop(eitri::fs::remove_file(w.join("go")));
+            drop(eitri::fs::remove_file(w.join("fail")));
             if fail {
                 eitri::replace_file(b, std::path::Path::new(&w.join("fail")), "1\n".as_bytes())
                     .unwrap();
@@ -592,7 +594,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         let mut found = vec![];
         scan(&mut found);
         // the folder may never have been made
-        drop(fs::remove_dir_all(&root));
+        drop(eitri::fs::remove_dir_all(&root));
         assert!(
             found.is_empty(),
             "the deploy key is in {found:?} after the fetches"
@@ -692,7 +694,7 @@ mod guard {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("runner");
             let outside = t.path().join("outside");
-            fs::create_dir_all(outside.join("public/x")).unwrap();
+            eitri::fs::create_dir_all(outside.join("public/x")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&outside.join("sentinel")),
@@ -705,23 +707,23 @@ mod guard {
                 "keep\n".as_bytes(),
             )
             .unwrap();
-            let before = fs::read_dir(&outside).unwrap().count();
+            let before = eitri::fs::read_dir(&outside).unwrap().count();
 
             // what a job could write into its cache mount: links out of it
             let a = root.join("cache/p/public/a");
-            fs::create_dir_all(a.join("sub")).unwrap();
+            eitri::fs::create_dir_all(a.join("sub")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&a.join("sub/f")),
                 "cached\n".as_bytes(),
             )
             .unwrap();
-            std::os::unix::fs::symlink(&outside, a.join("dir-link")).unwrap();
-            std::os::unix::fs::symlink(outside.join("sentinel"), a.join("sub/file-link")).unwrap();
+            eitri::fs::symlink(&outside, a.join("dir-link")).unwrap();
+            eitri::fs::symlink(outside.join("sentinel"), a.join("sub/file-link")).unwrap();
             // links where the runner's own folders belong
-            fs::create_dir_all(root.join("cache/p/private")).unwrap();
-            std::os::unix::fs::symlink(&outside, root.join("cache/p/private/b")).unwrap();
-            std::os::unix::fs::symlink(&outside, root.join("cache/q")).unwrap();
+            eitri::fs::create_dir_all(root.join("cache/p/private")).unwrap();
+            eitri::fs::symlink(&outside, root.join("cache/p/private/b")).unwrap();
+            eitri::fs::symlink(&outside, root.join("cache/q")).unwrap();
 
             let mut reg = Register::open(b, &root).unwrap();
             // the cache, and a stale record whose path now runs through a planted link
@@ -763,7 +765,7 @@ mod guard {
                 .unwrap(),
                 "keep\n"
             );
-            assert_eq!(fs::read_dir(&outside).unwrap().count(), before);
+            assert_eq!(eitri::fs::read_dir(&outside).unwrap().count(), before);
         })
         .unwrap();
     }
@@ -783,14 +785,14 @@ mod guard {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("runner");
-            fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
             let base = "registry.fedoraproject.org/fedora:45";
             let (ok, base_id) = podman(b, &["image", "inspect", "--format", "{{.Id}}", base]);
             assert!(ok, "the fake runner has its base image");
 
             // an image of our own: one file, imported under a name of this test's
             let layer = t.path().join("layer");
-            fs::create_dir(&layer).unwrap();
+            eitri::fs::create_dir(&layer).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&layer.join("f")),

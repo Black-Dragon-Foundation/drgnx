@@ -316,7 +316,7 @@ async fn call(
 /// Is PATH a socket? Else why not.
 fn is_socket(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::FileTypeExt;
-    match std::fs::metadata(path) {
+    match eitri::fs::metadata(path) {
         Ok(m) if m.file_type().is_socket() => Ok(()),
         Ok(_) => Err(format!("{} is not a socket", path.display())),
         Err(e) => Err(format!("{}: {e}", path.display())),
@@ -398,7 +398,7 @@ mod tests {
     /// (`hello` with the service class, `mcp/attach` with ANSWER), then `mcp` after the attach answer.
     fn stub(dir: &Path, answer: Value) -> (PathBuf, std::thread::JoinHandle<Vec<Value>>) {
         let socket = dir.join("hub-x.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = eitri::socket::listen_unix(&socket).unwrap();
         let hub = saman::spawn_thread("ratatoskr:bridge", move |_b| {
             let (s, _) = listener.accept().unwrap();
             let mut w = s.try_clone().unwrap();
@@ -431,7 +431,7 @@ mod tests {
 
     fn private_dir() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         root
     }
 
@@ -471,7 +471,7 @@ mod tests {
                 };
                 let (r, w) = dial(&conn).await.expect("attached");
                 drop((r, w));
-                let seen = hub.join().unwrap();
+                let seen = saman::join(hub).unwrap();
                 assert_eq!(seen[1]["method"], "mcp/attach");
                 assert_eq!(seen[1]["params"], params);
             }
@@ -503,7 +503,7 @@ mod tests {
                 "mcp"
             );
             drop((r, w));
-            let seen = hub.join().unwrap();
+            let seen = saman::join(hub).unwrap();
             assert_eq!(seen[0]["method"], "hello");
             let hello = &seen[0]["params"];
             assert_eq!(hello["proto"], 1);
@@ -534,7 +534,7 @@ mod tests {
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
         eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = eitri::socket::listen_unix(&socket).unwrap();
         let hub = saman::spawn_thread("ratatoskr:bridge", move |_b| {
             let (s, _) = listener.accept().unwrap();
             let mut w = s.try_clone().unwrap();
@@ -604,7 +604,7 @@ mod tests {
                     "mcp"
                 );
                 drop((r, w));
-                let seen = hub.join().unwrap();
+                let seen = saman::join(hub).unwrap();
                 let methods: Vec<&str> = seen.iter().filter_map(|v| v["method"].as_str()).collect();
                 assert_eq!(methods, ["hello", "mcp/search-attach", "ping"]);
                 let hello = &seen[0]["params"];
@@ -634,7 +634,7 @@ mod tests {
                     matches!(&e, Dial::Fatal(why) if why.contains("did not prove it holds the cap")),
                     "{e:?}"
                 );
-                let seen = hub.join().unwrap();
+                let seen = saman::join(hub).unwrap();
                 let methods: Vec<&str> = seen.iter().filter_map(|v| v["method"].as_str()).collect();
                 assert_eq!(methods, ["hello"], "no mcp/search-attach after a bad proof");
             })
@@ -670,11 +670,11 @@ mod tests {
         saman::block_on_current(async move {
             let root = private_dir();
             let dir = root.path().join("run");
-            std::fs::create_dir(&dir).unwrap();
+            eitri::fs::create_dir(&dir).unwrap();
             let socket = dir.join("hub-x.sock");
-            let listener = UnixListener::bind(&socket).unwrap();
+            let listener = eitri::socket::listen_unix(&socket).unwrap();
             listener.set_nonblocking(true).unwrap();
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             let e = dial(&outside(socket)).await.expect_err("refused");
             let Dial::Fatal(why) = e else {
                 panic!("{e:?}");
@@ -693,7 +693,7 @@ mod tests {
             assert!(is_socket(&file).unwrap_err().ends_with("is not a socket"));
             assert!(is_socket(&root.path().join("none")).is_err());
             let socket = root.path().join("real.sock");
-            let _l = UnixListener::bind(&socket).unwrap();
+            let _l = eitri::socket::listen_unix(&socket).unwrap();
             assert_eq!(is_socket(&socket), Ok(()));
         })
         .unwrap();

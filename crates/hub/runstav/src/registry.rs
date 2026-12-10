@@ -710,7 +710,7 @@ mod tests {
             let path = repo("crates/hub/protocol/methods.json");
             let now = methods_json_text();
             if update() {
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
                 crate::testfs::write(b, &path, &now).unwrap();
             }
             let committed = crate::testfs::read(b, &path).unwrap_or_default();

@@ -194,7 +194,7 @@ pub fn write_private(b: &saman::Blocking, file: &Path, text: &str) -> io::Result
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(&tmp), "std::fs::remove_file");
     let written = (|| {
         let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text.as_bytes())?;
@@ -202,7 +202,7 @@ pub fn write_private(b: &saman::Blocking, file: &Path, text: &str) -> io::Result
         eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {
-        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&tmp), "std::fs::remove_file");
     }
     written
 }
@@ -379,7 +379,7 @@ pub fn wait_exit(
 /// PATH when it is a file owned by root that no one else can write, in a directory the same holds for.
 fn trusted(path: &Path) -> bool {
     let safe = |p: &Path| {
-        std::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.permissions().mode() & 0o022 == 0)
+        eitri::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.permissions().mode() & 0o022 == 0)
     };
     path.is_file() && safe(path) && path.parent().is_some_and(safe)
 }
@@ -539,7 +539,7 @@ fn start(
 /// The newest error the hub logged, for a wait that timed out: the last ERROR line of the newest log file.
 fn log_reason(env: &Env) -> Option<(String, PathBuf)> {
     let dir = paths::state_dir(env).join("hub").join("log");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+    let mut files: Vec<PathBuf> = eitri::fs::read_dir(&dir)
         .ok()?
         .flatten()
         .map(|e| e.path())
@@ -547,7 +547,7 @@ fn log_reason(env: &Env) -> Option<(String, PathBuf)> {
         .collect();
     files.sort();
     let file = files.pop()?;
-    let text = std::fs::read(&file).ok()?;
+    let text = eitri::fs::read(&file).ok()?;
     let tail = &text[text.len().saturating_sub(1 << 16)..];
     let reason = String::from_utf8_lossy(tail)
         .lines()
@@ -712,7 +712,7 @@ fn ending(b: &saman::Blocking, path: &Path, deadline: stund::real::Instant) -> O
 /// Wait up to WITHIN for the Lisp lock directory at PATH to be gone.
 fn wait_gone(path: &Path, within: Duration) -> bool {
     let deadline = clock::real_now() + within;
-    while std::fs::symlink_metadata(path).is_ok() {
+    while eitri::fs::symlink_metadata(path).is_ok() {
         if clock::real_now() >= deadline {
             return false;
         }
@@ -1058,7 +1058,7 @@ mod tests {
             );
             write_private(b, &file, &text).unwrap();
             assert_eq!(
-                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
                 0o600
             );
             let got = eitri::fs::read_to_string(b, &file).unwrap();
@@ -1071,7 +1071,7 @@ mod tests {
             // values are escaped
             assert!(got.contains("/srv/u &amp; &lt;x&gt;"), "{got}");
             // no temporary file is left
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert_eq!(eitri::fs::read_dir(dir.path()).unwrap().count(), 1);
         })
         .unwrap();
     }

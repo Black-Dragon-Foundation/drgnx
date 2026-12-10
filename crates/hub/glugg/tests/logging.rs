@@ -99,7 +99,7 @@ fn pty_bytes_never_logged() {
                 _ => {}
             }
         }
-        let status = t.join().unwrap().expect("loop");
+        let status = saman::join(t).unwrap().expect("loop");
         assert_eq!(exit, Some(Some(0)));
         assert_eq!(status.0, Some(0));
         assert!(seen.contains("secret-typed"), "the screen reached the hub");

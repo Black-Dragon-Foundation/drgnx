@@ -54,7 +54,7 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
     };
     let arch = std::env::consts::ARCH;
     let from = bundles.join(arch);
-    let sleipnir = std::fs::read(from.join("sleipnir")).map_err(|e| {
+    let sleipnir = eitri::fs::read(from.join("sleipnir")).map_err(|e| {
         villa::Error::unavailable(format!(
             "no runner bundle for {arch} in {}: build it with `bin/drgnx build runner-bundle --arch {arch}` ({e})",
             bundles.display()
@@ -64,7 +64,7 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
         .root
         .join("bin")
         .join(super::registry::bundle_version(&sleipnir));
-    std::fs::create_dir_all(&dir)
+    eitri::fs::create_dir_all(&dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())).with_source(e))?;
     let px = format!("drgnx-px-{arch}-linux-musl");
     for file in ["sleipnir", "drgnx-key", px.as_str()] {
@@ -75,7 +75,7 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
         let bytes = if file == "sleipnir" {
             sleipnir.clone()
         } else {
-            match std::fs::read(from.join(file)) {
+            match eitri::fs::read(from.join(file)) {
                 Ok(b) => b,
                 Err(_) => continue,
             }
@@ -170,7 +170,7 @@ fn proc_of(started: std::io::Result<draugr::Child>) -> villa::Result<Proc> {
 /// runner thread and no GPU-probe library.
 pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     // the runner's folder exists whatever the spec says of bundles: its probe reads the disk it stands on
-    std::fs::create_dir_all(&spec.root)
+    eitri::fs::create_dir_all(&spec.root)
         .map_err(|e| villa::Error::io(format!("{}: {e}", spec.root.display())).with_source(e))?;
     let exe = install(b, &spec)?;
     let cfg = local_cfg(spec.root, queue.hub_id(), exe);

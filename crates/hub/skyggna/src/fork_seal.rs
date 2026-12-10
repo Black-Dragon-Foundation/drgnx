@@ -65,7 +65,7 @@ pub fn sweep(b: &saman::Blocking, root: &Path) {
     }
     crate::clock::spawn("debug:fork-sweep", async move {
         annall::done(
-            crate::clock::blocking(move |_b| std::fs::remove_dir_all(aside)).await,
+            crate::clock::blocking(move |_b| eitri::fs::remove_dir_all(aside)).await,
             "crate::clock::blocking",
         );
     });
@@ -90,7 +90,7 @@ pub fn manifest(tree: &Path) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
     let mut dirs = vec![tree.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
+        let Ok(rd) = eitri::fs::read_dir(&d) else {
             continue;
         };
         for e in rd.flatten() {
@@ -102,7 +102,7 @@ pub fn manifest(tree: &Path) -> BTreeMap<String, u64> {
             } else if t.is_file()
                 && !e.file_name().to_str().is_some_and(env_name)
                 && out.len() < MANIFEST_MAX
-                && let (Ok(rel), Ok(bytes)) = (p.strip_prefix(tree), std::fs::read(&p))
+                && let (Ok(rel), Ok(bytes)) = (p.strip_prefix(tree), eitri::fs::read(&p))
             {
                 out.insert(
                     rel.to_string_lossy().into_owned(),
@@ -186,7 +186,7 @@ impl Trees for DirTrees {
 
     fn scratch(&self, id: &str) -> villa::Result<PathBuf> {
         let tmp = self.root.join(id).join("tmp");
-        std::fs::create_dir_all(&tmp)
+        eitri::fs::create_dir_all(&tmp)
             .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
         Ok(tmp)
     }
@@ -201,7 +201,7 @@ impl Trees for DirTrees {
             {
                 let dir = dir.to_path_buf();
                 annall::done(
-                    crate::clock::blocking(move |_b| std::fs::remove_dir_all(dir)).await,
+                    crate::clock::blocking(move |_b| eitri::fs::remove_dir_all(dir)).await,
                     "crate::clock::blocking",
                 );
             }
@@ -229,7 +229,7 @@ pub fn env_files(root: &Path, tree: &Path, config: &Value) -> Vec<(PathBuf, Path
         }
     };
     for d in dirs {
-        if let Ok(rd) = std::fs::read_dir(&d) {
+        if let Ok(rd) = eitri::fs::read_dir(&d) {
             let mut names: Vec<PathBuf> = rd
                 .flatten()
                 .map(|e| e.path())
@@ -267,7 +267,7 @@ fn system_roots() -> &'static [PathBuf] {
     ROOTS.get_or_init(|| {
         ["/usr", "/etc", "/opt"]
             .iter()
-            .filter_map(|p| std::fs::canonicalize(p).ok())
+            .filter_map(|p| eitri::fs::canonicalize(p).ok())
             .collect()
     })
 }
@@ -348,20 +348,20 @@ pub fn mac_spec(s: &Shape<'_>, ports: &[u16]) -> Spec {
 pub fn link_env_files(files: &[(PathBuf, PathBuf)]) -> villa::Result<()> {
     for (src, dst) in files {
         let shown = |e: std::io::Error| format!("{}: {e}", dst.display());
-        if let Ok(m) = std::fs::symlink_metadata(dst) {
-            if m.file_type().is_symlink() && std::fs::read_link(dst).is_ok_and(|t| &t == src) {
+        if let Ok(m) = eitri::fs::symlink_metadata(dst) {
+            if m.file_type().is_symlink() && eitri::fs::read_link(dst).is_ok_and(|t| &t == src) {
                 continue;
             }
-            std::fs::remove_file(dst)
+            eitri::fs::remove_file(dst)
                 .map_err(shown)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
         }
         if let Some(dir) = dst.parent() {
-            std::fs::create_dir_all(dir)
+            eitri::fs::create_dir_all(dir)
                 .map_err(shown)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
         }
-        std::os::unix::fs::symlink(src, dst)
+        eitri::fs::symlink(src, dst)
             .map_err(shown)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
@@ -432,7 +432,7 @@ pub struct Sealed {
 
 /// The install root of PROGRAM: `PREFIX` of `PREFIX/bin/x`.
 fn prefix_of(program: &Path) -> Option<PathBuf> {
-    let real = std::fs::canonicalize(program).ok()?;
+    let real = eitri::fs::canonicalize(program).ok()?;
     real.parent()?.parent().map(Path::to_path_buf)
 }
 
@@ -458,7 +458,7 @@ impl Sealer for Sealed {
         };
         let found = adapters::find(a, &env)
             .ok_or_else(|| villa::Error::invalid(format!("{} is not installed", a.name)))?;
-        std::fs::create_dir_all(tmp)
+        eitri::fs::create_dir_all(tmp)
             .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
         let mut read = vec![];
         let argv: Vec<String> = match (adapter, &found) {
@@ -473,7 +473,7 @@ impl Sealer for Sealed {
             }
             ("js-debug", Found::Program(server)) => {
                 // its true place: the release folder is bound, not a link to it
-                let server = std::fs::canonicalize(server).unwrap_or_else(|_| server.clone());
+                let server = eitri::fs::canonicalize(server).unwrap_or_else(|_| server.clone());
                 let node = self
                     .path
                     .iter()
@@ -519,7 +519,7 @@ impl Sealer for Sealed {
             // place, each by its true name (Gleipnir takes no path through a link)
             let env_files: Vec<(PathBuf, PathBuf)> = env_files
                 .into_iter()
-                .map(|(src, dst)| (std::fs::canonicalize(&src).unwrap_or(src), dst))
+                .map(|(src, dst)| (eitri::fs::canonicalize(&src).unwrap_or(src), dst))
                 .collect();
             link_env_files(&env_files)?;
             let shape = Shape {

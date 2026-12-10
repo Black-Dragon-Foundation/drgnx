@@ -130,11 +130,11 @@ impl Store {
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
         ));
-        fs::create_dir_all(&dir).map_err(|e| io_err("making", &dir, e))?;
+        eitri::fs::create_dir_all(&dir).map_err(|e| io_err("making", &dir, e))?;
         if part.exists() {
-            fs::remove_dir_all(&part).map_err(|e| io_err("clearing", &part, e))?;
+            eitri::fs::remove_dir_all(&part).map_err(|e| io_err("clearing", &part, e))?;
         }
-        fs::create_dir(&part).map_err(|e| io_err("making", &part, e))?;
+        eitri::fs::create_dir(&part).map_err(|e| io_err("making", &part, e))?;
         Ok(Begun::Part(PartDir {
             part,
             done,
@@ -194,7 +194,7 @@ impl Store {
     ) -> Option<PathBuf> {
         Self::check(kind, key).ok()?;
         let p = self.dir().join(Self::name(project, variant, kind, key));
-        fs::symlink_metadata(&p)
+        eitri::fs::symlink_metadata(&p)
             .ok()
             .filter(|m| m.is_dir())
             .map(|_| p)
@@ -247,7 +247,8 @@ impl PartDir {
             // a folder that is not empty: the key was committed meanwhile
             Err(e) if self.done.exists() => {
                 tracing::debug!(error = %e, "the artifact store: the key was committed first");
-                fs::remove_dir_all(&self.part).map_err(|e| io_err("removing", &self.part, e))?;
+                eitri::fs::remove_dir_all(&self.part)
+                    .map_err(|e| io_err("removing", &self.part, e))?;
             }
             Err(e) => return Err(io_err("committing", &self.done, e.into())),
         }
@@ -287,7 +288,7 @@ impl Drop for PartDir {
     /// A build that did not commit leaves no part behind.
     fn drop(&mut self) {
         if !self.committed
-            && let Err(e) = fs::remove_dir_all(&self.part)
+            && let Err(e) = eitri::fs::remove_dir_all(&self.part)
         {
             tracing::debug!(error = %e, "the artifact store: the part was already gone");
         }
@@ -305,7 +306,7 @@ pub fn content_digest(dir: &Path) -> villa::Result<String> {
             Entry::Dir => format!("d\t{rel}\n"),
             Entry::Link(target) => format!("l {}\t{rel}\n", target.to_string_lossy()),
             Entry::File { mode, size } => {
-                let mut f = fs::File::open(&path).map_err(|e| io_err("reading", &path, e))?;
+                let mut f = eitri::fs::open(&path).map_err(|e| io_err("reading", &path, e))?;
                 let mut fh = Sha256::new();
                 let mut buf = vec![0u8; 64 * 1024];
                 loop {
@@ -349,7 +350,7 @@ pub(crate) fn entries(dir: &Path) -> villa::Result<Vec<(String, PathBuf, Entry)>
         rel: &str,
         out: &mut std::collections::BTreeMap<String, (PathBuf, Entry)>,
     ) -> villa::Result<()> {
-        for e in fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
+        for e in eitri::fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
             let e = e.map_err(|e| io_err("reading", dir, e))?;
             let name = e.file_name().to_string_lossy().into_owned();
             let at = if rel.is_empty() {
@@ -358,12 +359,12 @@ pub(crate) fn entries(dir: &Path) -> villa::Result<Vec<(String, PathBuf, Entry)>
                 format!("{rel}/{name}")
             };
             let p = e.path();
-            let m = fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
+            let m = eitri::fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
             if m.is_dir() {
                 out.insert(at.clone(), (p.clone(), Entry::Dir));
                 walk(&p, &at, out)?;
             } else if m.is_symlink() {
-                let target = fs::read_link(&p).map_err(|e| io_err("reading", &p, e))?;
+                let target = eitri::fs::read_link(&p).map_err(|e| io_err("reading", &p, e))?;
                 out.insert(at, (p, Entry::Link(target)));
             } else if m.is_file() {
                 let mode = m.permissions().mode() & 0o7777;
@@ -389,16 +390,16 @@ pub(crate) fn entries(dir: &Path) -> villa::Result<Vec<(String, PathBuf, Entry)>
 /// Every file under DIR loses its write bits (a link is left as it is); folders stay as they are, so the guard can
 /// remove the artifact later.
 fn readonly(dir: &Path) -> villa::Result<()> {
-    for e in fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
+    for e in eitri::fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
         let e = e.map_err(|e| io_err("reading", dir, e))?;
         let p = e.path();
         let t = e.file_type().map_err(|e| io_err("reading", &p, e))?;
         if t.is_dir() {
             readonly(&p)?;
         } else if t.is_file() {
-            let m = fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
+            let m = eitri::fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
             let mode = m.permissions().mode() & !0o222;
-            fs::set_permissions(&p, fs::Permissions::from_mode(mode))
+            eitri::fs::set_permissions(&p, fs::Permissions::from_mode(mode))
                 .map_err(|e| io_err("protecting", &p, e))?;
         }
     }
@@ -453,7 +454,7 @@ mod tests {
                 .part()
                 .unwrap();
             assert!(
-                fs::read_dir(again.path()).unwrap().next().is_none(),
+                eitri::fs::read_dir(again.path()).unwrap().next().is_none(),
                 "a fresh part is empty"
             );
             // only a committed folder is answered
@@ -574,20 +575,20 @@ mod tests {
                 .unwrap()
                 .part()
                 .unwrap();
-            fs::create_dir(part.path().join("bin")).unwrap();
+            eitri::fs::create_dir(part.path().join("bin")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&part.path().join("bin/tool")),
                 "#!/bin/sh\n".as_bytes(),
             )
             .unwrap();
-            fs::set_permissions(
+            eitri::fs::set_permissions(
                 part.path().join("bin/tool"),
                 fs::Permissions::from_mode(0o755),
             )
             .unwrap();
             let done = part.commit(b, &mut reg, 42).unwrap();
-            let mode = fs::metadata(done.join("bin/tool"))
+            let mode = eitri::fs::metadata(done.join("bin/tool"))
                 .unwrap()
                 .permissions()
                 .mode();
@@ -605,12 +606,12 @@ mod tests {
             assert!(Register::open(b, t.path()).unwrap().get(&id).is_some());
             // a second build of the key is the same artifact: begin answers where it is, and the store is unchanged
             // (w5f step 9: a refusal here turned a runner's passing rebuild into infra)
-            let tool = fs::read(done.join("bin/tool")).unwrap();
+            let tool = eitri::fs::read(done.join("bin/tool")).unwrap();
             match store.begin("proj", Variant::Author, "command", &k) {
                 Ok(Begun::Present(at)) => assert_eq!(at, done),
                 other => panic!("a committed key answers Present: {other:?}"),
             }
-            assert_eq!(fs::read(done.join("bin/tool")).unwrap(), tool);
+            assert_eq!(eitri::fs::read(done.join("bin/tool")).unwrap(), tool);
             assert!(
                 !done
                     .with_file_name(format!(
@@ -632,9 +633,9 @@ mod tests {
             let write = |dir: &Path, files: &[(&str, &str, u32)]| {
                 for (path, text, mode) in files {
                     let p = dir.join(path);
-                    fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
                     eitri::replace_file(b2, &p, text.as_bytes()).unwrap();
-                    fs::set_permissions(&p, fs::Permissions::from_mode(*mode)).unwrap();
+                    eitri::fs::set_permissions(&p, fs::Permissions::from_mode(*mode)).unwrap();
                 }
             };
             let files = [
@@ -660,7 +661,7 @@ mod tests {
             );
             assert_eq!(content_digest(&a).unwrap(), da, "stable");
             // a mode, a byte or a path changes it
-            fs::set_permissions(a.join("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+            eitri::fs::set_permissions(a.join("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
             let mode = content_digest(&a).unwrap();
             assert_ne!(mode, da);
             eitri::replace_file(b2, &b.join("a.txt"), "b".as_bytes()).unwrap();

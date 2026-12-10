@@ -16,7 +16,7 @@ fn fixtures() -> PathBuf {
 
 /// The files with extension `ext` in `corpus/<dir>`, sorted.
 fn corpus_files(dir: &str, ext: &str) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(fixtures().join("corpus").join(dir))
+    let mut files: Vec<PathBuf> = eitri::fs::read_dir(fixtures().join("corpus").join(dir))
         .unwrap_or_else(|e| panic!("corpus/{dir}: {e}"))
         .map(|entry| entry.expect("a directory entry").path())
         .filter(|p| p.extension().is_some_and(|e| e == ext))
@@ -34,7 +34,7 @@ fn committed_corpus_matches() {
         assert!(accept.len() >= 40, "only {} accept files", accept.len());
         for file in &accept {
             let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            let bytes = fs::read(file).unwrap();
+            let bytes = eitri::fs::read(file).unwrap();
             let Ok(json) = eitri::read_string(b2, &file.with_extension("json"), 1 << 24) else {
                 failures.push(format!("{name}: no .json dump beside it"));
                 continue;
@@ -62,7 +62,7 @@ fn committed_corpus_matches() {
         assert!(refuse.len() >= 40, "only {} refuse files", refuse.len());
         for file in &refuse {
             let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            let bytes = fs::read(file).unwrap();
+            let bytes = eitri::fs::read(file).unwrap();
             let first = bytes.split(|&b| b == b'\n').next().unwrap_or_default();
             let Some(kind) = std::str::from_utf8(first)
                 .ok()
@@ -92,7 +92,7 @@ fn committed_corpus_matches() {
 #[test]
 fn random_seeded_matches() {
     saman::entry(|b| {
-        let eld = fs::read(fixtures().join("random-seeded.eld")).expect("random-seeded.eld");
+        let eld = eitri::fs::read(fixtures().join("random-seeded.eld")).expect("random-seeded.eld");
         let dumps = eitri::read_string(b, &fixtures().join("random-seeded.dump"), 1 << 24)
             .expect("random-seeded.dump");
         let expected: Vec<Value> = dumps

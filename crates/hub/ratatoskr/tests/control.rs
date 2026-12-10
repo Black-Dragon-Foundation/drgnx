@@ -109,7 +109,7 @@ fn forced_restart_drains_stores_and_reaps_groups() {
             asked.elapsed()
         );
         // the hub's log says what the forced end did to each group
-        let logs: String = std::fs::read_dir(root.log_dir())
+        let logs: String = eitri::fs::read_dir(root.log_dir())
             .unwrap()
             .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap_or_default())
             .collect();
@@ -213,7 +213,7 @@ impl Bridge {
         let end = stund::real::instant() + within;
         loop {
             let left = end.saturating_duration_since(stund::real::instant());
-            let v = self.lines.recv_timeout(left).ok()?;
+            let v = saman::recv_timeout(&self.lines, left).ok()?;
             if v["id"] == json!(id) {
                 return Some(v);
             }

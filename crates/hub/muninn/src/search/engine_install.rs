@@ -135,9 +135,9 @@ fn unpack(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Result<PathBu
     let archive = dir.join(asset.file_name());
     let (staging, bin) = (dir.join("bin.new"), dir.join("bin"));
     if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(disk)?;
+        eitri::fs::remove_dir_all(&staging).map_err(disk)?;
     }
-    std::fs::create_dir_all(&staging).map_err(disk)?;
+    eitri::fs::create_dir_all(&staging).map_err(disk)?;
     // a CUDA runtime unpacks to a few GiB (cuBLAS alone is over one)
     let limits = Limits {
         entry: 2 << 30,
@@ -160,30 +160,36 @@ fn unpack(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Result<PathBu
         unpacked = unpack_one(rt.file_name());
     }
     if let Err(e) = unpacked {
-        annall::done(std::fs::remove_dir_all(&staging), "std::fs::remove_dir_all");
+        annall::done(
+            eitri::fs::remove_dir_all(&staging),
+            "std::fs::remove_dir_all",
+        );
         return Err(DownloadError::Archive(e));
     }
     let exe = staging.join(asset.binary);
-    if !std::fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file()) {
-        annall::done(std::fs::remove_dir_all(&staging), "std::fs::remove_dir_all");
+    if !eitri::fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file()) {
+        annall::done(
+            eitri::fs::remove_dir_all(&staging),
+            "std::fs::remove_dir_all",
+        );
         return Err(DownloadError::Archive(format!(
             "{} holds no {}",
             asset.file_name(),
             asset.binary
         )));
     }
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).map_err(disk)?;
+    eitri::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).map_err(disk)?;
     annall::done(
-        std::fs::remove_file(dir.join(MARKER)),
+        eitri::fs::remove_file(dir.join(MARKER)),
         "std::fs::remove_file",
     );
     if bin.exists() {
-        std::fs::remove_dir_all(&bin).map_err(disk)?;
+        eitri::fs::remove_dir_all(&bin).map_err(disk)?;
     }
     eitri::fs::rename(b, &staging, &bin).map_err(disk)?;
-    std::fs::remove_file(&archive).map_err(disk)?;
+    eitri::fs::remove_file(&archive).map_err(disk)?;
     if let Some(rt) = asset.runtime {
-        std::fs::remove_file(dir.join(rt.file_name())).map_err(disk)?;
+        eitri::fs::remove_file(dir.join(rt.file_name())).map_err(disk)?;
     }
     eitri::fs::write(b, dir.join(MARKER), asset.sha256).map_err(disk)?;
     Ok(bin.join(asset.binary))

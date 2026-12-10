@@ -318,7 +318,7 @@ fn rows_of(
 /// ROWS as JSON lines, one file per half: `DIR/dev.jsonl` and `DIR/test.jsonl`. The files are the frozen sets:
 /// they are never overwritten.
 pub fn write_sets(b: &saman::Blocking, dir: &Path, rows: &[EvalRow]) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+    eitri::fs::create_dir_all(dir)?;
     for half in ["dev", "test"] {
         let path = dir.join(format!("{half}.jsonl"));
         let mut text = String::new();
@@ -341,7 +341,7 @@ pub fn write_sets(b: &saman::Blocking, dir: &Path, rows: &[EvalRow]) -> io::Resu
 
 /// A frozen set.
 pub fn read_set(path: &Path) -> io::Result<Vec<EvalRow>> {
-    let f = std::io::BufReader::new(std::fs::File::open(path)?);
+    let f = std::io::BufReader::new(eitri::fs::open(path)?);
     f.lines()
         .filter(|l| l.as_ref().map_or(true, |l| !l.trim().is_empty()))
         .map(|l| {

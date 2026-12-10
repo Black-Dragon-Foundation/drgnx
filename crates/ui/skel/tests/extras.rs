@@ -162,7 +162,7 @@ mod extras {
     fn export_unsupported_without_the_exporter() {
         saman::entry(|b| {
             let dir = std::env::temp_dir().join(format!("nhshell-extras-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(&dir).unwrap();
             let text = eitri::read_string(
                 b,
                 std::path::Path::new(concat!(
@@ -179,7 +179,7 @@ mod extras {
             let id = mapped_window(&mut shell, 200, 100);
             assert_eq!(shell.caps().xdg_foreign, 0);
             assert_eq!(shell.window_export(id, 100), Err(ShellError::Unsupported));
-            let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&dir);
+            let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&dir);
         })
         .unwrap();
     }

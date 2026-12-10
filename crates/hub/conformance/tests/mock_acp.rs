@@ -70,10 +70,8 @@ impl Acp {
         let id = self.next;
         self.write(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         loop {
-            let m = self
-                .rx
-                .recv_timeout(Duration::from_secs(20))
-                .expect("an answer in time");
+            let m =
+                saman::recv_timeout(&self.rx, Duration::from_secs(20)).expect("an answer in time");
             if m["id"] == id && m.get("method").is_none() {
                 return m;
             }
@@ -794,9 +792,8 @@ fn silent_runs_until_cancelled() {
             json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}),
         );
         loop {
-            let m =
-                a.rx.recv_timeout(Duration::from_secs(10))
-                    .expect("the cancelled turn ends");
+            let m = saman::recv_timeout(&a.rx, Duration::from_secs(10))
+                .expect("the cancelled turn ends");
             if m["id"] == id {
                 assert_eq!(m["result"]["stopReason"], "cancelled");
                 break;
@@ -1125,7 +1122,7 @@ fn claude_resume_needs_the_conversation_where_claude_code_reads_it() {
         assert_eq!(r["error"]["code"], -32002, "{r}");
         // the file in the right folder: resumed
         let file = claude_conversation(&config, cwd, id);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(file.parent().unwrap()).unwrap();
         eitri::fs::write(b, &file, "{}\n").unwrap();
         let r = a.call(b, "session/resume", params(cwd, id));
         assert!(r["result"].is_object(), "{r}");
@@ -1149,7 +1146,7 @@ fn claude_resume_is_logged_with_its_cwd() {
         let log = d.path().join("a.log");
         let id = "5f0c1e2a-0000-4000-8000-000000000002";
         let file = claude_conversation(&config, "/w/pear", id);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(file.parent().unwrap()).unwrap();
         eitri::fs::write(b, &file, "{}\n").unwrap();
         let mut a = Acp::start_env(
             b,
@@ -1187,10 +1184,8 @@ impl Acp {
     /// Reads until a message satisfies PRED (all of them land in `seen`); that message.
     fn until(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
         loop {
-            let m = self
-                .rx
-                .recv_timeout(Duration::from_secs(20))
-                .expect("a message in time");
+            let m =
+                saman::recv_timeout(&self.rx, Duration::from_secs(20)).expect("a message in time");
             self.seen.push(m.clone());
             if pred(&m) {
                 return m;
@@ -1413,7 +1408,7 @@ fn v2_resume_sends_the_snapshot_first() {
 /// Whether the mock's stdout closed (it exited) before it said anything.
 fn exits_silently(a: &mut Acp) -> bool {
     matches!(
-        a.rx.recv_timeout(Duration::from_secs(10)),
+        saman::recv_timeout(&a.rx, Duration::from_secs(10)),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
     )
 }
@@ -1662,7 +1657,7 @@ fn agy_logs_the_flags_it_started_with_and_replays_a_loaded_session() {
         let d = dir();
         let (log, state) = (d.path().join("log"), d.path().join("state"));
         let work = d.path().join("work");
-        std::fs::create_dir_all(&work).unwrap();
+        eitri::fs::create_dir_all(&work).unwrap();
         let mut a = Acp::start(
             b2,
             &[
@@ -1747,7 +1742,7 @@ fn agy_ends_an_open_tool_call_when_the_turn_is_cancelled() {
     let mut updates = Vec::new();
     loop {
         let m =
-            a.rx.recv_timeout(Duration::from_secs(10))
+            saman::recv_timeout(&a.rx, Duration::from_secs(10))
                 .expect("the cancelled turn ends");
         if m["id"] == id {
             assert_eq!(m["result"]["stopReason"], "cancelled");

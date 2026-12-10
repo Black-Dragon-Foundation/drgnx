@@ -488,9 +488,9 @@ pub fn freeze(
         }
         let full = top.join(OsStr::from_bytes(path));
         let bytes = if *mode == MODE_LINK {
-            std::fs::read_link(&full).map(|t| t.into_os_string().into_vec())
+            eitri::fs::read_link(&full).map(|t| t.into_os_string().into_vec())
         } else {
-            std::fs::read(&full)
+            eitri::fs::read(&full)
         };
         let named = || String::from_utf8_lossy(path).escape_debug().to_string();
         let bytes = bytes.map_err(|e| villa::Error::io(format!("{}: {e}", named())))?;
@@ -547,12 +547,12 @@ pub fn freeze_pack_overlay(
     let mut out = vec![];
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
-        let read = std::fs::read_dir(&d)
+        let read = eitri::fs::read_dir(&d)
             .map_err(|e| villa::Error::io(format!("the overlay folder {}: {e}", d.display())))?;
         for e in read {
             let e = e.map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
             let path = e.path();
-            let meta = std::fs::symlink_metadata(&path)
+            let meta = eitri::fs::symlink_metadata(&path)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
             if meta.is_dir() {
                 todo.push(path);
@@ -571,7 +571,7 @@ pub fn freeze_pack_overlay(
                     OVERLAY_FILE_BYTES >> 20
                 )));
             }
-            let bytes = std::fs::read(&path)
+            let bytes = eitri::fs::read(&path)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
             let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
             store
@@ -885,7 +885,7 @@ pub fn overlay_for(job: &Frozen, runner: RunnerTrust) -> villa::Result<Vec<Manif
             continue;
         };
         let named = String::from_utf8_lossy(path).escape_debug().to_string();
-        let bytes = std::fs::read(blob_path(job, sha)).map_err(|e| {
+        let bytes = eitri::fs::read(blob_path(job, sha)).map_err(|e| {
             villa::Error::io(format!("runs here: the frozen bytes of {named}: {e}"))
         })?;
         if let Some(kind) = runstav::secrets::looks_like_secret(&String::from_utf8_lossy(&bytes)) {
@@ -912,7 +912,7 @@ pub fn send_blob(
 ) -> villa::Result<bool> {
     let path = blob_path(job, sha);
     let bytes =
-        std::fs::read(&path).map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+        eitri::fs::read(&path).map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     let total = bytes.len() as u64;
     let mut offset = 0;
     // an empty blob is one empty chunk
@@ -945,7 +945,7 @@ pub struct BundleFile {
 
 impl Drop for BundleFile {
     fn drop(&mut self) {
-        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&self.path), "std::fs::remove_file");
     }
 }
 
@@ -978,7 +978,7 @@ pub fn make_bundle(
     let name = format!("{}-{}-{n}", &commit[..12], std::process::id());
     let work = dir.join(format!("{name}.git"));
     let made = (|| {
-        std::fs::create_dir_all(&work)
+        eitri::fs::create_dir_all(&work)
             .map_err(|e| villa::Error::io(format!("{}: {e}", work.display())))?;
         let bare = Git {
             git_dir: work.clone(),
@@ -1016,10 +1016,10 @@ pub fn make_bundle(
         git_out(b, &bare, "make the bundle", &args)?;
         Ok::<PathBuf, villa::Error>(file)
     })();
-    annall::done(std::fs::remove_dir_all(&work), "std::fs::remove_dir_all");
+    annall::done(eitri::fs::remove_dir_all(&work), "std::fs::remove_dir_all");
     let path = made?;
-    let mut f = std::fs::File::open(&path)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+    let mut f =
+        eitri::fs::open(&path).map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     let mut h = sha2::Sha256::new();
     let mut buf = vec![0u8; sleipnir::sync::bundle::CHUNK];
     let mut size = 0u64;
@@ -1047,7 +1047,7 @@ pub fn send_bundle(
     file: &BundleFile,
     from_offset: u64,
 ) -> villa::Result<bool> {
-    let mut f = std::fs::File::open(&file.path)
+    let mut f = eitri::fs::open(&file.path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", file.path.display())))?;
     f.seek(SeekFrom::Start(from_offset))
         .map_err(|e| villa::Error::io(e.to_string()))?;
@@ -1385,7 +1385,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (work, a) = cloned(b, t.path());
             let other = t.path().join("other");
-            std::fs::create_dir_all(&other).unwrap();
+            eitri::fs::create_dir_all(&other).unwrap();
             git(b, &other, &["init", "-q"]);
             let o = commit(b, &other, "o", "o\n");
             assert_ne!(a, o);
@@ -1522,8 +1522,8 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (work, _) = cloned(b, t.path());
-            std::fs::create_dir_all(work.join(".claude")).unwrap();
-            std::fs::create_dir_all(work.join("src")).unwrap();
+            eitri::fs::create_dir_all(work.join(".claude")).unwrap();
+            eitri::fs::create_dir_all(work.join("src")).unwrap();
             for (f, text) in [
                 (".envrc", "export TOKEN=x\n"),
                 ("mise.toml", "[tools]\n"),
@@ -1549,7 +1549,7 @@ mod tests {
                 assert_eq!(sent, vec![b"src/a.rs".to_vec()], "{r:?}");
             }
             // only protected files changed: nothing to send, so a shared runner may take it even with the overlay off
-            std::fs::remove_file(work.join("src/a.rs")).unwrap();
+            eitri::fs::remove_file(work.join("src/a.rs")).unwrap();
             f = freeze(b, &work, &[], Visibility::Public, false, &blobs).unwrap();
             assert_eq!(overlay_for(&f, RunnerTrust::Shared).unwrap(), vec![]);
             // the bytes of every sent file are in the hub's store, under their hash
@@ -1562,10 +1562,13 @@ mod tests {
             else {
                 panic!("a file")
             };
-            assert_eq!(std::fs::read(blob_path(&f, &sha)).unwrap(), b"fn a() {}\n");
+            assert_eq!(
+                eitri::fs::read(blob_path(&f, &sha)).unwrap(),
+                b"fn a() {}\n"
+            );
             assert_eq!(blob_path(&f, &sha), blobs.join("blobs").join(hex(&sha)));
             // a protected file's bytes never reach the store
-            let kept = std::fs::read_dir(blobs.join("blobs")).unwrap().count();
+            let kept = eitri::fs::read_dir(blobs.join("blobs")).unwrap().count();
             assert_eq!(kept, 1, "only src/a.rs's bytes are kept");
         })
         .unwrap();
@@ -1626,7 +1629,7 @@ mod tests {
                 bytes.extend_from_slice(chunk);
             }
             assert_eq!(at, file.size);
-            assert_eq!(bytes, std::fs::read(&file.path).unwrap()[from as usize..]);
+            assert_eq!(bytes, eitri::fs::read(&file.path).unwrap()[from as usize..]);
             let path = file.path.clone();
             drop(file);
             assert!(!path.exists(), "the hub's temporary file goes with it");

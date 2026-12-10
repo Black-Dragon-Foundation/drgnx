@@ -89,7 +89,7 @@ async fn world(interrupt: &str) -> World {
         .tempdir_in("/tmp")
         .unwrap();
     let kernels = d.path().join("kernels");
-    std::fs::create_dir_all(kernels.join("fake")).unwrap();
+    eitri::fs::create_dir_all(kernels.join("fake")).unwrap();
     let argv = r#"["sh", "-c", "sleep 600", "kernel", "{connection_file}"]"#;
     let spec = format!(
         r#"{{"argv": {argv}, "display_name": "Fake", "language": "fake", "interrupt_mode": "{interrupt}"}}"#
@@ -155,7 +155,7 @@ fn kernel_side(folder: &Path, id: &str, nth: u32, seen: Arc<Seen>) -> crate::clo
         stdin.bind(&ep(3)).await.unwrap();
         control.bind(&ep(4)).await.unwrap();
         let key = skuld::wait_until_async("the connection file", 30, || async {
-            let v: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            let v: Value = serde_json::from_slice(&eitri::fs::read(&path).ok()?).ok()?;
             Key::from_connection_file(v["key"].as_str()?)
         })
         .await;
@@ -389,7 +389,7 @@ fn a_cell_runs_its_output_reaches_the_editor_and_save_writes_it() {
         // the editor is told through the connection that opened it
         assert!(saman::lock(&w.events.0).iter().all(|e| e.0 == 7));
         w.hub.save(7, &id, None).await.unwrap();
-        let saved: Value = serde_json::from_slice(&std::fs::read(&w.path).unwrap()).unwrap();
+        let saved: Value = serde_json::from_slice(&eitri::fs::read(&w.path).unwrap()).unwrap();
         assert_eq!(saved["cells"][0]["outputs"][0]["text"], json!(["print(1)"]));
         assert_eq!(saved["cells"][0]["execution_count"], 1);
         assert_eq!(saved["cells"][0]["source"], json!(["print(1)"]));
@@ -724,7 +724,7 @@ fn only_regular_notebook_files_ending_in_ipynb_are_opened() {
         let fifo = w.d.path().join("pipe.ipynb");
         mkfifo(&fifo);
         let zero = w.d.path().join("zero.ipynb");
-        std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+        eitri::fs::symlink("/dev/zero", &zero).unwrap();
         // an open that waits or reads for ever would hang these: they are asked on a thread with a deadline
         let slot = Arc::new(Mutex::new(None));
         let s2 = slot.clone();
@@ -799,7 +799,7 @@ fn a_start_that_fails_leaves_the_slot_free() {
     let w = world("signal").await;
     let id = w.hub.open(7, &w.path, None).await.unwrap().id;
     // no kernel by that name and the notebook's language has no kernelspec either: nothing starts
-    std::fs::remove_dir_all(w.d.path().join("kernels/fake")).unwrap();
+    eitri::fs::remove_dir_all(w.d.path().join("kernels/fake")).unwrap();
     assert!(
         w.hub
             .start(7, &id, Some("nothere"), None)
@@ -808,7 +808,7 @@ fn a_start_that_fails_leaves_the_slot_free() {
             .message()
             .contains("no kernel")
     );
-    std::fs::create_dir_all(w.d.path().join("kernels/fake")).unwrap();
+    eitri::fs::create_dir_all(w.d.path().join("kernels/fake")).unwrap();
     eitri::fs::write_async(
         w.d.path().join("kernels/fake/kernel.json"),
         r#"{"argv": ["sh", "-c", "sleep 600", "kernel", "{connection_file}"], "display_name": "Fake", "language": "fake"}"#,
@@ -921,7 +921,7 @@ fn a_cell_that_never_started_keeps_its_outputs_in_the_notebook_and_the_file() {
         });
         assert!(a["text"].as_str().unwrap().starts_with("old\n"), "{a}");
         w.hub.save(7, &id, None).await.unwrap();
-        let saved: Value = serde_json::from_slice(&std::fs::read(&w.path).unwrap()).unwrap();
+        let saved: Value = serde_json::from_slice(&eitri::fs::read(&w.path).unwrap()).unwrap();
         assert_eq!(
             saved["cells"][0]["outputs"][0]["text"],
             json!(["old\n"]),

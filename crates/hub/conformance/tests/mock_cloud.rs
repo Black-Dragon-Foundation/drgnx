@@ -76,7 +76,7 @@ impl Cloud {
     }
 
     fn raw(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
-        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let mut s = eitri::socket::connect_tcp(("127.0.0.1", self.port)).unwrap();
         let mut req = format!("{method} {path} HTTP/1.1\r\nHost: mock\r\nConnection: close\r\n");
         for (k, v) in headers {
             req += &format!("{k}: {v}\r\n");
@@ -538,7 +538,7 @@ fn a_timeout_never_answers_and_a_generic_failure_answers() {
     saman::entry(|b| {
     let c = Cloud::start(b, &[]);
     c.knob("timeout", json!({"op": "DescribeInstances", "times": 1}));
-    let mut s = TcpStream::connect(("127.0.0.1", c.port)).unwrap();
+    let mut s = eitri::socket::connect_tcp(("127.0.0.1", c.port)).unwrap();
     s.set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
     let body = "Action=DescribeInstances";

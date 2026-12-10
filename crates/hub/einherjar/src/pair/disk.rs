@@ -516,7 +516,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let root = d.path().canonicalize().unwrap();
-            std::fs::create_dir(root.join("co")).unwrap();
+            eitri::fs::create_dir(root.join("co")).unwrap();
             let co = root.join("co");
             let f = co.join("x/y/new.txt");
             assert_eq!(
@@ -551,7 +551,7 @@ mod tests {
             };
             assert!(write(b, &root, &root.join("c/d.txt"), None, &edit, None).is_err());
             assert!(!root.join("c").exists());
-            let names: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
+            let names: Vec<_> = eitri::fs::read_dir(&root).unwrap().collect();
             assert!(names.is_empty(), "nothing left behind: {names:?}");
         })
         .unwrap();

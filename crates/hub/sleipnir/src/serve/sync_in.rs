@@ -65,7 +65,7 @@ fn put_blob(
     let mut f = eitri::open_append(b, std::path::Path::new(&part), None)?;
     let end = offset + bytes.len() as u64;
     if f.metadata()?.len() != offset || end > total {
-        note("partial blob", fs::remove_file(&part));
+        note("partial blob", eitri::fs::remove_file(&part));
         return Err(crate::sync::refused(
             part.as_os_str().as_encoded_bytes(),
             "a blob's chunk out of order",
@@ -73,8 +73,8 @@ fn put_blob(
     }
     f.write_all(bytes)?;
     if end == total {
-        let whole = fs::read(&part);
-        note("partial blob", fs::remove_file(&part));
+        let whole = eitri::fs::read(&part);
+        note("partial blob", eitri::fs::remove_file(&part));
         store.put(b, &sha.0, &whole?)?;
     }
     Ok(())

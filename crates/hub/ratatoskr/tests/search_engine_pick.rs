@@ -939,13 +939,13 @@ fn the_consent_names_every_asset_the_total_and_the_command() {
 fn fake_engine(b: &saman::Blocking, cache: &Path, asset: &hrafn_embed::EngineAsset, devices: &str) {
     let dir = ratatoskr::search::engine_install::dir_for(cache, asset);
     let exe = dir.join("bin").join(asset.binary);
-    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     eitri::fs::write(b,
         &exe,
         format!("#!/bin/sh\nif [ \"$1\" = --list-devices ]; then\ncat <<'EOF'\nAvailable devices:\n{devices}EOF\nfi\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     eitri::fs::write(
         b,
         dir.join(ratatoskr::search::engine_install::MARKER),

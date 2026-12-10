@@ -2419,7 +2419,7 @@ mod tests {
 
     /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
     fn hub_bundle(b: &saman::Blocking, bundles: &std::path::Path, bytes: &[u8]) {
-        std::fs::create_dir_all(bundles.join("x86_64")).unwrap();
+        eitri::fs::create_dir_all(bundles.join("x86_64")).unwrap();
         eitri::replace_file(b, &bundles.join("x86_64/sleipnir"), bytes).unwrap();
     }
 

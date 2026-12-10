@@ -5,41 +5,32 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The owners of the files row: eitri, hlaup (the files a program writes and runs) and saman (under eitri: procfs).
+const FILES: &[&str] = &["eitri", "hlaup", "saman"];
+
 /// Each banned path and the crates (their folder names) that own it and so may call it.
 const BANNED: &[(&str, &[&str])] = &[
-    ("std::fs::read", &["eitri", "hlaup"]),
-    ("std::fs::read_dir", &["eitri", "hlaup"]),
-    ("std::fs::read_link", &["eitri", "hlaup"]),
-    ("std::fs::metadata", &["eitri", "hlaup"]),
-    ("std::fs::symlink_metadata", &["eitri", "hlaup"]),
-    ("std::fs::exists", &["eitri", "hlaup"]),
-    ("std::fs::canonicalize", &["eitri", "hlaup"]),
-    ("std::fs::copy", &["eitri", "hlaup"]),
-    ("std::fs::hard_link", &["eitri", "hlaup"]),
-    ("std::os::unix::fs::symlink", &["eitri", "hlaup"]),
-    ("std::fs::set_permissions", &["eitri", "hlaup"]),
-    ("std::fs::create_dir", &["eitri", "hlaup"]),
-    ("std::fs::create_dir_all", &["eitri", "hlaup"]),
-    ("std::fs::remove_file", &["eitri", "hlaup"]),
-    ("std::fs::remove_dir", &["eitri", "hlaup"]),
-    ("std::fs::remove_dir_all", &["eitri", "hlaup"]),
-    ("std::fs::File::open", &["eitri", "hlaup"]),
-    (
-        "std::os::unix::net::UnixListener::bind",
-        &["stofn", "eitri", "draugr"],
-    ),
-    (
-        "std::os::unix::net::UnixStream::connect",
-        &["stofn", "eitri", "draugr"],
-    ),
-    (
-        "std::net::TcpStream::connect",
-        &["stofn", "eitri", "draugr"],
-    ),
-    (
-        "std::net::TcpStream::connect_timeout",
-        &["stofn", "eitri", "draugr"],
-    ),
+    ("std::fs::read", FILES),
+    ("std::fs::read_dir", FILES),
+    ("std::fs::read_link", FILES),
+    ("std::fs::metadata", FILES),
+    ("std::fs::symlink_metadata", FILES),
+    ("std::fs::exists", FILES),
+    ("std::fs::canonicalize", FILES),
+    ("std::fs::copy", FILES),
+    ("std::fs::hard_link", FILES),
+    ("std::os::unix::fs::symlink", FILES),
+    ("std::fs::set_permissions", FILES),
+    ("std::fs::create_dir", FILES),
+    ("std::fs::create_dir_all", FILES),
+    ("std::fs::remove_file", FILES),
+    ("std::fs::remove_dir", FILES),
+    ("std::fs::remove_dir_all", FILES),
+    ("std::fs::File::open", FILES),
+    ("std::os::unix::net::UnixListener::bind", &["eitri"]),
+    ("std::os::unix::net::UnixStream::connect", &["eitri"]),
+    ("std::net::TcpStream::connect", &["eitri"]),
+    ("std::net::TcpStream::connect_timeout", &["eitri"]),
     ("std::thread::JoinHandle::join", &["saman", "stund"]),
     ("std::sync::mpsc::Receiver::recv", &["saman", "stund"]),
     (

@@ -202,9 +202,9 @@ fn the_first_frame_never_waits_for_the_device() {
     let _hold = pool.spawn("test:hold", async move {
         saman::delivered(started.send(()), "the test");
         // the worker blocks here until the test lets it go
-        held.recv().unwrap_or(());
+        saman::recv(&held).unwrap_or(());
     });
-    on.recv().expect("the hold never started");
+    saman::recv(&on).expect("the hold never started");
     g.wake();
     assert!(!g.ready(), "a device was made inside wake");
     assert_eq!(*g.state(), State::Waking);

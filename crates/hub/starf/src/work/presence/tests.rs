@@ -370,11 +370,11 @@ fn rebuild_equals_live() {
 fn a_file_is_found_by_a_name_through_a_link() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
-        std::fs::create_dir(&real).unwrap();
+        let real = eitri::fs::canonicalize(dir.path()).unwrap().join("real");
+        eitri::fs::create_dir(&real).unwrap();
         eitri::fs::write(b, real.join("a.txt"), "one\n").unwrap();
         let link = real.with_file_name("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
+        eitri::fs::symlink(&real, &link).unwrap();
         let file = place(&link, "a.txt");
         assert_eq!(file, real.join("a.txt").to_string_lossy());
         let live = Arc::new(Live::default());
@@ -408,10 +408,10 @@ fn a_file_is_found_by_a_name_through_a_link() {
 #[test]
 fn a_missing_file_is_named_by_its_folders_true_name() {
     let dir = tempfile::tempdir().unwrap();
-    let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
-    std::fs::create_dir(&real).unwrap();
+    let real = eitri::fs::canonicalize(dir.path()).unwrap().join("real");
+    eitri::fs::create_dir(&real).unwrap();
     let link = real.with_file_name("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    eitri::fs::symlink(&real, &link).unwrap();
     let file = place(&link, "src/../src/b.rs");
     assert_eq!(file, real.join("src/b.rs").to_string_lossy());
     let root = Sub {
@@ -803,9 +803,9 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(dir.path()).unwrap();
         let main = root.join("main");
-        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::create_dir_all(main.join("src")).unwrap();
         eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
         git(b, &main, &["init", "-q", "-b", "main"]);
         git(b, &main, &["add", "-A"]);
@@ -849,9 +849,9 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
 fn a_moved_checkout_keeps_its_presence_and_file_keys() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(dir.path()).unwrap();
         let main = root.join("main");
-        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::create_dir_all(main.join("src")).unwrap();
         eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
         git(b, &main, &["init", "-q", "-b", "main"]);
         git(b, &main, &["add", "-A"]);
@@ -887,9 +887,9 @@ fn presence_get_never_joins_a_thread_on_a_worker() {
     saman::entry(|b| {
         use saman::blocking::GIT;
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(dir.path()).unwrap();
         let main = root.join("main");
-        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::create_dir_all(main.join("src")).unwrap();
         eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
         git(b, &main, &["init", "-q", "-b", "main"]);
         git(b, &main, &["add", "-A"]);

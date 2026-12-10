@@ -19,7 +19,7 @@ use std::path::Path;
 
 pub(crate) fn put(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 
@@ -147,7 +147,7 @@ fn a_new_tracked_file_and_a_deleted_one_are_saves_too() {
         let r = Repo::new(&files()).await;
         put_async(&r.root, "n/new.txt", b"a freshword arrives\n").await;
         git(&r.root, &["add", "n/new.txt"]);
-        std::fs::remove_file(r.root.join("a/one.txt")).unwrap();
+        eitri::fs::remove_file(r.root.join("a/one.txt")).unwrap();
         let s = save(&r, &[("n/new.txt", 1), ("a/one.txt", 2)]).await;
         assert_eq!(s.fast, ["a/one.txt", "n/new.txt"], "{s:?}");
         let snap = r.snap().await;
@@ -243,7 +243,7 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
     saman::block_on_current(async {
         let r = Repo::new(&files()).await;
         let listed = r.listed().await;
-        let old = std::fs::read(r.root.join("c/needle.md")).unwrap();
+        let old = eitri::fs::read(r.root.join("c/needle.md")).unwrap();
         put_async(&r.root, "c/needle.md", b"saved after the listing\n").await;
         let s = save(&r, &[("c/needle.md", 7)]).await;
         assert_eq!(s.fast, ["c/needle.md"]);
@@ -260,7 +260,7 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
             if p == "c/needle.md" {
                 Ok(old.clone())
             } else {
-                std::fs::read(root.join(p))
+                eitri::fs::read(root.join(p))
             }
         });
         hrafn::state::apply(&r.store, Ok(listed), &read_all, &[], &pass)
@@ -375,7 +375,7 @@ fn a_pass_writes_in_batches_bounded_by_bytes() {
         let out = hrafn::refresh(
             &r.store,
             &r.listed().await,
-            &hrafn::read_with(move |_, p| std::fs::read(root.join(p))),
+            &hrafn::read_with(move |_, p| eitri::fs::read(root.join(p))),
             &[],
         )
         .await
@@ -469,7 +469,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                     let i = rng.next(8);
                     let p = format!("d/f{i}.txt");
                     if model.remove(&p).is_some() {
-                        std::fs::remove_file(r.root.join(&p)).unwrap();
+                        eitri::fs::remove_file(r.root.join(&p)).unwrap();
                         seq += 1;
                         let s = save(&r, &[(&p, seq)]).await;
                         assert_eq!(s.fast, [p.as_str()], "step {stepno}: {s:?}");

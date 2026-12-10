@@ -35,7 +35,7 @@ pub(super) enum Waited<T> {
 pub(super) fn recv_until<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) -> Waited<T> {
     let until = crate::clock::now() + bound;
     loop {
-        match rx.recv_timeout(LOOK) {
+        match saman::recv_timeout(&rx, LOOK) {
             Ok(v) => return Waited::Got(v),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Waited::Gone,
             Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::now() >= until => {
@@ -397,7 +397,7 @@ impl Writer {
 
     /// THREAD, which has ended or ends now, joined: why it ended.
     fn joined(&self, thread: std::thread::JoinHandle<()>) -> WriterEnd {
-        match thread.join() {
+        match saman::join(thread) {
             Ok(()) => saman::lock(&self.shared.end)
                 .clone()
                 .unwrap_or(WriterEnd::Closed),
@@ -432,7 +432,7 @@ impl Drop for Writer {
 /// The writer's loop.
 fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
     let mut bus: Option<straumr::Bus> = None;
-    let mut next = rx.recv().ok();
+    let mut next = saman::recv(&rx).ok();
     while let Some(m) = next.take() {
         match m {
             Wmsg::Bus(b) => bus = Some(b),
@@ -445,7 +445,7 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
                 saman::delivered(reached.send(()), "the writer's pause reached");
                 // held until the guard is dropped (the sender ends: `recv` fails, which is the release); a message on it is
                 // a test's crash ([`Pause::crash`]): the writer ends with no commit of what waits
-                if wait.recv().is_ok() {
+                if saman::recv(&wait).is_ok() {
                     tracing::debug!("runners: the job store's writer ends at a test's crash");
                     shared.ends(WriterEnd::Crashed);
                     return;
@@ -496,7 +496,7 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
         }
         shared.in_call(WriterCall::Idle);
         if next.is_none() {
-            next = rx.recv().ok();
+            next = saman::recv(&rx).ok();
         }
     }
     // every sender is gone (the store was dropped): what was sent is committed
@@ -868,7 +868,7 @@ mod tests {
             let (stop, stopped) = std::sync::mpsc::channel::<()>();
             let mover = saman::spawn_thread("clock-mover", move |_b| {
                 while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                    stopped.recv_timeout(std::time::Duration::from_millis(5))
+                    saman::recv_timeout(&stopped, std::time::Duration::from_millis(5))
                 {
                     clock.advance(std::time::Duration::from_secs(1));
                 }
@@ -877,7 +877,7 @@ mod tests {
             let began = stund::real::instant();
             let closed = s.close(super::super::store::CLOSE_BOUND);
             drop(stop);
-            mover.join().unwrap();
+            saman::join(mover).unwrap();
             assert!(
                 matches!(
                     closed,

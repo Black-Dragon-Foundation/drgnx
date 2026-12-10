@@ -75,17 +75,17 @@ impl Root {
         };
         // The parent's true name, once: on macOS `/tmp` is a link to `/private/tmp`, and the hub refuses a link in a
         // path it opens and reports the true names, so `$ROOT` must be one already.
-        let parent = std::fs::canonicalize(parent)
+        let parent = eitri::fs::canonicalize(parent)
             .map_err(|e| format!("cannot resolve {}: {e}", parent.display()))?;
         let dir = tempfile::Builder::new()
             .prefix(prefix)
             .tempdir_in(&parent)
             .map_err(|e| format!("cannot make a root in {}: {e}", parent.display()))?;
         for sub in ["home", "run", "state", "data", "config", "cache", "tmp"] {
-            std::fs::create_dir(dir.path().join(sub))
+            eitri::fs::create_dir(dir.path().join(sub))
                 .map_err(|e| format!("cannot make {sub} in the root: {e}"))?;
         }
-        std::fs::set_permissions(
+        eitri::fs::set_permissions(
             dir.path().join("run"),
             std::fs::Permissions::from_mode(0o700),
         )
@@ -122,7 +122,7 @@ impl Root {
         let q = self.path().join("q");
         // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
         annall::done(
-            std::fs::create_dir_all(q.join("devices/system/cpu")),
+            eitri::fs::create_dir_all(q.join("devices/system/cpu")),
             "make the stand-in machine's folder",
         );
         for (f, text) in [
@@ -194,7 +194,7 @@ impl Root {
     fn quiet_machine(&self, b: &saman::Blocking) {
         let exec = self.path().join("state/drgnx/hub/exec");
         annall::done(
-            std::fs::create_dir_all(&exec),
+            eitri::fs::create_dir_all(&exec),
             "make the hub's exec folder for its machine facts",
         );
         annall::done(
@@ -266,7 +266,7 @@ fn layout_vars(root: &Root, env: &Env) -> BTreeMap<&'static str, String> {
 /// under it, when it still has the start time the lock file recorded (SIGTERM, then SIGKILL after 3 s).
 pub fn stop_detached(b: &saman::Blocking, root: &Root) {
     fn locks(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else {
+        let Ok(rd) = eitri::fs::read_dir(dir) else {
             return;
         };
         for e in rd.flatten() {
@@ -343,12 +343,12 @@ const BUNDLES_VAR: &str = "DRGNX_RUNNER_BUNDLES";
 /// target folder of the build machine: a runner older than the hub, which refused the hub's flags and stayed down
 /// (a job placed on the local runner never ran). None when the build has no `sleipnir` beside the hub.
 fn own_bundle(root: &Path, bin: &Path) -> Option<PathBuf> {
-    let sleipnir = std::fs::canonicalize(bin.parent()?.join("sleipnir")).ok()?;
+    let sleipnir = eitri::fs::canonicalize(bin.parent()?.join("sleipnir")).ok()?;
     let dir = root.join("bundle");
     let arch = dir.join(std::env::consts::ARCH);
-    std::fs::create_dir_all(&arch).ok()?;
+    eitri::fs::create_dir_all(&arch).ok()?;
     // a second hub of the root (a restart row) finds the link made
-    match std::os::unix::fs::symlink(&sleipnir, arch.join("sleipnir")) {
+    match eitri::fs::symlink(&sleipnir, arch.join("sleipnir")) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(_) => return None,
@@ -447,7 +447,7 @@ impl Hub {
     /// [`read_settled`]).
     fn jsonl_text(&self, b: &saman::Blocking) -> String {
         let dir = self.state_dir().join("hub").join("log");
-        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut files: Vec<PathBuf> = eitri::fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -568,7 +568,7 @@ pub fn describe(status: std::process::ExitStatus) -> String {
 /// Whether any thread of process PID is in uninterruptible sleep (state `D`) now: blocked in the kernel on the disk,
 /// as a hub is while its writer waits on a busy disk's checkpoint.  Only Linux says so (`/proc`); elsewhere no.
 pub fn blocked_on_disk(b: &saman::Blocking, pid: u32) -> bool {
-    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+    let Ok(tasks) = eitri::fs::read_dir(format!("/proc/{pid}/task")) else {
         return false;
     };
     tasks.flatten().any(|t| {
@@ -620,7 +620,7 @@ impl Deadline {
 
 /// Does a hub answer `ping` here?  (On a v1 hub the first line is its challenge: lines are read until the answer.)
 pub fn ping(socket: &Path) -> bool {
-    let Ok(mut s) = UnixStream::connect(socket) else {
+    let Ok(mut s) = eitri::socket::connect_unix(socket) else {
         return false;
     };
     annall::done(
@@ -717,7 +717,7 @@ impl Conn {
     pub(crate) fn open(path: &Path, retry: Duration) -> Result<Conn, String> {
         let deadline = Instant::now() + retry;
         let stream = loop {
-            match UnixStream::connect(path) {
+            match eitri::socket::connect_unix(path) {
                 Ok(s) => break s,
                 Err(e) if Instant::now() > deadline => {
                     return Err(format!("cannot connect to {}: {e}", path.display()));
@@ -763,9 +763,9 @@ impl Conn {
         // run at once: copied through hlaup, never held open for writing by another thread's fork
         hlaup::copy(b, &me, &copy)
             .map_err(|e| format!("cannot copy the harness for connect-as: {e}"))?;
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
+        eitri::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o711))
+        eitri::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o711))
             .map_err(|e| e.to_string())?;
         // setpriv is util-linux's (Fedora's util-linux-core has none): without it root goes through sudo too
         let setpriv = Command::new("setpriv")
@@ -905,7 +905,7 @@ impl Conn {
             return Ok(None);
         }
         self.pause.store(false, Ordering::SeqCst);
-        match self.rx.recv_timeout(wait)? {
+        match saman::recv_timeout(&self.rx, wait)? {
             Msg::Line(l) => Ok(Some(l)),
             Msg::Eof => {
                 self.eof = true;

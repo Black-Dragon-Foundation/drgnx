@@ -191,7 +191,7 @@ fn truename(path: &Path) -> PathBuf {
     let mut existing = path.clone();
     let mut rest: Vec<OsString> = Vec::new();
     loop {
-        if let Ok(mut real) = std::fs::canonicalize(&existing) {
+        if let Ok(mut real) = eitri::fs::canonicalize(&existing) {
             real.extend(rest.iter().rev());
             return real;
         }

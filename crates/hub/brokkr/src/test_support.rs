@@ -79,7 +79,8 @@ pub fn template(b: &saman::Blocking) -> PathBuf {
 fn install_fixtures(b: &saman::Blocking, out: &Path) -> Result<(), String> {
     let manifests = fixtures_dir().join("manifests");
     let release = out.join("build/wasm32-wasip2/release");
-    let entries = fs::read_dir(&manifests).map_err(|e| format!("{}: {e}", manifests.display()))?;
+    let entries =
+        eitri::fs::read_dir(&manifests).map_err(|e| format!("{}: {e}", manifests.display()))?;
     for entry in entries {
         let path = entry.map_err(|e| e.to_string())?.path();
         let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -102,14 +103,14 @@ fn install_fixtures(b: &saman::Blocking, out: &Path) -> Result<(), String> {
 /// truncated it under them (an empty `plugin.wasm`: "unexpected end-of-file"; or "changed on disk since it was
 /// approved").
 fn copy(b: &saman::Blocking, from: &Path, to: &Path) -> Result<(), String> {
-    let new = fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    if fs::read(to).is_ok_and(|old| old == new) {
+    let new = eitri::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    if eitri::fs::read(to).is_ok_and(|old| old == new) {
         return Ok(());
     }
     let dir = to
         .parent()
         .ok_or_else(|| format!("{}: no folder", to.display()))?;
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    eitri::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     eitri::replace_file(b, to, &new).map_err(|e| format!("{}: {e}", to.display()))
 }
 
@@ -150,7 +151,7 @@ fn build(
     } else {
         root.join(label)
     };
-    fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    eitri::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     let lock = eitri::open_lock(b2, &root.join(format!("{label}.lock")), 0o644)
         .map_err(|e| format!("{label}.lock: {e}"))?;
     flock(&lock, FlockOperation::LockExclusive).map_err(|e| format!("lock: {e}"))?;
@@ -185,11 +186,12 @@ fn build(
         new_session: false,
     };
     // on a thread of its own: `fixture` is also called from inside a test's runtime, which `draugr::run` cannot start in
-    let run = saman::spawn_thread("fixtures-build", move |b| {
-        draugr::run(b, spec, BUILD_DEADLINE)
-    })
-    .map_err(|e| format!("starting the build: {e}"))?
-    .join()
+    let run = saman::join(
+        saman::spawn_thread("fixtures-build", move |b| {
+            draugr::run(b, spec, BUILD_DEADLINE)
+        })
+        .map_err(|e| format!("starting the build: {e}"))?,
+    )
     .map_err(|_| "the fixtures' build thread panicked".to_string())?
     .map_err(|e| format!("running cargo: {e}"))?;
     if !run.status.success() {
@@ -233,10 +235,11 @@ mod tests {
     fn every_fixture_manifest_parses_and_has_its_binary() {
         let manifests = fixtures_dir().join("manifests");
         let mut seen = 0;
-        for entry in fs::read_dir(&manifests).unwrap() {
+        for entry in eitri::fs::read_dir(&manifests).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_stem().unwrap().to_str().unwrap().to_string();
-            let m = parse(&fs::read(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let m =
+                parse(&eitri::fs::read(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(m.name.as_str(), name, "a manifest is named after its file");
             assert!(
                 fixtures_dir().join(format!("src/bin/{name}.rs")).is_file(),
@@ -250,7 +253,7 @@ mod tests {
 
     #[test]
     fn the_template_manifest_parses() {
-        let raw = fs::read(runtime_dir().join("plugins/template/plugin.json")).unwrap();
+        let raw = eitri::fs::read(runtime_dir().join("plugins/template/plugin.json")).unwrap();
         let m = parse(&raw).unwrap();
         assert_eq!((m.abilities.len(), m.hooks.len()), (1, 1));
     }
@@ -285,7 +288,7 @@ mod tests {
             // every fixture is a component, and `scan` reads the folder it was installed to
             let root = out_dir().join("plugins");
             let found = scan(b, &root);
-            let manifests = fs::read_dir(fixtures_dir().join("manifests"))
+            let manifests = eitri::fs::read_dir(fixtures_dir().join("manifests"))
                 .unwrap()
                 .count();
             assert_eq!(
@@ -299,7 +302,7 @@ mod tests {
             );
             for r in found {
                 let installed = r.unwrap();
-                let wasm = fs::read(installed.dir.join("plugin.wasm")).unwrap();
+                let wasm = eitri::fs::read(installed.dir.join("plugin.wasm")).unwrap();
                 // magic, version 0x0d, layer 1: a component, not a core module
                 assert_eq!(
                     wasm[..8],

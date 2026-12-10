@@ -10,7 +10,7 @@ fn an_edit_is_measured_from_the_manifest_and_env_files_are_not() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let t = d.path();
-        std::fs::create_dir_all(t.join("pkg")).unwrap();
+        eitri::fs::create_dir_all(t.join("pkg")).unwrap();
         eitri::fs::write(b, t.join("stock.py"), "a = 1\n").unwrap();
         eitri::fs::write(b, t.join("pkg/m.py"), "b = 2\n").unwrap();
         eitri::fs::write(b, t.join(".env"), "").unwrap();
@@ -21,7 +21,7 @@ fn an_edit_is_measured_from_the_manifest_and_env_files_are_not() {
         );
         eitri::fs::write(b, t.join("stock.py"), "a = 2\n").unwrap();
         eitri::fs::write(b, t.join("new.py"), "c = 3\n").unwrap();
-        std::fs::remove_file(t.join("pkg/m.py")).unwrap();
+        eitri::fs::remove_file(t.join("pkg/m.py")).unwrap();
         eitri::fs::write(b, t.join(".env.local"), "X=1").unwrap();
         assert_eq!(
             differ(&before, &manifest(t)),
@@ -37,8 +37,8 @@ fn env_files_are_bound_at_their_places_in_the_tree() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("p");
         let tree = d.path().join("forks/f1/w");
-        std::fs::create_dir_all(root.join("app")).unwrap();
-        std::fs::create_dir_all(&tree).unwrap();
+        eitri::fs::create_dir_all(root.join("app")).unwrap();
+        eitri::fs::create_dir_all(&tree).unwrap();
         for f in [".env", ".env.test", "app/.env", "app/settings.env", "envrc"] {
             eitri::fs::write(b, root.join(f), "").unwrap();
         }
@@ -75,7 +75,7 @@ fn the_spec_is_sealed_and_validates() {
         let tmp = base.join("f1/tmp");
         let root = base.join("p");
         for p in [&tree, &tmp, &root] {
-            std::fs::create_dir_all(p).unwrap();
+            eitri::fs::create_dir_all(p).unwrap();
         }
         eitri::fs::write(b, root.join(".env"), "").unwrap();
         eitri::fs::write(b, tree.join(".env"), "").unwrap();
@@ -122,13 +122,13 @@ fn the_mac_spec_keeps_to_its_block_and_reads_env_files_in_place() {
         let tmp = base.join("f1/tmp");
         let root = base.join("p");
         for p in [&tree, &tmp, &root] {
-            std::fs::create_dir_all(p).unwrap();
+            eitri::fs::create_dir_all(p).unwrap();
         }
         eitri::fs::write(b, root.join(".env"), "API_TOKEN=x\n").unwrap();
         let env_files = vec![(root.join(".env"), tree.join(".env"))];
         link_env_files(&env_files).unwrap();
         assert_eq!(
-            std::fs::read_link(tree.join(".env")).unwrap(),
+            eitri::fs::read_link(tree.join(".env")).unwrap(),
             root.join(".env")
         );
         assert_eq!(

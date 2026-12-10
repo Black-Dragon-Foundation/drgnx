@@ -44,9 +44,7 @@ impl Hub {
     pub fn wait_exit(&mut self) -> ExitStatus {
         if self.status.is_none() {
             self.status = Some(
-                self.ended
-                    .recv_timeout(FAILED_AFTER)
-                    .expect("the hub is still running"),
+                saman::recv_timeout(&self.ended, FAILED_AFTER).expect("the hub is still running"),
             );
         }
         self.status.unwrap()
@@ -63,7 +61,7 @@ pub struct Client {
 
 impl Client {
     pub fn open(socket: &Path) -> Client {
-        let stream = UnixStream::connect(socket).unwrap();
+        let stream = eitri::socket::connect_unix(socket).unwrap();
         stream.set_read_timeout(Some(FAILED_AFTER)).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         Client {
@@ -179,10 +177,11 @@ impl ExecHandshake {
         // past the exec's point of no return: the image change follows (the deadline only bounds a failure)
         #[cfg(target_os = "linux")]
         {
-            let me = std::fs::read_link("/proc/self/exe").unwrap();
+            let me = eitri::fs::read_link("/proc/self/exe").unwrap();
             skuld::wait_until("the child's /proc/PID/exe naming its new image", 10, || {
-                (!std::fs::read_link(format!("/proc/{}/exe", self.pid)).is_ok_and(|exe| exe == me))
-                    .then_some(())
+                (!eitri::fs::read_link(format!("/proc/{}/exe", self.pid))
+                    .is_ok_and(|exe| exe == me))
+                .then_some(())
             });
         }
     }

@@ -17,7 +17,7 @@ impl Store {
     /// The store under the runner folder `root`, made if it isn't there.
     pub fn open(root: &Path) -> io::Result<Store> {
         let dir = root.join("blobs");
-        fs::create_dir_all(&dir)?;
+        eitri::fs::create_dir_all(&dir)?;
         Ok(Store { dir })
     }
 
@@ -25,7 +25,7 @@ impl Store {
     pub fn missing(&self, want: &[[u8; 32]]) -> Vec<[u8; 32]> {
         let mut out: Vec<[u8; 32]> = Vec::new();
         for sha in want {
-            if !out.contains(sha) && fs::symlink_metadata(self.path(sha)).is_err() {
+            if !out.contains(sha) && eitri::fs::symlink_metadata(self.path(sha)).is_err() {
                 out.push(*sha);
             }
         }
@@ -81,14 +81,17 @@ mod tests {
                 "a refused blob is never kept"
             );
             assert_eq!(
-                fs::read_dir(t.path().join("blobs")).unwrap().count(),
+                eitri::fs::read_dir(t.path().join("blobs")).unwrap().count(),
                 0,
                 "nothing is left aside either"
             );
 
             s.put(b, &good, b"the overlay's bytes\n").unwrap();
             assert_eq!(s.missing(&[good, other]), vec![other]);
-            assert_eq!(fs::read(s.path(&good)).unwrap(), b"the overlay's bytes\n");
+            assert_eq!(
+                eitri::fs::read(s.path(&good)).unwrap(),
+                b"the overlay's bytes\n"
+            );
         })
         .unwrap();
     }

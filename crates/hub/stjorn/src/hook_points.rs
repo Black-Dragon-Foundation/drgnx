@@ -212,7 +212,7 @@ fn relative(root: Option<&Path>, path: &Path) -> PathBuf {
     if let Ok(r) = path.strip_prefix(root) {
         return r.to_path_buf();
     }
-    std::fs::canonicalize(root)
+    eitri::fs::canonicalize(root)
         .ok()
         .and_then(|c| path.strip_prefix(c).ok().map(Path::to_path_buf))
         .unwrap_or_else(|| path.to_path_buf())

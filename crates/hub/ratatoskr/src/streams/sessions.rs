@@ -62,7 +62,7 @@ impl EditHistory for Sessions {
 /// names the git folder, one of the repository's `worktrees/` folders), that folder's `HEAD`.
 fn head_file(b: &saman::Blocking, root: &Path) -> Option<Vec<u8>> {
     use std::os::fd::AsFd;
-    let dir = std::fs::File::open(root).ok()?;
+    let dir = eitri::fs::open(root).ok()?;
     if let Ok(head) = eitri::read_regular(b, dir.as_fd(), Path::new(".git/HEAD"), 4096) {
         return Some(head);
     }
@@ -75,7 +75,7 @@ fn head_file(b: &saman::Blocking, root: &Path) -> Option<Vec<u8>> {
     if !in_worktrees {
         return None;
     }
-    let git = std::fs::File::open(&target).ok()?;
+    let git = eitri::fs::open(&target).ok()?;
     eitri::read_regular(b, git.as_fd(), Path::new("HEAD"), 4096).ok()
 }
 
@@ -152,7 +152,7 @@ struct InTree {
 impl InTree {
     /// Whether the file `rel` was last changed before the session started (an unreadable file: no).
     fn older_than_session(&self, rel: &Path) -> bool {
-        std::fs::symlink_metadata(self.root.join(rel))
+        eitri::fs::symlink_metadata(self.root.join(rel))
             .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -239,7 +239,7 @@ impl TreeHistory for InTree {
             for (p, head, before) in bases {
                 if !st.paths(b, s)?.contains_key(&p) {
                     let base = if before {
-                        std::fs::File::open(&root).ok().and_then(|dir| {
+                        eitri::fs::open(&root).ok().and_then(|dir| {
                             eitri::read_regular(b, dir.as_fd(), &p, 64 << 20)
                                 .ok()
                                 .and_then(|b| String::from_utf8(b).ok())
@@ -371,7 +371,7 @@ impl TreeHistory for InTree {
             // a file the stream does not have yet but the disk has: its text is the base the agent's write changes, so
             // the unchanged lines are no one's and the change is a change
             if !st.paths(b, s)?.contains_key(&rel) {
-                let base = std::fs::File::open(&root).ok().and_then(|dir| {
+                let base = eitri::fs::open(&root).ok().and_then(|dir| {
                     eitri::read_regular(b, dir.as_fd(), &rel, 64 << 20)
                         .ok()
                         .and_then(|b| String::from_utf8(b).ok())

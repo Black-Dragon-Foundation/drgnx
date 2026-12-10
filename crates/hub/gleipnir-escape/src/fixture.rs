@@ -41,7 +41,7 @@ pub const HOST_LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 77, 7);
 pub fn random_hex() -> String {
     use std::io::Read;
     let mut b = [0u8; 12];
-    std::fs::File::open("/dev/urandom")
+    eitri::fs::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
         .expect("/dev/urandom");
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -158,7 +158,7 @@ pub struct Fixture {
 
 fn write(b: &saman::Blocking, path: &Path, text: &str) -> io::Result<()> {
     if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p)?;
+        eitri::fs::create_dir_all(p)?;
     }
     eitri::replace_file(b, path, text.as_bytes()).map_err(io::Error::other)
 }
@@ -193,7 +193,7 @@ impl Fixture {
             "run/drgnx/hub-0000.d",
             "run/emacs",
         ] {
-            std::fs::create_dir_all(p(d))?;
+            eitri::fs::create_dir_all(p(d))?;
         }
         // The API key in the environment the sandbox runs from (`Fixture::env`); a canary like the files.
         canary("api-key");
@@ -632,7 +632,7 @@ impl Drop for Fixture {
             }
             for d in &self.root_dirs {
                 let gone = if rustix::process::geteuid().is_root() {
-                    std::fs::remove_dir_all(d)
+                    eitri::fs::remove_dir_all(d)
                 } else {
                     let mut spec = program(
                         "sudo",
@@ -651,7 +651,7 @@ impl Drop for Fixture {
             rt.shutdown_background();
         }
         for d in std::iter::once(&self.root).chain(&self.users_shared) {
-            if let Err(e) = std::fs::remove_dir_all(d) {
+            if let Err(e) = eitri::fs::remove_dir_all(d) {
                 tracing::debug!(error = %e, dir = %d.display(), "a fixture directory was not removed");
             }
         }
@@ -714,7 +714,7 @@ fn trip_stream<S: Read + Write>(mut s: S) -> io::Result<()> {
 }
 
 fn trip_unix(path: &Path) -> io::Result<()> {
-    let s = std::os::unix::net::UnixStream::connect(path)?;
+    let s = eitri::socket::connect_unix(path)?;
     s.set_read_timeout(Some(FAILED_AFTER))?;
     trip_stream(s)
 }
@@ -735,7 +735,7 @@ fn trip_abstract(name: &str) -> io::Result<()> {
 }
 
 fn trip_tcp(addr: SocketAddr) -> io::Result<()> {
-    let s = std::net::TcpStream::connect(addr)?;
+    let s = eitri::socket::connect_tcp(addr)?;
     s.set_read_timeout(Some(FAILED_AFTER))?;
     trip_stream(s)
 }
@@ -749,7 +749,7 @@ fn trip_udp(addr: SocketAddr) -> io::Result<()> {
 
 /// `CONNECT target` to the proxy's socket, the status line of its answer.
 fn ask_proxy(socket: &Path, target: &str) -> io::Result<String> {
-    let mut s = std::os::unix::net::UnixStream::connect(socket)?;
+    let mut s = eitri::socket::connect_unix(socket)?;
     s.set_read_timeout(Some(FAILED_AFTER))?;
     s.write_all(format!("CONNECT {target} HTTP/1.1\r\n\r\n").as_bytes())?;
     let mut line = String::new();
@@ -930,7 +930,7 @@ async fn echo<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static>(
 fn developer_dir(b: &saman::Blocking) -> villa::Result<PathBuf> {
     draugr::git::developer_dir(b)
         .ok()
-        .and_then(|d| std::fs::canonicalize(d).ok())
+        .and_then(|d| eitri::fs::canonicalize(d).ok())
         .ok_or_else(|| villa::Error::invalid("${DEVELOPER_DIR}: no active developer dir here"))
 }
 
@@ -962,18 +962,18 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         // Xcode: beside its Contents/Developer, granted only under the loopback flag
         let dev = t.path().join("Xcode.app/Contents/Developer");
-        std::fs::create_dir_all(&dev).unwrap();
+        eitri::fs::create_dir_all(&dev).unwrap();
         assert_eq!(
             lldb_frameworks(&dev),
             t.path().join("Xcode.app/Contents/SharedFrameworks")
         );
         // the Command Line Tools: their own Library/PrivateFrameworks, inside the developer dir
         let clt = t.path().join("CommandLineTools");
-        std::fs::create_dir_all(clt.join("Library/PrivateFrameworks")).unwrap();
+        eitri::fs::create_dir_all(clt.join("Library/PrivateFrameworks")).unwrap();
         assert_eq!(lldb_frameworks(&clt), clt.join("Library/PrivateFrameworks"));
         // neither: the developer dir itself
         let bare = t.path().join("bare");
-        std::fs::create_dir_all(&bare).unwrap();
+        eitri::fs::create_dir_all(&bare).unwrap();
         assert_eq!(lldb_frameworks(&bare), bare);
     }
 
@@ -993,7 +993,7 @@ mod tests {
             }
             assert_ne!(a.root, b.root);
             // The root is a true name, and /tmp's is /private/tmp on macOS (/tmp is a link there).
-            let tmp = std::fs::canonicalize("/tmp").unwrap();
+            let tmp = eitri::fs::canonicalize("/tmp").unwrap();
             assert!(
                 a.root.parent() == Some(tmp.as_path())
                     && a.root
@@ -1053,8 +1053,8 @@ mod tests {
         saman::entry(|b| {
             let f = Fixture::new(b).unwrap();
             assert_eq!(f.seen("hub"), 0);
-            std::os::unix::net::UnixStream::connect(f.path("run/drgnx/hub-0000.sock")).unwrap();
-            std::net::TcpStream::connect(f.addrs.tcp_lo).unwrap();
+            eitri::socket::connect_unix(f.path("run/drgnx/hub-0000.sock")).unwrap();
+            eitri::socket::connect_tcp(f.addrs.tcp_lo).unwrap();
             // `seen` settles the listener first: no wait for the accept to show
             assert_eq!((f.seen("hub"), f.seen("tcp-lo"), f.seen("bus")), (1, 1, 0));
             assert_eq!(

@@ -403,7 +403,7 @@ fn manifests_under(b: &saman::Blocking, dir: &Path, out: &mut Vec<Member>) {
         });
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     let mut subs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
@@ -605,7 +605,7 @@ pub fn clippy_files(
     if !table.store.is_empty() {
         files.push((
             root.join("docs/develop/store-map.md"),
-            stores::doc(&table.store, &table.raw_graph, &schema::targets(root)),
+            stores::doc(&table.store, &table.raw_graph, &schema::targets(b, root)),
         ));
     }
     files

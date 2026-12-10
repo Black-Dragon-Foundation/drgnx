@@ -428,23 +428,22 @@ fn mock_bin() -> PathBuf {
 /// logs, one per process.  Removed when dropped.
 struct Mock {
     dir: PathBuf,
-}
-
-impl Drop for Mock {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.dir) {
-            tracing::debug!(error = %e, "the mock's folder was already gone");
-        }
-    }
+    /// The folder's owner: it removes the folder when this drops (a drop has no token to remove one itself).
+    _folder: tempfile::TempDir,
 }
 
 impl Mock {
-    fn new() -> Mock {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("hermod-mock-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(dir.join("state")).unwrap();
-        Mock { dir }
+    fn new(b: &saman::Blocking) -> Mock {
+        let folder = tempfile::Builder::new()
+            .prefix("hermod-mock-")
+            .tempdir()
+            .unwrap();
+        let dir = folder.path().to_path_buf();
+        eitri::fs::create_dir_all(b, dir.join("state")).unwrap();
+        Mock {
+            dir,
+            _folder: folder,
+        }
     }
 
     /// A mock `--as claude` process with the shared state and its own LOG, initialized; its events drained.
@@ -498,117 +497,132 @@ async fn say(conn: &Conn, sid: &hermod::SessionId, text: &str) {
 
 #[test]
 fn fork_into_carries_cwd_mcp_and_lock_meta() {
-    saman::block_on_current(async {
-        let m = Mock::new();
-        let conn = m.start("a.log").await;
-        let sid = conn
-            .new_session(Path::new("/work"), vec![], None)
-            .await
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let m = Mock::new(b);
+            let conn = m.start("a.log").await;
+            let sid = conn
+                .new_session(Path::new("/work"), vec![], None)
+                .await
+                .unwrap();
+            let mcp: hermod::McpServer = serde_json::from_value(
+                json!({"name": "drgnx", "command": "/bin/true", "args": ["mcp-bridge"], "env": []}),
+            )
             .unwrap();
-        let mcp: hermod::McpServer = serde_json::from_value(
-            json!({"name": "drgnx", "command": "/bin/true", "args": ["mcp-bridge"], "env": []}),
-        )
-        .unwrap();
-        let mut f = fork_of(&sid, "/elsewhere", None);
-        f.mcp = vec![mcp];
-        f.meta = Some(json!({"claudeCode": {"options": {"permissionMode": "default"}}}));
-        let forked = conn.fork_into(f).await.unwrap();
-        let line = &m.logged("a.log", "session/fork").await[0];
-        assert_eq!(line["sessionId"], json!(&*forked.0));
-        assert_eq!(line["cwd"], "/elsewhere");
-        assert_eq!(line["mcpServers"][0]["name"], "drgnx");
-        assert_eq!(line["claude_options"]["permissionMode"], "default");
+            let mut f = fork_of(&sid, "/elsewhere", None);
+            f.mcp = vec![mcp];
+            f.meta = Some(json!({"claudeCode": {"options": {"permissionMode": "default"}}}));
+            let forked = conn.fork_into(f).await.unwrap();
+            let line = &m.logged("a.log", "session/fork").await[0];
+            assert_eq!(line["sessionId"], json!(&*forked.0));
+            assert_eq!(line["cwd"], "/elsewhere");
+            assert_eq!(line["mcpServers"][0]["name"], "drgnx");
+            assert_eq!(line["claude_options"]["permissionMode"], "default");
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn fork_into_keeps_the_lock_meta_beside_the_fork_point() {
-    saman::block_on_current(async {
-        let m = Mock::new();
-        let conn = m.start("a.log").await;
-        let sid = conn
-            .new_session(Path::new("/work"), vec![], None)
-            .await
-            .unwrap();
-        say(&conn, &sid, "hello").await;
-        let mut f = fork_of(&sid, "/work", Some("a-1-1"));
-        f.meta = Some(json!({"claudeCode": {"options": {"permissionMode": "default"}}}));
-        conn.fork_into(f).await.unwrap();
-        let line = &m.logged("a.log", "session/fork").await[0];
-        assert_eq!(line["claude_options"]["permissionMode"], "default");
-        assert_eq!(line["messageId"], "a-1-1");
-        assert_eq!(line["kept"], 2, "the user's message and the first answer");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let m = Mock::new(b);
+            let conn = m.start("a.log").await;
+            let sid = conn
+                .new_session(Path::new("/work"), vec![], None)
+                .await
+                .unwrap();
+            say(&conn, &sid, "hello").await;
+            let mut f = fork_of(&sid, "/work", Some("a-1-1"));
+            f.meta = Some(json!({"claudeCode": {"options": {"permissionMode": "default"}}}));
+            conn.fork_into(f).await.unwrap();
+            let line = &m.logged("a.log", "session/fork").await[0];
+            assert_eq!(line["claude_options"]["permissionMode"], "default");
+            assert_eq!(line["messageId"], "a-1-1");
+            assert_eq!(line["kept"], 2, "the user's message and the first answer");
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn fork_into_works_on_a_connection_that_never_saw_the_session() {
-    saman::block_on_current(async {
-        let m = Mock::new();
-        let first = m.start("a.log").await;
-        let sid = first
-            .new_session(Path::new("/work"), vec![], None)
-            .await
-            .unwrap();
-        say(&first, &sid, "hello").await;
-        drop(first);
-        let second = m.start("b.log").await;
-        let forked = second
-            .fork_into(fork_of(&sid, "/work", None))
-            .await
-            .expect("a fork on a fresh connection");
-        assert_ne!(forked, sid);
-        let line = &m.logged("b.log", "session/fork").await[0];
-        assert_eq!(line["from"], json!(&*sid.0));
-        assert_eq!(line["kept"], 3, "the whole history");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let m = Mock::new(b);
+            let first = m.start("a.log").await;
+            let sid = first
+                .new_session(Path::new("/work"), vec![], None)
+                .await
+                .unwrap();
+            say(&first, &sid, "hello").await;
+            drop(first);
+            let second = m.start("b.log").await;
+            let forked = second
+                .fork_into(fork_of(&sid, "/work", None))
+                .await
+                .expect("a fork on a fresh connection");
+            assert_ne!(forked, sid);
+            let line = &m.logged("b.log", "session/fork").await[0];
+            assert_eq!(line["from"], json!(&*sid.0));
+            assert_eq!(line["kept"], 3, "the whole history");
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn fork_into_unknown_message_is_an_error() {
-    saman::block_on_current(async {
-        let m = Mock::new();
-        let conn = m.start("a.log").await;
-        let sid = conn
-            .new_session(Path::new("/work"), vec![], None)
-            .await
-            .unwrap();
-        say(&conn, &sid, "hello").await;
-        let r = conn.fork_into(fork_of(&sid, "/work", Some("nope"))).await;
-        assert!(matches!(r, Err(Error::Rpc { code: -32602, .. })), "{r:?}");
-        assert!(m.logged("a.log", "session/fork").await.is_empty());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let m = Mock::new(b);
+            let conn = m.start("a.log").await;
+            let sid = conn
+                .new_session(Path::new("/work"), vec![], None)
+                .await
+                .unwrap();
+            say(&conn, &sid, "hello").await;
+            let r = conn.fork_into(fork_of(&sid, "/work", Some("nope"))).await;
+            assert!(matches!(r, Err(Error::Rpc { code: -32602, .. })), "{r:?}");
+            assert!(m.logged("a.log", "session/fork").await.is_empty());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn fork_from_a_second_process_reads_state() {
-    saman::block_on_current(async {
-        let m = Mock::new();
-        let first = m.start("a.log").await;
-        let sid = first
-            .new_session(Path::new("/work"), vec![], None)
-            .await
-            .unwrap();
-        say(&first, &sid, "one").await;
-        say(&first, &sid, "two").await;
-        drop(first);
-        let second = m.start("b.log").await;
-        let forked = second
-            .fork_into(fork_of(&sid, "/work", Some("a-1-2")))
-            .await
-            .unwrap();
-        let line = &m.logged("b.log", "session/fork").await[0];
-        assert_eq!(
-            (line["kept"].as_u64(), line["turns"].as_u64()),
-            (Some(3), Some(1)),
-            "the cut: turn one's three messages"
-        );
-        // the fork goes on from the cut: its next turn is the second
-        say(&second, &forked, "three").await;
-        let prompts = m.logged("b.log", "prompt").await;
-        assert_eq!(prompts[0]["turn"], 2);
-        assert_eq!(prompts[0]["sessionId"], json!(&*forked.0));
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let m = Mock::new(b);
+            let first = m.start("a.log").await;
+            let sid = first
+                .new_session(Path::new("/work"), vec![], None)
+                .await
+                .unwrap();
+            say(&first, &sid, "one").await;
+            say(&first, &sid, "two").await;
+            drop(first);
+            let second = m.start("b.log").await;
+            let forked = second
+                .fork_into(fork_of(&sid, "/work", Some("a-1-2")))
+                .await
+                .unwrap();
+            let line = &m.logged("b.log", "session/fork").await[0];
+            assert_eq!(
+                (line["kept"].as_u64(), line["turns"].as_u64()),
+                (Some(3), Some(1)),
+                "the cut: turn one's three messages"
+            );
+            // the fork goes on from the cut: its next turn is the second
+            say(&second, &forked, "three").await;
+            let prompts = m.logged("b.log", "prompt").await;
+            assert_eq!(prompts[0]["turn"], 2);
+            assert_eq!(prompts[0]["sessionId"], json!(&*forked.0));
+        })
     })
+    .unwrap();
 }
 
 #[test]
@@ -745,7 +759,7 @@ fn the_agent_survives_its_callers_thread() {
             .on_thread_stop(move || {
                 // this thread's own /proc entry: "PID/task/TID"
                 saman::delivered(
-                    stopped_tx.send(std::fs::read_link("/proc/thread-self").ok()),
+                    stopped_tx.send(eitri::fs::read_link(b, "/proc/thread-self").ok()),
                     "stopped_tx receiver",
                 );
             });

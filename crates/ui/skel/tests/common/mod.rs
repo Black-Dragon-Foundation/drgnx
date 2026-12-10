@@ -48,7 +48,7 @@ impl Recorder {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("nhshell-t1-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ritari/profiles")
             .join(format!("{profile}.json"));
@@ -95,7 +95,7 @@ impl Recorder {
 
     /// One control command; the reply line.
     pub fn control(&self, req: &str) -> String {
-        let mut s = UnixStream::connect(self.dir.join("control")).unwrap();
+        let mut s = eitri::socket::connect_unix(self.dir.join("control")).unwrap();
         writeln!(s, "{req}").unwrap();
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
@@ -128,7 +128,7 @@ impl Recorder {
             path.display()
         ));
         let w = number(&r, "w").unwrap_or_else(|| panic!("snapshot: {r}")) as usize;
-        (w, std::fs::read(&path).unwrap())
+        (w, eitri::fs::read(&path).unwrap())
     }
 
     /// The pixel at (`x`, `y`) of a snapshot, as premultiplied ARGB.
@@ -216,7 +216,7 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&self.dir);
+        let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -350,7 +350,7 @@ const PF_EXITING: u64 = 0x4;
 /// outlives the join for a moment: the kernel wakes the joiner from the thread's exit (clearing its tid) before it
 /// reaps it, and marks it exiting before that.
 pub fn live_threads(b: &saman::Blocking) -> usize {
-    std::fs::read_dir("/proc/self/task")
+    eitri::fs::read_dir("/proc/self/task")
         .unwrap()
         .filter_map(|e| eitri::read_string(b, &e.ok()?.path().join("stat"), 1 << 16).ok())
         .filter(|stat| {

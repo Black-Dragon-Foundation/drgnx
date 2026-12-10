@@ -215,7 +215,7 @@ pub fn stop() {
                     let pid = i32::try_from(reaper.pid).unwrap_or(-1);
                     annall::done(draugr::reap::RealSignaller.kill(pid, SIGKILL), "recording");
                 }
-                if reaper.thread.join().is_err() {
+                if saman::join(reaper.thread).is_err() {
                     tracing::error!("the replayer's reaper thread ended in a panic");
                 }
             }
@@ -362,10 +362,10 @@ fn replayer(
             .unwrap_or("/tmp"),
     )
     .join("replay");
-    std::fs::create_dir_all(&scratch)
+    eitri::fs::create_dir_all(&scratch)
         .map_err(|e| format!("cannot make {}: {e}", scratch.display()))?;
     annall::done(
-        std::fs::remove_dir_all(scratch.join("claims")),
+        eitri::fs::remove_dir_all(scratch.join("claims")),
         "std::fs::remove_dir_all",
     );
     let speed = var(env, "DRGNX_REPLAY_SPEED").unwrap_or("0");
@@ -459,7 +459,8 @@ impl Recorder {
                 dir.display()
             ));
         }
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        eitri::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         let build = if cfg!(feature = "test-hooks") {
             "test"
         } else {
@@ -486,7 +487,7 @@ impl Recorder {
             annall::done(tx.send(Out::End), "lines send");
         }
         if let Some(writer) = lock(&self.writer).take()
-            && writer.join().is_err()
+            && saman::join(writer).is_err()
         {
             tracing::error!("the recording's writer thread ended in a panic");
         }
@@ -584,7 +585,7 @@ fn write_lines(b: &saman::Blocking, dir: &Path, rx: &mpsc::Receiver<Out>) {
         if !files.contains_key(&stream) {
             let path = dir.join(&stream);
             if let Some(parent) = path.parent() {
-                annall::done(std::fs::create_dir_all(parent), "std::fs::create_dir_all");
+                annall::done(eitri::fs::create_dir_all(parent), "std::fs::create_dir_all");
             }
             match eitri::fs::append(b, &path, true) {
                 Ok(f) => {
@@ -901,12 +902,12 @@ impl AcpTap {
         let seq = self.rec.next_seq();
         let rel = format!("effects/{}-{seq}", self.n);
         let out = self.rec.dir.join(&rel);
-        if let Err(e) = std::fs::create_dir_all(&out) {
+        if let Err(e) = eitri::fs::create_dir_all(&out) {
             tracing::error!("the recording cannot write {rel}: {e}");
         }
         let scrub = lock(&self.rec.scrub).clone();
         for f in &changed {
-            let Ok(bytes) = std::fs::read(tree.cwd.join(f)) else {
+            let Ok(bytes) = eitri::fs::read(tree.cwd.join(f)) else {
                 continue;
             };
             let bytes = match std::str::from_utf8(&bytes) {
@@ -915,7 +916,7 @@ impl AcpTap {
             };
             let to = out.join("files").join(f);
             if let Some(p) = to.parent() {
-                annall::done(std::fs::create_dir_all(p), "std::fs::create_dir_all");
+                annall::done(eitri::fs::create_dir_all(p), "std::fs::create_dir_all");
             }
             if let Err(e) = eitri::fs::write(b, &to, bytes) {
                 tracing::error!("the recording cannot write {}: {e}", to.display());
@@ -1091,7 +1092,7 @@ fn scan(
     let files = names
         .into_iter()
         .filter_map(|n| {
-            let m = std::fs::symlink_metadata(cwd.join(&n)).ok()?;
+            let m = eitri::fs::symlink_metadata(cwd.join(&n)).ok()?;
             m.is_file().then(|| (n, (m.len(), m.modified().ok())))
         })
         .collect();
@@ -1106,7 +1107,7 @@ fn walk(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        for e in eitri::fs::read_dir(&d).into_iter().flatten().flatten() {
             if out.len() >= WALK_MAX {
                 return out;
             }
@@ -1145,7 +1146,7 @@ mod tests {
     /// The next line the recording's writer gets on RX: its stream and text (a manifest is passed over).
     fn next_line(rx: &mpsc::Receiver<Out>) -> (String, String) {
         loop {
-            match rx.recv().expect("the line is written") {
+            match saman::recv(&rx).expect("the line is written") {
                 Out::Line(stream, text) => return (stream, text),
                 Out::Manifest(_) => {}
                 Out::End => panic!("the recording ended before the line"),

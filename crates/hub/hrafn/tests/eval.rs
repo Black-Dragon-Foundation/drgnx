@@ -23,7 +23,7 @@ fn git(dir: &Path, day: u32, args: &[&str]) {
 
 fn put(b: &saman::Blocking, dir: &Path, path: &str, text: &str) {
     let f = dir.join(path);
-    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
     eitri::replace_file(b, &f, text.as_bytes()).unwrap();
 }
 
@@ -140,7 +140,7 @@ async fn indexed(root: &Path) -> (CodeStore, tempfile::TempDir) {
         .unwrap();
     let listed = crate::list_on(root).await;
     let root = root.to_path_buf();
-    let read = hrafn::read_with(move |_, p| std::fs::read(root.join(p)));
+    let read = hrafn::read_with(move |_, p| eitri::fs::read(root.join(p)));
     refresh(&store, &listed, &read, &[]).await.unwrap();
     (store, db)
 }

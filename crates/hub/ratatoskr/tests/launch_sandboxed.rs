@@ -26,7 +26,7 @@ impl Fx {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = std::fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(dir.path()).unwrap();
         for d in [
             "home/.claude",
             "home/.codex",
@@ -35,7 +35,7 @@ impl Fx {
             "run",
             "t",
         ] {
-            std::fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b.join(d)).unwrap();
         }
         eitri::fs::write(b2, b.join("home/.codex/auth.json"), "codex-token").unwrap();
         eitri::fs::write(b2, b.join("home/secret.txt"), "home-file").unwrap();
@@ -153,7 +153,7 @@ fn a_new_sessions_launch_makes_its_dir_and_a_refused_one_leaves_none() {
         let env = fx.env();
         let socket = paths::socket_path(&env);
         let dir = paths::session_dir(&env, &socket, "S1").unwrap();
-        assert!(std::fs::symlink_metadata(&dir).is_err());
+        assert!(eitri::fs::symlink_metadata(&dir).is_err());
         let mcp = dir.join(paths::SESSION_MCP_SOCKET);
         let script = format!("[ -S {m} ] || exit 11; exit 0", m = mcp.display());
         let mut bound = None;
@@ -162,7 +162,7 @@ fn a_new_sessions_launch_makes_its_dir_and_a_refused_one_leaves_none() {
             reduced(),
             &fx.plan(&script),
             &fx.shape(NetCell::ProviderOnly),
-            || bound = Some(std::os::unix::net::UnixListener::bind(&mcp).unwrap()),
+            || bound = Some(eitri::socket::listen_unix(&mcp).unwrap()),
         );
         assert_eq!(code, 0, "the agent did not find mcp.sock");
         drop(bound);
@@ -175,7 +175,7 @@ fn a_new_sessions_launch_makes_its_dir_and_a_refused_one_leaves_none() {
             .expect_err("a writable home is refused");
         assert_eq!(refused.rule, gleipnir::Rule::ExposesUser, "{refused}");
         assert!(
-            std::fs::symlink_metadata(&gone).is_err(),
+            eitri::fs::symlink_metadata(&gone).is_err(),
             "{} was left",
             gone.display()
         );
@@ -278,7 +278,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     // the hub's runtime dir is private, as a user's is
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(fx.p("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions(fx.p("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
         .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
@@ -399,7 +399,8 @@ fn hub_socket_identifies_its_session() {
         let me = std::process::id();
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(fx.p("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            eitri::fs::set_permissions(fx.p("run"), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
         }
         let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
             .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
@@ -536,7 +537,7 @@ fn a_session_reaches_its_provider_through_the_proxy() {
             eitri::fs::read_to_string(b, &log).is_ok_and(|t| t.contains("\"request\"")),
             "the mock saw no request"
         );
-        assert!(std::fs::symlink_metadata(dir.join(paths::SESSION_PROXY_SOCKET)).is_err());
+        assert!(eitri::fs::symlink_metadata(dir.join(paths::SESSION_PROXY_SOCKET)).is_err());
     })
     .unwrap();
 }
@@ -635,7 +636,7 @@ fn the_login_dir_takes_only_the_token_and_the_sessions_state() {
         let fx = Fx::new(b);
         let c = fx.p("home/.claude");
         for d in ["hooks", "commands", "shell-snapshots"] {
-            std::fs::create_dir_all(c.join(d)).unwrap();
+            eitri::fs::create_dir_all(c.join(d)).unwrap();
         }
         eitri::fs::write(b, c.join("settings.json"), "{}").unwrap();
         eitri::fs::write(b, c.join("commands/c.md"), "orig").unwrap();
@@ -697,9 +698,9 @@ fn a_project_chat_has_a_claude_project_folder_of_its_own() {
         let fx = Fx::new(b);
         let env = fx.env();
         let project = fx.p("proj");
-        std::fs::create_dir_all(&project).unwrap();
+        eitri::fs::create_dir_all(&project).unwrap();
         let yours = fx.p("home/.claude/projects").join(claude_folder(&project));
-        std::fs::create_dir_all(yours.join("memory")).unwrap();
+        eitri::fs::create_dir_all(yours.join("memory")).unwrap();
         eitri::fs::write(b, yours.join("you.jsonl"), "yours").unwrap();
         eitri::fs::write(b, yours.join("memory/MEMORY.md"), "yours").unwrap();
         let script = format!(
@@ -765,7 +766,7 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     let fx = Fx::new(b);
     let env = fx.env();
     let project = fx.p("proj");
-    std::fs::create_dir_all(project.join(".git/hooks")).unwrap();
+    eitri::fs::create_dir_all(project.join(".git/hooks")).unwrap();
     eitri::fs::write(b, project.join(".git/config"), "[core]\n").unwrap();
     eitri::fs::write(b, project.join("README"), "readme").unwrap();
     let scratch = scratch_dir(b, &env, "C1").unwrap();
@@ -851,7 +852,7 @@ fn the_login_dir_shows_only_what_the_cli_loads() {
         "shell-snapshots",
         "commands",
     ] {
-        std::fs::create_dir_all(c.join(d)).unwrap();
+        eitri::fs::create_dir_all(c.join(d)).unwrap();
     }
     for f in [
         "daemon/control.key",
@@ -864,9 +865,9 @@ fn the_login_dir_shows_only_what_the_cli_loads() {
     ] {
         eitri::fs::write(b, c.join(f), "x").unwrap();
     }
-    std::fs::create_dir_all(fx.p("home/dotfiles")).unwrap();
+    eitri::fs::create_dir_all(fx.p("home/dotfiles")).unwrap();
     eitri::fs::write(b, fx.p("home/dotfiles/settings.json"), "dotfile").unwrap();
-    std::os::unix::fs::symlink(fx.p("home/dotfiles/settings.json"), c.join("settings.json"))
+    eitri::fs::symlink(fx.p("home/dotfiles/settings.json"), c.join("settings.json"))
         .unwrap();
     let script = format!(
         "for f in daemon/control.key sessions/9.key projects/-other/t.jsonl projects/-other/memory/MEMORY.md \
@@ -896,7 +897,7 @@ fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
     let fx = Fx::new(b);
     let env = fx.env();
     let s = fx.p("home/.codex/sessions");
-    std::fs::create_dir_all(s.join("2026")).unwrap();
+    eitri::fs::create_dir_all(s.join("2026")).unwrap();
     eitri::fs::write(b, s.join("2026/old.jsonl"), "yours").unwrap();
     let script = format!(
         "cat {s}/2026/old.jsonl 2>/dev/null && exit 11; echo x >> {s}/2026/old.jsonl 2>/dev/null; \
@@ -932,7 +933,7 @@ fn a_worker_under_the_hub_run_root_cannot_write_the_protected_files() {
     let fx = Fx::new(b);
     let env = fx.env();
     let wt = paths::state_dir(&env).join("hub/runs/w1");
-    std::fs::create_dir_all(wt.join(".git")).unwrap();
+    eitri::fs::create_dir_all(wt.join(".git")).unwrap();
     let mut plan = fx.plan(&format!(
         "echo a > {w}/a || exit 11; for f in .envrc mise.toml .claude/settings.json .git/hooks/post-merge; do \
          echo x > {w}/$f 2>/dev/null && exit 12; done; exit 0",

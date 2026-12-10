@@ -16,7 +16,7 @@ fn sha(bytes: &[u8]) -> String {
 
 /// What an install leaves in TOOLS: the lock files beside the targets stay (an flock needs its file), nothing else.
 fn left(tools: &Path) -> usize {
-    std::fs::read_dir(tools).map_or(0, |d| {
+    eitri::fs::read_dir(tools).map_or(0, |d| {
         d.filter(|e| {
             !e.as_ref()
                 .unwrap()
@@ -145,14 +145,14 @@ fn a_pinned_tarball_is_checked_and_unpacked_under_its_folder() {
             .unwrap();
         let dir = tools.path().join("js-debug");
         assert_eq!(
-            std::fs::read(dir.join("src/dapDebugServer.js")).unwrap(),
+            eitri::fs::read(dir.join("src/dapDebugServer.js")).unwrap(),
             b"// server"
         );
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &Path| eitri::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir.join("bin/run")), 0o755);
         assert_eq!(mode(&dir.join("src/dapDebugServer.js")), 0o644);
         // only the folder: no partial or download left beside it
-        let names: Vec<_> = std::fs::read_dir(tools.path())
+        let names: Vec<_> = eitri::fs::read_dir(tools.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| !n.ends_with(".lock"))
@@ -227,7 +227,7 @@ fn a_link_inside_the_archive_is_made_and_one_that_leaves_it_is_not() {
             .unwrap();
         let link = tools.path().join("jdk/legal/b/LICENSE");
         assert!(link.is_symlink());
-        assert_eq!(std::fs::read(&link).unwrap(), b"text");
+        assert_eq!(eitri::fs::read(&link).unwrap(), b"text");
         for (name, entries) in [
             ("up.tgz", vec![("jdk/l", &b"../../outside"[..], 0o120777)]),
             ("deep.tgz", vec![("jdk/a/l", &b"../../x"[..], 0o120777)]),
@@ -275,7 +275,7 @@ fn installing_again_replaces_the_folder_whole() {
     saman::block_on_current(async move {
         let src = tempfile::tempdir().unwrap();
         let tools = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tools.path().join("js-debug")).unwrap();
+        eitri::fs::create_dir_all(tools.path().join("js-debug")).unwrap();
         eitri::fs::write_async(tools.path().join("js-debug/old.js"), "old")
             .await
             .unwrap();
@@ -310,7 +310,7 @@ fn a_vsix_is_unpacked_whole_with_its_modes() {
             .unwrap();
         let bin = tools.path().join("codelldb/extension/adapter/codelldb");
         assert_eq!(
-            std::fs::metadata(&bin).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata(&bin).unwrap().permissions().mode() & 0o777,
             0o755
         );
     })
@@ -364,7 +364,7 @@ fn an_install_of_parts_is_all_or_none_and_a_file_part_is_one_checked_file() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (src, tools) = (dir.path().join("src"), dir.path().join("tools"));
-        std::fs::create_dir_all(&src).unwrap();
+        eitri::fs::create_dir_all(&src).unwrap();
         let jdk = tgz(&[("jdk-1/", b"", 0o755), ("jdk-1/bin/java", b"#!java", 0o755)]);
         let jar = b"PK-the-plugin".to_vec();
         eitri::fs::write_async(src.join("jdk.tar.gz"), &jdk)
@@ -399,10 +399,10 @@ fn an_install_of_parts_is_all_or_none_and_a_file_part_is_one_checked_file() {
         assert!(matches!(good, Plan::Parts(ref p) if p.len() == 2));
         install::install(&good, &tools, &source, &[]).await.unwrap();
         assert_eq!(
-            std::fs::read(tools.join("jdk/bin/java")).unwrap(),
+            eitri::fs::read(tools.join("jdk/bin/java")).unwrap(),
             b"#!java"
         );
-        assert_eq!(std::fs::read(tools.join("jv/plugin.jar")).unwrap(), jar);
+        assert_eq!(eitri::fs::read(tools.join("jv/plugin.jar")).unwrap(), jar);
         // it can be installed again over itself
         install::install(&good, &tools, &source, &[]).await.unwrap();
         // a part must be a download, and a file name is a name
@@ -435,7 +435,7 @@ fn the_parts_of_an_adapter_say_what_is_pinned_and_what_is_installed() {
         use super::adapters::{self, Adapter, PartStatus};
         let dir = tempfile::tempdir().unwrap();
         let (src, tools) = (dir.path().join("src"), dir.path().join("tools"));
-        std::fs::create_dir_all(&src).unwrap();
+        eitri::fs::create_dir_all(&src).unwrap();
         let jar = b"jar".to_vec();
         eitri::fs::write_async(src.join("p.jar"), &jar)
             .await
@@ -488,7 +488,7 @@ fn the_parts_of_an_adapter_say_what_is_pinned_and_what_is_installed() {
         install::install(&plan, &tools, &Source::Dir(src), &[])
             .await
             .unwrap();
-        std::fs::create_dir_all(tools.join("jdk")).unwrap();
+        eitri::fs::create_dir_all(tools.join("jdk")).unwrap();
         let s = status(&tools).await;
         assert_eq!(s[0].installed.as_deref(), Some("0.53.1"));
         assert_eq!(s[1].installed.as_deref(), Some("unknown"));

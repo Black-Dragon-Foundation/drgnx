@@ -101,7 +101,7 @@ pub fn record(at: u64, ok: bool) {
 /// first (equal times: the later name first).  A folder that is not there is `NotFound`.
 pub fn copies(dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
     let mut found = Vec::new();
-    for e in std::fs::read_dir(dir)? {
+    for e in eitri::fs::read_dir(dir)? {
         let e = e?;
         let n = e.file_name();
         let n = n.to_string_lossy();
@@ -289,7 +289,7 @@ mod tests {
             let at = |name: &str, secs: u64| {
                 let p = dir.path().join(name);
                 eitri::fs::write(b, &p, b"x").unwrap();
-                std::fs::File::open(&p)
+                eitri::fs::open(&p)
                     .unwrap()
                     .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
                     .unwrap();

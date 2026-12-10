@@ -165,9 +165,9 @@ impl UserConfig {
             "the drills run only in a fleet's harness container (fleet.sh test)"
         );
         let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
-        std::fs::copy(home.join(".ssh/known_hosts"), known_hosts).unwrap();
+        eitri::fs::copy(home.join(".ssh/known_hosts"), known_hosts).unwrap();
         let ssh = dir.join("home/.ssh");
-        std::fs::create_dir_all(&ssh).unwrap();
+        eitri::fs::create_dir_all(&ssh).unwrap();
         let mut text = String::new();
         for h in ["r1", "r2"] {
             text.push_str(&format!(
@@ -270,7 +270,7 @@ impl Drill {
         let root = root(b, runner, &format!("dr-{name}"));
         let img = image(b, runner);
         for d in ["exec", "run", "hub"] {
-            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+            eitri::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
         let t = Arc::new(OpensshTransport::new(dir.path().join("run")));
         let (q, events) = Self::queue(b, dir.path(), &format!("hub-{name}"));
@@ -446,10 +446,10 @@ impl Drill {
         if !self.sends_trees {
             return f(q);
         }
-        saman::spawn_thread("drill-queue", move |_b| f(q))
-            .expect("a thread for the queue")
-            .join()
-            .expect("the queue's thread")
+        saman::join(
+            saman::spawn_thread("drill-queue", move |_b| f(q)).expect("a thread for the queue"),
+        )
+        .expect("the queue's thread")
     }
 
     /// Pumps the queue until CHECK (on the queue, its outcomes so far and the losses heard) gives a value.
@@ -554,14 +554,14 @@ impl Drill {
 
     /// The hub's copy of job ID's log.
     fn hub_log(&self, id: &str) -> Vec<u8> {
-        std::fs::read(self.dir.path().join("exec").join(id).join("log")).unwrap_or_default()
+        eitri::fs::read(self.dir.path().join("exec").join(id).join("log")).unwrap_or_default()
     }
 
     /// Waits until the hub's copy of ID's log shows its job parked.
     async fn parked(&mut self, id: &str) {
         let path = self.dir.path().join("exec").join(id).join("log");
         self.drive(&format!("{id} parked"), |_, _, _| {
-            std::fs::read(&path)
+            eitri::fs::read(&path)
                 .ok()
                 .filter(|l| l.windows(7).any(|w| w == b"parked\n"))
                 .map(|_| ())
@@ -693,7 +693,7 @@ impl Drill {
     /// The folders of the masters the transport made for the runner.
     fn masters(&self) -> Vec<PathBuf> {
         let d = generated::dir(&self.dir.path().join("run"), &self.runner);
-        let mut v: Vec<PathBuf> = std::fs::read_dir(d)
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(d)
             .map(|rd| {
                 rd.flatten()
                     .map(|e| e.path())
@@ -1503,7 +1503,7 @@ mod drill {
         let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
         for w in ["enable", "disable"] {
             annall::done(
-                std::fs::remove_file(share.join(format!("{w}-linger"))),
+                eitri::fs::remove_file(share.join(format!("{w}-linger"))),
                 "std::fs::remove_file",
             );
         }
@@ -1519,7 +1519,7 @@ mod drill {
             std::future::ready((said == want).then_some(()))
         })
         .await;
-        std::fs::remove_file(&file).unwrap();
+        eitri::fs::remove_file(&file).unwrap();
     }
 
     /// Puts linger back on when a row that turned it off fails before it did so itself. On the normal path the row
@@ -1538,7 +1538,7 @@ mod drill {
         fn put_back(b: &saman::Blocking) {
             let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
             annall::done(
-                std::fs::remove_file(share.join("disable-linger")),
+                eitri::fs::remove_file(share.join("disable-linger")),
                 "std::fs::remove_file",
             );
             annall::done(
@@ -1950,7 +1950,7 @@ mod artifact_rows {
         };
         let origin = dir.join("origin.git");
         if !origin.exists() {
-            std::fs::create_dir_all(dir.join("work")).unwrap();
+            eitri::fs::create_dir_all(dir.join("work")).unwrap();
             let o = ratatoskr::proc::Command::new("git")
                 .args(["init", "-q", "--bare", origin.to_str().unwrap()])
                 .output(b)

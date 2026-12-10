@@ -196,7 +196,7 @@ fn auto(b: &saman::Blocking, spec: &'static ModelSpec, args: &WorkerArgs) -> Cho
         let written = args
             .device_cache
             .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
+            .map_or(Ok(()), |p| eitri::fs::create_dir_all(b, p))
             .and_then(|()| eitri::fs::write(b, &tmp, choice.to_json()))
             .and_then(|()| eitri::fs::rename(b, &tmp, &args.device_cache));
         if let Err(e) = written {
@@ -325,7 +325,7 @@ pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
         };
         let r = match next {
             Some(r) => r,
-            None => match w.rx.recv_timeout(idle) {
+            None => match saman::recv_timeout(&w.rx, idle) {
                 Ok(m) => match w.take(m) {
                     Some(()) => continue,
                     None => return 0,
@@ -478,7 +478,7 @@ impl Work<'_> {
             if !self.out.line(&json!({ "parked": batch_no })) {
                 return false;
             }
-            match self.rx.recv() {
+            match saman::recv(&self.rx) {
                 Ok(m) => {
                     if self.take(m).is_none() {
                         return false;
@@ -897,7 +897,7 @@ impl WorkerEmbedder {
         drop(l.stdin.take());
         if let Some(t) = l.thread.take() {
             annall::done(
-                crate::clock::blocking(move |_b| annall::done(t.join(), "worker")).await,
+                crate::clock::blocking(move |_b| annall::done(saman::join(t), "worker")).await,
                 "worker stop",
             );
         }

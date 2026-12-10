@@ -90,7 +90,7 @@ mod tools {
         /// A folder that is a project of its own (a made-up root commit, no git needed).
         fn place(&self, slug: &str) -> PathBuf {
             let root = self.dir.path().join(slug);
-            std::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(&root).unwrap();
             let sha = format!(
                 "{:040x}",
                 slug.bytes().fold(7u128, |a, b| a * 131 + u128::from(b))
@@ -463,7 +463,7 @@ mod tools {
                             saman::delivered(asked_tx.send(()), "test: the setting was asked");
                             saman::spawn_blocking("test-close-held", move |_b| {
                                 saman::delivered(
-                                    released.recv_timeout(Duration::from_secs(30)),
+                                    saman::recv_timeout(&released, Duration::from_secs(30)),
                                     "test: the release",
                                 );
                             })
@@ -491,7 +491,7 @@ mod tools {
                     }
                 });
                 let was_asked = saman::spawn_blocking("test-close-asked", move |_b| {
-                    asked.recv_timeout(Duration::from_secs(10)).is_ok()
+                    saman::recv_timeout(&asked, Duration::from_secs(10)).is_ok()
                 })
                 .await
                 .unwrap();
@@ -506,7 +506,7 @@ mod tools {
                     }
                 });
                 let answered = saman::spawn_blocking("test-close-other-done", move |_b| {
-                    done.recv_timeout(Duration::from_secs(10)).is_ok()
+                    saman::recv_timeout(&done, Duration::from_secs(10)).is_ok()
                 })
                 .await
                 .unwrap();
@@ -621,7 +621,7 @@ mod tools {
             saman::block_on_current(async {
                 let w = World::new(b).await;
                 let nowhere = w.dir.path().join("nowhere");
-                std::fs::create_dir_all(&nowhere).unwrap();
+                eitri::fs::create_dir_all(&nowhere).unwrap();
                 saman::lock(w.coord.projects()).insert(nowhere.clone(), None);
                 let homeless = w.agent("h1", &nowhere);
                 let stub = w

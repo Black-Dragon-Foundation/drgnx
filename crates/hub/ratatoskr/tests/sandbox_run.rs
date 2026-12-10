@@ -34,7 +34,7 @@ impl Fx {
             .unwrap();
         let b = dir.path().canonicalize().unwrap();
         for d in ["home", "w", "t", "outside"] {
-            std::fs::create_dir(b.join(d)).unwrap();
+            eitri::fs::create_dir(b.join(d)).unwrap();
         }
         Fx { _dir: dir, b }
     }
@@ -66,7 +66,7 @@ impl Fx {
         cmd: &[&str],
     ) -> (Output, serde_json::Value) {
         let result = self.p("result.json");
-        annall::done(std::fs::remove_file(&result), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(&result), "std::fs::remove_file");
         let out = ratatoskr::proc::Command::new(RATATOSKR)
             .args(["sandbox", "run", "--tier", "reduced", "--spec"])
             .arg(spec)
@@ -172,9 +172,9 @@ fn the_relay_carries_the_program_to_the_session_socket() {
     let fx = Fx::new();
     // The session dir: a direct child of the context's run parent, `<state>/hub/s` (no XDG_RUNTIME_DIR here).
     let s1 = fx.p("home/.local/state/drgnx/hub/s/S1");
-    std::fs::create_dir_all(&s1).unwrap();
+    eitri::fs::create_dir_all(&s1).unwrap();
     let sock = s1.join("proxy.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let listener = eitri::socket::listen_unix(&sock).unwrap();
     let server = saman::spawn_thread("sandbox-run-server", move |_b| {
         let (mut c, _) = listener.accept().unwrap();
         let mut line = String::new();
@@ -210,7 +210,7 @@ fn the_relay_carries_the_program_to_the_session_socket() {
         String::from_utf8_lossy(&out.stdout),
         "pong ping\nother-refused\n"
     );
-    server.join().unwrap();
+    saman::join(server).unwrap();
     // The program is gone, so the relay is too: its port is free again. The relay is not our child and says nothing
     // when it ends, so the port is tried until it binds; 30 s only bounds a failure.
     skuld::wait_until("the relay's port is free again", 30, || {
@@ -305,7 +305,7 @@ fn pause_before_spawn_waits_for_a_line() {
         let said = {
             use std::io::Read;
             let mut text = String::new();
-            std::fs::File::open(&fifo)
+            eitri::fs::open(&fifo)
                 .unwrap()
                 .read_to_string(&mut text)
                 .unwrap();

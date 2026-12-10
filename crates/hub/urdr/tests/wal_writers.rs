@@ -67,9 +67,9 @@ fn several_writers_and_a_checkpointer_keep_the_wal_whole() {
         .unwrap()
     };
     for t in all {
-        t.join().unwrap();
+        saman::join(t).unwrap();
     }
-    checkpointer.join().unwrap();
+    saman::join(checkpointer).unwrap();
     let c = open(&path);
     let n: i64 = c
         .query_row("select count(*) from t", [], |r| r.get(0))

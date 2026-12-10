@@ -28,7 +28,7 @@ fn ev(seq: u64) -> Event {
 fn folder(sb: &raun::Sandbox) -> (PathBuf, PathBuf) {
     let root = sb.home().join("journals");
     let dir = root.join(format!("{:016x}", DOC.0));
-    std::fs::create_dir_all(&dir).expect("the journal folder");
+    eitri::fs::create_dir_all(&dir).expect("the journal folder");
     (root, dir)
 }
 

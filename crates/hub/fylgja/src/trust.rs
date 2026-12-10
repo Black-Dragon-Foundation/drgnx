@@ -136,11 +136,11 @@ pub struct Answer {
 /// file trusts nothing and says nothing; any other problem is in `problem` once per change of the file.
 impl Trust {
     pub fn trusts(&self, file: &Path, home: &Path, dir: &Path) -> Answer {
-        let stamp = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+        let stamp = eitri::fs::metadata(file).and_then(|m| m.modified()).ok();
         let mut files = saman::lock(&self.files);
         let fresh = files.get(file).is_some_and(|c| c.stamp == stamp);
         if !fresh {
-            let read = match std::fs::read(file) {
+            let read = match eitri::fs::read(file) {
                 Ok(bytes) => Trusted::parse(&bytes, home),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Trusted::default()),
                 Err(e) => Err(villa::Error::io(format!("cannot be read: {e}"))),
@@ -190,7 +190,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         let proj = home.join("proj");
-        std::fs::create_dir_all(proj.join("sub")).unwrap();
+        eitri::fs::create_dir_all(proj.join("sub")).unwrap();
         (d, home, proj)
     }
 
@@ -210,7 +210,7 @@ mod tests {
         let text = FIXTURE
             .replace("/srv/a/", &format!("{}/", proj.display()))
             .replace("/srv/b/", &format!("{}/", home.join("other").display()));
-        std::fs::create_dir_all(home.join("other")).unwrap();
+        eitri::fs::create_dir_all(home.join("other")).unwrap();
         let t = Trusted::parse(text.as_bytes(), &home).unwrap();
         assert!(t.trusts(&proj) && t.trusts(&proj.join("sub")) && t.trusts(&home.join("other")));
         assert!(
@@ -232,12 +232,12 @@ mod tests {
         // `..` out of the root, and a symlink that leads out of it
         assert!(!t.trusts(&proj.join("sub/../..")));
         let outside = d.path().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, proj.join("link")).unwrap();
+        eitri::fs::create_dir(&outside).unwrap();
+        eitri::fs::symlink(&outside, proj.join("link")).unwrap();
         assert!(!t.trusts(&proj.join("link")));
         // a folder that is not there is not trusted; a symlink into the root is
         assert!(!t.trusts(&proj.join("missing")));
-        std::os::unix::fs::symlink(proj.join("sub"), d.path().join("in")).unwrap();
+        eitri::fs::symlink(proj.join("sub"), d.path().join("in")).unwrap();
         assert!(t.trusts(&d.path().join("in")));
     }
 

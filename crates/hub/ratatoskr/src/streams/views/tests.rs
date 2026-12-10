@@ -28,7 +28,7 @@ fn cause(step: &str) -> Cause {
 async fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("work");
-    std::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(&root).unwrap();
     let at = dir.path().join("streams");
     let svc = Arc::new(
         crate::clock::blocking(move |b| {
@@ -226,7 +226,7 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
         .await
         .unwrap()
         .expect("the document of b.txt");
-        std::fs::create_dir_all(journals.join(format!("{:016x}", doc.0))).unwrap();
+        eitri::fs::create_dir_all(journals.join(format!("{:016x}", doc.0))).unwrap();
         eitri::fs::write_async(f.root.join("b.txt"), "other\n")
             .await
             .unwrap();

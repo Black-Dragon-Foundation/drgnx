@@ -29,7 +29,7 @@ struct ChanRead {
 impl Read for ChanRead {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.at == self.buf.len() {
-            match self.rx.recv() {
+            match saman::recv(&self.rx) {
                 Ok(b) => {
                     self.buf = b;
                     self.at = 0;
@@ -146,7 +146,7 @@ impl Hub {
         let begun = stund::real::instant();
         loop {
             let left = within.checked_sub(begun.elapsed())?;
-            match self.from.recv_timeout(left) {
+            match saman::recv_timeout(&self.from, left) {
                 Ok(f) => {
                     if let Some(t) = pick(&f) {
                         return Some(t);
@@ -173,7 +173,7 @@ impl Hub {
     /// The link ends: `serve` exits.
     fn close(mut self) {
         self.to = None;
-        let rc = self.ended.recv_timeout(WAIT).expect("serve ended");
+        let rc = saman::recv_timeout(&self.ended, WAIT).expect("serve ended");
         assert_eq!(rc, 0);
     }
 }
@@ -213,7 +213,7 @@ fn offer(job: &str) -> Frame {
 /// A fake machine in D whose calls named HELD wait at a gate.
 fn gated(d: &Path, held: &'static str) -> (Fake, Sender<()>, Receiver<&'static str>) {
     let runtime = d.join("run");
-    fs::create_dir_all(&runtime).unwrap();
+    eitri::fs::create_dir_all(&runtime).unwrap();
     let (gate, open, said) = Gate::new(held);
     let fake = Fake {
         gate: Some(gate),
@@ -225,7 +225,7 @@ fn gated(d: &Path, held: &'static str) -> (Fake, Sender<()>, Receiver<&'static s
 /// Waits until the gate hears the call NAME.
 fn heard(said: &Receiver<&'static str>, name: &str) {
     let begun = stund::real::instant();
-    while let Ok(n) = said.recv_timeout(WAIT.saturating_sub(begun.elapsed())) {
+    while let Ok(n) = saman::recv_timeout(&said, WAIT.saturating_sub(begun.elapsed())) {
         if n == name {
             return;
         }
@@ -339,8 +339,7 @@ fn the_watchdog_says_when_the_loop_stands_still() {
         }),
     );
     heard(&said, "cleanup-pass");
-    let line = lines
-        .recv_timeout(WAIT)
+    let line = saman::recv_timeout(&lines, WAIT)
         .expect("the watchdog said nothing while the loop was held");
     assert!(line.contains("stood still in a start"), "{line}");
     drop(open);

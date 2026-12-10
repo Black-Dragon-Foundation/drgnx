@@ -212,7 +212,7 @@ fn saved_put_list_and_delete() {
 }
 
 fn project_file(b: &saman::Blocking, f: &Fx, text: &str) {
-    std::fs::create_dir_all(f.root().join(".drgnx")).unwrap();
+    eitri::fs::create_dir_all(f.root().join(".drgnx")).unwrap();
     eitri::fs::write(b, f.root().join(PROJECT_FILE), text).unwrap();
 }
 
@@ -345,7 +345,7 @@ fn share_writes_the_project_file_atomically_and_keeps_the_rest() {
             .map(|(n, s)| (n.as_str(), s.query.typed()))
             .collect();
         assert_eq!(names, vec![("Other", "o"), ("Mine", "second")]);
-        let left: Vec<_> = std::fs::read_dir(f.root().join(".drgnx"))
+        let left: Vec<_> = eitri::fs::read_dir(f.root().join(".drgnx"))
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();

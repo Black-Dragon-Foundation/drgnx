@@ -180,7 +180,7 @@ fn dbus_proxy(b: &saman::Blocking, args: &[String]) {
     let path = positional
         .get(1)
         .unwrap_or_else(|| die("dbus-proxy needs ADDRESS PATH"));
-    let _listener = std::os::unix::net::UnixListener::bind(path.as_str())
+    let _listener = eitri::socket::listen_unix(path.as_str())
         .unwrap_or_else(|e| die(&format!("cannot bind {path}: {e}")));
     log_line(&log, &json!({ "args": rest }));
     // SAFETY: N is the pipe's write end that the starter passed to this process, owned by nothing else here
@@ -714,7 +714,7 @@ fn replay_miss(b: &saman::Blocking, replay: &Replay, line: &Value) {
         return;
     };
     if let Some(parent) = path.parent() {
-        annall::done(std::fs::create_dir_all(parent), "make the misses folder");
+        annall::done(eitri::fs::create_dir_all(parent), "make the misses folder");
     }
     match append_to(b, &path.to_string_lossy()) {
         Ok(mut f) => {
@@ -870,7 +870,7 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
         return;
     }
     log_line(log, &json!({"connect": target}));
-    let Ok(upstream) = TcpStream::connect(target) else {
+    let Ok(upstream) = eitri::socket::connect_tcp(target) else {
         annall::done(
             client.write_all(
                 b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -904,7 +904,7 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
         "copy to the client",
     );
     annall::done(client_w.shutdown(Shutdown::Write), "end the client");
-    annall::done(up.join(), "join the tunnel's other half");
+    annall::done(saman::join(up), "join the tunnel's other half");
 }
 
 fn proxy(b: &saman::Blocking, args: &[String]) {
@@ -980,7 +980,7 @@ impl Host {
             return;
         };
         let file = path.trim_start_matches('/').split('?').next().unwrap_or("");
-        let Ok(mut bytes) = std::fs::read(self.dir.join(file)) else {
+        let Ok(mut bytes) = eitri::fs::read(self.dir.join(file)) else {
             annall::done(
                 c.write_all(
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1557,9 +1557,7 @@ impl Mcp {
         let end = stund::Instant::now() + CALL_WITHIN;
         loop {
             let left = end.saturating_duration_since(stund::Instant::now());
-            let v = self
-                .from
-                .recv_timeout(left)
+            let v = saman::recv_timeout(&self.from, left)
                 .map_err(|_| format!("no answer to {method} within {} s", CALL_WITHIN.as_secs()))?;
             if v["id"] == id {
                 return match v.get("error") {
@@ -1671,6 +1669,6 @@ fn cdp_drive(b: &saman::Blocking, urls: &[String]) {
     // it has usually ended by now
     annall::done(child.kill(), "end Playwright MCP");
     annall::done(child.wait(), "reap Playwright MCP");
-    annall::done(std::fs::remove_dir_all(&snaps), "remove the snapshots");
+    annall::done(eitri::fs::remove_dir_all(&snaps), "remove the snapshots");
     std::process::exit(i32::from(failed));
 }

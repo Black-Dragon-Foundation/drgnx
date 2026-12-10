@@ -76,7 +76,7 @@ const MISSES_MAX: usize = 65_536;
 
 impl Probe for FsProbe {
     fn real(&mut self, p: &Path) -> Option<PathBuf> {
-        std::fs::canonicalize(p).ok()
+        eitri::fs::canonicalize(p).ok()
     }
 
     fn ignored(
@@ -140,7 +140,7 @@ fn check_ignore(b2: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> BTreeSe
     if let Some(mut s) = child.stdout.take() {
         annall::done(s.read_to_end(&mut out), "shell");
     }
-    annall::done(writer.map(|w| w.join()), "shell");
+    annall::done(writer.map(|w| saman::join(w)), "shell");
     annall::done(child.wait(), "shell");
     out.split(|b| *b == 0)
         .filter(|s| !s.is_empty())
@@ -187,7 +187,7 @@ impl Traces {
         let at = dir.to_path_buf();
         let root = saman::blocking::FS
             .run("starf-trace-root", move |_b| {
-                std::fs::canonicalize(&at).unwrap_or(at)
+                eitri::fs::canonicalize(&at).unwrap_or(at)
             })
             .await
             .unwrap_or_else(|_| dir.to_path_buf());
@@ -233,7 +233,7 @@ impl Traces {
                 h.abort();
             }
             if let Some(s) = &st.socket {
-                annall::done(std::fs::remove_file(s), "std::fs::remove_file");
+                annall::done(eitri::fs::remove_file(s), "std::fs::remove_file");
             }
         }
     }
@@ -510,7 +510,7 @@ impl SessionTrace {
             if misses.contains(&p) {
                 return None;
             }
-            if std::fs::symlink_metadata(&p).is_err() {
+            if eitri::fs::symlink_metadata(&p).is_err() {
                 if misses.len() < MISSES_MAX {
                     misses.insert(p);
                 }

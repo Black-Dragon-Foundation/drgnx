@@ -123,7 +123,7 @@ impl Partial {
 impl Drop for Partial {
     fn drop(&mut self) {
         if self.armed {
-            annall::done(fs::remove_dir_all(&self.dir), "fs::remove_dir_all");
+            annall::done(eitri::fs::remove_dir_all(&self.dir), "fs::remove_dir_all");
         }
     }
 }
@@ -191,15 +191,16 @@ pub(crate) async fn install_with(
     let partial = root.join(format!("{}.partial", pin.version));
     let (r2, p2) = (root.clone(), partial.clone());
     let guard = on_pool(move |_b| {
-        fs::create_dir_all(&r2).map_err(|e| io_err(&r2, e))?;
-        fs::set_permissions(&r2, fs::Permissions::from_mode(0o700)).map_err(|e| io_err(&r2, e))?;
+        eitri::fs::create_dir_all(&r2).map_err(|e| io_err(&r2, e))?;
+        eitri::fs::set_permissions(&r2, fs::Permissions::from_mode(0o700))
+            .map_err(|e| io_err(&r2, e))?;
         // a leftover of an earlier try is ours to replace (a link is removed, never followed)
-        match fs::symlink_metadata(&p2) {
-            Ok(m) if m.is_dir() => fs::remove_dir_all(&p2).map_err(|e| io_err(&p2, e))?,
-            Ok(_) => fs::remove_file(&p2).map_err(|e| io_err(&p2, e))?,
+        match eitri::fs::symlink_metadata(&p2) {
+            Ok(m) if m.is_dir() => eitri::fs::remove_dir_all(&p2).map_err(|e| io_err(&p2, e))?,
+            Ok(_) => eitri::fs::remove_file(&p2).map_err(|e| io_err(&p2, e))?,
             Err(_) => {}
         }
-        fs::create_dir(&p2).map_err(|e| io_err(&p2, e))?;
+        eitri::fs::create_dir(&p2).map_err(|e| io_err(&p2, e))?;
         Ok(Partial {
             dir: p2,
             armed: true,
@@ -231,7 +232,7 @@ pub(crate) async fn install_with(
         // the browser is run from these files: their write descriptors kept out of the hub's other forks (hlaup)
         hlaup::private_fds(b, |b| unpack(b, &zip_path, &partial2, limits))
             .map_err(|e| io_err(&partial2, e))??;
-        fs::remove_file(&zip_path).map_err(|e| io_err(&zip_path, e))?;
+        eitri::fs::remove_file(&zip_path).map_err(|e| io_err(&zip_path, e))?;
         finish(b, &partial2, &dir2, &rel2, &file)
     })
     .await?;
@@ -265,7 +266,7 @@ fn finish(
     file: &InstalledFile,
 ) -> Result<(), InstallError> {
     let binary = partial.join(binary_rel);
-    match fs::symlink_metadata(&binary) {
+    match eitri::fs::symlink_metadata(&binary) {
         Ok(m) if m.is_file() => {}
         _ => {
             return Err(InstallError::Archive(format!(
@@ -273,20 +274,20 @@ fn finish(
             )));
         }
     }
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
+    eitri::fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
         .map_err(|e| io_err(&binary, e))?;
     let text = serde_json::to_string_pretty(file).expect("installed.json serializes");
     let marker = partial.join("installed.json");
     // the archive may not carry the marker: only a finished install has one
-    if fs::symlink_metadata(&marker).is_ok() {
+    if eitri::fs::symlink_metadata(&marker).is_ok() {
         return Err(InstallError::Unsafe(
             "the archive has an installed.json".into(),
         ));
     }
     eitri::fs::write(b, &marker, text).map_err(|e| io_err(&marker, e))?;
     // a folder without a marker is an earlier crash's; it is not an install
-    if fs::symlink_metadata(dir).is_ok() {
-        fs::remove_dir_all(dir).map_err(|e| io_err(dir, e))?;
+    if eitri::fs::symlink_metadata(dir).is_ok() {
+        eitri::fs::remove_dir_all(dir).map_err(|e| io_err(dir, e))?;
     }
     eitri::fs::rename(b, partial, dir).map_err(|e| io_err(dir, e))?;
     Ok(())
@@ -380,7 +381,7 @@ async fn download(
             .join(url.rsplit('/').next().unwrap_or(url));
         sink = on_pool(move |_b| {
             use std::io::Read;
-            let mut src = File::open(&path).map_err(|e| io_err(&path, e))?;
+            let mut src = eitri::fs::open(&path).map_err(|e| io_err(&path, e))?;
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 let n = src.read(&mut buf).map_err(|e| io_err(&path, e))?;
@@ -636,7 +637,7 @@ mod tests {
     fn fixture(b: &saman::Blocking, root: &Path, zip: &[u8], digest: &str) -> (Base, Vec<Pin>) {
         let platform = platform_key().unwrap();
         let dir = root.join("cft").join(V).join(platform);
-        fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(&dir).unwrap();
         eitri::fs::write(b, dir.join("chrome-headless-shell-x.zip"), zip).unwrap();
         let pin: Pin = serde_json::from_value(serde_json::json!({
             "version": V, "released": "2026-01-02",
@@ -698,7 +699,7 @@ mod tests {
     }
 
     fn leftovers(root: &Path) -> Vec<String> {
-        fs::read_dir(browsers_dir(&root.join("data")))
+        eitri::fs::read_dir(browsers_dir(&root.join("data")))
             .map(|r| {
                 r.flatten()
                     .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -749,11 +750,15 @@ mod tests {
             assert!(!done.already);
             assert_eq!(done.version, V);
             assert_eq!(
-                fs::metadata(&done.binary).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata(&done.binary)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
                 0o755
             );
             assert_eq!(
-                fs::read(done.dir.join("chrome-headless-shell-x/lib/data.bin")).unwrap(),
+                eitri::fs::read(done.dir.join("chrome-headless-shell-x/lib/data.bin")).unwrap(),
                 b"data"
             );
             assert!(!done.dir.join("download.zip").exists());
@@ -911,7 +916,7 @@ mod tests {
             let data = tmp.path().join("data");
             // an earlier try died halfway: a partial folder with junk, and a link where a folder would go
             let partial = browsers_dir(&data).join(format!("{V}.partial"));
-            fs::create_dir_all(partial.join("chrome-headless-shell-x")).unwrap();
+            eitri::fs::create_dir_all(partial.join("chrome-headless-shell-x")).unwrap();
             eitri::fs::write_async(
                 partial.join("chrome-headless-shell-x/chrome-headless-shell"),
                 "half",
@@ -932,12 +937,15 @@ mod tests {
             let zip = good_zip();
             let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let done = run(tmp.path(), &pins, &base, None).await.unwrap();
-            assert_eq!(fs::read(&done.binary).unwrap(), b"#!/bin/sh\necho hi\n");
+            assert_eq!(
+                eitri::fs::read(&done.binary).unwrap(),
+                b"#!/bin/sh\necho hi\n"
+            );
             assert!(!done.dir.join("junk").exists());
             assert_eq!(leftovers(tmp.path()), [V]);
             assert_eq!(installed_on_fs(&data).await, 1);
             // and a version folder with no marker (a crash between the steps) is replaced too
-            fs::remove_file(done.dir.join("installed.json")).unwrap();
+            eitri::fs::remove_file(done.dir.join("installed.json")).unwrap();
             eitri::fs::write_async(done.dir.join("junk"), "x")
                 .await
                 .unwrap();

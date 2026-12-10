@@ -176,7 +176,7 @@ impl Caches {
 
     /// The identity (record and a label) of every cache file on disk, opened or not.
     pub fn stored(&self) -> Vec<Identity> {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+        let Ok(rd) = eitri::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
         let mut out: Vec<Identity> = rd
@@ -236,7 +236,7 @@ fn repo_stores(state: &Path) -> Vec<String> {
 
 /// The stems of the `*.db` files in DIR, sorted.
 fn db_stems(dir: &Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out: Vec<String> = rd

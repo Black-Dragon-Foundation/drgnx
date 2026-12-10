@@ -83,7 +83,7 @@ impl std::ops::Deref for Fx {
 
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("code")).unwrap();
+    eitri::fs::create_dir_all(dir.path().join("code")).unwrap();
     let s = crate::open_store_on(&dir.path().join("code/a.db"))
         .await
         .unwrap();
@@ -835,7 +835,7 @@ mod fresh {
 
     async fn index(s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
         let dir = dir.to_path_buf();
-        let read = hrafn::read_with(move |_, p| std::fs::read(dir.join(p)));
+        let read = hrafn::read_with(move |_, p| eitri::fs::read(dir.join(p)));
         refresh(s, l, &read, &[&s.c]).await.unwrap()
     }
 
@@ -895,7 +895,7 @@ mod fresh {
             git(dir.path(), &["init", "-q"]);
             for (p, c) in &refs {
                 let f = dir.path().join(p);
-                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
                 eitri::replace_file_async(&f, c.as_bytes()).await.unwrap();
             }
             git(dir.path(), &["add", "-A"]);
@@ -906,7 +906,7 @@ mod fresh {
         index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
         assert!(embed_all(&s).await >= 60);
         assert!(missing(&s, &s.c, 1000).await.unwrap().is_empty());
-        std::fs::create_dir_all(d.path().join("moved")).unwrap();
+        eitri::fs::create_dir_all(d.path().join("moved")).unwrap();
         let mut new = Vec::new();
         for i in 0..50 {
             let to = if i % 2 == 0 {
@@ -995,7 +995,7 @@ mod fresh {
             eitri::replace_file_async(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n")
                 .await
                 .unwrap();
-            std::fs::remove_file(d.path().join("a.el")).unwrap();
+            eitri::fs::remove_file(d.path().join("a.el")).unwrap();
             let now = listed(d.path(), &Config::default()).await;
             let changes = diff(&s, &now, 1000).await.unwrap();
             assert_eq!(changes.changed, ["b.el"]);

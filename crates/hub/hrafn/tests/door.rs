@@ -29,7 +29,7 @@ fn tmp() -> tempfile::TempDir {
 fn write(b: &saman::Blocking, root: &Path, files: &[(&str, &str)]) {
     for (p, c) in files {
         let f = root.join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
 }
@@ -122,7 +122,7 @@ fn ls_tree_lists_blobs_and_skips_gitlinks() {
             let r = t.path();
             init(r);
             write(b, r, &[("a.txt", "a\n"), ("d/e/b.rs", "fn b() {}\n")]);
-            std::os::unix::fs::symlink("a.txt", r.join("ln")).unwrap();
+            eitri::fs::symlink("a.txt", r.join("ln")).unwrap();
             git(r, &["add", "-A"]);
             add_gitlink(r, "sub");
             git(r, &["commit", "-q", "-m", "one"]);
@@ -241,13 +241,13 @@ fn stat_status_reports_dirty_and_untracked() {
                     ("n/x.txt", "x\n"),
                 ],
             );
-            std::fs::remove_file(r.join("b.txt")).unwrap();
+            eitri::fs::remove_file(r.join("b.txt")).unwrap();
             write(b, r, &[("c.txt", "c staged\n")]);
             git(r, &["add", "c.txt"]);
             backdate(b, r, &["c.txt"]);
             // `c.txt` is staged with a backdated stat: only index-against-HEAD finds it; a re-add keeps the index stat right
             git(r, &["add", "c.txt"]);
-            std::fs::create_dir(r.join("inner")).unwrap();
+            eitri::fs::create_dir(r.join("inner")).unwrap();
             init(&r.join("inner"));
             write(b, r, &[("inner/z.txt", "z\n")]);
             assert_eq!(
@@ -304,7 +304,7 @@ fn git_dir_snapshot(r: &Path) -> Vec<(PathBuf, std::time::SystemTime, u64)> {
     let mut v = Vec::new();
     let mut stack = vec![r.join(".git")];
     while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).unwrap() {
+        for e in eitri::fs::read_dir(&d).unwrap() {
             let e = e.unwrap();
             let m = e.metadata().unwrap();
             if m.is_dir() {
@@ -324,8 +324,8 @@ fn gix_door_runs_no_filters_or_hooks() {
         let t = tmp();
         let r = t.path().join("repo");
         let bin = t.path().join("bin");
-        std::fs::create_dir_all(&r).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
+        eitri::fs::create_dir_all(&r).unwrap();
+        eitri::fs::create_dir_all(&bin).unwrap();
         let marker = t.path().join("marker");
         let r = r.as_path();
         init(r);
@@ -364,13 +364,13 @@ fn gix_door_runs_no_filters_or_hooks() {
         }
         // a dirty, a new and a racy file, so a status or a refresh would have to read and filter them
         write(b, r, &[("f.txt", "x dirty\n"), ("n.txt", "new\n")]);
-        match std::fs::remove_file(&marker) {
+        match eitri::fs::remove_file(&marker) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => panic!("the marker: {e}"),
         }
         let before = git_dir_snapshot(r);
-        let index_before = std::fs::read(r.join(".git/index")).unwrap();
+        let index_before = eitri::fs::read(r.join(".git/index")).unwrap();
 
         let d = GixDoor;
         let head = d.head(b, r).unwrap();
@@ -395,7 +395,7 @@ fn gix_door_runs_no_filters_or_hooks() {
             eitri::read_string(b, &marker, 4 << 20).unwrap_or_default()
         );
         assert_eq!(git_dir_snapshot(r), before, "the gitdir is unchanged");
-        assert_eq!(std::fs::read(r.join(".git/index")).unwrap(), index_before);
+        assert_eq!(eitri::fs::read(r.join(".git/index")).unwrap(), index_before);
         assert!(
             blobs[0].uncertain && blobs[1].uncertain,
             "filtered paths are uncertain: {blobs:?}"
@@ -434,7 +434,7 @@ fn raw_hash_equals_hash_object_no_filters() {
                 ("p.rs", "fn p() {}\n"),
             ],
         );
-        std::os::unix::fs::symlink("p.rs", r.join("ln")).unwrap();
+        eitri::fs::symlink("p.rs", r.join("ln")).unwrap();
         let paths = s(&["f.txt", "c.txt", "k.txt", "p.rs", "ln"]);
         let got = GixDoor.blobs(b2, r, &paths).unwrap();
         for (p, b) in paths.iter().zip(&got) {

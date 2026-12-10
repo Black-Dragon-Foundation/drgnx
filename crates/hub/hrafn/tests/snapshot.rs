@@ -171,7 +171,7 @@ fn only_the_snapshot_owner_writes_the_corpus() {
         let mut found = Vec::new();
         let mut stack = vec![src.clone()];
         while let Some(dir) = stack.pop() {
-            for e in std::fs::read_dir(&dir).unwrap() {
+            for e in eitri::fs::read_dir(&dir).unwrap() {
                 let p = e.unwrap().path();
                 if p.is_dir() {
                     stack.push(p);

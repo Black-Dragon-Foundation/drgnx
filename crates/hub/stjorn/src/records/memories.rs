@@ -52,7 +52,7 @@ pub fn mirror_kind_of(root: &Path, path: &Path) -> Option<&'static str> {
 pub(super) fn discover(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut files = |dir: PathBuf| {
-        if let Ok(rd) = std::fs::read_dir(dir) {
+        if let Ok(rd) = eitri::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let p = e.path();
                 if p.is_file() && mirror_kind_of(root, &p).is_some() {
@@ -62,7 +62,7 @@ pub(super) fn discover(root: &Path) -> Vec<PathBuf> {
         }
     };
     files(root.join("kb/memory"));
-    if let Ok(rd) = std::fs::read_dir(root.join("docs/research")) {
+    if let Ok(rd) = eitri::fs::read_dir(root.join("docs/research")) {
         for e in rd.flatten() {
             if e.path().is_dir() {
                 files(e.path());

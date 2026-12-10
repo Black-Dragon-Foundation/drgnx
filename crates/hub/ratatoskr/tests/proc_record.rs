@@ -384,10 +384,9 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
                     done_tx.send(()).unwrap();
                 })
                 .unwrap();
-                done_rx
-                    .recv_timeout(Duration::from_secs(5))
+                saman::recv_timeout(&done_rx, Duration::from_secs(5))
                     .expect("a spawn waited for the held writer");
-                t.join().unwrap();
+                saman::join(t).unwrap();
                 release.notify_one();
                 // the writer catches up: the last delta takes the group's row away again
                 timeout(LIMIT, async {
@@ -562,7 +561,7 @@ fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
             .is_err()
         {
             let mut said = hub.stderr_text(b);
-            for f in std::fs::read_dir(root.log_dir()).unwrap().flatten() {
+            for f in eitri::fs::read_dir(root.log_dir()).unwrap().flatten() {
                 said.push_str(&eitri::fs::read_to_string(b, f.path()).unwrap_or_default());
             }
             let stalls = eitri::fs::read_to_string(b, root.stall_file()).unwrap_or_default();

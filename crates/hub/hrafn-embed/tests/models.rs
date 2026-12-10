@@ -34,7 +34,7 @@ fn tiny(b: &saman::Blocking, dir: &Path) -> ModelSpec {
         ("sub/data.bin", "some bytes of a model"),
     ] {
         let path = dir.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
         eitri::replace_file(b, &path, body.as_bytes()).unwrap();
         let sha256: &'static str = cache::sha256_file(&path).unwrap().leak();
         files.push(ModelFile {
@@ -69,7 +69,8 @@ fn table_matches_each_config() {
         assert_eq!(config.hidden, spec.dims, "{}", spec.id);
         assert_eq!(config.hidden % config.heads, 0, "{}", spec.id);
         let raw: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir_of(spec).join("config.json")).unwrap()).unwrap();
+            serde_json::from_slice(&eitri::fs::read(dir_of(spec).join("config.json")).unwrap())
+                .unwrap();
         let arch = match raw["model_type"].as_str().unwrap() {
             "modernbert" => Arch::ModernBert,
             "nomic_bert" => Arch::NomicBert,
@@ -118,7 +119,7 @@ fn the_ci_model_list_is_the_table() {
     saman::entry(|b| {
         let list = eitri::read_string(
             b,
-            &fs::canonicalize(
+            &eitri::fs::canonicalize(
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/ci/models.txt"),
             )
             .unwrap(),
@@ -149,7 +150,7 @@ fn models_files_equals_models_table() {
     saman::entry(|b| {
         let list = eitri::read_string(
             b,
-            &fs::canonicalize(
+            &eitri::fs::canonicalize(
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/ci/models.files"),
             )
             .unwrap(),
@@ -335,7 +336,7 @@ fn corrupt_file_refuses_load() {
 
     // same size, one byte changed: only the sum can tell
     let path = dir.path().join("sub/data.bin");
-    let mut body = fs::read(&path).unwrap();
+    let mut body = eitri::fs::read(&path).unwrap();
     body[0] ^= 1;
     eitri::replace_file(b, &path, &body).unwrap();
     assert_eq!(
@@ -365,7 +366,7 @@ fn partial_and_missing_are_told_apart() {
         let spec = tiny(b, dir.path());
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(cache::state(&spec, empty.path()), ModelState::Missing);
-        fs::remove_file(dir.path().join("sub/data.bin")).unwrap();
+        eitri::fs::remove_file(dir.path().join("sub/data.bin")).unwrap();
         eitri::replace_file(b, &dir.path().join("sub/data.bin.part"), b"some").unwrap();
         let total = download_bytes(&spec);
         assert_eq!(

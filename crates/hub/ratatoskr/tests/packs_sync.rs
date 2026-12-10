@@ -31,14 +31,14 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 }
 
 fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
+    eitri::fs::create_dir_all(to).unwrap();
+    for e in eitri::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
             copy_dir(&src, &dst);
         } else {
-            std::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(&src, &dst).unwrap();
         }
     }
 }

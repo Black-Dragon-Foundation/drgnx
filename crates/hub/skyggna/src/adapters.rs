@@ -184,7 +184,7 @@ pub enum Found {
 }
 
 fn executable(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    eitri::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Where ADAPTER is, or `None` when it is not installed.
@@ -207,7 +207,7 @@ pub fn find(adapter: &Adapter, env: &Env) -> Option<Found> {
         if !executable(&py) {
             return None;
         }
-        let lib = std::fs::read_dir(env.tools.join("venv/lib")).ok()?;
+        let lib = eitri::fs::read_dir(env.tools.join("venv/lib")).ok()?;
         let has = lib
             .flatten()
             .any(|d| d.path().join("site-packages").join(module).is_dir());
@@ -400,10 +400,10 @@ mod pack_tests {
             let adapter = table.for_type("fixturedbg").unwrap();
             assert_eq!(adapter.id, "fixture-dap");
             let dir = std::env::temp_dir().join(format!("fixture-dap-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(&dir).unwrap();
             let prog = dir.join("fixture-dap");
             eitri::fs::write(b, &prog, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
             let env = Env {
                 path: vec![dir.clone()],
                 tools: dir.join("tools"),
@@ -418,7 +418,7 @@ mod pack_tests {
                     vec![prog.display().to_string(), "--dap".to_string()]
                 )
             );
-            std::fs::remove_dir_all(&dir).unwrap();
+            eitri::fs::remove_dir_all(&dir).unwrap();
         })
         .unwrap();
     }

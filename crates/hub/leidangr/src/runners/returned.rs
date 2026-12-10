@@ -639,7 +639,7 @@ pub fn take_back(
             ));
         }
     }
-    if let Ok(tar) = std::fs::read(returned_file(dir, "outputs", "")) {
+    if let Ok(tar) = eitri::fs::read(returned_file(dir, "outputs", "")) {
         match unpack(b, &dir.join("outputs"), &tar) {
             Ok(0) => {}
             Ok(n) => lines.push(format!(
@@ -650,7 +650,7 @@ pub fn take_back(
             Err(r) => lines.push(format!("its outputs were refused: {r}")),
         }
     }
-    if let Ok(bytes) = std::fs::read(returned_file(dir, "patch", ""))
+    if let Ok(bytes) = eitri::fs::read(returned_file(dir, "patch", ""))
         && !bytes.is_empty()
     {
         let applied = if held {
@@ -681,12 +681,12 @@ pub fn take_back(
 fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal> {
     let found = entries(tar)?;
     let fail = |e: std::io::Error| Refusal(format!("{}: {e}", out.display()));
-    match std::fs::remove_dir_all(out) {
+    match eitri::fs::remove_dir_all(out) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(fail(e)),
     }
-    std::fs::create_dir(out).map_err(fail)?;
+    eitri::fs::create_dir(out).map_err(fail)?;
     let fd = open_dir(b, out).map_err(fail)?;
     let mut n = 0;
     for (e, at) in found.iter().filter(|(e, _)| !e.dir) {
@@ -753,7 +753,7 @@ fn apply(
     patch_ok(&patch, &job, &back.from, &now, back.trust).map_err(|why| (files, why))?;
     // the patch, applied to copies
     let io = |e: std::io::Error| kept(format!("{}: {e}", scratch.display()));
-    match std::fs::remove_dir_all(scratch) {
+    match eitri::fs::remove_dir_all(scratch) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io(e)),
@@ -761,11 +761,11 @@ fn apply(
     for (rel, b) in &held {
         let at = scratch.join(rel);
         if let Some(parent) = at.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
+            eitri::fs::create_dir_all(parent).map_err(io)?;
         }
         eitri::fs::write(b2, &at, b).map_err(io)?;
     }
-    std::fs::create_dir_all(scratch).map_err(io)?;
+    eitri::fs::create_dir_all(scratch).map_err(io)?;
     let file = scratch.with_extension("patch");
     eitri::fs::write(b2, &file, bytes).map_err(io)?;
     // no repository is looked for above the scratch folder: the patch applies to its files alone
@@ -784,7 +784,7 @@ fn apply(
         .stdin(std::process::Stdio::null())
         .output(b2)
         .map_err(|e| kept(format!("git apply: {e}")))?;
-    annall::done(std::fs::remove_file(&file), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(&file), "std::fs::remove_file");
     if !out.status.success() {
         return Err(kept(format!(
             "it doesn't apply: {}",
@@ -796,7 +796,7 @@ fn apply(
         let new = f.new.as_deref().and_then(|p| path_ok(p).ok());
         let old = f.old.as_deref().and_then(|p| path_ok(p).ok());
         if let Some(rel) = &new {
-            let b = std::fs::read(scratch.join(rel)).map_err(io)?;
+            let b = eitri::fs::read(scratch.join(rel)).map_err(io)?;
             let mode = f.new_mode.map_or(0o644, |m| m & 0o777);
             writes.push((rel.to_string_lossy().into_owned(), Some(b), mode));
         }
@@ -804,7 +804,10 @@ fn apply(
             writes.push((rel.to_string_lossy().into_owned(), None, 0));
         }
     }
-    annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(scratch),
+        "std::fs::remove_dir_all",
+    );
     let told: Vec<(String, Option<Vec<u8>>)> = writes
         .iter()
         .map(|(p, b, _)| (p.clone(), b.clone()))
@@ -972,7 +975,7 @@ mod tests {
 
     fn job_dir() -> (tempfile::TempDir, OwnedFd) {
         let d = tempfile::tempdir().unwrap();
-        let fd = fs::File::open(d.path()).unwrap().into();
+        let fd = eitri::fs::open(d.path()).unwrap().into();
         (d, fd)
     }
 
@@ -985,8 +988,8 @@ mod tests {
             let outside = tempfile::tempdir().unwrap();
             let sentinel = outside.path().join("sentinel");
             eitri::fs::write(b, &sentinel, "keep").unwrap();
-            symlink(outside.path(), d.path().join("reports")).unwrap();
-            symlink(&sentinel, d.path().join("out.txt")).unwrap();
+            eitri::fs::symlink(outside.path(), d.path().join("reports")).unwrap();
+            eitri::fs::symlink(&sentinel, d.path().join("out.txt")).unwrap();
 
             let r = write(b, fd.as_fd(), b"reports/junit.xml", b"<testsuite/>");
             assert!(r.is_err(), "{r:?}");
@@ -1000,7 +1003,7 @@ mod tests {
                 PathBuf::from("out.txt")
             );
             assert!(
-                fs::symlink_metadata(d.path().join("out.txt"))
+                eitri::fs::symlink_metadata(d.path().join("out.txt"))
                     .unwrap()
                     .is_file()
             );
@@ -1010,7 +1013,7 @@ mod tests {
                 write(b, fd.as_fd(), b"a/b/c.txt", b"c").unwrap(),
                 PathBuf::from("a/b/c.txt")
             );
-            assert_eq!(fs::read(d.path().join("a/b/c.txt")).unwrap(), b"c");
+            assert_eq!(eitri::fs::read(d.path().join("a/b/c.txt")).unwrap(), b"c");
             assert!(write(b, fd.as_fd(), b"../escape.txt", b"x").is_err());
             assert!(!d.path().parent().unwrap().join("escape.txt").exists());
         })
@@ -1313,11 +1316,11 @@ mod tests {
             t.path().join("job"),
         );
         for d in [&tree, &base, &copy] {
-            fs::create_dir_all(d.join("src")).unwrap();
+            eitri::fs::create_dir_all(d.join("src")).unwrap();
             eitri::fs::write(b, d.join("README"), "one\n").unwrap();
             eitri::fs::write(b, d.join("src/a.rs"), "fn a() {}\n").unwrap();
         }
-        fs::create_dir(&job).unwrap();
+        eitri::fs::create_dir(&job).unwrap();
         change(&copy);
         let c = sleipnir::sync::returned::changes(&base, &copy, &["**".to_string()]).unwrap();
         eitri::fs::write(
@@ -1346,7 +1349,7 @@ mod tests {
             let (_t, tree, job) = returned(b, |c| {
                 eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
                 eitri::fs::write(b, c.join("src/b.rs"), "fn b() {}\n").unwrap();
-                fs::remove_file(c.join("src/a.rs")).unwrap();
+                eitri::fs::remove_file(c.join("src/a.rs")).unwrap();
             });
             let told = std::cell::RefCell::new(Vec::new());
             let record = |at: &Path, w: &Writes| {
@@ -1434,7 +1437,7 @@ mod tests {
         saman::entry(|b| {
             let (_t, tree, job) = returned(b, |_| {});
             let t = tempfile::tempdir().unwrap();
-            fs::create_dir_all(t.path().join("dist")).unwrap();
+            eitri::fs::create_dir_all(t.path().join("dist")).unwrap();
             eitri::fs::write(b, t.path().join("dist/app.txt"), "built\n").unwrap();
             let o = sleipnir::sync::returned::outputs(t.path(), &["dist/**".to_string()]).unwrap();
             eitri::fs::write(

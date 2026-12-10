@@ -12,7 +12,7 @@ const FAILURE_EVIDENCE_CHARS: usize = 400;
 /// The last lines of the files a row's helpers write in its root: every `*.log` and `*.jsonl` of the root's top folder
 /// (a mock agent's `--log`, the mock LLM's request log) and the replayer's `tmp/replay/misses.jsonl`.
 pub(crate) fn kept_files(b: &saman::Blocking, root: &Path) -> String {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root)
+    let mut files: Vec<PathBuf> = eitri::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
@@ -47,7 +47,7 @@ fn evidence_sources(root: &Path) -> Vec<(String, PathBuf)> {
         p.is_file() && p.extension().is_some_and(|x| exts.iter().any(|e| x == *e))
     };
     let list = |dir: &Path| -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -84,7 +84,7 @@ pub(crate) fn keep_evidence(b: &saman::Blocking, root: &Path, name: &str, into: 
         return String::new();
     }
     let dir = into.join(name.replace('/', "-"));
-    if let Err(e) = std::fs::create_dir_all(&dir) {
+    if let Err(e) = eitri::fs::create_dir_all(&dir) {
         return format!("\nevidence: cannot make {}: {e}", dir.display());
     }
     let mut out = format!("\nevidence of this row, whole files: {}", dir.display());

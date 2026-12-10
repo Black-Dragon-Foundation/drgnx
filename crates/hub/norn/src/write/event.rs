@@ -296,7 +296,7 @@ mod tests {
     fn kinds_are_the_records_fixtures() {
         saman::entry(|b| {
             // eitri refuses a link in any component of a path: the checkout's own are resolved first
-            let path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+            let path = eitri::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
                 .unwrap()
                 .join("../../../test/fixtures/records/events.eld");
             let src = eitri::read_string(b, &path, 1 << 20).unwrap();

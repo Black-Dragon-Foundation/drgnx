@@ -80,12 +80,13 @@ impl Reservations {
 
     /// SCHEDULER's reservation for JOB.
     pub fn read(&self, scheduler: &str, job: &str) -> io::Result<Reservation> {
-        serde_json::from_slice(&fs::read(self.file(scheduler, job)?)?).map_err(io::Error::other)
+        serde_json::from_slice(&eitri::fs::read(self.file(scheduler, job)?)?)
+            .map_err(io::Error::other)
     }
 
     /// Removes SCHEDULER's reservation for JOB; one that is not there is no error.
     pub fn remove(&self, scheduler: &str, job: &str) -> io::Result<()> {
-        match fs::remove_file(self.file(scheduler, job)?) {
+        match eitri::fs::remove_file(self.file(scheduler, job)?) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
@@ -94,13 +95,15 @@ impl Reservations {
     /// Every reservation not written by OWN. A file that does not parse is skipped; liveness and the boot id are the
     /// counting rule's to judge.
     pub fn read_others(&self, own: &str) -> Vec<Reservation> {
-        let Ok(dir) = fs::read_dir(self.files()) else {
+        let Ok(dir) = eitri::fs::read_dir(self.files()) else {
             return vec![];
         };
         let mut out: Vec<Reservation> = dir
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
-            .filter_map(|e| serde_json::from_slice::<Reservation>(&fs::read(e.path()).ok()?).ok())
+            .filter_map(|e| {
+                serde_json::from_slice::<Reservation>(&eitri::fs::read(e.path()).ok()?).ok()
+            })
             .filter(|r| r.scheduler != own)
             .collect();
         out.sort_by(|a, b| (&a.scheduler, &a.job).cmp(&(&b.scheduler, &b.job)));
@@ -212,7 +215,7 @@ mod tests {
                 assert!(rs.put(b, &res(s, j, 1, 1)).is_err(), "{s:?} {j:?}");
             }
             assert_eq!(
-                fs::metadata(rs.files())
+                eitri::fs::metadata(rs.files())
                     .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
                     .unwrap(),
                 0o700
@@ -243,7 +246,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let proc_root = d.path().join("proc");
-            fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
+            eitri::fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&proc_root.join("sys/kernel/random/boot_id")),
@@ -252,7 +255,7 @@ mod tests {
             .unwrap();
             let stat = |pid: u32, start: u64| {
                 let p = proc_root.join(pid.to_string());
-                fs::create_dir_all(&p).unwrap();
+                eitri::fs::create_dir_all(&p).unwrap();
                 eitri::replace_file(
                     b,
                     std::path::Path::new(&p.join("stat")),

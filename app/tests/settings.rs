@@ -86,13 +86,13 @@ fn change(version: u64) -> serde_json::Value {
 
 /// Every file of DIR with its bytes.
 fn snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
-    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+    let mut out: Vec<(String, Vec<u8>)> = eitri::fs::read_dir(dir)
         .unwrap()
         .map(|e| {
             let p = e.unwrap().path();
             (
                 p.file_name().unwrap().to_string_lossy().into_owned(),
-                std::fs::read(&p).unwrap(),
+                eitri::fs::read(&p).unwrap(),
             )
         })
         .collect();

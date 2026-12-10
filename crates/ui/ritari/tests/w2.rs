@@ -202,7 +202,7 @@ fn foreign_target_reads_and_finishes() {
     wait_for(&mut r.env, |e| {
         e.client.ev.source_events.contains(&"finished".to_string())
     });
-    let reply = drop.join().unwrap();
+    let reply = saman::join(drop).unwrap();
     assert_eq!(reply["result"], "finished", "{reply}");
     assert_eq!(reply["data"], "dragged text");
     let events = &r.env.client.ev.source_events;
@@ -600,7 +600,7 @@ fn export_returns_a_handle() {
 #[test]
 fn session_restore_before_first_commit() {
     let dir = std::env::temp_dir().join(format!("nh-session-{}-a", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(&dir).unwrap();
     let store = dir.join("store.json");
     let mut first = Env::new("mutter", &["--session-store", store.to_str().unwrap()]);
     let (old, old_heard) = get_session(&mut first, Reason::Launch, None);
@@ -635,14 +635,14 @@ fn session_restore_before_first_commit() {
         gets.iter().all(|e| e["pid"] == std::process::id()),
         "{gets:?}"
     );
-    let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&dir);
+    let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn session_restore_gives_back_a_viewport_size() {
     // a fractional scale's toplevel: a device-pixel buffer at buffer scale 1, its logical size the viewport's
     let dir = std::env::temp_dir().join(format!("nh-session-{}-v", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(&dir).unwrap();
     let store = dir.join("store.json");
     let mut first = Env::new("mutter", &["--session-store", store.to_str().unwrap()]);
     let (old, old_heard) = get_session(&mut first, Reason::Launch, None);
@@ -669,7 +669,7 @@ fn session_restore_gives_back_a_viewport_size() {
     session_toplevel(&mut second, &taken, "main", true, 300, 200);
     let (w, h, _) = second.client.configures.first().cloned().unwrap();
     assert_eq!((w, h), (300, 200));
-    let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&dir);
+    let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -698,7 +698,7 @@ fn wait_until_gone(path: &std::path::Path) {
 #[test]
 fn session_persists_across_instances() {
     let dir = std::env::temp_dir().join(format!("nh-session-{}-b", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(&dir).unwrap();
     let store = dir.join("store.json");
     let args = ["--session-store", store.to_str().unwrap()];
     let id = {
@@ -718,13 +718,13 @@ fn session_persists_across_instances() {
     assert_eq!(*saman::lock(&ts), ["restored"]);
     let (w, h, _) = env.client.configures.first().cloned().unwrap();
     assert_eq!((w, h), (320, 240));
-    let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&dir);
+    let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn quit_frees_the_socket_name() {
     let dir = std::env::temp_dir().join(format!("nh-quit-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(&dir).unwrap();
     let profile = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles/sway.json");
     let start = || {
         let control = dir.join("control");
@@ -750,9 +750,9 @@ fn quit_frees_the_socket_name() {
     assert!(!dir.join("nh-quit-sock").exists());
     assert!(!dir.join("nh-quit-sock.lock").exists());
     let mut b = start();
-    assert!(UnixStream::connect(dir.join("nh-quit-sock")).is_ok());
+    assert!(eitri::socket::connect_unix(dir.join("nh-quit-sock")).is_ok());
     b.kill();
-    let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&dir);
+    let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&dir);
 }
 
 // --- restart in place ---------------------------------------------------------------------------------------
@@ -805,7 +805,7 @@ fn restart_keep_socket_queues_connections() {
     let started = Instant::now();
     restart(&env, "keep-socket", 400);
     // the connect succeeds at once; the registry answer comes after the recorder listens again
-    assert!(UnixStream::connect(socket_path(&env)).is_ok());
+    assert!(eitri::socket::connect_unix(socket_path(&env)).is_ok());
     let client = list_globals(&env);
     assert!(
         started.elapsed() >= Duration::from_millis(350),
@@ -847,7 +847,7 @@ fn restart_rebind_frees_and_reuses_the_name() {
     let env = Env::new("sway", &[]);
     restart(&env, "rebind", 300);
     assert!(!socket_path(&env).exists());
-    assert!(UnixStream::connect(socket_path(&env)).is_err());
+    assert!(eitri::socket::connect_unix(socket_path(&env)).is_err());
     let end = Instant::now() + Duration::from_secs(5);
     while !socket_path(&env).exists() {
         assert!(Instant::now() < end, "the name was not bound again");
@@ -861,7 +861,7 @@ fn restart_gone_refuses_until_up() {
     let env = Env::new("sway", &[]);
     restart(&env, "gone", 0);
     stund::sleep_blocking(Duration::from_millis(200));
-    assert!(UnixStream::connect(socket_path(&env)).is_err());
+    assert!(eitri::socket::connect_unix(socket_path(&env)).is_err());
     ok(env.rec.control(json!({"cmd": "restart_up"})));
     assert!(list_globals(&env).names.contains_key("wl_compositor"));
 }
@@ -869,7 +869,7 @@ fn restart_gone_refuses_until_up() {
 #[test]
 fn restart_resets_state_but_keeps_the_session_store() {
     let dir = std::env::temp_dir().join(format!("nh-session-{}-c", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(&dir).unwrap();
     let store = dir.join("store.json");
     let mut env = Env::new("mutter", &["--session-store", store.to_str().unwrap()]);
     let (session, heard) = get_session(&mut env, Reason::Launch, None);
@@ -905,7 +905,7 @@ fn restart_resets_state_but_keeps_the_session_store() {
         again.client.configures.first().map(|c| (c.0, c.1)),
         Some((300, 200))
     );
-    let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&dir);
+    let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&dir);
 }
 
 #[test]

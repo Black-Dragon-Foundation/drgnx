@@ -45,7 +45,7 @@ impl Replay for Direct {
 fn run_traced(b: &saman::Blocking, dir: &Path, script: &str, watch: &[String]) -> Vec<origin::Rec> {
     let tracer = origin::write_tracer(b, &dir.join(origin::DIR)).unwrap();
     annall::done(
-        std::fs::remove_file(tracer.join(origin::OUT)),
+        eitri::fs::remove_file(tracer.join(origin::OUT)),
         "std::fs::remove_file",
     );
     eitri::fs::write(b, dir.join("stock.py"), script).unwrap();
@@ -240,8 +240,8 @@ fn records_are_read_leniently_and_the_last_store_wins() {
 fn a_replays_files_are_named_as_the_projects() {
     let dir = tempfile::tempdir().unwrap();
     let tree = dir.path().join("trace-1");
-    std::fs::create_dir_all(tree.join("pkg")).unwrap();
-    let real = std::fs::canonicalize(&tree).unwrap();
+    eitri::fs::create_dir_all(tree.join("pkg")).unwrap();
+    let real = eitri::fs::canonicalize(&tree).unwrap();
     let mut recs = origin::parse(&format!(
         "{{\"seq\":1,\"kind\":\"store\",\"target\":\"a\",\"file\":\"{}/pkg/m.py\",\"line\":1}}\n\
          {{\"seq\":2,\"kind\":\"store\",\"target\":\"b\",\"file\":\"{}/x.py\",\"line\":2}}\n\

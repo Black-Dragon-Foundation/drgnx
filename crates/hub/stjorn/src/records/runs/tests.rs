@@ -117,7 +117,7 @@ impl W {
     /// A folder that is a project of its own (the store mints its id when a tool first asks: [`W::project_id`]).
     fn place(&self, slug: &str) -> PathBuf {
         let root = self.dir.path().join(slug);
-        std::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all(&root).unwrap();
         saman::lock(self.coord.projects()).insert(root.clone(), Some(self.pref(slug)));
         root
     }
@@ -1018,7 +1018,7 @@ fn the_review_package_is_built_from_the_red_tree_to_the_head() {
         let repo = tempfile::tempdir().unwrap();
         let put = |file: &str, text: &str| {
             let p = repo.path().join(file);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
             eitri::fs::write(b, p, text).unwrap();
             git(repo.path(), &["add", "-A"]);
             git(repo.path(), &["commit", "-q", "-m", file]);

@@ -327,7 +327,7 @@ mod tests {
         }
         let (store, _h) = open(b, dir.path()).unwrap();
         store.shutdown();
-        let names: Vec<String> = std::fs::read_dir(dir.path())
+        let names: Vec<String> = eitri::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
@@ -365,7 +365,7 @@ mod tests {
             Some(newest.as_str())
         );
         assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
         // the proc, msession, registration and kv tables are there
@@ -891,7 +891,7 @@ mod tests {
             assert_eq!(count(&jobs, "version"), 1);
             assert_eq!(count(&jobs, "req"), 1);
             assert_eq!(
-                std::fs::metadata(dir.path().join("jobs.db"))
+                eitri::fs::metadata(dir.path().join("jobs.db"))
                     .unwrap()
                     .permissions()
                     .mode()
@@ -982,8 +982,7 @@ mod tests {
             (clock.sleepers() == 1).then_some(())
         });
         clock.advance(std::time::Duration::from_secs(5));
-        let ended = opener
-            .join()
+        let ended = saman::join(opener)
             .unwrap()
             .expect("the open ended with an error");
         assert_eq!(ended.kind(), villa::Kind::Unavailable, "{ended:?}");

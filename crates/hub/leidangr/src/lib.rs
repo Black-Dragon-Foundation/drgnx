@@ -52,12 +52,13 @@ pub(crate) fn blocking<T: Send + 'static>(
 ) -> T {
     let pool = saman::Handle::current().ok();
     // the step reads the clock its caller reads (a test's virtual one): `spawn_thread` carries it
-    saman::spawn_thread("leidangr-test-step", move |b| {
-        let _in = pool.as_ref().map(saman::Handle::enter);
-        f(b)
-    })
-    .expect("the step's thread")
-    .join()
+    saman::join(
+        saman::spawn_thread("leidangr-test-step", move |b| {
+            let _in = pool.as_ref().map(saman::Handle::enter);
+            f(b)
+        })
+        .expect("the step's thread"),
+    )
     .expect("the step ended")
 }
 
@@ -75,25 +76,25 @@ pub(crate) mod disk {
     /// DIR and its parents made.
     pub(crate) async fn make_dirs(dir: &Path) -> io::Result<()> {
         let dir = dir.to_path_buf();
-        on_pool(move |_b| std::fs::create_dir_all(dir)).await
+        on_pool(move |_b| eitri::fs::create_dir_all(dir)).await
     }
 
     /// DIR and everything under it removed.
     pub(crate) async fn remove_tree(dir: &Path) -> io::Result<()> {
         let dir = dir.to_path_buf();
-        on_pool(move |_b| std::fs::remove_dir_all(dir)).await
+        on_pool(move |_b| eitri::fs::remove_dir_all(dir)).await
     }
 
     /// The bytes of the file PATH.
     pub(crate) async fn read(path: PathBuf) -> io::Result<Vec<u8>> {
-        on_pool(move |_b| std::fs::read(path)).await
+        on_pool(move |_b| eitri::fs::read(path)).await
     }
 
     /// The entries of the folder DIR, as their paths and whether each is a folder.
     pub(crate) async fn folders(dir: &Path) -> io::Result<Vec<(PathBuf, String, bool)>> {
         let dir = dir.to_path_buf();
         on_pool(move |_b| {
-            Ok(std::fs::read_dir(dir)?
+            Ok(eitri::fs::read_dir(dir)?
                 .flatten()
                 .map(|e| {
                     (

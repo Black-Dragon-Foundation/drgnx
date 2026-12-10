@@ -86,7 +86,7 @@ pub fn trusted_program_in(
     for dir in dirs {
         let found = dir.join(name);
         // a system bin folder may be a link (`/bin`, `/run/current-system`): its real name is checked
-        let Ok(real) = std::fs::canonicalize(&found) else {
+        let Ok(real) = eitri::fs::canonicalize(b, &found) else {
             continue;
         };
         if eitri::trusted_program(b, &[real.as_path()]).is_ok() {

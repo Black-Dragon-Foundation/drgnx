@@ -431,7 +431,7 @@ fn tables_of(r: &Replayed) -> Value {
 
 fn cases() -> Vec<(String, Value, Value)> {
     let dir = fixtures().join("coord-parity");
-    let mut inputs: Vec<PathBuf> = std::fs::read_dir(&dir)
+    let mut inputs: Vec<PathBuf> = eitri::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.to_string_lossy().ends_with(".input.json"))
@@ -453,10 +453,10 @@ fn cases() -> Vec<(String, Value, Value)> {
                 .unwrap()
                 .to_string_lossy()
                 .replace(".input.json", "");
-            let input = expand(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
+            let input = expand(serde_json::from_slice(&eitri::fs::read(&path).unwrap()).unwrap());
             let expect_path = dir.join(format!("{name}.expect.json"));
             let expect: Value =
-                serde_json::from_slice(&std::fs::read(&expect_path).unwrap()).unwrap();
+                serde_json::from_slice(&eitri::fs::read(&expect_path).unwrap()).unwrap();
             (name, input, expect)
         })
         .collect()

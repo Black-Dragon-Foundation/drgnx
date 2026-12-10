@@ -86,7 +86,7 @@ fn events_with_new(
 
 /// The numbers of the segment files in `dir`, ascending.
 fn numbers(dir: &Path) -> villa::Result<Vec<u32>> {
-    let rd = match std::fs::read_dir(dir) {
+    let rd = match eitri::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
@@ -114,7 +114,7 @@ fn new_name(n: u32) -> String {
 
 /// The numbers of the segments that have a new file (`events.NNNN.seg.new`) in `dir`, ascending.
 fn new_files(dir: &Path) -> villa::Result<Vec<u32>> {
-    let rd = match std::fs::read_dir(dir) {
+    let rd = match eitri::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
@@ -179,7 +179,7 @@ impl Log {
                 if take_new {
                     eitri::fs::rename(b, dir.join(new_name(*n)), dir.join(seg_name(*n)))?;
                 } else {
-                    std::fs::remove_file(dir.join(new_name(*n)))?;
+                    eitri::fs::remove_file(dir.join(new_name(*n)))?;
                 }
             }
         }
@@ -197,7 +197,7 @@ impl Log {
         };
         let nums = numbers(dir)?;
         for n in nums.iter().filter(|n| **n > committed.0) {
-            std::fs::remove_file(dir.join(seg_name(*n)))?;
+            eitri::fs::remove_file(dir.join(seg_name(*n)))?;
         }
         log.cut_to_commit(b)?;
         let kept: Vec<u32> = nums.into_iter().filter(|n| *n <= committed.0).collect();
@@ -207,7 +207,7 @@ impl Log {
         // a compaction that the crash stopped before it removed the segments its snapshot replaces
         if let Some(first) = log.segs.first().map(|m| m.num) {
             for n in kept.iter().filter(|n| **n < first) {
-                std::fs::remove_file(dir.join(seg_name(*n)))?;
+                eitri::fs::remove_file(dir.join(seg_name(*n)))?;
             }
         }
         Ok(log)
@@ -216,7 +216,7 @@ impl Log {
     /// The active segment's file as the last commit holds it: the bytes after it are cut.
     fn cut_to_commit(&self, b: &saman::Blocking) -> villa::Result<()> {
         let path = self.dir.join(seg_name(self.committed.0));
-        let len = match std::fs::metadata(&path) {
+        let len = match eitri::fs::metadata(&path) {
             Ok(m) => m.len(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
             Err(e) => return Err(e.into()),
@@ -234,7 +234,7 @@ impl Log {
 
     fn read_segment(&mut self, b: &saman::Blocking, n: u32) -> villa::Result<()> {
         let name = seg_name(n);
-        let len = std::fs::metadata(self.dir.join(&name))?.len();
+        let len = eitri::fs::metadata(self.dir.join(&name))?.len();
         let mut records = Segment::reader(b, &self.dir, &name, 0);
         let mut count = 0u32;
         for item in records.by_ref() {
@@ -271,7 +271,7 @@ impl Log {
     /// Opens the active segment (making the folder) when it is not open.
     fn ensure(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         if self.active.is_none() {
-            std::fs::create_dir_all(&self.dir)?;
+            eitri::fs::create_dir_all(&self.dir)?;
             self.active = Some(Segment::open(b, &self.dir, &seg_name(self.active_num))?);
         }
         Ok(())
@@ -284,7 +284,7 @@ impl Log {
             .into_iter()
             .filter(|n| *n > self.committed.0)
         {
-            std::fs::remove_file(self.dir.join(seg_name(n)))?;
+            eitri::fs::remove_file(self.dir.join(seg_name(n)))?;
         }
         self.active_num = self.committed.0;
         self.cut_to_commit(b)?;
@@ -391,7 +391,7 @@ impl Log {
         let folded: usize = self.segs[..k].iter().map(|m| m.count as usize).sum();
         let mut before = 0;
         for m in &self.segs[..k] {
-            before += std::fs::metadata(self.dir.join(seg_name(m.num)))?.len();
+            before += eitri::fs::metadata(self.dir.join(seg_name(m.num)))?.len();
         }
         let mut payload = Vec::new();
         skra::encode(&Record::Snapshot(snapshot.clone()), &mut payload);
@@ -501,7 +501,7 @@ impl Log {
             }
         }
         for n in &p.removes {
-            std::fs::remove_file(self.dir.join(seg_name(*n)))?;
+            eitri::fs::remove_file(self.dir.join(seg_name(*n)))?;
         }
         self.known = p.events.iter().map(|e| e.id).collect();
         self.events = p.events;
@@ -514,7 +514,7 @@ impl Log {
     /// The commit of what `p` made ready failed: its new files are removed, and the log is as it was.
     pub(crate) fn discard(&self, p: &Prepared) -> villa::Result<()> {
         for n in &p.renames {
-            match std::fs::remove_file(self.dir.join(new_name(*n))) {
+            match eitri::fs::remove_file(self.dir.join(new_name(*n))) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
@@ -568,7 +568,7 @@ pub(crate) enum Rw {
 pub(crate) fn dir_bytes(dir: &Path) -> villa::Result<u64> {
     let mut n = 0;
     for num in numbers(dir)? {
-        n += std::fs::metadata(dir.join(seg_name(num)))?.len();
+        n += eitri::fs::metadata(dir.join(seg_name(num)))?.len();
     }
     Ok(n)
 }

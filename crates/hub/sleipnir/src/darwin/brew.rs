@@ -181,10 +181,10 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> i32 {
 pub fn ensure_shim(b: &saman::Blocking, root: &Path, exe: &Path) -> villa::Result<PathBuf> {
     let dir = shim_dir(root);
     let link = dir.join("brew");
-    if std::fs::read_link(&link).ok().as_deref() == Some(exe) {
+    if eitri::fs::read_link(&link).ok().as_deref() == Some(exe) {
         return Ok(dir);
     }
-    std::fs::create_dir_all(&dir)
+    eitri::fs::create_dir_all(&dir)
         .map_err(|e| villa::Error::from(e).with_detail(format!("creating {}", dir.display())))?;
     // a link made beside the old one and renamed over it, so a job that runs `brew` meanwhile finds one or the other
     let pinned = eitri::open_path(b, &dir, eitri::Kind::Dir)?;
@@ -207,7 +207,7 @@ mod tests {
 
     fn prefix() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("opt/libgccjit")).unwrap();
+        eitri::fs::create_dir_all(d.path().join("opt/libgccjit")).unwrap();
         d
     }
 
@@ -294,11 +294,11 @@ mod tests {
         };
         let dir = shim(&a);
         assert_eq!(dir, d.path().join("bin/brew-shim"));
-        assert_eq!(std::fs::read_link(dir.join("brew")).unwrap(), a);
+        assert_eq!(eitri::fs::read_link(dir.join("brew")).unwrap(), a);
         shim(&a);
         shim(&b);
-        assert_eq!(std::fs::read_link(dir.join("brew")).unwrap(), b);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(eitri::fs::read_link(dir.join("brew")).unwrap(), b);
+        assert_eq!(eitri::fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     /// [D] Everything else goes to the real brew: reading the Cellar, its version, a query with options the shim

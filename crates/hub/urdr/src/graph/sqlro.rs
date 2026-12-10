@@ -287,7 +287,7 @@ mod tests {
     }
 
     fn bytes(path: &Path) -> Vec<u8> {
-        fs::read(path).unwrap()
+        eitri::fs::read(path).unwrap()
     }
 
     #[test]
@@ -552,13 +552,13 @@ mod tests {
                 .unwrap();
             drop(w);
             let main = bytes(&file);
-            let frames = fs::metadata(&wal).unwrap().len();
+            let frames = eitri::fs::metadata(&wal).unwrap().len();
             assert!(frames > 0);
             let pool = ReadPool::open(file.clone(), 2);
             let r = sql(&pool, "select count(*) from t").await.unwrap();
             assert_eq!(r.rows, vec![vec![json!(2)]]);
             assert_eq!(bytes(&file), main);
-            assert_eq!(fs::metadata(&wal).unwrap().len(), frames);
+            assert_eq!(eitri::fs::metadata(&wal).unwrap().len(), frames);
         })
     }
 

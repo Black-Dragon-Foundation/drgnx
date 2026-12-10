@@ -268,7 +268,7 @@ impl Ctx {
             if d.point == forseti::Point::Mount && meta.spec.writes_tree {
                 note(
                     "an output's mountpoint",
-                    fs::create_dir_all(src.join(&d.path)),
+                    eitri::fs::create_dir_all(src.join(&d.path)),
                 );
             }
         }

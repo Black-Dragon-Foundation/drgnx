@@ -120,7 +120,7 @@ mod sync {
             ok(b2, ssh(&format!("rm -rf {ROOT}")));
             let t = tempfile::tempdir().unwrap();
             let repo = t.path().join("repo");
-            std::fs::create_dir(&repo).unwrap();
+            eitri::fs::create_dir(&repo).unwrap();
             git(b2, &repo, &["init", "-q"]);
             let mut x: u64 = 0x2545_f491_4f6c_dd1d;
             let noise: Vec<u8> = (0..10 * MIB)
@@ -146,7 +146,7 @@ mod sync {
                 &repo,
                 &["bundle", "create", file.to_str().unwrap(), "main"],
             );
-            let b = std::fs::read(&file).unwrap();
+            let b = eitri::fs::read(&file).unwrap();
             let sha: String = Sha256::digest(&b)
                 .iter()
                 .map(|x| format!("{x:02x}"))

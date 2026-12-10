@@ -25,8 +25,8 @@ macro_rules! tests {
 }
 
 fn folder(p: &Path) -> PathBuf {
-    std::fs::create_dir_all(p).unwrap();
-    std::fs::canonicalize(p).unwrap()
+    eitri::fs::create_dir_all(p).unwrap();
+    eitri::fs::canonicalize(p).unwrap()
 }
 
 tests! {

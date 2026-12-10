@@ -73,10 +73,10 @@ fn commits_and_records_become_trees_a_slot_runs() {
     saman::entry(|b| {
         let tmp = tempfile::tempdir().unwrap();
         let proj = tmp.path().join("proj");
-        std::fs::create_dir_all(&proj).unwrap();
+        eitri::fs::create_dir_all(&proj).unwrap();
         git(b, &proj, &["init", "-q", "-b", "main"]);
         eitri::fs::write(b, proj.join("run.sh"), "exit 0\n").unwrap();
-        std::fs::set_permissions(proj.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+        eitri::fs::set_permissions(proj.join("run.sh"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         let c1 = commit(b, &proj, &[("a.py", "x = 1\n")], "first", 1_000);
         let c2 = commit(b, &proj, &[("a.py", "x = 2\n")], "second", 2_000);
@@ -145,7 +145,7 @@ fn commits_and_records_become_trees_a_slot_runs() {
             "n = 1\n"
         );
         assert!(!slot.join("b.py").exists());
-        let mode = std::fs::metadata(slot.join("run.sh"))
+        let mode = eitri::fs::metadata(slot.join("run.sh"))
             .unwrap()
             .permissions()
             .mode();

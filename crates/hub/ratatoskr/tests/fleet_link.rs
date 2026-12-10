@@ -57,7 +57,7 @@ impl Harness {
         assert_eq!(pw, Path::new("/root"), "the harness runs as its own root");
         let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
         let ssh = pw.join(".ssh");
-        std::fs::create_dir_all(&ssh).unwrap();
+        eitri::fs::create_dir_all(&ssh).unwrap();
         let user_config = ssh.join("config");
         eitri::fs::write(b, &user_config, format!("{extra}\n{base}")).unwrap();
         Harness {
@@ -80,7 +80,7 @@ impl Harness {
 
     /// The master folders the transport made in r1's folder.
     fn masters(&self) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(generated::dir(self.runtime(), "r1"))
+        let mut v: Vec<String> = eitri::fs::read_dir(generated::dir(self.runtime(), "r1"))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with(".ssh-connection"))
@@ -93,7 +93,7 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         annall::done(
-            std::fs::remove_file(&self.user_config),
+            eitri::fs::remove_file(&self.user_config),
             "std::fs::remove_file",
         );
     }
@@ -208,7 +208,7 @@ mod ssh_config {
                 "the control runs the user's command: {out:?}"
             );
             assert!(ran.exists(), "the control runs the user's local command");
-            std::fs::remove_file(&ran).unwrap();
+            eitri::fs::remove_file(&ran).unwrap();
 
             let t = OpensshTransport::new(h.runtime());
             let r = runner(
@@ -256,7 +256,7 @@ mod ssh_config {
                 out.read_line(&mut s).unwrap();
                 assert_eq!(s, "ready\n");
                 let mut banner = [0u8; 4];
-                std::net::TcpStream::connect(("127.0.0.1", port))
+                eitri::socket::connect_tcp(("127.0.0.1", port))
                     .expect("the control's forward listens")
                     .read_exact(&mut banner)
                     .unwrap();
@@ -271,7 +271,7 @@ mod ssh_config {
                     .unwrap();
                 let mut rx = BufReader::new(&mut ch.control.rx);
                 assert_eq!(line(&mut rx).await, "ready");
-                let e = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap_err();
+                let e = eitri::socket::connect_tcp(("127.0.0.1", port)).unwrap_err();
                 assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused, "{e}");
                 let eff = effective(&generated::path(h.runtime(), "r1"), "r1")
                     .await
@@ -433,7 +433,7 @@ exec sleep 600
                 let h = Harness::new(b, "");
                 let fake = tempfile::tempdir().unwrap();
                 let bin = fake.path().join("bin");
-                std::fs::create_dir_all(&bin).unwrap();
+                eitri::fs::create_dir_all(&bin).unwrap();
                 hlaup::write(b, &bin.join("ssh"), waiting_ssh(fake.path())).unwrap();
                 let old = std::env::var_os("PATH").unwrap_or_default();
                 let mut path = std::ffi::OsString::from(&bin);

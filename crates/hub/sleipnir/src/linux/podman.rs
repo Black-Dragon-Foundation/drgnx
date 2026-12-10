@@ -1581,7 +1581,7 @@ mod tests {
     fn no_source_makes_or_mounts_a_key_socket() {
         saman::entry(|b| {
             fn walk(d: &Path, out: &mut Vec<PathBuf>) {
-                for e in std::fs::read_dir(d).unwrap().flatten() {
+                for e in eitri::fs::read_dir(d).unwrap().flatten() {
                     let p = e.path();
                     if p.is_dir() {
                         walk(&p, out);

@@ -997,7 +997,7 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
         w.take_pty();
         let hub = hub_says(b.try_clone().unwrap(), Some("hello"));
         w.output(b2, b"\x1b]52;c;?\x07", 0);
-        hub.join().unwrap();
+        saman::join(hub).unwrap();
         let reply = String::from_utf8_lossy(&w.take_pty()).into_owned();
         assert!(reply.contains("aGVsbG8="), "{reply:?}");
         assert_eq!(
@@ -1011,7 +1011,7 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
         // denied: an empty clipboard
         let hub = hub_says(b, None);
         w.output(b2, b"\x1b]52;c;?\x07", 0);
-        hub.join().unwrap();
+        saman::join(hub).unwrap();
         let reply = String::from_utf8_lossy(&w.take_pty()).into_owned();
         assert!(!reply.contains("aGVsbG8="), "{reply:?}");
         // a hub that is gone denies at once
@@ -1040,7 +1040,11 @@ fn a_clipboard_read_waits_for_the_hub_and_its_end_denies() {
         .unwrap();
         let mut asker = Asker::new(a);
         assert_eq!(asker.ask(b2, true), None);
-        assert!(hub.join().unwrap().contains("\"t\":\"clipboard-read\""));
+        assert!(
+            saman::join(hub)
+                .unwrap()
+                .contains("\"t\":\"clipboard-read\"")
+        );
     })
     .unwrap();
 }

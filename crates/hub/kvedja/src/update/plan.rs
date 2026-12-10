@@ -130,7 +130,7 @@ fn expand(base: &Path, pattern: &str) -> Vec<PathBuf> {
                 next.push(dir.join(part));
                 continue;
             };
-            let Ok(entries) = std::fs::read_dir(dir) else {
+            let Ok(entries) = eitri::fs::read_dir(dir) else {
                 continue;
             };
             for e in entries.flatten() {

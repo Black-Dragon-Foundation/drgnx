@@ -422,7 +422,7 @@ impl Gallery {
         let mut sink = [0u8; 64];
         while matches!(h.wake.read(&mut sink), Ok(n) if n > 0) {}
         let mut done = Vec::new();
-        if block && let Ok(d) = h.done.recv() {
+        if block && let Ok(d) = saman::recv(&h.done) {
             done.push(d);
         }
         while let Ok(d) = h.done.try_recv() {
@@ -666,7 +666,7 @@ impl Gallery {
     }
 
     fn delete(&mut self, file: &str) {
-        crate::removed(std::fs::remove_file(file), "an image file");
+        crate::removed(eitri::fs::remove_file(file), "an image file");
         let disk = &mut self.disk;
         self.canvases.retain(|_, c| match c {
             Canvas::Ready { file: f, bytes, .. } if f == file => {
@@ -722,13 +722,13 @@ fn make_private_dir(d: &std::path::Path) -> std::io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(d)?;
-    std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
+    eitri::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
 }
 
 impl Drop for Gallery {
     fn drop(&mut self) {
         if let Some(d) = &self.dir {
-            crate::removed(std::fs::remove_dir_all(d), "the image directory");
+            crate::removed(eitri::fs::remove_dir_all(d), "the image directory");
         }
     }
 }

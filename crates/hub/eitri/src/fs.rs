@@ -657,25 +657,28 @@ mod tests {
     /// the thread that runs the caller's runtime.
     #[test]
     fn the_async_append_leaves_the_caller_free_while_it_writes() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("log");
-        let slow = disk::slow(&file);
-        let caller = std::thread::current().id();
-        let watcher = saman::spawn_thread("eitri-append-watch", move |_| {
-            slow.reached();
-            let on_caller = slow.waits_on(caller);
-            slow.release();
-            on_caller
+        saman::entry(|b2| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("log");
+            let slow = disk::slow(&file);
+            let caller = std::thread::current().id();
+            let watcher = saman::spawn_thread("eitri-append-watch", move |_| {
+                slow.reached();
+                let on_caller = slow.waits_on(caller);
+                slow.release();
+                on_caller
+            })
+            .unwrap();
+            let exec = saman::Executor::new(1).unwrap();
+            exec.block_on(append_async(&file, true, b"line\n".as_slice()))
+                .unwrap();
+            assert!(
+                !saman::join(b2, watcher).unwrap(),
+                "the writes waited on the caller's thread"
+            );
+            let text = saman::entry(|b| read_to_string(b, &file)).unwrap().unwrap();
+            assert_eq!(text, "line\n");
         })
         .unwrap();
-        let exec = saman::Executor::new(1).unwrap();
-        exec.block_on(append_async(&file, true, b"line\n".as_slice()))
-            .unwrap();
-        assert!(
-            !watcher.join().unwrap(),
-            "the writes waited on the caller's thread"
-        );
-        let text = saman::entry(|b| read_to_string(b, &file)).unwrap().unwrap();
-        assert_eq!(text, "line\n");
     }
 }

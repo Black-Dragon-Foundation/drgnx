@@ -191,7 +191,7 @@ fn touch(b: &saman::Blocking, wt: &Path, file: &str, prefix: &str) {
 /// Every file under DIR.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for e in eitri::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
             out.extend(walk(&p));

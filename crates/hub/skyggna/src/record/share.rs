@@ -238,7 +238,7 @@ fn export(
     let cipher = runkey::FileKey::new(&key, &salt);
     let tmp = to.with_extension("drgnx-tmp");
     // one a failed run left is gone first: the new one is made exclusively
-    annall::done(std::fs::remove_file(&tmp), "remove_file");
+    annall::done(eitri::fs::remove_file(&tmp), "remove_file");
     let mut out = eitri::create_exclusive(b, &tmp, 0o666)
         .map_err(std::io::Error::from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
@@ -273,8 +273,8 @@ fn open(from: &Path, key: &runkey::Key) -> villa::Result<(RunMeta, Vec<Frame>, O
     let wrong = || {
         villa::Error::invalid("the share code does not open this file (or the file was changed)")
     };
-    let mut f = std::fs::File::open(from)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
+    let mut f =
+        eitri::fs::open(from).map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
     let mut head = vec![0u8; MAGIC.len() + runkey::SALT_LEN];
     f.read_exact(&mut head)
         .map_err(|_| villa::Error::io("not a sent run"))?;
@@ -428,7 +428,7 @@ fn git(
     let out = child
         .wait_with_output()
         .map_err(|e| villa::Error::io(format!("git: {e}")))?;
-    annall::done(writer.join(), "share");
+    annall::done(saman::join(writer), "share");
     if !out.status.success() {
         return Err(villa::Error::invalid(format!(
             "git {}: {}",

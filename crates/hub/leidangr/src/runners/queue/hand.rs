@@ -516,7 +516,7 @@ impl Queue {
             saman::delivered(tx.send(()), "the file thread's turn");
         }));
         assert!(
-            rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(),
+            saman::recv_timeout(&rx, std::time::Duration::from_secs(10)).is_ok(),
             "the queue's file thread did not reach the test's turn within 10 s"
         );
     }

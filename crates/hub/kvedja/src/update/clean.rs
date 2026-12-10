@@ -33,14 +33,14 @@ pub fn is_debris_store(path: &Path) -> bool {
 }
 
 fn modified(path: &Path) -> SystemTime {
-    std::fs::metadata(path)
+    eitri::fs::metadata(path)
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// The folders under DIR whose names pass KEEP, newest first.
 fn folders(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut found: Vec<PathBuf> = entries
@@ -55,7 +55,7 @@ fn folders(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
 
 /// What the files under PATH take (the apparent size).
 pub fn bytes_under(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
+    let Ok(meta) = eitri::fs::symlink_metadata(path) else {
         return 0;
     };
     if meta.is_file() {
@@ -64,18 +64,18 @@ pub fn bytes_under(path: &Path) -> u64 {
     if !meta.is_dir() {
         return 0;
     }
-    std::fs::read_dir(path)
+    eitri::fs::read_dir(path)
         .map(|entries| entries.flatten().map(|e| bytes_under(&e.path())).sum())
         .unwrap_or(0)
 }
 
 fn remove(path: &Path) -> villa::Result<()> {
-    let meta = std::fs::symlink_metadata(path)
+    let meta = eitri::fs::symlink_metadata(path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     let done = if meta.is_dir() {
-        std::fs::remove_dir_all(path)
+        eitri::fs::remove_dir_all(path)
     } else {
-        std::fs::remove_file(path)
+        eitri::fs::remove_file(path)
     };
     done.map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
 }
@@ -88,7 +88,7 @@ fn name_of(path: &Path) -> String {
 
 /// The entries of DIR named `PREFIX*SUFFIX`.
 fn matching(dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut found: Vec<PathBuf> = entries

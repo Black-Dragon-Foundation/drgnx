@@ -5,9 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 fn exe(b: &saman::Blocking, p: &Path) {
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write(b, p, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -97,10 +97,10 @@ fn an_adapter_is_found_on_path_in_the_tools_folder_or_as_a_python_module() {
         let bin = d.path().join("bin");
         let tools = d.path().join("tools");
         exe(b, &bin.join("dlv"));
-        std::fs::create_dir_all(tools.join("js-debug/src")).unwrap();
+        eitri::fs::create_dir_all(tools.join("js-debug/src")).unwrap();
         eitri::fs::write(b, tools.join("js-debug/src/dapDebugServer.js"), "").unwrap();
         exe(b, &tools.join("venv/bin/python3"));
-        std::fs::create_dir_all(tools.join("venv/lib/python3.15/site-packages/debugpy")).unwrap();
+        eitri::fs::create_dir_all(tools.join("venv/lib/python3.15/site-packages/debugpy")).unwrap();
         let env = Env {
             path: vec![bin.clone()],
             tools: tools.clone(),

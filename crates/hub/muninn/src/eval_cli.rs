@@ -592,7 +592,7 @@ fn scratch(what: &str) -> PathBuf {
 fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
     let rt = runtime()?;
     let state = scratch("gen");
-    std::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
     let store = CodeStore::open_scratch(b, &state, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let rows = rt.drive(async {
@@ -602,7 +602,7 @@ fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Re
             .map_err(|e| villa::Error::invalid(e.to_string()))
     });
     store.shutdown();
-    annall::done(std::fs::remove_dir_all(&state), "std::fs::remove_dir_all");
+    annall::done(eitri::fs::remove_dir_all(&state), "std::fs::remove_dir_all");
     let rows = rows?;
     let dir =
         out.unwrap_or_else(|| PathBuf::from("crates/hub/hrafn/eval").join(project_name(root)));
@@ -826,7 +826,7 @@ fn dump_chunks(
     let out = out.ok_or_else(|| villa::Error::invalid("--dump-chunks needs --out FILE"))?;
     let rt = runtime()?;
     let state_dir = state.unwrap_or_else(|| scratch("dump"));
-    std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
     let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
@@ -934,7 +934,7 @@ fn run_set(
         )));
     }
     let state_dir = state.clone().unwrap_or_else(|| scratch("run"));
-    std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
     let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)

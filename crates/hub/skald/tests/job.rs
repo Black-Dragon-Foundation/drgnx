@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use skald::job::{JobError, Options, Query, Unit, load, run, tree_hash, verify_lib};
 
 fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
+    eitri::fs::create_dir_all(to).unwrap();
+    for e in eitri::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
             copy_dir(&src, &dst);
         } else {
-            std::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(&src, &dst).unwrap();
         }
     }
 }
@@ -101,17 +101,17 @@ fn tags(text: &str) -> Vec<Query> {
 fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("a")).unwrap();
+        eitri::fs::create_dir_all(d.path().join("a")).unwrap();
         eitri::replace_file(b, &d.path().join("a/b.txt"), b"hi\n").unwrap();
         eitri::replace_file(b, &d.path().join("c.sh"), b"x\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
+        eitri::fs::set_permissions(
             d.path().join("c.sh"),
             std::fs::Permissions::from_mode(0o755),
         )
         .unwrap();
         // a .git folder is not part of the tree
-        std::fs::create_dir_all(d.path().join(".git")).unwrap();
+        eitri::fs::create_dir_all(d.path().join(".git")).unwrap();
         eitri::replace_file(b, &d.path().join(".git/HEAD"), b"ref").unwrap();
         assert_eq!(
             tree_hash(d.path()).unwrap(),
@@ -124,7 +124,7 @@ fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
 #[test]
 fn a_symlink_in_the_tree_is_refused() {
     let d = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink("/etc/passwd", d.path().join("x")).unwrap();
+    eitri::fs::symlink("/etc/passwd", d.path().join("x")).unwrap();
     assert!(matches!(tree_hash(d.path()), Err(JobError::Tree(_))));
 }
 
@@ -274,7 +274,7 @@ fn checker(b: &saman::Blocking, root: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = root.join("checker.sh");
     eitri::replace_file(b, &p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
 }
 

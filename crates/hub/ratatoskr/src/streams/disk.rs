@@ -33,7 +33,7 @@ fn tree_bytes(b: &saman::Blocking, path: &Path) -> u64 {
 /// that is a link is refused.
 pub(super) fn remove_tree(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u64> {
     let path = root.join(name);
-    let md = match std::fs::symlink_metadata(&path) {
+    let md = match eitri::fs::symlink_metadata(&path) {
         Ok(md) => md,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e.into()),
@@ -59,7 +59,7 @@ pub(super) fn remove_file_in(b: &saman::Blocking, dir: &Path, rel: &Path) -> vil
 
 /// The files below `dir`, relative to it (a link is not followed or listed).
 fn files_below(dir: &Path, rel: &Path, out: &mut BTreeSet<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir.join(rel)) else {
+    let Ok(rd) = eitri::fs::read_dir(dir.join(rel)) else {
         return;
     };
     for e in rd.flatten() {
@@ -145,7 +145,7 @@ impl DiskSource for StreamsSource {
                 let mut out = Vec::new();
                 for (s, state) in st.worktrees()? {
                     let dir = svc.worktree_path(s);
-                    let Ok(md) = std::fs::symlink_metadata(&dir) else {
+                    let Ok(md) = eitri::fs::symlink_metadata(&dir) else {
                         continue;
                     };
                     let diff = unlogged(b, st, s, &dir)?;

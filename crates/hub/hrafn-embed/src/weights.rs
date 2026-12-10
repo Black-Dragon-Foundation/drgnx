@@ -35,10 +35,10 @@ fn bad(what: impl std::fmt::Display) -> LoadError {
 
 impl Weights {
     /// Reads `<dir>/model.safetensors`. Any tensor that is not F16, BF16 or F32 is refused.
-    pub fn read(dir: &Path) -> Result<Weights, LoadError> {
+    pub fn read(b: &saman::Blocking, dir: &Path) -> Result<Weights, LoadError> {
         let path = dir.join("model.safetensors");
-        let data =
-            std::fs::read(&path).map_err(|e| LoadError::Io(format!("{}: {e}", path.display())))?;
+        let data = eitri::fs::read(b, &path)
+            .map_err(|e| LoadError::Io(format!("{}: {e}", path.display())))?;
         let mut table = HashMap::new();
         {
             let file = SafeTensors::deserialize(&data).map_err(bad)?;

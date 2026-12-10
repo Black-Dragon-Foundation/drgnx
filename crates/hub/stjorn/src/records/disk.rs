@@ -72,7 +72,7 @@ fn item(
 
 /// The entries of DIR; none for a folder that is not there.
 fn entries(dir: &Path) -> villa::Result<Vec<std::fs::DirEntry>> {
-    match std::fs::read_dir(dir) {
+    match eitri::fs::read_dir(dir) {
         Ok(rd) => Ok(rd.collect::<Result<Vec<_>, _>>()?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e.into()),
@@ -96,7 +96,7 @@ fn child(root: &Path, name: &str) -> villa::Result<PathBuf> {
 /// is followed through a link (a link inside goes as a link); an entry that is itself a link is refused.
 fn remove_under(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u64> {
     let path = child(root, name)?;
-    let md = match std::fs::symlink_metadata(&path) {
+    let md = match eitri::fs::symlink_metadata(&path) {
         Ok(md) => md,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e.into()),
@@ -143,7 +143,7 @@ impl DiskSource for RecordsSource {
         let mut out = Vec::new();
         for e in entries(&self.records_dir())? {
             let (path, name) = (e.path(), e.file_name());
-            let (Ok(md), Some(name)) = (std::fs::symlink_metadata(&path), name.to_str()) else {
+            let (Ok(md), Some(name)) = (eitri::fs::symlink_metadata(&path), name.to_str()) else {
                 continue;
             };
             if md.is_dir() {
@@ -164,7 +164,7 @@ impl DiskSource for RecordsSource {
         };
         for (path, _) in copies {
             let (Ok(md), Some(name)) = (
-                std::fs::symlink_metadata(&path),
+                eitri::fs::symlink_metadata(&path),
                 path.file_name().and_then(OsStr::to_str),
             ) else {
                 continue;
@@ -286,13 +286,13 @@ impl RecordingsSource {
         for e in entries(&root)? {
             let path = e.path();
             let (Ok(md), Some(name)) = (
-                std::fs::symlink_metadata(&path),
+                eitri::fs::symlink_metadata(&path),
                 e.file_name().to_str().map(str::to_owned),
             ) else {
                 continue;
             };
             let manifest = path.join("manifest.json");
-            if !md.is_dir() || !std::fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
+            if !md.is_dir() || !eitri::fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
                 continue;
             }
             let doc = eitri::read_string(b2, &manifest, MAX_MANIFEST)
@@ -397,7 +397,7 @@ impl DiskSource for RecordingsSource {
         let Ok(path) = child(&root, name) else {
             return true;
         };
-        let md = match std::fs::symlink_metadata(&path) {
+        let md = match eitri::fs::symlink_metadata(&path) {
             Ok(md) => md,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
             Err(_) => return true,
@@ -485,7 +485,7 @@ fn uncommitted(b2: &saman::Blocking, dir: &Path) -> bool {
 /// The repository paths (PREFIX, then the name) of every file below DIR, links not followed; false when something
 /// there is not a plain file or folder (a link, a socket).
 fn files_under(dir: &Path, prefix: &str, out: &mut Vec<String>) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(dir) else {
         return false;
     };
     for e in rd.flatten() {
@@ -526,7 +526,7 @@ pub fn set_pin(b: &saman::Blocking, pins: &Path, name: &str, on: bool) -> villa:
         set.remove(name);
     }
     if let Some(parent) = pins.parent() {
-        std::fs::create_dir_all(parent)?;
+        eitri::fs::create_dir_all(parent)?;
     }
     let text: String = set.iter().map(|n| format!("{n}\n")).collect();
     eitri::replace_file(b, pins, text.as_bytes())?;

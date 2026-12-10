@@ -215,7 +215,7 @@ pub fn edit_lines_now(
     if items.is_empty() {
         return None;
     }
-    let text = match std::fs::metadata(&file) {
+    let text = match eitri::fs::metadata(&file) {
         Ok(m) if m.len() > EDIT_TEXT_MAX => return None,
         Ok(_) => eitri::fs::read_to_string(b, &file).ok()?,
         // not there yet: a new file

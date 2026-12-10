@@ -488,7 +488,7 @@ mod openssh_impl {
     /// The login or host-key failure the logs of the masters being dialled in DIR show, if any: what ssh printed to
     /// its `-E` file while the dial has not ended.
     fn waiting_on_login(b: &saman::Blocking, dir: &Path) -> Option<LinkError> {
-        for e in std::fs::read_dir(dir).ok()?.flatten() {
+        for e in eitri::fs::read_dir(dir).ok()?.flatten() {
             if !e
                 .file_name()
                 .to_string_lossy()

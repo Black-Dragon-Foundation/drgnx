@@ -104,7 +104,7 @@ pub(super) fn open_with(
 ) -> Result<Done> {
     // a second pass when another opener made the file between the probe and the make
     for attempt in 0..2 {
-        let probe = policy::probe(s, path)?;
+        let probe = policy::probe(b, s, path)?;
         let from = match &probe {
             Probe::Found { number, .. } => Some(*number),
             _ => None,
@@ -168,7 +168,7 @@ pub(super) fn reset(
     install: &Install,
     cfg: Cfg,
 ) -> Result<(Connection, Opened)> {
-    let probe = policy::probe(s, path)?;
+    let probe = policy::probe(b, s, path)?;
     let (from, aside) = match &probe {
         Probe::Missing | Probe::Empty => {
             let conn = make_file(b, s, path, cfg)?;
@@ -449,7 +449,7 @@ fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
     for ext in ["", "-wal", "-shm"] {
         let mut name = path.as_os_str().to_owned();
         name.push(ext);
-        match std::fs::remove_file(&name) {
+        match eitri::fs::remove_file(b, &name) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }

@@ -30,7 +30,7 @@ pub(super) fn gather(b: &saman::Blocking, run: &Path) -> Facts {
     let exchanges = lines(&run.join("llm.jsonl"));
     let mut connections = 0;
     let mut acp_lines = 0;
-    if let Ok(dir) = std::fs::read_dir(run.join("acp")) {
+    if let Ok(dir) = eitri::fs::read_dir(run.join("acp")) {
         for e in dir.filter_map(Result::ok) {
             if e.path().extension().is_some_and(|x| x == "jsonl") {
                 connections += 1;
@@ -145,7 +145,7 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let p = dir.path();
-            std::fs::create_dir_all(p.join("acp")).unwrap();
+            eitri::fs::create_dir_all(p.join("acp")).unwrap();
             eitri::fs::write(b, p.join("llm.jsonl"), "{\"seq\":1}\n{\"seq\":2}\n").unwrap();
             eitri::fs::write(
                 b,

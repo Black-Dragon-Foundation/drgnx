@@ -779,14 +779,14 @@ mod nofile {
         let result = if req.params["exhaust"].as_bool() == Some(true) {
             // every descriptor the limit allows is opened and kept: the hub has none left for a new client
             let mut taken = 0u64;
-            while let Ok(f) = std::fs::File::open("/dev/null") {
+            while let Ok(f) = eitri::fs::open("/dev/null") {
                 std::mem::forget(f);
                 taken += 1;
             }
             json!({"exhausted": taken})
         } else {
             let spare = req.params["spare"].as_u64().unwrap_or(8);
-            let open = std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count()) as u64;
+            let open = eitri::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count()) as u64;
             let now = getrlimit(Resource::Nofile);
             let limit = open + spare;
             match setrlimit(
