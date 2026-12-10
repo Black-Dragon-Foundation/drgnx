@@ -544,7 +544,7 @@ mod tests {
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
         let mut g = Gauge::new(Limits::DEFAULT);
-        g.observe(Instant::now(), Event::QueueAge(Duration::from_secs(5)));
+        g.observe(Instant::ORIGIN, Event::QueueAge(Duration::from_secs(5)));
         let before = g.reading();
         assert!(matches!(before.pressure, Pressure::Elevated { .. }));
         clock.advance(STALE - Duration::from_secs(1));

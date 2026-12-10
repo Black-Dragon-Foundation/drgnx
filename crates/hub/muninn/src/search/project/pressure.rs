@@ -83,7 +83,7 @@ mod tests {
     fn elevated_holds_unless_index_now_and_saturated_always() {
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
-        let now = Instant::now();
+        let now = Instant::ORIGIN;
         let normal = reading(Pressure::Normal, now);
         let elevated = reading(slow(now), now);
         let saturated = reading(jammed(now), now);
@@ -117,7 +117,7 @@ mod tests {
     fn a_stale_reading_holds_nothing_and_the_wait_ends_with_it() {
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
-        let at = Instant::now();
+        let at = Instant::ORIGIN;
         let elevated = reading(slow(at), at);
         clock.advance(Duration::from_secs(20));
         assert!(holds(&[elevated], false).is_some());
@@ -145,7 +145,7 @@ mod tests {
     fn the_wire_entry_says_the_reason_and_the_age() {
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
-        let at = Instant::now();
+        let at = Instant::ORIGIN;
         clock.advance(Duration::from_secs(40));
         let w = wire("code/ab.db", &reading(slow(at), at));
         assert_eq!(w.store, "code/ab.db");
