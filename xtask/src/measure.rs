@@ -186,7 +186,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         Target::Spawn(cmd) => {
             let spawned = Command::new(&cmd[0])
                 .args(&cmd[1..])
-                .spawn(Io::Null, Io::Null, Io::Null)
+                .spawn(b, Io::Null, Io::Null, Io::Null)
                 .map_err(|e| villa::Error::io(format!("cannot start `{}`: {e}", cmd[0])))?;
             let pid = spawned.id();
             child = Some(spawned);

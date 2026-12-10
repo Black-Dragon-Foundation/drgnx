@@ -193,8 +193,13 @@ async fn registered(child: Child, opts: &Opts) -> io::Result<Child> {
 }
 
 /// [`spawn_with`] for a caller with no runtime: the child is a `std::process::Child` (its pipes the std ones, nothing
-/// keeps its stderr), its group and descriptors as for [`spawn`]. For a worker whose child is a shell on a pty.
-pub fn spawn_std(spec: &Spec, opts: &Opts) -> io::Result<std::process::Child> {
+/// keeps its stderr), its group and descriptors as for [`spawn`]. For a worker whose child is a shell on a pty. The
+/// start waits for the child to exec (and for the spawn lock), so the caller shows the [`saman::Blocking`] token.
+pub fn spawn_std(
+    _b: &saman::Blocking,
+    spec: &Spec,
+    opts: &Opts,
+) -> io::Result<std::process::Child> {
     launch(spec, opts, |_| {}, |mut cmd| hlaup::spawn(|| cmd.spawn()))
 }
 

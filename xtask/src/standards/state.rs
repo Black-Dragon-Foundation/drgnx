@@ -50,6 +50,9 @@ const RULES: &[&str] = &[
 /// The crate that opens SQLite files (urdr), and the one that frames `Content-Length` messages (vor).
 const SQLITE_OWNER: &str = "crates/hub/urdr/";
 const FRAMING_OWNER: &str = "crates/hub/vor/";
+/// The owners of the file primitives (eitri) and the process primitives (draugr): see `State::blocking_owner`.
+const FILES_OWNER: &str = "crates/hub/eitri/";
+const PROCESS_OWNER: &str = "crates/hub/draugr/";
 
 /// The `Connection` calls that open a file or a memory database.
 const SQLITE_OPENS: &[&str] = &[
@@ -123,6 +126,7 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         asyncs: vec![false],
         fns: Vec::new(),
         tokens: Vec::new(),
+        publics: Vec::new(),
         static_params: Vec::new(),
         static_marks: Vec::new(),
         local_types: instant_wrappers(file),
@@ -152,6 +156,8 @@ struct State<'a> {
     fns: Vec<String>,
     /// Whether each enclosing function or closure takes the `&Blocking` token, innermost last.
     tokens: Vec<bool>,
+    /// Whether each enclosing function is `pub`, innermost last.
+    publics: Vec<bool>,
     /// The parameters typed `&'static str` of the enclosing functions, and where each function's begin.
     static_params: Vec<String>,
     static_marks: Vec<usize>,
@@ -224,11 +230,21 @@ impl State<'_> {
         self.fns.last().is_some_and(|f| f == "transition")
     }
 
-    fn enter_fn(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature) -> bool {
+    /// Whether `blocking-without-token` skips this code: the owners of the primitives (eitri for files, draugr for
+    /// processes) make the calls the standard names, behind a public face that takes the token. In eitri every function
+    /// is exempt; in draugr a private one is, and a `pub` one takes the token like any other.
+    fn blocking_owner(&self) -> bool {
+        let rel = self.ctx.rel;
+        rel.starts_with(FILES_OWNER)
+            || (rel.starts_with(PROCESS_OWNER) && !self.publics.last().copied().unwrap_or(false))
+    }
+
+    fn enter_fn(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature, public: bool) -> bool {
         let test = is_test(attrs);
         self.tests += u32::from(test);
         self.asyncs.push(sig.asyncness.is_some());
         self.fns.push(sig.ident.to_string());
+        self.publics.push(public);
         self.tokens.push(
             sig.inputs
                 .iter()
@@ -265,6 +281,7 @@ impl State<'_> {
         self.tests -= u32::from(test);
         self.asyncs.pop();
         self.fns.pop();
+        self.publics.pop();
         self.tokens.pop();
         let keep = self.static_marks.pop().unwrap_or(0);
         self.static_params.truncate(keep);
@@ -603,13 +620,21 @@ impl<'ast> Visit<'ast> for State<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        let test = self.enter_fn(&f.attrs, &f.sig);
+        let test = self.enter_fn(
+            &f.attrs,
+            &f.sig,
+            matches!(f.vis, syn::Visibility::Public(_)),
+        );
         visit::visit_item_fn(self, f);
         self.leave_fn(test);
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        let test = self.enter_fn(&f.attrs, &f.sig);
+        let test = self.enter_fn(
+            &f.attrs,
+            &f.sig,
+            matches!(f.vis, syn::Visibility::Public(_)),
+        );
         visit::visit_impl_item_fn(self, f);
         self.leave_fn(test);
     }
@@ -909,6 +934,7 @@ impl<'ast> Visit<'ast> for State<'_> {
                     }))
                 });
             if !no_wait
+                && !self.blocking_owner()
                 && !self.tokens.iter().any(|t| *t)
                 && let Some(id) = self.rule("blocking-without-token")
                 && let Some(full) = self
@@ -958,6 +984,7 @@ impl<'ast> Visit<'ast> for State<'_> {
         }
         if matches!(name.as_str(), "spawn" | "output")
             && m.args.is_empty()
+            && !self.blocking_owner()
             && !self.tokens.iter().any(|t| *t)
             && let Some(id) = self.rule("blocking-without-token")
         {

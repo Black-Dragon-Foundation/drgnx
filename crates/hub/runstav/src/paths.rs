@@ -200,7 +200,7 @@ pub fn socket_path(env: &Env) -> PathBuf {
 /// `TMPDIR`, and no supervisor.  `HOME`, `PATH` and `LANG` come from BASE; so does `MISE_DATA_DIR`, else it names
 /// BASE's own mise folder (a moved `XDG_DATA_HOME` must not hide the mise installs).  A ROOT whose socket would be over
 /// [`MAX_SOCKET_PATH`] is refused before anything is made.
-pub fn rooted(root: &Path, base: &Env) -> Result<Env, PathError> {
+pub fn rooted(b: &saman::Blocking, root: &Path, base: &Env) -> Result<Env, PathError> {
     let longest = "/run/drgnx/hub-00000000.sock";
     if root.as_os_str().len() + longest.len() > MAX_SOCKET_PATH {
         return Err(PathError::TooLong(
@@ -209,7 +209,7 @@ pub fn rooted(root: &Path, base: &Env) -> Result<Env, PathError> {
     }
     let run = root.join("run");
     for dir in [run.clone(), root.join("tmp")] {
-        private_dir(&dir).map_err(|_| PathError::Unmade(dir.clone()))?;
+        private_dir(b, &dir).map_err(|_| PathError::Unmade(dir.clone()))?;
     }
     let at = |d: &str| root.join(d).to_string_lossy().into_owned();
     let mise = match base.get("MISE_DATA_DIR") {
@@ -334,13 +334,18 @@ pub fn session_dir(env: &Env, socket: &Path, sid: &str) -> Result<PathBuf, PathE
 /// [`session_dir`], made: its root (the socket dir, or `<tmp>/drgnx-hub-UID`), `s/` and `s/SID/` each made private
 /// ([`private_dir`]: 0700, ours, not a link) and then checked with [`trusted_dir`].  An unusable path is
 /// `InvalidInput`.
-pub fn make_session_dir(env: &Env, socket: &Path, sid: &str) -> io::Result<PathBuf> {
+pub fn make_session_dir(
+    b: &saman::Blocking,
+    env: &Env,
+    socket: &Path,
+    sid: &str,
+) -> io::Result<PathBuf> {
     let dir = session_dir(env, socket, sid)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
     let parent = dir.parent().unwrap_or(Path::new("/"));
     for d in [parent.parent().unwrap_or(Path::new("/")), parent, &dir] {
-        private_dir(d)?;
-        trusted_dir(d)?;
+        private_dir(b, d)?;
+        trusted_dir(b, d)?;
     }
     Ok(dir)
 }
@@ -349,7 +354,7 @@ pub fn make_session_dir(env: &Env, socket: &Path, sid: &str) -> io::Result<PathB
 /// not there; then refused unless it is a directory, not a link (one would be followed to wherever it points, and
 /// that chmodded) and owned by this uid; then chmodded 0700 through the descriptor that was checked.  The Lisp hub's
 /// `drgnx-hub--private-dir`.
-pub fn private_dir(dir: &Path) -> io::Result<()> {
+pub fn private_dir(_b: &saman::Blocking, dir: &Path) -> io::Result<()> {
     match std::fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::DirBuilder::new()
             .recursive(true)
@@ -405,7 +410,7 @@ fn untrusted(dir: &Path, is_dir: bool, uid: u32, mode: u32) -> Option<String> {
 /// `doctor` and `restart`) checks it before it reads, connects to or signals anything.  A refusal is
 /// `PermissionDenied` with the Lisp client's text; a directory that is not there is `NotFound` (no hub).  What is in it
 /// is read through the descriptor ([`open_in_trusted`]), so a directory swapped in after the check is never read.
-pub fn trusted_dir(dir: &Path) -> io::Result<std::os::fd::OwnedFd> {
+pub fn trusted_dir(_b: &saman::Blocking, dir: &Path) -> io::Result<std::os::fd::OwnedFd> {
     let refuse = |why: String| io::Error::new(io::ErrorKind::PermissionDenied, why);
     let fd = match rustix::fs::open(
         dir,
@@ -440,7 +445,11 @@ pub fn trusted_dir(dir: &Path) -> io::Result<std::os::fd::OwnedFd> {
 
 /// The file NAME in a directory [`trusted_dir`] gave, opened for reading without following a link, when it is a
 /// regular file owned by this euid (`NotFound` when it is not there; else a refusal).
-pub fn open_in_trusted(dir: &std::os::fd::OwnedFd, name: &Path) -> io::Result<std::fs::File> {
+pub fn open_in_trusted(
+    _b: &saman::Blocking,
+    dir: &std::os::fd::OwnedFd,
+    name: &Path,
+) -> io::Result<std::fs::File> {
     let fd = rustix::fs::openat(
         dir,
         name,
@@ -466,7 +475,11 @@ pub fn open_in_trusted(dir: &std::os::fd::OwnedFd, name: &Path) -> io::Result<st
 
 /// Refused unless NAME in a directory [`trusted_dir`] gave is this euid's (it is not followed when a link); `NotFound`
 /// when it is not there.  The socket, before a client connects to it.
-pub fn owned_in_trusted(dir: &std::os::fd::OwnedFd, name: &Path) -> io::Result<()> {
+pub fn owned_in_trusted(
+    _b: &saman::Blocking,
+    dir: &std::os::fd::OwnedFd,
+    name: &Path,
+) -> io::Result<()> {
     let st = rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
         .map_err(io::Error::from)?;
     if st.st_uid != rustix::process::geteuid().as_raw() {

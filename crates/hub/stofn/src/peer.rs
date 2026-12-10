@@ -48,8 +48,8 @@ impl Listener {
 pub fn listener_of(b: &saman::Blocking, socket: &Path) -> villa::Result<Listener> {
     let dir = socket.parent().unwrap_or(Path::new("/"));
     let name = Path::new(socket.file_name().unwrap_or_default());
-    let fd = runstav::paths::trusted_dir(dir)?;
-    runstav::paths::owned_in_trusted(&fd, name)
+    let fd = runstav::paths::trusted_dir(b, dir)?;
+    runstav::paths::owned_in_trusted(b, &fd, name)
         .map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{} is gone", socket.display()),
             _ => e.to_string(),

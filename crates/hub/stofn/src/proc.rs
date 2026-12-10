@@ -225,7 +225,13 @@ impl Command {
     /// Start the child and give it back (a `std` child: its pipes are the std ones), in a process group of its own, for
     /// a child the caller waits on, feeds or ends itself (`draugr::spawn_std`). STDIN, STDOUT and STDERR say where its
     /// streams go. Nothing ends the child but the caller.
-    pub fn spawn(&mut self, stdin: Io, stdout: Io, stderr: Io) -> io::Result<std::process::Child> {
+    pub fn spawn(
+        &mut self,
+        b: &saman::Blocking,
+        stdin: Io,
+        stdout: Io,
+        stderr: Io,
+    ) -> io::Result<std::process::Child> {
         let mut spec = draugr::Spec {
             program: self.program.clone().into(),
             args: self.args.clone(),
@@ -244,13 +250,13 @@ impl Command {
             spec.stdin_null = false;
             opts.stdin = Some(fd);
         }
-        draugr::spawn_std(&spec, &opts)
+        draugr::spawn_std(b, &spec, &opts)
     }
 
     /// Start the child with its stdin and stdout as async pipes (its stderr is ours): for a child that is a control
     /// channel (an `ssh`), inside a runtime. It is killed when the [`Piped`] is dropped.
-    pub fn spawn_piped(&mut self) -> io::Result<Piped> {
-        let mut child = self.spawn(Io::Pipe, Io::Pipe, Io::Inherit)?;
+    pub fn spawn_piped(&mut self, b: &saman::Blocking) -> io::Result<Piped> {
+        let mut child = self.spawn(b, Io::Pipe, Io::Pipe, Io::Inherit)?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(io::Error::other("the child has no pipes"));
         };
