@@ -217,8 +217,9 @@ pub struct Settings {
     stack: Arc<skipan::Settings>,
     /// What is in effect for no project: the files' values, the global overrides over them.
     current: Mutex<Arc<Current>>,
-    /// What skipan said at the last read of the files.
-    reload_problems: Mutex<Vec<String>>,
+    /// What the last read of the files found (skipan's problems, the user's file): written only where the files are
+    /// read ([`load::reload`]), so a recompute reads no file.
+    last_read: Mutex<load::LastRead>,
     /// The stamps of the attached files at the last read.
     stamps: Mutex<Vec<Stamp>>,
     /// The projects the hub serves, by project id ([`Settings::serve`]).
@@ -283,7 +284,7 @@ impl Settings {
         Settings {
             stack,
             current: Mutex::new(initial),
-            reload_problems: Mutex::new(Vec::new()),
+            last_read: Mutex::new(load::LastRead::default()),
             stamps: Mutex::new(Vec::new()),
             served: Mutex::new(BTreeMap::new()),
             served_moved: tokio::sync::Notify::new(),
@@ -454,8 +455,8 @@ impl Settings {
         saman::lock(&self.served).insert(id.clone(), served);
         self.served_moved.notify_one();
         let before = self.current().loaded.problems.clone();
-        let problems = load::reload(b, &self.stack);
-        *saman::lock(&self.reload_problems) = problems;
+        let read = load::reload(b, &self.stack, self.user_file().as_deref());
+        *saman::lock(&self.last_read) = read;
         *saman::lock(&self.stamps) = self.file_stamps();
         self.recompute();
         let notices = self
@@ -541,7 +542,7 @@ impl Settings {
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
             }
             let header = format!("# root = {}\n", json!(main.to_string_lossy()));
-            eitri::replace_file(&local, header.as_bytes())
+            eitri::replace_file(b, &local, header.as_bytes())
                 .map_err(|e| villa::Error::refused(format!("{}: {e}", local.display())))?;
         }
         self.stack
@@ -556,8 +557,8 @@ impl Settings {
     }
 
     /// KEY in the project-local file of the project with ID, read from the file itself (the project need not be served).
-    fn local_value_of(&self, id: &str, key: &str) -> Option<Value> {
-        let text = eitri::read_string(&self.local_file(id)?, load::MAX_BYTES).ok()?;
+    fn local_value_of(&self, b: &saman::Blocking, id: &str, key: &str) -> Option<Value> {
+        let text = eitri::read_string(b, &self.local_file(id)?, load::MAX_BYTES).ok()?;
         super::at(&skipan::parse_toml(&text).ok()?, key).cloned()
     }
 
@@ -569,7 +570,7 @@ impl Settings {
         root: &Path,
         key: &str,
     ) -> Option<Value> {
-        self.local_value_of(&self.known(b, root).ok()??.id, key)
+        self.local_value_of(b, &self.known(b, root).ok()??.id, key)
     }
 
     /// Set KEY at the `project-local` level of the project of ROOT, serving that level first when no worktree of the
@@ -606,7 +607,7 @@ impl Settings {
 
     /// The folders whose project-local file turns `records.adopt` off, by the `# root = "…"` line the file starts with.
     /// Blocking: reads the files.
-    pub fn forgotten_roots(&self) -> Vec<PathBuf> {
+    pub fn forgotten_roots(&self, b: &saman::Blocking) -> Vec<PathBuf> {
         let Some((dir, _)) = self.store.get() else {
             return Vec::new();
         };
@@ -615,7 +616,8 @@ impl Settings {
         };
         let mut out = Vec::new();
         for e in entries.flatten() {
-            let Ok(text) = eitri::read_string(&e.path().join(load::FILE), load::MAX_BYTES) else {
+            let Ok(text) = eitri::read_string(b, &e.path().join(load::FILE), load::MAX_BYTES)
+            else {
                 continue;
             };
             let off = skipan::parse_toml(&text)
@@ -646,7 +648,7 @@ impl Settings {
             return true;
         }
         let main = who.map_or_else(|| root.to_path_buf(), |w| w.root);
-        self.forgotten_roots()
+        self.forgotten_roots(b)
             .iter()
             .any(|f| root.starts_with(f) || main.starts_with(f))
     }
@@ -687,7 +689,7 @@ impl Settings {
         let mut layers = Vec::new();
         let mut push = |level: &'static str, path: Option<PathBuf>| {
             let Some(path) = path else { return };
-            let Ok(text) = eitri::read_string(&path, load::MAX_BYTES) else {
+            let Ok(text) = eitri::read_string(b, &path, load::MAX_BYTES) else {
                 return;
             };
             let Ok(doc) = skipan::parse_toml(&text) else {
@@ -853,7 +855,7 @@ impl Settings {
             {
                 let me = self.clone();
                 let local = saman::blocking::FS
-                    .run("settings-local", move |_b| me.local_value_of(&id, KEY))
+                    .run("settings-local", move |b| me.local_value_of(b, &id, KEY))
                     .await;
                 if let Ok(Some(Value::Bool(on))) = local {
                     return on;
@@ -896,10 +898,14 @@ impl Settings {
         self.read_once.load(Ordering::Relaxed) && *saman::lock(&self.stamps) != self.file_stamps()
     }
 
+    /// The user's file (none: no config folder, a test front).
+    fn user_file(&self) -> Option<PathBuf> {
+        self.store.get().map(|(dir, _)| dir.join(load::FILE))
+    }
+
     fn recompute(&self) {
-        let problems = saman::lock(&self.reload_problems).clone();
-        let user = self.store.get().map(|(dir, _)| dir.join(load::FILE));
-        let loaded = load::assemble(&self.stack, user.as_deref(), problems);
+        let read = saman::lock(&self.last_read).clone();
+        let loaded = load::assemble(&self.stack, &read);
         let editor = editor_values(&self.stack);
         // the compare, the replace and the publish are one step: another recompute waits for it
         let order = saman::lock(&self.order);
@@ -1236,15 +1242,17 @@ impl Settings {
             return Vec::new();
         }
         let stack = self.stack.clone();
-        let problems = match eykt::clock::blocking(move |b| load::reload(b, &stack)).await {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!("the settings files were not read: {e}");
-                return Vec::new();
-            }
-        };
+        let user = self.user_file();
+        let read =
+            match eykt::clock::blocking(move |b| load::reload(b, &stack, user.as_deref())).await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!("the settings files were not read: {e}");
+                    return Vec::new();
+                }
+            };
         let before = self.current().loaded.problems.clone();
-        *saman::lock(&self.reload_problems) = problems;
+        *saman::lock(&self.last_read) = read;
         *saman::lock(&self.stamps) = stamps;
         self.recompute();
         let current = self.current();

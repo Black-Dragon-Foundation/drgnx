@@ -1263,7 +1263,7 @@ fn a_levels_own_reader_checks_the_file_before_it_is_read_or_edited() {
         s.attach(Level::User, &path).expect("attaches");
         s.read_files_with(
             Level::User,
-            Arc::new(|p| {
+            Arc::new(|_b, p| {
                 Err(villa::Error::refused(format!(
                     "{} is not safe",
                     p.display()

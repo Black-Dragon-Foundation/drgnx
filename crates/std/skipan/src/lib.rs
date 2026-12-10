@@ -468,8 +468,10 @@ pub struct Changed {
 }
 
 /// How the bytes of a settings file are read: its bytes, or none for a file that is not there. A level's reader
-/// replaces the default one ([`Settings::read_files_with`]), so the owner can check a file its own way.
-pub type FileReader = Arc<dyn Fn(&Path) -> villa::Result<Option<Vec<u8>>> + Send + Sync>;
+/// replaces the default one ([`Settings::read_files_with`]), so the owner can check a file its own way. It runs in
+/// [`Settings::reload`], with that call's blocking token.
+pub type FileReader =
+    Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<Option<Vec<u8>>> + Send + Sync>;
 
 struct Inner {
     cur: Arc<SettingsSnapshot>,
@@ -536,7 +538,7 @@ fn read_text(
     path: &Path,
 ) -> villa::Result<String> {
     let bytes = match reader {
-        Some(r) => r(path)?,
+        Some(r) => r(b, path)?,
         None => read_file(b, path)?,
     };
     match bytes {
