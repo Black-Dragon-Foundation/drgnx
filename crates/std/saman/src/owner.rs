@@ -62,14 +62,6 @@ fn clock_ms() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-/// A closure that makes the thread that runs it read the clock the caller reads now. The owner thread is a plain OS
-/// thread: without this it would read the process's clock, and a test's virtual clock (on its own thread) would not move
-/// the report. In a release build both are the same clock.
-pub fn inherit_clock() -> impl FnOnce() + Send + 'static {
-    let clock = stund::current_provider();
-    move || stund::set_thread_clock(clock)
-}
-
 struct Env<M> {
     msg: M,
     permit: Option<OwnedSemaphorePermit>,

@@ -734,6 +734,30 @@ fn a_second_tree_walk_is_refused() {
 }
 
 #[test]
+fn a_runtime_under_a_token_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        // `block_on_current` and `Executor::…::block_on` in a function that takes the token; not `saman::apart`, not a
+        // function without the token, not the owner's own
+        let hits = lines(
+            &out,
+            "crates/bad/src/runtime_token.rs",
+            "[concurrency/no-runtime-under-token]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["2", "5"], "{out}");
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("crates/villa/") && l.contains("no-runtime-under-token")),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn hand_written_luau_binding_fails() {
     saman::entry(|b| {
         let ws = fixture(b);

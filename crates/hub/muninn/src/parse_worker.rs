@@ -133,7 +133,7 @@ impl Launch for Sandboxed {
         // the worker's stdin is the protocol's request end (a sandboxed one-shot reads /dev/null)
         dspec.stdin_null = false;
         let status = prepared.status;
-        runtime().block_on(async move {
+        runtime().drive(async move {
             let mut child = draugr::spawn_pinned(dspec)
                 .await
                 .map_err(|e| format!("the sandbox did not start: {e}"))?;
@@ -176,14 +176,14 @@ impl Launch for Sandboxed {
                 kill: Box::new(move || {
                     // the group: the worker and anything it started; then reap it
 
-                    runtime().block_on(draugr::kill_group(
+                    runtime().drive(draugr::kill_group(
                         pid,
                         draugr::reap::GRACE,
                         &draugr::RealSignaller,
                     ));
                     let mut c = saman::lock(&ender);
                     annall::done(
-                        runtime().block_on(async {
+                        runtime().drive(async {
                             crate::clock::timeout(Duration::from_secs(5), c.wait()).await
                         }),
                         "runtime",

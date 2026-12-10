@@ -220,7 +220,9 @@ clippy = [
     "tokio::runtime::Builder::new_current_thread",
     "std::sync::Mutex::lock",
 ]
-scan = ["no-blocking-recv-on-ui"]
+# `no-runtime-under-token`: a function that takes `&saman::Blocking` starts no runtime on its caller's thread (a
+# `block_on` there panics when the caller is under one); its async work goes through `saman::apart`, the only form
+scan = ["no-blocking-recv-on-ui", "no-runtime-under-token"]
 conformance = "crates/std/saman/tests/conformance.rs"
 
 [[standard]]

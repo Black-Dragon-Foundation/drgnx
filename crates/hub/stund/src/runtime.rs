@@ -33,11 +33,11 @@ thread_local! {
     static THREAD: std::cell::RefCell<Option<Arc<dyn Provider>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The clock of this thread until the guard drops: for a test on a current-thread runtime (`#[tokio::test]`), whose every
-/// task, spawned ones too, runs on its thread, so a clock no other test of the process sees reaches them all.
+/// The clock of this thread until the guard drops, which gives the thread back the clock it had before (a reused pool
+/// thread keeps its own): for a test on a current-thread runtime (`#[tokio::test]`), whose every task, spawned ones too,
+/// runs on its thread, and for saman's starters, which carry the caller's [`local_provider`] to the work they start.
 pub fn on_this_thread(p: Arc<dyn Provider>) -> ThreadClock {
-    THREAD.with(|t| *t.borrow_mut() = Some(p));
-    ThreadClock(())
+    ThreadClock(THREAD.with(|t| t.replace(Some(p))))
 }
 
 /// P as this thread's clock (None: the process's again), with no guard: for a test runtime's worker threads
@@ -51,12 +51,22 @@ pub fn current_provider() -> Option<Arc<dyn Provider>> {
     current()
 }
 
-/// See [`on_this_thread`].
-pub struct ThreadClock(());
+/// The caller's own clock, which work it starts carries (saman's thread, blocking and task starters): the scope's,
+/// else this thread's. Never the installed one, which every thread reads anyway. None in a release build.
+pub fn local_provider() -> Option<Arc<dyn Provider>> {
+    LOCAL
+        .try_with(Arc::clone)
+        .ok()
+        .or_else(|| THREAD.with(|t| t.borrow().clone()))
+}
+
+/// See [`on_this_thread`]: the clock the thread had before.
+pub struct ThreadClock(Option<Arc<dyn Provider>>);
 
 impl Drop for ThreadClock {
     fn drop(&mut self) {
-        THREAD.with(|t| *t.borrow_mut() = None);
+        let before = self.0.take();
+        THREAD.with(|t| *t.borrow_mut() = before);
     }
 }
 

@@ -83,42 +83,46 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
         // Test builds only: the mock debug adapter on stdio.
         #[cfg(feature = "test-hooks")]
         Command::DebugMock { script } => ratatoskr::debug::mock_main(&script),
-        Command::Serve(args) => {
-            let supervisor = args.supervisor;
-            let runtime = match saman::Executor::tuned(2, |_builder| {
-                // the virtual clock's look at the workers: a parked worker holds no deferred wake
-                #[cfg(feature = "test-hooks")]
-                _builder
-                    .on_thread_park(ratatoskr::clock::worker_parks)
-                    .on_thread_unpark(ratatoskr::clock::worker_unparks);
-            }) {
-                Ok(r) => r,
-                Err(e) => {
-                    annall::err_line(&format!("ratatoskr: cannot start: no async runtime: {e}"));
-                    return ExitCode::from(Exit::CannotStart as u8);
-                }
-            };
-            let exit = runtime.block_on(server::run(args));
-            runtime.shutdown_timeout(Duration::from_secs(1));
-            match (exit, supervisor) {
-                // nothing supervises this hub: run the binary at the path resolved at start again
-                (Exit::Restart, Supervisor::SelfDetached) => reexec(),
-                // launchd restarts on every non-zero exit, so only 75 and a crash may reach it
-                (Exit::CannotStart | Exit::Usage | Exit::AnotherHub, Supervisor::Launchd) => {
-                    annall::err_line(&format!(
-                        "ratatoskr: exit {} mapped to 0 for launchd (the reason is in the hub's log)",
-                        exit as u8
-                    ));
-                    ExitCode::SUCCESS
-                }
-                _ => ExitCode::from(exit as u8),
-            }
-        }
+        Command::Serve(args) => serve(args),
         // `kvedja::run_client` ran every other command: none is left to reach this arm
         other => {
             annall::err_line(&format!("ratatoskr: no way to run {other:?}"));
             ExitCode::from(Exit::Usage as u8)
         }
+    }
+}
+
+/// The hub, on the process's runtime: built here, at the program's top, where no runtime owns the thread (so it takes no
+/// token: nothing under it is a blocking step of a caller's).
+fn serve(args: cli::ServeArgs) -> ExitCode {
+    let supervisor = args.supervisor;
+    let runtime = match saman::Executor::tuned(2, |_builder| {
+        // the virtual clock's look at the workers: a parked worker holds no deferred wake
+        #[cfg(feature = "test-hooks")]
+        _builder
+            .on_thread_park(ratatoskr::clock::worker_parks)
+            .on_thread_unpark(ratatoskr::clock::worker_unparks);
+    }) {
+        Ok(r) => r,
+        Err(e) => {
+            annall::err_line(&format!("ratatoskr: cannot start: no async runtime: {e}"));
+            return ExitCode::from(Exit::CannotStart as u8);
+        }
+    };
+    let exit = runtime.block_on(server::run(args));
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    match (exit, supervisor) {
+        // nothing supervises this hub: run the binary at the path resolved at start again
+        (Exit::Restart, Supervisor::SelfDetached) => reexec(),
+        // launchd restarts on every non-zero exit, so only 75 and a crash may reach it
+        (Exit::CannotStart | Exit::Usage | Exit::AnotherHub, Supervisor::Launchd) => {
+            annall::err_line(&format!(
+                "ratatoskr: exit {} mapped to 0 for launchd (the reason is in the hub's log)",
+                exit as u8
+            ));
+            ExitCode::SUCCESS
+        }
+        _ => ExitCode::from(exit as u8),
     }
 }
 

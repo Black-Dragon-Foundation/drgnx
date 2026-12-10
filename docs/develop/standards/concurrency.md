@@ -27,6 +27,12 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
 - A cancel only asks: the task's future, and what it holds, is dropped later on the runtime. Code that needs what the
   task held (a connection, a permit) calls `task.abort()` and then awaits the task, which returns once the future is
   gone. The hub's `clock::Spawned::stop()` does both.
+- **The clock.** Every starter (`spawn_thread`, `spawn_thread_with_stack`, `spawn_blocking` and so every class,
+  `spawn`, `Executor::spawn`, `Handle::spawn`, `apart`) carries the caller's own clock, `stund::local_provider()` (the
+  scope's, else the thread's: a test's `stund::Manual`), to the work it starts: as the thread's clock, or as the task's
+  scope. The installed clock (`stund::install`) is not carried; every thread reads it anyway. The thread clock's guard
+  gives a reused thread (a blocking pool's) its own clock back after the work. No starter's caller sets a clock by
+  hand, and in a release build nothing is carried.
 - `Cancel::child()` is cancelled with its parent; work checks `cancelled().await` at its awaits.
 - The UI loop runs posted closures with `UiLoop::run_pending`, never waiting, each under the `Watchdog`: over 8 ms is
   a warning, over 100 ms an error event with the handler's name.
@@ -64,7 +70,18 @@ async task has none:
 - Each helper has an async form for a task: the same name with `_async` (`eitri::fs::write_async`,
   `draugr::run_async`, `Command::output_async`), or the async method the `_blocking` or `_sync` one wraps
   (`Door::identify`, `Service::call`). The `eitri` forms run on the `FS` class; `draugr` and `stofn` await the child on
-  the caller's runtime, and no thread waits. `eitri::fs::append_async` takes the bytes too: the open, the writes and
+  the caller's runtime, and no thread waits. The sync forms that need async work (`draugr::run`, so every
+  `Command::status` and `output`, and the `Door::*_blocking` methods) run it through `saman::apart`.
+- **No runtime under a token** (`no-runtime-under-token`, enforced outside saman). A function that takes
+  `&saman::Blocking` never calls `block_on`, `block_on_current` or `block_on_paused`: under a caller that is inside a
+  `block_on` (a blocking class's work, a test body) a runtime started on the same thread panics ("Cannot start a runtime
+  from within a runtime"). Its async work goes through `saman::apart(b, "name", fut)`, the only allowed form: FUT runs on
+  a thread and a current-thread runtime of its own, with the caller's clock carried, and may borrow from the caller.
+  `apart` starts a thread and a runtime for each call, so it is for a step that already costs a process or a socket
+  (draugr's run, norn's door), never for a hot path. A function that holds a pool of its own (a command's, a job's, a
+  static one, a test helper's) drives it with `Executor::drive`, which enters no runtime on the thread; so does a body
+  whose token steps sit between its awaits (form 5), which `apart` cannot take (the token does not cross threads). A
+  `move` closure is not checked: it runs elsewhere (a thread's body, a hook a store thread calls). `eitri::fs::append_async` takes the bytes too: the open, the writes and
   the sync all run on `FS` (the sync `append` gives the open file).
 - A function that calls a helper takes the token too: pass it down, never make a new one. A sync function that an async
   caller needs runs through a blocking class (`saman::blocking::FS.run("why", move |b| f(b, …)).await`).
@@ -99,8 +116,7 @@ async task has none:
   owner drops them when the work the batch causes is done, so a test clock's barrier waits for all of it.
 - `OwnerReport` (atomics: phase, since, depth, oldest wait, last batch, batch count) is what `debug stacks` reads. Its
   times are on `stund`'s clock (real in a release build, a test's virtual clock in a test), and `ReportNow::age_ms` is the
-  phase's age now. The owner is a plain thread, so it reads the process's clock; `saman::owner::inherit_clock()` is
-  called on the maker's thread and run on the owner's, which makes the owner read the clock its maker reads.
+  phase's age now. The owner thread reads the clock its maker reads: `spawn_thread` carries it (below, "The clock").
 - A panic in a batch is the owner's to handle (`catch_unwind` around the batch): the asker gets an error, and the owner
   rebuilds its state from its store; `saman` gives the loop no rule for that.
 - **Beats** (`saman::beat`): a loop that must never stall (the hub's accept loop, the control thread, the runners queue's

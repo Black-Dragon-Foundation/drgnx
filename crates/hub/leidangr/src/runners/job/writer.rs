@@ -304,9 +304,7 @@ impl Writer {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
-        let clock = saman::owner::inherit_clock();
         let thread = saman::spawn_thread("jobs-writer", move |_b| {
-            clock();
             // the connection is closed when `run` returns, and only then is the lease free
             run(c, rx, s);
             drop(lease);
