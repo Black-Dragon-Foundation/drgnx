@@ -213,7 +213,7 @@ impl Fixture {
         let events = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
         let abstract_name = format!("glp-{}", random_hex());
         let dns = Arc::new(ScriptedResolver::default());
-        let (addrs, handle, web_handle, web) = rt.block_on(async {
+        let (addrs, handle, web_handle, web) = rt.drive(async {
             let mut count = |name: &'static str| {
                 let c = Arc::new(AtomicUsize::new(0));
                 counts.insert(name, c.clone());
