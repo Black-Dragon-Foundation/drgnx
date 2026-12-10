@@ -48,8 +48,9 @@ use tokio::task::JoinSet;
 /// The tag of a web proxy's one listener.
 const TAG: u64 = 1;
 
-/// One session's web proxy and its loop.  Dropping it closes the listener and every connection, ends the loop, and
-/// removes the socket (when it is still this one's).
+/// One session's web proxy and its loop.  Its end ([`WebProxy::end`], or its session network's) closes the listener and
+/// every connection, ends the loop, and removes the socket (when it is still this one's) on a blocking thread.  A drop
+/// does no file work: an unended one is a bug it reports (on a panic's unwinding it cleans up instead).
 pub struct WebProxy {
     handle: Arc<ProxyHandle>,
     socket: PathBuf,
@@ -62,6 +63,8 @@ pub struct WebProxy {
     /// read what was committed up to [`vitni::coord::Signals::answers_head`] once this is at least that (the tests wait
     /// on it).
     pub seen: watch::Receiver<u64>,
+    /// Its end ran.
+    ended: bool,
 }
 
 impl WebProxy {
@@ -69,15 +72,41 @@ impl WebProxy {
     pub fn socket(&self) -> &Path {
         &self.socket
     }
+
+    /// Its end: the listener, the connections and the loop stop, and the socket goes on a blocking thread.
+    pub async fn end(mut self) {
+        let socket = self.close();
+        annall::done(
+            crate::clock::blocking(move |_b| crate::net::remove_ours(&[socket])).await,
+            "the web proxy's socket",
+        );
+    }
+
+    /// Everything closed, without a wait: the socket and its (dev, inode), for the caller to remove on a blocking thread.
+    pub(crate) fn close(&mut self) -> (PathBuf, (u64, u64)) {
+        self.ended = true;
+        self.handle.shutdown();
+        self.tasks.abort_all();
+        (self.socket.clone(), self.bound)
+    }
 }
 
 impl Drop for WebProxy {
+    /// Only a report: on a panic's unwinding it cleans up as the end would; otherwise an unended proxy is its owner's
+    /// bug.
     fn drop(&mut self) {
-        self.handle.shutdown();
-        self.tasks.abort_all();
-        if std::fs::symlink_metadata(&self.socket).is_ok_and(|m| (m.dev(), m.ino()) == self.bound) {
-            annall::done(std::fs::remove_file(&self.socket), "std::fs::remove_file");
+        if self.ended {
+            return;
         }
+        if std::thread::panicking() {
+            let socket = self.close();
+            crate::net::remove_ours(&[socket]);
+            return;
+        }
+        panic!(
+            "the web proxy on {} was dropped without its end",
+            self.socket.display()
+        );
     }
 }
 
@@ -187,6 +216,7 @@ pub async fn start(
         tasks,
         steps,
         seen,
+        ended: false,
     })
 }
 

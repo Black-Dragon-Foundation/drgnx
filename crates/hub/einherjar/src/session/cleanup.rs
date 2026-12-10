@@ -64,6 +64,15 @@ impl Session {
         }
     }
 
+    /// Its network ends (the provider proxy, the browser's, the keychain bus): taken from its slot first, so the lock is
+    /// never held across the end's wait.
+    pub(super) async fn end_net(&self) {
+        let net = lock(&self.net).take();
+        if let Some(n) = net {
+            n.end().await;
+        }
+    }
+
     /// What is bound to its process, gone.
     async fn process_gone(self: &Arc<Self>, going: Going) {
         match going {
@@ -83,7 +92,7 @@ impl Session {
             }
         }
         self.remove_stubs().await;
-        drop(lock(&self.net).take());
+        self.end_net().await;
         let Some(front) = self.front() else { return };
         // its gateway token no longer forwards and its jobs are no longer booked (a next launch registers its own)
         for j in front.budgets().job_of(&self.id) {

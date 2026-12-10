@@ -1102,10 +1102,13 @@ pub(super) async fn launch_steps(
     stages.at("prepared");
     // a gateway Codex session signs in through the gateway with its own token (`gateway_signin`)
     let signin = gateway_signin(profile, &prep);
-    // the provider proxy the spec's relay reaches, bound before the spawn; a start that fails below drops it, and its
+    // the provider proxy the spec's relay reaches, bound before the spawn; a start that fails below ends it, and its
     // socket with it.  So are the browser's web proxy and CDP broker, for a session with the browser
     let mut net = super::super::net::start_session(front, profile, sid, SESSION_NET)
         .map_err(|e| internal(format!("the session's provider proxy: {e}")))?;
+    // the steps after the network: a step that fails ends it (its sockets removed on a blocking thread), and a launch
+    // that succeeds hands it to the session
+    let steps = async {
     let with_browser = prep.browser.hub.is_some();
     if let Some(hub) = prep.browser.hub {
         let n = net
@@ -1337,7 +1340,7 @@ pub(super) async fn launch_steps(
             .to_string(),
         subagents: s.subagents,
     });
-    Ok((
+    Ok::<_, Error>((
         Launched {
             style,
             conn,
@@ -1352,13 +1355,27 @@ pub(super) async fn launch_steps(
             lock_held: prep.plan.enforced == plock::Enforced::Yes,
             enforced_why: prep.enforced_why,
             gateway: prep.gateway,
-            net,
+            net: None,
             browser_why: prep.browser.why,
             hooked: prep.hooked,
             mcp_servers,
         },
         rx,
     ))
+    }
+    .await;
+    match steps {
+        Ok((mut l, rx)) => {
+            l.net = net;
+            Ok((l, rx))
+        }
+        Err(e) => {
+            if let Some(n) = net {
+                n.end().await;
+            }
+            Err(e)
+        }
+    }
 }
 
 /// The session for IDENT on a launched agent, a process of CELL: idle state, its step writer running.

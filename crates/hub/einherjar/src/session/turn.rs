@@ -295,7 +295,7 @@ impl Session {
                     if ending {
                         // the hub ends: the row stays as it is for the next start
                         self.remove_stubs().await;
-                        drop(lock(&self.net).take());
+                        self.end_net().await;
                         self.changed();
                         return;
                     }
@@ -691,6 +691,8 @@ impl Session {
             &draugr::RealSignaller,
         )
         .await;
+        // its network ends with the hub, whether or not its exit is seen before the hub returns
+        self.end_net().await;
     }
 }
 

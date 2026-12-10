@@ -179,13 +179,14 @@ fn base_target(url: &str) -> Option<Target> {
 /// One session's network: its provider proxy, the socket it listens on, and the task that records what it denies;
 /// for a session with the browser ([`start_browser`]) also its web proxy, its CDP broker on `cdp.sock`, the broker's
 /// end of the browser host's socketpair and the memory watch; for a session whose CLI keeps its login in the keychain,
-/// its keychain bus ([`SecretsBus`]).  Dropping it closes the listeners, every connection and the socketpair (so the
-/// browser host stops Chromium and exits), ends the keychain bus, and removes the sockets (when they are still this
-/// one's).
+/// its keychain bus ([`SecretsBus`]).  Its owner ends it ([`SessionNet::end`]): the listeners, every connection and the
+/// socketpair close (so the browser host stops Chromium and exits), the keychain bus ends, and the sockets go (when they
+/// are still this one's), removed on a blocking thread.  A drop does no file work: an unended one is a bug it reports
+/// (on a panic's unwinding it cleans up, as the end would).
 pub struct SessionNet {
     provider: ProxyHandle,
     socket: PathBuf,
-    /// The socket's (dev, inode), so a drop never removes a later session's socket on the same path.
+    /// The socket's (dev, inode), so its end never removes a later session's socket on the same path.
     bound: (u64, u64),
     tasks: JoinSet<()>,
     /// The browser's web proxy on `web.sock` (`crate::web::start_web`), for a session with a browser.
@@ -197,6 +198,8 @@ pub struct SessionNet {
     held: Option<std::os::unix::net::UnixStream>,
     /// The keychain bus on `secrets.sock`, for a session whose plan asks for it (`LaunchPlan::secrets_bus`).
     secrets: Option<SecretsBus>,
+    /// [`SessionNet::end`] ran.
+    ended: bool,
 }
 
 /// What a session with the browser brings from its launch to [`start_browser`]: the hub's end of the browser host's
@@ -372,7 +375,37 @@ impl SessionNet {
             broker: None,
             held: None,
             secrets: None,
+            ended: false,
         })
+    }
+
+    /// The network's end: the listeners and the tasks stop, the broker and the keychain bus close, and the sockets that
+    /// are still this one's are removed on a blocking thread (never on a runtime worker).
+    pub async fn end(mut self) {
+        let files = self.close();
+        annall::done(
+            crate::clock::blocking(move |_b| remove_ours(&files)).await,
+            "the session network's sockets",
+        );
+    }
+
+    /// What the end and an unwinding drop share: everything closed, and the sockets to remove (with their (dev, inode)).
+    fn close(&mut self) -> Vec<(PathBuf, (u64, u64))> {
+        self.ended = true;
+        self.provider.shutdown();
+        self.tasks.abort_all();
+        let mut files = vec![(self.socket.clone(), self.bound)];
+        if let Some(mut web) = self.web.take() {
+            files.push(web.close());
+        }
+        if let Some((broker, cdp, bound)) = self.broker.take() {
+            broker.close();
+            files.push((cdp, bound));
+        }
+        if let Some(mut bus) = self.secrets.take() {
+            files.push(bus.close());
+        }
+        files
     }
 
     /// The session's keychain bus, which goes with the session from now on.
@@ -392,20 +425,30 @@ impl SessionNet {
 }
 
 impl Drop for SessionNet {
+    /// Only a report: an ended network has nothing left. On a panic's unwinding it cleans up as the end would (the
+    /// one place a drop may); otherwise an unended network is its owner's bug.
     fn drop(&mut self) {
-        self.provider.shutdown();
-        self.tasks.abort_all();
-        let ours = |p: &Path, bound: (u64, u64)| {
-            std::fs::symlink_metadata(p).is_ok_and(|m| (m.dev(), m.ino()) == bound)
-        };
-        if ours(&self.socket, self.bound) {
-            annall::done(std::fs::remove_file(&self.socket), "std::fs::remove_file");
+        if self.ended {
+            return;
         }
-        if let Some((broker, cdp, bound)) = self.broker.take() {
-            broker.close();
-            if ours(&cdp, bound) {
-                annall::done(std::fs::remove_file(&cdp), "std::fs::remove_file");
-            }
+        if std::thread::panicking() {
+            let files = self.close();
+            remove_ours(&files);
+            return;
+        }
+        panic!(
+            "the network of the session on {} was dropped without its end (SessionNet::end)",
+            self.socket.display()
+        );
+    }
+}
+
+/// Each socket of FILES that is still the one bound there (its (dev, inode)) removed: never a later session's on the
+/// same path. Blocking: a blocking thread's.
+pub(crate) fn remove_ours(files: &[(PathBuf, (u64, u64))]) {
+    for (p, bound) in files {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| (m.dev(), m.ino()) == *bound) {
+            annall::done(std::fs::remove_file(p), "std::fs::remove_file");
         }
     }
 }
@@ -448,8 +491,10 @@ pub struct SecretsBus {
     child: Option<draugr::Child>,
     held: Option<std::os::fd::OwnedFd>,
     socket: PathBuf,
-    /// The socket's (dev, inode), so a drop never removes a later session's socket on the same path.
+    /// The socket's (dev, inode), so its end never removes a later session's socket on the same path.
     bound: (u64, u64),
+    /// Its end ran ([`SecretsBus::stop`], or its network's end).
+    ended: bool,
 }
 
 impl SecretsBus {
@@ -538,7 +583,16 @@ impl SecretsBus {
             held: Some(read),
             socket,
             bound: (m.dev(), m.ino()),
+            ended: false,
         })
+    }
+
+    /// Its end without a wait: the ready pipe closed (the proxy exits; tokio reaps it), and its socket with its
+    /// (dev, inode), for the caller to remove on a blocking thread.
+    fn close(&mut self) -> (PathBuf, (u64, u64)) {
+        self.ended = true;
+        drop(self.held.take());
+        (self.socket.clone(), self.bound)
     }
 
     /// The socket the session connects to.
@@ -548,12 +602,17 @@ impl SecretsBus {
 
     /// Close the ready pipe and wait (at most 10 s) for the proxy to end on its own; its status.  The socket goes too.
     pub async fn stop(mut self) -> io::Result<std::process::ExitStatus> {
-        drop(self.held.take());
+        let socket = self.close();
         let mut child = self
             .child
             .take()
             .ok_or_else(|| io::Error::other("the keychain bus has no process"))?;
-        match stund::real::timeout(SECRETS_READY, child.wait()).await {
+        let waited = stund::real::timeout(SECRETS_READY, child.wait()).await;
+        annall::done(
+            crate::clock::blocking(move |_b| remove_ours(&[socket])).await,
+            "the keychain bus's socket",
+        );
+        match waited {
             Ok(Ok(Some(status))) => Ok(status),
             Ok(Ok(None)) => Err(io::Error::other("the keychain bus was waited for already")),
             Ok(Err(e)) => Err(e),
@@ -571,12 +630,21 @@ impl SecretsBus {
 }
 
 impl Drop for SecretsBus {
+    /// Only a report, as [`SessionNet`]'s: on a panic's unwinding it cleans up; otherwise an unended bus is its owner's
+    /// bug.
     fn drop(&mut self) {
-        // the proxy exits when its pipe's read end closes; tokio reaps it
-        drop(self.held.take());
-        if std::fs::symlink_metadata(&self.socket).is_ok_and(|m| (m.dev(), m.ino()) == self.bound) {
-            annall::done(std::fs::remove_file(&self.socket), "std::fs::remove_file");
+        if self.ended {
+            return;
         }
+        if std::thread::panicking() {
+            let socket = self.close();
+            remove_ours(&[socket]);
+            return;
+        }
+        panic!(
+            "the keychain bus on {} was dropped without its end",
+            self.socket.display()
+        );
     }
 }
 

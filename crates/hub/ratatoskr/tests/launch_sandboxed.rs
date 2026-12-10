@@ -521,7 +521,7 @@ fn a_session_reaches_its_provider_through_the_proxy() {
             }
             let status = child.wait().await.expect("wait").expect("status");
             let tail = child.stderr_tail();
-            drop(net);
+            net.end().await;
             (status.code().unwrap_or(-1), tail)
         });
         annall::done(llm.kill(), "launch_sandboxed");

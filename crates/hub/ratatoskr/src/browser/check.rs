@@ -209,63 +209,77 @@ async fn session(
     let pinned = pins(&front.settings.current().loaded.values);
     let mut net = SessionNet::start(dir, sid, Vec::new(), pinned, None)
         .map_err(|e| format!("the check's network: {e}"))?;
-    let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
+    // the check's steps; their network ends after them, whatever they answer (its end removes its sockets on a blocking
+    // thread, never in a drop)
+    let ran = async {
+        let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
+            .await
+            .map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
+        let hub = launched
+            .browser
+            .ok_or("the launch made no browser socketpair")?;
+        let (stderr_tx, mut stderr_rx) = mpsc::unbounded_channel();
+        let hooks = CheckHooks {
+            gate: Arc::new(|| Box::pin(async { Gate::Allow }) as mimir::BoxFuture<'static, Gate>),
+            stderr: stderr_tx,
+        };
+        let unit =
+            crate::exec::unit::systemd_user().then(|| crate::exec::unit::session_unit_name(sid));
+        let mut spec = launched.spec;
+        if unit.is_some() {
+            let memory = front
+                .settings
+                .current()
+                .loaded
+                .values
+                .agents_session_memory
+                .clone();
+            spec = crate::exec::unit::session_scope(spec, sid, &memory);
+        }
+        start_browser_with(
+            front,
+            &mut net,
+            sid,
+            Who::default(),
+            BrowserHub {
+                hub,
+                secret: secret.clone(),
+                unit: None,
+                held: None,
+            },
+            Some(hooks),
+        )
         .await
-        .map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
-    let hub = launched
-        .browser
-        .ok_or("the launch made no browser socketpair")?;
-    let (stderr_tx, mut stderr_rx) = mpsc::unbounded_channel();
-    let hooks = CheckHooks {
-        gate: Arc::new(|| Box::pin(async { Gate::Allow }) as mimir::BoxFuture<'static, Gate>),
-        stderr: stderr_tx,
-    };
-    let unit = crate::exec::unit::systemd_user().then(|| crate::exec::unit::session_unit_name(sid));
-    let mut spec = launched.spec;
-    if unit.is_some() {
-        let memory = front
-            .settings
-            .current()
-            .loaded
-            .values
-            .agents_session_memory
-            .clone();
-        spec = crate::exec::unit::session_scope(spec, sid, &memory);
+        .map_err(|e| format!("the check's browser: {e}"))?;
+        let child = draugr::spawn(spec)
+            .await
+            .map_err(|e| format!("the sandbox did not start: {e}"))?;
+        *pid = Some(child.id());
+        if let Some(fd) = launched.status {
+            let stderr = child.stderr();
+            let read = crate::clock::blocking(move |_b| {
+                gleipnir::inner::read_status_for(
+                    fd,
+                    &|| stderr.get(),
+                    Duration::from_secs(20),
+                    true,
+                )
+            })
+            .await
+            .map_err(|e| format!("reading the sandbox status: {e}"))?;
+            read.map_err(|e| format!("the sandbox did not start: {}", e.message))?;
+        }
+        let (start_ms, screenshot) =
+            screenshot(&dir.join(paths::SESSION_CDP_SOCKET), &secret).await?;
+        let peak_bytes = match &unit {
+            Some(u) => peak(u).await,
+            None => None,
+        };
+        Ok::<_, String>((start_ms, screenshot, peak_bytes, child))
     }
-    start_browser_with(
-        front,
-        &mut net,
-        sid,
-        Who::default(),
-        BrowserHub {
-            hub,
-            secret: secret.clone(),
-            unit: None,
-            held: None,
-        },
-        Some(hooks),
-    )
-    .await
-    .map_err(|e| format!("the check's browser: {e}"))?;
-    let child = draugr::spawn(spec)
-        .await
-        .map_err(|e| format!("the sandbox did not start: {e}"))?;
-    *pid = Some(child.id());
-    if let Some(fd) = launched.status {
-        let stderr = child.stderr();
-        let read = crate::clock::blocking(move |_b| {
-            gleipnir::inner::read_status_for(fd, &|| stderr.get(), Duration::from_secs(20), true)
-        })
-        .await
-        .map_err(|e| format!("reading the sandbox status: {e}"))?;
-        read.map_err(|e| format!("the sandbox did not start: {}", e.message))?;
-    }
-    let (start_ms, screenshot) = screenshot(&dir.join(paths::SESSION_CDP_SOCKET), &secret).await?;
-    let peak_bytes = match &unit {
-        Some(u) => peak(u).await,
-        None => None,
-    };
-    drop(net);
+    .await;
+    net.end().await;
+    let (start_ms, screenshot, peak_bytes, _child) = ran?;
     let mut sys_missed = false;
     while let Ok(line) = stderr_rx.try_recv() {
         sys_missed |= names_sys(&line);

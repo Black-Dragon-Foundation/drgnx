@@ -3996,7 +3996,8 @@ the lock sets `LaunchPlan::secrets_bus` (Antigravity CLI only). On a sandboxed L
   shell environment (`DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`). The hub reads one ready byte on the pipe
   of `--fd` (at most 10 s) and holds the pipe's read end.
 - **Its life** is the session network's: `SessionNet` owns it. When the read end closes (the session's end, or a hub that
-  dies), the proxy exits by itself, and the drop removes the socket. There is no other state.
+  dies), the proxy exits by itself, and the network's end (`SessionNet::end`) removes the socket on a blocking thread.
+  There is no other state.
 - **Refusals:** no session bus, or no `xdg-dbus-proxy` on the shell's `PATH`, refuses the session with the reason. macOS
   has no session bus: there the plan's flag does nothing.
 
@@ -4031,9 +4032,11 @@ makes: the hub never grants `Open`) has no network but its sandbox's relay port,
   request) is only logged. Claude's lock sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (`agents::lock::plan`), so
   its telemetry, error reports and update checks are not even tried (code.claude.com/docs/en/env-vars).
 - **It goes with the session.** When the agent's process ends (a stop, a kill, a crash, a close while it waits on a
-  job) the proxy closes its listener and every tunnel and removes the socket; a resume binds a new one. A start that
-  fails after the bind drops it the same way. The removal checks the socket's inode, so an old session's end never
-  removes a newer socket at the same path.
+  job) its owner ends it (`SessionNet::end`): the proxy closes its listener and every tunnel, and the socket is
+  removed on a blocking thread, never on a runtime worker; a resume binds a new one. A start that fails after the bind
+  ends it the same way. The removal checks the socket's inode, so an old session's end never removes a newer socket at
+  the same path. A drop does no file work: a network dropped without its end is a bug, and its drop panics (on a
+  panic's unwinding it cleans up instead).
 - **Pinned names.** The proxy resolves the names of `drgnx-sandbox-proxy-pinned-addresses` (a runtime setting,
   `ProxyPins`, from `settings.el` or the editor's `config/settings`; `agents::net::pins`) to their address instead of
   asking DNS; a pinned name may lead to a private address and must still be on the allowlist. A container job's
@@ -4054,7 +4057,7 @@ session** (`crates/hub/einherjar/src/web.rs`): a `gleipnir::net::proxy` under th
 (`Policy::Web`, [gleipnir.md](gleipnir.md), "The web policy"), separate from the session's provider proxy, with its own
 connection cap (64), so one session's flood never takes another's places. `browser::web::start_web(sid, dir, ctx, who,
 front)` binds it (a stale file replaced, 0600), reads the state below, and only then listens; the
-`agents::net::SessionNet` it is given (`set_web`) drops it with the session, removing the socket when it is still its
+`agents::net::SessionNet` it is given (`set_web`) ends it with the session, removing the socket when it is still its
 own.
 
 - **The state, read at the start and again at each change:**

@@ -295,7 +295,7 @@ fn a_base_url_is_its_host_and_port() {
     }
 }
 
-/// The socket is 0600 and serves CONNECT to an allowed (pinned) host; the drop closes its listener and its open
+/// The socket is 0600 and serves CONNECT to an allowed (pinned) host; the end closes its listener and its open
 /// tunnels and removes the socket, never a newer session's on the same path; a stale file is replaced.
 #[test]
 fn socket_is_0600_and_closed_with_the_session() {
@@ -338,7 +338,7 @@ fn socket_is_0600_and_closed_with_the_session() {
         up.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"ping");
 
-        drop(net);
+        net.end().await;
         assert!(
             std::fs::symlink_metadata(&sock).is_err(),
             "the socket stays"
@@ -352,12 +352,12 @@ fn socket_is_0600_and_closed_with_the_session() {
         // a session bound again on the same path keeps its socket when the older one goes
         let old = SessionNet::start(dir, "s1", vec![], vec![], None).unwrap();
         let new = SessionNet::start(dir, "s1", vec![], vec![], None).unwrap();
-        drop(old);
+        old.end().await;
         assert!(
             std::fs::symlink_metadata(&sock).is_ok(),
             "the newer socket went"
         );
-        drop(new);
+        new.end().await;
         assert!(std::fs::symlink_metadata(&sock).is_err());
     })
 }
