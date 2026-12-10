@@ -411,7 +411,8 @@ impl Queue {
     }
 
     /// The cloud machine of RUNNER is gone (the sweeper ended it, or the cap did): its open attempts requeue at once,
-    /// or end lost when they can't be restarted.
+    /// or end lost when they can't be restarted. Only the test door (`hand`) calls it.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn cloud_gone_in(
         &self,
         b: &saman::Blocking,

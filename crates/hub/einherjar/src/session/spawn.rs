@@ -299,8 +299,8 @@ pub(super) async fn browser_shape(
     let cur = front.settings().current();
     let data = runstav::paths::data_dir(&runstav::paths::Env::process());
     let looked = cur.clone();
-    let found = crate::clock::blocking(move || {
-        crate::browser::resolve::resolve(&looked.loaded.values, &data)
+    let found = crate::clock::blocking(move |b| {
+        crate::browser::resolve::resolve(b, &looked.loaded.values, &data)
     })
     .await
     .unwrap_or_else(|e| {

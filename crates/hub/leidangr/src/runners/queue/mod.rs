@@ -2814,7 +2814,8 @@ impl Queue {
 
     /// A job enters the queue at NOW, and the queue's tick is woken. With frozen inputs, its trust is theirs (design
     /// §6.6: from what the public origin has, and the keys it names), whatever the spec said, and they are kept in
-    /// `rq_input`.
+    /// `rq_input`. Only the test door (`hand`) and the tests call it.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn submit_in(&self, b: &saman::Blocking, st: &mut Core, s: Submit, now: u64) {
         self.enter_in(b, st, s, now);
         self.wake_tick();

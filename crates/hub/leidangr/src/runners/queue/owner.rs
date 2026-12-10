@@ -533,7 +533,8 @@ impl Queue {
     }
 
     /// Why an ask got no answer: the text of the owner's last panic, if it had one (an ask that was in a batch that
-    /// panicked ends with no answer at once), else none.
+    /// panicked ends with no answer at once), else none. Only the test door (`hand`) calls it.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn owner_ended(&self) -> Option<String> {
         saman::lock(&self.panicked).clone()
     }
@@ -618,7 +619,8 @@ impl Queue {
 
     /// [`Queue::setup_ask`] from a thread with no runtime, which blocks: the answer, or `StoreTooSlow` once
     /// [`jb::ASK_ACK_BOUND`] has passed on the clock this thread reads (the same bound and error as an async ask's, with
-    /// no tokio timer).
+    /// no tokio timer). Only the test door (`hand`) calls it.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn setup_ask_blocking<R: Send + 'static>(
         &self,
         f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,

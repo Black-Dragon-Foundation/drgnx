@@ -51,12 +51,23 @@ pub struct PlatformPin {
 
 /// The shipped pins (test builds: `DRGNX_TEST_PINS` names a file that replaces them).
 pub fn pins(b: &saman::Blocking) -> Vec<Pin> {
-    #[cfg(feature = "test-hooks")]
-    if let Some(path) = std::env::var_os("DRGNX_TEST_PINS") {
+    if let Some(path) = pins_override() {
         let text = eitri::fs::read_to_string(b, path).expect("DRGNX_TEST_PINS is readable");
         return serde_json::from_str(&text).expect("DRGNX_TEST_PINS is a pin table");
     }
     serde_json::from_str(PINS).expect("pins.json is a pin table")
+}
+
+/// The file that replaces the shipped table: only a test build reads `DRGNX_TEST_PINS`.  The read stays in [`pins`], so
+/// that its token is used in a shipped build too.
+#[cfg(feature = "test-hooks")]
+fn pins_override() -> Option<PathBuf> {
+    std::env::var_os("DRGNX_TEST_PINS").map(PathBuf::from)
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn pins_override() -> Option<PathBuf> {
+    None
 }
 
 /// This machine's key in the table, when drgnx has one for it.
