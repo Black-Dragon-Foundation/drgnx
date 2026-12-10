@@ -90,12 +90,12 @@ fn stage(
         export::stage(
             b,
             &mut reg,
-            &of,
+            of,
             &|at| crate::artifact::image::save(b, &rec.id, at),
             now,
         )
     } else {
-        export::stage(b, &mut reg, &of, &|at| export::tar_into(b, &dir, at), now)
+        export::stage(b, &mut reg, of, &|at| export::tar_into(b, &dir, at), now)
     };
     match made {
         Ok(s) => {
