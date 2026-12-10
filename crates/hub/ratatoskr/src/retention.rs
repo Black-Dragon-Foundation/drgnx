@@ -200,6 +200,8 @@ async fn tick(front: &Front, daily: &mut Daily) {
 pub async fn run(front: std::sync::Arc<Front>) {
     let mut daily = Daily::default();
     let mut every = crate::clock::interval(std::time::Duration::from_secs(60));
+    // the first look is a minute after the start: the stores are open and the start's own work is done
+    every.tick().await;
     loop {
         every.tick().await;
         tick(&front, &mut daily).await;
