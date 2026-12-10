@@ -114,76 +114,79 @@ fn set(rows: &[(&str, &str, &str)]) -> BTreeSet<(String, String, String)> {
 /// answered); a steer's writes come after its delivery (the manager's own order).
 #[test]
 fn every_order_links_every_write() {
-    let mut p = Partial::new();
-    let m = p.source(
-        "manager",
-        vec![
-            said("m", "plan the cache", "manager"),
-            wrote("m", "plan:cache"),
-            started(Some("m"), "w"),
-            wrote("m", "task:t1"),
-            steer("m", "and the docs"),
-            wrote("m", "task:t2"),
-            wrote("m", "note:n1"),
-        ],
-    );
-    let w = p.source("worker", vec![wrote("w", "task:t3"), wrote("w", "spec:s1")]);
-    p.source(
-        "chat",
-        vec![
-            said("c", "what is a cache", "chat"),
-            wrote("c", "note:n2"),
-            gone("c"),
-        ],
-    );
-    let end = p.source("end", vec![gone("m"), started(None, "u")]);
-    // sessions resumed after a restart: one restored from its last message, one with none to restore from (what it
-    // wrote while resuming links to nothing)
-    p.source(
-        "resumed",
-        vec![
-            restoring("r"),
-            restored("r", "resume me", None),
-            wrote("r", "plan:r1"),
-        ],
-    );
-    p.source(
-        "bare",
-        vec![
-            restoring("b"),
-            wrote("b", "task:b1"),
-            AskEv::NoRestore {
-                session: "b".into(),
-            },
-        ],
-    );
-    p.before((m, 2), (w, 0));
-    p.before((m, 6), (end, 0));
-    let want = set(&[
-        ("m", "plan the cache", "plan:cache"),
-        ("m", "plan the cache", "session:w"),
-        ("m", "plan the cache", "task:t1"),
-        ("m", "plan the cache", "task:t3"),
-        ("m", "plan the cache", "spec:s1"),
-        ("m", "and the docs", "task:t2"),
-        ("r", "resume me", "plan:r1"),
-    ]);
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        let got = links_of(&h.outs)?;
-        if got != want {
-            return Err(format!("links {got:?}"));
-        }
-        let made = h
-            .outs
-            .iter()
-            .filter(|o| matches!(o, AskOut::Create { .. }))
-            .count();
-        if made != 3 {
-            return Err(format!("{made} asks made"));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 100, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let m = p.source(
+            "manager",
+            vec![
+                said("m", "plan the cache", "manager"),
+                wrote("m", "plan:cache"),
+                started(Some("m"), "w"),
+                wrote("m", "task:t1"),
+                steer("m", "and the docs"),
+                wrote("m", "task:t2"),
+                wrote("m", "note:n1"),
+            ],
+        );
+        let w = p.source("worker", vec![wrote("w", "task:t3"), wrote("w", "spec:s1")]);
+        p.source(
+            "chat",
+            vec![
+                said("c", "what is a cache", "chat"),
+                wrote("c", "note:n2"),
+                gone("c"),
+            ],
+        );
+        let end = p.source("end", vec![gone("m"), started(None, "u")]);
+        // sessions resumed after a restart: one restored from its last message, one with none to restore from (what it
+        // wrote while resuming links to nothing)
+        p.source(
+            "resumed",
+            vec![
+                restoring("r"),
+                restored("r", "resume me", None),
+                wrote("r", "plan:r1"),
+            ],
+        );
+        p.source(
+            "bare",
+            vec![
+                restoring("b"),
+                wrote("b", "task:b1"),
+                AskEv::NoRestore {
+                    session: "b".into(),
+                },
+            ],
+        );
+        p.before((m, 2), (w, 0));
+        p.before((m, 6), (end, 0));
+        let want = set(&[
+            ("m", "plan the cache", "plan:cache"),
+            ("m", "plan the cache", "session:w"),
+            ("m", "plan the cache", "task:t1"),
+            ("m", "plan the cache", "task:t3"),
+            ("m", "plan the cache", "spec:s1"),
+            ("m", "and the docs", "task:t2"),
+            ("r", "resume me", "plan:r1"),
+        ]);
+        let r = every_order(b, &p, Bound::default(), Harness::default, |h, _| {
+            let got = links_of(&h.outs)?;
+            if got != want {
+                return Err(format!("links {got:?}"));
+            }
+            let made = h
+                .outs
+                .iter()
+                .filter(|o| matches!(o, AskOut::Create { .. }))
+                .count();
+            if made != 3 {
+                return Err(format!("{made} asks made"));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Pattern D. A user message makes no ask until something links to it: none for a chat, none for a note.

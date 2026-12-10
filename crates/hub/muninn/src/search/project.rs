@@ -1637,10 +1637,13 @@ fn worktree_list(b: &saman::Blocking, main: &Path) -> io::Result<Vec<(PathBuf, b
 }
 
 /// A and B name one folder.
-fn same_path(a: &Path, b: &Path) -> bool {
+async fn same_path(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (
+                eitri::fs::canonicalize_async(a).await,
+                eitri::fs::canonicalize_async(b).await
+            ),
             (Ok(x), Ok(y)) if x == y
         )
 }
@@ -1962,11 +1965,18 @@ impl Inner {
         let mut dropped = 0;
         for r in self.store.trees().await? {
             let root = Path::new(&r.root);
-            let keep = match listed.iter().find(|(p, _)| same_path(p, root)) {
+            let mut found = None;
+            for (p, locked) in &listed {
+                if same_path(p, root).await {
+                    found = Some(*locked);
+                    break;
+                }
+            }
+            let keep = match found {
                 None => false,
                 // a locked worktree is never dropped, even with its folder gone (a removable disk)
-                Some((_, true)) => true,
-                Some((_, false)) => root.is_dir() && now - r.last_used < idle,
+                Some(true) => true,
+                Some(false) => root.is_dir() && now - r.last_used < idle,
             };
             if !keep {
                 self.drop_tree(&r).await?;

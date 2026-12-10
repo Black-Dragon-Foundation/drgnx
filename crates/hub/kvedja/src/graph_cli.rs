@@ -1620,7 +1620,7 @@ mod tests {
             format!("{root}/docs/plans/moved.md"),
             format!("{root}/docs/plans/kept.md"),
         );
-        eitri::fs::create_dir_all(dir.path().join("docs/plans")).unwrap();
+        eitri::fs::create_dir_all(b, dir.path().join("docs/plans")).unwrap();
         eitri::fs::write(b, &kept, "# K\n").unwrap();
         let mut c = urdr::Connection::open_in_memory().unwrap();
         c.execute_batch(GRAPH_DDL).unwrap();
@@ -1628,7 +1628,7 @@ mod tests {
             "create table parsed_file (path text primary key, mtime real); create table kv (key text primary key, value text);",
         )
         .unwrap();
-        fn put(
+        fn put(b: &saman::Blocking,
             c: &mut urdr::Connection,
             deny: &norn::deny::DenyList,
             req: Value,
@@ -1641,18 +1641,18 @@ mod tests {
                 TxMeta::new("scan:/w", Class::System, "scan"),
                 std::sync::Arc::new(g),
             );
-            let a = parsed::put(&mut tx, deny, req).unwrap();
+            let a = parsed::put(b, &mut tx, deny, req).unwrap();
             tx.commit_for_test().unwrap();
             a
         }
-        let deny = norn::deny::DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
+        let deny = norn::deny::DenyList::load(b, &dir.path().join("home"), &dir.path().join("config"));
         let source = |p: &str| {
             json!({"source": {"kind": "file", "path": p}, "mtime": 1.0, "entities": [
                 {"id": format!("file:{p}"), "kind": "file", "title": "P", "data": {"path": p}},
                 {"id": format!("todo:{p}#1"), "kind": "todo", "title": "one",
                  "data": {"path": p, "ord": 1}}]})
         };
-        put(
+        put(b,
             &mut c,
             &deny,
             json!({"sources": [source(&moved), source(&kept)]}),
@@ -1670,7 +1670,7 @@ mod tests {
         let (picked, _) = forget_pick(&rows, &[], true, &|p| Path::new(p).exists());
         assert_eq!(picked, std::slice::from_ref(&moved));
         for call in forget_call(&picked) {
-            let a = put(&mut c, &deny, call);
+            let a = put(b, &mut c, &deny, call);
             assert_eq!(a.retired, 2);
         }
         let live = |c: &urdr::Connection, path: &str| -> i64 {

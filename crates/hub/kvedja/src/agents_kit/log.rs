@@ -47,7 +47,7 @@ pub const CMD_CHARS: usize = 400;
 /// Appends ENTRY to the log at PATH (its folder made when missing).
 pub fn append(b: &saman::Blocking, path: &Path, entry: &Entry) -> villa::Result<()> {
     if let Some(dir) = path.parent() {
-        eitri::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(b, dir)?;
     }
     let mut entry = entry.clone();
     if entry.cmd.chars().count() > CMD_CHARS {

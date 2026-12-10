@@ -431,7 +431,11 @@ pub fn touches_of_command(r: &crate::work::shell_read::Resolved) -> Vec<Touch> {
 
 /// What a read, search or edit step's detail says of the files it was in (DIR: the session's folder, for a relative
 /// path): a read with its first line, a search over a path listed, an edit with its first line if known.
-pub fn touches_of_detail(d: &norn::write::work::StepDetail, dir: &Path) -> Vec<Touch> {
+pub fn touches_of_detail(
+    b: &saman::Blocking,
+    d: &norn::write::work::StepDetail,
+    dir: &Path,
+) -> Vec<Touch> {
     let (mode, source) = match d.kind.as_deref() {
         Some("read") => (Mode::Read, Source::Acp),
         Some("search") => (Mode::Listed, Source::Acp),
@@ -442,7 +446,7 @@ pub fn touches_of_detail(d: &norn::write::work::StepDetail, dir: &Path) -> Vec<T
         return Vec::new();
     };
     vec![Touch {
-        file: place(dir, p),
+        file: place(b, dir, p),
         mode,
         line: d.line_start.and_then(|l| u32::try_from(l).ok()),
         source,
@@ -452,9 +456,9 @@ pub fn touches_of_detail(d: &norn::write::work::StepDetail, dir: &Path) -> Vec<T
 /// P in DIR as the model keys it: absolute, its links followed when it exists; else lexically clean, under the true name
 /// of its nearest folder that exists, so a file not made yet is named as its folder is (macOS's `/tmp/…` is
 /// `/private/tmp/…`).
-pub fn place(dir: &Path, p: &str) -> RepoPath {
+pub fn place(b: &saman::Blocking, dir: &Path, p: &str) -> RepoPath {
     let joined = dir.join(p);
-    if let Ok(c) = eitri::fs::canonicalize(&joined) {
+    if let Ok(c) = eitri::fs::canonicalize(b, &joined) {
         return c.to_string_lossy().into_owned();
     }
     let mut out = PathBuf::new();
@@ -471,7 +475,7 @@ pub fn place(dir: &Path, p: &str) -> RepoPath {
     let mut at = out.as_path();
     while let Some(parent) = at.parent() {
         rest.extend(at.file_name());
-        if let Ok(mut c) = eitri::fs::canonicalize(parent) {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, parent) {
             c.extend(rest.iter().rev());
             return c.to_string_lossy().into_owned();
         }
@@ -503,8 +507,17 @@ impl Sub {
 
 /// A file or folder a caller names (an editor's buffer, a workspace root) as the model keys it: the model's files come
 /// from [`place`], so one that exists is known by its true name (macOS's `/tmp/…` is `/private/tmp/…`).
-pub fn true_name(asked: &str) -> RepoPath {
-    place(Path::new("/"), asked)
+pub fn true_name(b: &saman::Blocking, asked: &str) -> RepoPath {
+    place(b, Path::new("/"), asked)
+}
+
+/// [`true_name`] for an async caller: looked up on a file thread (ASKED itself when that thread is gone).
+pub async fn true_name_async(asked: &str) -> RepoPath {
+    let owned = asked.to_owned();
+    saman::blocking::FS
+        .run("presence:true-name", move |b| true_name(b, &owned))
+        .await
+        .unwrap_or_else(|_| asked.to_owned())
 }
 
 /// Whether FILE is ROOT or under it, at a `/`.
@@ -665,7 +678,7 @@ impl Live {
     async fn file_asked(&self, asked: &str, at: f64) -> FilePresence {
         FilePresence {
             file: asked.to_string(),
-            ..self.file(&true_name(asked), at).await
+            ..self.file(&true_name_async(asked).await, at).await
         }
     }
 
@@ -800,14 +813,21 @@ impl Live {
             .await
             .unwrap_or_default();
         let dirs: BTreeMap<String, PathBuf> = sessions.into_iter().collect();
-        let mut steps = Vec::new();
-        let mut details = BTreeMap::new();
-        for (session, id, at, d) in rows {
-            let sid = session.trim_start_matches("session:").to_string();
-            let Some(dir) = dirs.get(&sid) else { continue };
-            details.insert(id, touches_of_detail(&d, dir));
-            steps.push((sid, id, at));
-        }
+        // the details' paths are looked up on a file thread, never on the caller's worker
+        let (steps, details) = saman::blocking::FS
+            .run("presence:rebuild", move |b| {
+                let mut steps = Vec::new();
+                let mut details = BTreeMap::new();
+                for (session, id, at, d) in rows {
+                    let sid = session.trim_start_matches("session:").to_string();
+                    let Some(dir) = dirs.get(&sid) else { continue };
+                    details.insert(id, touches_of_detail(b, &d, dir));
+                    steps.push((sid, id, at));
+                }
+                (steps, details)
+            })
+            .await
+            .unwrap_or_default();
         *lock(&self.model) = Presence::rebuild(&steps, &details);
     }
 }
@@ -815,14 +835,15 @@ impl Live {
 /// The files a closed tool step was in: from its detail, and for a shell step from its COMMAND (in the session's
 /// folder DIR; only paths inside it are kept). Blocking (the command's paths are looked up): off the async threads.
 pub fn touches_of_step(
+    b: &saman::Blocking,
     detail: Option<&norn::write::work::StepDetail>,
     command: Option<&str>,
     dir: &Path,
 ) -> Vec<Touch> {
-    let mut out = detail.map_or_else(Vec::new, |d| touches_of_detail(d, dir));
+    let mut out = detail.map_or_else(Vec::new, |d| touches_of_detail(b, d, dir));
     if let Some(cmd) = command {
         let parsed = crate::work::shell_read::parse(cmd);
-        let r = crate::work::shell_read::resolve(&parsed, dir, &[dir.to_path_buf()], GLOB_CAP);
+        let r = crate::work::shell_read::resolve(b, &parsed, dir, &[dir.to_path_buf()], GLOB_CAP);
         out.extend(touches_of_command(&r));
     }
     out
@@ -847,16 +868,22 @@ pub async fn subscribe(
         One(String),
         None,
     }
+    let mut named_roots: Vec<String> = Vec::new();
+    if let Some(ws) = &p.workspace {
+        for r in &ws.roots {
+            named_roots.push(true_name_async(&r.to_string_lossy()).await);
+        }
+    }
+    let named_file = match (&p.workspace, &p.file) {
+        (None, Some(file)) => Some(true_name_async(file).await),
+        _ => None,
+    };
     let ask = {
         let mut subs = lock(&live.subs);
         let s = subs.entry(c.conn_id).or_default();
         match (&p.workspace, &p.file) {
-            (Some(ws), _) => {
-                let roots: Vec<String> = ws
-                    .roots
-                    .iter()
-                    .map(|r| true_name(&r.to_string_lossy()))
-                    .collect();
+            (Some(_), _) => {
+                let roots = named_roots;
                 s.roots.extend(roots.iter().cloned());
                 let mut all: BTreeSet<RepoPath> = BTreeSet::new();
                 {
@@ -868,7 +895,7 @@ pub async fn subscribe(
                 Ask::Files(all)
             }
             (None, Some(file)) => {
-                s.files.insert(true_name(file));
+                s.files.extend(named_file);
                 Ask::One(file.clone())
             }
             (None, None) => Ask::None,

@@ -21,8 +21,8 @@ pub const SUFFIX: &str = ".txt";
 pub const WAIT: Duration = Duration::from_secs(15);
 
 /// The dumps in DIR now, by name.
-fn dumps_in(dir: &Path) -> BTreeSet<PathBuf> {
-    eitri::fs::read_dir(dir)
+fn dumps_in(b: &saman::Blocking, dir: &Path) -> BTreeSet<PathBuf> {
+    eitri::fs::read_dir(b, dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
@@ -101,7 +101,7 @@ fn check_start(b: &saman::Blocking, p: libc::pid_t, pid: u32, start: u64) -> vil
 
 /// The command: the exit code (0 a dump was written, 1 none).
 pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
-    let socket = paths::socket_path(env);
+    let socket = paths::socket_path(b, env);
     // the control socket first: it answers while the hub's runtime is blocked, and names the file the dump will be
     if let Some(a) = crate::control::client::try_ask(b, &socket, "stacks", Duration::from_secs(2))
         && let Some(file) = a["path"].as_str()
@@ -152,7 +152,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
             return 1;
         }
     };
-    let before = dumps_in(&log_dir);
+    let before = dumps_in(b, &log_dir);
     if let Err(e) = send(b, pid, start) {
         annall::err_line(&format!("ratatoskr debug stacks: {e}"));
         return 1;
@@ -160,7 +160,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
     // nothing announces a file from a hub that cannot answer on its socket: a stated schedule, up to WAIT
     let waited = eykt::clock::real_now();
     loop {
-        let now = dumps_in(&log_dir);
+        let now = dumps_in(b, &log_dir);
         if let Some(new) = now.difference(&before).max() {
             annall::out_line(&format!("hub pid {pid}: its state is in {}", new.display()));
             return 0;
@@ -189,10 +189,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             eitri::fs::write(b, dir.path().join("hub.log"), b"x").unwrap();
             eitri::fs::write(b, dir.path().join("stacks-1.txt"), b"old").unwrap();
-            let before = dumps_in(dir.path());
+            let before = dumps_in(b, dir.path());
             assert_eq!(before.len(), 1);
             eitri::fs::write(b, dir.path().join("stacks-2.txt"), b"new").unwrap();
-            let after = dumps_in(dir.path());
+            let after = dumps_in(b, dir.path());
             let new: Vec<_> = after.difference(&before).collect();
             assert_eq!(new.len(), 1);
             assert!(new[0].ends_with("stacks-2.txt"));

@@ -277,14 +277,14 @@ fn listed_worktree(
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    let Ok(want) = eitri::fs::canonicalize(given) else {
+    let Ok(want) = eitri::fs::canonicalize(b, given) else {
         return Ok(None);
     };
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| l.strip_prefix("worktree "))
         .map(PathBuf::from)
-        .find(|p| eitri::fs::canonicalize(p).is_ok_and(|c| c == want)))
+        .find(|p| eitri::fs::canonicalize(b, p).is_ok_and(|c| c == want)))
 }
 
 /// The root a tool answers for: the pinned root, or WORKTREE when `git worktree list` of the pinned root names it (an

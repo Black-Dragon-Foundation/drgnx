@@ -72,7 +72,7 @@ pub fn inherited(
         OwnedFd::from_raw_fd(fd)
     };
     let held = File::from(owned);
-    let (here, there) = match (held.metadata(), eitri::fs::metadata(path)) {
+    let (here, there) = match (held.metadata(), eitri::fs::metadata(b2, path)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => {
             return Err(villa::Error::io(format!(
@@ -134,7 +134,7 @@ pub trait Procs {
     /// `kill(pid, 0)` succeeds or fails with EPERM.
     fn alive(&self, pid: u32) -> bool;
     /// The process's command line has the argument `drgnx-hub-main`.
-    fn is_lisp_hub(&self, pid: u32) -> bool;
+    fn is_lisp_hub(&self, b: &saman::Blocking, pid: u32) -> bool;
 }
 
 /// The real processes.
@@ -145,8 +145,8 @@ impl Procs for System {
         alive(pid)
     }
 
-    fn is_lisp_hub(&self, pid: u32) -> bool {
-        command_line(pid).is_some_and(|args| args.iter().any(|a| a == b"drgnx-hub-main"))
+    fn is_lisp_hub(&self, b: &saman::Blocking, pid: u32) -> bool {
+        command_line(b, pid).is_some_and(|args| args.iter().any(|a| a == b"drgnx-hub-main"))
     }
 }
 
@@ -162,10 +162,15 @@ pub enum LispLock {
 
 /// The decision on a Lisp lock directory whose `pid` file read as PID (none when it does not read) and whose age is
 /// AGE.
-pub fn judge_lisp_lock(pid: Option<u32>, age: Duration, procs: &impl Procs) -> LispLock {
+pub fn judge_lisp_lock(
+    b: &saman::Blocking,
+    pid: Option<u32>,
+    age: Duration,
+    procs: &impl Procs,
+) -> LispLock {
     match pid {
         // a live Lisp hub, answering or not
-        Some(pid) if procs.alive(pid) && procs.is_lisp_hub(pid) => LispLock::Respect,
+        Some(pid) if procs.alive(pid) && procs.is_lisp_hub(b, pid) => LispLock::Respect,
         Some(_) => LispLock::TakeOver,
         // between the Lisp hub's mkdir and its pid write
         None if age < LISP_LOCK_GRACE => LispLock::Respect,
@@ -197,20 +202,20 @@ pub fn acquire_retrying(
 
 /// Take the lock at PATH (`hub-HASH.sock.lock`), first judging a Lisp hub's lock directory there.
 pub fn acquire(b: &saman::Blocking, path: &Path, procs: &impl Procs) -> Result<Lock, LockError> {
-    if let Ok(meta) = eitri::fs::symlink_metadata(path)
+    if let Ok(meta) = eitri::fs::symlink_metadata(b, path)
         && meta.is_dir()
     {
-        let pid = read_pid(&path.join("pid"));
+        let pid = read_pid(b, &path.join("pid"));
         // a directory whose time is ahead of the clock counts as new: never take a lock over on a guess
         let age = meta
             .modified()
             .ok()
             .and_then(|t| eykt::clock::wall().duration_since(t).ok())
             .unwrap_or(Duration::ZERO);
-        match judge_lisp_lock(pid, age, procs) {
+        match judge_lisp_lock(b, pid, age, procs) {
             LispLock::Respect => return Err(LockError::LispHub { pid }),
             LispLock::TakeOver => {
-                match eitri::fs::remove_dir_all(path) {
+                match eitri::fs::remove_dir_all(b, path) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(LockError::Io(e)),
                     _ => {}
                 }
@@ -264,17 +269,21 @@ pub enum Holder {
 
 /// The Lisp lock directory at PATH, as [`acquire`] would judge it: its pid and whether it is respected.  None when
 /// PATH is not a directory.
-pub fn lisp_dir(path: &Path, procs: &impl Procs) -> Option<(Option<u32>, LispLock)> {
-    let meta = eitri::fs::symlink_metadata(path)
+pub fn lisp_dir(
+    b: &saman::Blocking,
+    path: &Path,
+    procs: &impl Procs,
+) -> Option<(Option<u32>, LispLock)> {
+    let meta = eitri::fs::symlink_metadata(b, path)
         .ok()
         .filter(|m| m.is_dir())?;
-    let pid = read_pid(&path.join("pid"));
+    let pid = read_pid(b, &path.join("pid"));
     let age = meta
         .modified()
         .ok()
         .and_then(|t| eykt::clock::wall().duration_since(t).ok())
         .unwrap_or(Duration::ZERO);
-    Some((pid, judge_lisp_lock(pid, age, procs)))
+    Some((pid, judge_lisp_lock(b, pid, age, procs)))
 }
 
 /// Who holds the lock at PATH.  Its directory must pass [`runstav::paths::trusted_dir`] first (refused: an error; not
@@ -287,7 +296,7 @@ pub fn holder(b: &saman::Blocking, path: &Path, procs: &impl Procs) -> io::Resul
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Holder::Nobody),
         Err(e) => return Err(e),
     };
-    if let Some((pid, verdict)) = lisp_dir(path, procs) {
+    if let Some((pid, verdict)) = lisp_dir(b, path, procs) {
         return Ok(match verdict {
             LispLock::Respect => Holder::Lisp { pid },
             LispLock::TakeOver => Holder::Nobody,
@@ -368,9 +377,9 @@ pub fn signal_target(
 }
 
 /// The pid in a Lisp lock directory's `pid` file (at most 32 bytes; anything but a number is none).
-fn read_pid(file: &Path) -> Option<u32> {
+fn read_pid(b: &saman::Blocking, file: &Path) -> Option<u32> {
     let mut text = String::new();
-    eitri::fs::open(file)
+    eitri::fs::open(b, file)
         .ok()?
         .take(32)
         .read_to_string(&mut text)
@@ -386,9 +395,9 @@ pub fn alive(pid: u32) -> bool {
 /// The arguments of PID (Linux and Android `/proc/PID/cmdline`, macOS `sysctl KERN_PROCARGS2`; any other platform has
 /// none, below); none when they cannot be read.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub fn command_line(pid: u32) -> Option<Vec<Vec<u8>>> {
+pub fn command_line(b2: &saman::Blocking, pid: u32) -> Option<Vec<Vec<u8>>> {
     let mut raw = Vec::new();
-    eitri::fs::open(format!("/proc/{pid}/cmdline"))
+    eitri::fs::open(b2, format!("/proc/{pid}/cmdline"))
         .ok()?
         .take(1 << 20)
         .read_to_end(&mut raw)
@@ -471,7 +480,7 @@ mod tests {
         fn alive(&self, pid: u32) -> bool {
             self.0.iter().any(|p| p.0 == pid)
         }
-        fn is_lisp_hub(&self, pid: u32) -> bool {
+        fn is_lisp_hub(&self, _b: &saman::Blocking, pid: u32) -> bool {
             self.0.iter().any(|p| p.0 == pid && p.1)
         }
     }
@@ -481,34 +490,46 @@ mod tests {
 
     #[test]
     fn a_live_lisp_hub_is_respected_busy_or_not() {
-        let procs = Fake(vec![(100, true), (200, false)]);
-        // alive and a Lisp hub: respected at any age (nothing here asks whether it answers)
-        assert_eq!(judge_lisp_lock(Some(100), OLD, &procs), LispLock::Respect);
-        assert_eq!(judge_lisp_lock(Some(100), YOUNG, &procs), LispLock::Respect);
-        // alive but another program (a reused pid): taken over
-        assert_eq!(
-            judge_lisp_lock(Some(200), YOUNG, &procs),
-            LispLock::TakeOver
-        );
-        // gone: taken over
-        assert_eq!(
-            judge_lisp_lock(Some(300), YOUNG, &procs),
-            LispLock::TakeOver
-        );
-        // no readable pid: a Lisp hub being made while young, stale when old
-        assert_eq!(judge_lisp_lock(None, YOUNG, &procs), LispLock::Respect);
-        assert_eq!(judge_lisp_lock(None, OLD, &procs), LispLock::TakeOver);
+        saman::entry(|b| {
+            let procs = Fake(vec![(100, true), (200, false)]);
+            // alive and a Lisp hub: respected at any age (nothing here asks whether it answers)
+            assert_eq!(
+                judge_lisp_lock(b, Some(100), OLD, &procs),
+                LispLock::Respect
+            );
+            assert_eq!(
+                judge_lisp_lock(b, Some(100), YOUNG, &procs),
+                LispLock::Respect
+            );
+            // alive but another program (a reused pid): taken over
+            assert_eq!(
+                judge_lisp_lock(b, Some(200), YOUNG, &procs),
+                LispLock::TakeOver
+            );
+            // gone: taken over
+            assert_eq!(
+                judge_lisp_lock(b, Some(300), YOUNG, &procs),
+                LispLock::TakeOver
+            );
+            // no readable pid: a Lisp hub being made while young, stale when old
+            assert_eq!(judge_lisp_lock(b, None, YOUNG, &procs), LispLock::Respect);
+            assert_eq!(judge_lisp_lock(b, None, OLD, &procs), LispLock::TakeOver);
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_real_processes() {
-        let me = std::process::id();
-        assert!(alive(me));
-        assert!(!System.is_lisp_hub(me), "this test is no Lisp hub");
-        assert!(command_line(me).is_some_and(|a| !a.is_empty()));
-        // pid 1 exists and is not ours: EPERM counts as alive
-        assert!(alive(1));
-        assert!(!alive(0) && !alive(u32::MAX), "not pids");
+        saman::entry(|b| {
+            let me = std::process::id();
+            assert!(alive(me));
+            assert!(!System.is_lisp_hub(b, me), "this test is no Lisp hub");
+            assert!(command_line(b, me).is_some_and(|a| !a.is_empty()));
+            // pid 1 exists and is not ours: EPERM counts as alive
+            assert!(alive(1));
+            assert!(!alive(0) && !alive(u32::MAX), "not pids");
+        })
+        .unwrap();
     }
 
     #[test]
@@ -516,7 +537,8 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             // a socket directory is private (the holder refuses one that is not)
-            eitri::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
             let path = dir.path().join("hub-x.sock.lock");
             assert_eq!(holder(b, &path, &Fake(vec![])).unwrap(), Holder::Nobody);
             // a file naming a live pid that nobody holds: no holder
@@ -549,9 +571,9 @@ mod tests {
             drop(held);
             // the probe released what it took: the lock can be taken
             drop(acquire(b, &path, &Fake(vec![])).unwrap());
-            eitri::fs::remove_file(&path).unwrap();
+            eitri::fs::remove_file(b, &path).unwrap();
             // a Lisp directory: respected while its hub lives, else nobody
-            eitri::fs::create_dir(&path).unwrap();
+            eitri::fs::create_dir(b, &path).unwrap();
             eitri::fs::write(b, path.join("pid"), "100").unwrap();
             assert_eq!(
                 holder(b, &path, &Fake(vec![(100, true)])).unwrap(),
@@ -569,7 +591,8 @@ mod tests {
             // CI: another test's `pre_exec` child kept a dropped lock held, and `restore-pre7` saw a running hub). The
             // child here stops between its fork and its exec until the test lets it go.
             let dir = tempfile::tempdir().unwrap();
-            eitri::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            eitri::fs::set_permissions(b2, dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
             let path = dir.path().join("hub-x.sock.lock");
             let held = acquire(b2, &path, &Fake(vec![])).unwrap();
             // two pipes: the child says it has forked on READY, and waits on GO before its exec
@@ -618,9 +641,10 @@ mod tests {
         saman::entry(|b| {
             // the listener is this process, on a socket it listens on
             let dir = tempfile::tempdir().unwrap();
-            eitri::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
             let path = dir.path().join("hub-x.sock");
-            let _listening = eitri::socket::listen_unix(&path).unwrap();
+            let _listening = eitri::socket::listen_unix(b, &path).unwrap();
             let me = std::process::id();
             let listener = stofn::peer::listener_of(b, &path).unwrap();
             assert_eq!(listener.pid, me);
@@ -661,8 +685,8 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("drgnx");
-            eitri::fs::create_dir(&dir).unwrap();
-            eitri::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            eitri::fs::create_dir(b, &dir).unwrap();
+            eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o700)).unwrap();
             let path = dir.join("hub-x.sock.lock");
             // held, in a private directory: the holder
             let held = acquire(b, &path, &Fake(vec![])).unwrap();
@@ -681,17 +705,17 @@ mod tests {
                 }
             );
             // the same lock with the directory open to others: refused, never "held by" what the file names
-            eitri::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             let e = holder(b, &path, &Fake(vec![])).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
             assert!(e.to_string().contains("is open to other users"), "{e}");
             // a lock file that is a link is not followed (a private directory again)
-            eitri::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o700)).unwrap();
             drop(held);
-            eitri::fs::remove_file(&path).unwrap();
+            eitri::fs::remove_file(b, &path).unwrap();
             let elsewhere = root.path().join("elsewhere");
             eitri::fs::write(b, &elsewhere, "1 1\n").unwrap();
-            eitri::fs::symlink(&elsewhere, &path).unwrap();
+            eitri::fs::symlink(b, &elsewhere, &path).unwrap();
             assert!(holder(b, &path, &Fake(vec![])).is_err());
             // no directory: nobody
             assert_eq!(
@@ -745,17 +769,17 @@ mod tests {
                 Err(LockError::Held)
             ));
             assert_eq!(
-                eitri::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata(b, &path).unwrap().permissions().mode() & 0o777,
                 0o600
             );
             drop(first);
             // released with the descriptor
             let again = acquire(b, &path, &Fake(vec![])).unwrap();
             drop(again);
-            eitri::fs::remove_file(&path).unwrap();
+            eitri::fs::remove_file(b, &path).unwrap();
 
             // a live Lisp hub's directory: respected and left as it is
-            eitri::fs::create_dir(&path).unwrap();
+            eitri::fs::create_dir(b, &path).unwrap();
             eitri::fs::write(b, path.join("pid"), "100").unwrap();
             assert!(matches!(
                 acquire(b, &path, &Fake(vec![(100, true)])),
@@ -769,10 +793,10 @@ mod tests {
             let taken = acquire(b, &path, &Fake(vec![])).unwrap();
             assert!(path.is_file());
             drop(taken);
-            eitri::fs::remove_file(&path).unwrap();
+            eitri::fs::remove_file(b, &path).unwrap();
 
             // a fresh directory with no pid yet: a Lisp hub being made
-            eitri::fs::create_dir(&path).unwrap();
+            eitri::fs::create_dir(b, &path).unwrap();
             assert!(matches!(
                 acquire(b, &path, &Fake(vec![])),
                 Err(LockError::LispHub { pid: None })
@@ -780,9 +804,9 @@ mod tests {
             assert!(path.is_dir());
 
             // a link is never followed
-            eitri::fs::remove_dir(&path).unwrap();
+            eitri::fs::remove_dir(b, &path).unwrap();
             let target = dir.path().join("elsewhere");
-            eitri::fs::symlink(&target, &path).unwrap();
+            eitri::fs::symlink(b, &target, &path).unwrap();
             assert!(matches!(
                 acquire(b, &path, &Fake(vec![])),
                 Err(LockError::Io(_))

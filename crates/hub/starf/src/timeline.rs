@@ -264,7 +264,7 @@ impl Snap {
         let (root, finished) = (self.root.clone(), saman::lock(&self.state.finished).clone());
         let state = Arc::clone(&self.state);
         let pruned = crate::clock::blocking(move |b| {
-            let repos: Vec<PathBuf> = eitri::fs::read_dir(&root)
+            let repos: Vec<PathBuf> = eitri::fs::read_dir(b, &root)
                 .into_iter()
                 .flatten()
                 .flatten()

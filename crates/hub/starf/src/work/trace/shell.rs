@@ -75,8 +75,8 @@ const IGNORED_MAX: usize = 65_536;
 const MISSES_MAX: usize = 65_536;
 
 impl Probe for FsProbe {
-    fn real(&mut self, p: &Path) -> Option<PathBuf> {
-        eitri::fs::canonicalize(p).ok()
+    fn real(&mut self, b: &saman::Blocking, p: &Path) -> Option<PathBuf> {
+        eitri::fs::canonicalize(b, p).ok()
     }
 
     fn ignored(
@@ -140,7 +140,7 @@ fn check_ignore(b2: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> BTreeSe
     if let Some(mut s) = child.stdout.take() {
         annall::done(s.read_to_end(&mut out), "shell");
     }
-    annall::done(writer.map(|w| saman::join(w)), "shell");
+    annall::done(writer.map(|w| saman::join(b2, w)), "shell");
     annall::done(child.wait(), "shell");
     out.split(|b| *b == 0)
         .filter(|s| !s.is_empty())
@@ -183,11 +183,11 @@ impl Traces {
         run: &Path,
         mode: TraceMode,
     ) -> io::Result<Arc<SessionTrace>> {
-        self.end(sid);
+        self.end_async(sid).await;
         let at = dir.to_path_buf();
         let root = saman::blocking::FS
-            .run("starf-trace-root", move |_b| {
-                eitri::fs::canonicalize(&at).unwrap_or(at)
+            .run("starf-trace-root", move |b| {
+                eitri::fs::canonicalize(b, &at).unwrap_or(at)
             })
             .await
             .unwrap_or_else(|_| dir.to_path_buf());
@@ -227,15 +227,29 @@ impl Traces {
     }
 
     /// Session SID ended: its socket stops being served and is removed (a command still traced finishes its step).
-    pub fn end(&self, sid: &str) {
-        if let Some(st) = lock(&self.sessions).remove(sid) {
-            if let Some(h) = lock(&st.server).take() {
-                h.abort();
-            }
-            if let Some(s) = &st.socket {
-                annall::done(eitri::fs::remove_file(s), "std::fs::remove_file");
-            }
+    pub fn end(&self, b: &saman::Blocking, sid: &str) {
+        if let Some(s) = self.detach(sid) {
+            annall::done(eitri::fs::remove_file(b, s), "std::fs::remove_file");
         }
+    }
+
+    /// [`Traces::end`] for an async caller.
+    pub async fn end_async(&self, sid: &str) {
+        if let Some(s) = self.detach(sid) {
+            annall::done(
+                eitri::fs::remove_file_async(s).await,
+                "std::fs::remove_file",
+            );
+        }
+    }
+
+    /// SID's tracing dropped and its server stopped: the socket file still to remove, if it had one.
+    fn detach(&self, sid: &str) -> Option<PathBuf> {
+        let st = lock(&self.sessions).remove(sid)?;
+        if let Some(h) = lock(&st.server).take() {
+            h.abort();
+        }
+        st.socket.clone()
     }
 
     /// Session SID's shell step STEP (its command COMMAND) closed AT: what its traced command opened goes out once
@@ -429,7 +443,7 @@ impl SessionTrace {
                 self.apply(b, TraceEv::Over { trace });
                 continue;
             }
-            if let Some(path) = self.worth_keeping(&o, &mut misses) {
+            if let Some(path) = self.worth_keeping(b, &o, &mut misses) {
                 self.apply(
                     b,
                     TraceEv::Opened {
@@ -464,7 +478,7 @@ impl SessionTrace {
         for o in rx.iter() {
             // the session runs one shell step at a time as the hub sees it; several would each be labelled
             let open: Vec<String> = self.open_command().into_iter().collect();
-            let Some(path) = self.worth_keeping(&o, &mut misses) else {
+            let Some(path) = self.worth_keeping(b, &o, &mut misses) else {
                 continue;
             };
             for command in &open {
@@ -501,7 +515,12 @@ impl SessionTrace {
 
     /// O's path, unless it can be dropped now: a system or toolchain path, or a read of a file that is not there (a
     /// failed probe, remembered for the step). Writes are looked at when their step closes.
-    fn worth_keeping(&self, o: &gt::Open, misses: &mut HashSet<PathBuf>) -> Option<PathBuf> {
+    fn worth_keeping(
+        &self,
+        b: &saman::Blocking,
+        o: &gt::Open,
+        misses: &mut HashSet<PathBuf>,
+    ) -> Option<PathBuf> {
         let p = clean(&o.full()?);
         if self.rules.never.iter().any(|n| p.starts_with(n)) {
             return None;
@@ -510,7 +529,7 @@ impl SessionTrace {
             if misses.contains(&p) {
                 return None;
             }
-            if eitri::fs::symlink_metadata(&p).is_err() {
+            if eitri::fs::symlink_metadata(b, &p).is_err() {
                 if misses.len() < MISSES_MAX {
                     misses.insert(p);
                 }

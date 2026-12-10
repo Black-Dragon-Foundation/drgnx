@@ -324,7 +324,7 @@ fn dated(name: &str) -> bool {
 /// The run whose hub was started on ROOT (its `root.txt` names it; the newest by name), when there is one:
 /// `agents run --root ROOT` adds its line to that run's `runs.jsonl`.
 pub fn run_of_root(b: &saman::Blocking, root: &Path, env: &Env) -> Option<PathBuf> {
-    eitri::fs::read_dir(recordings_dir(env))
+    eitri::fs::read_dir(b, recordings_dir(env))
         .ok()?
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -334,7 +334,7 @@ pub fn run_of_root(b: &saman::Blocking, root: &Path, env: &Env) -> Option<PathBu
 
 /// The run a NAME names for `stop` and `export`: an absolute directory that holds a manifest, `NAME` itself in
 /// [`recordings_dir`], or the newest `DATE-NAME` there.
-pub fn find_run(name: &str, env: &Env) -> Option<PathBuf> {
+pub fn find_run(b: &saman::Blocking, name: &str, env: &Env) -> Option<PathBuf> {
     let has = |d: &Path| d.join("manifest.json").is_file();
     let as_given = Path::new(name);
     if as_given.is_absolute() {
@@ -345,7 +345,7 @@ pub fn find_run(name: &str, env: &Env) -> Option<PathBuf> {
     if has(&plain) {
         return Some(plain);
     }
-    eitri::fs::read_dir(&dir)
+    eitri::fs::read_dir(b, &dir)
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().into_string().ok())
@@ -590,22 +590,22 @@ mod tests {
                 "2026-12-06-kimi-two",
                 "plain",
             ] {
-                eitri::fs::create_dir_all(dir.path().join(d)).unwrap();
+                eitri::fs::create_dir_all(b, dir.path().join(d)).unwrap();
                 eitri::fs::write(b, dir.path().join(d).join("manifest.json"), "{}").unwrap();
             }
             assert_eq!(
-                find_run("kimi", &env),
+                find_run(b, "kimi", &env),
                 Some(dir.path().join("2026-12-06-kimi")),
                 "the newest date"
             );
             assert_eq!(
-                find_run("2026-12-05-kimi", &env),
+                find_run(b, "2026-12-05-kimi", &env),
                 Some(dir.path().join("2026-12-05-kimi"))
             );
-            assert_eq!(find_run("plain", &env), Some(dir.path().join("plain")));
-            assert_eq!(find_run("none", &env), None);
+            assert_eq!(find_run(b, "plain", &env), Some(dir.path().join("plain")));
+            assert_eq!(find_run(b, "none", &env), None);
             let abs = dir.path().join("plain");
-            assert_eq!(find_run(abs.to_str().unwrap(), &env), Some(abs));
+            assert_eq!(find_run(b, abs.to_str().unwrap(), &env), Some(abs));
         })
         .unwrap();
     }

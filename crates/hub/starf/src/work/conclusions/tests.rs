@@ -74,57 +74,60 @@ impl skuld::Core for Harness {
 /// step complete only after the answer); a turn's end comes last on its stream.
 #[test]
 fn both_arrival_orders_stamp_the_same_step() {
-    let mut p = Partial::new();
-    let acp = p.source(
-        "acp a",
-        vec![
-            began("a", 1, "mcp__drgnx__record_decision"),
-            written("a", 1, 101),
-            began("a", 2, "Read"),
-            written("a", 2, 102),
-            began("a", 3, "mcp__drgnx__note_add"),
-            written("a", 3, 103),
-            began("a", 4, "mcp__drgnx__record_decision"),
-            written("a", 4, 104),
-            turn_end("a"),
-        ],
-    );
-    let mcp = p.source(
-        "mcp a",
-        vec![
-            call("a", "record_decision", "decision:1"),
-            call("a", "note_add", "note:x"),
-            call("a", "record_decision", "decision:2"),
-        ],
-    );
-    let acp_b = p.source(
-        "acp b",
-        vec![
-            began("b", 1, "drgnx.record_decision"),
-            written("b", 1, 201),
-            turn_end("b"),
-        ],
-    );
-    let mcp_b = p.source("mcp b", vec![call("b", "record_decision", "decision:9")]);
-    p.before((mcp, 0), (acp, 1));
-    p.before((mcp, 1), (acp, 5));
-    p.before((mcp, 2), (acp, 7));
-    p.before((mcp_b, 0), (acp_b, 1));
-    let want: BTreeSet<Stamp> = [
-        stamp("decision:1", Some(101)),
-        stamp("note:x", Some(103)),
-        stamp("decision:2", Some(104)),
-        stamp("decision:9", Some(201)),
-    ]
-    .into();
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        let got: BTreeSet<Stamp> = h.stamps.iter().cloned().collect();
-        if got != want || h.stamps.len() != want.len() {
-            return Err(format!("stamps {:?}", h.stamps));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 100, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let acp = p.source(
+            "acp a",
+            vec![
+                began("a", 1, "mcp__drgnx__record_decision"),
+                written("a", 1, 101),
+                began("a", 2, "Read"),
+                written("a", 2, 102),
+                began("a", 3, "mcp__drgnx__note_add"),
+                written("a", 3, 103),
+                began("a", 4, "mcp__drgnx__record_decision"),
+                written("a", 4, 104),
+                turn_end("a"),
+            ],
+        );
+        let mcp = p.source(
+            "mcp a",
+            vec![
+                call("a", "record_decision", "decision:1"),
+                call("a", "note_add", "note:x"),
+                call("a", "record_decision", "decision:2"),
+            ],
+        );
+        let acp_b = p.source(
+            "acp b",
+            vec![
+                began("b", 1, "drgnx.record_decision"),
+                written("b", 1, 201),
+                turn_end("b"),
+            ],
+        );
+        let mcp_b = p.source("mcp b", vec![call("b", "record_decision", "decision:9")]);
+        p.before((mcp, 0), (acp, 1));
+        p.before((mcp, 1), (acp, 5));
+        p.before((mcp, 2), (acp, 7));
+        p.before((mcp_b, 0), (acp_b, 1));
+        let want: BTreeSet<Stamp> = [
+            stamp("decision:1", Some(101)),
+            stamp("note:x", Some(103)),
+            stamp("decision:2", Some(104)),
+            stamp("decision:9", Some(201)),
+        ]
+        .into();
+        let r = every_order(b, &p, Bound::default(), Harness::default, |h, _| {
+            let got: BTreeSet<Stamp> = h.stamps.iter().cloned().collect();
+            if got != want || h.stamps.len() != want.len() {
+                return Err(format!("stamps {:?}", h.stamps));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Pattern D. A call whose tool step never comes by the turn's end (an adapter that reports no MCP calls) is stamped

@@ -461,8 +461,10 @@ pub async fn reanchor(db: &CoordDb, path: &Path) -> Result<usize, CoordError> {
 // ---------------------------------------------------------------------------------------------------------- the hub
 
 /// PATH by its true name (as written when it does not exist).
-fn true_path(p: &Path) -> PathBuf {
-    eitri::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+async fn true_path(p: &Path) -> PathBuf {
+    eitri::fs::canonicalize_async(p)
+        .await
+        .unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// The top of the git checkout FILE is in (the first folder up with a `.git`).
@@ -477,7 +479,7 @@ fn checkout_of(file: &Path) -> Option<PathBuf> {
 /// worktree of the same repository, or the checkout it shares), the newest history record of its text there that the
 /// session made.
 async fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
-    let file = true_path(file);
+    let file = true_path(file).await;
     let rel_in_repo = checkout_of(&file).and_then(|top| {
         file.strip_prefix(&top)
             .ok()
@@ -491,9 +493,10 @@ async fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
         .collect();
     let mut out = Vec::new();
     for sid in &live {
-        let Some(tree_root) = f.agents().worktree(sid).map(|t| true_path(&t)) else {
+        let Some(tree) = f.agents().worktree(sid) else {
             continue;
         };
+        let tree_root = true_path(&tree).await;
         let rel = match file.strip_prefix(&tree_root) {
             Ok(r) => r.to_string_lossy().into_owned(),
             Err(_) => match &rel_in_repo {

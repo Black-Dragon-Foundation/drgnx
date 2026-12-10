@@ -288,8 +288,10 @@ async fn rows(f: &dyn Host) -> Result<Vec<Row>, Error> {
 }
 
 /// PATH by its true name (as written when it does not exist).
-fn true_path(p: &Path) -> PathBuf {
-    eitri::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+async fn true_path(p: &Path) -> PathBuf {
+    eitri::fs::canonicalize_async(p)
+        .await
+        .unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// The tasks under way or queued; with FILES, each with its agent's edited and read files.
@@ -307,7 +309,7 @@ async fn live(f: &dyn Host, files: bool) -> Result<Vec<Live>, Error> {
         if files && let Some(sid) = &sid {
             edits = f.history().edited_files(sid).await;
             if let Some(tree) = f.agents().worktree(sid) {
-                let tree = true_path(&tree);
+                let tree = true_path(&tree).await;
                 for (file, entries) in f.presence().all_now() {
                     if entries.iter().any(|e| e.session == *sid)
                         && let Ok(rel) = Path::new(&file).strip_prefix(&tree)
@@ -376,17 +378,18 @@ async fn plans_of_spec(f: &dyn Host, spec: &Path) -> Result<Vec<PathBuf>, Error>
         })
         .await
         .map_err(crate::coord::fail)?;
-    Ok(ids
-        .into_iter()
-        .filter_map(|(id, file)| {
-            file.or_else(|| {
-                id.strip_prefix("plan:")
-                    .filter(|p| p.starts_with('/'))
-                    .map(str::to_owned)
-            })
+    let files = ids.into_iter().filter_map(|(id, file)| {
+        file.or_else(|| {
+            id.strip_prefix("plan:")
+                .filter(|p| p.starts_with('/'))
+                .map(str::to_owned)
         })
-        .map(|p| true_path(Path::new(&p)))
-        .collect())
+    });
+    let mut out = Vec::new();
+    for p in files {
+        out.push(true_path(Path::new(&p)).await);
+    }
+    Ok(out)
 }
 
 /// `review/effects`.
@@ -400,18 +403,26 @@ pub async fn effects(f: &dyn Host, _: &Caller, p: EffectsParams) -> Result<Vec<T
             if !d.doc.is_absolute() {
                 return Err(invalid("doc", "an absolute path"));
             }
-            let doc = true_path(&d.doc);
+            let doc = true_path(&d.doc).await;
             let (at, from) = (doc.clone(), d.from.clone());
             let old = crate::clock::blocking(move |b| old_text(b, &at, &from))
                 .await
                 .map_err(|e| internal(e.to_string()))??;
             let new = eitri::fs::read_to_string_async(&doc).await.ok();
             let tasks = live(f, false).await?;
+            let mut task_plans: Vec<Option<PathBuf>> = Vec::with_capacity(tasks.len());
+            for t in &tasks {
+                task_plans.push(match t.plan.as_deref() {
+                    Some(p) => Some(true_path(p).await),
+                    None => None,
+                });
+            }
             let of_plan = |plan: &Path| -> Vec<Live> {
                 tasks
                     .iter()
-                    .filter(|t| t.plan.as_deref().map(true_path).as_deref() == Some(plan))
-                    .cloned()
+                    .zip(&task_plans)
+                    .filter(|(_, tp)| tp.as_deref() == Some(plan))
+                    .map(|(t, _)| t.clone())
                     .collect()
             };
             let runs = of_plan(&doc);

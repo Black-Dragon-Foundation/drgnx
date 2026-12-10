@@ -823,12 +823,12 @@ pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
         match &c.text {
             Some(t) => {
                 if let Some(dir) = c.path.parent() {
-                    eitri::fs::create_dir_all(dir)?;
+                    eitri::fs::create_dir_all(b, dir)?;
                 }
                 eitri::fs::write_atomic(b, &c.path, t)?;
             }
             None => {
-                match eitri::fs::remove_file(&c.path) {
+                match eitri::fs::remove_file(b, &c.path) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e.into()),
@@ -839,7 +839,7 @@ pub fn apply(b: &saman::Blocking, changes: &[Change]) -> villa::Result<()> {
                         .file_name()
                         .is_some_and(|n| n.to_string_lossy().starts_with("drgnx"))
                 {
-                    annall::done(eitri::fs::remove_dir(dir), "an emptied drgnx folder");
+                    annall::done(eitri::fs::remove_dir(b, dir), "an emptied drgnx folder");
                 }
             }
         }

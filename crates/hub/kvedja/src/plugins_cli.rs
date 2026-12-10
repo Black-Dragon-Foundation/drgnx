@@ -137,7 +137,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: PluginsCommand) -> i32 {
                 }
             }
         }
-        PluginsCommand::Remove { name } => match stjorn::plugins::remove(&root, &name) {
+        PluginsCommand::Remove { name } => match stjorn::plugins::remove(b, &root, &name) {
             Ok(()) => {
                 annall::out_line(&format!("removed {name}"));
                 tell_hub(b, env);

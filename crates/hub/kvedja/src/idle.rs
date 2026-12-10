@@ -9,8 +9,8 @@ pub use stofn::exe::{resolve_exe, start_exe};
 /// (`versions/<id>/bin/ratatoskr`); when the install's stable path STABLE (`bin/ratatoskr`, a link through `current`)
 /// leads to it, the watch takes STABLE, so a swap of `current` is a changed file (design §6.3). Any other binary (a
 /// development build) is watched at its own path.
-pub fn watch_path(exe: &Path, stable: &Path) -> PathBuf {
-    match eitri::fs::canonicalize(stable) {
+pub fn watch_path(b: &saman::Blocking, exe: &Path, stable: &Path) -> PathBuf {
+    match eitri::fs::canonicalize(b, stable) {
         Ok(real) if real == exe => stable.to_path_buf(),
         _ => exe.to_path_buf(),
     }
@@ -22,6 +22,6 @@ pub fn stable_path(data: &Path) -> PathBuf {
 }
 
 /// What the idle watch of the hub that runs EXE (resolved at start) looks at, with its data folder DATA.
-pub fn watch_target(exe: &Path, data: &Path) -> PathBuf {
-    watch_path(exe, &stable_path(data))
+pub fn watch_target(b: &saman::Blocking, exe: &Path, data: &Path) -> PathBuf {
+    watch_path(b, exe, &stable_path(data))
 }

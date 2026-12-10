@@ -55,14 +55,19 @@ fn hash_of(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
 }
 
 /// Every regular file under DIR/REL, as paths under DIR (links are not followed and not listed).
-fn files_under(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> villa::Result<()> {
-    let Ok(entries) = eitri::fs::read_dir(dir.join(rel)) else {
+fn files_under(
+    b: &saman::Blocking,
+    dir: &Path,
+    rel: &Path,
+    out: &mut Vec<PathBuf>,
+) -> villa::Result<()> {
+    let Ok(entries) = eitri::fs::read_dir(b, dir.join(rel)) else {
         return Ok(());
     };
     for e in entries.flatten() {
         let name = rel.join(e.file_name());
         match e.file_type() {
-            Ok(t) if t.is_dir() => files_under(dir, &name, out)?,
+            Ok(t) if t.is_dir() => files_under(b, dir, &name, out)?,
             Ok(t) if t.is_file() => out.push(name),
             _ => {}
         }
@@ -76,7 +81,7 @@ impl Manifest {
     pub fn compute(b: &saman::Blocking, dir: &Path, build_id: &str) -> villa::Result<Manifest> {
         let mut files = Vec::new();
         for part in HASHED {
-            files_under(dir, Path::new(part), &mut files)?;
+            files_under(b, dir, Path::new(part), &mut files)?;
         }
         files.sort();
         let mut sha256 = BTreeMap::new();
@@ -137,8 +142,8 @@ impl Manifest {
 /// Where the runner bundle of the build that EXE is part of is: `bundle/` beside the build's `bin/` (or beside the
 /// folder a development build runs from). The link is followed first, so the install's stable path
 /// (`bin/ratatoskr -> ../current/bin/ratatoskr`) finds the bundle of the version `current` names, on Linux and on macOS.
-pub fn bundle_beside(exe: &Path) -> PathBuf {
-    let real = eitri::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+pub fn bundle_beside(b: &saman::Blocking, exe: &Path) -> PathBuf {
+    let real = eitri::fs::canonicalize(b, exe).unwrap_or_else(|_| exe.to_path_buf());
     real.parent()
         .and_then(Path::parent)
         .map_or_else(|| PathBuf::from("bundle"), |d| d.join("bundle"))
@@ -170,7 +175,7 @@ pub struct BundleSet {
 }
 
 pub fn bundle_set(b: &saman::Blocking, exe: &Path, commit: &str, runner_proto: u32) -> BundleSet {
-    let dir = bundle_beside(exe);
+    let dir = bundle_beside(b, exe);
     let manifest = dir.parent().and_then(|d| Manifest::read(b, d).ok());
     BundleSet {
         foreign: foreign_reason(manifest.as_ref(), commit, runner_proto),

@@ -88,7 +88,7 @@ pub fn run(b: &saman::Blocking, env: &Env, c: SetupsCommand) -> i32 {
         return fail("the program's own path is not known");
     };
     let scope = match &c.project {
-        Some(p) => Scope::Project(crate::agents_cli::absolute(p)),
+        Some(p) => Scope::Project(crate::agents_cli::absolute(b, p)),
         None => Scope::User,
     };
     let kinds: Vec<Kind> = if c.kinds.is_empty() {

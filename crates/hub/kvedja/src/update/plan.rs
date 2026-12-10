@@ -119,7 +119,7 @@ fn refill_word(r: urdr::schema::Refill) -> &'static str {
 
 /// The files PATTERN names under BASE: one `*` stands for any run of characters inside one name. A temporary, `-wal`
 /// or `-shm` file is not a store.
-fn expand(base: &Path, pattern: &str) -> Vec<PathBuf> {
+fn expand(b: &saman::Blocking, base: &Path, pattern: &str) -> Vec<PathBuf> {
     let mut found = vec![base.to_path_buf()];
     let parts: Vec<&str> = pattern.split('/').collect();
     for (i, part) in parts.iter().enumerate() {
@@ -130,7 +130,7 @@ fn expand(base: &Path, pattern: &str) -> Vec<PathBuf> {
                 next.push(dir.join(part));
                 continue;
             };
-            let Ok(entries) = eitri::fs::read_dir(dir) else {
+            let Ok(entries) = eitri::fs::read_dir(b, dir) else {
                 continue;
             };
             for e in entries.flatten() {
@@ -153,14 +153,14 @@ fn expand(base: &Path, pattern: &str) -> Vec<PathBuf> {
 
 /// Where a file kind's files are under ENV: its one file (even when it is not made yet), or each file its pattern
 /// finds.
-pub fn files_of(env: &Env, s: &Schema) -> Vec<PathBuf> {
+pub fn files_of(b: &saman::Blocking, env: &Env, s: &Schema) -> Vec<PathBuf> {
     let base = |root: Root| match root {
         Root::Data => paths::data_dir(env),
         Root::State => paths::state_dir(env),
     };
     match s.place {
         Place::One(root, rel) => vec![base(root).join(rel)],
-        Place::Pattern(root, pattern) => expand(&base(root), pattern),
+        Place::Pattern(root, pattern) => expand(b, &base(root), pattern),
     }
 }
 
@@ -180,12 +180,13 @@ pub fn free_bytes(_b: &saman::Blocking, dir: &Path) -> u64 {
 /// [`plan_with`] over every registered schema and the real free space.
 pub fn plan_all(b: &saman::Blocking, env: &Env, extra_bytes: u64) -> villa::Result<StorePlan> {
     let all: Vec<&Schema> = urdr::schema::all().collect();
-    plan_with(env, &all, &|at| free_bytes(b, at), extra_bytes)
+    plan_with(b, env, &all, &|at| free_bytes(b, at), extra_bytes)
 }
 
 /// The plan for SCHEMAS under ENV. FREE says the free bytes under a folder; EXTRA_BYTES is what else the update needs on
 /// the data folder (the new version).
 pub fn plan_with(
+    b: &saman::Blocking,
     env: &Env,
     schemas: &[&Schema],
     free: &dyn Fn(&Path) -> u64,
@@ -193,8 +194,8 @@ pub fn plan_with(
 ) -> villa::Result<StorePlan> {
     let mut rows = Vec::new();
     for s in schemas {
-        for path in files_of(env, s) {
-            let r = urdr::schema::plan(s, &path)
+        for path in files_of(b, env, s) {
+            let r = urdr::schema::plan(b, s, &path)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
             let (act, steps) = match r.action {
                 Action::Make => (Act::Make, 0),
@@ -343,7 +344,7 @@ pub fn apply_with(
     };
     let mut out = Vec::new();
     for s in schemas {
-        for path in files_of(env, s) {
+        for path in files_of(b, env, s) {
             if !path.exists() {
                 continue;
             }
@@ -353,7 +354,7 @@ pub fn apply_with(
             // the hub is down and this is the one connection: a migrated file is compacted (a step's deletes free its
             // pages, and `VACUUM` cannot run in the step's transaction). A failure leaves the file as it is.
             if matches!(opened, urdr::schema::Opened::Migrated { .. }) {
-                match urdr::schema::compact(&path) {
+                match urdr::schema::compact(b, &path) {
                     Ok(c) => tracing::info!(
                         file = s.file,
                         before = c.before,
