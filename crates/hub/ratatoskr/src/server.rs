@@ -289,8 +289,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     control.ready();
     // the agent sockets (test-hooks: `--agent-socket SID[:JOB]`), bound under the lock too
     let (mut agents, mut agent_paths) = (Vec::new(), Vec::new());
-    for a in &args.agent_sockets {
-        let (agent_env, at, spec) = (env.clone(), socket.clone(), a.clone());
+    for spec in args.agent_sockets.clone() {
+        let (agent_env, at) = (env.clone(), socket.clone());
         match step(move |b| bind_agent(b, &agent_env, &at, &spec)).await {
             Ok((dir, l, s)) => {
                 agent_paths.push(dir);

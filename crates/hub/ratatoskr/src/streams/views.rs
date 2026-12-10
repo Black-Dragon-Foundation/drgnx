@@ -1010,12 +1010,16 @@ pub async fn hunks_head(
         });
     };
     let (git, file) = (root.join(".git"), p.path.clone());
-    let old = crate::clock::blocking(move |b| {
-        crate::git_actions::blob::text_at(b, &git, &root, "HEAD", &file)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default()
-    })
-    .await?;
+    let old = blocked(
+        crate::clock::blocking(move |b| {
+            Ok(
+                crate::git_actions::blob::text_at(b, &git, &root, "HEAD", &file)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default(),
+            )
+        })
+        .await,
+    )?;
     let hunks = head_hunks(&old, &now);
     let marks = crate::editor::marks::hunk_marks(&now, &hunks);
     Ok(w::HeadHunks {
