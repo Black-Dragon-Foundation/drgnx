@@ -475,7 +475,7 @@ use stund::parse_rfc3339;
 /// copy-on-write and are not listed.
 fn derived_nocow(env: &Env) -> Vec<Value> {
     let mut out = Vec::new();
-    for s in urdr::schema::all().filter(|s| s.class == urdr::schema::Class::Derived) {
+    for s in urdr::schema::all().filter(|s| s.class != urdr::schema::Class::Live) {
         for path in crate::update::plan::files_of(env, s) {
             // a file that is not made yet has no flag to tell
             let Ok(flag) = eitri::nocow_of(&path) else {

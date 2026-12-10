@@ -46,7 +46,7 @@ fn settle(conn: &Connection, cfg: Cfg) -> Result<()> {
 /// (docs/develop/store.md, "Copy-on-write"). A source or live store keeps copy-on-write. The flag refused (a read-only
 /// mount, a missing right) does not stop the store: the file is made, copy-on-write, and the log says it.
 fn create_empty(s: &Schema, path: &Path, mode: u32) -> Result<()> {
-    if s.class != Class::Derived {
+    if s.class == Class::Live {
         eitri::create_new(path, mode)?;
         return Ok(());
     }
@@ -88,7 +88,6 @@ fn make_file(s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
         // a taken name is fine: another opener made it first
         create_empty(s, path, cfg.file_mode)?;
     }
-    nocow_side_files(s, path, cfg.file_mode);
     let mut conn = rw_conn(path, cfg.busy)?;
     settle(&conn, cfg)?;
     make_on(&mut conn, s)?;
@@ -123,17 +122,13 @@ pub(super) fn open_with(
                 Err(e) => return Err(e),
             },
             Decision::Keep => {
-                nocow_side_files(s, path, cfg.file_mode);
                 // `synchronous` is a setting of the connection, not of the file: a kept file gets the owner's too
                 let conn = rw_conn(path, cfg.busy)?;
                 settle(&conn, cfg)?;
                 (Some(conn), Opened::Current)
             }
             Decision::Refuse { found, why } => (None, Opened::Refused { found, why }),
-            Decision::Migrate { from } => {
-                nocow_side_files(s, path, cfg.file_mode);
-                migrate(b, &c, from)?
-            }
+            Decision::Migrate { from } => migrate(b, &c, from)?,
             Decision::Rebuild {
                 from,
                 why,
