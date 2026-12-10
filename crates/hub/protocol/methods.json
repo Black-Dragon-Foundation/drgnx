@@ -36851,6 +36851,52 @@
       "classes": [
         "user"
       ],
+      "doc": "the search tools (search, files, symbols, outline, repo_map, find_usages, the history tools) for an agent's `ratatoskr search mcp`: the connection carries MCP after the answer, pinned to the root, and the hub answers every call with its own build",
+      "name": "mcp/search-attach",
+      "params": {
+        "$defs": {
+          "AbsPath": {
+            "description": "an absolute local path: no NUL, at most 4096, never a remote (TRAMP) name",
+            "maxLength": 4096,
+            "pattern": "^/[^/:\\u0000]*(/[^\\u0000]*)?$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "`mcp/search-attach`: the search tools for a client of the user's, pinned to ROOT.",
+        "properties": {
+          "root": {
+            "$ref": "#/$defs/AbsPath",
+            "description": "The project root every tool of the connection answers for (a worktree of it is named per call)."
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "title": "SearchAttachParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`mcp/search-attach`'s answer: the root the tools are pinned to; MCP lines follow it.",
+        "properties": {
+          "root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "title": "SearchAttachAnswer",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user"
+      ],
       "doc": "the coordination tools on a session's own mcp.sock (the socket is the identity), kept in runtime.db with its profile and tool sets, and closed with its owner; the tracker tools unless the session's task or its profile turns them off",
       "name": "mcp/session",
       "params": {
