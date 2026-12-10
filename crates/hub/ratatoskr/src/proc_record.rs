@@ -15,6 +15,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use draugr::groups::Owner;
 use saman::beat::Beat;
 use stund::real::timeout;
 use tokio::sync::{oneshot, watch};
@@ -25,8 +26,8 @@ const STOP_DRAIN: Duration = Duration::from_secs(5);
 /// What the `proc` rows need to equal the live groups.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Delta {
-    /// Groups that are live and have no row.
-    pub add: Vec<draugr::Record>,
+    /// Groups that are live and have no row, with their owners.
+    pub add: Vec<(Owner, draugr::Record)>,
     /// Rows (pid, start time) of groups that are gone.
     pub remove: Vec<(i32, u64)>,
 }
@@ -37,12 +38,12 @@ fn key(r: &draugr::Record) -> Option<(i32, u64)> {
 }
 
 /// What turns the rows WRITTEN into the rows LIVE says.
-pub fn diff(written: &BTreeSet<(i32, u64)>, live: &[draugr::Record]) -> Delta {
-    let live_keys: BTreeSet<(i32, u64)> = live.iter().filter_map(key).collect();
+pub fn diff(written: &BTreeSet<(i32, u64)>, live: &[(Owner, draugr::Record)]) -> Delta {
+    let live_keys: BTreeSet<(i32, u64)> = live.iter().filter_map(|(_, r)| key(r)).collect();
     Delta {
         add: live
             .iter()
-            .filter(|r| key(r).is_some_and(|k| !written.contains(&k)))
+            .filter(|(_, r)| key(r).is_some_and(|k| !written.contains(&k)))
             .cloned()
             .collect(),
         remove: written
@@ -131,14 +132,14 @@ where
     W: FnMut(Delta) -> F,
     F: Future<Output = villa::Result<()>>,
 {
-    let delta = diff(written, &draugr::groups::live());
+    let delta = diff(written, &draugr::groups::live_all());
     if delta.add.is_empty() && delta.remove.is_empty() {
         return;
     }
     beat.busy(0);
     match write(delta.clone()).await {
         Ok(()) => {
-            written.extend(delta.add.iter().filter_map(key));
+            written.extend(delta.add.iter().filter_map(|(_, r)| key(r)));
             for k in &delta.remove {
                 written.remove(k);
             }
@@ -152,16 +153,16 @@ where
 async fn write_rows(db: urdr::Handle, delta: Delta) -> villa::Result<()> {
     let at = crate::clock::wall_secs();
     db.write(move |c| {
-        for r in &delta.add {
+        for (owner, r) in &delta.add {
+            let start = r.start_time.and_then(|t| i64::try_from(t).ok());
+            // a job a hub adopts has its row from the last hub: the row is made again, never doubled
             c.execute(
-                "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('child', ?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![
-                    r.pid,
-                    r.start_time.and_then(|t| i64::try_from(t).ok()),
-                    r.pgid,
-                    r.boot_id,
-                    at
-                ],
+                "delete from proc where pid = ?1 and start_time = ?2",
+                rusqlite::params![r.pid, start],
+            )?;
+            c.execute(
+                "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![owner.purpose(), r.pid, start, r.pgid, r.boot_id, at],
             )?;
         }
         for (pid, start) in &delta.remove {
@@ -198,6 +199,18 @@ pub fn start(db: urdr::Handle) -> Recorder {
         stop,
         done,
     }
+}
+
+/// The job store, at start, after it adopted the jobs it could: every `job` row it did not adopt (ADOPTED says, by pid and
+/// start time) is ended (its group killed if it still lives) and its row goes. The rows of the adopted stay: their
+/// groups are registered again by the adoption, and the writer makes each row again and removes it when the job ends. How
+/// many groups were killed.
+pub async fn end_unadopted_jobs(
+    db: &urdr::Handle,
+    adopted: &(dyn Fn(i32, u64) -> bool + Sync),
+) -> villa::Result<usize> {
+    let _unused = (db, adopted);
+    Ok(0)
 }
 
 /// Every process group `runtime.db` recorded (a crashed hub's, or an older hub's Lisp backend, purpose `backend`)

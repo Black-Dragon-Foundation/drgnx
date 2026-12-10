@@ -58,6 +58,12 @@ pub fn drain(drains: &[Drain], within: Duration) -> Vec<&'static str> {
     }
 }
 
+/// The groups the forced end ends: the hub's children. A job's process outlives the hub on purpose (the next hub's job
+/// store adopts it), so it is not among them.
+pub(crate) fn groups_to_end() -> Vec<draugr::Record> {
+    draugr::groups::live()
+}
+
 /// The whole forced end: drains, groups, then the process ends. RESTART: exit 75, else 0.
 pub fn end(drains: &[Drain], restart: bool, log: &super::Log) -> ! {
     log.warn("the hub did not stop in time: the forced end".into());
@@ -67,7 +73,7 @@ pub fn end(drains: &[Drain], restart: bool, log: &super::Log) -> ! {
             "the forced end left {name} still stopping: its queued writes may be lost"
         ));
     }
-    let groups = draugr::groups::live();
+    let groups = groups_to_end();
     let outcomes = draugr::reap_blocking(&groups, &draugr::RealSignaller);
     for (g, o) in groups.iter().zip(&outcomes) {
         log.warn(format!(

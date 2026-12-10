@@ -2027,7 +2027,16 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
             end_text(&r, "xkeyed").await
         );
         assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
+        // the adopted job's group is the job store's again: the hub's writer records it, and its row goes when it ends
+        let mine = draugr::groups::live_of(draugr::groups::Owner::JobStore);
+        assert!(
+            mine.iter().any(|r| r.pid == Some(pid)),
+            "the adopted job is not registered as the job store's: {mine:?}"
+        );
+        // and the ended ones are not
+        assert!(mine.iter().all(|r| r.pid != Some(kpid)), "{mine:?}");
     });
+    draugr::groups::forget(pid);
     annall::done(alive.kill(), "tests");
     annall::done(alive.wait(), "tests");
     annall::done(keyed.kill(), "tests");
