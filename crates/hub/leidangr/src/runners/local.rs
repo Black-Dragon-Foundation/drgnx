@@ -397,7 +397,8 @@ impl LocalRunner {
         reg.reconcile(b);
         reg.measure(b, MEASURE_BUDGET);
         let root = self.root.clone();
-        let mut read = || guard::df(&root).map_err(|e| villa::Error::io(format!("statvfs: {e}")));
+        let mut read =
+            || guard::df(b, &root).map_err(|e| villa::Error::io(format!("statvfs: {e}")));
         let mut io = || self.io_full10(b, now);
         let done = pass_on(b, &mut reg, &mut read, pins, now, &mut io);
         let df = read().ok()?;

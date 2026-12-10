@@ -1046,7 +1046,7 @@ fn a_function_that_calls_a_blocking_primitive_has_a_token_in_scope() {
         let (_, out) = run(b, ws.path(), &[]);
         // `makes` (a rustix call through a `use`), `starts` (`.spawn()`), and the closure of `in_a_closure` (no token
         // there); not `takes` (a token parameter, and its closure), a closure that takes the token, a `spawn` with
-        // arguments, nor a test
+        // arguments, an awaited `spawn` or `output`, nor a test
         assert_eq!(
             state_lines(&out, "tokens.rs", "blocking-without-token"),
             ["5", "9", "13"],

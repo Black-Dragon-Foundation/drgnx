@@ -767,9 +767,13 @@ impl<'ast> Visit<'ast> for State<'_> {
                 "`.await` inside a `transition`: it is a plain `fn`; no waiting, no owner-to-owner call".into(),
             );
         }
-        // an awaited `recv()`, `join()` or `wait()` is async, not blocking: scan what it is called on, not the call
+        // an awaited `recv()`, `join()`, `wait()`, `spawn()` or `output()` is async, not blocking: scan what it is called
+        // on, not the call
         if let Expr::MethodCall(m) = &*a.base
-            && matches!(m.method.to_string().as_str(), "recv" | "join" | "wait")
+            && matches!(
+                m.method.to_string().as_str(),
+                "recv" | "join" | "wait" | "spawn" | "output"
+            )
             && m.args.is_empty()
         {
             self.visit_expr(&m.receiver);
@@ -781,8 +785,10 @@ impl<'ast> Visit<'ast> for State<'_> {
             for arg in &c.args {
                 match arg {
                     Expr::MethodCall(m)
-                        if matches!(m.method.to_string().as_str(), "recv" | "join" | "wait")
-                            && m.args.is_empty() =>
+                        if matches!(
+                            m.method.to_string().as_str(),
+                            "recv" | "join" | "wait" | "spawn" | "output"
+                        ) && m.args.is_empty() =>
                     {
                         self.visit_expr(&m.receiver);
                     }

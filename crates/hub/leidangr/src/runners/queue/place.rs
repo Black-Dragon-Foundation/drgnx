@@ -117,7 +117,7 @@ impl Queue {
                 }
             }
             // the hub's own producers (§2.1's sources), on the hub folder's file system
-            if let Ok(df) = sleipnir::sync::guard::df(&self.exec_root) {
+            if let Ok(df) = sleipnir::sync::guard::df(b, &self.exec_root) {
                 st.disk
                     .run_sources(b, df, &forseti::disk::DiskRules::standard(), now);
             }

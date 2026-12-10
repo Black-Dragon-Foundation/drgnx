@@ -687,7 +687,7 @@ fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal>
         Err(e) => return Err(fail(e)),
     }
     std::fs::create_dir(out).map_err(fail)?;
-    let fd = open_dir(out).map_err(fail)?;
+    let fd = open_dir(b, out).map_err(fail)?;
     let mut n = 0;
     for (e, at) in found.iter().filter(|(e, _)| !e.dir) {
         write(
@@ -728,7 +728,7 @@ fn apply(
         .worktree
         .as_deref()
         .ok_or_else(|| kept("the job has no worktree here".into()))?;
-    let root = open_dir(tree).map_err(|e| kept(format!("{}: {e}", tree.display())))?;
+    let root = open_dir(b2, tree).map_err(|e| kept(format!("{}: {e}", tree.display())))?;
     // the tree as it is now must be what the runner changed: each file's blob id, read with no link followed
     let mut now: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut held: Vec<(PathBuf, Vec<u8>)> = Vec::new();

@@ -28,6 +28,11 @@ pub fn spawns_with_arguments(pool: &Pool) {
     pool.spawn(task());
 }
 
+pub async fn awaits(cmd: &mut Cmd) {
+    cmd.spawn().await;
+    within(5, cmd.output()).await;
+}
+
 #[cfg(test)]
 mod tests {
     fn a_test_needs_none(cmd: &mut Cmd) {
