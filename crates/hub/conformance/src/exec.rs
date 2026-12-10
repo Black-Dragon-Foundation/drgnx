@@ -1670,7 +1670,8 @@ impl Runner<'_> {
 
     /// `poll`: send the request `json` on `conn` and take its reply (by id) until one matches `expect`, every
     /// `every_ms` within `within_ms`: state the hub reaches in the background (sessions resumed after a restart),
-    /// read back rather than waited for as an event that may have gone before the row subscribed.
+    /// read back rather than waited for as an event that may have gone before the row subscribed.  `advance_ms`: the hub
+    /// runs on its test clock, and between tries the clock moves that much too (`__test_advance`, its answer awaited).
     fn poll(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let request = self.subst(
@@ -1715,7 +1716,12 @@ impl Runner<'_> {
                         within.as_millis()
                     ));
                 }
-                Err(_) => stund::sleep_blocking(every),
+                Err(_) => {
+                    if let Some(ms) = step.obj.get("advance_ms").and_then(Value::as_u64) {
+                        conn.advance(b, ms, deadline.saturating_duration_since(Instant::now()))?;
+                    }
+                    stund::sleep_blocking(every)
+                }
             }
         }
     }
@@ -2635,21 +2641,36 @@ impl Runner<'_> {
     }
 
     /// `sql_expect`: a read-only query (`path`, default `$DATA/work.db`); its rows must match the pattern `rows`.
+    /// `within_ms`: the state the rows name is awaited, the query asked again until they match or the bound passes.
     fn sql_expect(&mut self, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(match step.obj.get("path") {
             Some(_) => self.text(idx, step, "path")?,
             None => Self::capture_text(&self.subst(idx, &json!("$DATA/work.db"), true)),
         });
-        let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let sql = self.text(idx, step, "sql")?;
-        let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
         let pattern = self.subst(
             idx,
             step.obj.get("rows").ok_or("sql_expect needs \"rows\"")?,
             false,
         );
-        matcher::matches(&pattern, &rows, &mut self.caps).map_err(|e| format!("{sql}: {e}"))
+        let deadline = Instant::now() + ms(&step.obj, "within_ms", 0);
+        loop {
+            let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
+            drop(db);
+            let mut caps = self.caps.clone();
+            match matcher::matches(&pattern, &rows, &mut caps) {
+                Ok(()) => {
+                    self.caps = caps;
+                    return Ok(());
+                }
+                Err(_) if Instant::now() < deadline => {
+                    stund::sleep_blocking(Duration::from_millis(50));
+                }
+                Err(e) => return Err(format!("{sql}: {e}")),
+            }
+        }
     }
 
     /// `db_digest`: every table of a database (`path`, `$DATA/work.db`; read-only) as `{table: [rows, sha256 of its
@@ -2868,118 +2889,4 @@ fn agent_socket(hub: &Hub, sid: &str) -> R<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_row_past_its_bound_fails_alone_with_what_it_had_done() {
-        saman::entry(|b| {
-        let s = crate::scenario::parse(
-            "{\"scenario\": \"t/slow\", \"bound_s\": 1}\n\
-             {\"do\": \"root\"}\n\
-             {\"do\": \"measure\", \"name\": \"m\", \"repeat\": 1000, \"steps\": [\
-               {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"sleep 0.2\"], \"expect_code\": 0}]}\n",
-        )
-        .unwrap();
-        let cfg = Config {
-            hub_bin: PathBuf::from("/nonexistent"),
-            scenarios: PathBuf::from("/nonexistent"),
-            evidence: PathBuf::from("/nonexistent"),
-        };
-        let mut perf = Vec::new();
-        let e = run_scenario(b, &cfg, &s, &mut perf).unwrap_err();
-        assert!(
-            e.contains("step 2 (measure)")
-                && e.contains("bound of 1 s ran out in m after ")
-                && e.contains(" of 1000 repeats, ")
-                && e.contains(" ms each on average"),
-            "{e}"
-        );
-        assert!(perf.is_empty(), "a measure cut short records nothing");
-    }).unwrap();
-    }
-
-    #[test]
-    fn a_root_variable_before_any_root_or_hub_fails_the_row() {
-        saman::entry(|b| {
-        // `$ROOT` names a root, which exists once a `root` or a `start` step made it: before that it would stay
-        // literal, and a step that writes there makes a directory called `$ROOT` in the working directory
-        let cfg = Config {
-            hub_bin: PathBuf::from("/nonexistent"),
-            scenarios: PathBuf::from("/nonexistent"),
-            evidence: PathBuf::from("/nonexistent"),
-        };
-        let early = crate::scenario::parse(
-            "{\"scenario\": \"t/early\"}\n\
-             {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\", \"x\", \"$ROOT/a\"], \"expect_code\": 0}\n",
-        )
-        .unwrap();
-        let e = run_scenario(b, &cfg, &early, &mut Vec::new()).unwrap_err();
-        assert!(
-            e.contains("step 1 (run)") && e.contains("$ROOT") && e.contains("`root` or `start`"),
-            "{e}"
-        );
-        let after = crate::scenario::parse(
-            "{\"scenario\": \"t/after\"}\n{\"do\": \"root\"}\n\
-             {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\", \"x\", \"$ROOT/a\"], \"expect_code\": 0}\n",
-        )
-        .unwrap();
-        run_scenario(b, &cfg, &after, &mut Vec::new()).unwrap();
-    }).unwrap();
-    }
-
-    #[test]
-    fn the_root_is_its_own_true_name() {
-        let r = Root::new().unwrap();
-        assert_eq!(std::fs::canonicalize(r.path()).unwrap(), r.path());
-    }
-
-    #[test]
-    fn procargs2_splits_argv_from_the_environment() {
-        let mut buf = 2i32.to_ne_bytes().to_vec();
-        buf.extend_from_slice(b"/bin/x\0\0\0\0x\0--flag\0A=1\0B=2\0\0junk\0");
-        let (argv, env) = split_procargs2(&buf).unwrap();
-        assert_eq!(argv, ["x", "--flag"]);
-        assert_eq!(env, ["A=1", "B=2"]);
-        assert!(split_procargs2(&buf[..3]).is_err(), "no argc");
-        let mut short = 3i32.to_ne_bytes().to_vec();
-        short.extend_from_slice(b"/bin/x\0x\0");
-        assert!(
-            split_procargs2(&short).is_err(),
-            "fewer arguments than argc"
-        );
-    }
-
-    #[test]
-    fn this_process_shows_its_argv_and_environment() {
-        let argv = proc_strings(std::process::id(), false).unwrap();
-        let me = std::env::args().next().unwrap();
-        assert_eq!(argv.first(), Some(&me));
-        let env = proc_strings(std::process::id(), true).unwrap();
-        let path = std::env::var("PATH").unwrap();
-        assert!(env.contains(&format!("PATH={path}")), "{env:?}");
-    }
-
-    /// `refused` fails on a dumpable process (this one): its environment reads without `CAP_SYS_PTRACE`.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn a_dumpable_process_is_not_refused() {
-        saman::entry(|b| {
-            let e = environ_refused(b, std::process::id()).unwrap_err();
-            assert!(e.contains("is dumpable"), "{e}");
-        })
-        .unwrap();
-    }
-
-    /// A failure that names a silent hub says what its threads wait on and how busy the machine is.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn the_wait_report_names_the_threads_and_the_load() {
-        saman::entry(|b| {
-            let r = proc_waits(b, std::process::id());
-            assert!(r.contains("load average: "), "{r}");
-            assert!(r.contains("  thread ") && r.contains(" wchan "), "{r}");
-        })
-        .unwrap();
-    }
-}
+mod tests;

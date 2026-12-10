@@ -17,10 +17,10 @@
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "comments/add", "params": {"record": "$spec", "anchor": {"quote": "reach the writing agent"}, "text": "Say it never cancels."}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"comment": "$capture:cm", "sent_to": "$a", "anchor": {"heading": ["S"], "quote": "Comments reach the writing agent as a steer.", "state": "here"}}}}
 {"do": "poll", "conn": "c", "json": {"id": 7, "method": "agents/get", "params": {"id": "$a"}}, "expect": {"id": 7, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "user", "text": "$string"}]}}}, "within_ms": 30000, "every_ms": 100}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in `seq 100`; do grep -q 'Comment on' $STATE/hub/transcripts/$a.jsonl && grep -q 'reply with comment_reply, id $cm' $STATE/hub/transcripts/$a.jsonl && exit 0; sleep 0.1; done; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'Comment on' $STATE/hub/transcripts/$a.jsonl && grep -q 'reply with comment_reply, id $cm' $STATE/hub/transcripts/$a.jsonl"], "expect_code": 0, "retry_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/send", "params": {"id": "$b", "text": "call:comment_reply {\"comment\": \"$cm\", \"text\": \"Not mine.\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in `seq 300`; do grep -q 'was not sent to you' $STATE/hub/transcripts/$b.jsonl && exit 0; sleep 0.1; done; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'was not sent to you' $STATE/hub/transcripts/$b.jsonl"], "expect_code": 0, "retry_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "agents/send", "params": {"id": "$a", "text": "call:comment_reply {\"comment\": \"$cm\", \"text\": \"Done.\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": true}}
 {"do": "poll", "conn": "c", "json": {"id": 10, "method": "comments/list", "params": {"record": "$spec"}}, "expect": {"id": 10, "result": {"threads": [{"root": {"id": "$cm", "author": "user", "text": "Say it never cancels."}, "sent_to": "$a", "anchor": {"state": "here"}, "replies": [{"author": "$a", "text": "Done."}]}]}}, "within_ms": 30000, "every_ms": 200}

@@ -192,6 +192,7 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
         }
         steps.push(Step { line, verb, obj });
     }
+    no_wall_time(&steps)?;
     Ok(Scenario {
         name: name.to_string(),
         requires,
@@ -203,11 +204,15 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
     })
 }
 
-/// A row never judges by wall time (docs/develop/conformance.md, "No wall-time waits"):
+/// A row never judges by wall time (docs/develop/runtime.md, "No wall-time waits"):
 /// - `expect_silent` and `count_events` name with `after` the `label` of the last `expect`, `expect_next` or `poll` on
 ///   their connection: the event that proves the producer is done, so their window only covers the quiet after it;
 /// - a `run` step never sleeps (an unquoted `sleep` in its `sh -c` script, or `sleep` as its program): it waits for a
-///   named state instead (`file` with `contains`, `poll`, `expect`), with a bound.
+///   named state instead, with a bound (`file` with `contains`, `poll`, `expect`, `sql_expect` with `within_ms`, a
+///   `run` of the check itself with `retry_ms`).
+///
+/// The one exception is a quiet window inside a `measure` step: there the window is the quantity measured (a perf row's
+/// idle CPU), not a judgement, so the steps of a `measure` are not held to the rule.
 fn no_wall_time(steps: &[Step]) -> Result<(), ParseError> {
     use std::collections::HashMap;
     // per connection: the label of its last expect or poll (None: that step has no label)
@@ -253,8 +258,9 @@ fn no_wall_time(steps: &[Step]) -> Result<(), ParseError> {
             "run" if run_sleeps(&s.obj) => {
                 return Err(err(
                     s.line,
-                    "a run step that sleeps is a wall-time wait: wait for the named state instead (a file with \
-                     \"contains\", a poll, an expect), with a bound",
+                    "a run step that sleeps is a wall-time wait: wait for the named state instead, with a bound \
+                     (a file with \"contains\", a poll, an expect, sql_expect with \"within_ms\", or a run of the \
+                     check itself with \"retry_ms\")",
                 ));
             }
             _ => {}
@@ -696,6 +702,19 @@ mod tests {
                 "the proof must be the last expect on the connection"
             );
         }
+        // a window a measure step holds is its quantity, not a judgement: allowed there only
+        let window = "{\"do\": \"expect_silent\", \"conn\": \"q\", \"for_ms\": 10000}";
+        assert!(
+            parse(&format!(
+                "{head}{{\"do\": \"measure\", \"name\": \"idle\", \"steps\": [{window}]}}\n"
+            ))
+            .is_ok(),
+            "a quiet window inside measure"
+        );
+        assert!(
+            parse(&format!("{head}{window}\n")).is_err(),
+            "the same window outside measure"
+        );
         // a label is a name, and used once
         let twice = format!("{head}{proof}{proof}");
         assert!(parse(&twice).is_err(), "a label used twice");
