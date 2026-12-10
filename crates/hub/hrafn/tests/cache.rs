@@ -8,6 +8,7 @@ use hrafn::cache::{MIN_CAP, QuantRow, VectorCache, default_cap};
 use hrafn::{KeyKind, StoreError};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 const REC: &str = r#"{"model_id":"test-model","dims":4}"#;
@@ -256,6 +257,31 @@ fn second_writer_is_refused_readers_continue() {
             .await
             .unwrap();
         assert_eq!(r.has(KeyKind::Chunk, &[key(3)]).await.unwrap(), [true]);
+    })
+}
+
+/// Pattern D (the hub's stop). A cache that was closed gives its writer lock up at once, whoever still holds a clone of
+/// it: the next hub's writer is let in, and the closed cache answers `Closed` (it never writes again).
+#[test]
+fn a_closed_cache_frees_its_writer_lock_while_a_clone_is_still_held() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Arc::new(writer_on(dir.path()).await);
+        let held = old.clone();
+        old.close().await;
+        assert!(held.is_closed());
+        let next = crate::open_writer_on(dir.path(), &fp('a'), REC)
+            .await
+            .unwrap_or_else(|e| panic!("the next writer was refused after the close: {e}"));
+        next.put(KeyKind::Chunk, DIMS, &[(key(1), v([1.0, 0.0, 0.0, 0.0]))])
+            .await
+            .unwrap();
+        assert!(
+            held.put(KeyKind::Chunk, DIMS, &[(key(2), v([0.0, 1.0, 0.0, 0.0]))])
+                .await
+                .is_err(),
+            "a closed cache never writes again"
+        );
     })
 }
 
