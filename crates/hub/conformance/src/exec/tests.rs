@@ -86,12 +86,15 @@ fn procargs2_splits_argv_from_the_environment() {
 
 #[test]
 fn this_process_shows_its_argv_and_environment() {
-    let argv = proc_strings(std::process::id(), false).unwrap();
-    let me = std::env::args().next().unwrap();
-    assert_eq!(argv.first(), Some(&me));
-    let env = proc_strings(std::process::id(), true).unwrap();
-    let path = std::env::var("PATH").unwrap();
-    assert!(env.contains(&format!("PATH={path}")), "{env:?}");
+    saman::entry(|b| {
+        let argv = proc_strings(b, std::process::id(), false).unwrap();
+        let me = std::env::args().next().unwrap();
+        assert_eq!(argv.first(), Some(&me));
+        let env = proc_strings(b, std::process::id(), true).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        assert!(env.contains(&format!("PATH={path}")), "{env:?}");
+    })
+    .unwrap();
 }
 
 /// `refused` fails on a dumpable process (this one): its environment reads without `CAP_SYS_PTRACE`.
