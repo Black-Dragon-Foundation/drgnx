@@ -50812,6 +50812,11 @@
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
                 "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
+                "type": "string"
               }
             ]
           },
@@ -51691,6 +51696,11 @@
               {
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
+                "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
                 "type": "string"
               }
             ]
@@ -52726,6 +52736,11 @@
               {
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
+                "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
                 "type": "string"
               }
             ]
@@ -53841,6 +53856,11 @@
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
                 "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
+                "type": "string"
               }
             ]
           },
@@ -53912,6 +53932,41 @@
             "required": [
               "id",
               "kind",
+              "state"
+            ],
+            "type": "object"
+          },
+          "StorePressure": {
+            "additionalProperties": false,
+            "description": "One store thread's pressure (`urdr::pressure`): the state its thread judged from its own commits, and when.",
+            "properties": {
+              "seen_ago_s": {
+                "description": "Seconds since the thread last measured (none: it has not yet). A reading past a minute is no evidence of the disk\nnow: producers no longer wait on it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "`normal`, `elevated` or `saturated`.",
+                "type": "string"
+              },
+              "store": {
+                "description": "The store's file, with its folder (`code/ab12.db`).",
+                "type": "string"
+              },
+              "why": {
+                "description": "The reason in words, with its number (none for `normal`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "store",
               "state"
             ],
             "type": "object"
@@ -54050,8 +54105,15 @@
             "$ref": "#/$defs/IndexState",
             "description": "The root's state as the user sees it (Hrafn redesign §11A): idle, running, paused with its typed reason, or\nstopped."
           },
+          "stores": {
+            "description": "The pressure of this root's stores (its code store and the vector caches opened): the state each store thread\njudged from its own commits, with its reason and when it last measured.",
+            "items": {
+              "$ref": "#/$defs/StorePressure"
+            },
+            "type": "array"
+          },
           "tier2": {
-            "description": "Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,\n`disk-floor`, `no-source` or `failed` (tried again when due).",
+            "description": "Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,\n`disk-floor`, `store-slow`, `no-source` or `failed` (tried again when due).",
             "type": "string"
           },
           "trees": {
@@ -54231,6 +54293,11 @@
               {
                 "const": "failed",
                 "description": "The last pass failed; tried again when due.",
+                "type": "string"
+              },
+              {
+                "const": "store-slow",
+                "description": "A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait\nuntil it clears. The `text` says which store and why.",
                 "type": "string"
               }
             ]

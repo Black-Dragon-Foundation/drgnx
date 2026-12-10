@@ -12,15 +12,31 @@ use urdr::pressure::{Pressure, PressureWhy, Reading};
 /// (`index now` too: the disk cannot take more), a fresh `Elevated` one unless the user asked for `index now`. A stale
 /// reading holds nothing ([`Reading::effective`]). The reason is the worst reading's.
 pub(super) fn holds(readings: &[Reading], overriding: bool) -> Option<PressureWhy> {
-    let _unjudged = (readings.len(), overriding, Pressure::Normal);
-    None
+    let mut elevated = None;
+    for r in readings {
+        match r.effective() {
+            Pressure::Saturated { why, .. } => return Some(why),
+            Pressure::Elevated { why, .. } if !overriding => {
+                elevated.get_or_insert(why);
+            }
+            Pressure::Elevated { .. } | Pressure::Normal => {}
+        }
+    }
+    elevated
 }
 
 /// How long until the readings that hold tier 2 go stale (the wait's own bound: a store that is idle changes nothing, so
 /// the hold ends when its reading is no evidence any more). None: no reading holds.
 pub(super) fn recheck_in(readings: &[Reading], overriding: bool) -> Option<Duration> {
-    let _unjudged = (readings.len(), overriding);
-    None
+    readings
+        .iter()
+        .filter(|r| match r.effective() {
+            Pressure::Saturated { .. } => true,
+            Pressure::Elevated { .. } => !overriding,
+            Pressure::Normal => false,
+        })
+        .filter_map(Reading::fresh_for)
+        .min()
 }
 
 /// The wire's entry for STORE's reading: the state, the reason in words, and the seconds since the thread measured.

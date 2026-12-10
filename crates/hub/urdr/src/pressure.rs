@@ -80,6 +80,14 @@ impl Pressure {
         }
     }
 
+    /// The state of LEVEL (1 `elevated`, else `saturated`) for WHY, entered at SINCE.
+    fn at(level: u8, why: PressureWhy, since: Instant) -> Pressure {
+        match level {
+            1 => Pressure::Elevated { since, why },
+            _ => Pressure::Saturated { since, why },
+        }
+    }
+
     fn level(&self) -> u8 {
         match self {
             Pressure::Normal => 0,
@@ -195,8 +203,8 @@ pub struct Gauge {
     mean: Option<f64>,
     /// Commits in a row under the current state's level.
     calm: u32,
-    /// The highest state those commits showed (what the state steps down to).
-    easing: Option<(Pressure, u8)>,
+    /// The highest level (and why) those commits showed: what the state steps down to.
+    easing: Option<(u8, PressureWhy)>,
 }
 
 impl Gauge {
@@ -219,19 +227,85 @@ impl Gauge {
         }
     }
 
+    /// What EVENT says of the disk: the level it reaches (1 `elevated`, 2 `saturated`) and why, or none. A commit first
+    /// moves the smoothed commit time.
+    fn judge(&mut self, event: Event) -> Option<(u8, PressureWhy)> {
+        let l = self.limits;
+        match event {
+            Event::Commit(took) => {
+                let s = took.as_secs_f64();
+                let mean = self.mean.map_or(s, |m| m + (s - m) / 4.0);
+                self.mean = Some(mean);
+                let mean = Duration::from_secs_f64(mean);
+                let why = PressureWhy::CommitSlow {
+                    ms: u64::try_from(mean.as_millis()).unwrap_or(u64::MAX),
+                };
+                if mean >= l.commit_stall {
+                    Some((2, why))
+                } else if mean >= l.commit_slow {
+                    Some((1, why))
+                } else {
+                    None
+                }
+            }
+            Event::QueueAge(waited) => (waited >= l.queue_slow).then(|| {
+                let ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
+                (1, PressureWhy::QueueAge { ms })
+            }),
+            Event::Wal(bytes) => {
+                let why = PressureWhy::CheckpointBehind { wal_bytes: bytes };
+                if bytes >= l.wal_hard {
+                    Some((2, why))
+                } else if bytes >= l.wal_warn {
+                    Some((1, why))
+                } else {
+                    None
+                }
+            }
+            Event::Depth(n) => (n >= l.depth_full).then_some((2, PressureWhy::BackgroundFull)),
+        }
+    }
+
     /// Takes EVENT, measured at NOW. Whether the pressure (not only its reading's time) changed.
+    ///
+    /// - An event that reaches a higher level than the state's raises it at once; one at the state's own level keeps it
+    ///   as it is (its reason stays the one it was entered with, so a change is one change).
+    /// - The way down is by commits only: `calm` commits in a row under the state's level step it down, to the highest
+    ///   level those commits showed (`normal` when none showed one). A commit at the state's level starts the count again.
     pub fn observe(&mut self, now: Instant, event: Event) -> bool {
         self.seen_at = Some(now);
-        // the red stub: the judgement comes with the code
-        let _unjudged = (
-            event,
-            self.limits,
-            self.mean,
-            self.calm,
-            &self.easing,
-            self.state.level(),
-        );
-        false
+        let before = self.state;
+        let reached = self.judge(event);
+        let current = self.state.level();
+        match reached {
+            Some((level, why)) if level > current => {
+                self.state = Pressure::at(level, why, now);
+                self.calm = 0;
+                self.easing = None;
+            }
+            Some((level, _)) if level == current => {
+                self.calm = 0;
+                self.easing = None;
+            }
+            lower => {
+                if matches!(event, Event::Commit(_)) && current > 0 {
+                    self.calm += 1;
+                    if let Some((level, why)) = lower
+                        && self.easing.is_none_or(|(e, _)| level > e)
+                    {
+                        self.easing = Some((level, why));
+                    }
+                    if self.calm >= self.limits.calm {
+                        self.state = match self.easing.take() {
+                            Some((level, why)) => Pressure::at(level, why, now),
+                            None => Pressure::Normal,
+                        };
+                        self.calm = 0;
+                    }
+                }
+            }
+        }
+        before != self.state
     }
 }
 
@@ -241,7 +315,27 @@ pub type Watch = tokio::sync::watch::Receiver<Reading>;
 /// Resolves when any of the stores' readings moves (a producer that waits on several stores at once). It never resolves
 /// for a store whose thread has ended, and with no store at all: the waiter has its own bound ([`Reading::fresh_for`]).
 pub async fn changed_any(rx: &mut [Watch]) {
-    let _unwaited = rx.len();
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::Poll;
+    let mut waits: Vec<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = Vec::new();
+    for r in rx.iter_mut() {
+        waits.push(Box::pin(async move {
+            // a store whose thread ended has nothing more to say
+            if r.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }));
+    }
+    std::future::poll_fn(|cx| {
+        for w in &mut waits {
+            if w.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(());
+            }
+        }
+        Poll::Pending
+    })
+    .await;
 }
 
 #[cfg(test)]

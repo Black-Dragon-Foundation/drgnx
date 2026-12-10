@@ -520,8 +520,11 @@ impl CodeStore {
 /// waits for, so it goes on the interactive lane; every other batch is a pass of tier 1 or a sweep, whose answer no query
 /// waits for (a query reads the files that changed at query time), so it yields to the interactive requests.
 fn lane_of(changes: &[Change]) -> urdr::Lane {
-    let _unjudged = changes.len();
-    urdr::Lane::Interactive
+    if changes.iter().all(|c| matches!(c, Change::Meta { .. })) {
+        urdr::Lane::Interactive
+    } else {
+        urdr::Lane::Background
+    }
 }
 
 /// Whether a change can move what some view holds (and so the epoch).

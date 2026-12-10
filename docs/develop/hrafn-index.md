@@ -13,8 +13,21 @@ A root's index has one state the user sees, typed on the wire (`runstav::methods
 |---|---|---|
 | `idle` | nothing to do | none |
 | `running` | tier 2 is filling vectors | none |
-| `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
+| `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `store-slow`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
 | `stopped` | the user stopped it; the next change or `search/index` continues | none |
+
+**Store pressure.** Each store thread judges its own disk (`urdr::pressure`): the time of its commits (smoothed), the
+age and the depth of the background requests it takes, and its WAL's size. It publishes one typed state, `normal`,
+`elevated` or `saturated`, with the reason and the time it last measured. The thread is the one writer; everyone else
+reads it (`Handle::pressure`) or waits for it to move (`Handle::pressure_watch`). Only events move the state: a commit,
+a background request taken, a write's WAL size. No timer and no probe writes it, so an idle store keeps its last reading
+and `search/status` says how old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). Eight commits in a row under the
+state's level step it down. Tier 2 holds while a store it writes to (the code store, a vector cache) is `elevated`
+(`store-slow`, with the reason); `index now` goes through `elevated` and stops at `saturated`, like the disk floor. The
+hold ends when a reading moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old
+reading is no evidence of the disk now, so tier 2 goes on and its next write measures again. The code store writes
+a pass's batches on the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
+interactive lane.
 
 The hub's own type is `muninn::search::manage::RootState`; `From<&RootState>` for the wire's enum is the one mapping (an
 exhaustive `match`). The user's pause or stop comes first, then what tier 2's one state says.
