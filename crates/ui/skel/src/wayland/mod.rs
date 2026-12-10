@@ -46,12 +46,12 @@ use crate::api::*;
 use conn::Shared;
 use reader::ReaderState;
 use registry::Globals;
+use saman::owner::ThreadEnd;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Wake, Waker};
-use std::thread::JoinHandle;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -129,7 +129,8 @@ pub struct WaylandShell {
     main_queue: EventQueue<MainState>,
     main: MainState,
     main_waker: Waker,
-    reader: Option<JoinHandle<()>>,
+    /// The reader thread: [`WaylandShell::close`] ends it; a drop only reports and asks.
+    reader: Option<ThreadEnd>,
     /// text-input-v3's state, shared with the reader's handlers.
     text_input: Arc<text_input::TextInput>,
     /// What commits are sent with on the connection of the moment (`None` while it is gone).
@@ -429,17 +430,39 @@ impl WaylandShell {
 /// buffers hold their `wl_buffer`s, whose user data holds the window's presenter, and a queued event that no dispatch
 /// will take holds its object's data; so each presenter drops its buffers (unmapped) and its links to the shared state
 /// and its root.  The descriptors (the connection, the eventfds) close with the last owner of each.
-impl Drop for WaylandShell {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-        self.shared.reader_wake.signal();
-        if let Some(reader) = self.reader.take() {
-            let _thread_panic_seen_elsewhere = reader.join();
+impl WaylandShell {
+    /// The shell closes: the reader and the timer's threads end (each is waited for, bounded) before what the object graph
+    /// would keep in a cycle is freed. A shell dropped without it reports it and asks the threads to end, with nothing
+    /// waited for; the cycle is freed the same way.
+    pub fn close(&mut self) {
+        let mut ended = Vec::new();
+        if let Some(reader) = self.reader.as_mut() {
+            ended.push(reader.end(saman::tree::WITHIN));
         }
+        ended.push(self.timer.end());
+        for end in ended.iter().filter(|e| !e.is_clean()) {
+            annall::cli_err(&format!(
+                "a thread of the wayland shell did not end cleanly: {end:?}"
+            ))
+            .unwrap_or_default();
+        }
+        self.reader = None;
+        self.free();
+    }
+
+    /// What the object graph would keep in a cycle is freed by hand (see the module's closing note).
+    fn free(&mut self) {
         for p in self.main.presents.values() {
             present::lock(p).release();
         }
         self.wire = None;
+    }
+}
+
+impl Drop for WaylandShell {
+    fn drop(&mut self) {
+        // the reader's own drop reports and asks it (stop flag and wake); the timer's drop does the same for its thread
+        self.free();
     }
 }
 

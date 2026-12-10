@@ -46,9 +46,10 @@ impl Judge {
 
 /// A running check: see the module. Dropping it ends the look and fails the test when it named a holder.
 pub struct StallCheck {
-    stopped: Arc<AtomicBool>,
     said: Arc<Mutex<Option<String>>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    /// The looking thread: asked to end at the drop and let go (it only reads atomics, ends within one [`LOOK`], and a
+    /// stall it names after the drop is no stall of the test).
+    thread: Option<saman::owner::ThreadEnd>,
 }
 
 impl StallCheck {
@@ -57,37 +58,34 @@ impl StallCheck {
         let stopped = Arc::new(AtomicBool::new(false));
         let said = Arc::new(Mutex::new(None));
         let (stop, say) = (stopped.clone(), said.clone());
-        let thread = match saman::spawn_thread("raun-stall-check", move |_b| {
-            let mut judge = Judge::default();
-            while !stop.load(Ordering::Relaxed) {
-                stund::real::sleep_blocking(LOOK);
-                if let Some(text) = judge.look(&saman::stall::holders(held)) {
-                    // the first stall is the one the test fails with
-                    saman::lock(&say).get_or_insert(text);
+        let thread = match saman::owner::ThreadEnd::start(
+            "raun-stall-check",
+            move || stopped.store(true, Ordering::Relaxed),
+            move |_b| {
+                let mut judge = Judge::default();
+                while !stop.load(Ordering::Relaxed) {
+                    stund::real::sleep_blocking(LOOK);
+                    if let Some(text) = judge.look(&saman::stall::holders(held)) {
+                        // the first stall is the one the test fails with
+                        saman::lock(&say).get_or_insert(text);
+                    }
                 }
-            }
-        }) {
+            },
+        ) {
             Ok(t) => Some(t),
             Err(e) => {
                 tracing::warn!("the stall check's thread did not start: {e}");
                 None
             }
         };
-        StallCheck {
-            stopped,
-            said,
-            thread,
-        }
+        StallCheck { said, thread }
     }
 }
 
 impl Drop for StallCheck {
     fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
-            tracing::warn!("the stall check's thread panicked");
+        if let Some(t) = self.thread.take() {
+            t.detach();
         }
         let said = saman::lock(&self.said).take();
         if let Some(text) = said

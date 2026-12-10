@@ -54,10 +54,10 @@ fn mock_bin() -> PathBuf {
     bin
 }
 
-/// `ratatoskr-mock llm` with `script`, on 127.0.0.1; killed when dropped.
+/// `ratatoskr-mock llm` with `script`, on 127.0.0.1; asked to end when dropped (its keeper thread ends the child and its
+/// group; the child also ends with its parent process, which is this test's).
 struct Mock {
-    stop: Option<std::sync::mpsc::Sender<()>>,
-    keeper: Option<std::thread::JoinHandle<()>>,
+    keeper: Option<saman::owner::ThreadEnd>,
     port: u16,
     log: PathBuf,
     /// The mock's stdout lines after the port line (`--print-closed`: `MOCK-LLM-CLOSED` per hang-up).
@@ -75,31 +75,37 @@ impl Mock {
         let (script_arg, log_arg) = (script_path.clone(), log.clone());
         let (ready, started) = std::sync::mpsc::channel();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        // the ask: the sender goes, and the child's thread sees its end
+        let stop = std::sync::Mutex::new(Some(stop));
         // the child lives on a thread of its own: `TestChild` runs a reactor, which a test's runtime cannot host
-        let keeper = saman::spawn_thread("mock-child", move |_b| {
-            let mut child = raun::proc::TestChild::start(
-                &mock_bin(),
-                &[
-                    "llm".as_ref(),
-                    "--script".as_ref(),
-                    script_arg.as_os_str(),
-                    "--log".as_ref(),
-                    log_arg.as_os_str(),
-                    "--parent".as_ref(),
-                    pid.as_ref(),
-                    "--print-closed".as_ref(),
-                ],
-                &[],
-            )
-            .unwrap();
-            let line = child.read_line().unwrap();
-            let out = child.take_stdout().unwrap();
-            saman::delivered(ready.send((line, out)), "mock start");
-            // until the `Mock` drops its end: then the child and its group end
-            let gone = stopped.recv().is_err();
-            tracing::debug!(gone, "mock stopped");
-            drop(child);
-        })
+        let keeper = saman::owner::ThreadEnd::start(
+            "mock-child",
+            move || drop(saman::lock(&stop).take()),
+            move |_b| {
+                let mut child = raun::proc::TestChild::start(
+                    &mock_bin(),
+                    &[
+                        "llm".as_ref(),
+                        "--script".as_ref(),
+                        script_arg.as_os_str(),
+                        "--log".as_ref(),
+                        log_arg.as_os_str(),
+                        "--parent".as_ref(),
+                        pid.as_ref(),
+                        "--print-closed".as_ref(),
+                    ],
+                    &[],
+                )
+                .unwrap();
+                let line = child.read_line().unwrap();
+                let out = child.take_stdout().unwrap();
+                saman::delivered(ready.send((line, out)), "mock start");
+                // until the `Mock` drops its end: then the child and its group end
+                let gone = stopped.recv().is_err();
+                tracing::debug!(gone, "mock stopped");
+                drop(child);
+            },
+        )
         .unwrap();
         let (line, out) = started.recv().unwrap();
         let port = line
@@ -118,7 +124,6 @@ impl Mock {
         })
         .unwrap();
         Self {
-            stop: Some(stop),
             keeper: Some(keeper),
             port,
             log,
@@ -167,10 +172,10 @@ impl Mock {
 }
 
 impl Drop for Mock {
+    /// The keeper's thread is asked to end and not waited for: the child ends with it, or with this test's process.
     fn drop(&mut self) {
-        drop(self.stop.take());
         if let Some(keeper) = self.keeper.take() {
-            drop(keeper.join());
+            keeper.detach();
         }
     }
 }

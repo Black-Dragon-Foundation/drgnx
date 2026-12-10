@@ -14,8 +14,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::thread::JoinHandle;
 
+use saman::owner::ThreadEnd;
 use secrecy::{ExposeSecret, SecretString};
 
 use super::{Result, refused};
@@ -28,8 +28,9 @@ pub enum OriginCred {
     SshKey(SecretString),
 }
 
-/// A credential being served to one fetch: the `-c` options and environment git needs. Dropping it ends the
-/// serving (the socket's thread stops, the agent is killed) and removes the socket.
+/// A credential being served to one fetch: the `-c` options and environment git needs. [`Served::end`] ends the
+/// serving (the socket's thread stops, the agent is killed) and removes the socket. A drop without it only reports and
+/// asks the socket's thread to end; an agent it leaves ends by its own 600 s lifetime.
 pub(crate) struct Served {
     pub args: Vec<String>,
     pub env: Vec<(&'static str, PathBuf)>,
@@ -39,13 +40,14 @@ pub(crate) struct Served {
 enum End {
     Socket {
         sock: PathBuf,
-        stop: Arc<AtomicBool>,
-        thread: Option<JoinHandle<()>>,
+        thread: ThreadEnd,
     },
     Agent {
         sock: PathBuf,
         pid: String,
     },
+    /// Ended by [`Served::end`].
+    Done,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -90,26 +92,31 @@ pub(crate) fn serve(
             let stop = Arc::new(AtomicBool::new(false));
             let token = SecretString::from(token.expose_secret().to_owned());
             let st = stop.clone();
-            let thread = saman::spawn_thread("sleipnir-cred", move |_b| {
-                for s in l.incoming() {
-                    if st.load(Ordering::SeqCst) {
-                        break;
+            let at = sock.clone();
+            let thread = ThreadEnd::start(
+                "sleipnir-cred",
+                move || {
+                    stop.store(true, Ordering::SeqCst);
+                    // wakes the accept, which then sees the stop (a failed connect: the thread already ended)
+                    drop(UnixStream::connect(&at));
+                },
+                move |_b| {
+                    for s in l.incoming() {
+                        if st.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Ok(mut s) = s {
+                            // a fetch that went away before it read the token has nothing to be told
+                            drop(s.write_all(token.expose_secret().as_bytes()));
+                        }
                     }
-                    if let Ok(mut s) = s {
-                        // a fetch that went away before it read the token has nothing to be told
-                        drop(s.write_all(token.expose_secret().as_bytes()));
-                    }
-                }
-            })
+                },
+            )
             .map_err(io::Error::other)?;
             Ok(Served {
                 args: vec!["-c".into(), arg],
                 env: vec![],
-                end: End::Socket {
-                    sock,
-                    stop,
-                    thread: Some(thread),
-                },
+                end: End::Socket { sock, thread },
             })
         }
         OriginCred::SshKey(key) => {
@@ -176,40 +183,48 @@ pub(crate) fn serve(
     }
 }
 
-impl Drop for Served {
-    fn drop(&mut self) {
-        match &mut self.end {
-            End::Socket { sock, stop, thread } => {
-                stop.store(true, Ordering::SeqCst);
-                // wakes the accept, which then sees the stop (a failed connect: the thread already ended)
-                drop(UnixStream::connect(&*sock));
-                if let Some(t) = thread.take() {
-                    // a panicked serving thread has nothing more to give
-                    drop(t.join());
-                }
-                forget(sock);
+impl Served {
+    /// The serving ends where the fetch ran (B is that thread's token): the socket's thread stops and is joined, or the
+    /// agent is killed; the socket is removed.
+    pub(crate) fn end(mut self, b: &saman::Blocking) {
+        match std::mem::replace(&mut self.end, End::Done) {
+            End::Socket { sock, mut thread } => {
+                // a panicked serving thread has nothing more to give
+                thread.end(AGENT_LIMIT);
+                forget(&sock);
             }
             End::Agent { sock, pid } => {
                 let at = sock.to_string_lossy().into_owned();
-                // dropped where the fetch ran: a thread that no runtime owns
-                let killed = saman::entry(|b| {
-                    crate::tool::limited(
-                        b,
-                        Path::new("ssh-agent"),
-                        &["-k"],
-                        &[
-                            ("SSH_AGENT_PID", pid.as_str()),
-                            ("SSH_AUTH_SOCK", at.as_str()),
-                        ],
-                        AGENT_LIMIT,
-                    )
-                })
-                .and_then(|k| k);
+                let killed = crate::tool::limited(
+                    b,
+                    Path::new("ssh-agent"),
+                    &["-k"],
+                    &[
+                        ("SSH_AGENT_PID", pid.as_str()),
+                        ("SSH_AUTH_SOCK", at.as_str()),
+                    ],
+                    AGENT_LIMIT,
+                );
                 if let Err(e) = killed {
                     tracing::warn!("sleipnir: the fetch's ssh-agent was not stopped: {e}");
                 }
+                forget(&sock);
+            }
+            End::Done => {}
+        }
+    }
+}
+
+impl Drop for Served {
+    /// A drop without [`Served::end`] reports; the socket's thread is asked to end (its own drop), the socket is removed,
+    /// and an agent is left (it ends by its 600 s lifetime): a drop never waits and never runs a tool.
+    fn drop(&mut self) {
+        match &self.end {
+            End::Socket { sock, .. } | End::Agent { sock, .. } => {
+                tracing::error!("sleipnir: a served credential was dropped without its end");
                 forget(sock);
             }
+            End::Done => {}
         }
     }
 }

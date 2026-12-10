@@ -111,6 +111,9 @@ pub trait Watch: Send + Sync {
     fn cookie(&self, _b: &saman::Blocking, _key: &str) -> Option<u64> {
         None
     }
+    /// The watcher ends: the thread that reads the kernel's events has ended when this returns (it blocks, so not on a
+    /// runtime's thread). The holder calls it once, at the project's close; a drop of the watcher only reports.
+    fn end(&self) {}
 }
 
 /// The project's one watcher: the instance is made on the first tree and every later tree joins it.
@@ -193,6 +196,12 @@ impl Watch for ProjectWatch {
     }
     fn watch_ref(&self, branch: &str) {
         ProjectWatch::watch_ref(self, branch);
+    }
+    fn end(&self) {
+        let instance = saman::lock(&self.inst).clone();
+        if let Some(i) = instance {
+            i.end();
+        }
     }
 }
 
@@ -759,9 +768,9 @@ mod inotify_backend {
     pub struct InotifyWatch {
         rx: Mutex<Option<Receiver<WatchEvent>>>,
         shared: Arc<Shared>,
-        stop: Arc<AtomicBool>,
-        /// The reading thread: it looks at `stop` every poll period (100 ms), and the drop joins it.
-        thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+        /// The reading thread: it looks at its stop flag every poll period (100 ms). [`Watch::end`] ends it; a drop
+        /// only reports.
+        thread: Mutex<Option<saman::owner::ThreadEnd>>,
     }
 
     impl InotifyWatch {
@@ -784,12 +793,15 @@ mod inotify_backend {
             });
             let stop = Arc::new(AtomicBool::new(false));
             let (s, st) = (shared.clone(), stop.clone());
-            let thread = saman::spawn_thread("hrafn:watch", move |b| read_loop(b, ino, &s, &st))
-                .map_err(std::io::Error::other)?;
+            let thread = saman::owner::ThreadEnd::start(
+                "hrafn:watch",
+                move || stop.store(true, Ordering::Relaxed),
+                move |b| read_loop(b, ino, &s, &st),
+            )
+            .map_err(std::io::Error::other)?;
             Ok(InotifyWatch {
                 rx: Mutex::new(Some(rx)),
                 shared,
-                stop,
                 thread: Mutex::new(Some(thread)),
             })
         }
@@ -804,15 +816,6 @@ mod inotify_backend {
         pub(super) fn inject(&self, b: &saman::Blocking, raw: Raw, refuse: Option<i32>) {
             *lock(&self.shared.refuse) = refuse;
             handle(b, &self.shared, raw);
-        }
-    }
-
-    impl Drop for InotifyWatch {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::Relaxed);
-            if let Some(t) = lock(&self.thread).take() {
-                annall::done(t.join(), "hrafn:watch");
-            }
         }
     }
 
@@ -950,6 +953,16 @@ mod inotify_backend {
                 trees.remove(i).walker.clear();
             }
             self.shared.refresh_state(&trees);
+        }
+
+        fn end(&self) {
+            let thread = lock(&self.thread).take();
+            if let Some(mut t) = thread {
+                let end = t.end(saman::tree::WITHIN);
+                if !end.is_clean() {
+                    tracing::warn!(%end, "the watcher's reading thread did not end cleanly");
+                }
+            }
         }
     }
 
