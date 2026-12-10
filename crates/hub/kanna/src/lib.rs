@@ -271,18 +271,15 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
                     annall::err_line(line);
                 }
             };
-            let installed = match saman::apart(
-                b,
-                "browser-install",
-                install::install(&data, version.as_deref(), &log),
-            ) {
+            // the command's own pool, driven on this thread (the log callback stays here: it is not `Sync`)
+            let runtime = match saman::Executor::new(1) {
                 Ok(r) => r,
                 Err(e) => {
                     annall::err_line(&format!("drgnx browser install: no async runtime: {e}"));
                     return 1;
                 }
             };
-            match installed {
+            match runtime.drive(install::install(&data, version.as_deref(), &log)) {
                 Ok(done) if cmd.json => {
                     annall::out_line(&(json!({"ok": true, "installed": done})).to_string());
                     0
