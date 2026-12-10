@@ -305,9 +305,9 @@ async fn store_of(d: &Path) -> CodeStore {
     crate::open_store_on(&d.join(".git/code.db")).await.unwrap()
 }
 
-async fn index(b: &saman::Blocking, s: &CodeStore, d: &Path, l: &[Listed]) {
+async fn index(_b: &saman::Blocking, s: &CodeStore, d: &Path, l: &[Listed]) {
     let root = d.to_path_buf();
-    let read = hrafn::read_with(move |_, p| eitri::fs::read(b, root.join(p)));
+    let read = hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p)));
     refresh(s, l, &read, &[]).await.unwrap();
 }
 

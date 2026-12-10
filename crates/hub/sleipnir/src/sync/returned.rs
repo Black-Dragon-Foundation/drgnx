@@ -353,7 +353,7 @@ mod tests {
             let f = d.path().join(p);
             eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
             eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text)).unwrap();
-            eitri::fs::set_permissions(b, &f, fs::Permissions::from_mode(*mode)).unwrap();
+            eitri::fs::set_permissions(b, &f, std::fs::Permissions::from_mode(*mode)).unwrap();
         }
         d
     }

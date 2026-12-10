@@ -2073,15 +2073,21 @@ mod tests {
         .unwrap();
     }
 
+    /// Waits on RX until its sender is dropped: the fake worker's own thread is no runtime's, so it takes its token.
+    fn hold(rx: &Mutex<mpsc::Receiver<()>>) {
+        saman::entry(|b| saman::recv(b, &saman::lock(rx)).unwrap_or_default())
+            .expect("the fake worker's thread takes the token");
+    }
+
     /// A worker that never reads its stdin: it is the init (bigger than a pipe's buffer) or a request that blocks the write.
-    fn deaf(b: &saman::Blocking, big_init: bool) -> (Worker, Arc<AtomicUsize>, mpsc::Sender<()>) {
+    fn deaf(_b: &saman::Blocking, big_init: bool) -> (Worker, Arc<AtomicUsize>, mpsc::Sender<()>) {
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let done_rx = Mutex::new(done_rx);
         let (mut w, _, kills) = worker_with(move |r, wr| {
             if big_init {
                 // never reads: the init write fills the pipe and blocks
                 // the test ends it by dropping the sender; the answer is never read
-                saman::recv(b, &saman::lock(&done_rx)).unwrap_or_default();
+                hold(&done_rx);
                 return;
             }
             if !ready(r, wr) {
@@ -2089,7 +2095,7 @@ mod tests {
             }
             // ready, then deaf: a request larger than the pipe's buffer blocks the write
             // the test ends it by dropping the sender; the answer is never read
-            saman::recv(b, &saman::lock(&done_rx)).unwrap_or_default();
+            hold(&done_rx);
         });
         if big_init {
             w.set_init_for_test(Init {
