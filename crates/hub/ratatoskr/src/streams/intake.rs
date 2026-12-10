@@ -100,7 +100,7 @@ fn intake_doc(
         at,
         pos,
         mut bad,
-    } = Journal::read_checked(root, doc, from)?;
+    } = Journal::read_checked(b2, root, doc, from)?;
     let mut sum = Taken::default();
     if events.is_empty() && pos == from {
         return Ok(sum);

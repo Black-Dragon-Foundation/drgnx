@@ -47,20 +47,23 @@ fn count(acts: &[(u32, Act)], f: impl Fn(&Act) -> bool) -> usize {
 // the forced end ends the hub's children and leaves a job's process alone: the next hub's job store adopts it
 #[test]
 fn the_forced_end_leaves_a_jobs_group_alone() {
-    use draugr::groups::{Owner, forget, register};
-    // SAFETY: getppid(2) has no memory effects.
-    let parent = unsafe { libc::getppid() };
-    let me = i32::try_from(std::process::id()).expect("a pid");
-    register(me, Owner::Hub);
-    register(parent, Owner::JobStore);
-    let ends: Vec<i32> = super::forced::groups_to_end()
-        .iter()
-        .filter_map(|r| r.pid)
-        .collect();
-    forget(me);
-    forget(parent);
-    assert!(ends.contains(&me), "{ends:?}");
-    assert!(!ends.contains(&parent), "{ends:?}");
+    saman::entry(|b| {
+        use draugr::groups::{Owner, forget, register};
+        // SAFETY: getppid(2) has no memory effects.
+        let parent = unsafe { libc::getppid() };
+        let me = i32::try_from(std::process::id()).expect("a pid");
+        register(b, me, Owner::Hub);
+        register(b, parent, Owner::JobStore);
+        let ends: Vec<i32> = super::forced::groups_to_end(b)
+            .iter()
+            .filter_map(|r| r.pid)
+            .collect();
+        forget(me);
+        forget(parent);
+        assert!(ends.contains(&me), "{ends:?}");
+        assert!(!ends.contains(&parent), "{ends:?}");
+    })
+    .unwrap();
 }
 
 // a critical beat that is busy and does not move for three budgets: one dump, one warning, one notice, whatever the
@@ -445,7 +448,7 @@ fn a_stall_writes_the_stall_record_with_the_beats() {
         stuck.busy(0);
         let path = dir.path().join("last-stall.txt");
         let text = skuld::wait_until("the stall record", 10, || {
-            eitri::read_string(&path, 1 << 16)
+            eitri::read_string(b, &path, 1 << 16)
                 .ok()
                 .filter(|t| t.contains("test-stuck"))
         });

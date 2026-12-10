@@ -2235,7 +2235,9 @@ fn a_full_bridge_gets_the_debug_tools_only_where_there_is_something_to_debug() {
         }
         let vscode = w.root.join(".vscode");
         std::fs::create_dir_all(&vscode).unwrap();
-        eitri::replace_file(&vscode.join("launch.json"), b"{\"configurations\": []}\n").unwrap();
+        eitri::replace_file_async(&vscode.join("launch.json"), b"{\"configurations\": []}\n")
+            .await
+            .unwrap();
         let debugging = tool_names(&w.list_at(&a.who, ToolTier::Full).await);
         let process = tool_names(&w.list_at(&a.who, ToolTier::Process).await);
         for n in OUTSIDE_DEBUG_TOOLS {

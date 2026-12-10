@@ -276,8 +276,8 @@ pub async fn compare(f: &Front, c: &Caller, p: w::CompareParams) -> Result<w::Co
 }
 
 /// REL's mode under DIR, read through `eitri` (no link followed).
-fn mode_of(dir: std::os::fd::BorrowedFd<'_>, rel: &str) -> Option<u32> {
-    let o = eitri::open_beneath(dir, Path::new(rel), eitri::Kind::File).ok()?;
+fn mode_of(b: &saman::Blocking, dir: std::os::fd::BorrowedFd<'_>, rel: &str) -> Option<u32> {
+    let o = eitri::open_beneath(b, dir, Path::new(rel), eitri::Kind::File).ok()?;
     let st = rustix::fs::fstat(&o.fd).ok()?;
     Some(perm_bits(st.st_mode))
 }
@@ -325,13 +325,13 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
-    let (written, skipped) = blocking(move |_b| {
+    let (written, skipped) = blocking(move |b| {
         let dir =
             std::fs::File::open(&root).map_err(|e| internal(format!("{}: {e}", root.display())))?;
         let (mut written, mut skipped) = (Vec::new(), Vec::new());
         for (rel, text) in taken.files {
-            let mode = mode_of(dir.as_fd(), &rel).unwrap_or(0o644);
-            match eitri::write_regular(dir.as_fd(), Path::new(&rel), text.as_bytes(), mode) {
+            let mode = mode_of(b, dir.as_fd(), &rel).unwrap_or(0o644);
+            match eitri::write_regular(b, dir.as_fd(), Path::new(&rel), text.as_bytes(), mode) {
                 Ok(()) => written.push(rel),
                 Err(e) => skipped.push(w::RevertSkipped {
                     path: rel,
@@ -500,7 +500,7 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
             snapshot::restore_into(b, &r, &w2, &w2, &ud, Some(&back), &[]).map_err(internal)?;
         let (mut written, mut skipped) = (done.written, done.skipped);
         for m in merges {
-            match eitri::write_regular(dir.as_fd(), &m.path, m.text.as_bytes(), m.mode) {
+            match eitri::write_regular(b, dir.as_fd(), &m.path, m.text.as_bytes(), m.mode) {
                 Ok(()) => written.push(m.path),
                 Err(e) => skipped.push((m.path, e.to_string())),
             }

@@ -468,7 +468,7 @@ impl Front {
         }
     }
 
-    pub fn status(&self) -> HubStatus {
+    pub fn status(&self, b: &saman::Blocking) -> HubStatus {
         let schema = self.schema.load(Ordering::Relaxed);
         HubStatus {
             pid: u64::from(self.pid),
@@ -493,7 +493,7 @@ impl Front {
             settings: Some(self.settings.current().status()),
             busy: self.core.agents.busy_ids(),
             recording: crate::recording::status(),
-            watch: Some(self.search.watch_status()),
+            watch: Some(self.search.watch_status(b)),
         }
     }
 
@@ -624,7 +624,7 @@ impl Front {
         .as_str()
         .unwrap_or_default()
         .to_owned();
-        let style = crate::clock::blocking(move |_b| hattr::styles::of_setting(&name))
+        let style = crate::clock::blocking(move |b| hattr::styles::of_setting(b, &name))
             .await
             .map_err(settings_internal)?
             .map_err(settings_refused)?;
@@ -1637,7 +1637,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let f = front(b, dir.path());
             opened(&f);
-            let v = serde_json::to_value(f.status()).unwrap();
+            let v = serde_json::to_value(f.status(b)).unwrap();
             assert_eq!(v["pid"], std::process::id());
             assert_eq!(
                 v["socket"],
@@ -1681,7 +1681,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             // work.db under a file: the writer's rule cannot make it
             let blocker = dir.path().join("blocker");
-            eitri::replace_file(&blocker, b"").unwrap();
+            eitri::replace_file(b, &blocker, b"").unwrap();
             let work = blocker.join("work.db");
             let f = Front::new(
                 Cap::generate().unwrap(),
@@ -1692,7 +1692,7 @@ mod tests {
             opened(&f);
             for schema in [6, 99] {
                 f.set_schema(schema);
-                let v = serde_json::to_value(f.status()).unwrap();
+                let v = serde_json::to_value(f.status(b)).unwrap();
                 assert_eq!(v["schema"], json!(schema));
                 assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
                 assert!(v.get("read_only").is_none(), "{v}");
@@ -1925,7 +1925,7 @@ mod tests {
         saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let f = front(b, dir.path());
-        let v = serde_json::to_value(f.status()).unwrap();
+        let v = serde_json::to_value(f.status(b)).unwrap();
         assert!(v.get("backend").is_none(), "{v}");
         // the gateway's numbers are the front's own, counted since start; the Lisp hub's keys are gone; a front no
         // one hardened (`serve` does, review m2) refuses keys and says so

@@ -239,7 +239,8 @@ impl Terms {
         ];
         worker.extend(command.iter().cloned());
         let (program, args) = scope::command(&id, &worker, systemd, &s.limits);
-        let log = eitri::create_exclusive(&dir.join(format!("{id}.log")), 0o666)
+        let log = eitri::create_exclusive_async(&dir.join(format!("{id}.log")), 0o666)
+            .await
             .map_err(std::io::Error::from)
             .map_err(|e| villa::Error::io(e.to_string()))?;
         let mut cmd = crate::proc::Command::new(&program);
@@ -288,7 +289,9 @@ impl Terms {
             place: s.place.clone(),
             remote: s.remote.clone(),
         };
-        rec.write(&dir)?;
+        saman::blocking::FS
+            .run("write", move |b2| rec.write(b2, &dir))
+            .await??;
         // the worker binds its socket once it runs
         let (r, w, hello) =
             match adopt::connect_started(&socket, Duration::from_secs(5), Duration::from_secs(5))
@@ -524,7 +527,7 @@ impl Terms {
         let at = dir.clone();
         let live = crate::clock::blocking(move |b| {
             let mut live = Vec::new();
-            for rec in registry::read_all(&at) {
+            for rec in registry::read_all(b, &at) {
                 if adopt::alive(b, &rec) {
                     live.push(rec);
                     continue;
@@ -573,7 +576,7 @@ impl Terms {
 
     /// Connection CONN, subscribed, carries editor session SESSION: its terminals draw there again (a reset each), the
     /// ones detached after its grace too.
-    pub fn hello(&self, conn: u64, session: &str) {
+    pub fn hello(&self, b: &saman::Blocking, conn: u64, session: &str) {
         let (ids, back): (Vec<String>, Vec<Record>) = {
             let mut st = lock(&self.inner.state);
             st.life.hello(session);
@@ -595,7 +598,7 @@ impl Terms {
         };
         if let Some(dir) = self.dir() {
             for rec in back {
-                annall::done(rec.write(dir), "mod");
+                annall::done(rec.write(b, dir), "mod");
             }
         }
         for id in ids {
@@ -607,6 +610,7 @@ impl Terms {
     /// that is orphaned, detached or already this session's; it draws here from a reset and its program redraws.
     pub fn attach_to(
         &self,
+        b: &saman::Blocking,
         conn: u64,
         id: &str,
         cols: u16,
@@ -647,7 +651,7 @@ impl Terms {
             t.rec.clone()
         };
         if let Some(dir) = self.dir() {
-            annall::done(rec.write(dir), "mod");
+            annall::done(rec.write(b, dir), "mod");
         }
         self.send(
             id,
@@ -701,7 +705,7 @@ impl Terms {
     }
 
     /// Detach the terminals of the sessions gone at NOW_MS: they run on (until their worker's `detached-keep`).
-    pub fn tick(&self, now_ms: u64) {
+    pub fn tick(&self, b: &saman::Blocking, now_ms: u64) {
         let gone = lock(&self.inner.state).life.due(now_ms);
         for s in gone {
             let ids: Vec<String> = {
@@ -719,13 +723,13 @@ impl Terms {
                     .collect()
             };
             tracing::info!(session = %s, terminals = ids.len(), "editor session gone: its terminals detach");
-            self.detached(ids, &s);
+            self.detached(b, ids, &s);
         }
     }
 
     /// Terminals IDS were just detached from session FROM: their records say so, their workers know, and every other
     /// live session hears `term/detached`.
-    fn detached(&self, mut ids: Vec<String>, from: &str) {
+    fn detached(&self, b: &saman::Blocking, mut ids: Vec<String>, from: &str) {
         if ids.is_empty() {
             return;
         }
@@ -747,7 +751,7 @@ impl Terms {
         };
         if let Some(dir) = self.dir() {
             for rec in &recs {
-                annall::done(rec.write(dir), "mod");
+                annall::done(rec.write(b, dir), "mod");
             }
         }
         for id in &ids {
@@ -760,7 +764,7 @@ impl Terms {
 
     /// Editor session SESSION quits (`term/session-end`): its terminals in KEEP detach and run on, the others end now;
     /// how many end.
-    pub fn end_session(&self, session: &str, keep: &[String]) -> u32 {
+    pub fn end_session(&self, b: &saman::Blocking, session: &str, keep: &[String]) -> u32 {
         let (ends, kept): (Vec<String>, Vec<String>) = {
             let mut st = lock(&self.inner.state);
             let at = epoch_ms();
@@ -781,7 +785,7 @@ impl Terms {
             }
             (ends, kept)
         };
-        self.detached(kept, session);
+        self.detached(b, kept, session);
         let mut n = 0;
         for id in ends {
             n += u32::from(self.send(&id, &In::Close { signal: None }));

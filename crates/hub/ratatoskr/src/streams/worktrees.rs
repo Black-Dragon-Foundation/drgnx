@@ -49,7 +49,7 @@ fn plain(rel: &Path) -> bool {
 fn materialise(b: &saman::Blocking, st: &mut Store, s: StreamId, dir: &Path) -> villa::Result<()> {
     if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) {
         std::fs::create_dir_all(parent)?;
-        remove_tree(parent, name)?;
+        remove_tree(b, parent, name)?;
     }
     std::fs::create_dir_all(dir)?;
     for path in st.paths(b, s)?.into_keys() {

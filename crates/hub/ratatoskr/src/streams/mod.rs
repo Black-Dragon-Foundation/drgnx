@@ -458,7 +458,7 @@ fn seal_key(b: &saman::Blocking, dir: &Path) -> villa::Result<Secret<[u8; 32]>> 
     let mut key = [0u8; 32];
     getrandom::fill(&mut key)
         .map_err(|e| villa::Error::internal("no random bytes for the seal key").with_source(e))?;
-    eitri::replace_file_mode(&path, &key, 0o600)
+    eitri::replace_file_mode(b, &path, &key, 0o600)
         .map_err(|e| villa::Error::io("the seal key was not written").with_source(e))?;
     Ok(Secret::new(key))
 }

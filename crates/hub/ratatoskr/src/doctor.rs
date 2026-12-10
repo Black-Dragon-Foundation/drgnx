@@ -281,7 +281,7 @@ pub fn report(
     }
     store_files(env, &mut v, now_secs());
     v["container_net"] = json!(container_net_verdict(
-        sleipnir::linux::confined::refusal(),
+        sleipnir::linux::confined::refusal(b),
         crate::exec::unit::find_on_path("podman").map(|podman| {
             sleipnir::linux::podman::check_limits(
                 b,
@@ -1245,8 +1245,8 @@ mod tests {
             std::fs::create_dir_all(&config).unwrap();
             let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
             let toml = "[work]\nonly-user-closes = true\n";
-            eitri::replace_file(&config.join("settings.el"), el.as_bytes()).unwrap();
-            eitri::replace_file(&config.join("settings.toml"), toml.as_bytes()).unwrap();
+            eitri::replace_file(b, &config.join("settings.el"), el.as_bytes()).unwrap();
+            eitri::replace_file(b, &config.join("settings.toml"), toml.as_bytes()).unwrap();
             let listing = || {
                 let mut names: Vec<String> = std::fs::read_dir(&config)
                     .unwrap()
@@ -1258,7 +1258,7 @@ mod tests {
             let before = listing();
             assert_eq!(doctor(b, &env, true), 0);
             assert_eq!(listing(), before);
-            let read = |name: &str| eitri::read_string(&config.join(name), 1 << 20).unwrap();
+            let read = |name: &str| eitri::read_string(b, &config.join(name), 1 << 20).unwrap();
             assert_eq!(read("settings.el"), el);
             assert_eq!(read("settings.toml"), toml);
         })
@@ -1287,7 +1287,7 @@ mod tests {
             std::fs::create_dir_all(home.join("org")).unwrap();
             std::fs::create_dir_all(&config).unwrap();
             eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
-            let wal = eitri::create_exclusive(&data.join("work.db-wal"), 0o666)
+            let wal = eitri::create_exclusive(b, &data.join("work.db-wal"), 0o666)
                 .map_err(std::io::Error::from)
                 .unwrap();
             wal.set_len(WAL_WARN + (1 << 20)).unwrap();
@@ -1727,7 +1727,7 @@ mod tests {
             let (_c, opened) = open_with(b, &DERIVED, &derived, &install, Cfg::default()).unwrap();
             assert_eq!(opened.word(), "rebuilt", "{opened:?}");
             let work = dir.path().join("work.db");
-            norn::schema::make_file(&work).unwrap();
+            norn::schema::make_file(b, &work).unwrap();
             urdr::Connection::open(&work)
                 .unwrap()
                 .execute("update kv set value = '99' where key = 'schema'", [])

@@ -43,13 +43,13 @@ fn fake_worker(socket: &Path, proto: (u32, u32)) -> mpsc::UnboundedReceiver<In> 
 }
 
 /// A record of this process (alive, by pid and start time) for terminal ID in DIR.
-fn record(dir: &Path, id: &str, session: &str) -> Record {
+fn record(b: &saman::Blocking, dir: &Path, id: &str, session: &str) -> Record {
     let pid = std::process::id() as i32;
     let rec = Record {
         id: id.into(),
         unit: None,
         pid,
-        start_time: draugr::start_time(pid).unwrap(),
+        start_time: draugr::start_time(b, pid).unwrap(),
         shell_pid: Some(4242),
         socket: dir.join(format!("{id}.sock")),
         view: format!("term:{id}"),
@@ -58,7 +58,7 @@ fn record(dir: &Path, id: &str, session: &str) -> Record {
         session: Some(session.into()),
         ..Record::default()
     };
-    rec.write(dir).unwrap();
+    rec.write(b, dir).unwrap();
     rec
 }
 

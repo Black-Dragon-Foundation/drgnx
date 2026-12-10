@@ -66,9 +66,16 @@ struct Editor {
 }
 
 impl Editor {
-    fn new(root: &Path, w: WriterId, doc: u64, path: &str, task: Option<TaskId>) -> Editor {
+    fn new(
+        b: &saman::Blocking,
+        root: &Path,
+        w: WriterId,
+        doc: u64,
+        path: &str,
+        task: Option<TaskId>,
+    ) -> Editor {
         let mut e = Editor {
-            journal: Journal::open(root, DocId(doc)).unwrap(),
+            journal: Journal::open(b, root, DocId(doc)).unwrap(),
             w,
             doc: DocId(doc),
             seq: 0,
@@ -76,15 +83,18 @@ impl Editor {
             chars: 0,
             task,
         };
-        e.push(Op::Create {
-            doc: DocId(doc),
-            path: PathBuf::from(path),
-            bytes: false,
-        });
+        e.push(
+            b,
+            Op::Create {
+                doc: DocId(doc),
+                path: PathBuf::from(path),
+                bytes: false,
+            },
+        );
         e
     }
 
-    fn push(&mut self, op: Op) {
+    fn push(&mut self, b: &saman::Blocking, op: Op) {
         let id = EventId {
             writer: self.w,
             seq: self.seq,
@@ -102,7 +112,7 @@ impl Editor {
             time_ms: self.seq * 10,
             op,
         };
-        self.journal.append(&ev).unwrap();
+        self.journal.append(b, &ev).unwrap();
         self.seq += 1;
         if text {
             self.last = Some(id);
@@ -110,12 +120,15 @@ impl Editor {
     }
 
     /// Types `text` at the end.
-    fn type_text(&mut self, text: &str) {
-        self.push(Op::Insert {
-            doc: self.doc,
-            pos: self.chars,
-            text: text.into(),
-        });
+    fn type_text(&mut self, b: &saman::Blocking, text: &str) {
+        self.push(
+            b,
+            Op::Insert {
+                doc: self.doc,
+                pos: self.chars,
+                text: text.into(),
+            },
+        );
         self.chars += text.chars().count();
         self.journal.sync().unwrap();
     }
@@ -191,7 +204,9 @@ fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
         let seg = skra::Segment::open(&dir, "0000.seg").unwrap();
         let mut bytes = Vec::new();
         skra::frame(&[1, 99, 0], &mut bytes);
-        let mut f = eitri::open_append(&dir.join("0000.seg"), None).unwrap();
+        let mut f = eitri::open_append_async(&dir.join("0000.seg"), None)
+            .await
+            .unwrap();
         std::io::Write::write_all(&mut f, &bytes).unwrap();
         drop((f, seg));
         let seg = skra::Segment::open(&dir, "0000.seg").unwrap();
@@ -235,11 +250,11 @@ fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
 }
 
 /// A frame with a sound length and CRC whose record kind nobody knows, appended to the document's journal.
-fn append_bad_frame(root: &Path, doc: u64) {
+fn append_bad_frame(b: &saman::Blocking, root: &Path, doc: u64) {
     let dir = root.join(format!("{doc:016x}"));
     let mut bytes = Vec::new();
     skra::frame(&[1, 99, 0], &mut bytes);
-    let mut f = eitri::open_append(&dir.join("0000.seg"), None).unwrap();
+    let mut f = eitri::open_append(b, &dir.join("0000.seg"), None).unwrap();
     std::io::Write::write_all(&mut f, &bytes).unwrap();
 }
 
@@ -263,10 +278,10 @@ fn create(doc: u64, path: &str) -> Op {
 }
 
 /// Appends `evs` to the journal of `doc` under `root` and waits until they are on disk.
-fn journal_events(root: &Path, doc: u64, evs: &[Event]) {
-    let j = Journal::open(root, DocId(doc)).unwrap();
+fn journal_events(b: &saman::Blocking, root: &Path, doc: u64, evs: &[Event]) {
+    let j = Journal::open(b, root, DocId(doc)).unwrap();
     for e in evs {
-        j.append(e).unwrap();
+        j.append(b, e).unwrap();
     }
     j.sync().unwrap();
 }

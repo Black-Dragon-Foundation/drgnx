@@ -1096,20 +1096,24 @@ fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
 }
 
 /// The owner: the params' pid (which must run), else the caller's; with its start time.  None when neither reads.
-fn owner_of(owner: Option<u64>, peer_pid: Option<i32>) -> Result<Option<(u32, u64)>, Error> {
+fn owner_of(
+    b: &saman::Blocking,
+    owner: Option<u64>,
+    peer_pid: Option<i32>,
+) -> Result<Option<(u32, u64)>, Error> {
     match owner {
         Some(o) => {
             let pid = i32::try_from(o)
                 .ok()
                 .filter(|p| *p > 0)
                 .ok_or_else(|| invalid("owner", "not a process id"))?;
-            let start = sessions::owner_start(pid)
+            let start = sessions::owner_start(b, pid)
                 .ok_or_else(|| invalid("owner", format!("process {pid} is not running")))?;
             Ok(Some((pid as u32, start)))
         }
         None => Ok(peer_pid
             .filter(|p| *p > 0)
-            .and_then(|p| sessions::owner_start(p).map(|s| (p as u32, s)))),
+            .and_then(|p| sessions::owner_start(b, p).map(|s| (p as u32, s)))),
     }
 }
 

@@ -1645,7 +1645,7 @@ fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Resu
     let tmp = PathBuf::from(name);
     annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let written = (|| {
-        let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
+        let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text)?;
         f.sync_all()?;
         eitri::fs::rename(b, &tmp, file)

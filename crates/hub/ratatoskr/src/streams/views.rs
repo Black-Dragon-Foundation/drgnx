@@ -686,11 +686,11 @@ fn revert_in(
         return Ok(Outcome::InBuffer(n(at)));
     }
     let after = st.text(b, s, rel)?.unwrap_or_default();
-    let mode = eitri::open_beneath(dir.as_fd(), rel, eitri::Kind::File)
+    let mode = eitri::open_beneath(b, dir.as_fd(), rel, eitri::Kind::File)
         .ok()
         .and_then(|o| rustix::fs::fstat(&o.fd).ok())
         .map_or(0o644, |m| perm_bits(m.st_mode));
-    eitri::write_regular(dir.as_fd(), rel, &after, mode)
+    eitri::write_regular(b, dir.as_fd(), rel, &after, mode)
         .map_err(|e| villa::Error::io(format!("{}: {e}", rel.display())))?;
     Ok(Outcome::Applied(n(at)))
 }

@@ -94,14 +94,14 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 }
 
 /// The full tier, its helper this build's `ratatoskr` (in the test build's profile folder).
-fn sandbox() -> Sandbox {
+fn sandbox(b: &saman::Blocking) -> Sandbox {
     let bin = skuld::workspace_bin("ratatoskr", None, None);
     assert!(
         bin.exists(),
         "build the ratatoskr binary first: {}",
         bin.display()
     );
-    Sandbox::detect(Tier::Full, crate::sandbox::helper_at(&bin), None)
+    Sandbox::detect(b, Tier::Full, crate::sandbox::helper_at(&bin), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"))
 }
 

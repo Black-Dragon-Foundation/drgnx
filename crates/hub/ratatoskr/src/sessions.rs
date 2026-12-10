@@ -492,11 +492,11 @@ fn now() -> f64 {
 }
 
 /// PID's start time while it runs (a zombie has ended), else `None`.
-pub fn owner_start(pid: i32) -> Option<u64> {
-    if pid <= 0 || !draugr::alive(pid) || peer::zombie(pid) {
+pub fn owner_start(b: &saman::Blocking, pid: i32) -> Option<u64> {
+    if pid <= 0 || !draugr::alive(pid) || peer::zombie(b, pid) {
         return None;
     }
-    draugr::start_time(pid).ok()
+    draugr::start_time(b, pid).ok()
 }
 
 /// Whether ROW's owner still runs: its pid, with the start time the row recorded (a reused pid is another process).
@@ -1631,11 +1631,11 @@ impl Sessions {
 
 /// `mcp/attach {kind}` on connection S: the identity of the agent that started the bridge (the peer's parent),
 /// `ext:KIND:PID-HASH`, its home the folder S's hello named.  Never from a claim.
-pub fn outside(s: &Session, kind: &str) -> Result<Identity, Error> {
+pub fn outside(b: &saman::Blocking, s: &Session, kind: &str) -> Result<Identity, Error> {
     let pid = s
         .peer_pid
         .ok_or_else(|| internal("the bridge's process cannot be read from its connection"))?;
-    let parent = peer::parent_of(pid)
+    let parent = peer::parent_of(b, pid)
         .map_err(|e| internal(format!("the bridge's parent process cannot be read: {e}")))?;
     if parent.pid <= 1 {
         return Err(error(
@@ -1855,56 +1855,59 @@ mod tests {
 
     #[test]
     fn a_reused_owner_pid_is_gone() {
-        let row = |owner, owner_start| Row {
-            sid: "s".into(),
-            agent: "a".into(),
-            job: None,
-            task: None,
-            cwd: None,
-            owner,
-            owner_start,
-            at: 0.0,
-            profile: None,
-            tracker: None,
-            search: false,
-            plugins: None,
-        };
-        let start = draugr::start_time(me() as i32).unwrap();
-        assert!(owner_alive(&row(me(), start)));
-        assert!(
-            !owner_alive(&row(me(), start + 1)),
-            "the same pid with another start time is another process"
-        );
-        assert!(!owner_alive(&row(0, start)));
-        // a process that ended: a zombie until it is reaped, then nothing; gone either way
-        let mut child = crate::proc::Command::new("sleep")
-            .arg("60")
-            .spawn(
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-            )
-            .unwrap();
-        let pid = child.id();
-        let start = draugr::start_time(pid as i32).unwrap();
-        assert!(owner_alive(&row(pid, start)));
-        child.kill().unwrap();
-        // Wait for the child to have ended without reaping it (WNOWAIT): from then on it is a zombie.
-        // SAFETY: waitid(2) on our own child, with a zeroed `siginfo_t` for it to fill in.
-        let waited = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
-        assert!(peer::zombie(pid as i32), "ended, not reaped");
-        assert!(!owner_alive(&row(pid, start)), "a zombie is gone");
-        child.wait().unwrap();
-        assert!(!owner_alive(&row(pid, start)));
+        saman::entry(|b| {
+            let row = |owner, owner_start| Row {
+                sid: "s".into(),
+                agent: "a".into(),
+                job: None,
+                task: None,
+                cwd: None,
+                owner,
+                owner_start,
+                at: 0.0,
+                profile: None,
+                tracker: None,
+                search: false,
+                plugins: None,
+            };
+            let start = draugr::start_time(b, me() as i32).unwrap();
+            assert!(owner_alive(&row(me(), start)));
+            assert!(
+                !owner_alive(&row(me(), start + 1)),
+                "the same pid with another start time is another process"
+            );
+            assert!(!owner_alive(&row(0, start)));
+            // a process that ended: a zombie until it is reaped, then nothing; gone either way
+            let mut child = crate::proc::Command::new("sleep")
+                .arg("60")
+                .spawn(
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap();
+            let pid = child.id();
+            let start = draugr::start_time(b, pid as i32).unwrap();
+            assert!(owner_alive(&row(pid, start)));
+            child.kill().unwrap();
+            // Wait for the child to have ended without reaping it (WNOWAIT): from then on it is a zombie.
+            // SAFETY: waitid(2) on our own child, with a zeroed `siginfo_t` for it to fill in.
+            let waited = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
+            assert!(peer::zombie(b, pid as i32), "ended, not reaped");
+            assert!(!owner_alive(&row(pid, start)), "a zombie is gone");
+            child.wait().unwrap();
+            assert!(!owner_alive(&row(pid, start)));
+        })
+        .unwrap();
     }
 
     #[test]

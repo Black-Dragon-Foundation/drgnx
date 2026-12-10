@@ -25,13 +25,13 @@ const LOG_ID: &str = "log";
 const WORKTREE_PREFIX: &str = "wt:";
 
 /// The bytes PATH takes on the disk: the blocks of every entry below it, a link counted as a link (eitri's one walk).
-fn tree_bytes(path: &Path) -> u64 {
-    eitri::tree_blocks(path, &|| false).map_or(0, |s| s.bytes)
+fn tree_bytes(b: &saman::Blocking, path: &Path) -> u64 {
+    eitri::tree_blocks(b, path, &|| false).map_or(0, |s| s.bytes)
 }
 
 /// The entry NAME of ROOT removed with everything in it; the bytes freed. A folder that is not there frees none; an entry
 /// that is a link is refused.
-pub(super) fn remove_tree(root: &Path, name: &str) -> villa::Result<u64> {
+pub(super) fn remove_tree(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u64> {
     let path = root.join(name);
     let md = match std::fs::symlink_metadata(&path) {
         Ok(md) => md,
@@ -44,9 +44,9 @@ pub(super) fn remove_tree(root: &Path, name: &str) -> villa::Result<u64> {
             path.display()
         )));
     }
-    let bytes = tree_bytes(&path);
+    let bytes = tree_bytes(b, &path);
     let real = root.canonicalize()?;
-    eitri::remove_tree(&real, Path::new(name))?;
+    eitri::remove_tree(b, &real, Path::new(name))?;
     Ok(bytes)
 }
 
@@ -162,7 +162,7 @@ impl DiskSource for StreamsSource {
                     out.push(item(
                         worktree_id(s),
                         ItemKind::StreamWorktree,
-                        tree_bytes(&dir),
+                        tree_bytes(b, &dir),
                         Some(&md),
                     ));
                 }
@@ -203,7 +203,7 @@ impl DiskSource for StreamsSource {
         };
         let svc = self.service.clone();
         self.service
-            .call_sync(b2, move |_b, st| -> villa::Result<u64> {
+            .call_sync(b2, move |b, st| -> villa::Result<u64> {
                 let open = st.stream_is_open(s)?;
                 if !st.worktree_state(s)?.evictable(open) {
                     return Err(villa::Error::refused(format!(
@@ -219,7 +219,7 @@ impl DiskSource for StreamsSource {
                 st.worktree_event(s, &WtEvent::Drop(why))?;
                 let dir = svc.worktree_path(s);
                 match (dir.parent(), dir.file_name().and_then(|n| n.to_str())) {
-                    (Some(root), Some(name)) => remove_tree(root, name),
+                    (Some(root), Some(name)) => remove_tree(b, root, name),
                     _ => Ok(0),
                 }
             })?

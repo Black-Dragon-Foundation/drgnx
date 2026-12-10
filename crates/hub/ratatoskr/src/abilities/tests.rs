@@ -82,8 +82,8 @@ async fn rig(names: &[&str]) -> Rig {
 }
 
 /// The fixture NAME copied into ROOT, where the hub reads its plugins.
-fn install(root: &Path, name: &str) {
-    let from = fixture(name);
+fn install(b: &saman::Blocking, root: &Path, name: &str) {
+    let from = fixture(b, name);
     let to = root.join(name);
     std::fs::create_dir_all(&to).unwrap();
     for file in ["plugin.json", "plugin.wasm"] {

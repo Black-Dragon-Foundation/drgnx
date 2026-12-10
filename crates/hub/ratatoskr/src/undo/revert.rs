@@ -649,7 +649,7 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
             }
         }
         for (path, bytes, mode) in puts {
-            match eitri::write_regular(dir.as_fd(), path, bytes, mode) {
+            match eitri::write_regular(b, dir.as_fd(), path, bytes, mode) {
                 Ok(()) => written.push(path.to_path_buf()),
                 Err(e) => skipped.push((path.to_path_buf(), e.to_string())),
             }
