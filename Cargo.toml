@@ -210,6 +210,7 @@ print_stderr = "deny"
 dbg_macro = "deny"
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
+await_holding_invalid_type = "deny"
 
 # `tokio_unstable` is set on Linux by `.cargo/config.toml` (the hub's task dump) and unset elsewhere: a `cfg(tokio_unstable)`
 # in the hub's code is expected on every platform.

@@ -208,8 +208,33 @@ for the part calls: the part ends them, and joins its threads (a blocking read p
 tree. The runners' queue ends only through `Queue::end` (its owner thread holds the queue, so a last-handle `Drop`
 cannot end it).
 
+**A lock across an await.** No guard lives across an `.await`, in any crate, with no allowlist. Clippy's
+`await_holding_lock` and `await_holding_refcell_ref` cover the `std::sync` guards and `RefCell` borrows. Clippy's
+`await_holding_invalid_type` (deny) covers the types of `[concurrency.await_holding]` in `standards.toml`:
+`tokio::sync::MutexGuard`, `OwnedMutexGuard`, `RwLockReadGuard`, `RwLockWriteGuard`, `OwnedRwLockReadGuard`,
+`OwnedRwLockWriteGuard`, and `saman::stall::OwnWork` (its hold is a bound on sync work; across an await it would excuse a
+parked task). The table is written into the `clippy.toml` of the root and of every clean crate (`cargo xtask standards
+--write`), the owner's too. A guard held across an await has one owner instead: an actor that owns the state, an
+ordered writer, or a short `std` lock taken after the await with no await inside it. A `tokio::sync::Mutex<()>` that only
+makes async operations take turns is such a guard: the turns belong to an owner that runs the operations, and a new type
+that hands out the same wait as a guard (a semaphore permit, a ticket) is the same lock under another name.
+
+`saman::ordered::Ordered` is that owner for async work. It is one task that awaits each submitted `'static` job to its
+end, one at a time (`owner.run(async move { … }).await` gives the job's output). The state that the turns protect lives
+in the job's owner (an `Arc` that the job holds), never beside a lock. `Ordered::in_tree(tree, name)` puts it in the stop
+tree. A part made where no runtime runs makes `Ordered::new(name)` (not started) and its own start calls
+`Ordered::start(tree)` once; a job before the start gets an `Unavailable` error, and an owner whose task ended (the
+stop, a panic in a job, its runtime's end) stays ended: a job gets a `Cancelled` error, and nothing starts it again.
+A method that takes turns is
+`async fn op(self: &Arc<Self>, …)`: it clones the `Arc`, moves its arguments into the job, and runs the body as
+`self.turns.run(async move { me.op_inner(…).await }).await`. Its rules:
+- **A caller that is dropped.** A job that was queued runs to its end, so no state is left half done. Work that must
+  stop early takes a `saman::Cancel` that the job checks at its awaits.
+- **The stop.** The job that runs finishes, and every job still queued ends: its caller gets a `Cancelled` error, never a
+  hang. A `run` after the stop gets the same error. A panic in a job ends the owner the same way.
+
 **Enforced by:** clippy's `disallowed-methods` on `std::thread::spawn`, `std::thread::Builder::spawn`, `tokio::spawn`,
-`tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, and
+`tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, clippy's `await-holding-invalid-types` (above), and
 the scan rule `no-blocking-recv-on-ui` (`.recv()`, `.recv_timeout()` and `blocking_*` calls in crates marked `ui`; an
 awaited `recv()` is fine). Owner: `saman`, with `stund` as co-owner: `saman` reads `stund`'s clock, so `stund` cannot use `saman` (it would be a cycle); its test clock locks a `std::sync::Mutex` itself and recovers a poisoned one the same way. (`co_owners` in `standards.toml`.) Conformance: `crates/std/saman/tests/conformance.rs`.
 

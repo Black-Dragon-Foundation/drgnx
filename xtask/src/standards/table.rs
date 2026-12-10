@@ -606,7 +606,22 @@ fn clippy_config(table: &Table, krate: Option<&str>, dropped: &[&str]) -> String
         }
     }
     s.push_str("]\n");
+    // no crate is excepted: the owner's file lists them too
+    let held = &table.concurrency.await_holding.types;
+    if !held.is_empty() {
+        s.push_str("await-holding-invalid-types = [\n");
+        for p in held {
+            s.push_str(&await_entry(p));
+        }
+        s.push_str("]\n");
+    }
     s
+}
+
+fn await_entry(path: &str) -> String {
+    format!(
+        "    {{ path = \"{path}\", reason = \"a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)\", allow-invalid = true }},\n"
+    )
 }
 
 /// The generated files: one clippy.toml in each clean crate, and the root's, and `docs/develop/store-map.md`. Clippy reads the nearest clippy.toml
@@ -623,9 +638,19 @@ pub fn clippy_files(
     let root_text = if all_clean {
         clippy_config(table, None, &[])
     } else {
-        format!(
+        // the guard types apply to every crate, clean or not: a crate that is not clean reads this file
+        let mut s = format!(
             "{HEADER}# Not every crate is clean yet: the lists are in each clean crate's own clippy.toml, and reach this file\n# once every member is clean.\n"
-        )
+        );
+        let held = &table.concurrency.await_holding.types;
+        if !held.is_empty() {
+            s.push_str("await-holding-invalid-types = [\n");
+            for p in held {
+                s.push_str(&await_entry(p));
+            }
+            s.push_str("]\n");
+        }
+        s
     };
     files.push((root.join("clippy.toml"), root_text));
     for m in members.iter().filter(|m| table.is_clean(&m.name)) {

@@ -331,7 +331,11 @@ conformance = "crates/ui/mynd/tests/a11y_conformance.rs"
 id = "state"
 owner = "saman"
 co_owners = ["stund"]
-lints = ["await_holding_lock", "await_holding_refcell_ref"]
+lints = [
+    "await_holding_lock",
+    "await_holding_refcell_ref",
+    "await_holding_invalid_type",
+]
 scan = [
     "no-global-state",
     "no-poll",
@@ -347,6 +351,21 @@ scan = [
     "no-content-length-framing",
 ]
 conformance = "crates/std/saman/tests/conformance.rs"
+
+# Guards that no `.await` may sit under (docs/develop/standards/concurrency.md, "A lock across an await"). Clippy's
+# `await_holding_invalid_type` reads these types from the generated clippy.toml of every crate and of the root, with no
+# crate excepted: a guard across an await has one owner instead (an actor or an ordered writer), or the lock is taken
+# after the await with no await inside. `std::sync` guards and `RefCell` borrows have their own lints (`lints` above).
+[concurrency.await_holding]
+types = [
+    "tokio::sync::MutexGuard",
+    "tokio::sync::OwnedMutexGuard",
+    "tokio::sync::RwLockReadGuard",
+    "tokio::sync::RwLockWriteGuard",
+    "tokio::sync::OwnedRwLockReadGuard",
+    "tokio::sync::OwnedRwLockWriteGuard",
+    "saman::stall::OwnWork",
+]
 
 # The store map (docs/develop/standards/state.md; docs/develop/store-map.md is generated from it). One row per store:
 #
