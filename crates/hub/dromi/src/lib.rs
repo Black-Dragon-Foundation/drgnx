@@ -426,9 +426,8 @@ mod run {
     /// [`REFUSED`] when refused, else with the child's code. The child's stdout is passed through; its stderr tail is
     /// written to stderr once it has exited. Rows judge by the result file only: the child may exit 3 itself.
     pub fn run(b: &saman::Blocking, args: SandboxRunArgs) -> i32 {
-        let runtime = saman::Executor::new(1);
-        let outcome = match runtime {
-            Ok(rt) => rt.block_on(run_in(&args)),
+        let outcome = match saman::apart(b, "sandbox-run", run_in(&args)) {
+            Ok(outcome) => outcome,
             Err(e) => Outcome {
                 refused: Some(setup(format!("no async runtime: {e}"))),
                 ..Outcome::default()

@@ -266,19 +266,23 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
     let data = data_dir(env);
     match cmd.sub {
         Sub::Install { version } => {
-            let runtime = match saman::Executor::new(1) {
+            let log = |line: &str| {
+                if !cmd.json {
+                    annall::err_line(line);
+                }
+            };
+            let installed = match saman::apart(
+                b,
+                "browser-install",
+                install::install(&data, version.as_deref(), &log),
+            ) {
                 Ok(r) => r,
                 Err(e) => {
                     annall::err_line(&format!("drgnx browser install: no async runtime: {e}"));
                     return 1;
                 }
             };
-            let log = |line: &str| {
-                if !cmd.json {
-                    annall::err_line(line);
-                }
-            };
-            match runtime.block_on(install::install(&data, version.as_deref(), &log)) {
+            match installed {
                 Ok(done) if cmd.json => {
                     annall::out_line(&(json!({"ok": true, "installed": done})).to_string());
                     0

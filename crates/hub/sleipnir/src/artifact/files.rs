@@ -198,7 +198,8 @@ pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
     let runtime = saman::Executor::new(2)
         .map_err(|e| villa::Error::unavailable(format!("the proxy's runtime: {e}")))?;
     let (tx, rx) = tokio::sync::mpsc::channel(64);
-    let (proxy, port, events) = runtime.block_on(async {
+    // the job's own pool, driven on this thread: no runtime is entered here, so the job runs under any caller
+    let (proxy, port, events) = runtime.drive(async {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| villa::Error::io(format!("the job's proxy: {e}")))?;
@@ -223,7 +224,7 @@ pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
         .and_then(|get| fetch(b, &list, job.out, job.hosts, &get));
     // the proxy ends, its event channel with it, and every line it said is written before the job reports
     drop(proxy);
-    if let Err(e) = runtime.block_on(events) {
+    if let Err(e) = runtime.drive(events) {
         annall::eline!("sleipnir files-fetch: the proxy's events: {e}");
     }
     made

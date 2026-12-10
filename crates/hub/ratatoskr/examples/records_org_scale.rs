@@ -212,7 +212,7 @@ fn run(b: &saman::Blocking) -> villa::Result<()> {
     for r in 0..reps {
         let state = tree.join(format!("state-{r}"));
         std::fs::create_dir_all(&state).map_err(io)?;
-        let one = saman::block_on_current(rep(&root, &state))?;
+        let one = saman::apart(b, "records-rep", rep(&root, &state))??;
         annall::cli_out(&format!(
             "rep {r}: cold {:.0} ms, again {:.0} ms, sync_all {:.0} ms, status {:.0} ms",
             one[0], one[1], one[2], one[3]

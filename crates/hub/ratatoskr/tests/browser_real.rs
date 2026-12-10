@@ -404,7 +404,7 @@ fn run(b: &saman::Blocking, kind: &Kind) {
     let text = format!("{}-page", kind.name);
     let (mut site, site_port) = http_serve(&text);
     let rt = saman::Executor::new(2).unwrap();
-    let product = rt.block_on(async {
+    let product = rt.drive(async {
         let secret = Secret::new().unwrap();
         let path = format!("{}{}", broker::PATH_PREFIX, secret.hex());
         let secret = secret.0;

@@ -56,7 +56,7 @@ fn hub(b: &saman::Blocking) -> Hub {
     s.bind_projects(norn::project::Door::new(work.clone()));
     s.open(dir.path().to_path_buf(), db);
     s.keep_overrides(kept.clone());
-    saman::block_on_current(s.refresh());
+    saman::apart(b, "settings-refresh", s.refresh()).unwrap();
     Hub {
         dir,
         s,

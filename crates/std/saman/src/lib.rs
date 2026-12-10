@@ -327,7 +327,9 @@ where
             .spawn_scoped(s, move || {
                 let _live = live;
                 let _clock = clock.map(stund::on_this_thread);
-                block_on_current(fut)
+                // a pool of one worker, FUT driven on this thread: what FUT spawns runs, and a `block_in_place` in it
+                // runs in place, as on the multi-thread pool of a caller
+                Executor::new(1).map(|pool| pool.drive(fut))
             })
             .map_err(|e| {
                 villa::Error::unavailable("The editor could not start a thread.")
@@ -335,7 +337,7 @@ where
                     .with_source(e)
             })?;
         match thread.join() {
-            Ok(out) => Ok(out),
+            Ok(out) => out,
             // FUT panicked: the caller panics with it, as it would have on its own thread
             Err(panic) => std::panic::resume_unwind(panic),
         }

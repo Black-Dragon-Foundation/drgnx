@@ -997,24 +997,21 @@ impl Mover {
         let listed = list(b, &self.main, &GitCli, &self.config, &self.allow).unwrap();
         let main = self.main.clone();
         let head = git_out(&self.main, &["rev-parse", "HEAD"]);
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                saman::block_on_current(async {
-                    refresh(
-                        &self.store,
-                        &listed,
-                        &hrafn::read_with(move |_, p| std::fs::read(main.join(p))),
-                        &[],
-                    )
-                    .await
-                    .unwrap();
-                    self.store
-                        .meta_set(hrafn::index::META_BUILT_FROM, &head)
-                        .await
-                        .unwrap();
-                });
-            });
-        });
+        saman::apart(b, "overlay-refresh", async {
+            refresh(
+                &self.store,
+                &listed,
+                &hrafn::read_with(move |_, p| std::fs::read(main.join(p))),
+                &[],
+            )
+            .await
+            .unwrap();
+            self.store
+                .meta_set(hrafn::index::META_BUILT_FROM, &head)
+                .await
+                .unwrap();
+        })
+        .unwrap();
     }
 }
 

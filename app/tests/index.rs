@@ -150,9 +150,9 @@ fn opened(
     let mut app = app_at(b, rt, dir, stub.socket());
     assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
     // the first read answered: the state shows, and the store is followed after the list
-    rt.block_on(told(&mut app, is_read));
+    rt.drive(told(&mut app, is_read));
     assert!(app.index_state().is_ok());
-    rt.block_on(async {
+    rt.drive(async {
         assert_eq!(
             until(stub, "search/status").await["params"]["root"],
             root.to_string_lossy().as_ref()
@@ -328,7 +328,7 @@ fn delete_with(b: &saman::Blocking, answer: &'static str) -> (Vec<Value>, Vec<St
     );
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let mut stub = rt.block_on(Stub::start(false));
+    let mut stub = rt.drive(Stub::start(false));
     let (mut app, root) = opened(b, &rt, &mut stub, dir.path(), json!({"kind": "idle"}));
     app.set_ask(ask);
     assert_eq!(app.index_command("index.delete").unwrap(), Changed::Nothing);
@@ -336,15 +336,15 @@ fn delete_with(b: &saman::Blocking, answer: &'static str) -> (Vec<Value>, Vec<St
     let mut seen = Vec::new();
     let mut questions = Vec::new();
     if answer == "delete" {
-        seen.push(rt.block_on(until(&mut stub, "search/delete")));
+        seen.push(rt.drive(until(&mut stub, "search/delete")));
         while let Ok(q) = asked.try_recv() {
             questions.push(q);
         }
     } else {
         // the question comes first (the pool asks it; the stub is not needed for that)
-        questions.push(rt.block_on(async { asked.recv().await }).unwrap());
+        questions.push(rt.drive(async { asked.recv().await }).unwrap());
         app.index_command("index.pause").unwrap();
-        rt.block_on(async {
+        rt.drive(async {
             loop {
                 let r = stub.next().await;
                 if r["method"] == "search/pause" {

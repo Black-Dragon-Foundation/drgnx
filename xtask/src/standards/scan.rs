@@ -591,7 +591,8 @@ impl Scanner<'_> {
                 "no-runtime-under-token",
                 format!(
                     "`{name}` in a function that takes the token starts a runtime on its caller's thread, which panics \
-                     under a `block_on`: its async work goes through `saman::apart`, the only allowed form"
+                     under a `block_on`: its async work goes through `saman::apart` (a pool the function holds is \
+                     driven with `Executor::drive`)"
                 ),
             );
         }
@@ -1117,6 +1118,19 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     fn visit_item_static(&mut self, s: &'ast syn::ItemStatic) {
         self.check_named_colour(&s.ident.to_string(), &s.expr);
         visit::visit_item_static(self, s);
+    }
+
+    // a `move` closure runs elsewhere (a thread's body, a hook a store thread calls, a task): its calls are not on the
+    // token's thread; a plain closure runs where its function does
+    fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
+        let pushed = c.capture.is_some();
+        if pushed {
+            self.token_fns.push(false);
+        }
+        visit::visit_expr_closure(self, c);
+        if pushed {
+            self.token_fns.pop();
+        }
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {

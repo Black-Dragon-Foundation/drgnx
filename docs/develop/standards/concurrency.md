@@ -78,7 +78,10 @@ async task has none:
   from within a runtime"). Its async work goes through `saman::apart(b, "name", fut)`, the only allowed form: FUT runs on
   a thread and a current-thread runtime of its own, with the caller's clock carried, and may borrow from the caller.
   `apart` starts a thread and a runtime for each call, so it is for a step that already costs a process or a socket
-  (draugr's run, norn's door), never for a hot path. `eitri::fs::append_async` takes the bytes too: the open, the writes and
+  (draugr's run, norn's door), never for a hot path. A function that holds a pool of its own (a command's, a job's, a
+  static one, a test helper's) drives it with `Executor::drive`, which enters no runtime on the thread; so does a body
+  whose token steps sit between its awaits (form 5), which `apart` cannot take (the token does not cross threads). A
+  `move` closure is not checked: it runs elsewhere (a thread's body, a hook a store thread calls). `eitri::fs::append_async` takes the bytes too: the open, the writes and
   the sync all run on `FS` (the sync `append` gives the open file).
 - A function that calls a helper takes the token too: pass it down, never make a new one. A sync function that an async
   caller needs runs through a blocking class (`saman::blocking::FS.run("why", move |b| f(b, …)).await`).
