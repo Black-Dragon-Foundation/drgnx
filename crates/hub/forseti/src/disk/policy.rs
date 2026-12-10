@@ -220,6 +220,8 @@ pub struct RawPolicy {
     pub max_folders: Option<u32>,
     /// The part of a kind's budget kept for projects that set no share (0 to 1).
     pub unset_floor: Option<f64>,
+    /// `disk.report-paths`.
+    pub report_paths: Vec<String>,
     pub kinds: BTreeMap<ItemKind, RawKind>,
     pub from: BTreeMap<String, String>,
 }
@@ -243,6 +245,8 @@ pub fn hub_defaults() -> RawPolicy {
         ItemKind::Model,
         RawKind {
             max_age_s: Some(14 * DAY_S),
+            // the newest revision of a model stays whatever its age
+            keep_newest: Some(1),
             ..RawKind::default()
         },
     );
@@ -316,6 +320,9 @@ pub struct DiskPolicy {
     /// The part of a kind's budget kept for projects that set no share (`disk.unset-floor`, 0 to 1).
     #[serde(default)]
     pub unset_floor: f64,
+    /// Paths outside drgnx's folders that a report sizes and shows, never removes (`disk.report-paths`).
+    #[serde(default)]
+    pub report_paths: Vec<String>,
     /// What the resolver changed or ignored, with the provenance of each setting (`runner disk why` shows it).
     #[serde(default)]
     pub notices: Vec<Notice>,
@@ -526,6 +533,7 @@ pub fn resolve(
         kinds,
         projects: BTreeMap::new(),
         unset_floor: parent.unset_floor.unwrap_or(0.2),
+        report_paths: parent.report_paths.clone(),
         notices: Vec::new(),
         hash: String::new(),
     };

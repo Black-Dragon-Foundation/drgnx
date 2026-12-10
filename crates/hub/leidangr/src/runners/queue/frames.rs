@@ -1159,12 +1159,13 @@ impl Queue {
             )));
         }
         Self::send_pins(st, machine);
-        let (order, rx) = st.disk.ask_reclaim(machine);
+        let (order, rx) = st.disk.ask_reclaim(machine, dry_run);
         let sent = st
             .runners
             .get(machine)
             .is_some_and(|r| r.session.send(Frame::Reclaim { order, dry_run }));
         if !sent {
+            st.disk.reclaimed(order, Vec::new());
             return Err(villa::Error::unavailable(format!(
                 "{machine} is not connected"
             )));

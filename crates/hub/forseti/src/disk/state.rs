@@ -89,7 +89,8 @@ impl ItemState {
         matches!(self, ItemState::Kept { .. } | ItemState::Gone { .. })
     }
 
-    fn name(&self) -> &'static str {
+    /// The state's word (`kept`, `doomed`, ...).
+    pub fn name(&self) -> &'static str {
         match self {
             ItemState::Making => "making",
             ItemState::Held { .. } => "held",

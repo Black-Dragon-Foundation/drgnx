@@ -354,6 +354,14 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
         ["idle-delay"] => raw.idle_delay_s = Some(secs(v)?),
         ["keep-uncollected"] => raw.keep_uncollected_s = Some(secs(v)?),
         ["unset-floor"] => raw.unset_floor = Some(pct_of(text(v)?)? / 100.0),
+        ["report-paths"] => {
+            raw.report_paths = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().map(str::to_string))
+                .collect();
+        }
         ["check"] => {
             raw.check = Some(match text(v)? {
                 "auto" => Check::Auto,

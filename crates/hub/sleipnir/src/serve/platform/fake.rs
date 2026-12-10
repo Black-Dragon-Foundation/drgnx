@@ -379,6 +379,10 @@ impl Platform for Fake {
     ) -> Vec<forseti::disk::FsReading> {
         saman::lock(&self.calls).fs.clone()
     }
+    fn podman_df(&self, _b: &saman::Blocking) -> Option<String> {
+        None
+    }
+
     fn storage(&self) -> Storage {
         saman::lock(&self.calls).storage
     }

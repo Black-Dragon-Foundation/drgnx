@@ -10,7 +10,7 @@ use forseti::Profile;
 use forseti::disk::ItemKind;
 use forseti::disk::policy::{
     ChildPolicy, DiskPolicy, Notice, OwnerCaps, RawPolicy, Size, clamp_child, class_of,
-    parse_duration, parse_size, resolve,
+    hub_defaults, parse_duration, parse_size, resolve,
 };
 use hattr::disk::{Role, apply, keys, kind_word, style_of};
 use serde_json::Value;
@@ -45,7 +45,13 @@ pub fn policy_for(
 /// MACHINE in `disk.machine` over them.
 fn parent_raw(snap: &SettingsSnapshot, machine: &str, notices: &mut Vec<Notice>) -> RawPolicy {
     let scope = Scope::default();
-    let mut raw = RawPolicy::default();
+    // the hub's own machine starts from the hub's built-in values (its job folders, models, debug runs); the user's
+    // keys come over them
+    let mut raw = if machine == super::disk::HUB_MACHINE {
+        hub_defaults()
+    } else {
+        RawPolicy::default()
+    };
     for key in keys() {
         if key.name == "disk.share" || key.name == "disk.machine" {
             continue;

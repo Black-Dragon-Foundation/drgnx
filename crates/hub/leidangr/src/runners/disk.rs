@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use forseti::disk::{
-    ClassUse, DiskItem, DiskRules, Evict, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
-    NoticeStep, Pins, Why, classes, state_of,
+    ClassUse, DiskItem, DiskRules, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
+    NoticeStep, Pins, classes, state_of,
 };
 use sleipnir::sync::guard::{self, Df};
 
@@ -140,8 +140,15 @@ pub struct DiskRegister {
     /// The policy of a machine of this total and profile, from the hub's settings (none: no policy is sent).
     policy: Option<PolicyFn>,
     /// The `reclaim` orders sent and not answered: the user's call waits for the runner's plan.
-    reclaims: BTreeMap<u64, tokio::sync::oneshot::Sender<Vec<forseti::disk::plan::Evict>>>,
+    reclaims: BTreeMap<u64, PendingReclaim>,
 }
+
+/// A `reclaim` order sent and not answered: its machine, whether it is a dry one, and where its plan goes.
+type PendingReclaim = (
+    String,
+    bool,
+    tokio::sync::oneshot::Sender<Vec<forseti::disk::plan::Evict>>,
+);
 
 /// The policy the hub resolves for MACHINE: its disk's total bytes and its profile in, the resolved policy out.
 pub type PolicyFn =
@@ -187,38 +194,108 @@ impl DiskRegister {
     /// The policy MACHINE is owed after its report REP: the source's policy for its disk, when the runner keeps another.
     pub fn policy_owed(
         &self,
-        _machine: &str,
-        _rep: &DiskReport,
+        machine: &str,
+        rep: &DiskReport,
     ) -> Option<forseti::disk::policy::DiskPolicy> {
-        self.policy.as_ref().and(None)
+        let f = self.policy.as_ref()?;
+        let policy = f(
+            machine,
+            rep.total,
+            rep.profile.unwrap_or(forseti::Profile::Dedicated),
+        );
+        (policy.hash != rep.policy_hash).then_some(policy)
     }
 
-    /// The user's `reclaim` on MACHINE: the order's number, and the receiver of the runner's plan. Nothing is planned
-    /// here.
+    /// The user's `reclaim` on MACHINE (DRY_RUN: only the plan): the order's number, and the receiver of the runner's
+    /// plan. Nothing is planned here.
     pub fn ask_reclaim(
         &mut self,
-        _machine: &str,
+        machine: &str,
+        dry_run: bool,
     ) -> (
         u64,
         tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>,
     ) {
-        let (_tx, rx) = tokio::sync::oneshot::channel();
-        (self.reclaims.len() as u64, rx)
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let n = self.next_order;
+        self.next_order += 1;
+        self.reclaims.insert(n, (machine.to_string(), dry_run, tx));
+        (n, rx)
     }
 
     /// What `runner disk why ID` says of item ID on MACHINE at NOW: its size and owner, its state with the reason the
     /// runner gave, for a planned item the step, the rule and the setting behind it, and what the resolver changed for
     /// its kind (a clamped child value).
     pub fn why(&self, machine: &str, id: &str, now: u64) -> villa::Result<Vec<String>> {
-        std::hint::black_box((machine, id, now));
-        Ok(Vec::new())
+        use forseti::disk::state::ItemState as S;
+        let m = self
+            .machines
+            .get(machine)
+            .ok_or_else(|| villa::Error::not_found(format!("no disk report from {machine}")))?;
+        let item = m
+            .items
+            .get(id)
+            .ok_or_else(|| villa::Error::not_found(format!("{id} is not on {machine}'s disk")))?;
+        let mut lines = vec![format!(
+            "{id}: a {} of {}, {} bytes, last used {} s ago",
+            item.kind.name(),
+            item.owner,
+            item.bytes,
+            now.saturating_sub(item.last_used)
+        )];
+        let rep = m.report.as_ref();
+        let state = rep.and_then(|r| r.states.get(id));
+        let mut rule = None;
+        match state {
+            Some(s) => {
+                lines.push(format!("state: {}: {}", s.name(), s.reason()));
+                if let S::Doomed { evict } | S::Trashed { evict, .. } | S::Gone { evict, .. } = s {
+                    lines.push(format!("planned at step {}: {}", evict.step, evict.rule));
+                    rule = Some(evict.rule.clone());
+                }
+            }
+            None => lines.push("state: the runner has not said".to_string()),
+        }
+        if let Some(refused) = m.refused.get(id) {
+            lines.push(format!("refused: {refused}"));
+        }
+        if let (Some(f), Some(r)) = (&self.policy, rep) {
+            let policy = f(
+                machine,
+                r.total,
+                r.profile.unwrap_or(forseti::Profile::Dedicated),
+            );
+            let kind_key = format!("disk.kinds.{}.", item.kind.name());
+            let class_key = format!(
+                "disk.kinds.{}.",
+                forseti::disk::policy::class_of(item.kind).name()
+            );
+            for n in &policy.notices {
+                let about = n.key.starts_with(&kind_key)
+                    || n.key.starts_with(&class_key)
+                    || n.key == "disk.share"
+                    || rule.as_deref() == Some(n.key.as_str());
+                if about {
+                    lines.push(format!("setting {}: {}", n.key, n.text));
+                }
+            }
+        }
+        Ok(lines)
     }
 
-    /// The runner's plan PLAN of the `reclaim` ORDER reaches the call that waits for it.
+    /// The runner's plan PLAN of the `reclaim` ORDER reaches the call that waits for it. A real order (not a dry one)
+    /// stays open, naming the items it removes, until the runner's `evicted` answers it.
     pub fn reclaimed(&mut self, order: u64, plan: Vec<forseti::disk::plan::Evict>) {
-        if let Some(tx) = self.reclaims.remove(&order) {
-            drop(tx.send(plan));
+        let Some((machine, dry_run, tx)) = self.reclaims.remove(&order) else {
+            return;
+        };
+        if !dry_run && !plan.is_empty() {
+            self.open.insert(
+                order,
+                (machine, plan.iter().map(|e| e.id.clone()).collect()),
+            );
         }
+        drop(tx.send(plan));
     }
 
     /// The register collecting its writes, for its owner to run on the job store's connection ([`DiskRegister::take_rows`]).
@@ -292,6 +369,10 @@ impl DiskRegister {
     /// ([`ItemRow`] each).
     pub fn report(&mut self, machine: &str, f: &DiskReport, now: u64) {
         let m = self.machines.entry(machine.to_string()).or_default();
+        // a report older than the last one kept came late: it never overwrites the newer view (round 0: no number)
+        if f.round != 0 && m.report.as_ref().is_some_and(|last| f.round < last.round) {
+            return;
+        }
         for i in &f.changed {
             let mut i = i.clone();
             i.machine = machine.to_string();
@@ -457,41 +538,6 @@ impl DiskRegister {
         pins
     }
 
-    /// The user's `runner reclaim`: everything on MACHINE past its age and not pinned or in use, as an order (none:
-    /// nothing to reclaim). DRY_RUN plans it only.
-    pub fn reclaim(&mut self, machine: &str, dry_run: bool, now: u64) -> Option<(u64, Vec<Evict>)> {
-        let m = self.machines.get(machine)?;
-        let r = DiskRules::standard();
-        let plan: Vec<Evict> = m
-            .items
-            .values()
-            .filter(|i| {
-                i.kind != ItemKind::Unknown
-                    && state_of(i, now, &m.pins.active, &m.pins.pinned, &r) == ItemState::Evictable
-            })
-            .map(|i| Evict {
-                id: i.id.clone(),
-                why: Why::Ordered("reclaim".into()),
-            })
-            .collect();
-        if plan.is_empty() {
-            return None;
-        }
-        if dry_run {
-            return Some((0, plan));
-        }
-        let n = self.next_order;
-        self.next_order += 1;
-        self.open.insert(
-            n,
-            (
-                machine.to_string(),
-                plan.iter().map(|e| e.id.clone()).collect(),
-            ),
-        );
-        Some((n, plan))
-    }
-
     /// MACHINE's answer DONE: every eviction, carried out or refused, recorded with its reason in `disk_evictions`;
     /// the items removed leave the register.
     pub fn evicted(&mut self, machine: &str, order: Option<u64>, done: &[Evicted]) {
@@ -619,19 +665,27 @@ impl DiskRegister {
         b: &saman::Blocking,
         df: Df,
         policy: &forseti::disk::policy::DiskPolicy,
-        _active: &BTreeSet<String>,
+        active: &BTreeSet<String>,
         now: u64,
     ) -> Vec<Evicted> {
         let mut owned: Vec<(DiskItem, usize)> = Vec::new();
+        let mut pins = forseti::disk::plan::PlanPins {
+            active: active.clone(),
+            ..Default::default()
+        };
         for (n, s) in self.sources.iter().enumerate() {
             match s.items(b, now) {
                 Ok(items) => owned.extend(items.into_iter().map(|i| (i, n))),
                 Err(e) => tracing::warn!("runners: the disk source {}: {e}", s.name()),
             }
+            pins.active.extend(s.active(b));
         }
-        // the engine's plan over the sources' items, under POLICY
+        // every item of every source is the hub machine's: listed and sized, whoever removes it
+        self.report_hub(&owned, df, now);
+        // the engine's plan over the items that go through their source (the others only report)
         let entries: Vec<forseti::disk::value::Entry> = owned
             .iter()
+            .filter(|(_, n)| !self.sources[*n].reports_only())
             .map(|(i, _)| forseti::disk::value::Entry {
                 item: i.clone(),
                 cost_s: None,
@@ -647,13 +701,7 @@ impl DiskRegister {
             idle: true,
             now,
         };
-        let plan = forseti::disk::plan::plan(
-            &pass,
-            &entries,
-            &Default::default(),
-            policy,
-            &Default::default(),
-        );
+        let plan = forseti::disk::plan::plan(&pass, &entries, &pins, policy, &Default::default());
         let mut done = Vec::new();
         for e in plan {
             let Some((item, n)) = owned.iter().find(|(i, _)| i.id == e.id) else {
@@ -682,6 +730,28 @@ impl DiskRegister {
             self.evicted(HUB_MACHINE, None, &done);
         }
         done
+    }
+
+    /// The hub's own items ITEMS and its disk DF as the hub machine's report at NOW (round 0: the hub is the one
+    /// writer of it, a report is never dropped as late).
+    fn report_hub(&mut self, items: &[(DiskItem, usize)], df: Df, now: u64) {
+        let gone: Vec<String> = self
+            .machines
+            .get(HUB_MACHINE)
+            .into_iter()
+            .flat_map(|m| m.items.keys())
+            .filter(|id| !items.iter().any(|(i, _)| i.id == **id))
+            .cloned()
+            .collect();
+        let report = DiskReport {
+            free: df.avail,
+            total: df.total,
+            ours: items.iter().map(|(i, _)| i.bytes).sum(),
+            changed: items.iter().map(|(i, _)| i.clone()).collect(),
+            gone,
+            ..Default::default()
+        };
+        self.report(HUB_MACHINE, &report, now);
     }
 
     /// MACHINE's disk (every machine with none named) as `runners/disk` shows it, at NOW.
@@ -750,6 +820,7 @@ pub fn state_word(s: ItemState) -> &'static str {
 mod tests {
     use super::*;
     use forseti::JobTrust;
+    use forseti::disk::Why;
     use std::sync::Mutex;
 
     const NOW: u64 = 10_000_000;
@@ -817,6 +888,17 @@ mod tests {
             reg.machine("r1").unwrap().report.as_ref().map(|r| r.free),
             Some(450 * GB)
         );
+    }
+
+    /// One removal of the runner's plan: ID, ordered.
+    fn ordered(id: &str) -> forseti::disk::plan::Evict {
+        forseti::disk::plan::Evict {
+            id: id.into(),
+            step: 0,
+            why: forseti::disk::plan::Why::Ordered("reclaim".into()),
+            score: None,
+            rule: "reclaim".into(),
+        }
     }
 
     /// A report of MACHINE's item ID of KIND with its STATE, the runner's own words.
@@ -977,7 +1059,9 @@ mod tests {
             let old = item("build:old", ItemKind::BuildDir, 3 * DAY);
             reg.report("desk", &report(500, vec![old], vec![]), NOW);
             assert!(reg.open_orders().is_empty());
-            let (n, _) = reg.reclaim("desk", false, NOW).unwrap();
+            let (n, _rx) = reg.ask_reclaim("desk", false);
+            assert!(reg.open_orders().is_empty(), "asked, not yet planned");
+            reg.reclaimed(n, vec![ordered("build:old")]);
             assert_eq!(
                 reg.open_orders(),
                 vec![(format!("order:{n}"), "build:old".to_string())]
@@ -1122,12 +1206,10 @@ mod tests {
             p.pinned,
             ["artifacts/a".to_string(), "cache:c".to_string()].into()
         );
-        // with these pins nothing past its age is free to go but what no one holds
-        assert!(reg.reclaim("desk", true, NOW).is_none());
+        // a pin the user takes back leaves the pins the runner plans with
         reg.user_pin("desk", "cache:c", false).unwrap();
-        let (_, plan) = reg.reclaim("desk", true, NOW).unwrap();
-        assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].id, "cache:c");
+        let p = reg.pins_for("desk", &needed, &running);
+        assert_eq!(p.pinned, ["artifacts/a".to_string()].into());
         assert!(reg.user_pin("desk", "nope", true).is_err());
         assert!(reg.user_pin("elsewhere", "cache:c", true).is_err());
     }
@@ -1359,7 +1441,8 @@ mod tests {
                 ),
                 NOW,
             );
-            let (n, _) = reg.reclaim("desk", false, NOW).unwrap();
+            let (n, _rx) = reg.ask_reclaim("desk", false);
+            reg.reclaimed(n, vec![ordered("build:a"), ordered("slot:b")]);
             let done = [
                 Evicted {
                     id: "build:a".into(),
