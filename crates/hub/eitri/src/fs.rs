@@ -290,6 +290,244 @@ pub fn append(_b: &Blocking, path: impl AsRef<Path>, create: bool) -> io::Result
     crate::write::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)
 }
 
+/// A folder's entries, read whole under the token: going through them costs no further disk step. An entry that could
+/// not be read is an `Err` item, as with `std::fs::read_dir`.
+pub type Entries = std::vec::IntoIter<io::Result<std::fs::DirEntry>>;
+
+// The calls below are `std::fs`'s own, one for one, each with the token: the standard bans the `std::fs` function (a
+// clippy `disallowed-methods` path in every crate but this one), so a call that waits on the disk names the thread that
+// may wait. They keep `std`'s meaning (a stat and a canonicalize follow a link, a remove never does); the calls above
+// are the ones that follow no link.
+
+/// A folder made at PATH (its parent must exist).
+pub fn create_dir(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::create_dir(path)
+}
+
+/// [`create_dir`] for an async caller.
+pub async fn create_dir_async(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-create-dir", move |b| create_dir(b, path)).await
+}
+
+/// A folder made at PATH, and its missing parents; one that exists is no error.
+pub fn create_dir_all(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::create_dir_all(path)
+}
+
+/// [`create_dir_all`] for an async caller.
+pub async fn create_dir_all_async(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-create-dir-all", move |b| create_dir_all(b, path)).await
+}
+
+/// The file or link at PATH removed (a link itself, never what it names).
+pub fn remove_file(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::remove_file(path)
+}
+
+/// [`remove_file`] for an async caller.
+pub async fn remove_file_async(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-remove-file", move |b| remove_file(b, path)).await
+}
+
+/// The empty folder at PATH removed.
+pub fn remove_dir(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::remove_dir(path)
+}
+
+/// [`remove_dir`] for an async caller.
+pub async fn remove_dir_async(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-remove-dir", move |b| remove_dir(b, path)).await
+}
+
+/// The folder at PATH and all it holds removed (`std`'s own walk; [`crate::remove_tree`] is the one that follows no link
+/// on the way down).
+pub fn remove_dir_all(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::remove_dir_all(path)
+}
+
+/// [`remove_dir_all`] for an async caller.
+pub async fn remove_dir_all_async(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-remove-dir-all", move |b| remove_dir_all(b, path)).await
+}
+
+/// The status of PATH, a link followed.
+pub fn metadata(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<std::fs::Metadata> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::metadata(path)
+}
+
+/// [`metadata`] for an async caller.
+pub async fn metadata_async(path: impl AsRef<Path>) -> io::Result<std::fs::Metadata> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-metadata", move |b| metadata(b, path)).await
+}
+
+/// The status of PATH itself: a link is not followed.
+pub fn symlink_metadata(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<std::fs::Metadata> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::symlink_metadata(path)
+}
+
+/// [`symlink_metadata`] for an async caller.
+pub async fn symlink_metadata_async(path: impl AsRef<Path>) -> io::Result<std::fs::Metadata> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-symlink-metadata", move |b| symlink_metadata(b, path)).await
+}
+
+/// Whether PATH exists, a link followed (`Err` when that cannot be told, as with a folder that may not be searched).
+pub fn exists(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<bool> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::exists(path)
+}
+
+/// [`exists`] for an async caller.
+pub async fn exists_async(path: impl AsRef<Path>) -> io::Result<bool> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-exists", move |b| exists(b, path)).await
+}
+
+/// The entries of the folder at PATH, all read now ([`Entries`]).
+pub fn read_dir(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<Entries> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    Ok(std::fs::read_dir(path)?.collect::<Vec<_>>().into_iter())
+}
+
+/// [`read_dir`] for an async caller.
+pub async fn read_dir_async(path: impl AsRef<Path>) -> io::Result<Entries> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-read-dir", move |b| read_dir(b, path)).await
+}
+
+/// Where the link at PATH points.
+pub fn read_link(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::read_link(path)
+}
+
+/// [`read_link`] for an async caller.
+pub async fn read_link_async(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-read-link", move |b| read_link(b, path)).await
+}
+
+/// PATH made absolute with every link in it resolved.
+pub fn canonicalize(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::canonicalize(path)
+}
+
+/// [`canonicalize`] for an async caller.
+pub async fn canonicalize_async(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-canonicalize", move |b| canonicalize(b, path)).await
+}
+
+/// The mode and owner bits of PATH set to PERMISSIONS, a link followed.
+pub fn set_permissions(
+    _b: &Blocking,
+    path: impl AsRef<Path>,
+    permissions: std::fs::Permissions,
+) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::set_permissions(path, permissions)
+}
+
+/// [`set_permissions`] for an async caller.
+pub async fn set_permissions_async(
+    path: impl AsRef<Path>,
+    permissions: std::fs::Permissions,
+) -> io::Result<()> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-set-permissions", move |b| {
+        set_permissions(b, path, permissions)
+    })
+    .await
+}
+
+/// The bytes of FROM copied over TO (made when absent), with the mode; how many bytes. Not atomic: a reader of TO may see
+/// half. For a file a reader must never see half, [`write`] it.
+pub fn copy(_b: &Blocking, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(to.as_ref());
+    std::fs::copy(from, to)
+}
+
+/// [`copy`] for an async caller.
+pub async fn copy_async(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
+    let (from, to) = (from.as_ref().to_path_buf(), to.as_ref().to_path_buf());
+    on_fs("eitri-copy", move |b| copy(b, from, to)).await
+}
+
+/// LINK made a second name of the file ORIGINAL.
+pub fn hard_link(
+    _b: &Blocking,
+    original: impl AsRef<Path>,
+    link: impl AsRef<Path>,
+) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(link.as_ref());
+    std::fs::hard_link(original, link)
+}
+
+/// [`hard_link`] for an async caller.
+pub async fn hard_link_async(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+    let (original, link) = (original.as_ref().to_path_buf(), link.as_ref().to_path_buf());
+    on_fs("eitri-hard-link", move |b| hard_link(b, original, link)).await
+}
+
+/// LINK made a symbolic link that holds the bytes ORIGINAL (never resolved).
+pub fn symlink(
+    _b: &Blocking,
+    original: impl AsRef<Path>,
+    link: impl AsRef<Path>,
+) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(link.as_ref());
+    std::os::unix::fs::symlink(original, link)
+}
+
+/// [`symlink`] for an async caller.
+pub async fn symlink_async(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
+    let (original, link) = (original.as_ref().to_path_buf(), link.as_ref().to_path_buf());
+    on_fs("eitri-symlink", move |b| symlink(b, original, link)).await
+}
+
+/// The file at PATH opened for reading, a link followed. Its reads are the caller's: a long read goes on a thread that
+/// may wait.
+pub fn open(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<std::fs::File> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    std::fs::File::open(path)
+}
+
+/// [`open`] for an async caller.
+pub async fn open_async(path: impl AsRef<Path>) -> io::Result<std::fs::File> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-open", move |b| open(b, path)).await
+}
+
 /// A slow disk for a test: while a [`disk::slow`] gate holds a path, every call of this module on it waits, so a test can
 /// prove that nothing the hub needs runs on the thread that waits (no FIFO standing in for the disk: the files stay plain).
 #[cfg(any(test, feature = "test-support"))]

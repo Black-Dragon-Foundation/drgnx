@@ -889,3 +889,34 @@ fn comments_next_to_an_edit_stay() {
     run(&[&Rename], dir.path(), &[]).unwrap();
     assert_eq!(lib_of(dir.path()), expected("comments"));
 }
+
+/// The `paths` rule alone: a banned `std` call becomes the owner's function (a path call, a call through an imported
+/// module or type, a method call with its receiver first, `&` only where the form borrows), the imports the rename
+/// leaves unused go (a group's leaves, then the whole `use`), and a banned function that is not called is reported.
+#[test]
+fn a_banned_call_becomes_the_owners_function_and_the_import_it_leaves_goes() {
+    let dir = copy_case("paths/rename");
+    let report = run(&[&super::rules::paths()], dir.path(), &[]).unwrap();
+    let lib = lib_of(dir.path());
+    assert_eq!(squash(&lib), squash(&expected("paths/rename")), "{lib}");
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert!(report.left[0].3.contains("std::fs::metadata"), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+/// The `paths` rule with `blocking`: the renamed call lacks the token, so the token goes up the call graph to a root
+/// (a function, a test), and the borrow of a receiver that is a reference already goes once the call compiles.
+#[test]
+fn a_renamed_call_takes_the_token_up_the_call_graph() {
+    let dir = copy_case("paths/with_token");
+    let report = run(
+        &[&super::rules::paths(), &super::rules::blocking()],
+        dir.path(),
+        &[],
+    )
+    .unwrap();
+    let lib = lib_of(dir.path());
+    assert_eq!(squash(&lib), squash(&expected("paths/with_token")), "{lib}");
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}

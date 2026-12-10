@@ -11,6 +11,8 @@
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
 //! - [`Blocking`] and [`entry`]: the token that a call which blocks its thread takes (the helpers of `eitri`, `draugr`
 //!   and `stofn`); an async caller awaits the helper's async form instead.
+//! - [`join`], [`recv`] and [`recv_timeout`]: the waits of `std` for a thread's end and a channel's message, with the
+//!   token (the methods themselves are banned outside saman).
 //! - [`apart`]: the one way a token step runs async work: on a thread and a runtime of its own, so under any caller
 //!   (never a `block_on` in a function that takes the token; `no-runtime-under-token` refuses it).
 //! - Every starter ([`spawn_thread`], [`spawn_blocking`] and the classes, [`spawn`], [`Executor::spawn`],
@@ -29,6 +31,7 @@
 //! `std::sync::Mutex` directly.
 
 pub mod beat;
+mod block;
 pub mod blocking;
 pub mod owner;
 pub mod stall;
@@ -40,6 +43,7 @@ mod carry_tests;
 pub mod tree;
 pub mod wait;
 
+pub use block::{join, recv, recv_timeout};
 pub use token::{Blocking, entry};
 
 use std::collections::BTreeMap;
