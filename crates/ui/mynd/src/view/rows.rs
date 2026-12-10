@@ -20,8 +20,14 @@ use vefr::Buffer;
 use super::deco::Range;
 use super::{Deco, Drawn, Pane, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
-use crate::items::Emit;
+use crate::items::{Emit, Placed};
 use crate::layout::LpRect;
+
+/// The other writers' tag anchors, and each anchor's name and colour by its sprite key.
+struct TagSet<'a> {
+    anchors: &'a [decor::Anchor],
+    tag_of: &'a HashMap<u64, (String, Token)>,
+}
 
 /// What the frame read for a view block before the walk: its focus, its caret's blink phase, and its decorations.
 #[derive(Default)]
@@ -91,7 +97,7 @@ impl Emit<'_> {
             }
         };
         let drawn = match src {
-            Source::View(v) => self.view_rows(b2, name, v.key(), r, clip, vin, float)?,
+            Source::View(v) => self.view_rows(b2, name, v.key(), Placed { r, clip }, vin, float)?,
             Source::Excerpts(x) => self.excerpt_rows(b2, name, x.key(), r, clip)?,
         };
         self.text.drawn.insert(b, drawn);
@@ -160,8 +166,7 @@ impl Emit<'_> {
         b: &saman::Blocking,
         name: BlockName,
         pane: tafl::Key,
-        r: Rect,
-        clip: Rect,
+        Placed { r, clip }: Placed,
         vin: &ViewIn,
         float: usize,
     ) -> villa::Result<Drawn> {
@@ -367,7 +372,11 @@ impl Emit<'_> {
         for p in overlay {
             self.push_float(float, p);
         }
-        self.tags(b, name, r, &anchors, &tag_of, float, &mut drawn)?;
+        let tags = TagSet {
+            anchors: &anchors,
+            tag_of: &tag_of,
+        };
+        self.tags(b, name, r, tags, float, &mut drawn)?;
         Ok(drawn)
     }
 
@@ -378,8 +387,7 @@ impl Emit<'_> {
         b: &saman::Blocking,
         name: BlockName,
         r: Rect,
-        anchors: &[decor::Anchor],
-        tag_of: &HashMap<u64, (String, Token)>,
+        TagSet { anchors, tag_of }: TagSet<'_>,
         float: usize,
         drawn: &mut Drawn,
     ) -> villa::Result<()> {

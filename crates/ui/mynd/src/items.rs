@@ -47,6 +47,13 @@ pub(crate) struct Emit<'a> {
 /// A floating layer's block, its items and its origin in the window (device px).
 pub(crate) type Float = (BlockId, Vec<Prim>, (i32, i32));
 
+/// A rectangle R (device px) and the CLIP it is drawn inside.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub r: Rect,
+    pub clip: Rect,
+}
+
 impl Emit<'_> {
     /// Item P into the layer the walk is in, in that layer's coordinates.
     fn push(&mut self, p: Prim) {
@@ -231,7 +238,7 @@ impl Emit<'_> {
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
                 let style = (role, n.mods.colour.unwrap_or(colour));
-                self.text(b2, name.item(0), style, text, r, clip, 0)?;
+                self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
             }
             Kind::Icon(_) => self.icon(
                 name.item(0),
@@ -257,8 +264,7 @@ impl Emit<'_> {
                             name.item(1),
                             (TextRole::Ui, Token::Fg),
                             text,
-                            r,
-                            clip,
+                            Placed { r, clip },
                             pad,
                         )?;
                     }
@@ -276,15 +282,14 @@ impl Emit<'_> {
                 match n.mods.hint.as_deref() {
                     Some(hint) if text.is_empty() => {
                         let muted = (TextRole::Ui, Token::Muted);
-                        self.text(b2, name.item(1), muted, hint, r, clip, pad)?;
+                        self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
                     }
                     _ => self.text(
                         b2,
                         name.item(1),
                         (TextRole::Ui, Token::Fg),
                         text,
-                        r,
-                        clip,
+                        Placed { r, clip },
                         pad,
                     )?,
                 }
@@ -358,7 +363,14 @@ impl Emit<'_> {
                 let h = self.fonts.metrics(b, TextRole::Ui, s).line_height.0;
                 let (x, y) = (x.round() as i32, y.round() as i32);
                 let tr = Rect::new(Px(x), Px(y), Px((r.x + r.w - x).max(0)), Px(h));
-                return self.text_prim(b, id, (TextRole::Ui, token), &text, tr, clip, 0);
+                return self.text_prim(
+                    b,
+                    id,
+                    (TextRole::Ui, token),
+                    &text,
+                    Placed { r: tr, clip },
+                    0,
+                );
             }
             Geom::Path(p) => Prim::Path {
                 id,
@@ -408,11 +420,10 @@ impl Emit<'_> {
         id: u64,
         style: (TextRole, Token),
         text: &str,
-        r: Rect,
-        clip: Rect,
+        at: Placed,
         inset: i32,
     ) -> villa::Result<()> {
-        if let Some(p) = self.text_prim(b, id, style, text, r, clip, inset)? {
+        if let Some(p) = self.text_prim(b, id, style, text, at, inset)? {
             self.push(p);
         }
         Ok(())
@@ -425,8 +436,7 @@ impl Emit<'_> {
         id: u64,
         (role, colour): (TextRole, Token),
         text: &str,
-        r: Rect,
-        clip: Rect,
+        Placed { r, clip }: Placed,
         inset: i32,
     ) -> villa::Result<Option<Prim>> {
         if text.is_empty() {
