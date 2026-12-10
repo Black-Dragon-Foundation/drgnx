@@ -1561,11 +1561,17 @@ impl Queue {
     /// gives it its token: a test may call this inside its own `block_on`, as it calls the hand-fed methods.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(cfg: QueueCfg) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-        let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
-            .and_then(|t| {
-                t.join()
-                    .map_err(|_| villa::Error::internal("the queue's open panicked"))
-            });
+        // the open thread reads the clock its caller reads (a test's virtual one): the owner, writer and file threads it
+        // starts inherit it from their maker
+        let clock = saman::owner::inherit_clock();
+        let opened = saman::spawn_thread("runners-queue-for-test", move |b| {
+            clock();
+            Queue::open(b, cfg)
+        })
+        .and_then(|t| {
+            t.join()
+                .map_err(|_| villa::Error::internal("the queue's open panicked"))
+        });
         match opened {
             Ok(Ok((owner, rx))) => (TestQueue::of(owner), rx),
             Ok(Err(e)) | Err(e) => panic!("runners: the queue did not open: {}", e.message()),
