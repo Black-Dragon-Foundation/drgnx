@@ -85,6 +85,11 @@ no epoch moves. A worktree's snapshot is read from its rows and kept by its epoc
 `hrafn::maintain` folds when due and runs the merge a step at a time; the owner calls it after a pass and after saves,
 never inside a pass's last batch.
 
+**A store under pressure and the answer.** Tier 1 never pauses for the pressure of its disk: an answer is exact or says
+that it lags. When the code store's reading is `saturated` (fresh) and tier 1 is behind (files owed, or a git or base
+pass that waits), the answer's lag carries `store-busy` (`LagWhy::StoreBusy`) with the owed files. The pressure of each
+store file also goes out on the change bus as `store-pressure/<folder>/<file>`; see [bus.md](bus.md).
+
 ## The read pool and one version per query
 
 A planned read (`CodeStore::snapshot_planned`) runs on a read-only connection of a small pool (`reads.rs`,
