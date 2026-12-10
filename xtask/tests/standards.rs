@@ -408,6 +408,32 @@ fn generated_clippy_config_is_checked() {
     .unwrap();
 }
 
+/// The guard types of `[concurrency.await_holding]` are in the generated clippy.toml of every crate (the owner's too: no
+/// crate is excepted) and of the root.
+#[test]
+fn await_holding_types_are_in_every_generated_clippy_config() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        for f in [
+            "clippy.toml",
+            "crates/owner/clippy.toml",
+            "crates/bad/clippy.toml",
+        ] {
+            let text = get(b, ws.path().join(f)).unwrap();
+            let list = text
+                .split("await-holding-invalid-types")
+                .nth(1)
+                .unwrap_or_default();
+            assert!(
+                list.contains("path = \"tokio::sync::MutexGuard\""),
+                "{f}: {text}"
+            );
+            assert!(list.contains("path = \"owner::Held\""), "{f}: {text}");
+        }
+    })
+    .unwrap();
+}
+
 /// A crate that depends on libfuzzer-sys has `std::fs::File::create` out of its generated clippy.toml, because the
 /// macro of that crate expands to it and clippy cannot tell the expansion from our code; no other path, and no other
 /// crate, loses anything. The scanner still bans our own `File::create` inside `fuzz_target!`.

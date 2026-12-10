@@ -171,6 +171,10 @@ restart = "read from the graph"
 
 [raw_graph]
 writers = ["crates/hub/stately/src/graph.rs", "crates/hub/stately/src/graph_other.rs"]
+
+[concurrency.await_holding]
+types = ["tokio::sync::MutexGuard", "owner::Held"]
+
 [[layer]]
 crate = "app"
 may_not_depend = ["glitnir"]

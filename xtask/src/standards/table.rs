@@ -70,11 +70,14 @@ pub struct Table {
     pub concurrency: Concurrency,
 }
 
+/// `[concurrency]`: the concurrency standard's tables.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Concurrency {
     #[serde(default)]
     pub opens: Opens,
+    #[serde(default)]
+    pub await_holding: AwaitHolding,
 }
 
 /// The calls that open a resource (`no-lazy-open`): APIs, never call sites.
@@ -84,6 +87,15 @@ pub struct Opens {
     /// Paths as a call is written (`urdr::open_store`); the last segment may end in `*` (`eitri::open_*`).
     #[serde(default)]
     pub apis: Vec<String>,
+}
+
+/// `[concurrency.await_holding]`: the guard types clippy's `await_holding_invalid_type` refuses across an `.await`, in
+/// every generated clippy.toml (the owner's too).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AwaitHolding {
+    #[serde(default)]
+    pub types: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
