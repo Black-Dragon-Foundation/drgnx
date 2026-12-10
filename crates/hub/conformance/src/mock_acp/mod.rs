@@ -27,6 +27,7 @@
 //! | `ask:announced JSON` | as `ask:tool`, after a pending `tool_call` of that shape (the request keeps its `kind`: Claude, Gemini) |
 //! | `ask:folded JSON` | as `ask:tool`, after a pending `tool_call` of that shape, and the request itself has no `kind` (Kimi Code, DeepSeek Harness) |
 //! | `call:TOOL JSON` | calls the hub's MCP tool TOOL through the first stdio server of `mcpServers`; says `call: TEXT` (`record_decision` and `note_add` also show as a tool call named `mcp__drgnx__TOOL`, as the agents show them, so the hub can stamp the step) |
+//! | `callbg:TOOL JSON` | as `call:`, but the agent does not wait for the answer (a thread of the mock waits for it); says `call: started, not waited for`. The word of an agent that goes on while the hub holds its tool call (a `job_start` the hub answers late) |
 //! | `decide TEXT` | `call:record_decision {"text": TEXT}` |
 //! | `commit MSG` | `git add -A && git commit -m MSG` in the cwd |
 //! | `sleep-loop` | asks permission (execute) to run `sleep 30; pgrep -f ratatoskr-mock-sleep-loop`, runs it when allowed |
@@ -1465,6 +1466,15 @@ impl Agent {
                     if rest.is_empty() { "" } else { ": " }
                 ));
                 std::process::exit(3);
+            }
+            _ if head.starts_with("callbg:") => {
+                let tool = head[7..].to_owned();
+                let args = if rest.is_empty() { "{}" } else { rest }.to_owned();
+                let spec = self.sessions[sid].mcp.first().cloned();
+                crate::go(move || {
+                    mcp_call(spec.as_ref(), &tool, &args);
+                });
+                self.say(sid, turn, "call: started, not waited for");
             }
             _ if head.starts_with("call:") => {
                 let tool = &head[5..];
