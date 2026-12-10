@@ -171,10 +171,15 @@ impl Beat {
     pub fn now(&self) -> BeatNow {
         let label = self.label.load(Ordering::Relaxed);
         let mut state = State::of(self.state.load(Ordering::Relaxed));
-        // a canary of the runtime that is late while the hub's own work holds the runtime is slow, not stalled
+        let age =
+            Duration::from_millis(now_ms().saturating_sub(self.since_ms.load(Ordering::Relaxed)));
+        // a canary of the runtime that is late while the hub's own work holds the runtime is slow, not stalled; so is one
+        // that is late while every worker held past the budget waits for the disk (the disk's hold, read now from the
+        // kernel: only a late canary asks, and no thread reads a disk for it)
         if state == State::Busy
             && self.runtime_bound.load(Ordering::Relaxed)
-            && crate::stall::own_now(stund::real::instant()).is_some()
+            && (crate::stall::own_now(stund::real::instant()).is_some()
+                || (age > self.budget && crate::stall::disk_held(self.budget).is_some()))
         {
             state = State::Slow;
         }
@@ -183,9 +188,7 @@ impl Beat {
             state,
             label: self.labels.get(label).copied().unwrap_or(""),
             progress: self.progress.load(Ordering::Relaxed),
-            age: Duration::from_millis(
-                now_ms().saturating_sub(self.since_ms.load(Ordering::Relaxed)),
-            ),
+            age,
             budget: self.budget,
             critical: self.critical.load(Ordering::Relaxed),
         }

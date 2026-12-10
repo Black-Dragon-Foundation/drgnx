@@ -9,6 +9,13 @@
 //! long that task has been in its poll, and the thread's kernel state (`/proc/self/task/TID`: state, wait channel,
 //! syscall), so a stall is named by the code that held the worker.
 //!
+//! A worker held in a wait for the disk is the disk's load, not a defect of the code that polls: when every worker held
+//! past the threshold is in uninterruptible sleep in a filesystem, page or block wait (`saman::stall::is_disk_wait`:
+//! `D` and a known wait channel) and none has waited [`saman::stall::DISK_BOUND`] (5 s), the line says `held by the disk`,
+//! the hold is counted (`saman::stall::disk_episodes`), and the canaries' beats read `Slow`, so the control plane holds no
+//! ping and the stall file has no `stalled:` line. Past the bound, or with one worker held by anything else, it is a stall
+//! as before. The sync call that waits is still the owner's to fix (the line names its task).
+//!
 //! On by default at [`DEFAULT_MS`]; `DRGNX_RATATOSKR_STALL_MS` sets the threshold in ms (at least two canary periods),
 //! which is each canary's budget too.  Off on the virtual clock, whose advances judge waits themselves (tests of it use
 //! `saman::stall::holders`, which does not read a clock).
@@ -226,6 +233,8 @@ fn start_to(
         let mut late_looks = 0u32;
         // whether the hub's own work has been named for the lateness now being seen
         let mut excused = false;
+        // whether the disk's hold has been named for the wait now being seen
+        let mut disk_named = false;
         loop {
             stund::real::sleep_blocking(TICK);
             if stop.load(Ordering::Relaxed) {
@@ -256,8 +265,26 @@ fn start_to(
                     );
                 }
                 verdict = None;
+            } else if let (Some(line), Some(waits)) = (&verdict, saman::stall::disk_held(threshold))
+            {
+                // every worker held past the threshold waits for the disk (a load of it, not the hub's code): the disk is
+                // named once, counted, and no stall, for as long as no wait has lasted `DISK_BOUND`; past it the stall is
+                // judged again. The control plane reads the same fact in the canaries' beats (`Slow`).
+                if !disk_named {
+                    disk_named = true;
+                    saman::stall::note_disk_episode();
+                    let line = format!("held by the disk: {line}");
+                    tracing::warn!(
+                        waits = waits.len() as u64,
+                        held = line,
+                        "workers wait for the disk"
+                    );
+                    tell(b, line);
+                }
+                verdict = None;
             } else if verdict.is_none() {
                 excused = false;
+                disk_named = false;
             }
             late_looks = if verdict.is_some() { late_looks + 1 } else { 0 };
             match (stalled, verdict) {

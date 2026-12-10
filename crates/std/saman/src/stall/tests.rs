@@ -84,6 +84,83 @@ fn the_guard_reads_in_the_book_of_the_process_and_a_panic_ends_it() {
     assert!(own_counts().contains(&("test:panic", 1)));
 }
 
+const D: &str = "D (disk sleep)";
+
+#[test]
+fn a_thread_in_uninterruptible_sleep_in_a_disk_wait_waits_for_the_disk() {
+    // the waits named by the stall reports of the gates, and the page and block waits beside them
+    for wchan in [
+        "wait_current_trans",
+        "handle_reserve_ticket",
+        "read_extent_buffer_pages",
+        "folio_wait_bit_common",
+        "wait_on_page_bit_common",
+        "io_schedule",
+        "btrfs_start_ordered_extent",
+        "jbd2_log_wait_commit",
+    ] {
+        assert!(is_disk_wait(D, wchan), "{wchan}");
+    }
+    // not uninterruptible, or a wait that is not the disk's: the hub's own wait, or none known
+    assert!(!is_disk_wait("S (sleeping)", "wait_current_trans"));
+    assert!(!is_disk_wait("R (running)", ""));
+    assert!(!is_disk_wait(D, "futex_wait_queue"));
+    assert!(!is_disk_wait(D, "0"));
+    assert!(!is_disk_wait(D, ""));
+}
+
+fn held(ms: u128) -> (String, i64, String, u128) {
+    ("saman-worker".into(), 7, "conn".into(), ms)
+}
+
+fn kernel(state: &'static str, wchan: &'static str) -> impl Fn(i64) -> Option<(String, String)> {
+    move |_| Some((state.to_owned(), wchan.to_owned()))
+}
+
+#[test]
+fn held_workers_that_all_wait_for_the_disk_read_as_the_disks_hold() {
+    let got = disk_held_with(&[held(338)], kernel(D, "folio_wait_bit_common")).expect("the disk's");
+    assert_eq!(
+        got,
+        vec![DiskWait {
+            thread: "saman-worker".into(),
+            task: "conn".into(),
+            wait: "folio_wait_bit_common".into(),
+            ms: 338
+        }]
+    );
+}
+
+#[test]
+fn one_worker_held_by_anything_else_leaves_the_stall_a_stall() {
+    let by_tid = |tid: i64| {
+        Some(if tid == 7 {
+            (D.to_owned(), "wait_current_trans".to_owned())
+        } else {
+            ("S (sleeping)".to_owned(), "futex_wait_queue".to_owned())
+        })
+    };
+    let mut other = held(400);
+    other.1 = 8;
+    assert_eq!(disk_held_with(&[held(338), other], by_tid), None);
+}
+
+#[test]
+fn a_wait_of_the_bound_is_a_stall_and_none_held_is_no_hold() {
+    let bound = DISK_BOUND.as_millis();
+    assert!(disk_held_with(&[held(bound - 1)], kernel(D, "io_schedule")).is_some());
+    assert_eq!(
+        disk_held_with(&[held(bound)], kernel(D, "io_schedule")),
+        None
+    );
+    assert_eq!(disk_held_with(&[], kernel(D, "io_schedule")), None);
+}
+
+#[test]
+fn a_kernel_that_cannot_be_read_excuses_nothing() {
+    assert_eq!(disk_held_with(&[held(338)], |_| None), None);
+}
+
 /// The state rule's property: over any sequence of enters, leaves and time steps, the book reads a hold exactly when one
 /// was entered, not left, and is under its bound; and when every hold has left, nothing is read.
 #[test]

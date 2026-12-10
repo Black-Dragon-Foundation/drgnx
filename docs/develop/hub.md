@@ -334,6 +334,18 @@ re-polls every task, so it makes the canaries late. Three rules keep the diagnos
   of `stalled:`. The line is never hidden.
 - The hold ends by itself at its bound. A hold past the bound reads as a stall again: the excuse never extends itself.
 
+**A worker held by the disk is the disk's load, and it is never silent.** On a loaded disk a worker can sit in one syscall
+(an `unlink`, a page fault of the hub's own pages) for a few hundred ms. When every worker held past the threshold is in
+uninterruptible sleep (`D`) in a filesystem, page or block wait channel (`saman::stall::is_disk_wait`: btrfs's
+`wait_current_trans`, `handle_reserve_ticket`, `read_extent_buffer_pages`, `folio_wait_*`, `io_schedule`, the `btrfs_`,
+`ext4_`, `xfs_`, `jbd2_` and `blk_` families) and none has waited `saman::stall::DISK_BOUND` (5 s):
+- the stall thread writes `held by the disk: ...` (the worker, the task, the wait channel, the time) once per wait, counts
+  it (`saman::stall::disk_episodes`) and writes no `stalled:` line;
+- the canaries' beats read `slow` (`Beat::now`, from the kernel at read time), so the control watch makes no dump, no held
+  ping and no hang count.
+A wait past the bound, or one worker held by anything else (a lock, a computation, an unknown wait), is a stall as before.
+The sync call that waits is still a defect of its owner: the line names the task.
+
 No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
 keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
 
