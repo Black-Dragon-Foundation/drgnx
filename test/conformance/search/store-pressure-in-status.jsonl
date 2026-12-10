@@ -1,0 +1,8 @@
+{"scenario": "search/store-pressure-in-status", "requires": ["v1"], "doc": "Each store thread judges its own disk (its commits, the age and depth of its background requests, its WAL) and says it as a typed state: `normal`, `elevated` or `saturated`, with the reason in words and the seconds since it last measured (an idle store keeps its last reading, so the age says how fresh it is). search/status lists the root's stores (its code store and the vector caches opened) under `stores`. A store that has not measured yet has no `seen_ago_s`; one that is `normal` has no `why`."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": "$any"}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"stores": [{"store": "$string", "state": "$string"}]}}, "within_ms": 20000}

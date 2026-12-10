@@ -2151,6 +2151,7 @@ impl Hub {
                 .collect(),
             worker: worker_status(builtin.as_deref()),
             tier2: tier2_name(&st.tier2).to_string(),
+            stores: p.store_pressures().await,
             state: (&p.state()).into(),
             embedded: st.embedded,
             trees,
@@ -2446,6 +2447,7 @@ fn tier2_name(t: &Tier2) -> &'static str {
         Tier2::Waiting(Wait::Battery) => "battery",
         Tier2::Waiting(Wait::Load) => "load",
         Tier2::Waiting(Wait::DiskFloor) => "disk-floor",
+        Tier2::Waiting(Wait::StoreSlow(_)) => "store-slow",
         Tier2::Waiting(Wait::NoSource(_)) => "no-source",
         Tier2::Failed { .. } => "failed",
     }

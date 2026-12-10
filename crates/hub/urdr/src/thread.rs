@@ -1,18 +1,19 @@
 //! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2).
 
+use crate::pressure::{Event, Gauge, Limits, Reading};
 use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec, open_store};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stund::Instant;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const QUEUE: usize = 256;
 
 /// How many background requests wait for the thread at most, the one that runs not counted: a background caller that
 /// finds the room taken waits for it (its own backpressure), an interactive caller never does.
-const BACKGROUND: usize = 32;
+pub(crate) const BACKGROUND: usize = 32;
 
 /// The WAL size (bytes) from which the thread checkpoints it between two requests (about 1000 pages: SQLite's own
 /// automatic threshold, which runs inside the commit that crosses it and so makes that commit, and every request behind it,
@@ -35,21 +36,33 @@ pub enum Lane {
 /// What a [`Handle::write_then`] runs after the transaction: the committed value, or none.
 type Then<R> = Box<dyn FnOnce(Option<&R>) + Send>;
 
-/// A request's closure: it runs on the store thread with the connection and the thread's beat (for a `COMMIT`).
-type Run = Box<dyn FnOnce(&Connection, &saman::beat::Beat) + Send>;
+/// A request's closure: it runs on the store thread with the connection and the thread's beat (for a `COMMIT`). It
+/// answers the measurement of its own work, when it made one (a commit's time): the thread feeds it to its pressure gauge,
+/// the one writer of that state.
+type Run = Box<dyn FnOnce(&Connection, &saman::beat::Beat) -> Option<Event> + Send>;
+
+/// A request on the thread's channel or in its queues.
+struct Req {
+    /// Where it was asked from (the `read` or `write` call's place).
+    at: &'static std::panic::Location<'static>,
+    /// Whether it writes.
+    write: bool,
+    run: Run,
+    /// When the handle sent it: the time since is the age of a background request, the pressure's evidence.
+    queued: stund::Pace,
+}
 
 enum Job {
-    /// A request: where it was asked from (the `read` or `write` call's place), its lane, whether it writes, and what to
-    /// run.
-    Run(&'static std::panic::Location<'static>, Lane, bool, Run),
+    /// A request, for a lane.
+    Run(Lane, Req),
     Stop,
 }
 
 /// The requests the thread has taken from its channel and not run: one queue for each lane.
 #[derive(Default)]
 struct Waiting {
-    interactive: std::collections::VecDeque<(&'static std::panic::Location<'static>, bool, Run)>,
-    background: std::collections::VecDeque<(&'static std::panic::Location<'static>, bool, Run)>,
+    interactive: std::collections::VecDeque<Req>,
+    background: std::collections::VecDeque<Req>,
     /// The stop was taken: nothing more is read, what waits runs, then the thread ends.
     stopping: bool,
 }
@@ -57,12 +70,8 @@ struct Waiting {
 impl Waiting {
     fn take(&mut self, job: Job) {
         match job {
-            Job::Run(at, Lane::Interactive, write, run) => {
-                self.interactive.push_back((at, write, run));
-            }
-            Job::Run(at, Lane::Background, write, run) => {
-                self.background.push_back((at, write, run));
-            }
+            Job::Run(Lane::Interactive, req) => self.interactive.push_back(req),
+            Job::Run(Lane::Background, req) => self.background.push_back(req),
             Job::Stop => self.stopping = true,
         }
     }
@@ -77,6 +86,21 @@ fn wal_bytes(path: &std::path::Path) -> u64 {
     let mut name = path.as_os_str().to_owned();
     name.push("-wal");
     std::fs::metadata(std::path::PathBuf::from(name)).map_or(0, |m| m.len())
+}
+
+/// The store thread's one writer of its pressure: EVENT goes to the GAUGE, and the reading is published when the pressure
+/// moved (a reading that only got newer wakes nobody). A change is one log line.
+fn feed(gauge: &mut Gauge, tx: &watch::Sender<Reading>, store: &str, event: Event) {
+    let now = Instant::now();
+    let mut moved = false;
+    tx.send_if_modified(|r| {
+        moved = gauge.observe(now, event);
+        *r = gauge.reading();
+        moved
+    });
+    if moved {
+        tracing::info!(store, state = %gauge.reading().text(), "the store's pressure changed");
+    }
 }
 
 /// The checkpoint of the WAL, between two requests of the thread (the beat says `maintain`): PASSIVE, so a reader that
@@ -141,11 +165,22 @@ pub struct Handle {
     room: Arc<tokio::sync::Semaphore>,
     /// How many checkpoints the thread has run (a fact for `doctor`).
     checkpoints: Arc<std::sync::atomic::AtomicU64>,
+    /// What the thread says of its disk ([`Handle::pressure`]): the thread is its one writer.
+    pressure: watch::Receiver<Reading>,
 }
 
 impl Store {
     /// Open the file (migrating a read-write one) on the caller, then move the connection to its own thread.
     pub fn spawn(b: &saman::Blocking, spec: StoreSpec) -> Result<(Store, Handle)> {
+        Store::spawn_with(b, spec, Limits::DEFAULT)
+    }
+
+    /// [`Store::spawn`] judging its pressure by LIMITS (a test's small numbers).
+    pub(crate) fn spawn_with(
+        b: &saman::Blocking,
+        spec: StoreSpec,
+        limits: Limits,
+    ) -> Result<(Store, Handle)> {
         let writable = !matches!(spec.mode, Mode::ReadOnly);
         let conn = open_store(b, &spec)?;
         if writable {
@@ -163,9 +198,15 @@ impl Store {
         let checkpoints = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let counted = checkpoints.clone();
         let path = spec.path.clone();
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let (pressure_tx, pressure) = watch::channel(Reading::UNSEEN);
         let thread = saman::spawn_thread("urdr", move |_b| {
             // a panic of a request reads as `Dead`, a quiet end as `Idle`
             let _alive = mine.guard();
+            // the pressure: this thread is its one writer, and a restart starts it `Normal` again
+            let mut gauge = Gauge::new(limits);
             let mut waiting = Waiting::default();
             // a write left the WAL past `WAL_SOFT`: a checkpoint is due (an event of a request, never a timer)
             let mut due = false;
@@ -182,16 +223,42 @@ impl Store {
                 }
                 let next = waiting.interactive.pop_front();
                 let next = match next {
-                    Some(job) => Some(job),
+                    Some(req) => Some(req),
                     None if due => {
                         due = false;
                         counted.fetch_add(1, Ordering::Relaxed);
                         checkpoint(&conn, &mine);
+                        feed(
+                            &mut gauge,
+                            &pressure_tx,
+                            &name,
+                            Event::Wal(wal_bytes(&path)),
+                        );
                         continue;
                     }
-                    None => waiting.background.pop_front(),
+                    None => {
+                        let depth = waiting.background.len();
+                        let req = waiting.background.pop_front();
+                        if let Some(req) = &req {
+                            // what a background request waited, and how many wait with it: the pressure's evidence
+                            feed(
+                                &mut gauge,
+                                &pressure_tx,
+                                &name,
+                                Event::QueueAge(req.queued.since(Instant::now())),
+                            );
+                            feed(&mut gauge, &pressure_tx, &name, Event::Depth(depth));
+                        }
+                        req
+                    }
                 };
-                let Some((at, write, job)) = next else {
+                let Some(Req {
+                    at,
+                    write,
+                    run: job,
+                    ..
+                }) = next
+                else {
                     if waiting.stopping {
                         break;
                     }
@@ -203,11 +270,18 @@ impl Store {
                 };
                 *saman::lock(&seen) = Some((at, Instant::now()));
                 mine.busy(0);
-                job(&conn, &mine);
+                let measured = job(&conn, &mine);
                 mine.idle();
                 *saman::lock(&seen) = None;
-                if write && wal_bytes(&path) > WAL_SOFT {
-                    due = true;
+                if let Some(event) = measured {
+                    feed(&mut gauge, &pressure_tx, &name, event);
+                }
+                if write {
+                    let wal = wal_bytes(&path);
+                    feed(&mut gauge, &pressure_tx, &name, Event::Wal(wal));
+                    if wal > WAL_SOFT {
+                        due = true;
+                    }
                 }
             }
             debug_assert!(waiting.is_empty());
@@ -223,6 +297,7 @@ impl Store {
             lane: Lane::Interactive,
             room: Arc::new(tokio::sync::Semaphore::new(BACKGROUND)),
             checkpoints,
+            pressure,
         };
         Ok((
             Store {
@@ -302,6 +377,27 @@ impl Handle {
         self.checkpoints.load(Ordering::Relaxed)
     }
 
+    /// What the thread says of its disk now: the pressure and when the thread last measured it ([`Reading`]). The thread
+    /// is the state's one writer; nothing here asks the disk.
+    pub fn pressure(&self) -> Reading {
+        *self.pressure.borrow()
+    }
+
+    /// A receiver of the thread's readings, for a producer that waits on the pressure: it reads the value
+    /// (`borrow_and_update`) before it waits for `changed`, so a change in between is not lost. The receiver is told when
+    /// the pressure moves, never for a reading that only got newer.
+    pub fn pressure_watch(&self) -> watch::Receiver<Reading> {
+        self.pressure.clone()
+    }
+
+    /// The thread takes EVENT as a measurement of its own (a test's way to put a store under pressure without a slow disk).
+    #[cfg(feature = "test-hooks")]
+    #[track_caller]
+    pub fn observe(&self, event: Event) -> impl std::future::Future<Output = Result<()>> + Send {
+        let at = std::panic::Location::caller();
+        self.submit(at, |_| Ok(()), false, None, Some(event))
+    }
+
     /// How many requests wait on the channel now (the one running is not counted).
     pub fn queued(&self) -> usize {
         self.tx.max_capacity() - self.tx.capacity()
@@ -321,7 +417,7 @@ impl Handle {
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
     ) -> impl std::future::Future<Output = Result<R>> + Send {
         let at = std::panic::Location::caller();
-        self.submit(at, f, false, None)
+        self.submit(at, f, false, None, None)
     }
 
     /// Run `f` on the store thread inside `BEGIN IMMEDIATE`; committed on `Ok`, rolled back on `Err` or panic.
@@ -336,7 +432,7 @@ impl Handle {
             if !writable {
                 return Err(Error::ReadOnly);
             }
-            self.submit(at, f, true, None).await
+            self.submit(at, f, true, None, None).await
         }
     }
 
@@ -356,16 +452,18 @@ impl Handle {
                 then(None);
                 return Err(Error::ReadOnly);
             }
-            self.submit(at, f, true, Some(Box::new(then))).await
+            self.submit(at, f, true, Some(Box::new(then)), None).await
         }
     }
 
+    /// REPORT is a measurement the request hands its thread (a test's); a commit's time is reported by the commit itself.
     async fn submit<R: Send + 'static>(
         &self,
         at: &'static std::panic::Location<'static>,
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
         in_txn: bool,
         then: Option<Then<R>>,
+        report: Option<Event>,
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
@@ -381,48 +479,59 @@ impl Handle {
         };
         let (reply, answer) = oneshot::channel();
         let job = Job::Run(
-            at,
             self.lane,
-            in_txn,
-            Box::new(move |conn: &Connection, beat: &saman::beat::Beat| {
-                let _room = room;
-                let out = catch_unwind(AssertUnwindSafe(|| {
-                    if !in_txn {
-                        return f(conn);
-                    }
-                    conn.execute_batch("BEGIN IMMEDIATE")?;
-                    match f(conn) {
-                        // A failed COMMIT (BUSY, FULL, IOERR, a deferred constraint) may leave the transaction open:
-                        // roll it back, or every later BEGIN IMMEDIATE fails and the write lock stays held.
-                        Ok(v) => commit(conn, beat).map(|()| v).map_err(|e| {
-                            if !conn.is_autocommit() {
-                                rollback(conn);
+            Req {
+                at,
+                write: in_txn,
+                queued: stund::Pace::sent_at(Instant::now()),
+                run: Box::new(move |conn: &Connection, beat: &saman::beat::Beat| {
+                    let _room = room;
+                    // how long the COMMIT took: the disk's own time (real time, whatever clock a test installs)
+                    let mut committed = None;
+                    let out = catch_unwind(AssertUnwindSafe(|| {
+                        if !in_txn {
+                            return f(conn);
+                        }
+                        conn.execute_batch("BEGIN IMMEDIATE")?;
+                        match f(conn) {
+                            // A failed COMMIT (BUSY, FULL, IOERR, a deferred constraint) may leave the transaction open:
+                            // roll it back, or every later BEGIN IMMEDIATE fails and the write lock stays held.
+                            Ok(v) => {
+                                let began = stund::real::instant();
+                                let ended = commit(conn, beat);
+                                committed = Some(Event::Commit(began.elapsed()));
+                                ended.map(|()| v).map_err(|e| {
+                                    if !conn.is_autocommit() {
+                                        rollback(conn);
+                                    }
+                                    Error::from(e)
+                                })
                             }
-                            Error::from(e)
-                        }),
-                        Err(e) => {
-                            rollback(conn);
-                            Err(e)
+                            Err(e) => {
+                                rollback(conn);
+                                Err(e)
+                            }
+                        }
+                    }));
+                    if out.is_err() && in_txn {
+                        rollback(conn);
+                    }
+                    if let Some(then) = then {
+                        let value = match &out {
+                            Ok(Ok(v)) => Some(v),
+                            _ => None,
+                        };
+                        if catch_unwind(AssertUnwindSafe(|| then(value))).is_err() {
+                            tracing::warn!("a store closure's follow-up panicked");
                         }
                     }
-                }));
-                if out.is_err() && in_txn {
-                    rollback(conn);
-                }
-                if let Some(then) = then {
-                    let value = match &out {
-                        Ok(Ok(v)) => Some(v),
-                        _ => None,
-                    };
-                    if catch_unwind(AssertUnwindSafe(|| then(value))).is_err() {
-                        tracing::warn!("a store closure's follow-up panicked");
-                    }
-                }
-                saman::delivered(
-                    reply.send(out.unwrap_or(Err(Error::Panicked))),
-                    "urdr store reply",
-                );
-            }),
+                    saman::delivered(
+                        reply.send(out.unwrap_or(Err(Error::Panicked))),
+                        "urdr store reply",
+                    );
+                    committed.or(report)
+                }),
+            },
         );
         self.tx.send(job).await.map_err(|_| Error::Closed)?;
         answer.await.map_err(|_| Error::Closed)?
@@ -863,6 +972,173 @@ mod lane_tests {
                 // the checkpoint runs after the write that crossed the size, before the next request is taken
                 h.read(|_| Ok(())).await.unwrap();
                 assert!(h.checkpoints() >= 1, "no checkpoint ran");
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    //! The store thread's pressure: it measures its own commits, the age and the depth of its background requests, and is
+    //! the one writer of what it publishes.
+    //!
+    //! test-pattern: handshake (C): the thread feeds the gauge after it has answered a request, so each wait is on the
+    //! reading itself (`skuld::wait_until`, bounded), never on a sleep.
+
+    use super::*;
+    use crate::Schema;
+    use crate::pressure::{Pressure, PressureWhy};
+
+    static PRESSURE: Schema = Schema::once("p.db", || "create table t(x);".into());
+
+    fn spec(dir: &std::path::Path) -> StoreSpec {
+        StoreSpec {
+            path: dir.join("p.db"),
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: false,
+            },
+            schema: Some(&PRESSURE),
+        }
+    }
+
+    /// Until the reading of H is one that WHAT accepts (at most 10 s).
+    async fn until(h: &Handle, what: &'static str, accept: fn(Reading) -> bool) {
+        let h = h.clone();
+        saman::spawn_blocking("urdr-test", move |_b| {
+            skuld::wait_until(what, 10, || accept(h.pressure()).then_some(()));
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A commit past the limit is `Elevated` with its reason, the watch is told, an interactive read is no evidence, and a
+    /// restart starts `Normal` and unmeasured again (the state is never stored).
+    #[test]
+    fn a_slow_commit_raises_the_pressure_and_a_restart_starts_normal() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                commit_slow: Duration::ZERO,
+                commit_stall: Duration::from_secs(3600),
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            saman::block_on_current(async {
+                let rx = h.pressure_watch();
+                h.read(|_| Ok(())).await.unwrap();
+                assert_eq!(h.pressure(), Reading::UNSEEN, "a read measures no disk");
+                h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                    .await
+                    .unwrap();
+                until(&h, "the commit raised the pressure", |r| {
+                    matches!(
+                        r.pressure,
+                        Pressure::Elevated {
+                            why: PressureWhy::CommitSlow { .. },
+                            ..
+                        }
+                    ) && r.seen_at.is_some()
+                })
+                .await;
+                assert!(rx.has_changed().unwrap(), "the watch was told");
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            });
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            assert_eq!(h.pressure(), Reading::UNSEEN, "a restart measures again");
+            store.shutdown();
+        })
+        .unwrap();
+    }
+
+    /// A background request that the thread takes is evidence of its queue (its age); an interactive one is not.
+    #[test]
+    fn a_background_request_reports_how_long_it_waited() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                queue_slow: Duration::ZERO,
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            saman::block_on_current(async {
+                h.read(|_| Ok(())).await.unwrap();
+                assert_eq!(h.pressure().pressure, Pressure::Normal);
+                h.background().read(|_| Ok(())).await.unwrap();
+                until(&h, "the age raised the pressure", |r| {
+                    matches!(r.pressure.why(), Some(PressureWhy::QueueAge { .. }))
+                })
+                .await;
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    /// Requests that fill the background lane saturate the store (producers wait for room).
+    #[test]
+    fn a_full_background_lane_saturates_the_store() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                depth_full: 2,
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            saman::block_on_current(async {
+                let bg = h.background();
+                // one request holds the thread; two more wait behind it on the background lane
+                let (held, holding) = std::sync::mpsc::channel::<()>();
+                let (release, released) = std::sync::mpsc::channel::<()>();
+                let first = {
+                    let bg = bg.clone();
+                    saman::spawn("urdr-test", async move {
+                        bg.read(move |_| {
+                            saman::delivered(held.send(()), "test: the job started");
+                            released.recv().expect("the test releases the job");
+                            Ok(())
+                        })
+                        .await
+                    })
+                };
+                saman::spawn_blocking("urdr-test", move |_b| holding.recv().unwrap())
+                    .await
+                    .unwrap();
+                let waiting: Vec<_> = (0..2)
+                    .map(|_| {
+                        let bg = bg.clone();
+                        saman::spawn("urdr-test", async move { bg.read(|_| Ok(())).await })
+                    })
+                    .collect();
+                let hq = h.clone();
+                saman::spawn_blocking("urdr-test", move |_b| {
+                    skuld::wait_until("both wait", 10, || (hq.queued() == 2).then_some(()));
+                })
+                .await
+                .unwrap();
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                for t in waiting {
+                    t.await.unwrap().unwrap();
+                }
+                until(&h, "a full lane saturated the store", |r| {
+                    matches!(
+                        r.pressure,
+                        Pressure::Saturated {
+                            why: PressureWhy::BackgroundFull,
+                            ..
+                        }
+                    )
+                })
+                .await;
                 saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                     .await
                     .unwrap();

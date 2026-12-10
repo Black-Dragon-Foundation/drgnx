@@ -31,6 +31,8 @@ pub enum PauseWhy {
     Load,
     /// The disk is near its floor.
     DiskFloor,
+    /// A store's disk is slow: its thread's pressure holds tier 2 (the reason is the thread's own).
+    StoreSlow(urdr::pressure::PressureWhy),
     /// No source answers.
     NoEmbedder,
     /// The `embed` chain names the local engine, and it waits (on battery, no GPU, not installed): its own reason.
@@ -46,6 +48,7 @@ impl PauseWhy {
             PauseWhy::Battery => "battery",
             PauseWhy::Load => "load",
             PauseWhy::DiskFloor => "disk-floor",
+            PauseWhy::StoreSlow(_) => "store-slow",
             PauseWhy::NoEmbedder => "no-embedder",
             PauseWhy::Engine(_) => "engine",
             PauseWhy::Failed(_) => "failed",
@@ -59,6 +62,12 @@ impl PauseWhy {
             PauseWhy::Battery => "on battery: waits for AC (or `search index --now`)".into(),
             PauseWhy::Load => "the machine is busy: waits until it is not".into(),
             PauseWhy::DiskFloor => "the disk is near its floor: waits for space".into(),
+            PauseWhy::StoreSlow(why) => {
+                format!(
+                    "a store's disk is slow ({}): waits until it clears",
+                    why.text()
+                )
+            }
             PauseWhy::NoEmbedder => "no embedder answers: waits for one".into(),
             PauseWhy::Engine(why) => format!("waits for the engine: {why}"),
             PauseWhy::Failed(why) => format!("the last pass failed: {why}; it is tried again"),
@@ -106,6 +115,7 @@ impl From<&PauseWhy> for runstav::methods::search::PauseWhy {
             PauseWhy::Battery => Wire::Battery,
             PauseWhy::Load => Wire::Load,
             PauseWhy::DiskFloor => Wire::DiskFloor,
+            PauseWhy::StoreSlow(_) => Wire::StoreSlow,
             PauseWhy::NoEmbedder => Wire::NoEmbedder,
             PauseWhy::Engine(_) => Wire::Engine,
             PauseWhy::Failed(_) => Wire::Failed,
@@ -281,6 +291,10 @@ mod tests {
             (PauseWhy::Battery, Wire::Battery),
             (PauseWhy::Load, Wire::Load),
             (PauseWhy::DiskFloor, Wire::DiskFloor),
+            (
+                PauseWhy::StoreSlow(urdr::pressure::PressureWhy::BackgroundFull),
+                Wire::StoreSlow,
+            ),
             (PauseWhy::NoEmbedder, Wire::NoEmbedder),
             (PauseWhy::Engine("not installed".into()), Wire::Engine),
             (PauseWhy::Failed("no disk".into()), Wire::Failed),

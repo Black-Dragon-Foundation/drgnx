@@ -12,6 +12,8 @@ autotests = false  # tests/main.rs is the one binary of the files that need no p
 # The host-side doors (git CLI, the gix door of touched trees, file watcher) behind the `Git`, `TreeGit` and `Watch` traits.
 default = ["host"]
 host = ["dep:notify", "dep:gix", "dep:inotify", "dep:libc"]
+# Test-only: a store's pressure fed by a test (`CodeStore::observe_pressure`); off in the binary install.sh builds.
+test-hooks = ["urdr/test-hooks"]
 
 [dependencies]
 eitri = { path = "../eitri", version = "0.1.0" }

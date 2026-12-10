@@ -10,7 +10,7 @@ publish = false
 [features]
 # The hub's test-only surfaces: the power root, the tier-2 permits, the parse worker's in-process fixture and the
 # sandbox's test hooks. `ratatoskr/test-hooks` forwards to it.
-test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks"]
+test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hrafn/test-hooks"]
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
@@ -61,7 +61,8 @@ inventory.workspace = true  # the commit history's `Schema` in urdr's registry
 [dev-dependencies]
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 tokio = { workspace = true, features = ["test-util"] }
-saman = { workspace = true, features = ["test-util"] }
+stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: a reading that goes stale on a clock a test moves
+saman ={ workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
 tempfile.workspace = true
 

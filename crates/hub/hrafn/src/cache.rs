@@ -318,6 +318,22 @@ impl VectorCache {
         &self.path
     }
 
+    /// What the cache's store thread says of its disk now (`urdr::pressure`): the vectors tier 2 writes land here.
+    pub fn pressure(&self) -> urdr::pressure::Reading {
+        self.handle.pressure()
+    }
+
+    /// The thread's readings for a producer that waits on them (read the value, then wait for a change).
+    pub fn pressure_watch(&self) -> urdr::pressure::Watch {
+        self.handle.pressure_watch()
+    }
+
+    /// The store thread takes EVENT as a measurement of its own: a test's way to put the cache under pressure.
+    #[cfg(feature = "test-hooks")]
+    pub async fn observe_pressure(&self, event: urdr::pressure::Event) -> Result<(), StoreError> {
+        Ok(self.handle.observe(event).await?)
+    }
+
     /// The full fingerprint (64 hex characters) its vectors are of.
     pub fn fp_hex(&self) -> &str {
         &self.fp_hex
