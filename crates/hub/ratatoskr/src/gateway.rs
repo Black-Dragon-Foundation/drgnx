@@ -1633,52 +1633,55 @@ mod tests {
 
     #[test]
     fn a_reused_owner_pid_prunes() {
-        saman::block_on_current(async move {
-            let h = hub().await;
-            let g = &h.front.gate;
-            table(g).await;
-            let me = std::process::id();
-            g.register(
-                register_params(json!({"chain": [["local", null]], "owner": me})),
-                None,
-                &h.front.mcp,
-            )
-            .await
-            .unwrap();
-            g.prune(&h.front.mcp).await;
-            assert_eq!(g.status().registrations, 1, "its owner lives");
-            // the pid is the same, its start time another: another process
-            for k in write(&g.regs.0).values_mut() {
-                let (pid, start) = k.owner.unwrap();
-                k.owner = Some((pid, start + 1));
-            }
-            g.prune(&h.front.mcp).await;
-            assert_eq!(g.status().registrations, 0);
-            assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
-            // and at start: a row whose owner is another process is dropped, one of a live owner kept
-            let mine = sessions::owner_start(me as i32).unwrap();
-            let db = g.db().unwrap().clone();
-            db.write(move |c| {
-                c.execute_batch(&format!(
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = hub().await;
+                let g = &h.front.gate;
+                table(g).await;
+                let me = std::process::id();
+                g.register(
+                    register_params(json!({"chain": [["local", null]], "owner": me})),
+                    None,
+                    &h.front.mcp,
+                )
+                .await
+                .unwrap();
+                g.prune(&h.front.mcp).await;
+                assert_eq!(g.status().registrations, 1, "its owner lives");
+                // the pid is the same, its start time another: another process
+                for k in write(&g.regs.0).values_mut() {
+                    let (pid, start) = k.owner.unwrap();
+                    k.owner = Some((pid, start + 1));
+                }
+                g.prune(&h.front.mcp).await;
+                assert_eq!(g.status().registrations, 0);
+                assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
+                // and at start: a row whose owner is another process is dropped, one of a live owner kept
+                let mine = sessions::owner_start(b, me as i32).unwrap();
+                let db = g.db().unwrap().clone();
+                db.write(move |c| {
+                    c.execute_batch(&format!(
                 "insert into registration(hash, listener, chain, owner, owner_start, at) values \
                  ('a', 'loopback', '[[\"local\",null]]', {me}, {mine}, 1), \
                  ('b', 'loopback', '[[\"local\",null]]', {me}, {}, 1), \
                  ('c', 'loopback', '[[\"local\",null]]', null, null, 1)",
                 mine + 1
             ))?;
-                Ok(())
+                    Ok(())
+                })
+                .await
+                .unwrap();
+                g.restore(&h.front.mcp).await;
+                assert_eq!(
+                    rows_of(h.dir.path(), "select hash from registration order by hash"),
+                    vec![vec![json!("a")], vec![json!("c")]],
+                    "an owner-less one stays until unregistered"
+                );
+                assert_eq!(g.status().registrations, 2);
+                h.front.end_now().await;
             })
-            .await
-            .unwrap();
-            g.restore(&h.front.mcp).await;
-            assert_eq!(
-                rows_of(h.dir.path(), "select hash from registration order by hash"),
-                vec![vec![json!("a")], vec![json!("c")]],
-                "an owner-less one stays until unregistered"
-            );
-            assert_eq!(g.status().registrations, 2);
-            h.front.end_now().await;
         })
+        .unwrap();
     }
 
     /// Pattern D (the squatter holds the port before the hub listens: nothing races).  The kept port is taken at start:
@@ -1686,6 +1689,7 @@ mod tests {
     /// dropped, so a process squatting it collects only dead tokens; their holders ask again.
     #[test]
     fn a_moved_port_drops_the_tokens_issued_for_the_old_one() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let h = unopened().await;
             let g = &h.front.gate;
@@ -1694,7 +1698,7 @@ mod tests {
             let db = g.db().unwrap().clone();
             kv_set(&db, KV_PORT, &old.to_string()).await;
             let me = me();
-            let mine = sessions::owner_start(me).unwrap();
+            let mine = sessions::owner_start(b, me).unwrap();
             db.write(move |c| {
             c.execute_batch(&format!(
                 "insert into registration(hash, class, listener, chain, owner, owner_start, at) values \
@@ -1724,6 +1728,7 @@ mod tests {
             drop(squatter);
             h.front.end_now().await;
         })
+    }).unwrap();
     }
 
     #[test]

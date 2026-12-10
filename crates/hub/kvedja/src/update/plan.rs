@@ -299,8 +299,8 @@ pub fn warning_of(r: &Row) -> String {
 }
 
 /// `store plan`: print the plan; exit 0, or 5 when the backups do not fit.
-pub fn run_plan(env: &Env, json: bool) -> i32 {
-    match plan_all(env, 0) {
+pub fn run_plan(b: &saman::Blocking, env: &Env, json: bool) -> i32 {
+    match plan_all(b, env, 0) {
         Ok(plan) => {
             if json {
                 annall::out_line(&serde_json::to_string(&plan).unwrap_or_default());

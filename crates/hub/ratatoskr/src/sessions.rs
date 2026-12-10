@@ -2110,69 +2110,72 @@ mod tests {
 
     #[test]
     fn a_restart_binds_live_owners_again_and_drops_the_rest() {
-        saman::block_on_current(async move {
-            let h = hub_on().await;
-            let a = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "owner": me()})))
-                .await
-                .unwrap();
-            // a session whose owner was another process with this pid
-            let gone = Row {
-                sid: "0123456789ab".into(),
-                agent: "s-2".into(),
-                job: None,
-                task: None,
-                cwd: None,
-                owner: me(),
-                owner_start: draugr::start_time(me() as i32).unwrap() + 1,
-                at: 1.0,
-                profile: None,
-                tracker: None,
-                search: false,
-                plugins: None,
-            };
-            insert(&h.db, &gone).await.unwrap();
-            let gone_dir = paths::make_session_dir(&h.env, &h.socket, &gone.sid).unwrap();
-            // the stop
-            h.front.mcp.unbind_all();
-            assert!(!Path::new(&a.socket).exists());
-            // the next start
-            let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());
-            let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
-                .await
-                .unwrap();
-            next.mcp
-                .open_store(h.env.clone(), h.socket.clone(), h.db.clone());
-            next.mcp.restore().await;
-            assert_eq!(next.mcp.status().sessions, 1);
-            assert!(Path::new(&a.socket).exists(), "bound again at its path");
-            assert!(!gone_dir.exists());
-            let sids: Vec<String> = rows(&h.db)
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|r| r.sid)
-                .collect();
-            assert_eq!(sids, std::slice::from_ref(&a.sid));
-            // the socket answers MCP at once (no challenge)
-            let c = tokio::net::UnixStream::connect(&a.socket).await.unwrap();
-            let (r, mut w) = c.into_split();
-            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-            w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
-                .await
-                .unwrap();
-            let mut line = String::new();
-            tokio::io::BufReader::new(r)
-                .read_line(&mut line)
-                .await
-                .unwrap();
-            let v: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(v, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
-            h.front.end_now().await;
-            next.end_now().await;
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub_on().await;
+                let a = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "owner": me()})))
+                    .await
+                    .unwrap();
+                // a session whose owner was another process with this pid
+                let gone = Row {
+                    sid: "0123456789ab".into(),
+                    agent: "s-2".into(),
+                    job: None,
+                    task: None,
+                    cwd: None,
+                    owner: me(),
+                    owner_start: draugr::start_time(b2, me() as i32).unwrap() + 1,
+                    at: 1.0,
+                    profile: None,
+                    tracker: None,
+                    search: false,
+                    plugins: None,
+                };
+                insert(&h.db, &gone).await.unwrap();
+                let gone_dir = paths::make_session_dir(&h.env, &h.socket, &gone.sid).unwrap();
+                // the stop
+                h.front.mcp.unbind_all();
+                assert!(!Path::new(&a.socket).exists());
+                // the next start
+                let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());
+                let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
+                    .await
+                    .unwrap();
+                next.mcp
+                    .open_store(h.env.clone(), h.socket.clone(), h.db.clone());
+                next.mcp.restore().await;
+                assert_eq!(next.mcp.status().sessions, 1);
+                assert!(Path::new(&a.socket).exists(), "bound again at its path");
+                assert!(!gone_dir.exists());
+                let sids: Vec<String> = rows(&h.db)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| r.sid)
+                    .collect();
+                assert_eq!(sids, std::slice::from_ref(&a.sid));
+                // the socket answers MCP at once (no challenge)
+                let c = tokio::net::UnixStream::connect(&a.socket).await.unwrap();
+                let (r, mut w) = c.into_split();
+                use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+                w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+                    .await
+                    .unwrap();
+                let mut line = String::new();
+                tokio::io::BufReader::new(r)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(v, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+                h.front.end_now().await;
+                next.end_now().await;
+            })
         })
+        .unwrap();
     }
 }
 

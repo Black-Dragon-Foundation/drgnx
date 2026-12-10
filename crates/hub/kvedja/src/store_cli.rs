@@ -153,7 +153,7 @@ fn hold_hub_lock(b: &saman::Blocking, env: &Env, what: &str) -> Result<crate::lo
 pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
     let (name, yes) = match command {
         StoreCommand::Reset { name, yes } | StoreCommand::Restore { name, yes, .. } => (name, *yes),
-        StoreCommand::Plan { json } => return crate::update::plan::run_plan(env, *json),
+        StoreCommand::Plan { json } => return crate::update::plan::run_plan(b, env, *json),
         StoreCommand::Apply {
             accept_loss,
             json,

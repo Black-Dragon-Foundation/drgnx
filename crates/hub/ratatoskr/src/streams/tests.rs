@@ -150,103 +150,109 @@ async fn editor_writer(svc: &Service) -> WriterId {
 /// writer starts above (spec 4.7.1), so a restart or a second document never draws a number the stream holds.
 #[test]
 fn the_journal_answer_names_the_next_number_of_the_editors_writer() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let svc = service(d.path()).await;
-        trunk_of(&svc, d.path()).await;
-        let root = journal_root(&svc, d.path());
-        let w = editor_writer(&svc).await;
-        let ask = || runstav::methods::streams::JournalParams {
-            root: d.path().display().to_string(),
-            paths: Vec::new(),
-        };
-        assert_eq!(
-            svc.journal(ask()).await.unwrap().next_seq,
-            0,
-            "nothing taken yet"
-        );
-        let mut e = Editor::new(&root, w, 1, "a.txt", None);
-        e.type_text("hello\n");
-        e.type_text("again\n");
-        svc.intake_once().await.unwrap();
-        assert_eq!(
-            svc.journal(ask()).await.unwrap().next_seq,
-            e.seq,
-            "one above the highest number the stream holds for the writer"
-        );
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let ask = || runstav::methods::streams::JournalParams {
+                root: d.path().display().to_string(),
+                paths: Vec::new(),
+            };
+            assert_eq!(
+                svc.journal(ask()).await.unwrap().next_seq,
+                0,
+                "nothing taken yet"
+            );
+            let mut e = Editor::new(b, &root, w, 1, "a.txt", None);
+            e.type_text(b, "hello\n");
+            e.type_text(b, "again\n");
+            svc.intake_once().await.unwrap();
+            assert_eq!(
+                svc.journal(ask()).await.unwrap().next_seq,
+                e.seq,
+                "one above the highest number the stream holds for the writer"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A record that is whole but is no record does not stop intake: it is skipped and told, the position moves on, and the
 /// events on both sides are taken.
 #[test]
 fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let svc = service(d.path()).await;
-        let trunk = trunk_of(&svc, d.path()).await;
-        let told = Arc::new(std::sync::Mutex::new(Vec::<Quarantined>::new()));
-        let hooks = {
-            let told = told.clone();
-            Hooks {
-                quarantined: Arc::new(move |q| saman::lock(&told).push(q.clone())),
-                ..Hooks::default()
-            }
-        };
-        svc.set_hooks(hooks);
-        let root = journal_root(&svc, d.path());
-        let w = editor_writer(&svc).await;
-        let mut e = Editor::new(&root, w, 1, "a.txt", None);
-        e.type_text("one\n");
-        let seq = e.seq;
-        drop(e);
-        let dir = root.join(format!("{:016x}", 1));
-        let seg = skra::Segment::open(&dir, "0000.seg").unwrap();
-        let mut bytes = Vec::new();
-        skra::frame(&[1, 99, 0], &mut bytes);
-        let mut f = eitri::open_append_async(&dir.join("0000.seg"), None)
-            .await
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let told = Arc::new(std::sync::Mutex::new(Vec::<Quarantined>::new()));
+            let hooks = {
+                let told = told.clone();
+                Hooks {
+                    quarantined: Arc::new(move |q| saman::lock(&told).push(q.clone())),
+                    ..Hooks::default()
+                }
+            };
+            svc.set_hooks(hooks);
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let mut e = Editor::new(b2, &root, w, 1, "a.txt", None);
+            e.type_text(b2, "one\n");
+            let seq = e.seq;
+            drop(e);
+            let dir = root.join(format!("{:016x}", 1));
+            let seg = skra::Segment::open(b2, &dir, "0000.seg").unwrap();
+            let mut bytes = Vec::new();
+            skra::frame(&[1, 99, 0], &mut bytes);
+            let mut f = eitri::open_append_async(&dir.join("0000.seg"), None)
+                .await
+                .unwrap();
+            std::io::Write::write_all(&mut f, &bytes).unwrap();
+            drop((f, seg));
+            let seg = skra::Segment::open(b2, &dir, "0000.seg").unwrap();
+            seg.append(&skra::Record::Event(Event {
+                id: EventId { writer: w, seq },
+                parents: Version::default(),
+                task: None,
+                time_ms: 0,
+                op: Op::Create {
+                    doc: DocId(1),
+                    path: PathBuf::from("b.txt"),
+                    bytes: false,
+                },
+            }))
             .unwrap();
-        std::io::Write::write_all(&mut f, &bytes).unwrap();
-        drop((f, seg));
-        let seg = skra::Segment::open(&dir, "0000.seg").unwrap();
-        seg.append(&skra::Record::Event(Event {
-            id: EventId { writer: w, seq },
-            parents: Version::default(),
-            task: None,
-            time_ms: 0,
-            op: Op::Create {
-                doc: DocId(1),
-                path: PathBuf::from("b.txt"),
-                bytes: false,
-            },
-        }))
-        .unwrap();
-        seg.sync().unwrap();
-        let got = svc.intake_once().await.unwrap();
-        assert_eq!(got.added, 3, "both sides of the bad record: {got:?}");
-        assert_eq!(saman::lock(&told).len(), 1, "the bad record is told once");
-        assert!(matches!(
-            saman::lock(&told)[0].record.why,
-            skra::BadWhy::Undecodable(_)
-        ));
-        let again = svc.intake_once().await.unwrap();
-        assert_eq!(again.added, 0);
-        assert_eq!(
-            saman::lock(&told).len(),
-            1,
-            "the position moved past it: it is not told again"
-        );
-        let b = svc
-            .call(move |b, st| st.text(b, trunk, Path::new("b.txt")))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            b.is_some(),
-            "the event after the bad record is in the stream"
-        );
+            seg.sync().unwrap();
+            let got = svc.intake_once().await.unwrap();
+            assert_eq!(got.added, 3, "both sides of the bad record: {got:?}");
+            assert_eq!(saman::lock(&told).len(), 1, "the bad record is told once");
+            assert!(matches!(
+                saman::lock(&told)[0].record.why,
+                skra::BadWhy::Undecodable(_)
+            ));
+            let again = svc.intake_once().await.unwrap();
+            assert_eq!(again.added, 0);
+            assert_eq!(
+                saman::lock(&told).len(),
+                1,
+                "the position moved past it: it is not told again"
+            );
+            let b = svc
+                .call(move |b, st| st.text(b, trunk, Path::new("b.txt")))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                b.is_some(),
+                "the event after the bad record is in the stream"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A frame with a sound length and CRC whose record kind nobody knows, appended to the document's journal.
@@ -297,7 +303,7 @@ struct Held {
     _d: tempfile::TempDir,
 }
 
-async fn held_scene(children: u64) -> Held {
+async fn held_scene(b: &saman::Blocking, children: u64) -> Held {
     let d = tempfile::tempdir().unwrap();
     let svc = service(d.path()).await;
     let trunk = trunk_of(&svc, d.path()).await;
@@ -319,7 +325,7 @@ async fn held_scene(children: u64) -> Held {
         ));
     }
     j2.push(event(w1, children, &[], create(3, "c.txt")));
-    journal_events(&root, 2, &j2);
+    journal_events(b, &root, 2, &j2);
     let child_of_p = j2[..children as usize].to_vec();
     Held {
         svc,
@@ -349,136 +355,148 @@ async fn quarantined_of(svc: &Service, root: &Path, doc: u64) -> Vec<skra::BadRe
 /// A bad record is a row of the quarantine table, a change on the bus that names its document, and the position moves past it.
 #[test]
 fn a_bad_record_gives_a_row_a_bus_change_and_a_moved_position() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let bus = Bus::new(straumr::Limits::default());
-        let (at, b2) = (d.path().join("streams"), bus.clone());
-        let svc = crate::clock::blocking(move |b| Service::open(b, &at, b2))
-            .await
-            .unwrap()
-            .unwrap();
-        trunk_of(&svc, d.path()).await;
-        let root = journal_root(&svc, d.path());
-        let w = editor_writer(&svc).await;
-        let mut e = Editor::new(&root, w, 1, "a.txt", None);
-        e.type_text("one\n");
-        drop(e);
-        append_bad_frame(&root, 1);
-        let (instance, version) = svc
-            .call(|_b, st| (st.instance().to_owned(), st.version().unwrap()))
-            .await
-            .unwrap();
-        let mut sub = bus.subscribe([straumr::Cursor {
-            store: straumr::StoreId::from("streams"),
-            instance_id: instance,
-            version,
-        }]);
-        svc.intake_once().await.unwrap();
-        let rows = quarantined_of(&svc, &root, 1).await;
-        assert_eq!(rows.len(), 1, "a row for the bad record: {rows:?}");
-        assert!(matches!(rows[0].why, skra::BadWhy::Undecodable(_)));
-        let heard: Vec<String> = std::iter::from_fn(|| sub.try_next())
-            .filter_map(|d| match d {
-                straumr::Delivery::Change(c) => match c.delta {
-                    straumr::Delta::Streams { docs, .. } => Some(docs),
-                    _ => None,
-                },
-                straumr::Delivery::Resync(_) => None,
-            })
-            .flatten()
-            .collect();
-        assert!(
-            heard.contains(&"1".to_string()),
-            "the change names document 1: {heard:?}"
-        );
-        let r = root.clone();
-        let pos = svc
-            .call(move |_b, st| st.journal_pos(&r, DocId(1)))
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let end = std::fs::metadata(root.join(format!("{:016x}", 1)).join("0000.seg"))
-            .unwrap()
-            .len();
-        assert_eq!(pos.offset, end, "the position is past the bad record");
-        svc.intake_once().await.unwrap();
-        assert_eq!(quarantined_of(&svc, &root, 1).await.len(), 1, "one row");
+    saman::entry(|b3| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let bus = Bus::new(straumr::Limits::default());
+            let (at, b2) = (d.path().join("streams"), bus.clone());
+            let svc = crate::clock::blocking(move |b| Service::open(b, &at, b2))
+                .await
+                .unwrap()
+                .unwrap();
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let mut e = Editor::new(b3, &root, w, 1, "a.txt", None);
+            e.type_text(b3, "one\n");
+            drop(e);
+            append_bad_frame(b3, &root, 1);
+            let (instance, version) = svc
+                .call(|_b, st| (st.instance().to_owned(), st.version().unwrap()))
+                .await
+                .unwrap();
+            let mut sub = bus.subscribe([straumr::Cursor {
+                store: straumr::StoreId::from("streams"),
+                instance_id: instance,
+                version,
+            }]);
+            svc.intake_once().await.unwrap();
+            let rows = quarantined_of(&svc, &root, 1).await;
+            assert_eq!(rows.len(), 1, "a row for the bad record: {rows:?}");
+            assert!(matches!(rows[0].why, skra::BadWhy::Undecodable(_)));
+            let heard: Vec<String> = std::iter::from_fn(|| sub.try_next())
+                .filter_map(|d| match d {
+                    straumr::Delivery::Change(c) => match c.delta {
+                        straumr::Delta::Streams { docs, .. } => Some(docs),
+                        _ => None,
+                    },
+                    straumr::Delivery::Resync(_) => None,
+                })
+                .flatten()
+                .collect();
+            assert!(
+                heard.contains(&"1".to_string()),
+                "the change names document 1: {heard:?}"
+            );
+            let r = root.clone();
+            let pos = svc
+                .call(move |_b, st| st.journal_pos(&r, DocId(1)))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let end = std::fs::metadata(root.join(format!("{:016x}", 1)).join("0000.seg"))
+                .unwrap()
+                .len();
+            assert_eq!(pos.offset, end, "the position is past the bad record");
+            svc.intake_once().await.unwrap();
+            assert_eq!(quarantined_of(&svc, &root, 1).await.len(), 1, "one row");
+        })
     })
+    .unwrap();
 }
 
 /// An event whose parent the stream lacks waits for it, and the events around it are taken at once; when the parent lands,
 /// the event follows.
 #[test]
 fn an_event_waits_for_its_parent_and_does_not_block_the_others() {
-    run(async {
-        let h = held_scene(1).await;
-        h.svc.set_hold(100, std::time::Duration::from_secs(3600));
-        let first = h.svc.intake_once().await.unwrap();
-        assert_eq!(first.added, 1, "the create with no parent: {first:?}");
-        assert_eq!(count_events(&h.svc, h.trunk).await, 1);
-        assert!(quarantined_of(&h.svc, &h.root, 2).await.is_empty());
-        journal_events(&h.root, 1, std::slice::from_ref(&h.p));
-        let second = h.svc.intake_once().await.unwrap();
-        assert_eq!(second.added, 2, "the parent, then its child: {second:?}");
-        assert_eq!(count_events(&h.svc, h.trunk).await, 3);
-        assert!(
-            quarantined_of(&h.svc, &h.root, 2).await.is_empty(),
-            "nothing was quarantined"
-        );
+    saman::entry(|b| {
+        run(async {
+            let h = held_scene(b, 1).await;
+            h.svc.set_hold(100, std::time::Duration::from_secs(3600));
+            let first = h.svc.intake_once().await.unwrap();
+            assert_eq!(first.added, 1, "the create with no parent: {first:?}");
+            assert_eq!(count_events(&h.svc, h.trunk).await, 1);
+            assert!(quarantined_of(&h.svc, &h.root, 2).await.is_empty());
+            journal_events(b, &h.root, 1, std::slice::from_ref(&h.p));
+            let second = h.svc.intake_once().await.unwrap();
+            assert_eq!(second.added, 2, "the parent, then its child: {second:?}");
+            assert_eq!(count_events(&h.svc, h.trunk).await, 3);
+            assert!(
+                quarantined_of(&h.svc, &h.root, 2).await.is_empty(),
+                "nothing was quarantined"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// An event that waited past the time limit is quarantined as a missing parent, and the position moves on.
 #[test]
 fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
-    run(async {
-        let h = held_scene(1).await;
-        h.svc.set_hold(100, std::time::Duration::ZERO);
-        let got = h.svc.intake_once().await.unwrap();
-        assert_eq!(got.added, 1, "the create with no parent: {got:?}");
-        let rows = quarantined_of(&h.svc, &h.root, 2).await;
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
-        let r = h.root.clone();
-        let pos = h
-            .svc
-            .call(move |_b, st| st.journal_pos(&r, DocId(2)))
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let end = std::fs::metadata(h.root.join(format!("{:016x}", 2)).join("0000.seg"))
-            .unwrap()
-            .len();
-        assert_eq!(
-            pos.offset, end,
-            "the position is past the quarantined event"
-        );
-        h.svc.intake_once().await.unwrap();
-        assert_eq!(quarantined_of(&h.svc, &h.root, 2).await.len(), 1, "once");
+    saman::entry(|b2| {
+        run(async {
+            let h = held_scene(b2, 1).await;
+            h.svc.set_hold(100, std::time::Duration::ZERO);
+            let got = h.svc.intake_once().await.unwrap();
+            assert_eq!(got.added, 1, "the create with no parent: {got:?}");
+            let rows = quarantined_of(&h.svc, &h.root, 2).await;
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
+            let r = h.root.clone();
+            let pos = h
+                .svc
+                .call(move |_b, st| st.journal_pos(&r, DocId(2)))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let end = std::fs::metadata(h.root.join(format!("{:016x}", 2)).join("0000.seg"))
+                .unwrap()
+                .len();
+            assert_eq!(
+                pos.offset, end,
+                "the position is past the quarantined event"
+            );
+            h.svc.intake_once().await.unwrap();
+            assert_eq!(quarantined_of(&h.svc, &h.root, 2).await.len(), 1, "once");
+        })
     })
+    .unwrap();
 }
 
 /// A document waits for at most `max` events: the ones past the bound are quarantined, the others wait.
 #[test]
 fn the_wait_is_bounded_by_the_number_of_events() {
-    run(async {
-        let h = held_scene(2).await;
-        assert_eq!(h.child_of_p.len(), 2);
-        h.svc.set_hold(1, std::time::Duration::from_secs(3600));
-        let got = h.svc.intake_once().await.unwrap();
-        assert_eq!(got.added, 1, "only the create with no parent: {got:?}");
-        let rows = quarantined_of(&h.svc, &h.root, 2).await;
-        assert_eq!(rows.len(), 1, "one over the bound: {rows:?}");
-        assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
-        journal_events(&h.root, 1, std::slice::from_ref(&h.p));
-        let next = h.svc.intake_once().await.unwrap();
-        assert_eq!(
-            next.added, 2,
-            "the parent and the child that waited: {next:?}"
-        );
+    saman::entry(|b| {
+        run(async {
+            let h = held_scene(b, 2).await;
+            assert_eq!(h.child_of_p.len(), 2);
+            h.svc.set_hold(1, std::time::Duration::from_secs(3600));
+            let got = h.svc.intake_once().await.unwrap();
+            assert_eq!(got.added, 1, "only the create with no parent: {got:?}");
+            let rows = quarantined_of(&h.svc, &h.root, 2).await;
+            assert_eq!(rows.len(), 1, "one over the bound: {rows:?}");
+            assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
+            journal_events(b, &h.root, 1, std::slice::from_ref(&h.p));
+            let next = h.svc.intake_once().await.unwrap();
+            assert_eq!(
+                next.added, 2,
+                "the parent and the child that waited: {next:?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A job that panics fails its own caller; the owner thread goes on and the next job runs.
@@ -502,26 +520,30 @@ fn a_panic_in_a_job_fails_that_job_and_the_owner_goes_on() {
 /// `streams/undo` undoes the caller's own events: the user's editor writer, not a writer the params name.
 #[test]
 fn an_undo_takes_the_writer_from_the_caller() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let svc = service(d.path()).await;
-        let trunk = trunk_of(&svc, d.path()).await;
-        let root = journal_root(&svc, d.path());
-        let w = editor_writer(&svc).await;
-        let mut e = Editor::new(&root, w, 1, "a.txt", None);
-        e.type_text("hello\n");
-        svc.intake_once().await.unwrap();
-        let p: runstav::methods::streams::UndoParams =
-            serde_json::from_value(serde_json::json!({"stream": trunk.0, "req": "u1"})).unwrap();
-        let undone = svc.undo("user", p).await.unwrap();
-        assert_eq!(undone.events, 1, "the user's last insert is undone");
-        let text = svc
-            .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_ne!(text.as_deref(), Some(b"hello\n".as_slice()));
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let mut e = Editor::new(b2, &root, w, 1, "a.txt", None);
+            e.type_text(b2, "hello\n");
+            svc.intake_once().await.unwrap();
+            let p: runstav::methods::streams::UndoParams =
+                serde_json::from_value(serde_json::json!({"stream": trunk.0, "req": "u1"}))
+                    .unwrap();
+            let undone = svc.undo("user", p).await.unwrap();
+            assert_eq!(undone.events, 1, "the user's last insert is undone");
+            let text = svc
+                .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(text.as_deref(), Some(b"hello\n".as_slice()));
+        })
     })
+    .unwrap();
 }
 
 fn task7_hooks(notes: Arc<std::sync::Mutex<Vec<Violation>>>) -> Hooks {
@@ -566,166 +588,181 @@ fn a_task_gets_one_stream_forked_from_trunk() {
 
 #[test]
 fn edits_without_a_task_go_to_trunk() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let svc = service(d.path()).await;
-        let trunk = trunk_of(&svc, d.path()).await;
-        let s = svc.stream_for(None, "main").await.unwrap();
-        assert_eq!(s, trunk);
-        // the editor's journal events with no task are the trunk's
-        let root = journal_root(&svc, d.path());
-        let w = person(&svc, "me").await;
-        let mut e = Editor::new(&root, w, 1, "a.txt", None);
-        e.type_text("hello\n");
-        svc.intake_once().await.unwrap();
-        let text = svc
-            .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(text.as_deref(), Some(b"hello\n".as_slice()));
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let s = svc.stream_for(None, "main").await.unwrap();
+            assert_eq!(s, trunk);
+            // the editor's journal events with no task are the trunk's
+            let root = journal_root(&svc, d.path());
+            let w = person(&svc, "me").await;
+            let mut e = Editor::new(b2, &root, w, 1, "a.txt", None);
+            e.type_text(b2, "hello\n");
+            svc.intake_once().await.unwrap();
+            let text = svc
+                .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(text.as_deref(), Some(b"hello\n".as_slice()));
+        })
     })
+    .unwrap();
 }
 
 /// The hub is stopped while the editor types 5,000 events; when it starts again, it takes them all, and the editor lost none.
 #[test]
 fn typing_continues_with_the_hub_stopped() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let (root, w) = {
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let (root, w) = {
+                let svc = service(d.path()).await;
+                trunk_of(&svc, d.path()).await;
+                (journal_root(&svc, d.path()), person(&svc, "me").await)
+            };
+            // the hub is gone: the editor, the journal's one writer, goes on
+            let mut e = Editor::new(b2, &root, w, 1, "a.txt", None);
+            for _ in 0..4_999 {
+                e.type_text(b2, "x");
+            }
             let svc = service(d.path()).await;
-            trunk_of(&svc, d.path()).await;
-            (journal_root(&svc, d.path()), person(&svc, "me").await)
-        };
-        // the hub is gone: the editor, the journal's one writer, goes on
-        let mut e = Editor::new(&root, w, 1, "a.txt", None);
-        for _ in 0..4_999 {
-            e.type_text("x");
-        }
-        let svc = service(d.path()).await;
-        let trunk = trunk_of(&svc, d.path()).await;
-        let taken = svc.intake_once().await.unwrap();
-        assert_eq!(taken.added, 5_000, "{taken:?}");
-        let n = svc
-            .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
-            .await
-            .unwrap()
-            .unwrap()
-            .map_or(0, |b| b.len());
-        assert_eq!(n, 4_999);
+            let trunk = trunk_of(&svc, d.path()).await;
+            let taken = svc.intake_once().await.unwrap();
+            assert_eq!(taken.added, 5_000, "{taken:?}");
+            let n = svc
+                .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
+                .await
+                .unwrap()
+                .unwrap()
+                .map_or(0, |b| b.len());
+            assert_eq!(n, 4_999);
+        })
     })
+    .unwrap();
 }
 
 /// A hub that ended after some intake and before the next: each event is taken once, and the second intake starts where the
 /// store's own record of the journal says.
 #[test]
 fn journal_intake_after_hub_crash_adds_each_event_once() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let svc = service(d.path()).await;
-        trunk_of(&svc, d.path()).await;
-        let root = journal_root(&svc, d.path());
-        let w = person(&svc, "me").await;
-        let mut e = Editor::new(&root, w, 1, "a.txt", None);
-        for _ in 0..99 {
-            e.type_text("a");
-        }
-        let first = svc.intake_once().await.unwrap();
-        assert_eq!(first.added, 100, "{first:?}");
-        drop(svc);
-        for _ in 0..50 {
-            e.type_text("b");
-        }
-        let svc = service(d.path()).await;
-        trunk_of(&svc, d.path()).await;
-        let second = svc.intake_once().await.unwrap();
-        assert_eq!(
-            (second.added, second.duplicates),
-            (50, 0),
-            "the new events only, none twice: {second:?}"
-        );
-        let third = svc.intake_once().await.unwrap();
-        assert_eq!(third.added, 0, "nothing new: {third:?}");
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = person(&svc, "me").await;
+            let mut e = Editor::new(b, &root, w, 1, "a.txt", None);
+            for _ in 0..99 {
+                e.type_text(b, "a");
+            }
+            let first = svc.intake_once().await.unwrap();
+            assert_eq!(first.added, 100, "{first:?}");
+            drop(svc);
+            for _ in 0..50 {
+                e.type_text(b, "b");
+            }
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let second = svc.intake_once().await.unwrap();
+            assert_eq!(
+                (second.added, second.duplicates),
+                (50, 0),
+                "the new events only, none twice: {second:?}"
+            );
+            let third = svc.intake_once().await.unwrap();
+            assert_eq!(third.added, 0, "nothing new: {third:?}");
+        })
     })
+    .unwrap();
 }
 
 /// The hub only reads the editor's journal: every file stays as the editor left it.
 #[test]
 fn the_hub_never_writes_an_editor_journal() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let svc = service(d.path()).await;
-        trunk_of(&svc, d.path()).await;
-        let root = journal_root(&svc, d.path());
-        let w = person(&svc, "me").await;
-        let mut e = Editor::new(&root, w, 1, "a.txt", None);
-        e.type_text("one\n");
-        // every file under DIR and its bytes (one blocking hop)
-        let snapshot = |dir: &Path| {
-            let dir = dir.to_path_buf();
-            crate::clock::blocking(move |b| -> Vec<(PathBuf, Vec<u8>)> {
-                let mut out = Vec::new();
-                let mut stack = vec![dir];
-                while let Some(p) = stack.pop() {
-                    for ent in std::fs::read_dir(&p).unwrap() {
-                        let path = ent.unwrap().path();
-                        if path.is_dir() {
-                            stack.push(path);
-                        } else {
-                            let bytes = eitri::fs::read(b, &path).unwrap();
-                            out.push((path, bytes));
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = person(&svc, "me").await;
+            let mut e = Editor::new(b2, &root, w, 1, "a.txt", None);
+            e.type_text(b2, "one\n");
+            // every file under DIR and its bytes (one blocking hop)
+            let snapshot = |dir: &Path| {
+                let dir = dir.to_path_buf();
+                crate::clock::blocking(move |b| -> Vec<(PathBuf, Vec<u8>)> {
+                    let mut out = Vec::new();
+                    let mut stack = vec![dir];
+                    while let Some(p) = stack.pop() {
+                        for ent in std::fs::read_dir(&p).unwrap() {
+                            let path = ent.unwrap().path();
+                            if path.is_dir() {
+                                stack.push(path);
+                            } else {
+                                let bytes = eitri::fs::read(b, &path).unwrap();
+                                out.push((path, bytes));
+                            }
                         }
                     }
-                }
-                out.sort();
-                out
-            })
-        };
-        let before = snapshot(&root).await.unwrap();
-        let taken = svc.intake_once().await.unwrap();
-        assert_eq!(taken.added, 2, "{taken:?}");
-        assert_eq!(
-            snapshot(&root).await.unwrap(),
-            before,
-            "the journal is as the editor left it"
-        );
+                    out.sort();
+                    out
+                })
+            };
+            let before = snapshot(&root).await.unwrap();
+            let taken = svc.intake_once().await.unwrap();
+            assert_eq!(taken.added, 2, "{taken:?}");
+            assert_eq!(
+                snapshot(&root).await.unwrap(),
+                before,
+                "the journal is as the editor left it"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A document above the stream's own `merge.coarse-above` setting is named in the status, with why.
 #[test]
 fn status_names_a_coarse_budget_fallback() {
-    run(async {
-        let d = tempfile::tempdir().unwrap();
-        let svc = service(d.path()).await;
-        let trunk = trunk_of(&svc, d.path()).await;
-        let root = journal_root(&svc, d.path());
-        let w = person(&svc, "me").await;
-        let mut e = Editor::new(&root, w, 9, "big.txt", None);
-        e.type_text(&"0123456789abcde\n".repeat(1024));
-        svc.intake_once().await.unwrap();
-        svc.setting_set(
-            "user",
-            SettingSetParams {
-                stream: trunk.0,
-                key: "merge.coarse-above".into(),
-                value: runstav::methods::config::SettingValue(serde_json::json!(1024)),
-                req: runstav::types::Bounded("r1".into()),
-            },
-        )
-        .await
-        .unwrap();
-        let st = svc.status(StreamRef { stream: trunk.0 }).await.unwrap();
-        assert_eq!(st.coarse.len(), 1, "{:?}", st.coarse);
-        assert_eq!(
-            (
-                st.coarse[0].doc,
-                st.coarse[0].why.as_str(),
-                st.coarse[0].limit
-            ),
-            (9, "above-setting", 1024)
-        );
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let trunk = trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = person(&svc, "me").await;
+            let mut e = Editor::new(b, &root, w, 9, "big.txt", None);
+            e.type_text(b, &"0123456789abcde\n".repeat(1024));
+            svc.intake_once().await.unwrap();
+            svc.setting_set(
+                "user",
+                SettingSetParams {
+                    stream: trunk.0,
+                    key: "merge.coarse-above".into(),
+                    value: runstav::methods::config::SettingValue(serde_json::json!(1024)),
+                    req: runstav::types::Bounded("r1".into()),
+                },
+            )
+            .await
+            .unwrap();
+            let st = svc.status(StreamRef { stream: trunk.0 }).await.unwrap();
+            assert_eq!(st.coarse.len(), 1, "{:?}", st.coarse);
+            assert_eq!(
+                (
+                    st.coarse[0].doc,
+                    st.coarse[0].why.as_str(),
+                    st.coarse[0].limit
+                ),
+                (9, "above-setting", 1024)
+            );
+        })
     })
+    .unwrap();
 }
 
 fn edit_new(stream: StreamId, path: &str, text: &str) -> EditParams {
