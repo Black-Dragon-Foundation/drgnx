@@ -302,7 +302,7 @@ fn macos_hang_ends_with_75_at_the_hang_limit() {
 // stall, which makes one dump, and the beat is `Busy` with the label `request` while it runs
 #[test]
 fn a_store_thread_past_its_budget_makes_one_dump() {
-    saman::entry(|b2| {
+    saman::entry(|_| {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let at = dir.path().to_owned();
@@ -317,7 +317,8 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
             let job = saman::spawn("control-test", async move {
                 h.read(move |_| {
                     saman::delivered(held.send(()), "test: the request started");
-                    saman::recv(b2, &released).expect("the test releases the request");
+                    // a held request is the stall under test: the wait takes no token
+                    saman::recv_held(&released).expect("the test releases the request");
                     Ok(())
                 })
                 .await
