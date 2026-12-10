@@ -272,7 +272,7 @@ fn the_raster_ticks_its_compose_when_due() {
         }
     }
     assert_eq!(got, [1, 0]);
-    drop(raster);
+    raster.end();
 }
 
 #[test]

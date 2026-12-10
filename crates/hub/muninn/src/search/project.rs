@@ -1168,7 +1168,9 @@ impl Project {
         let threads: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.threads));
         annall::done(
             crate::clock::blocking(move |_b| {
-                drop(watcher);
+                if let Some(w) = &watcher {
+                    hrafn::Watch::end(&**w);
+                }
                 for t in threads {
                     annall::done(t.join(), "project");
                 }

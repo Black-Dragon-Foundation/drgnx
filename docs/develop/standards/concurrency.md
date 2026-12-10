@@ -127,7 +127,10 @@ async task has none:
   thread)` asks at the stop and awaits the signal on a task: no pool thread and no extra thread waits. `Drop` only
   reports ("dropped without its end") and asks; it never joins. `Tree::blocking` (a closure that asks and joins, for an
   owner that cannot give a `ThreadEnd`) runs on a thread of its own, so a stop that does not return holds no runtime's
-  drop (a runtime's drop waits for every task on its blocking pool).
+  drop (a runtime's drop waits for every task on its blocking pool). `ThreadEnd::detach` lets a test's helper thread go,
+  and `wait_blocking` waits for a thread that ends by itself. The scanner rule `concurrency/join-in-drop` refuses a
+  zero-argument `.join()` or a `.blocking_send(..)` in the body of an `impl Drop`: a type with a thread gives an explicit
+  `end` and a `Drop` that only reports.
 - **Beats** (`saman::beat`): a loop that must never stall (the hub's accept loop, the control thread, the runners queue's
   owner, the runtime's canary tasks) owns a `Beat`: atomics only (idle, busy or dead; a label; a progress counter; the
   time of the last change). The loop sets it busy with a label before work and idle after, and bumps the counter. The

@@ -158,6 +158,30 @@ impl ThreadEnd {
         end
     }
 
+    /// Ask the thread to end and let it go: the holder says that nothing waits for it (a test's helper thread that ends
+    /// by itself, and that the process's end also ends). It is no drop without an end: nothing is reported, and nothing is
+    /// joined. For a thread whose end matters, [`ThreadEnd::end`].
+    pub fn detach(mut self) {
+        self.ask();
+        self.handle = None;
+    }
+
+    /// Wait for the thread's end signal with no bound and no ask, then join: for a thread that ends by itself (a listener
+    /// that ends when every traced task is gone). It blocks: never on a runtime's thread.
+    pub fn wait_blocking(&mut self) -> End {
+        if let Some(end) = &self.ended {
+            return end.clone();
+        }
+        let shared = &self.stopper.shared;
+        drop(
+            shared
+                .wake
+                .wait_while(lock(&shared.ended), |ended| !*ended)
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        self.collect()
+    }
+
     /// Ask the thread and wait for its end signal with no bound, then join: for an owner that holds queued writes and a
     /// file's lease, which is waited for as long as it takes (the stop tree's `Kind::Store`). It blocks: never on a
     /// runtime's thread.

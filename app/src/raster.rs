@@ -242,7 +242,8 @@ pub struct Raster {
     queue: Arc<(Mutex<Queue>, Condvar)>,
     done: mpsc::Receiver<Composed>,
     wake: UnixStream,
-    thread: Option<std::thread::JoinHandle<()>>,
+    /// The raster thread: [`Raster::end`] ends it; a drop only reports and asks.
+    thread: saman::owner::ThreadEnd,
 }
 
 impl Raster {
@@ -258,14 +259,31 @@ impl Raster {
                 villa::Error::io("The raster's wake could not be made.").with_source(e)
             })?;
         }
-        let q = Arc::clone(&queue);
-        let thread = saman::spawn_thread("raster", move |_b| run(c, &q, &tx, kick))?;
+        let (q, asked) = (Arc::clone(&queue), Arc::clone(&queue));
+        let thread = saman::owner::ThreadEnd::start(
+            "raster",
+            move || {
+                let (m, cv) = &*asked;
+                saman::lock(m).stop = true;
+                cv.notify_one();
+            },
+            move |_b| run(c, &q, &tx, kick),
+        )?;
         Ok(Raster {
             queue,
             done,
             wake,
-            thread: Some(thread),
+            thread,
         })
+    }
+
+    /// The raster thread ends and is joined: the window's close, off the UI thread's frame work. A raster that panicked
+    /// has nothing left to stop.
+    pub fn end(mut self) {
+        let end = self.thread.end(saman::tree::WITHIN);
+        if !end.is_clean() {
+            tracing::warn!(%end, "the raster thread did not end cleanly");
+        }
     }
 
     /// Hand FRAME (its window `size` device pixels) to the raster; a frame of its window still waiting is replaced.
@@ -324,18 +342,6 @@ fn carry_damage(old: Frame, new: &mut Frame) {
                 n.damage.extend(o.damage);
             }
             None => new.layers.push(o),
-        }
-    }
-}
-
-impl Drop for Raster {
-    fn drop(&mut self) {
-        let (m, cv) = &*self.queue;
-        saman::lock(m).stop = true;
-        cv.notify_one();
-        if let Some(t) = self.thread.take() {
-            // a raster that panicked has nothing left to stop
-            t.join().unwrap_or_default();
         }
     }
 }

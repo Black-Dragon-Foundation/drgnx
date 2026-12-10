@@ -159,13 +159,15 @@ struct Counts {
     answering_ns: AtomicU64,
 }
 
-/// A running answering thread. Dropping it stops and joins it.
+/// A running answering thread. [`Listener::join`] waits for its end and gives what it counted; a drop without it only
+/// reports and asks the thread to end.
 pub struct Listener {
-    stop: Option<OwnedFd>,
     reading: Arc<AtomicBool>,
     counts: Arc<Counts>,
     sync: bool,
-    thread: Option<std::thread::JoinHandle<Ended>>,
+    thread: saman::owner::ThreadEnd,
+    /// What the thread counted, put there as it ends.
+    ended: Arc<std::sync::Mutex<Ended>>,
 }
 
 impl Listener {
@@ -192,27 +194,15 @@ impl Listener {
 
     /// Ask the thread to end now (it ends by itself once every traced task is gone).
     pub fn stop(&mut self) {
-        // closing the write end wakes the poll (POLLHUP on the read end)
-        self.stop.take();
+        self.thread.ask();
     }
 
     /// Wait for the thread to end: when every traced task is gone, or after [`Listener::stop`].
     pub fn join(mut self) -> Ended {
-        self.thread
-            .take()
-            .and_then(|t| t.join().ok())
-            .unwrap_or_default()
-    }
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        if let Some(t) = self.thread.take() {
-            self.stop.take();
-            if t.join().is_err() {
-                tracing::debug!("the answering thread panicked");
-            }
+        if self.thread.wait_blocking() == saman::tree::End::Panicked {
+            tracing::debug!("the answering thread panicked");
         }
+        std::mem::take(&mut *saman::lock(&self.ended))
     }
 }
 
@@ -730,14 +720,23 @@ mod linux {
             mems: HashMap::new(),
             tgids: HashMap::new(),
         };
-        let thread =
-            saman::spawn_thread(WRAPPER_NAME, move |_b| a.run()).map_err(io::Error::other)?;
+        // the ask closes the stop pipe's write end: the one holder of it
+        let asker = Arc::new(std::sync::Mutex::new(Some(stop_w)));
+        let ended = Arc::new(std::sync::Mutex::new(Ended::default()));
+        let result = ended.clone();
+        let thread = saman::owner::ThreadEnd::start(
+            WRAPPER_NAME,
+            // closing the write end wakes the poll (POLLHUP on the read end)
+            move || drop(saman::lock(&asker).take()),
+            move |_b| *saman::lock(&result) = a.run(),
+        )
+        .map_err(io::Error::other)?;
         Ok(Listener {
-            stop: Some(stop_w),
             reading,
             counts,
             sync,
-            thread: Some(thread),
+            thread,
+            ended,
         })
     }
 

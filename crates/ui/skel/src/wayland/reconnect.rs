@@ -211,8 +211,9 @@ impl WaylandShell {
     fn attempt_start(&mut self) -> Result<(), Step> {
         let path = self.socket_path.clone().ok_or(Step::Failed)?;
         // the old reader's last act was posting RECONNECTING: it has finished or is about to
-        if let Some(t) = self.reader.take() {
-            let _thread_panic_seen_elsewhere = t.join();
+        if let Some(mut t) = self.reader.take() {
+            // it ends by itself: no ask, and a panic of it was seen elsewhere (`shared.close`)
+            t.wait_blocking();
         }
         match conn::connect_again(&path) {
             Ok(stream) => self.switch_to(stream),

@@ -21,6 +21,7 @@ pub const SCAN_RULES: &[&str] = &[
     "no-calendar-math",
     "no-blocking-recv-on-ui",
     "no-runtime-under-token",
+    "join-in-drop",
     "secret-has-redact",
     "no-hand-luau-binding",
     "no-raw-key-event",
