@@ -15,6 +15,7 @@
 //!
 //! The clock of the bounds is `stund`'s (virtual in a test); the notes are in real time.
 
+use crate::owner::ThreadEnd;
 use crate::{Cancel, Task, lock, spawn};
 use std::fmt;
 use std::future::Future;
@@ -322,8 +323,28 @@ impl Tree {
         });
     }
 
-    /// A thread or a store's thread SPEC, ended by STOP, which asks it to end and blocks until it has (a join): run on a
-    /// blocking thread of the runtime, so the stop never blocks it.
+    /// A thread whose owner is a [`ThreadEnd`]: at the stop it is asked, and the tree awaits the thread's own end signal
+    /// (no poll, no pool thread, no extra thread), then joins it (immediate). A thread whose signal does not come within
+    /// the owner's bound is [`End::Stuck`] and is left: it is never joined, so no runtime waits for it.
+    pub fn thread(&self, spec: Spec, mut thread: ThreadEnd) {
+        self.add(spec, move || {
+            let joined = crate::spawn_blocking("tree:stop", move |_b| {
+                thread.ask();
+                thread.end(WITHIN)
+            });
+            Box::pin(async move {
+                match joined.await {
+                    Ok(end) => end,
+                    Err(e) => of_error(e),
+                }
+            })
+        });
+    }
+
+    /// A thread or a store's thread SPEC, ended by STOP, which asks it to end and blocks until it has (a join): for an owner
+    /// that cannot give a [`ThreadEnd`]. STOP runs on a thread of its own ([`crate::spawn_thread`]), never on a pool thread
+    /// of the caller's runtime, so a STOP that does not return ends as [`End::Stuck`] and holds no runtime's drop; the
+    /// stuck thread is left and `live_threads` names it.
     pub fn blocking(&self, spec: Spec, stop: impl FnOnce() + Send + 'static) {
         self.add(spec, move || {
             let joined = crate::spawn_blocking("tree:stop", move |_b| stop());
