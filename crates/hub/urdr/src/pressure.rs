@@ -178,6 +178,21 @@ impl Limits {
         depth_full: crate::thread::BACKGROUND,
         calm: 8,
     };
+
+    /// Limits that no disk, however slow, reaches (a test's: the pressure stays `normal` whatever the machine's load).
+    #[cfg(feature = "test-hooks")]
+    pub const fn never_moved() -> Limits {
+        let hour = Duration::from_secs(3600);
+        Limits {
+            commit_slow: hour,
+            commit_stall: hour,
+            queue_slow: hour,
+            wal_warn: u64::MAX,
+            wal_hard: u64::MAX,
+            depth_full: usize::MAX,
+            calm: 8,
+        }
+    }
 }
 
 /// One measurement of the store thread's own work.
@@ -191,6 +206,10 @@ pub enum Event {
     Wal(u64),
     /// The background requests that wait, when the thread took one.
     Depth(usize),
+    /// A test's: the gauge judges by these limits from now on (a test that waits for a store's work must not meet the
+    /// disk's speed: [`Limits::never_moved`]).
+    #[cfg(feature = "test-hooks")]
+    JudgeBy(Limits),
 }
 
 /// The judge: the thread's own state, fed by [`Event`]s and nothing else. Pure: the instants are the caller's.
@@ -263,6 +282,8 @@ impl Gauge {
                 }
             }
             Event::Depth(n) => (n >= l.depth_full).then_some((2, PressureWhy::BackgroundFull)),
+            #[cfg(feature = "test-hooks")]
+            Event::JudgeBy(_) => None,
         }
     }
 
@@ -273,6 +294,11 @@ impl Gauge {
     /// - The way down is by commits only: `calm` commits in a row under the state's level step it down, to the highest
     ///   level those commits showed (`normal` when none showed one). A commit at the state's level starts the count again.
     pub fn observe(&mut self, now: Instant, event: Event) -> bool {
+        // the red stub: the new limits are not taken yet
+        #[cfg(feature = "test-hooks")]
+        if let Event::JudgeBy(_limits) = event {
+            return false;
+        }
         self.seen_at = Some(now);
         let before = self.state;
         let reached = self.judge(event);

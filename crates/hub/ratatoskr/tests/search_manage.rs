@@ -204,6 +204,13 @@ async fn open(
     .await
     .unwrap();
     p.refresh_now().await.unwrap();
+    // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    p.store()
+        .observe_pressure(urdr::pressure::Event::JudgeBy(
+            urdr::pressure::Limits::never_moved(),
+        ))
+        .await
+        .unwrap();
     p.add_sources(sources);
     p
 }
@@ -907,6 +914,16 @@ async fn press(p: &Project, event: urdr::pressure::Event) {
     p.store().observe_pressure(event).await.unwrap();
 }
 
+/// The store judges by its own limits again (`open` took the disk's speed out of the judgement): for a test that puts
+/// the store under pressure by the events of [`press`].
+async fn senses_the_store(p: &Project) {
+    press(
+        p,
+        urdr::pressure::Event::JudgeBy(urdr::pressure::Limits::DEFAULT),
+    )
+    .await;
+}
+
 /// Fast commits as the store thread measures them: enough of them end any pressure.
 async fn calm(p: &Project) {
     for _ in 0..80 {
@@ -961,6 +978,7 @@ fn a_slow_store_holds_tier_2_until_its_pressure_clears() {
                 &permits,
             )
             .await;
+            senses_the_store(&p).await;
             press(
                 &p,
                 urdr::pressure::Event::QueueAge(std::time::Duration::from_secs(5)),
@@ -1026,6 +1044,7 @@ fn index_now_goes_through_an_elevated_store() {
                 &permits,
             )
             .await;
+            senses_the_store(&p).await;
             press(
                 &p,
                 urdr::pressure::Event::QueueAge(std::time::Duration::from_secs(5)),
@@ -1071,6 +1090,7 @@ fn index_now_stops_at_a_saturated_store() {
             )
             .await;
             // saturated: `index now` waits too
+            senses_the_store(&p).await;
             press(&p, urdr::pressure::Event::Wal(80 << 20)).await;
             pressed(&p).await;
             p.index_now().await.unwrap();

@@ -977,6 +977,13 @@ async fn project(
     .await
     .unwrap();
     p.refresh_now().await.unwrap();
+    // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+    p.store()
+        .observe_pressure(urdr::pressure::Event::JudgeBy(
+            urdr::pressure::Limits::never_moved(),
+        ))
+        .await
+        .unwrap();
     p.add_sources(sources);
     p
 }
