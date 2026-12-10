@@ -215,6 +215,17 @@ pub struct MachineNow<'a> {
     pub now: u64,
 }
 
+/// What admission asks for one job: JOB, its effective priority EFF, what its history here expects (EXP) and what the
+/// hub knows of its key (BASIS; none: no history).
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct Ask<'a> {
+    job: &'a Job,
+    eff: Priority,
+    exp: &'a Expected,
+    basis: Option<&'a forseti::Basis>,
+}
+
 impl LocalRunner {
     /// Job ID starts here on M under LIMITS: when that is on battery, because `battery_ok` allows it, the run is
     /// flagged ([`LocalRunner::ran_on_battery`]; its record and `jobs why` say so).
@@ -449,19 +460,16 @@ impl LocalRunner {
         FIXED_SLOTS as usize
     }
 
-    /// Whether JOB may start here now (EFF its effective priority, EXP what its history here expects, RUNNING the
-    /// queue's jobs running here, LAST their last start): its grant, or why it waits.
+    /// Whether JOB may start here now (EFF its effective priority, EXP what its history here expects, the machine as
+    /// AT says): its grant, or why it waits.
     pub fn admit(
         &self,
         b: &saman::Blocking,
         job: &Job,
         eff: Priority,
         exp: &Expected,
-        running: &[RunningJob],
-        last: LastStart,
-        now: u64,
+        at: MachineNow<'_>,
     ) -> Result<Grant, WaitReason> {
-        let at = MachineNow { running, last, now };
         self.admit_with(b, job, eff, exp, at, None)
     }
 
@@ -489,7 +497,13 @@ impl LocalRunner {
         }
         #[cfg(target_os = "linux")]
         if let Some(p) = &self.probe {
-            match self.live(b, p, job, eff, exp, at, basis) {
+            let ask = Ask {
+                job,
+                eff,
+                exp,
+                basis,
+            };
+            match self.live(b, p, &ask, at) {
                 Ok(r) => {
                     self.degraded.store(false, Ordering::Relaxed);
                     return r;
@@ -531,12 +545,15 @@ impl LocalRunner {
         &self,
         b: &saman::Blocking,
         p: &sleipnir::linux::probe::Probe,
-        job: &Job,
-        eff: Priority,
-        exp: &Expected,
+        ask: &Ask<'_>,
         at: MachineNow<'_>,
-        basis: Option<&forseti::Basis>,
     ) -> std::io::Result<Result<Grant, WaitReason>> {
+        let Ask {
+            job,
+            eff,
+            exp,
+            basis,
+        } = *ask;
         let MachineNow { running, last, now } = at;
         let cores = p.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(1);
         let reservations = p.reservations();
@@ -804,17 +821,47 @@ mod tests {
             let one = [running("a")];
             assert!(
                 fixed
-                    .admit(b2, &job(), Priority::P3, &unknown(), &one, none, 100)
+                    .admit(
+                        b2,
+                        &job(),
+                        Priority::P3,
+                        &unknown(),
+                        MachineNow {
+                            running: &one,
+                            last: none,
+                            now: 100,
+                        },
+                    )
                     .is_ok()
             );
             let two = [running("a"), running("b")];
             assert_eq!(
-                fixed.admit(b2, &job(), Priority::P3, &unknown(), &two, none, 100),
+                fixed.admit(
+                    b2,
+                    &job(),
+                    Priority::P3,
+                    &unknown(),
+                    MachineNow {
+                        running: &two,
+                        last: none,
+                        now: 100
+                    }
+                ),
                 Err(WaitReason::Threads)
             );
             let zero = LocalRunner::new(b2, Admission::Fixed(0), Path::new("/"));
             assert_eq!(
-                zero.admit(b2, &job(), Priority::P3, &unknown(), &[], none, 100),
+                zero.admit(
+                    b2,
+                    &job(),
+                    Priority::P3,
+                    &unknown(),
+                    MachineNow {
+                        running: &[],
+                        last: none,
+                        now: 100
+                    }
+                ),
                 Err(WaitReason::Threads)
             );
             let limits = Limits::for_profile(Profile::Workstation, 32768, 16);
@@ -945,9 +992,11 @@ mod tests {
                     &job(),
                     Priority::P3,
                     &unknown(),
-                    &[],
-                    LastStart::default(),
-                    1000,
+                    MachineNow {
+                        running: &[],
+                        last: LastStart::default(),
+                        now: 1000,
+                    },
                 )
             };
             assert_eq!(admit(&r), Err(WaitReason::OnBattery));
