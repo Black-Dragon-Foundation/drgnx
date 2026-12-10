@@ -39,12 +39,12 @@ pub fn next(b: &saman::Blocking, rx: &Receiver<u8>) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use crate::saman;
+    use super::*;
 
     #[test]
     fn makes() {
         saman::entry(|b| {
-            super::make(b, "x").unwrap();
+            make(b, "x").unwrap();
         })
         .unwrap();
     }

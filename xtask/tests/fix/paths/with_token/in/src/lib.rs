@@ -39,10 +39,10 @@ pub fn next(rx: &Receiver<u8>) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use crate::saman;
+    use super::*;
 
     #[test]
     fn makes() {
-        super::make("x").unwrap();
+        make("x").unwrap();
     }
 }

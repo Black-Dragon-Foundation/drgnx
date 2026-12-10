@@ -2935,7 +2935,9 @@ impl Drop for Slot {
             } else {
                 // the state it belonged to is gone and the restart story took the job as it found it: only what is
                 // not the state's goes, the reservation this machine's runner holds for the job
-                saman::unwinding(|b| self.q.local.release(b, &self.id));
+                // (the owner thread frees it: a drop never blocks)
+                let id = self.id.clone();
+                self.q.tell_owner(move |b, q, _| q.local.release(b, &id));
             }
         }
         self.end_launch();

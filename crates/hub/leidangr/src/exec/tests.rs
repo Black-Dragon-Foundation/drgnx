@@ -2002,20 +2002,22 @@ fn left_running(
     pid: i32,
     start_time: u64,
 ) {
-    left_starting(b, root, id, &[])
-        .launched_on_owner(
-            id,
-            crate::runners::job::Proc {
-                pid,
-                start_time,
-                unit: None,
-                relay: relay.map(str::to_string),
-                keyed,
-                entity: None,
-                at: now(),
-            },
-        )
-        .unwrap();
+    let q = left_starting(b, root, id, &[]);
+    q.launched_on_owner(
+        id,
+        crate::runners::job::Proc {
+            pid,
+            start_time,
+            unit: None,
+            relay: relay.map(str::to_string),
+            keyed,
+            entity: None,
+            at: now(),
+        },
+    )
+    .unwrap();
+    // closed before the restart opens the store again
+    drop(q.end(b));
 }
 
 /// A server the last hub placed here and stopped before it kept the server's process (between the launch and its
@@ -2093,9 +2095,13 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             // this thread is the test's own (its runtime is entered here only): the token holds
-            drop(left_starting(b, d.path(), "xfound", &[]));
-            drop(left_starting(b, d.path(), "xkeyed", &["K"]));
-            drop(left_starting(b, d.path(), "xgone", &[]));
+            for (id, keys) in [
+                ("xfound", &[][..]),
+                ("xkeyed", &["K"][..]),
+                ("xgone", &[][..]),
+            ] {
+                drop(left_starting(b, d.path(), id, keys).end(b));
+            }
             let r = open_with(
                 b,
                 d.path(),
