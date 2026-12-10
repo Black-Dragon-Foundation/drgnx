@@ -925,6 +925,15 @@ handler does not compile, and `runstav::registry::tests::every_method_is_served`
 `internal` "METHOD reached no handler" (a routing mistake, logged as an error; `front::tests::every_method_reaches_its_handler`
 calls every method that takes empty params).
 
+**A dispatcher's stack.** A request may be served inside its connection's task, under every dispatcher on the way
+(the front's, the agent core's, the search, debug, graph and coordination servers). In a debug build each `.await` in a
+`match` gets a stack slot of its own for its future, and the slots of all the arms add up. So every arm that awaits
+is an `arm!` (`agent_core::boxed`): its future is made on the heap in a frame that is gone before it runs. An arm's
+future is at most `agent_core::ARM_MAX` (48 KiB): a larger one does not build, and the error names the arm ("in this
+macro invocation"). A step that would make an arm larger is boxed inside it (`jobs/green` boxes the check it may
+start). `front::tests::every_method_is_served_within_a_small_stack` serves every method with empty params on a 512 KiB
+stack.
+
 **The agent core** (agent system part 1): `agents/*` and `job/*`, and every method the agent core adds (`exec/*`,
 `matrix/*`, `presence/set`, `messages/retract`, `plans/*`, `brief/*`, `reports/get`, `decisions/effects`,
 `timeline/get`, `budget/*`, `pace/get`, `records/*`), go to `src/agent_core.rs`, which calls the module that serves
