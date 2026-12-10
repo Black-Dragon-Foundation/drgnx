@@ -28,11 +28,10 @@
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/gate-a & echo go > $ROOT/gate-b & wait"], "expect_code": 0}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/resume\"", "within_ms": 30000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "within_ms": 30000}
-{"do": "connect", "conn": "q", "hub": "h2"}
-{"do": "expect_silent", "conn": "q", "for_ms": 5000}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from wake", "rows": [[0]], "within_ms": 30000}
+{"do": "poll", "conn": "c2", "json": {"id": 9, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 9, "result": {"session": {"status": "idle"}}}, "within_ms": 20000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/resume\"", "count": 1, "at_most": 1}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/new\"", "count": 1, "at_most": 1}
-{"do": "poll", "conn": "c2", "json": {"id": 9, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 9, "result": {"session": {"status": "idle"}}}, "within_ms": 20000}
 {"do": "send", "conn": "c2", "json": {"id": 2, "method": "agents/stop", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c2", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e2", "json": {"event": "agent", "data": {"id": "$sid", "session": {"ended": {"reason": "user-stop"}}}}, "within_ms": 20000}

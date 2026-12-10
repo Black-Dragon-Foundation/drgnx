@@ -18,7 +18,9 @@
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "name: agents.hook-rules is on the settings deny-list: no agent changes it, under any grant"}], "isError": true}}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "after-save-hook", "value": "[\"my-upload\"]", "reason": "upload on save"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "name: after-save-hook is on the settings deny-list: no agent changes it, under any grant"}], "isError": true}}}
-{"do": "expect_silent", "conn": "e", "for_ms": 500}
+{"do": "send", "conn": "e", "json": {"id": 90, "method": "ping"}}
+{"do": "expect", "conn": "e", "json": {"id": 90, "result": {"pid": "$number"}}, "label": "e-after-refusals"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["settings/proposed", "card"], "after": "e-after-refusals"}
 {"do": "sql_expect", "sql": "select (select count(*) from tx where tool = 'mcp:settings_change'), (select count(*) from card where kind = 'access'), (select count(*) from entity where kind = 'option')", "rows": [[0, 0, 0]]}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}
 {"do": "expect", "conn": "e", "json": {"event": "settings/proposed", "data": {"tx": "$capture:tx", "name": "fill-column", "value": "100"}}}

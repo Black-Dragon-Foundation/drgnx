@@ -1,4 +1,4 @@
-{"scenario": "perf/agents-idle-20", "requires": ["v1", "test-hooks", "perf"], "doc": "Exit criterion perf, hub half: 20 mock agents sit idle for 10 s with an editor subscribed. Budget, checked in the row: the hub's CPU over the window (utime + stime from /proc) stays under 3 percent of one core (the supervisor's one-second tick and the sessions' timers are all that may run). Linux only (/proc)."}
+{"scenario": "perf/agents-idle-20", "requires": ["v1", "test-hooks", "perf"], "doc": "Exit criterion perf, hub half: 20 mock agents sit idle for 10 s with an editor subscribed. Budget, checked in the row: the hub's CPU over the window (utime + stime from /proc) stays under 3 percent of one core (the supervisor's one-second tick and the sessions' timers are all that may run). Linux only (/proc). Every session is idle (read back) before the window opens; the window is a measure step, as it is the quantity measured, not a wait."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
@@ -49,7 +49,24 @@
 {"do": "expect", "conn": "c", "json": {"id": 118, "result": {"id": "$capture:s18", "name": "$string"}}, "within_ms": 30000}
 {"do": "expect", "conn": "c", "json": {"id": 119, "result": {"id": "$capture:s19", "name": "$string"}}, "within_ms": 30000}
 {"do": "expect", "conn": "c", "json": {"id": 120, "result": {"id": "$capture:s20", "name": "$string"}}, "within_ms": 30000}
-{"do": "expect_silent", "conn": "q", "for_ms": 2000}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "set -- $(cat /proc/$PID(h)/stat); echo $((${14} + ${15})) > $ROOT/cpu0; date +%s%N > $ROOT/t0"], "expect_code": 0}
-{"do": "expect_silent", "conn": "q", "for_ms": 10000}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "set -- $(cat /proc/$PID(h)/stat); end=$((${14} + ${15})); start=$(cat $ROOT/cpu0); ms=$(( ($(date +%s%N) - $(cat $ROOT/t0)) / 1000000 )); used=$((end - start)); echo \"hub cpu: $used ticks in $ms ms\"; [ $((used * 1000)) -le $((ms * 3)) ]"], "expect_code": 0}
+{"do": "poll", "conn": "c", "json": {"id": 201, "method": "agents/get", "params": {"id": "$s1"}}, "expect": {"id": 201, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 202, "method": "agents/get", "params": {"id": "$s2"}}, "expect": {"id": 202, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 203, "method": "agents/get", "params": {"id": "$s3"}}, "expect": {"id": 203, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 204, "method": "agents/get", "params": {"id": "$s4"}}, "expect": {"id": 204, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 205, "method": "agents/get", "params": {"id": "$s5"}}, "expect": {"id": 205, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 206, "method": "agents/get", "params": {"id": "$s6"}}, "expect": {"id": 206, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 207, "method": "agents/get", "params": {"id": "$s7"}}, "expect": {"id": 207, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 208, "method": "agents/get", "params": {"id": "$s8"}}, "expect": {"id": 208, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 209, "method": "agents/get", "params": {"id": "$s9"}}, "expect": {"id": 209, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 210, "method": "agents/get", "params": {"id": "$s10"}}, "expect": {"id": 210, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 211, "method": "agents/get", "params": {"id": "$s11"}}, "expect": {"id": 211, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 212, "method": "agents/get", "params": {"id": "$s12"}}, "expect": {"id": 212, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 213, "method": "agents/get", "params": {"id": "$s13"}}, "expect": {"id": 213, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 214, "method": "agents/get", "params": {"id": "$s14"}}, "expect": {"id": 214, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 215, "method": "agents/get", "params": {"id": "$s15"}}, "expect": {"id": 215, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 216, "method": "agents/get", "params": {"id": "$s16"}}, "expect": {"id": 216, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 217, "method": "agents/get", "params": {"id": "$s17"}}, "expect": {"id": 217, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 218, "method": "agents/get", "params": {"id": "$s18"}}, "expect": {"id": 218, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 219, "method": "agents/get", "params": {"id": "$s19"}}, "expect": {"id": 219, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "poll", "conn": "c", "json": {"id": 220, "method": "agents/get", "params": {"id": "$s20"}}, "expect": {"id": 220, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "measure", "name": "agents-idle-20-window", "repeat": 1, "steps": [{"do": "run", "bin": "/bin/sh", "args": ["-c", "set -- $(cat /proc/$PID(h)/stat); echo $((${14} + ${15})) > $ROOT/cpu0; date +%s%N > $ROOT/t0"], "expect_code": 0}, {"do": "expect_silent", "conn": "q", "for_ms": 10000}, {"do": "run", "bin": "/bin/sh", "args": ["-c", "set -- $(cat /proc/$PID(h)/stat); end=$((${14} + ${15})); start=$(cat $ROOT/cpu0); ms=$(( ($(date +%s%N) - $(cat $ROOT/t0)) / 1000000 )); used=$((end - start)); echo \"hub cpu: $used ticks in $ms ms\"; [ $((used * 1000)) -le $((ms * 3)) ]"], "expect_code": 0}]}

@@ -2,9 +2,9 @@
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "ping"}}
-{"do": "expect_next", "conn": "c", "json": {"id": 7, "result": {"pid": "$capture:hubpid"}}}
+{"do": "expect_next", "conn": "c", "json": {"id": 7, "result": {"pid": "$capture:hubpid"}}, "label": "answered"}
 {"do": "pid", "capture": "hubpid", "alive": true}
-{"do": "expect_silent", "conn": "c", "for_ms": 100}
+{"do": "expect_silent", "conn": "c", "for_ms": 100, "after": "answered"}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "ping"}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"pid": "$hubpid"}}}
 {"do": "kill", "hub": "h", "signal": "KILL"}

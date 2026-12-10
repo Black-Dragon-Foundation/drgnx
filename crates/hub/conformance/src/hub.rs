@@ -1113,6 +1113,22 @@ impl Conn {
         lines
     }
 
+    /// A hub on its test clock: move it MS (`__test_advance`) and take the answer within WITHIN, which comes once the
+    /// tasks the advance woke have settled.
+    pub(crate) fn advance(
+        &mut self,
+        b: &saman::Blocking,
+        ms: u64,
+        within: Duration,
+    ) -> Result<(), String> {
+        let req =
+            serde_json::json!({"id": "advance", "method": "__test_advance", "params": {"ms": ms}});
+        self.send_bytes(format!("{req}\n").as_bytes())?;
+        let want = serde_json::json!({"id": "advance", "result": {"now_ms": "$number"}});
+        self.expect(b, &want, within, &mut Captures::default())
+            .map(drop)
+    }
+
     pub(crate) fn expect_silent(&mut self, quiet: Duration) -> Result<(), String> {
         match self.fetch(quiet) {
             Err(_) => Ok(()),

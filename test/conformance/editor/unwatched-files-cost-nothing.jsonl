@@ -32,4 +32,6 @@
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "__test_buffer_views"}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"views": 1, "built": 2}}}
-{"do": "count_events", "conn": "e", "for_ms": 200, "none": ["agent-buffer"]}
+{"do": "send", "conn": "e", "json": {"id": 90, "method": "ping"}}
+{"do": "expect", "conn": "e", "json": {"id": 90, "result": {"pid": "$number"}}, "label": "e-after-flushes"}
+{"do": "count_events", "conn": "e", "for_ms": 200, "none": ["agent-buffer"], "after": "e-after-flushes"}

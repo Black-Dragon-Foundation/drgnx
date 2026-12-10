@@ -26,5 +26,5 @@
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$a", "step": {"turn_id": "t1"}}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "__test_advance", "params": {"ms": 250}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "m", "class": "gui-1", "hub": "$hub", "base": "$number", "ops": {"$contains": [{"replace": "$any"}]}}}, "within_ms": 10000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["work-map"]}
+{"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "m", "class": "gui-1", "hub": "$hub", "base": "$number", "ops": {"$contains": [{"replace": "$any"}]}}}, "within_ms": 10000, "label": "replaced"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["work-map"], "after": "replaced"}

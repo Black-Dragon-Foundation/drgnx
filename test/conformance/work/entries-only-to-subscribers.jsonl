@@ -18,12 +18,15 @@
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "hello"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e1", "json": {"event": "agent-entries", "data": {"id": "$sid", "seq": "$number", "entries": {"$contains": [["$any", {"type": "stop"}]]}}}, "within_ms": 10000}
-{"do": "expect", "conn": "e2", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle"}}}, "within_ms": 10000}
-{"do": "count_events", "conn": "e2", "for_ms": 300, "none": ["agent-entries"]}
-{"do": "count_events", "conn": "e1", "for_ms": 300}
+{"do": "expect", "conn": "e2", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle"}}}, "within_ms": 10000, "label": "e2-idle"}
+{"do": "count_events", "conn": "e2", "for_ms": 300, "none": ["agent-entries"], "after": "e2-idle"}
+{"do": "send", "conn": "e1", "json": {"id": 90, "method": "ping"}}
+{"do": "expect", "conn": "e1", "json": {"id": 90, "result": {"pid": "$number"}}, "label": "e1-first-turn"}
+{"do": "count_events", "conn": "e1", "for_ms": 300, "after": "e1-first-turn"}
 {"do": "send", "conn": "e1", "json": {"id": 3, "method": "agents/entries/unsubscribe", "params": {"session": "$sid"}}}
 {"do": "expect", "conn": "e1", "json": {"id": 3, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "again"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "e2", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle"}}}, "within_ms": 10000}
-{"do": "count_events", "conn": "e1", "for_ms": 300, "none": ["agent-entries"]}
+{"do": "expect", "conn": "e1", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "turns": 2}}}, "within_ms": 10000, "label": "e1-second-turn"}
+{"do": "count_events", "conn": "e1", "for_ms": 300, "none": ["agent-entries"], "after": "e1-second-turn"}

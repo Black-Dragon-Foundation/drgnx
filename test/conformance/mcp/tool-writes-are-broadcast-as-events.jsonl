@@ -12,6 +12,6 @@
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "report_test", "arguments": {"command": "make check", "passed": 3, "failed": 0}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"isError": "$absent"}}}
-{"do": "expect", "conn": "c", "json": {"event": "events", "data": {"events": [{"id": "$capture:ev", "kind": "test", "agent": "s-0000000a", "summary": "3 passed, 0 failed: make check"}]}}}
+{"do": "expect", "conn": "c", "json": {"event": "events", "data": {"events": [{"id": "$capture:ev", "kind": "test", "agent": "s-0000000a", "summary": "3 passed, 0 failed: make check"}]}}, "label": "broadcast"}
 {"do": "sql_expect", "sql": "select kind, agent from event", "rows": [["test", "s-0000000a"]]}
-{"do": "expect_silent", "conn": "c", "for_ms": 1000}
+{"do": "expect_silent", "conn": "c", "for_ms": 1000, "after": "broadcast"}

@@ -21,8 +21,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"ok": true, "id": "$capture:m2", "state": "queued"}}}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "second thought", "within_ms": 30000}
 {"do": "file", "path": "$ROOT/acp.log", "lacks": "first thought"}
-{"do": "connect", "conn": "q", "hub": "h"}
-{"do": "expect_silent", "conn": "q", "for_ms": 2000}
+{"do": "sql_expect", "sql": "select state from message where id = $m2", "rows": [["read"]], "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "messages/retract", "params": {"id": "$m2"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"retracted": false, "status": "read"}}}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "messages/retract", "params": {"id": 9999}}}

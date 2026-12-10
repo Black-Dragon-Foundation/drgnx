@@ -18,14 +18,10 @@
 {"do": "file", "path": "$ROOT/r.log", "contains": "[drgnx review $job#1]", "within_ms": 90000}
 {"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$any", "kind": "matrix", "title": "$string"}}, "within_ms": 60000}
 {"do": "sql_expect", "sql": "select id, kind, state from card where kind = 'matrix'", "rows": [[2, "matrix", "open"]]}
-{"do": "connect", "conn": "q", "hub": "h"}
-{"do": "expect_silent", "conn": "q", "for_ms": 3000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $STATE/hub/runs/$job/_job/.github/workflows/ci.yml"], "expect_code": 0}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "cards/settle", "params": {"card": 2, "choice": "allow"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": "$any"}, "within_ms": 10000}
 {"do": "file", "path": "$STATE/hub/runs/$job/_job/.github/workflows/ci.yml", "contains": "edited by ratatoskr-mock", "within_ms": 60000}
-{"do": "expect_silent", "conn": "q", "for_ms": 3000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 4, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}]}}, "within_ms": 30000, "every_ms": 100}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(git -C $ROOT/repo rev-parse job/$job^2)\" = \"$(git -C $ROOT/repo rev-parse job/$job-1)\""], "expect_code": 0}
 {"do": "sql_expect", "sql": "select state, choice from card where kind = 'matrix'", "rows": [["settled", "allow"]]}

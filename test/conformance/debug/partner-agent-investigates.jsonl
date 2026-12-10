@@ -18,25 +18,25 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 102, "method": "agents/send", "params": {"id": "$a", "text": "call:debug_read {\"what\": \"sessions\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 102, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do grep -q 'call: {.*debug_session.*epoch.*1' $STATE/hub/transcripts/$a.jsonl && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'call: {.*debug_session.*epoch.*1' $STATE/hub/transcripts/$a.jsonl || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "send", "conn": "e", "json": {"id": 4, "method": "debug/breakpoints", "params": {"root": "$ROOT/proj", "op": {"op": "add", "path": "$ROOT/proj/a.py", "line": 12}}}}
 {"do": "expect", "conn": "e", "json": {"id": 4, "result": {"added": 1}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 104, "method": "agents/send", "params": {"id": "$a", "text": "call:debug_probe {\"root\": \"$ROOT/proj\", \"op\": \"remove\", \"id\": \"b1\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 104, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do grep -q 'call: breakpoint b1 is not yours' $STATE/hub/transcripts/$a.jsonl && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'call: breakpoint b1 is not yours' $STATE/hub/transcripts/$a.jsonl || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 106, "method": "agents/send", "params": {"id": "$a", "text": "call:debug_probe {\"root\": \"$ROOT/proj\", \"op\": \"breakpoint\", \"path\": \"$ROOT/proj/a.py\", \"line\": 14}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 106, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do grep -q 'call: {.*b2' $STATE/hub/transcripts/$a.jsonl && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'call: {.*b2' $STATE/hub/transcripts/$a.jsonl || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "debug-breakpoints", "data": {"root": "$ROOT/proj", "breakpoints": {"$contains": [{"line": 14, "agent": "$a"}]}}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 5, "method": "debug/control", "params": {"session": "$s", "op": "next"}}}
 {"do": "expect", "conn": "e", "json": {"id": 5, "result": true}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "debug-frame", "data": {"session": "$s", "line": 10, "top": true}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 108, "method": "agents/send", "params": {"id": "$a", "text": "call:debug_live {\"debug_session\": \"$s\", \"op\": \"next\", \"epoch\": 1}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 108, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do grep -q 'call: session .* moved on since stop 1' $STATE/hub/transcripts/$a.jsonl && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'call: session .* moved on since stop 1' $STATE/hub/transcripts/$a.jsonl || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 110, "method": "agents/send", "params": {"id": "$a", "text": "call:debug_live {\"debug_session\": \"$s\", \"op\": \"next\", \"epoch\": 2}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 110, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in $(seq 300); do grep -q 'call: {.*done' $STATE/hub/transcripts/$a.jsonl && exit 0; sleep 0.1; done; grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'call: {.*done' $STATE/hub/transcripts/$a.jsonl || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "debug-frame", "data": {"session": "$s", "line": 11, "top": true}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 6, "method": "debug/control", "params": {"session": "$s", "op": "stop"}}}
 {"do": "expect", "conn": "e", "json": {"id": 6, "result": true}, "within_ms": 10000}

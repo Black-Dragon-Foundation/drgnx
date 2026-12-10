@@ -17,9 +17,6 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}
 {"do": "file", "path": "$ROOT/r.log", "contains": "[drgnx review $job#1]", "within_ms": 90000}
 {"do": "file", "path": "$STATE/hub/runs/$job/_job/note.txt", "contains": "edited by ratatoskr-mock", "within_ms": 60000}
-{"do": "connect", "conn": "q", "hub": "h"}
-{"do": "expect_silent", "conn": "q", "for_ms": 4000}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 3, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}]}}, "within_ms": 30000, "every_ms": 100}
 {"do": "sql_expect", "sql": "select kind, summary from event where kind = 'review'", "rows": [["review", "pass"]]}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "git -C $ROOT/repo log --format=%s job/$job | head -1"], "expect_code": 0, "expect_stdout": "Merge job/$job-1"}

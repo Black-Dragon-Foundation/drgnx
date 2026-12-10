@@ -15,10 +15,10 @@
 {"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "x", "class": "gui-1", "base": 1, "version": 2, "ops": [{"insert": {"after": "$ROOT/w/open/a.txt", "rows": [{"key": "$ROOT/w/open/b.txt"}]}}]}}, "within_ms": 5000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "rm $ROOT/w/open/b.txt"], "expect_code": 0}
 {"do": "expect", "conn": "e", "json": {"event": "view-model", "data": {"view": "x", "hub": "$hub", "base": 2, "version": 3}}, "within_ms": 5000}
-{"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "x", "class": "gui-1", "base": 2, "version": 3, "ops": [{"remove": ["$ROOT/w/open/b.txt"]}]}}, "within_ms": 5000}
+{"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "x", "class": "gui-1", "base": 2, "version": 3, "ops": [{"remove": ["$ROOT/w/open/b.txt"]}]}}, "within_ms": 5000, "label": "removed"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/shut/c.txt"], "expect_code": 0}
-{"do": "expect_silent", "conn": "e", "for_ms": 600}
+{"do": "expect_silent", "conn": "e", "for_ms": 600, "after": "removed"}
 {"do": "send", "conn": "e", "json": {"id": 4, "method": "view/close", "params": {"view": "x"}}}
-{"do": "expect", "conn": "e", "json": {"id": 4, "result": true}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": true}, "label": "closed"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo x > $ROOT/w/open/d.txt"], "expect_code": 0}
-{"do": "expect_silent", "conn": "e", "for_ms": 600}
+{"do": "expect_silent", "conn": "e", "for_ms": 600, "after": "closed"}

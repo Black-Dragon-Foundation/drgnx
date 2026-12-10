@@ -10,7 +10,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:a"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$a", "text": "fs:write docs/plans/drgnx/p.md # P\\n\\nrewritten by hand\\n"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "for i in `seq 300`; do grep -q 'refused' $STATE/hub/transcripts/$a.jsonl && grep -q 'task_write' $STATE/hub/transcripts/$a.jsonl && exit 0; sleep 0.1; done; exit 1"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'refused' $STATE/hub/transcripts/$a.jsonl && grep -q 'task_write' $STATE/hub/transcripts/$a.jsonl"], "expect_code": 0, "retry_ms": 30000}
 {"do": "file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "contains": "**Status:** review — built\n"}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$a", "text": "fs:write notes.md free text\\n"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
