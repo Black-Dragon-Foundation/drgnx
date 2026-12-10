@@ -50,7 +50,7 @@ impl Hub {
         let held = s.clone();
         tree.blocking(
             saman::tree::Spec::new("streams", saman::tree::Kind::Store),
-            move || held.stop(),
+            move |b| held.stop(b),
         );
         Ok(self.service.get_or_init(|| s).clone())
     }
@@ -367,7 +367,7 @@ impl Service {
             .call(
                 move |b, st| -> villa::Result<(Vec<Taken>, skra::WriterId, u64, Vec<JournalDoc>)> {
                     let mut out = Vec::new();
-                    for doc in docs_in(&at)? {
+                    for doc in docs_in(b, &at)? {
                         if let Some(pos) = st.journal_pos(&at, doc)? {
                             out.push(Taken {
                                 doc: doc.0,
@@ -556,7 +556,11 @@ pub async fn open(f: &Front, _c: &Caller, p: OpenParams) -> Result<Opened, Error
         return Err(invalid("root", "the project's folder is an absolute path"));
     }
     let (trunk, cursor) = svc.open_project(&root, &p.branch).await.map_err(wire)?;
-    svc.follow(&root).map_err(wire)?;
+    let (following, at) = (svc.clone(), root.clone());
+    crate::clock::blocking(move |b| following.follow(b, &at))
+        .await
+        .and_then(|r| r)
+        .map_err(wire)?;
     // the hub watches the project an editor opens, as it does a folder a session starts in: the index's overlays and the
     // merge queue's ref watcher
     super::tap::watch_folder(f, &root).await;

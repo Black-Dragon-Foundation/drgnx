@@ -62,9 +62,9 @@ fn hold(work: &saman::Executor) -> Arc<Latch> {
     release
 }
 
-fn folder(p: &Path) -> PathBuf {
-    std::fs::create_dir_all(p).unwrap();
-    std::fs::canonicalize(p).unwrap()
+fn folder(b: &saman::Blocking, p: &Path) -> PathBuf {
+    eitri::fs::create_dir_all(b, p).unwrap();
+    eitri::fs::canonicalize(b, p).unwrap()
 }
 
 /// The pool of the hub link: one worker, outside the test's thread.
@@ -79,10 +79,10 @@ fn opening_a_project_does_not_wait_for_the_disk() {
         let ex = link_pool();
         let (mut app, work) = app_in(b, d.path(), &ex);
         app.add_window(1, (1024, 768), 120);
-        let repo = folder(&d.path().join("repo"));
+        let repo = folder(b, &d.path().join("repo"));
         let release = hold(&work);
         // the worker is held: the open returns, and the recent list has not been written yet
-        assert_eq!(app.open_path(&repo).unwrap(), Changed::Redraw);
+        assert_eq!(app.open_path(b, &repo).unwrap(), Changed::Redraw);
         assert_eq!(app.title(), "repo");
         assert!(
             app.recent(b).unwrap().is_empty(),
@@ -111,7 +111,7 @@ fn the_first_render_does_not_wait_for_its_cost_model() {
             "a model before the pool was free"
         );
         release.open();
-        thread.join().expect("the model's thread ended");
+        saman::join(b, thread).expect("the model's thread ended");
         app.poll_hub(b).unwrap();
         assert!(
             app.take_cost_model().is_some(),
@@ -127,7 +127,7 @@ fn a_run_start_does_not_wait_for_its_file_read() {
     let d = tempfile::tempdir().unwrap();
     let ex = link_pool();
     let (app, work) = app_in(b, d.path(), &ex);
-    let data = folder(&d.path().join("data"));
+    let data = folder(b, &d.path().join("data"));
     eitri::fs::write(b,
         data.join("last-update.toml"),
         "schema = 1\nversion = \"abc\"\nresult = \"rolled-back\"\nstep = \"rollback\"\nwhy = \"it failed\"\n",

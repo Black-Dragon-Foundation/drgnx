@@ -79,7 +79,7 @@ pub fn messages_due(conn: &Tx, now: f64, days: u64, limit: usize) -> Result<Vec<
 /// The archive of the messages DUE under DIR: one file for each month, `messages-YYYY-MM.jsonl`, appended to.
 pub fn archive(b: &saman::Blocking, dir: &Path, due: &[Due]) -> villa::Result<()> {
     use std::io::Write;
-    std::fs::create_dir_all(dir)
+    eitri::fs::create_dir_all(b, dir)
         .map_err(|e| villa::Error::io("the archive folder was not made").with_source(e))?;
     let mut months: Vec<&str> = due.iter().map(|d| d.month.as_str()).collect();
     months.sort_unstable();

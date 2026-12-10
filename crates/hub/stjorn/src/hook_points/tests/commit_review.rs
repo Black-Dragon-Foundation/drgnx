@@ -86,7 +86,7 @@ fn a_commit_hooks_http_is_judged_under_the_job() {
 
         let r = rig(&["http-commit-hook"]).await;
         let store_dir = r.dir.path().join("db");
-        std::fs::create_dir_all(&store_dir).unwrap();
+        eitri::fs::create_dir_all_async(&store_dir).await.unwrap();
         let (at, work) = (store_dir.clone(), r.dir.path().join("work.db"));
         let (store, db, work) = crate::clock::blocking(move |b| {
             let (store, db) = crate::runtime_db::open(b, &at).unwrap();

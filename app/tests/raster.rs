@@ -44,7 +44,13 @@ struct Gated {
 }
 
 impl Compose for Gated {
-    fn compose(&mut self, _: &mut Backings, f: &Frame, size: (i32, i32)) -> Composed {
+    fn compose(
+        &mut self,
+        _b2: &saman::Blocking,
+        _: &mut Backings,
+        f: &Frame,
+        size: (i32, i32),
+    ) -> Composed {
         let damage: Vec<Rect> = f.layers.iter().flat_map(|l| l.damage.clone()).collect();
         saman::lock(&self.took).push_back((f.scale_gen, damage.clone()));
         // after the test's end nobody listens
@@ -130,7 +136,7 @@ fn the_ui_thread_never_waits_on_the_raster() {
         app.add_window(W, (64, 48), 120);
         for n in 0..600u32 {
             app.step(configure(n + 1)).unwrap();
-            let f = app.commit().expect("a changed, shown window commits");
+            let f = app.commit(b2).expect("a changed, shown window commits");
             raster.submit(f, (64, 48));
             app.step(Record::new(
                 ShellEvent::FrameDone(FrameDoneEv::default()),
@@ -140,7 +146,7 @@ fn the_ui_thread_never_waits_on_the_raster() {
             .unwrap();
         }
         drop(done);
-        watchdog.join().unwrap();
+        saman::join(b2, watchdog).unwrap();
         assert!(
             !opened.load(Ordering::SeqCst),
             "a UI step waited on the raster"
@@ -176,56 +182,68 @@ fn quads_frame(prims: Vec<glitnir::prim::Prim>) -> Frame {
 /// a change is drawn on the GPU, and its pixels are the CPU's.
 #[test]
 fn a_gpu_unit_change_rasters_on_the_device_and_matches_the_cpu() {
-    const BG: u32 = 0xff20_2020;
-    let clock = stund::Manual::default();
-    let mut gpu = logi::Gpu::new(
-        Arc::new(saman::Executor::new(1).unwrap()),
-        Arc::new(clock.clone()),
-        Arc::new(tidindi::Notices::new()),
-    );
-    gpu.wake();
-    assert!(gpu.wait_ready(Duration::from_secs(20)), "no device");
-    let model = glitnir::plan::CostModel {
-        a: 0.5,
-        b: 400.0,
-        c: 2.0,
-        d: 2_000.0,
-        u: 0.05,
-        wake_cost: 30_000_000.0,
-    };
-    let mut plan = glitnir::plan::Plan::new(model, Arc::new(clock.clone()));
-    plan.set_mode(glitnir::plan::GpuMode::Always);
-    let prims = glitnir::plan::flash::prims(
-        &[Rect::new(Px(4), Px(4), Px(40), Px(20))],
-        glitnir::plan::Unit::Gpu,
-        &mot::Theme::builtin()[0],
-    );
-    let size = (64, 32);
-    let mut on_gpu = Scenes::with_units(BG, Units::new(plan, gpu));
-    let mut on_cpu = Scenes::new(BG);
-    let g = on_gpu.compose(&mut Backings::default(), &quads_frame(prims.clone()), size);
-    let c = on_cpu.compose(&mut Backings::default(), &quads_frame(prims), size);
-    assert_eq!(
-        on_gpu.units().map(Units::gpu_rasters),
-        Some(1),
-        "the change was not drawn on the GPU"
-    );
-    let off = g
-        .pixels
-        .iter()
-        .zip(c.pixels.iter())
-        .flat_map(|(a, b)| a.to_le_bytes().into_iter().zip(b.to_le_bytes()))
-        .map(|(a, b)| a.abs_diff(b))
-        .max();
-    assert!(
-        off.is_some_and(|d| d <= 2),
-        "the GPU's pixels are off the CPU's by {off:?}"
-    );
-    // the device's drop is due after its idle time, and once it went nothing is due (no timer runs)
-    assert_eq!(on_gpu.due(), Some(logi::IDLE_DROP));
-    clock.advance(logi::IDLE_DROP);
-    on_gpu.tick();
-    assert_eq!(on_gpu.due(), None, "the device stayed after its idle time");
+    saman::entry(|b2| {
+        const BG: u32 = 0xff20_2020;
+        let clock = stund::Manual::default();
+        let mut gpu = logi::Gpu::new(
+            Arc::new(saman::Executor::new(1).unwrap()),
+            Arc::new(clock.clone()),
+            Arc::new(tidindi::Notices::new()),
+        );
+        gpu.wake();
+        assert!(gpu.wait_ready(b2, Duration::from_secs(20)), "no device");
+        let model = glitnir::plan::CostModel {
+            a: 0.5,
+            b: 400.0,
+            c: 2.0,
+            d: 2_000.0,
+            u: 0.05,
+            wake_cost: 30_000_000.0,
+        };
+        let mut plan = glitnir::plan::Plan::new(model, Arc::new(clock.clone()));
+        plan.set_mode(glitnir::plan::GpuMode::Always);
+        let prims = glitnir::plan::flash::prims(
+            &[Rect::new(Px(4), Px(4), Px(40), Px(20))],
+            glitnir::plan::Unit::Gpu,
+            &mot::Theme::builtin()[0],
+        );
+        let size = (64, 32);
+        let mut on_gpu = Scenes::with_units(BG, Units::new(plan, gpu));
+        let mut on_cpu = Scenes::new(BG);
+        let g = on_gpu.compose(
+            b2,
+            &mut Backings::default(),
+            &quads_frame(prims.clone()),
+            size,
+        );
+        let c = on_cpu.compose(b2, &mut Backings::default(), &quads_frame(prims), size);
+        assert_eq!(
+            on_gpu.units().map(Units::gpu_rasters),
+            Some(1),
+            "the change was not drawn on the GPU"
+        );
+        let off = g
+            .pixels
+            .iter()
+            .zip(c.pixels.iter())
+            .flat_map(|(a, b)| a.to_le_bytes().into_iter().zip(b.to_le_bytes()))
+            .map(|(a, b)| a.abs_diff(b))
+            .max();
+        assert!(
+            off.is_some_and(|d| d <= 2),
+            "the GPU's pixels are off the CPU's by {off:?}"
+        );
+        // the device's drop is due after its idle time, and once it went nothing is due (no timer runs)
+        assert_eq!(on_gpu.due(b2), Some(logi::IDLE_DROP));
+        clock.advance(logi::IDLE_DROP);
+        on_gpu.tick(b2);
+        assert_eq!(
+            on_gpu.due(b2),
+            None,
+            "the device stayed after its idle time"
+        );
+    })
+    .unwrap();
 }
 
 /// A compose with nothing to draw whose `due` names a time N times.
@@ -235,7 +253,13 @@ struct Due {
 }
 
 impl Compose for Due {
-    fn compose(&mut self, _: &mut Backings, f: &Frame, size: (i32, i32)) -> Composed {
+    fn compose(
+        &mut self,
+        _b: &saman::Blocking,
+        _: &mut Backings,
+        f: &Frame,
+        size: (i32, i32),
+    ) -> Composed {
         Composed {
             window: f.window,
             scale_gen: f.scale_gen,
@@ -244,10 +268,10 @@ impl Compose for Due {
             damage: Vec::new(),
         }
     }
-    fn due(&mut self) -> Option<Duration> {
+    fn due(&mut self, _b: &saman::Blocking) -> Option<Duration> {
         (self.left > 0).then_some(Duration::from_millis(1))
     }
-    fn tick(&mut self) {
+    fn tick(&mut self, _b: &saman::Blocking) {
         self.left -= 1;
         // after the test's end nobody listens
         self.ticks.write_all(&[self.left]).unwrap_or_default();

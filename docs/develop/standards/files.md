@@ -2,8 +2,10 @@
 
 **The rule.** A file is written through `eitri`: `eitri::replace_file(path, bytes)` for an absolute path,
 `eitri::write_regular(dir, rel, bytes, mode)` beneath a directory held open. Reads of a file a user or an agent can
-change go through `eitri::read_regular` (bounded, regular files only). `std::fs::write`, `read_to_string`,
-`File::create`, `rename` and `OpenOptions::open` are not used outside `eitri`.
+change go through `eitri::read_regular` (bounded, regular files only). `std::fs::write`, `read`, `read_to_string`, `read_dir`,
+`read_link`, `metadata`, `symlink_metadata`, `exists`, `canonicalize`, `copy`, `hard_link`, `set_permissions`,
+`create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `File::create`, `File::open`,
+`OpenOptions::open` and `std::os::unix::fs::symlink` are not used outside `eitri` (see `eitri::fs`, below).
 
 **Doing it right.**
 
@@ -56,12 +58,19 @@ of its own.
 **`eitri::fs`** is the same calls in the `io::Result` form, for code that reports `std::io::Error`: `write`, `write_mode`
 (a private file; the new file has exactly the mode), `write_in_place` (a file a lock is held on), `write_via` (the caller
 names the temporary), `write_atomic`, `read`, `read_to_string`, `read_sys_to_string`, `rename`, `append` and
-`write_pipe`. Every one writes whole or not at all. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
+`write_pipe`. Every one writes whole or not at all. Beside them are the calls of `std::fs` that block, one for one, with
+`std`'s meaning (a stat and `canonicalize` follow a link; a remove never does): `create_dir`, `create_dir_all`,
+`remove_file`, `remove_dir`, `remove_dir_all`, `metadata`, `symlink_metadata`, `exists`, `read_dir` (the whole folder
+at once: `Entries`), `read_link`, `canonicalize`, `set_permissions`, `copy`, `hard_link`, `symlink` and `open`. Each
+takes the token and has an `_async` form; the `std::fs` function of the same name is banned outside `eitri` (and
+`hlaup`), so a call that waits on the disk always names the thread that may wait. A `File` that `open` returns is the
+caller's: its reads go on a thread that may wait. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
 a call on that path until the test releases it (a slow disk, deterministically; one path per process).
 
 **Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above, and the scanner's `no-tree-walk`. Owner: `eitri` (in `crates/hub/eitri`
 until it moves into `crates/std`), with `hlaup` as co-owner: it creates the files a program writes and then runs, with a
-private descriptor table (a rename keeps the same file, so `replace_file` cannot give that) (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk
+private descriptor table (a rename keeps the same file, so `replace_file` cannot give that), and `saman` as co-owner: its own
+helpers call `std::fs` where the token is made (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk
 from `RLIMIT_FSIZE`).
 
 **Why.** An in-place write that fails halfway leaves a truncated file, and a write through a planted link lets a

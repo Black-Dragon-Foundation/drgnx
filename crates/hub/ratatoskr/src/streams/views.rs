@@ -661,7 +661,7 @@ fn revert_in(
             reverted: h.deleted,
         }));
     }
-    let dir = std::fs::File::open(root)?;
+    let dir = eitri::fs::open(b, root)?;
     let now = st.text(b, s, rel)?.unwrap_or_default();
     let disk = eitri::read_regular(b, dir.as_fd(), rel, 64 << 20).ok();
     // the disk is not the stream's text: an editor that has the file open holds unsaved text (it has a journal of the

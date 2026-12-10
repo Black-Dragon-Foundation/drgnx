@@ -48,7 +48,7 @@ const BROKEN: &str =
     "local ui = require \"drgnx.ui\"\nui.doc(\"notices\", function(ui, toasts) ui.label(\n";
 
 fn write(b: &saman::Blocking, env: &Env, name: &str, text: &str) {
-    std::fs::create_dir_all(&env.dir).unwrap();
+    eitri::fs::create_dir_all(b, &env.dir).unwrap();
     eitri::replace_file(b, &env.dir.join(name), text.as_bytes()).expect("the override's file");
 }
 
@@ -477,7 +477,7 @@ fn chrome_overrides_converge_over_random_events() {
                     }
                     Step::Delete => {
                         if env.dir.join("notices.luau").exists() {
-                            std::fs::remove_file(env.dir.join("notices.luau")).unwrap();
+                            eitri::fs::remove_file(b, env.dir.join("notices.luau")).unwrap();
                         }
                         file = None;
                     }

@@ -30,8 +30,8 @@ impl Cap {
     }
 
     /// The cap in FILE: refused when the file is over 256 bytes or is not exactly 64 lowercase hex.
-    pub fn read(path: &Path) -> io::Result<Cap> {
-        Cap::read_from(std::fs::File::open(path)?, path)
+    pub fn read(b: &saman::Blocking, path: &Path) -> io::Result<Cap> {
+        Cap::read_from(eitri::fs::open(b, path)?, path)
     }
 
     /// The cap in FILE, already open (a client opens it through its checked directory), named PATH in errors.
@@ -147,7 +147,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("hub-x.cap");
         crate::testfs::write(b, &f, hex).unwrap();
-        Cap::read(&f).unwrap()
+        Cap::read(b, &f).unwrap()
     }
 
     #[test]
@@ -233,7 +233,7 @@ mod tests {
             let f = dir.path().join("hub-x.cap");
             let good = "0123456789abcdef".repeat(4);
             crate::testfs::write(b, &f, &good).unwrap();
-            assert_eq!(Cap::read(&f).unwrap().expose(), good);
+            assert_eq!(Cap::read(b, &f).unwrap().expose(), good);
             for bad in [
                 good.to_uppercase(),
                 good[..63].to_string(),
@@ -244,9 +244,9 @@ mod tests {
                 "a".repeat(257),
             ] {
                 crate::testfs::write(b, &f, &bad).unwrap();
-                assert!(Cap::read(&f).is_err(), "{bad:?}");
+                assert!(Cap::read(b, &f).is_err(), "{bad:?}");
             }
-            assert!(Cap::read(&dir.path().join("missing")).is_err());
+            assert!(Cap::read(b, &dir.path().join("missing")).is_err());
         })
         .unwrap();
     }

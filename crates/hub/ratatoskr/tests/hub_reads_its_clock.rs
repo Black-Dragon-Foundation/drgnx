@@ -7,7 +7,6 @@
 //! against [`RAW_SPAWNS`].  A raw `spawn_blocking` is a real wait the clock does not see: each file's are counted
 //! against [`RAW_BLOCKINGS`].
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Substrings that mean a raw read of time or a raw timer.
@@ -22,15 +21,15 @@ const RAW: &[&str] = &[
     "set_missed_tick_behavior",
 ];
 
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = fs::read_dir(dir)
+fn sources(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = eitri::fs::read_dir(b, dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
     entries.sort();
     for p in entries {
         if p.is_dir() {
-            sources(&p, out);
+            sources(b, &p, out);
         } else if p.extension().is_some_and(|e| e == "rs") {
             out.push(p);
         }
@@ -113,7 +112,7 @@ fn hub_sources(b: &saman::Blocking) -> Vec<(String, String)> {
         ("einherjar/", manifest.join("../einherjar/src")),
     ] {
         let mut files = Vec::new();
-        sources(&src, &mut files);
+        sources(b, &src, &mut files);
         out.extend(files.into_iter().filter_map(|f| {
             let rel = f
                 .strip_prefix(&src)

@@ -51,7 +51,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = TraceEv;
-    fn step(&mut self, ev: TraceEv) -> Vec<TraceEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: TraceEv) -> Vec<TraceEv> {
         self.out.extend(self.core.apply(ev));
         Vec::new()
     }
@@ -65,82 +65,85 @@ impl skuld::Core for Harness {
 /// each command starts after the previous step closed (one shell step at a time).
 #[test]
 fn step_closes_before_or_after_the_last_notifications() {
-    let mut p = Partial::new();
-    let t1 = p.source(
-        "trace 1",
-        vec![
-            started(1, "cat a; sed -n 1,5p b > c"),
-            opened(1, "/w/a", false),
-            opened(1, "/w/b", false),
-            opened(1, "/w/c", true),
-            TraceEv::Ended { trace: 1 },
-        ],
-    );
-    let t2 = p.source(
-        "trace 2",
-        vec![
-            started(2, "wc -l d"),
-            opened(2, "/w/d", false),
-            TraceEv::Ended { trace: 2 },
-        ],
-    );
-    let t3 = p.source(
-        "trace 3",
-        vec![
-            started(3, "./build.sh"),
-            opened(3, "/w/e", false),
-            TraceEv::Over { trace: 3 },
-            TraceEv::Ended { trace: 3 },
-        ],
-    );
-    let steps = p.source(
-        "steps",
-        vec![
-            closed(10, "cat a; sed -n 1,5p b > c"),
-            closed(11, "wc -l d"),
-            closed(12, "./build.sh"),
-        ],
-    );
-    p.before((t1, 0), (steps, 0));
-    p.before((steps, 0), (t2, 0));
-    p.before((t2, 0), (steps, 1));
-    p.before((steps, 1), (t3, 0));
-    p.before((t3, 0), (steps, 2));
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        let mut got: Vec<(i64, Seen, Option<String>)> = h
-            .out
-            .iter()
-            .map(|e| (e.step, e.seen.clone(), e.label.clone()))
-            .collect();
-        got.sort_by_key(|g| g.0);
-        let want = vec![
-            (
-                10,
-                Seen {
-                    reads: paths(&["/w/a", "/w/b"]),
-                    writes: paths(&["/w/c"]),
-                },
-                None,
-            ),
-            (
-                11,
-                Seen {
-                    reads: paths(&["/w/d"]),
-                    writes: BTreeSet::new(),
-                },
-                None,
-            ),
-            (12, Seen::default(), Some(LABEL_BUILD.to_string())),
-        ];
-        if got != want {
-            return Err(format!("emitted {got:?}"));
-        }
-        if h.core.pending() != 0 {
-            return Err(format!("{} traces left", h.core.pending()));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 20, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let t1 = p.source(
+            "trace 1",
+            vec![
+                started(1, "cat a; sed -n 1,5p b > c"),
+                opened(1, "/w/a", false),
+                opened(1, "/w/b", false),
+                opened(1, "/w/c", true),
+                TraceEv::Ended { trace: 1 },
+            ],
+        );
+        let t2 = p.source(
+            "trace 2",
+            vec![
+                started(2, "wc -l d"),
+                opened(2, "/w/d", false),
+                TraceEv::Ended { trace: 2 },
+            ],
+        );
+        let t3 = p.source(
+            "trace 3",
+            vec![
+                started(3, "./build.sh"),
+                opened(3, "/w/e", false),
+                TraceEv::Over { trace: 3 },
+                TraceEv::Ended { trace: 3 },
+            ],
+        );
+        let steps = p.source(
+            "steps",
+            vec![
+                closed(10, "cat a; sed -n 1,5p b > c"),
+                closed(11, "wc -l d"),
+                closed(12, "./build.sh"),
+            ],
+        );
+        p.before((t1, 0), (steps, 0));
+        p.before((steps, 0), (t2, 0));
+        p.before((t2, 0), (steps, 1));
+        p.before((steps, 1), (t3, 0));
+        p.before((t3, 0), (steps, 2));
+        let r = every_order(b, &p, Bound::default(), Harness::default, |h, _| {
+            let mut got: Vec<(i64, Seen, Option<String>)> = h
+                .out
+                .iter()
+                .map(|e| (e.step, e.seen.clone(), e.label.clone()))
+                .collect();
+            got.sort_by_key(|g| g.0);
+            let want = vec![
+                (
+                    10,
+                    Seen {
+                        reads: paths(&["/w/a", "/w/b"]),
+                        writes: paths(&["/w/c"]),
+                    },
+                    None,
+                ),
+                (
+                    11,
+                    Seen {
+                        reads: paths(&["/w/d"]),
+                        writes: BTreeSet::new(),
+                    },
+                    None,
+                ),
+                (12, Seen::default(), Some(LABEL_BUILD.to_string())),
+            ];
+            if got != want {
+                return Err(format!("emitted {got:?}"));
+            }
+            if h.core.pending() != 0 {
+                return Err(format!("{} traces left", h.core.pending()));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Real names from a table (absent: missing), and the paths git ignores.
@@ -161,7 +164,7 @@ impl Fake {
 }
 
 impl Probe for Fake {
-    fn real(&mut self, p: &Path) -> Option<PathBuf> {
+    fn real(&mut self, _b: &saman::Blocking, p: &Path) -> Option<PathBuf> {
         self.real.get(p).cloned()
     }
     fn ignored(

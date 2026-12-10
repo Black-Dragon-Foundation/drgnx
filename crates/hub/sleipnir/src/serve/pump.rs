@@ -15,7 +15,6 @@ use crate::linux::result::RESULT;
 use crate::proto::{Frame, JobRef, MAX_CHUNK};
 use forseti::Verdict;
 use forseti::classify::infra;
-use std::fs;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -143,8 +142,8 @@ impl Ctx {
         out.frames = key_uses(b, dir, &meta.r);
         let mut sent = 0;
         let mut at_end = false;
-        let mut feed = p.tests.take(dir, meta, offset);
-        if let Ok(mut f) = fs::File::open(dir.join(LOG)) {
+        let mut feed = p.tests.take(b, dir, meta, offset);
+        if let Ok(mut f) = eitri::fs::open(b, dir.join(LOG)) {
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
             while sent < CHUNKS_PER_TICK {
                 let want = len.saturating_sub(offset).min(MAX_CHUNK as u64) as usize;
@@ -177,7 +176,7 @@ impl Ctx {
         }
         out.offset = Some(offset);
         out.finished = ended && at_end;
-        let more = p.tests.frames(feed, dir, &meta.r, out.finished);
+        let more = p.tests.frames(b, feed, dir, &meta.r, out.finished);
         out.frames.extend(more);
         out.tests = p.tests;
         out
@@ -193,7 +192,7 @@ impl Ctx {
         meta: &Meta,
         pool: Option<PoolLent>,
     ) -> Finished {
-        let mut result: serde_json::Value = fs::read(dir.join(RESULT))
+        let mut result: serde_json::Value = eitri::fs::read(b2, dir.join(RESULT))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(serde_json::Value::Null);
@@ -270,7 +269,7 @@ impl Ctx {
             o.insert("jobs".into(), serde_json::json!(meta.jobs));
             o.insert("probe".into(), serde_json::json!(meta.probe));
         }
-        self.unreserve(&meta.r);
+        self.unreserve(b2, &meta.r);
         Finished {
             result,
             committed,

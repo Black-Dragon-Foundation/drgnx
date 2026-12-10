@@ -25,8 +25,8 @@ pub fn slug(db: &str) -> String {
 }
 
 /// The folders under DIR that hold source, without the build output and the repository's own.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn walk(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     let mut entries: Vec<_> = rd.flatten().collect();
@@ -38,16 +38,16 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             if matches!(name.to_str(), Some("target" | ".git" | "node_modules")) {
                 continue;
             }
-            walk(&p, out);
+            walk(b, &p, out);
         } else {
             out.push(p);
         }
     }
 }
 
-fn crates_files(root: &Path) -> Vec<PathBuf> {
+fn crates_files(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
     let mut all = Vec::new();
-    walk(&root.join("crates"), &mut all);
+    walk(b, &root.join("crates"), &mut all);
     all
 }
 
@@ -92,9 +92,9 @@ fn dumps(root: &Path, files: &[PathBuf]) -> Vec<(PathBuf, String, u32, PathBuf)>
 }
 
 /// The target number of each database kind by its [`slug`] (`work.db`, `runtime.db`, ...): the newest committed dump.
-pub fn targets(root: &Path) -> BTreeMap<String, u32> {
+pub fn targets(b: &saman::Blocking, root: &Path) -> BTreeMap<String, u32> {
     let mut out: BTreeMap<String, u32> = BTreeMap::new();
-    for (_, slug, n, _) in dumps(root, &crates_files(root)) {
+    for (_, slug, n, _) in dumps(root, &crates_files(b, root)) {
         let e = out.entry(slug).or_insert(n);
         *e = (*e).max(n);
     }
@@ -219,7 +219,7 @@ fn is_migration(rel: &str, migrations: &BTreeSet<&str>) -> bool {
 
 /// The `schema-*` findings of the tree under ROOT.
 pub fn check(b: &saman::Blocking, root: &Path, stores: &[Store]) -> Vec<Finding> {
-    let files = crates_files(root);
+    let files = crates_files(b, root);
     let dbs: BTreeSet<&str> = stores.iter().filter_map(|s| s.db.as_deref()).collect();
     let migrations: BTreeSet<&str> = stores
         .iter()

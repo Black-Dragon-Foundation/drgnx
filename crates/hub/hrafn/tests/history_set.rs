@@ -13,75 +13,84 @@ fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-fn set() -> Vec<HistoryQuestion> {
-    read_history(&Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/drgnx/history.jsonl")).unwrap()
+fn set(b: &saman::Blocking) -> Vec<HistoryQuestion> {
+    read_history(
+        b,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/drgnx/history.jsonl"),
+    )
+    .unwrap()
 }
 
 /// The set's shape (the manager's review of 27f): at least 30 questions, about a third answered only by a body or a
 /// diff, three series; each sha a commit HEAD reaches, whose subject is the one written down.
 #[test]
 fn the_history_set_names_real_commits_with_their_subjects() {
-    let set = set();
-    assert!(set.len() >= 30, "{} questions", set.len());
-    let ids: BTreeSet<&str> = set.iter().map(|q| q.id.as_str()).collect();
-    assert_eq!(ids.len(), set.len(), "the ids are unique");
-    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
-    for q in &set {
-        assert!(
-            KINDS.contains(&q.kind.as_str()),
-            "{}: kind {}",
-            q.id,
-            q.kind
-        );
-        *kinds.entry(q.kind.as_str()).or_default() += 1;
-        assert!(
-            (1..=q.shas.len()).contains(&q.need),
-            "{}: need {} of {}",
-            q.id,
-            q.need,
-            q.shas.len()
-        );
-        assert_eq!(
-            q.subjects.len(),
-            q.shas.len(),
-            "{}: a subject per sha",
-            q.id
-        );
-        if q.kind == "series" {
+    saman::entry(|b| {
+        let set = set(b);
+        assert!(set.len() >= 30, "{} questions", set.len());
+        let ids: BTreeSet<&str> = set.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids.len(), set.len(), "the ids are unique");
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for q in &set {
             assert!(
-                q.need >= 2 && q.shas.len() > q.need,
-                "{}: a series lists more than it needs",
-                q.id
-            );
-        }
-    }
-    let deep = kinds.get("body").copied().unwrap_or(0) + kinds.get("diff").copied().unwrap_or(0);
-    assert!(deep >= 10, "body and diff questions: {kinds:?}");
-    assert!(kinds.get("series").copied().unwrap_or(0) >= 3, "{kinds:?}");
-    let repo = checkout();
-    for q in &set {
-        for (sha, subject) in q.shas.iter().zip(&q.subjects) {
-            let o = crate::gitfx::out(&repo, &["log", "-1", "--format=%s", sha, "--"]);
-            assert!(
-                o.status.success(),
-                "{}: no commit {sha}: {}",
+                KINDS.contains(&q.kind.as_str()),
+                "{}: kind {}",
                 q.id,
-                o.stderr_text().trim()
+                q.kind
+            );
+            *kinds.entry(q.kind.as_str()).or_default() += 1;
+            assert!(
+                (1..=q.shas.len()).contains(&q.need),
+                "{}: need {} of {}",
+                q.id,
+                q.need,
+                q.shas.len()
             );
             assert_eq!(
-                String::from_utf8_lossy(&o.stdout).trim(),
-                subject,
-                "{}: {sha}'s subject",
+                q.subjects.len(),
+                q.shas.len(),
+                "{}: a subject per sha",
                 q.id
             );
-            let reached = crate::gitfx::out(&repo, &["merge-base", "--is-ancestor", sha, "HEAD"]);
-            assert!(
-                reached.status.success(),
-                "{}: HEAD does not reach {sha}",
-                q.id
-            );
+            if q.kind == "series" {
+                assert!(
+                    q.need >= 2 && q.shas.len() > q.need,
+                    "{}: a series lists more than it needs",
+                    q.id
+                );
+            }
         }
-    }
+        let deep =
+            kinds.get("body").copied().unwrap_or(0) + kinds.get("diff").copied().unwrap_or(0);
+        assert!(deep >= 10, "body and diff questions: {kinds:?}");
+        assert!(kinds.get("series").copied().unwrap_or(0) >= 3, "{kinds:?}");
+        let repo = checkout();
+        for q in &set {
+            for (sha, subject) in q.shas.iter().zip(&q.subjects) {
+                let o = crate::gitfx::out(b, &repo, &["log", "-1", "--format=%s", sha, "--"]);
+                assert!(
+                    o.status.success(),
+                    "{}: no commit {sha}: {}",
+                    q.id,
+                    o.stderr_text().trim()
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                    subject,
+                    "{}: {sha}'s subject",
+                    q.id
+                );
+                let reached =
+                    crate::gitfx::out(b, &repo, &["merge-base", "--is-ancestor", sha, "HEAD"]);
+                assert!(
+                    reached.status.success(),
+                    "{}: HEAD does not reach {sha}",
+                    q.id
+                );
+            }
+        }
+    })
+    .unwrap();
 }
 
 fn question(kind: &str, shas: &[&str], need: usize) -> HistoryQuestion {

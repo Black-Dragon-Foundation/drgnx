@@ -241,7 +241,7 @@ impl Daily {
     fn open(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<Daily> {
         let day = today();
         let file = open_day(b, dir, name, &day)?;
-        prune(dir, name);
+        prune(b, dir, name);
         Ok(Daily {
             dir: dir.to_path_buf(),
             name: name.to_string(),
@@ -257,9 +257,9 @@ fn open_day(b: &saman::Blocking, dir: &Path, name: &str, day: &str) -> io::Resul
 }
 
 /// Keep the newest [`KEEP`] `NAME-YYYY-MM-DD.jsonl` (their names sort by day).
-fn prune(dir: &Path, name: &str) {
+fn prune(b: &saman::Blocking, dir: &Path, name: &str) {
     let prefix = format!("{name}-");
-    let mut logs: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut logs: Vec<PathBuf> = eitri::fs::read_dir(b, dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -275,7 +275,7 @@ fn prune(dir: &Path, name: &str) {
     logs.sort();
     let extra = logs.len().saturating_sub(KEEP);
     for old in &logs[..extra] {
-        crate::done(std::fs::remove_file(old), "std::fs::remove_file");
+        crate::done(eitri::fs::remove_file(b, old), "std::fs::remove_file");
     }
 }
 
@@ -285,10 +285,14 @@ impl Write for Daily {
         if day != self.day {
             // a file that cannot be opened keeps the old one in use rather than losing the line; this runs on the
             // log's own worker thread (`tracing_appender::non_blocking`), which no runtime owns: it may block
-            if let Ok(Ok(f)) = saman::entry(|b| open_day(b, &self.dir, &self.name, &day)) {
+            let opened = saman::entry(|b| {
+                let file = open_day(b, &self.dir, &self.name, &day)?;
+                prune(b, &self.dir, &self.name);
+                Ok::<_, io::Error>(file)
+            });
+            if let Ok(Ok(f)) = opened {
                 self.file = f;
                 self.day = day;
-                prune(&self.dir, &self.name);
             }
         }
         self.file.write(buf)
@@ -410,10 +414,10 @@ mod tests {
             let today = dir.path().join(format!("hub-{}.jsonl", w.day));
             assert_eq!(eitri::fs::read_to_string(b, &today).unwrap(), "{\"a\":1}\n");
             assert_eq!(
-                std::fs::metadata(&today).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata(b, &today).unwrap().permissions().mode() & 0o777,
                 0o600
             );
-            let mut logs: Vec<String> = std::fs::read_dir(dir.path())
+            let mut logs: Vec<String> = eitri::fs::read_dir(b, dir.path())
                 .unwrap()
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                 .filter(|n| n.starts_with("hub-"))
@@ -457,44 +461,47 @@ mod tests {
     /// stderr's warnings: a stderr nobody reads holds no hub thread, and the lines its queue could not take are told.
     #[test]
     fn a_stderr_nobody_reads_holds_no_worker_and_its_dropped_lines_are_told() {
-        let (r, w) = std::io::pipe().unwrap();
-        let (to, flush) = to_stderr(w, false, 8);
-        let rt = saman::Executor::new(1).unwrap();
-        // far more than the pipe (64 KiB) and the queue hold, from the runtime's one worker
-        let wide = "x".repeat(200);
-        let warn = async move {
-            for i in 0..2000 {
-                tracing::warn!("line {i} {wide}");
-            }
-        };
-        rt.block_on(rt.spawn("log-test", warn.with_subscriber(subscriber(&to))))
+        saman::entry(|b2| {
+            let (r, w) = std::io::pipe().unwrap();
+            let (to, flush) = to_stderr(w, false, 8);
+            let rt = saman::Executor::new(1).unwrap();
+            // far more than the pipe (64 KiB) and the queue hold, from the runtime's one worker
+            let wide = "x".repeat(200);
+            let warn = async move {
+                for i in 0..2000 {
+                    tracing::warn!("line {i} {wide}");
+                }
+            };
+            rt.block_on(rt.spawn("log-test", warn.with_subscriber(subscriber(&to))))
+                .unwrap();
+            // the worker is free for the next task
+            rt.block_on(rt.spawn("log-test-free", async {})).unwrap();
+            assert!(to.dropped() > 0, "the queue took every line");
+            // the reader comes: a later line that finds room tells the count first
+            let read = saman::spawn_thread("annall:log_tests", move |_b| {
+                let mut r = r;
+                let mut text = String::new();
+                r.read_to_string(&mut text).unwrap();
+                text
+            })
             .unwrap();
-        // the worker is free for the next task
-        rt.block_on(rt.spawn("log-test-free", async {})).unwrap();
-        assert!(to.dropped() > 0, "the queue took every line");
-        // the reader comes: a later line that finds room tells the count first
-        let read = saman::spawn_thread("annall:log_tests", move |_b| {
-            let mut r = r;
-            let mut text = String::new();
-            r.read_to_string(&mut text).unwrap();
-            text
+            skuld::wait_until("the dropped lines told", 30, || {
+                tracing::subscriber::with_default(subscriber(&to), || tracing::warn!("after"));
+                (to.told() == to.dropped()).then_some(())
+            });
+            let dropped = to.dropped();
+            drop((to, rt));
+            drop(flush);
+            let text = saman::join(b2, read).unwrap();
+            assert!(text.contains("line 0 x"), "the first lines written");
+            let told: usize = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("ratatoskr: "))
+                .filter_map(|l| l.strip_suffix(" log lines dropped (stderr was full)"))
+                .map(|n| n.parse::<usize>().unwrap())
+                .sum();
+            assert_eq!(told, dropped, "every dropped line told once");
         })
         .unwrap();
-        skuld::wait_until("the dropped lines told", 30, || {
-            tracing::subscriber::with_default(subscriber(&to), || tracing::warn!("after"));
-            (to.told() == to.dropped()).then_some(())
-        });
-        let dropped = to.dropped();
-        drop((to, rt));
-        drop(flush);
-        let text = read.join().unwrap();
-        assert!(text.contains("line 0 x"), "the first lines written");
-        let told: usize = text
-            .lines()
-            .filter_map(|l| l.strip_prefix("ratatoskr: "))
-            .filter_map(|l| l.strip_suffix(" log lines dropped (stderr was full)"))
-            .map(|n| n.parse::<usize>().unwrap())
-            .sum();
-        assert_eq!(told, dropped, "every dropped line told once");
     }
 }

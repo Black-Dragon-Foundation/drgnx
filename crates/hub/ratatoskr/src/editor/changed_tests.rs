@@ -32,9 +32,9 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 fn buffers_changed_never_joins_a_thread_on_a_worker() {
     saman::entry(|b2| {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         let repo = root.join("repo");
-        std::fs::create_dir_all(repo.join("src")).unwrap();
+        eitri::fs::create_dir_all(b2, repo.join("src")).unwrap();
         eitri::fs::write(b2, repo.join("src/a.rs"), "fn a() {}\n").unwrap();
         git(b2, &repo, &["init", "-q", "-b", "main"]);
         git(b2, &repo, &["add", "-A"]);

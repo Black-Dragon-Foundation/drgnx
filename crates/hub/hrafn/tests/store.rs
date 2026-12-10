@@ -117,18 +117,18 @@ fn a_store_whose_schema_cannot_be_read_is_kept() {
         let wal = dir.path().join("p.db-wal");
         if wal.exists() {
             assert_eq!(
-                std::fs::metadata(&wal).unwrap().len(),
+                eitri::fs::metadata_async(&wal).await.unwrap().len(),
                 0,
                 "the WAL is empty"
             );
-            std::fs::remove_file(&wal).unwrap();
+            eitri::fs::remove_file_async(&wal).await.unwrap();
         }
-        std::fs::create_dir(&wal).unwrap();
+        eitri::fs::create_dir_async(&wal).await.unwrap();
         assert!(
             crate::open_store_on(&p).await.is_err(),
             "an unreadable store does not open"
         );
-        std::fs::remove_dir(&wal).unwrap();
+        eitri::fs::remove_dir_async(&wal).await.unwrap();
         let s = crate::open_store_on(&p).await.unwrap();
         assert_eq!(
             s.meta_get("chunker_version").await.unwrap().as_deref(),

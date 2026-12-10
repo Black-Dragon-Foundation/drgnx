@@ -60,7 +60,7 @@ pub fn facts(b: &saman::Blocking) -> HostFacts {
 pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFacts {
     // `/etc/os-release` is a link on most distributions, which `eitri` refuses: it reads the file the link names
     let read = |p: &str| {
-        let real = std::fs::canonicalize(p).ok()?;
+        let real = eitri::fs::canonicalize(b, p).ok()?;
         eitri::read_string(b, &real, HOST_FILE_CAP).ok()
     };
     let (ids, version) = read("/etc/os-release")
@@ -491,7 +491,8 @@ where
     // A real socket for the relay to forward to; held until the probe is over.
     let _listener = if linux {
         Some(
-            std::os::unix::net::UnixListener::bind(session.join("proxy.sock"))
+            eitri::socket::listen_unix_async(session.join("proxy.sock"))
+                .await
                 .map_err(|e| setup(format!("cannot make the probe's socket: {e}")))?,
         )
     } else {
@@ -548,7 +549,13 @@ where
         run_parents: vec![base.join("s")],
         ..Context::default()
     };
-    let valid = validate(spec, &ctx, target)?;
+    // validating reads the spec's paths, which waits on the disk: it runs on a blocking class, never on this worker
+    let valid = saman::blocking::FS
+        .run("gleipnir-check-validate", move |b| {
+            validate(b, spec, &ctx, target)
+        })
+        .await
+        .map_err(|e| setup(format!("cannot validate the probe: {e}")))??;
     let canary = base.join("outside/canary");
     let command = vec![
         "/bin/sh".to_string(),
@@ -593,6 +600,8 @@ fn setup(message: String) -> Refusal {
 /// (a file no spec grants). Removed when dropped.
 struct ProbeDir {
     base: PathBuf,
+    /// The folder's owner: it removes the tree when the probe's dir goes.
+    _tmp: tempfile::TempDir,
 }
 
 impl ProbeDir {
@@ -603,12 +612,12 @@ impl ProbeDir {
         if parent.as_os_str().len() > 40 {
             parent = PathBuf::from("/tmp");
         }
-        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let raw = parent.join(format!("gleipnir-check-{}-{n}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&raw)?;
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("gleipnir-check-{}-", std::process::id()))
+            .tempdir_in(&parent)?;
         let dir = ProbeDir {
-            base: std::fs::canonicalize(&raw)?,
+            base: eitri::fs::canonicalize(b, tmp.path())?,
+            _tmp: tmp,
         };
         for d in ["w", "t", "s", "s/S1", "outside"] {
             std::fs::DirBuilder::new()
@@ -618,14 +627,6 @@ impl ProbeDir {
         eitri::replace_file(b, &dir.base.join("outside/canary"), b"canary\n")
             .map_err(std::io::Error::other)?;
         Ok(dir)
-    }
-}
-
-impl Drop for ProbeDir {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.base) {
-            tracing::debug!(dir = %self.base.display(), error = %e, "the probe's folder was not removed");
-        }
     }
 }
 

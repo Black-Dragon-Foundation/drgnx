@@ -397,7 +397,10 @@ fn run(b: &saman::Blocking, kind: &Kind) {
         return;
     }
     let _one = saman::lock(&SERIAL);
-    annall::done(std::fs::remove_dir_all(OWN_DIR), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b, OWN_DIR),
+        "std::fs::remove_dir_all",
+    );
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("cdp.sock");
     let rec: Recording = Arc::default();
@@ -406,7 +409,7 @@ fn run(b: &saman::Blocking, kind: &Kind) {
     let (mut site, site_port) = http_serve(b, &text);
     let rt = saman::Executor::new(2).unwrap();
     let product = rt.drive(async {
-        let secret = Secret::new().unwrap();
+        let secret = Secret::new(b).unwrap();
         let path = format!("{}{}", broker::PATH_PREFIX, secret.hex());
         let secret = secret.0;
         let gate: GateFn = Arc::new(|| Box::pin(async { Gate::Allow }) as BoxFuture<'static, Gate>);
@@ -651,8 +654,7 @@ fn run(b: &saman::Blocking, kind: &Kind) {
     let (tx, rx) = std::sync::mpsc::channel();
     saman::spawn_thread("host-wait", move |_b| tx.send(host.wait().unwrap()))
         .expect("the host-wait thread");
-    let status = rx
-        .recv_timeout(Duration::from_secs(20))
+    let status = saman::recv_timeout(b, &rx, Duration::from_secs(20))
         .expect("the browser host exits within 20 s of the broker's close");
     assert_eq!(status.code(), Some(0), "the browser host's exit");
     let left = ratatoskr::proc::Command::new("pgrep")

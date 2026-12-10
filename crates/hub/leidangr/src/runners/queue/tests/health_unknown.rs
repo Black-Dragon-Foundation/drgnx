@@ -31,9 +31,9 @@ fn late_check(q: &Queue, now: u64) {
 }
 
 /// A proven runner `r1`, linked and ready, whose next check is due at 400.
-fn proven_runner() -> (tempfile::TempDir, TestQueue) {
+fn proven_runner(b: &saman::Blocking) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, true);
+    let (q, _rx) = test_queue(b, dir.path(), None, true);
     add(&q, "r1", 600);
     hello(&q, "r1", true, 100);
     ready(&q, "r1", 8000, &[], &[], 100);
@@ -49,56 +49,62 @@ fn state_of(q: &Queue) -> runstav::methods::runners::RunnerStatus {
 // would have benched the runner) leave it ready, with no strike
 #[test]
 fn a_late_podman_info_and_no_disk_reading_never_bench_a_proven_runner() {
-    saman::block_on_current(async move {
-        let (_dir, q) = proven_runner();
-        late_check(&q, 400);
-        late_check(&q, 700);
-        let row = q.runner_on_owner("r1").unwrap();
-        assert_eq!(
-            row.state,
-            runstav::methods::runners::RunnerStatus::Ready,
-            "{row:?}"
-        );
-        assert_eq!(row.strikes, 0, "{row:?}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_dir, q) = proven_runner(b);
+            late_check(&q, 400);
+            late_check(&q, 700);
+            let row = q.runner_on_owner("r1").unwrap();
+            assert_eq!(
+                row.state,
+                runstav::methods::runners::RunnerStatus::Ready,
+                "{row:?}"
+            );
+            assert_eq!(row.strikes, 0, "{row:?}");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: the third check in a row that could not tell holds the runner, naming what did not answer (never a false
 // failure), and no job is placed there; the first check that answers clears it and the job goes
 #[test]
 fn three_unanswered_checks_hold_the_runner_with_the_true_reason_and_an_answer_clears_it() {
-    saman::block_on_current(async move {
-        let (_dir, q) = proven_runner();
-        late_check(&q, 400);
-        late_check(&q, 700);
-        late_check(&q, 1000);
-        let row = q.runner_on_owner("r1").unwrap();
-        match &row.state {
-            runstav::methods::runners::RunnerStatus::Unanswered { since, why } => {
-                assert_eq!(*since, 400, "since the first of the three");
-                assert!(why.contains("took longer than 30s"), "{why}");
-                assert!(!why.contains("0 GB"), "{why}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_dir, q) = proven_runner(b);
+            late_check(&q, 400);
+            late_check(&q, 700);
+            late_check(&q, 1000);
+            let row = q.runner_on_owner("r1").unwrap();
+            match &row.state {
+                runstav::methods::runners::RunnerStatus::Unanswered { since, why } => {
+                    assert_eq!(*since, 400, "since the first of the three");
+                    assert!(why.contains("took longer than 30s"), "{why}");
+                    assert!(!why.contains("0 GB"), "{why}");
+                }
+                other => panic!("held for no answer: {other:?}"),
             }
-            other => panic!("held for no answer: {other:?}"),
-        }
-        assert_eq!(row.strikes, 0, "never a strike: {row:?}");
-        // no job goes there, and the job's wait says why
-        ready(&q, "r1", 8000, &[], &[], 1001);
-        let mut s = job("x1", Priority::P3, 64);
-        s.place.machine = Machine::Runner("r1".into());
-        q.submit_on_owner(s, 1001);
-        assert_eq!(placed(&q, 1001), None, "held, so not placed");
-        let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
-        assert!(
-            waiting.contains("health checks got no answer")
-                && waiting.contains("took longer than 30s"),
-            "{waiting}"
-        );
-        // the next check answers in full: the runner is ready again and the job goes
-        q.tick(1300);
-        check_answered(&q, "r1", "Pass", 1300);
-        assert_eq!(state_of(&q), runstav::methods::runners::RunnerStatus::Ready);
-        ready(&q, "r1", 8000, &[], &[], 1301);
-        assert_eq!(placed(&q, 1301).as_deref(), Some("r1"));
+            assert_eq!(row.strikes, 0, "never a strike: {row:?}");
+            // no job goes there, and the job's wait says why
+            ready(&q, "r1", 8000, &[], &[], 1001);
+            let mut s = job("x1", Priority::P3, 64);
+            s.place.machine = Machine::Runner("r1".into());
+            q.submit_on_owner(s, 1001);
+            assert_eq!(placed(&q, 1001), None, "held, so not placed");
+            let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(
+                waiting.contains("health checks got no answer")
+                    && waiting.contains("took longer than 30s"),
+                "{waiting}"
+            );
+            // the next check answers in full: the runner is ready again and the job goes
+            q.tick(1300);
+            check_answered(&q, "r1", "Pass", 1300);
+            assert_eq!(state_of(&q), runstav::methods::runners::RunnerStatus::Ready);
+            ready(&q, "r1", 8000, &[], &[], 1301);
+            assert_eq!(placed(&q, 1301).as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }

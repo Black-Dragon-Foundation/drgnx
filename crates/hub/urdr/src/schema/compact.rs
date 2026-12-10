@@ -14,8 +14,8 @@ pub struct Compacted {
 /// `VACUUM` the file at PATH, only when this is the one connection to it: the connection takes the file's lock
 /// (exclusive locking mode) first, and another connection, open or in the middle of a write, makes this
 /// `Error::Refused` with the file untouched.
-pub fn compact(path: &Path) -> Result<Compacted> {
-    let before = size_of(path);
+pub fn compact(b: &saman::Blocking, path: &Path) -> Result<Compacted> {
+    let before = size_of(b, path);
     let refused = |e: rusqlite::Error| {
         Error::Refused(format!(
             "{}: another connection holds the store: {e}",
@@ -33,12 +33,12 @@ pub fn compact(path: &Path) -> Result<Compacted> {
     }
     Ok(Compacted {
         before,
-        after: size_of(path),
+        after: size_of(b, path),
     })
 }
 
-fn size_of(path: &Path) -> u64 {
-    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+fn size_of(b: &saman::Blocking, path: &Path) -> u64 {
+    eitri::fs::metadata(b, path).map(|m| m.len()).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -77,32 +77,38 @@ mod tests {
     /// [D] pure (a file): a file with many deleted rows is smaller after `compact`, and its rows are unchanged.
     #[test]
     fn compact_shrinks_a_file_and_keeps_its_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = big_file(dir.path());
-        let before = rows(&path);
-        let big = size_of(&path);
-        let done = compact(&path).unwrap();
-        assert_eq!(done.before, big);
-        assert!(done.after < big / 2, "{} of {big}", done.after);
-        assert_eq!(size_of(&path), done.after);
-        assert_eq!(rows(&path), before);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = big_file(dir.path());
+            let before = rows(&path);
+            let big = size_of(b, &path);
+            let done = compact(b, &path).unwrap();
+            assert_eq!(done.before, big);
+            assert!(done.after < big / 2, "{} of {big}", done.after);
+            assert_eq!(size_of(b, &path), done.after);
+            assert_eq!(rows(&path), before);
+        })
+        .unwrap();
     }
 
     /// [D] pure (a file): `compact` refuses while another connection holds the store, and leaves the file as it was.
     #[test]
     fn compact_refuses_while_another_connection_holds_the_store() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = big_file(dir.path());
-        let before = rows(&path);
-        let big = size_of(&path);
-        let other = Connection::open(&path).unwrap();
-        other
-            .query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
-            .unwrap();
-        let held = compact(&path);
-        assert!(matches!(held, Err(Error::Refused(_))), "{held:?}");
-        assert_eq!(size_of(&path), big);
-        drop(other);
-        assert_eq!(rows(&path), before);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = big_file(dir.path());
+            let before = rows(&path);
+            let big = size_of(b, &path);
+            let other = Connection::open(&path).unwrap();
+            other
+                .query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
+                .unwrap();
+            let held = compact(b, &path);
+            assert!(matches!(held, Err(Error::Refused(_))), "{held:?}");
+            assert_eq!(size_of(b, &path), big);
+            drop(other);
+            assert_eq!(rows(&path), before);
+        })
+        .unwrap();
     }
 }

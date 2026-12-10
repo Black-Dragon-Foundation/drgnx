@@ -159,26 +159,28 @@ mod tests {
 
     #[test]
     fn fifo_never_blocks() {
-        let (root, fd) = root();
-        let fifo = root.path().canonicalize().unwrap().join("p");
-        let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: a valid NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let (tx, rx) = mpsc::channel();
-        saman::spawn_thread("fifo-reader", move |_| {
-            let read = read_regular(fd.as_fd(), Path::new("p"), 16).map(drop);
-            let pin =
-                crate::open::open_beneath(fd.as_fd(), Path::new("p"), crate::Kind::File).map(drop);
-            let pin_abs = crate::open::open_path(&fifo, crate::Kind::File).map(drop);
-            tx.send((read, pin, pin_abs)).unwrap();
+        saman::entry(|b| {
+            let (root, fd) = root();
+            let fifo = root.path().canonicalize().unwrap().join("p");
+            let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let (tx, rx) = mpsc::channel();
+            saman::spawn_thread("fifo-reader", move |_| {
+                let read = read_regular(fd.as_fd(), Path::new("p"), 16).map(drop);
+                let pin = crate::open::open_beneath(fd.as_fd(), Path::new("p"), crate::Kind::File)
+                    .map(drop);
+                let pin_abs = crate::open::open_path(&fifo, crate::Kind::File).map(drop);
+                tx.send((read, pin, pin_abs)).unwrap();
+            })
+            .unwrap();
+            let (read, pin, pin_abs) =
+                saman::recv_timeout(b, &rx, Duration::from_secs(1)).expect("a FIFO blocked");
+            assert!(matches!(read, Err(FsError::NotRegular)), "{read:?}");
+            assert!(matches!(pin, Err(FsError::NotRegular)), "{pin:?}");
+            assert!(matches!(pin_abs, Err(FsError::NotRegular)), "{pin_abs:?}");
         })
         .unwrap();
-        let (read, pin, pin_abs) = rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("a FIFO blocked");
-        assert!(matches!(read, Err(FsError::NotRegular)), "{read:?}");
-        assert!(matches!(pin, Err(FsError::NotRegular)), "{pin:?}");
-        assert!(matches!(pin_abs, Err(FsError::NotRegular)), "{pin_abs:?}");
     }
 
     /// GL-T1-2: refusing a FIFO must not open it. A writer blocked in `open(O_WRONLY)` is released by any reader's
@@ -187,33 +189,36 @@ mod tests {
     #[test]
     #[ignore = "timing: a writer blocked in open(2) stays blocked after a refused read"]
     fn a_refused_fifo_is_never_opened() {
-        let (root, fd) = root();
-        let fifo = root.path().canonicalize().unwrap().join("p");
-        let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: a valid NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let (tx, rx) = mpsc::channel();
-        let path = fifo.clone();
-        let writer = saman::spawn_thread("fifo-writer", move |_b| {
-            let f = fs::OpenOptions::new().write(true).open(&path); // blocks until a reader opens
-            tx.send(f.is_ok()).unwrap();
+        saman::entry(|b2| {
+            let (root, fd) = root();
+            let fifo = root.path().canonicalize().unwrap().join("p");
+            let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let (tx, rx) = mpsc::channel();
+            let path = fifo.clone();
+            let writer = saman::spawn_thread("fifo-writer", move |_b| {
+                let f = fs::OpenOptions::new().write(true).open(&path); // blocks until a reader opens
+                tx.send(f.is_ok()).unwrap();
+            })
+            .unwrap();
+            stund::real::sleep_blocking(Duration::from_millis(200)); // the writer is inside open(2)
+            let r = read_regular(fd.as_fd(), Path::new("p"), 16);
+            assert!(matches!(r, Err(FsError::NotRegular)), "{r:?}");
+            assert!(
+                saman::recv_timeout(b2, &rx, Duration::from_millis(500)).is_err(),
+                "the refusal opened the FIFO and released its writer"
+            );
+            // let the writer go
+            drop(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo),
+            );
+            saman::join(b2, writer).unwrap();
         })
         .unwrap();
-        stund::real::sleep_blocking(Duration::from_millis(200)); // the writer is inside open(2)
-        let r = read_regular(fd.as_fd(), Path::new("p"), 16);
-        assert!(matches!(r, Err(FsError::NotRegular)), "{r:?}");
-        assert!(
-            rx.recv_timeout(Duration::from_millis(500)).is_err(),
-            "the refusal opened the FIFO and released its writer"
-        );
-        // let the writer go
-        drop(
-            fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&fifo),
-        );
-        writer.join().unwrap();
     }
 
     #[test]

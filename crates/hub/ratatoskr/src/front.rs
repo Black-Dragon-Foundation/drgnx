@@ -468,8 +468,27 @@ impl Front {
         }
     }
 
-    pub fn status(&self) -> HubStatus {
+    /// `status`, for a caller that holds a token: the WAL's size read on this thread.
+    pub fn status(&self, b: &saman::Blocking) -> HubStatus {
+        let wal = self
+            .wal_path()
+            .map(|p| eitri::fs::metadata(b, p).map_or(0, |m| m.len()));
+        self.status_with(wal)
+    }
+
+    /// `status`, for an async caller: the WAL's size read through the async file form.
+    pub async fn status_async(&self) -> HubStatus {
+        let wal = match self.wal_path() {
+            Some(p) => Some(eitri::fs::metadata_async(p).await.map_or(0, |m| m.len())),
+            None => None,
+        };
+        self.status_with(wal)
+    }
+
+    /// The hub's `status`, WAL_BYTES being the WAL's size (none: no writer). It reads no file.
+    fn status_with(&self, wal_bytes: Option<u64>) -> HubStatus {
         let schema = self.schema.load(Ordering::Relaxed);
+        let store = self.store_status(schema, wal_bytes);
         HubStatus {
             pid: u64::from(self.pid),
             socket: Some(self.socket.to_string_lossy().into_owned()),
@@ -479,7 +498,7 @@ impl Front {
             records: Some(u64::from(registry::RECORDS)),
             drgnx_version: Some(COMMIT.into()),
             schema: Some(u64::from(schema)),
-            store: Some(self.store_status(schema)),
+            store: Some(store),
             mcp: Some(self.mcp.status()),
             runtime: Some(Runtime {
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -701,7 +720,7 @@ impl Front {
 
     /// `status.store`: with the hub's graph writer, its opening rule's last answer (why the file could not be made, in
     /// `failed`) and the WAL's size. Whether it is ready is the writer's own answer, never the schema read at the tick.
-    fn store_status(&self, schema: u32) -> StoreStatus {
+    fn store_status(&self, schema: u32, wal_bytes: Option<u64>) -> StoreStatus {
         let (instance, rebuilt) = saman::lock(&self.store_marks).clone();
         let mut st = StoreStatus {
             schema: u64::from(schema),
@@ -745,11 +764,17 @@ impl Front {
                 Some(OpenOutcome::NotReady(why)) => st.not_ready = Some(why),
                 _ => {}
             }
-            let mut wal = w.path().as_os_str().to_owned();
-            wal.push("-wal");
-            st.wal_bytes = Some(std::fs::metadata(PathBuf::from(wal)).map_or(0, |m| m.len()));
+            st.wal_bytes = wal_bytes;
         }
         st
+    }
+
+    /// The graph writer's WAL file, when the hub has a writer: its size is the one read of the files in `status`.
+    fn wal_path(&self) -> Option<PathBuf> {
+        let w = self.writer.db.graph_writer()?;
+        let mut wal = w.path().as_os_str().to_owned();
+        wal.push("-wal");
+        Some(PathBuf::from(wal))
     }
 
     /// Count and log a refusal on connection CONN of CLASS.
@@ -805,7 +830,7 @@ impl Front {
                 r
             }
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
-            Params::Status(_) => Ok(json!(self.status())),
+            Params::Status(_) => Ok(json!(self.status_async().await)),
             Params::Subscribe(_) => {
                 self.editors.subscribe(s.conn, out.clone());
                 // the events reach this connection now: its session's terminals draw here, from a reset each
@@ -969,19 +994,30 @@ impl Front {
             Params::PairAnswer(p) => Ok(json!(self.pair.answer(s.conn, p))),
             Params::PairReadAnswer(p) => Ok(json!(self.pair.read_answer(s.conn, p))),
             // the files this editor has open (crate::pair::open_set)
-            Params::PairOpen(p) => Ok(json!(self.pair.open_ev(OpenEv::Open {
-                conn: s.conn,
-                file: opened(&p.file),
-                kind: p.kind,
-            }))),
-            Params::PairClosed(p) => Ok(json!(self.pair.open_ev(OpenEv::Closed {
-                conn: s.conn,
-                file: opened(&p.file),
-            }))),
-            Params::PairOpenSet(p) => Ok(json!(self.pair.open_ev(OpenEv::Set {
-                conn: s.conn,
-                files: p.files.iter().map(|o| (opened(&o.file), o.kind)).collect(),
-            }))),
+            Params::PairOpen(p) => {
+                let file = opened(&p.file).await;
+                Ok(json!(self.pair.open_ev(OpenEv::Open {
+                    conn: s.conn,
+                    file,
+                    kind: p.kind,
+                })))
+            }
+            Params::PairClosed(p) => {
+                let file = opened(&p.file).await;
+                Ok(json!(
+                    self.pair.open_ev(OpenEv::Closed { conn: s.conn, file })
+                ))
+            }
+            Params::PairOpenSet(p) => {
+                let mut files = Vec::with_capacity(p.files.len());
+                for o in &p.files {
+                    files.push((opened(&o.file).await, o.kind));
+                }
+                Ok(json!(self.pair.open_ev(OpenEv::Set {
+                    conn: s.conn,
+                    files,
+                })))
+            }
             // hub-built rows (`view/*`)
             // a terminal's view (`term:<id>`): its worker keeps the rows, versions and acknowledgements
             Params::ViewEnv(p) if crate::term::methods::view_id(&p.view).is_some() => {
@@ -1544,8 +1580,10 @@ fn not_a_view(view: &str) -> Error {
 }
 
 /// The file an editor names as open, resolved as the pair door resolves a write's path (a link to it is the file).
-fn opened(file: &runstav::types::AbsPath) -> PathBuf {
-    std::fs::canonicalize(file.as_str()).unwrap_or_else(|_| PathBuf::from(file.as_str()))
+async fn opened(file: &runstav::types::AbsPath) -> PathBuf {
+    eitri::fs::canonicalize_async(file.as_str())
+        .await
+        .unwrap_or_else(|_| PathBuf::from(file.as_str()))
 }
 
 /// EVENT with DATA as the line a subscriber gets: `kall`'s.
@@ -1666,7 +1704,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let f = front(b, dir.path());
             opened(&f);
-            let v = serde_json::to_value(f.status()).unwrap();
+            let v = serde_json::to_value(f.status(b)).unwrap();
             assert_eq!(v["pid"], std::process::id());
             assert_eq!(
                 v["socket"],
@@ -1721,7 +1759,7 @@ mod tests {
             opened(&f);
             for schema in [6, 99] {
                 f.set_schema(schema);
-                let v = serde_json::to_value(f.status()).unwrap();
+                let v = serde_json::to_value(f.status(b)).unwrap();
                 assert_eq!(v["schema"], json!(schema));
                 assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
                 assert!(v.get("read_only").is_none(), "{v}");
@@ -1917,35 +1955,44 @@ mod tests {
     /// coordination servers) runs with its whole frame on it.
     #[test]
     fn every_method_is_served_within_a_small_stack() {
-        saman::spawn_thread_with_stack("small-stack", Some(DISPATCH_STACK), |_b| {
-            saman::block_on_current(async {
-                let dir = tempfile::tempdir().unwrap();
-                let f = front_on(dir.path()).await;
-                let mut s = Session::new(f.next_conn(), Socket::Main);
-                s.class = Class::User;
-                let out = Arc::new(Outbox::new(s.conn));
-                let mut tried = Vec::new();
-                for m in registry::registry() {
-                    if ["shutdown", "restart"].contains(&m.name) || (m.decode)(&json!({})).is_err()
-                    {
-                        continue;
-                    }
-                    tried.push(m.name);
-                    let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
-                    stund::real::timeout(Duration::from_secs(10), f.line(&mut s, &out, &line))
-                        .await
-                        .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
-                    answers(&out);
-                }
-                // the dispatchers on the way: the front's, the agent core's, the store's, the coordination notice
-                for name in ["ping", "agents/list", "graph/backup", "coord/notify"] {
-                    assert!(tried.contains(&name), "{name} not tried: {tried:?}");
-                }
-                f.end_now().await;
-            });
+        saman::entry(|b2| {
+            saman::join(
+                b2,
+                saman::spawn_thread_with_stack("small-stack", Some(DISPATCH_STACK), |_b| {
+                    saman::block_on_current(async {
+                        let dir = tempfile::tempdir().unwrap();
+                        let f = front_on(dir.path()).await;
+                        let mut s = Session::new(f.next_conn(), Socket::Main);
+                        s.class = Class::User;
+                        let out = Arc::new(Outbox::new(s.conn));
+                        let mut tried = Vec::new();
+                        for m in registry::registry() {
+                            if ["shutdown", "restart"].contains(&m.name)
+                                || (m.decode)(&json!({})).is_err()
+                            {
+                                continue;
+                            }
+                            tried.push(m.name);
+                            let line = json!({"id": 1, "method": m.name, "params": {}}).to_string();
+                            stund::real::timeout(
+                                Duration::from_secs(10),
+                                f.line(&mut s, &out, &line),
+                            )
+                            .await
+                            .unwrap_or_else(|_| panic!("{} was not answered within 10 s", m.name));
+                            answers(&out);
+                        }
+                        // the dispatchers on the way: the front's, the agent core's, the store's, the coordination notice
+                        for name in ["ping", "agents/list", "graph/backup", "coord/notify"] {
+                            assert!(tried.contains(&name), "{name} not tried: {tried:?}");
+                        }
+                        f.end_now().await;
+                    });
+                })
+                .unwrap(),
+            )
+            .unwrap();
         })
-        .unwrap()
-        .join()
         .unwrap();
     }
 
@@ -1954,7 +2001,7 @@ mod tests {
         saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let f = front(b, dir.path());
-        let v = serde_json::to_value(f.status()).unwrap();
+        let v = serde_json::to_value(f.status(b)).unwrap();
         assert!(v.get("backend").is_none(), "{v}");
         // the gateway's numbers are the front's own, counted since start; the Lisp hub's keys are gone; a front no
         // one hardened (`serve` does, review m2) refuses keys and says so
@@ -1981,7 +2028,7 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let f = front(b, dir.path());
-            assert!(f.status().pressure.is_empty(), "no store moved yet");
+            assert!(f.status(b).pressure.is_empty(), "no store moved yet");
             let bus = f.bus.bus();
             let owner = straumr::Volatile::new(bus, "store-pressure/code/ab12.db", "i".into());
             let other = straumr::Volatile::new(bus, "machines", "i".into());
@@ -1998,14 +2045,14 @@ mod tests {
             other.transition(straumr::Delta::Machines {
                 names: Default::default(),
             });
-            let got = f.status().pressure;
+            let got = f.status(b).pressure;
             assert_eq!(got.len(), 1, "{got:?}");
             assert_eq!(got[0].store, "code/ab12.db");
             assert_eq!(got[0].state, "elevated");
             assert_eq!(got[0].why.as_deref(), Some("commits take 400 ms"));
             // a later move replaces the earlier one: the status says the newest
             owner.transition(moved("normal", None));
-            let got = f.status().pressure;
+            let got = f.status(b).pressure;
             assert_eq!((got.len(), got[0].state.as_str()), (1, "normal"), "{got:?}");
             saman::block_on_current(f.end_now());
         })
@@ -2121,6 +2168,7 @@ mod tests {
 
     #[test]
     fn a_hello_is_answered_and_sets_the_session() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let f = front_on(dir.path()).await;
@@ -2139,9 +2187,10 @@ mod tests {
             t.hub_nonce = runstav::proof::nonce().unwrap();
             f.line(&mut t, &out, &line.to_string()).await;
             assert_eq!(answers(&out)[0]["error"]["code"], "not-allowed");
-            assert_eq!(f.status().refusals.map(|r| r.count), Some(1));
+            assert_eq!(f.status(b).refusals.map(|r| r.count), Some(1));
             f.end_now().await;
         })
+    }).unwrap();
     }
 
     #[test]

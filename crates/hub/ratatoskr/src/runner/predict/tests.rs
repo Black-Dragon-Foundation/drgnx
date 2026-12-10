@@ -31,7 +31,7 @@ struct Shell {
 
 impl Core for Shell {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b2: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let Ev::Check {
             a,
             b,
@@ -67,37 +67,40 @@ impl Core for Shell {
 /// change merges cleanly: one card, for the conflicting pair.
 #[test]
 fn every_order_one_card_per_pair() {
-    let check = |a, b, path, conflicts, at| Ev::Check {
-        a,
-        b,
-        path,
-        conflicts,
-        at,
-    };
-    let mut p = Partial::new();
-    p.source(
-        "a",
-        vec![
-            check("s1", "s2", "x.rs", 1, 0.0),
-            check("s1", "s2", "y.rs", 2, 1.0),
-        ],
-    );
-    p.source(
-        "b",
-        vec![
-            check("s2", "s1", "x.rs", 1, 0.5),
-            check("s2", "s1", "x.rs", 1, 45.0),
-        ],
-    );
-    p.source("c", vec![check("s1", "s3", "x.rs", 0, 2.0)]);
-    let r = every_order(&p, Bound::default(), Shell::default, |s, order| {
-        if s.cards != ["conflict:s1:s2"] {
-            return Err(format!("{order:?}: cards {:?}", s.cards));
-        }
-        Ok(())
-    });
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders > 20, "{} orders", r.orders);
+    saman::entry(|b2| {
+        let check = |a, b, path, conflicts, at| Ev::Check {
+            a,
+            b,
+            path,
+            conflicts,
+            at,
+        };
+        let mut p = Partial::new();
+        p.source(
+            "a",
+            vec![
+                check("s1", "s2", "x.rs", 1, 0.0),
+                check("s1", "s2", "y.rs", 2, 1.0),
+            ],
+        );
+        p.source(
+            "b",
+            vec![
+                check("s2", "s1", "x.rs", 1, 0.5),
+                check("s2", "s1", "x.rs", 1, 45.0),
+            ],
+        );
+        p.source("c", vec![check("s1", "s3", "x.rs", 0, 2.0)]);
+        let r = every_order(b2, &p, Bound::default(), Shell::default, |s, order| {
+            if s.cards != ["conflict:s1:s2"] {
+                return Err(format!("{order:?}: cards {:?}", s.cards));
+            }
+            Ok(())
+        });
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// [D] The gate: once per (A, B, path) per 30 s of the hub's clock, each direction and file on its own.
@@ -209,7 +212,7 @@ fn uncommitted_work_counts() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let (main, wt) = (d.path().join("main"), d.path().join("wt"));
-        std::fs::create_dir_all(&main).unwrap();
+        eitri::fs::create_dir_all(b2, &main).unwrap();
         sh(
             b2,
             &main,
@@ -247,7 +250,7 @@ fn uncommitted_work_counts() {
         assert_eq!(check(&base, &a, &b).unwrap(), 1);
         assert_eq!(
             crate::work::presence::main_checkout(b2, &wt.join("x.rs")),
-            std::fs::canonicalize(&main).ok()
+            eitri::fs::canonicalize(b2, &main).ok()
         );
     })
     .unwrap();

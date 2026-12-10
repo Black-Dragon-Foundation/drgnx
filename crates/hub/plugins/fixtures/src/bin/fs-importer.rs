@@ -9,9 +9,10 @@ struct C;
 
 impl ability::Guest for C {
     fn call(_tool: String, _args_json: String) -> Result<String, String> {
-        let opened = std::fs::File::open("/etc/hostname").is_ok();
-        let listed = std::fs::read_dir("/").map(|d| d.count()).ok();
-        let cwd = std::fs::read_dir(".").map(|d| d.count()).ok();
+        // a guest cannot call `eitri` (its token is a host thread's): these are the guest's own `wasi:filesystem` calls
+        let opened = std::path::Path::new("/etc/hostname").exists();
+        let listed = std::path::Path::new("/").read_dir().map(|d| d.count()).ok();
+        let cwd = std::path::Path::new(".").read_dir().map(|d| d.count()).ok();
         Ok(
             serde_json::json!({ "opened": opened, "root_entries": listed, "cwd_entries": cwd })
                 .to_string(),

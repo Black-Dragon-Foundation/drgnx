@@ -9,9 +9,10 @@ use hrafn::eval::{
 use hrafn::{Answer, CodeStore, GitCli, Hit, Lag, Query, refresh};
 use std::path::Path;
 
-fn git(dir: &Path, day: u32, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, day: u32, args: &[&str]) {
     let date = format!("2026-01-{day:02}T12:00:00+0000");
     let st = crate::gitfx::out_with(
+        b,
         dir,
         args,
         &[("GIT_AUTHOR_DATE", &date), ("GIT_COMMITTER_DATE", &date)],
@@ -23,7 +24,7 @@ fn git(dir: &Path, day: u32, args: &[&str]) {
 
 fn put(b: &saman::Blocking, dir: &Path, path: &str, text: &str) {
     let f = dir.join(path);
-    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
     eitri::replace_file(b, &f, text.as_bytes()).unwrap();
 }
 
@@ -36,8 +37,8 @@ fn commit(b: &saman::Blocking, dir: &Path, day: u32, subject: &str, files: &[(&s
     for (p, t) in files {
         put(b, dir, p, t);
     }
-    git(dir, day, &["add", "-A"]);
-    git(dir, day, &["commit", "-q", "-m", subject]);
+    git(b, dir, day, &["add", "-A"]);
+    git(b, dir, day, &["commit", "-q", "-m", subject]);
 }
 
 /// The fixture's history; the subject of each commit says what the generator must do with it. Under the temp dir's real
@@ -45,7 +46,7 @@ fn commit(b: &saman::Blocking, dir: &Path, day: u32, subject: &str, files: &[(&s
 fn fixture(b2: &saman::Blocking) -> tempfile::TempDir {
     let t = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let d = t.path();
-    git(d, 1, &["init", "-q"]);
+    git(b2, d, 1, &["init", "-q"]);
     let timer =
         |a: &str, b: &str| format!("{}{}", defun("timer-fire", a), defun("timer-cancel", b));
     commit(
@@ -98,10 +99,10 @@ fn fixture(b2: &saman::Blocking) -> tempfile::TempDir {
         "Tune the old helper for slow disks",
         &[("core/old.el", defun("old-helper", "(old arg 2)"))],
     );
-    git(d, 7, &["rm", "-q", "core/old.el"]);
-    git(d, 7, &["commit", "-q", "-m", "Remove the retired file"]);
-    git(d, 8, &["mv", "core/window.el", "core/win.el"]);
-    git(d, 8, &["commit", "-q", "-m", "Rename the window file"]);
+    git(b2, d, 7, &["rm", "-q", "core/old.el"]);
+    git(b2, d, 7, &["commit", "-q", "-m", "Remove the retired file"]);
+    git(b2, d, 8, &["mv", "core/window.el", "core/win.el"]);
+    git(b2, d, 8, &["commit", "-q", "-m", "Rename the window file"]);
     commit(
         b2,
         d,
@@ -133,14 +134,14 @@ fn fixture(b2: &saman::Blocking) -> tempfile::TempDir {
 }
 
 /// A store holding the fixture at HEAD (tier 1 only).
-async fn indexed(root: &Path) -> (CodeStore, tempfile::TempDir) {
+async fn indexed(_b: &saman::Blocking, root: &Path) -> (CodeStore, tempfile::TempDir) {
     let db = tempfile::tempdir().unwrap();
     let store = crate::open_store_on(&db.path().join("code.db"))
         .await
         .unwrap();
     let listed = crate::list_on(root).await;
     let root = root.to_path_buf();
-    let read = hrafn::read_with(move |_, p| std::fs::read(root.join(p)));
+    let read = hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p)));
     refresh(&store, &listed, &read, &[]).await.unwrap();
     (store, db)
 }
@@ -149,75 +150,81 @@ async fn indexed(root: &Path) -> (CodeStore, tempfile::TempDir) {
 /// are the subjects that remain.
 #[test]
 fn gen_drops_identifier_subjects() {
-    // the fixture is made on the test's own thread, before its runtime starts
-    let repo = saman::entry(fixture).expect("the test thread takes the token");
-    saman::block_on_current(async {
-        let (store, _db) = indexed(repo.path()).await;
-        let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
-            .await
-            .unwrap();
-        let mut queries: Vec<&str> = rows.iter().map(|r| r.query.as_str()).collect();
-        queries.sort();
-        assert_eq!(
-            queries,
-            [
-                "Cover the empty queue case",
-                "Run the timer when its time is due",
-                "Share one queue between the timer and the window code",
-                "Shrink the gap between split windows",
-                "split windows side by side",
-            ],
-            "{rows:#?}"
-        );
-        assert!(rows.iter().all(|r| !r.query.contains("timer-fire")));
-        assert!(rows.iter().all(|r| !r.query.contains("ABC")));
+    saman::entry(|b| {
+        // the fixture is made on the test's own thread, before its runtime starts
+        let repo = saman::entry(fixture).expect("the test thread takes the token");
+        saman::block_on_current(async {
+            let (store, _db) = indexed(b, repo.path()).await;
+            let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
+                .await
+                .unwrap();
+            let mut queries: Vec<&str> = rows.iter().map(|r| r.query.as_str()).collect();
+            queries.sort();
+            assert_eq!(
+                queries,
+                [
+                    "Cover the empty queue case",
+                    "Run the timer when its time is due",
+                    "Share one queue between the timer and the window code",
+                    "Shrink the gap between split windows",
+                    "split windows side by side",
+                ],
+                "{rows:#?}"
+            );
+            assert!(rows.iter().all(|r| !r.query.contains("timer-fire")));
+            assert!(rows.iter().all(|r| !r.query.contains("ABC")));
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. Targets are the forms around the hunks, found again at HEAD by name (a renamed file follows its
 /// functions), and a form that is gone drops its commit.
 #[test]
 fn gen_maps_targets_through_symbols() {
-    // the fixture is made on the test's own thread, before its runtime starts
-    let repo = saman::entry(fixture).expect("the test thread takes the token");
-    saman::block_on_current(async {
-        let (store, _db) = indexed(repo.path()).await;
-        let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
-            .await
-            .unwrap();
-        let row = |q: &str| {
-            rows.iter()
-                .find(|r| r.query == q)
-                .unwrap_or_else(|| panic!("{q}: {rows:#?}"))
-        };
-        let t = |p: &str, s: &str| (p.to_string(), s.to_string());
-        assert_eq!(
-            row("split windows side by side").targets,
-            [t("core/win.el", "window-split")]
-        );
-        assert_eq!(
-            row("Shrink the gap between split windows").targets,
-            [t("core/win.el", "window-split")]
-        );
-        assert_eq!(
-            row("Run the timer when its time is due").targets,
-            [t("core/timer.el", "timer-fire")]
-        );
-        assert_eq!(row("Cover the empty queue case").stratum, "tests");
-        let both = row("Share one queue between the timer and the window code");
-        assert_eq!(both.stratum, "cross-file");
-        assert_eq!(both.targets.len(), 2);
-        assert_eq!(row("Run the timer when its time is due").stratum, "symbol");
-        // the old helper's commits and the cancel helper's removal leave no row
-        assert!(
-            rows.iter()
-                .all(|r| !r.query.contains("old helper") && !r.query.contains("cancel"))
-        );
-        // ages count back from HEAD's day; the halves split the rows by commit id
-        assert_eq!(row("Run the timer when its time is due").age_days, 9);
-        assert!(rows.iter().all(|r| r.half == "dev" || r.half == "test"));
-        assert!(rows.iter().all(|r| r.dir == "core" || r.dir == "tests"));
+    saman::entry(|b| {
+        // the fixture is made on the test's own thread, before its runtime starts
+        let repo = saman::entry(fixture).expect("the test thread takes the token");
+        saman::block_on_current(async {
+            let (store, _db) = indexed(b, repo.path()).await;
+            let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
+                .await
+                .unwrap();
+            let row = |q: &str| {
+                rows.iter()
+                    .find(|r| r.query == q)
+                    .unwrap_or_else(|| panic!("{q}: {rows:#?}"))
+            };
+            let t = |p: &str, s: &str| (p.to_string(), s.to_string());
+            assert_eq!(
+                row("split windows side by side").targets,
+                [t("core/win.el", "window-split")]
+            );
+            assert_eq!(
+                row("Shrink the gap between split windows").targets,
+                [t("core/win.el", "window-split")]
+            );
+            assert_eq!(
+                row("Run the timer when its time is due").targets,
+                [t("core/timer.el", "timer-fire")]
+            );
+            assert_eq!(row("Cover the empty queue case").stratum, "tests");
+            let both = row("Share one queue between the timer and the window code");
+            assert_eq!(both.stratum, "cross-file");
+            assert_eq!(both.targets.len(), 2);
+            assert_eq!(row("Run the timer when its time is due").stratum, "symbol");
+            // the old helper's commits and the cancel helper's removal leave no row
+            assert!(
+                rows.iter()
+                    .all(|r| !r.query.contains("old helper") && !r.query.contains("cancel"))
+            );
+            // ages count back from HEAD's day; the halves split the rows by commit id
+            assert_eq!(row("Run the timer when its time is due").age_days, 9);
+            assert!(rows.iter().all(|r| r.half == "dev" || r.half == "test"));
+            assert!(rows.iter().all(|r| r.dir == "core" || r.dir == "tests"));
+        })
     })
+    .unwrap();
 }
 
 fn hit(path: &str, symbol: &str) -> Hit {
@@ -605,17 +612,17 @@ fn the_sets_are_written_once_and_never_overwritten() {
         let rows = vec![row("a1", "dev"), row("b2", "test"), row("c3", "dev")];
         write_sets(b, dir.path(), &rows).unwrap();
         assert_eq!(
-            read_set(&dir.path().join("dev.jsonl")).unwrap(),
+            read_set(b, &dir.path().join("dev.jsonl")).unwrap(),
             [rows[0].clone(), rows[2].clone()]
         );
         assert_eq!(
-            read_set(&dir.path().join("test.jsonl")).unwrap(),
+            read_set(b, &dir.path().join("test.jsonl")).unwrap(),
             [rows[1].clone()]
         );
         let e = write_sets(b, dir.path(), &[row("z9", "dev")]).unwrap_err();
         assert!(e.to_string().contains("frozen"), "{e}");
         assert_eq!(
-            read_set(&dir.path().join("dev.jsonl")).unwrap(),
+            read_set(b, &dir.path().join("dev.jsonl")).unwrap(),
             [rows[0].clone(), rows[2].clone()]
         );
     })

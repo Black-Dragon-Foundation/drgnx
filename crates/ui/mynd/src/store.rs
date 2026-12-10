@@ -254,14 +254,14 @@ impl DocStore {
 
     /// Wait until every document's journal is on disk (a close, a test's restart): the handles are taken under the
     /// lock, the wait is made off it.
-    pub fn sync_journals(&self) -> villa::Result<()> {
+    pub fn sync_journals(&self, b: &saman::Blocking) -> villa::Result<()> {
         let handles: Vec<skjal::JournalSync> = saman::lock(&self.shared.state)
             .docs
             .iter()
             .filter_map(Document::journal_sync)
             .collect();
         for h in handles {
-            h.sync()?;
+            h.sync(b)?;
         }
         Ok(())
     }

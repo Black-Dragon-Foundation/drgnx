@@ -502,7 +502,7 @@ mod tests {
                 c.execute("insert into event (at, kind) values (1.0, 'old')", [])
                     .unwrap();
                 drop(c);
-                let before = std::fs::read(&file).unwrap();
+                let before = eitri::fs::read(b, &file).unwrap();
                 let rule = open_rule(b, &file);
                 let mut conn = Connection::open(&file).unwrap();
                 let OpenOutcome::NotReady(text) = rule(b, &mut conn, &file) else {
@@ -511,7 +511,7 @@ mod tests {
                 assert!(text.contains("ratatoskr store reset work.db"), "{text}");
                 drop(conn);
                 assert_eq!(
-                    std::fs::read(&file).unwrap(),
+                    eitri::fs::read(b, &file).unwrap(),
                     before,
                     "schema {found}: untouched"
                 );

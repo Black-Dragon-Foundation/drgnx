@@ -47,7 +47,7 @@ use super::{Refusal, gate, read_gate};
 use crate::host::Host;
 use crate::settings::agents::Editors;
 use crate::work::edit_lines::{EditRange, of_diff};
-use crate::work::presence::{CallStatus, Entry, Live, LiveUpdate, true_name};
+use crate::work::presence::{CallStatus, Entry, Live, LiveUpdate, true_name_async};
 use runstav::methods::work::{PresenceMode, PresenceSource};
 
 /// How long a write may wait in the editor's queue, counted by the editor from its arrival.
@@ -526,6 +526,7 @@ impl Door {
             .served
             .contains_key(&(session.to_string(), real.clone()));
         let on_disk = if served { None } else { disk_text(&real).await };
+        let live_path = true_name_async(&real.to_string_lossy()).await;
         let (rx, id, range) = {
             let mut st = lock(&self.st);
             // the door may have closed since the checks above: decided again under the lock the close takes
@@ -592,7 +593,7 @@ impl Door {
                 session,
                 &presence_call(id),
                 LiveUpdate {
-                    path: true_name(&real.to_string_lossy()),
+                    path: live_path,
                     mode: PresenceMode::Pending,
                     line: range.map(|r| r.line),
                     line_end: range.map(|r| r.line_end),
@@ -610,7 +611,8 @@ impl Door {
             (rx, id, range)
         };
         let (outcome, answer) = rx.await.unwrap_or((Outcome::Lost, None));
-        self.landed(session, id, &real, range, outcome == Outcome::Applied);
+        self.landed(session, id, &real, range, outcome == Outcome::Applied)
+            .await;
         self.verdict(session, &real, outcome, answer)
     }
 
@@ -651,7 +653,7 @@ impl Door {
     }
 
     /// Write ID of SESSION to FILE ended: its pending entry goes; APPLIED, the session is in FILE on RANGE, editing.
-    fn landed(
+    async fn landed(
         &self,
         session: &str,
         id: WriteId,
@@ -659,7 +661,7 @@ impl Door {
         range: Option<EditRange>,
         applied: bool,
     ) {
-        let file = true_name(&file.to_string_lossy());
+        let file = true_name_async(&file.to_string_lossy()).await;
         let closed = applied.then(|| Entry {
             session: session.to_string(),
             step: self.presence.step_in(session, &file),
@@ -952,8 +954,8 @@ fn lines_of(served: Option<&Served>, disk: Option<&str>, kind: &WriteKind) -> Op
 async fn disk_text(real: &Path) -> Option<String> {
     let real = real.to_path_buf();
     crate::clock::blocking(move |b| {
-        let small =
-            std::fs::metadata(&real).is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
+        let small = eitri::fs::metadata(b, &real)
+            .is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
         if !small {
             return None;
         }
@@ -1379,10 +1381,18 @@ mod tests {
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
             eitri::fs::write_async(&outside, "secret\n").await.unwrap();
-            std::os::unix::fs::symlink(root.join("a.txt"), root.join("in.txt")).unwrap();
-            std::os::unix::fs::symlink(&outside, root.join("out.txt")).unwrap();
-            std::os::unix::fs::symlink(root.join("nothing"), root.join("dangling.txt")).unwrap();
-            std::fs::hard_link(root.join("a.txt"), root.join("hard.txt")).unwrap();
+            eitri::fs::symlink_async(root.join("a.txt"), root.join("in.txt"))
+                .await
+                .unwrap();
+            eitri::fs::symlink_async(&outside, root.join("out.txt"))
+                .await
+                .unwrap();
+            eitri::fs::symlink_async(root.join("nothing"), root.join("dangling.txt"))
+                .await
+                .unwrap();
+            eitri::fs::hard_link_async(root.join("a.txt"), root.join("hard.txt"))
+                .await
+                .unwrap();
             let link = root.join("in.txt").to_string_lossy().into_owned();
             door.read("s1", &root, &eff, &link).await.unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1447,7 +1457,7 @@ mod tests {
                 "secret\n"
             );
             assert!(!root.join("nothing").exists());
-            std::fs::remove_file(&outside).unwrap();
+            eitri::fs::remove_file_async(&outside).await.unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
         })
     }
@@ -1461,7 +1471,9 @@ mod tests {
             let (_d, root, door, _out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+            eitri::fs::set_permissions_async(&f, std::fs::Permissions::from_mode(0o640))
+                .await
+                .unwrap();
             let user =
                 rustix::fs::setxattr(&f, "user.drgnx", b"kept", rustix::fs::XattrFlags::empty());
             if let Err(e) = &user {

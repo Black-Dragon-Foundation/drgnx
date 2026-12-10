@@ -60,7 +60,10 @@ impl SnapState {
         saman::lock(&self.pruned).extend(gone.iter().cloned());
         for sid in gone {
             if let Some(m) = self.marker(sid) {
-                let made = m.parent().map(std::fs::create_dir_all).transpose();
+                let made = m
+                    .parent()
+                    .map(|p| eitri::fs::create_dir_all(b, p))
+                    .transpose();
                 if let Err(e) = made.and_then(|_| eitri::fs::write(b, &m, b"")) {
                     tracing::warn!(sid, "the pruned mark was not kept: {e}");
                 }
@@ -261,7 +264,7 @@ impl Snap {
         let (root, finished) = (self.root.clone(), saman::lock(&self.state.finished).clone());
         let state = Arc::clone(&self.state);
         let pruned = crate::clock::blocking(move |b| {
-            let repos: Vec<PathBuf> = std::fs::read_dir(&root)
+            let repos: Vec<PathBuf> = eitri::fs::read_dir(b, &root)
                 .into_iter()
                 .flatten()
                 .flatten()

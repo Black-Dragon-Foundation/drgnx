@@ -556,8 +556,14 @@ async fn count(port: u16, text: String) -> Result<usize, EmbedError> {
 }
 
 /// The model's size in bytes (0 when the file is not there: a test's engine).
-fn gguf_bytes(spec: &EngineSpec) -> u64 {
-    std::fs::metadata(&spec.gguf).map_or(0, |m| m.len())
+async fn gguf_bytes(spec: &EngineSpec) -> u64 {
+    let gguf = spec.gguf.clone();
+    saman::blocking::FS
+        .run("muninn-gguf-size", move |b| {
+            eitri::fs::metadata(b, &gguf).map_or(0, |m| m.len())
+        })
+        .await
+        .unwrap_or(0)
 }
 
 /// DEVICE's free memory in MiB: the spec's own read, else as the engine lists it (`--list-devices`); none when neither
@@ -605,7 +611,7 @@ async fn look(
     // memory another program takes while it runs
     let (_, baseline) = running?;
     let free = free_of_ours(&spec, &device, device_free(&spec, &device).await);
-    let need = engine_limits::vram_need_mib(gguf_bytes(&spec), ctx);
+    let need = engine_limits::vram_need_mib(gguf_bytes(&spec).await, ctx);
     engine_hold::vram_taken(baseline, free, need)
 }
 
@@ -643,8 +649,9 @@ async fn start(
         None => None,
     };
     let full = s.ctx.max(need);
+    let size = gguf_bytes(&s).await;
     let fits = |ctx: u32| {
-        let mib = engine_limits::vram_need_mib(gguf_bytes(&s), ctx);
+        let mib = engine_limits::vram_need_mib(size, ctx);
         engine_limits::vram_check(mib, before, s.limits.vram_mib)
     };
     let ctx = if gpu.is_none() || fits(full).is_ok() {
@@ -694,18 +701,12 @@ async fn start(
         tracing::warn!("search: {n}");
     }
     let folder = s.exe.parent().map(PathBuf::from).unwrap_or_default();
+    let libs = super::engine_doctor::lib_path_async(&s.exe).await;
     let spawn = draugr::Spec {
         program,
         args,
         // the release's libraries sit beside its server, and its runtime archive's in a folder next to its own
-        env: draugr::env::build(
-            ENV,
-            ENV_PREFIXES,
-            &[(
-                "LD_LIBRARY_PATH",
-                super::engine_doctor::lib_path(&s.exe).as_os_str(),
-            )],
-        ),
+        env: draugr::env::build(ENV, ENV_PREFIXES, &[("LD_LIBRARY_PATH", libs.as_os_str())]),
         cwd: Some(folder),
         stdin_null: true,
         pass_fds: Vec::new(),
@@ -789,7 +790,7 @@ async fn start(
         // ours counted back in, so neither this engine nor a restart of it reads as another program
         let own = match (before, after) {
             (Some(b), Some(a)) => b.saturating_sub(a),
-            _ => engine_limits::vram_need_mib(gguf_bytes(&s), ctx),
+            _ => engine_limits::vram_need_mib(size, ctx),
         };
         r._ours = Some(s.devices.claim(d, own));
         r.baseline = free_of_ours(&s, d, after);

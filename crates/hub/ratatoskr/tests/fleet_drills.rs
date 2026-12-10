@@ -165,9 +165,9 @@ impl UserConfig {
             "the drills run only in a fleet's harness container (fleet.sh test)"
         );
         let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
-        std::fs::copy(home.join(".ssh/known_hosts"), known_hosts).unwrap();
+        eitri::fs::copy(b, home.join(".ssh/known_hosts"), known_hosts).unwrap();
         let ssh = dir.join("home/.ssh");
-        std::fs::create_dir_all(&ssh).unwrap();
+        eitri::fs::create_dir_all(b, &ssh).unwrap();
         let mut text = String::new();
         for h in ["r1", "r2"] {
             text.push_str(&format!(
@@ -270,7 +270,7 @@ impl Drill {
         let root = root(b, runner, &format!("dr-{name}"));
         let img = image(b, runner);
         for d in ["exec", "run", "hub"] {
-            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+            eitri::fs::create_dir_all(b, dir.path().join(d)).unwrap();
         }
         let t = Arc::new(OpensshTransport::new(dir.path().join("run")));
         let (q, events) = Self::queue(b, dir.path(), &format!("hub-{name}"));
@@ -310,12 +310,15 @@ impl Drill {
         ratatoskr::runners::queue::TestQueue,
         UnboundedReceiver<LinkEvent>,
     ) {
-        let (q, events) = Queue::for_test(QueueCfg {
-            hub_id: hub.into(),
-            exec_root: dir.join("exec"),
-            local: LocalRunner::new(b, Admission::Fixed(1), dir),
-            store: dir.join("jobs.db"),
-        });
+        let (q, events) = Queue::for_test(
+            b,
+            QueueCfg {
+                hub_id: hub.into(),
+                exec_root: dir.join("exec"),
+                local: LocalRunner::new(b, Admission::Fixed(1), dir),
+                store: dir.join("jobs.db"),
+            },
+        );
         q.adopt_on_owner("xbusy", Priority::P1, now());
         (q, events)
     }
@@ -438,6 +441,7 @@ impl Drill {
 
     /// F on the queue. A row that sends a tree (`inputs`) has the queue build its bundle with git, which starts a
     /// runtime of its own: F then runs on a thread outside this one's runtime, as the hub's own callers run it.
+    /// The wait holds this worker, with no token: the drill's rows are async, and the queue's thread answers at once.
     fn in_the_queue_thread(
         &self,
         f: impl FnOnce(Arc<Queue>) -> Vec<Outcome> + Send + 'static,
@@ -446,10 +450,14 @@ impl Drill {
         if !self.sends_trees {
             return f(q);
         }
-        saman::spawn_thread("drill-queue", move |_b| f(q))
-            .expect("a thread for the queue")
-            .join()
-            .expect("the queue's thread")
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = saman::spawn_thread("drill-queue", move |_b| {
+            saman::delivered(tx.send(f(q)), "the queue's outcomes");
+        })
+        .expect("a thread for the queue");
+        let out = saman::recv_held(&rx).expect("the queue's thread");
+        drop(thread);
+        out
     }
 
     /// Pumps the queue until CHECK (on the queue, its outcomes so far and the losses heard) gives a value.
@@ -545,23 +553,24 @@ impl Drill {
         });
     }
 
-    fn hold(&self, value: &str) {
+    fn hold(&self, b: &saman::Blocking, value: &str) {
         self.q.take_keys_on_owner(
+            b,
             [(KEY.to_string(), SecretString::from(value.to_string()))],
             self.now(),
         );
     }
 
     /// The hub's copy of job ID's log.
-    fn hub_log(&self, id: &str) -> Vec<u8> {
-        std::fs::read(self.dir.path().join("exec").join(id).join("log")).unwrap_or_default()
+    fn hub_log(&self, b: &saman::Blocking, id: &str) -> Vec<u8> {
+        eitri::fs::read(b, self.dir.path().join("exec").join(id).join("log")).unwrap_or_default()
     }
 
     /// Waits until the hub's copy of ID's log shows its job parked.
-    async fn parked(&mut self, id: &str) {
+    async fn parked(&mut self, b: &saman::Blocking, id: &str) {
         let path = self.dir.path().join("exec").join(id).join("log");
         self.drive(&format!("{id} parked"), |_, _, _| {
-            std::fs::read(&path)
+            eitri::fs::read(b, &path)
                 .ok()
                 .filter(|l| l.windows(7).any(|w| w == b"parked\n"))
                 .map(|_| ())
@@ -691,9 +700,9 @@ impl Drill {
     }
 
     /// The folders of the masters the transport made for the runner.
-    fn masters(&self) -> Vec<PathBuf> {
+    fn masters(&self, b: &saman::Blocking) -> Vec<PathBuf> {
         let d = generated::dir(&self.dir.path().join("run"), &self.runner);
-        let mut v: Vec<PathBuf> = std::fs::read_dir(d)
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(b, d)
             .map(|rd| {
                 rd.flatten()
                     .map(|e| e.path())
@@ -748,7 +757,7 @@ impl Drill {
             })
             .collect();
         assert_eq!(ended.len(), 1, "one ending for {id}: {ended:?}");
-        let ours = self.hub_log(id);
+        let ours = self.hub_log(b2, id);
         let tail =
             |b: &[u8]| String::from_utf8_lossy(&b[b.len().saturating_sub(300)..]).into_owned();
         // the job's own end (podman may add a line of its own after it)
@@ -836,9 +845,9 @@ mod drill {
                 let mut d = Drill::new(b, "ostop", "r1", "dedicated");
                 d.link().await;
                 d.submit(d.job("xostop", PARK, &[]));
-                d.parked("xostop").await;
+                d.parked(b, "xostop").await;
                 d.sessions(b);
-                let before = d.masters();
+                let before = d.masters(b);
                 assert_eq!(before.len(), 1, "{before:?}");
                 let config = generated::path(&d.dir.path().join("run"), "r1");
                 let stop = ratatoskr::proc::Command::new("ssh")
@@ -867,7 +876,7 @@ mod drill {
                 // the hub's next link: the stopped master answers no `-O check`, so a new one is dialed
                 d.unlink(b).await;
                 d.relink().await;
-                let after = d.masters();
+                let after = d.masters(b);
                 assert_eq!(after.len(), 1, "{after:?}");
                 assert_ne!(before, after, "a new master");
                 let k = d.kept_as(b, "xostop", "running").await;
@@ -903,14 +912,14 @@ mod drill {
                 let mut d = Drill::new(b, "cut", "r1", "dedicated");
                 let v = throwaway();
                 d.link().await;
-                d.hold(&v);
+                d.hold(b, &v);
                 let probes = format!("{NET_PROBE}probe {UNLISTED}; probe {LISTED}");
                 let script =
                     format!("test -n \"${KEY}\" && echo keyed; {probes}; {PARK}; {probes}");
                 let mut job = d.job("xcut", &script, &[KEY]);
                 job.place.net_hosts = vec![LISTED.into()];
                 d.submit(job);
-                d.parked("xcut").await;
+                d.parked(b, "xcut").await;
                 assert_eq!(sent(&d.q, "xcut"), 1);
                 d.sessions(b);
                 let (_, sshd) = d.the_serve(b);
@@ -986,7 +995,7 @@ mod drill {
                 let mut d = Drill::new(b, "suspend", "r1", "dedicated");
                 d.link().await;
                 d.submit(d.job("xsusp", PARK, &[]));
-                d.parked("xsusp").await;
+                d.parked(b, "xsusp").await;
                 d.sessions(b);
                 let (serve, _) = d.the_serve(b);
                 sh(b, "r1", &format!("kill -STOP {serve}"));
@@ -1034,10 +1043,10 @@ mod drill {
         let v = throwaway();
         let id = format!("x{name}");
         d.link().await;
-        d.hold(&v);
+        d.hold(b, &v);
         let script = format!("test -n \"${KEY}\" && echo keyed; {PARK}");
         d.submit(d.job(&id, &script, &[KEY]));
-        d.parked(&id).await;
+        d.parked(b, &id).await;
         assert_eq!(sent(&d.q, &id), 1);
         let k = d.kept(b, &id).await;
         // started: `runtime.db` says so before the hub stops
@@ -1048,7 +1057,7 @@ mod drill {
         d.unlink(b).await;
         d.q.flush().await;
         d.q.end_off_runtime().await;
-        let masters = d.masters();
+        let masters = d.masters(b);
         d.t = Arc::new(OpensshTransport::new(d.dir.path().join("run")));
         // the hub starts again on the same folders
         let (q, events) = Drill::queue(b, d.dir.path(), &d.hub);
@@ -1066,10 +1075,10 @@ mod drill {
         q.restart_on_owner(Default::default(), d.now());
         (d.q, d.events) = (q, events);
         if editor {
-            d.hold(&v);
+            d.hold(b, &v);
         }
         d.link().await;
-        assert_eq!(d.masters(), masters, "the master the old hub left");
+        assert_eq!(d.masters(b), masters, "the master the old hub left");
         let k = d.kept_as(b, &id, "running").await;
         assert_eq!(
             k.nonce,
@@ -1077,7 +1086,7 @@ mod drill {
             "reattached by its nonce"
         );
         d.sessions(b);
-        let held = d.hub_log(&id);
+        let held = d.hub_log(b, &id);
         d.release(b, &id);
         let theirs = d.runner_log(b, &id, 1).await;
         if !editor {
@@ -1091,8 +1100,8 @@ mod drill {
             })
             .await;
             assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);
-            assert_eq!(d.hub_log(&id), held, "the log waits for the keys");
-            d.hold(&v);
+            assert_eq!(d.hub_log(b, &id), held, "the log waits for the keys");
+            d.hold(b, &v);
         }
         let (attempt, result) = d.done(&id).await;
         d.the_jobs_own_verdict(b, &id, attempt, &result, &theirs);
@@ -1142,7 +1151,7 @@ mod drill {
                     d.submit(d.job(id, PARK, &[]));
                 }
                 for id in ids {
-                    d.parked(id).await;
+                    d.parked(b, id).await;
                 }
                 assert_eq!(d.q.runner_jobs_on_owner("r1"), 4);
                 assert_eq!(d.sessions(b), 3, "the link's three sessions");
@@ -1179,7 +1188,7 @@ mod drill {
                     "echo parked; while :; do echo grows; sleep 1; done",
                     &[],
                 ));
-                d.parked("xdisk").await;
+                d.parked(b, "xdisk").await;
                 let full = QUIET_MACHINE.replace("\"disk_free_gb\": 100", "\"disk_free_gb\": 5");
                 sh(
                     b,
@@ -1283,7 +1292,7 @@ mod drill {
                     "echo parked; mkfifo /tmp/gate; read x < /tmp/gate",
                     &[],
                 ));
-                d.parked("xladder").await;
+                d.parked(b, "xladder").await;
                 let danger = QUIET_MACHINE
                     .replace("\"mem_available_mib\": 8192", "\"mem_available_mib\": 512");
                 sh(
@@ -1359,7 +1368,7 @@ mod drill {
             "echo parked; mkfifo /tmp/gate; read x < /tmp/gate",
             &[],
         ));
-        d.parked("xladder2").await;
+        d.parked(b, "xladder2").await;
         let dir = "$XDG_RUNTIME_DIR/forseti/reservations";
         let ours: Value = serde_json::from_str(&sh(
             b,
@@ -1416,7 +1425,7 @@ mod drill {
                 let mut d = Drill::new(b, "hostkey", "r1", "dedicated");
                 d.link().await;
                 d.submit(d.job("xhost", PARK, &[]));
-                d.parked("xhost").await;
+                d.parked(b, "xhost").await;
                 d.sessions(b);
                 let known = d.dir.path().join("known_hosts");
                 let good = eitri::fs::read_to_string_async(&known).await.unwrap();
@@ -1501,7 +1510,7 @@ mod drill {
         let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
         for w in ["enable", "disable"] {
             annall::done(
-                std::fs::remove_file(share.join(format!("{w}-linger"))),
+                eitri::fs::remove_file_async(share.join(format!("{w}-linger"))).await,
                 "std::fs::remove_file",
             );
         }
@@ -1517,7 +1526,7 @@ mod drill {
             std::future::ready((said == want).then_some(()))
         })
         .await;
-        std::fs::remove_file(&file).unwrap();
+        eitri::fs::remove_file_async(&file).await.unwrap();
     }
 
     /// Puts linger back on when a row that turned it off fails before it did so itself. On the normal path the row
@@ -1536,7 +1545,7 @@ mod drill {
         fn put_back(b: &saman::Blocking) {
             let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
             annall::done(
-                std::fs::remove_file(share.join("disable-linger")),
+                eitri::fs::remove_file(b, share.join("disable-linger")),
                 "std::fs::remove_file",
             );
             annall::done(
@@ -1570,7 +1579,7 @@ mod drill {
                 let mut d = Drill::new(b, "nolinger", "r1", "dedicated");
                 d.link().await;
                 d.submit(d.job("xnolinger", PARK, &[]));
-                d.parked("xnolinger").await;
+                d.parked(b, "xnolinger").await;
                 let k = d.kept(b, "xnolinger").await;
                 assert_eq!((k.len(), k[0].state.as_str()), (1, "running"), "{k:?}");
                 // linger goes; the hub's next link (on the same master: the login stays) says so at its hello
@@ -1776,7 +1785,7 @@ mod net {
         let mut job = d.job(id, &format!("{script}; {PARK}"), &[]);
         job.place.net_hosts = vec![LISTED.into()];
         d.submit(job);
-        d.parked(id).await;
+        d.parked(b, id).await;
         let during = names(b, &d.runner);
         d.release(b, id);
         let theirs = d.runner_log(b, id, 1).await;
@@ -1922,11 +1931,11 @@ mod artifact_rows {
     }
 
     /// Submits S and waits for its result: its verdict and the hub's copy of its log.
-    async fn run(d: &mut Drill, s: Submit) -> (Value, String) {
+    async fn run(b: &saman::Blocking, d: &mut Drill, s: Submit) -> (Value, String) {
         let id = s.id.clone();
         d.submit(s);
         let (_, result) = d.done(&id).await;
-        let log = String::from_utf8_lossy(&d.hub_log(&id)).into_owned();
+        let log = String::from_utf8_lossy(&d.hub_log(b, &id)).into_owned();
         (result, log)
     }
 
@@ -1946,7 +1955,7 @@ mod artifact_rows {
         };
         let origin = dir.join("origin.git");
         if !origin.exists() {
-            std::fs::create_dir_all(dir.join("work")).unwrap();
+            eitri::fs::create_dir_all(b, dir.join("work")).unwrap();
             let o = ratatoskr::proc::Command::new("git")
                 .args(["init", "-q", "--bare", origin.to_str().unwrap()])
                 .output(b)
@@ -2026,7 +2035,7 @@ mod artifact_rows {
             );
             s.spec.derived.expand = true;
             s.spec.artifacts = vec![uses("gen", "command", "ro", &k, build)];
-            let (result, log) = run(&mut d, s).await;
+            let (result, log) = run(b, &mut d, s).await;
             passed(&result, &log);
             assert!(log.lines().any(|l| l == "hello"), "{log}");
             assert!(log.lines().any(|l| l == "readonly"), "{log}");
@@ -2064,7 +2073,7 @@ mod artifact_rows {
             let mut d = Drill::new(b, "artk", "r1", "dedicated");
             d.link().await;
             let g1 = cache_job(&d, "xg1", Role::Gate, "echo gate > {cache:cc}/g");
-            let (r, log) = run(&mut d, g1).await;
+            let (r, log) = run(b, &mut d, g1).await;
             passed(&r, &log);
             let a1 = cache_job(
                 &d,
@@ -2073,12 +2082,12 @@ mod artifact_rows {
                 "echo planted > {cache:cc}/planted; echo seen $(ls {gate:cc}); \
                  if sh -c 'echo x > {gate:cc}/z' 2>/dev/null; then echo wrote-gate; else echo gate-readonly; fi",
             );
-            let (r, log) = run(&mut d, a1).await;
+            let (r, log) = run(b, &mut d, a1).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "seen g"), "{log}");
             assert!(log.lines().any(|l| l == "gate-readonly"), "{log}");
             let g2 = cache_job(&d, "xg2", Role::Gate, "echo has $(ls {cache:cc})");
-            let (r, log) = run(&mut d, g2).await;
+            let (r, log) = run(b, &mut d, g2).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "has g"), "{log}");
             d.end(b).await;
@@ -2116,7 +2125,7 @@ mod artifact_rows {
             d.submit(c2);
             for id in ["xi1", "xi2"] {
                 let (_, r) = d.done(id).await;
-                let log = String::from_utf8_lossy(&d.hub_log(id)).into_owned();
+                let log = String::from_utf8_lossy(&d.hub_log(b, id)).into_owned();
                 passed(&r, &log);
                 assert!(log.lines().any(|l| l == "built-here"), "{log}");
             }
@@ -2163,7 +2172,7 @@ mod artifact_rows {
                 let id = format!("xr{n}");
                 let mut c = on_tree(&d, &id, &format!("cat /marker; echo run{n}"), frozen);
                 c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)];
-                let (r, log) = run(&mut d, c).await;
+                let (r, log) = run(b, &mut d, c).await;
                 passed(&r, &log);
                 seen.push(
                     log.lines()
@@ -2252,12 +2261,12 @@ mod artifact_rows {
             let script = "v=$(sed -n 's/^CapEff:\\t//p' /proc/self/status); echo ptrace $(( (0x$v >> 19) & 1 ))";
             let mut with = d.job("xp1", script, &[]);
             with.spec.features = vec!["ptrace".into()];
-            let (r, log) = run(&mut d, with).await;
+            let (r, log) = run(b, &mut d, with).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "ptrace 1"), "{log}");
             // another command: a job's time box comes from the history of its command, and xp1's is short
             let without = d.job("xp2", &format!("{script}; true"), &[]);
-            let (r, log) = run(&mut d, without).await;
+            let (r, log) = run(b, &mut d, without).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "ptrace 0"), "{log}");
             d.end(b).await;

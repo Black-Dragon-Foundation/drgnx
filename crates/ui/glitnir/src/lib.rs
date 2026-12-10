@@ -40,11 +40,11 @@ pub mod text;
 mod host_free {
     use std::path::{Path, PathBuf};
 
-    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap() {
+    fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in eitri::fs::read_dir(b, dir).unwrap() {
             let p = e.unwrap().path();
             if p.is_dir() {
-                rust_files(&p, out);
+                rust_files(b, &p, out);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 out.push(p);
             }
@@ -62,6 +62,7 @@ mod host_free {
             ];
             let mut files = Vec::new();
             rust_files(
+                b,
                 &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
                 &mut files,
             );

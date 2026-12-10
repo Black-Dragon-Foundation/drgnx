@@ -55,7 +55,9 @@ struct Fx {
 /// A store over FILES (path, text; blob "b" plus the path) refreshed, and a cache holding a vector for every key.
 async fn fixture(files: &[(&str, &str)]) -> Fx {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("code")).unwrap();
+    eitri::fs::create_dir_all_async(dir.path().join("code"))
+        .await
+        .unwrap();
     let s = crate::open_store_on(&dir.path().join("code/a.db"))
         .await
         .unwrap();
@@ -143,8 +145,8 @@ async fn pack_of(fx: &Fx, out: &Path, created_at: i64) -> [u8; 32] {
         .unwrap()
 }
 
-fn sha_of(p: &Path) -> [u8; 32] {
-    Sha256::digest(std::fs::read(p).unwrap()).into()
+fn sha_of(b: &saman::Blocking, p: &Path) -> [u8; 32] {
+    Sha256::digest(eitri::fs::read(b, p).unwrap()).into()
 }
 
 /// Pattern D (§9: no paths, no chunk text). Every cell of every table of the pack, and the file's bytes, are searched
@@ -196,7 +198,7 @@ fn pack_holds_no_path_or_text() {
             }
         }
         assert!(cells > 10, "the scan saw the pack's cells ({cells})");
-        let raw = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+        let raw = String::from_utf8_lossy(&eitri::fs::read_async(&out).await.unwrap()).into_owned();
         for needle in needles {
             assert!(!raw.contains(needle), "the file holds {needle:?}");
         }
@@ -210,22 +212,28 @@ fn pack_holds_no_path_or_text() {
 /// (the time) is another file.
 #[test]
 fn pack_is_content_addressed() {
-    saman::block_on_current(async {
-        let fx = fixture(&[(SECRET_PATH, SECRET_TEXT), ("b.el", "(defun b () 1)\n")]).await;
-        let (a, b, c) = (
-            fx.dir.path().join("a.pack"),
-            fx.dir.path().join("b.pack"),
-            fx.dir.path().join("c.pack"),
-        );
-        let sa = pack_of(&fx, &a, 7).await;
-        let sb = pack_of(&fx, &b, 7).await;
-        assert_eq!(sa, sb, "two exports of one tree are one sha");
-        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
-        assert_eq!(sa, sha_of(&a), "the sha is the file's");
-        let sc = pack_of(&fx, &c, 8).await;
-        assert_ne!(sa, sc);
-        assert_eq!(sc, sha_of(&c));
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let fx = fixture(&[(SECRET_PATH, SECRET_TEXT), ("b.el", "(defun b () 1)\n")]).await;
+            let (a, b, c) = (
+                fx.dir.path().join("a.pack"),
+                fx.dir.path().join("b.pack"),
+                fx.dir.path().join("c.pack"),
+            );
+            let sa = pack_of(&fx, &a, 7).await;
+            let sb = pack_of(&fx, &b, 7).await;
+            assert_eq!(sa, sb, "two exports of one tree are one sha");
+            assert_eq!(
+                eitri::fs::read_async(&a).await.unwrap(),
+                eitri::fs::read_async(&b).await.unwrap()
+            );
+            assert_eq!(sa, sha_of(b2, &a), "the sha is the file's");
+            let sc = pack_of(&fx, &c, 8).await;
+            assert_ne!(sa, sc);
+            assert_eq!(sc, sha_of(b2, &c));
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A pack of another format is refused, naming the format, and so is a file that is not a pack at all.
@@ -270,14 +278,14 @@ fn extra_table_is_refused() {
         };
         let t = table(&ok);
         let with_table = fx.dir.path().join("table.pack");
-        std::fs::copy(&ok, &with_table).unwrap();
+        eitri::fs::copy_async(&ok, &with_table).await.unwrap();
         rusqlite::Connection::open(&with_table)
             .unwrap()
             .execute_batch("create table files(path text, body text)")
             .unwrap();
         assert!(read_pack(&with_table).is_err(), "an extra table");
         let with_column = fx.dir.path().join("column.pack");
-        std::fs::copy(&ok, &with_column).unwrap();
+        eitri::fs::copy_async(&ok, &with_column).await.unwrap();
         rusqlite::Connection::open(&with_column)
             .unwrap()
             .execute_batch(&format!("alter table \"{t}\" add column path text"))
@@ -303,7 +311,7 @@ fn export_branch_covers_that_tree() {
         let b_text = "(defun b-only-in-tree () 2)\n";
         let l = el("b.el", "b-tree");
         let (chunks, symbols) =
-            crate::on_class(move |b| hrafn::index::built(b, crate::set(), &l, b_text.as_bytes()))
+            crate::on_class(move |b| hrafn::index::built(b, crate::set(b), &l, b_text.as_bytes()))
                 .await;
         let b_keys: Vec<[u8; 32]> = chunks.iter().map(|c| c.key).collect();
         assert!(!b_keys.is_empty());

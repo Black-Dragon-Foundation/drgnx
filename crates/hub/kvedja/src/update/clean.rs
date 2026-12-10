@@ -32,15 +32,15 @@ pub fn is_debris_store(path: &Path) -> bool {
             .is_some_and(|d| d == "code")
 }
 
-fn modified(path: &Path) -> SystemTime {
-    std::fs::metadata(path)
+fn modified(b: &saman::Blocking, path: &Path) -> SystemTime {
+    eitri::fs::metadata(b, path)
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// The folders under DIR whose names pass KEEP, newest first.
-fn folders(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn folders(b: &saman::Blocking, dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
     let mut found: Vec<PathBuf> = entries
@@ -49,13 +49,13 @@ fn folders(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         .filter(|e| keep(&e.file_name().to_string_lossy()))
         .map(|e| e.path())
         .collect();
-    found.sort_by_key(|p| std::cmp::Reverse(modified(p)));
+    found.sort_by_key(|p| std::cmp::Reverse(modified(b, p)));
     found
 }
 
 /// What the files under PATH take (the apparent size).
-pub fn bytes_under(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
+pub fn bytes_under(b: &saman::Blocking, path: &Path) -> u64 {
+    let Ok(meta) = eitri::fs::symlink_metadata(b, path) else {
         return 0;
     };
     if meta.is_file() {
@@ -64,18 +64,18 @@ pub fn bytes_under(path: &Path) -> u64 {
     if !meta.is_dir() {
         return 0;
     }
-    std::fs::read_dir(path)
-        .map(|entries| entries.flatten().map(|e| bytes_under(&e.path())).sum())
+    eitri::fs::read_dir(b, path)
+        .map(|entries| entries.flatten().map(|e| bytes_under(b, &e.path())).sum())
         .unwrap_or(0)
 }
 
-fn remove(path: &Path) -> villa::Result<()> {
-    let meta = std::fs::symlink_metadata(path)
+fn remove(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
+    let meta = eitri::fs::symlink_metadata(b, path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     let done = if meta.is_dir() {
-        std::fs::remove_dir_all(path)
+        eitri::fs::remove_dir_all(b, path)
     } else {
-        std::fs::remove_file(path)
+        eitri::fs::remove_file(b, path)
     };
     done.map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
 }
@@ -87,8 +87,8 @@ fn name_of(path: &Path) -> String {
 }
 
 /// The entries of DIR named `PREFIX*SUFFIX`.
-fn matching(dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn matching(b: &saman::Blocking, dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
     let mut found: Vec<PathBuf> = entries
@@ -106,16 +106,16 @@ fn matching(dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
 /// The debris of the old installs: the `pre-<commit>/` and `aside-*` folders the old updater left beside the data, and
 /// the files of the old layouts under the state folder. The `.bak-*` copies of the binary and the bundle are the user's
 /// own backups, not update's: they stay.
-pub fn debris(layout: &Layout, state: &Path) -> Vec<PathBuf> {
+pub fn debris(b: &saman::Blocking, layout: &Layout, state: &Path) -> Vec<PathBuf> {
     let root = &layout.root;
     let mut all = Vec::new();
-    all.extend(matching(root, "pre-", ""));
-    all.extend(matching(root, "aside-", ""));
+    all.extend(matching(b, root, "pre-", ""));
+    all.extend(matching(b, root, "aside-", ""));
     // the old layouts' files: no store row names them
-    for f in matching(&state.join("search"), "", ".db") {
+    for f in matching(b, &state.join("search"), "", ".db") {
         all.push(f);
     }
-    for f in matching(&state.join("code"), "work-", ".db") {
+    for f in matching(b, &state.join("code"), "work-", ".db") {
         all.push(f);
     }
     all.sort();
@@ -134,16 +134,16 @@ pub fn clean(
     // versions: the engine's version rule (`forseti::disk::plan::versions_to_drop`): the running one, every newer one
     // and the previous one (the rollback target) stay; of the older ones the newest few stay. A staging folder never does.
     let mut list = Vec::new();
-    for dir in folders(&layout.versions(), |_| true) {
+    for dir in folders(b, &layout.versions(), |_| true) {
         let name = name_of(&dir);
         if name.ends_with(".new") {
-            remove(&dir)?;
+            remove(b, &dir)?;
             continue;
         }
-        let mtime = modified(&dir)
+        let mtime = modified(b, &dir)
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let held = layout.previous_id().as_deref() == Some(name.as_str());
+        let held = layout.previous_id(b).as_deref() == Some(name.as_str());
         list.push(Version { name, mtime, held });
     }
     let keep_newest = hub_defaults()
@@ -151,10 +151,10 @@ pub fn clean(
         .get(&ItemKind::Version)
         .and_then(|k| k.keep_newest)
         .unwrap_or(4);
-    if let Some(running) = layout.current_id() {
+    if let Some(running) = layout.current_id(b) {
         for name in versions_to_drop(&list, &running, keep_newest) {
             say(&format!("removing the old version {name}"));
-            remove(&layout.versions().join(&name))?;
+            remove(b, &layout.versions().join(&name))?;
             out.versions.push(name);
         }
     }
@@ -170,12 +170,12 @@ pub fn clean(
     // the old debris, listed and then removed, once
     let done = layout.root.join(DEBRIS_DONE);
     if !done.exists() {
-        let found = debris(layout, state);
+        let found = debris(b, layout, state);
         for p in &found {
             say(&format!("removing {}", p.display()));
         }
         for p in &found {
-            remove(p)?;
+            remove(b, p)?;
         }
         eitri::fs::write(
             b,

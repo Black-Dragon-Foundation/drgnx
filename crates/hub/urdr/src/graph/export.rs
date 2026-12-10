@@ -9,7 +9,6 @@
 //! `touched` links).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -29,8 +28,9 @@ use super::search::fts_put;
 use super::tx::{Class, Tx, TxMeta};
 use super::writer::{WriteError, WriterHandle};
 
-/// The caller's filter: true lets the entity through.
-pub type Allow = Arc<dyn Fn(&Ent) -> bool + Send + Sync>;
+/// The caller's filter: true lets the entity through. It runs on the thread of the export's or the import's read, which
+/// gives it the token (the deny-list reads files).
+pub type Allow = Arc<dyn Fn(&saman::Blocking, &Ent) -> bool + Send + Sync>;
 
 /// What an export writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -171,11 +171,10 @@ struct HistLine {
     data: Value,
 }
 
-/// Removes the half-written directory unless the export finished (also when ALLOW panics).
 /// Remove the directory PATH and what is in it; a directory that cannot be removed is logged (the export is
 /// already succeeding or failing on its own account).
-fn discard_dir(path: &Path) {
-    match std::fs::remove_dir_all(path) {
+fn discard_dir(b: &saman::Blocking, path: &Path) {
+    match eitri::fs::remove_dir_all(b, path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
@@ -184,16 +183,15 @@ fn discard_dir(path: &Path) {
     }
 }
 
-struct Scratch {
-    path: PathBuf,
-    armed: bool,
+/// Removes the half-written directory when ALLOW panics. A drop never blocks, so it cleans up only while the thread
+/// unwinds (it then gets a token); an export that fails without a panic removes the directory itself.
+struct Scratch<'a> {
+    path: &'a Path,
 }
 
-impl Drop for Scratch {
+impl Drop for Scratch<'_> {
     fn drop(&mut self) {
-        if self.armed {
-            discard_dir(&self.path);
-        }
+        saman::unwinding(|b| discard_dir(b, self.path));
     }
 }
 
@@ -243,20 +241,20 @@ const EXPORT_FILES: [&str; 5] = [
 /// Whether an export may replace or remove PATH (DIR, `DIR.tmp` or `DIR.old`): when nothing is there, or a folder
 /// (not a link) that holds only an export's files (an earlier export, a crashed one's `.tmp`, an empty folder).
 /// Anything else is refused: an export never deletes what it did not write.
-fn replaceable(path: &Path) -> Result<(), String> {
+fn replaceable(b: &saman::Blocking, path: &Path) -> Result<(), String> {
     let refuse = |why: String| {
         Err(format!(
             "{} {why}: an export replaces only an earlier export; name a new or an empty folder",
             path.display()
         ))
     };
-    match std::fs::symlink_metadata(path) {
+    match eitri::fs::symlink_metadata(b, path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
         Ok(m) if !m.is_dir() => return refuse("is not a folder".into()),
         Ok(_) => {}
     }
-    let entries = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let entries = eitri::fs::read_dir(b, path).map_err(|e| format!("{}: {e}", path.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
         let name = entry.file_name();
@@ -285,7 +283,7 @@ fn export_sync(
         dir.with_file_name(name)
     };
     for path in [dir, &tmp, &old] {
-        replaceable(path)?;
+        replaceable(b2, path)?;
     }
     // Only the folders made here are made private: an existing parent keeps its mode.
     if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -295,70 +293,69 @@ fn export_sync(
             .create(parent)
             .map_err(io)?;
     }
-    discard_dir(&tmp);
+    discard_dir(b2, &tmp);
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&tmp)
         .map_err(io)?;
-    let mut scratch = Scratch {
-        path: tmp.clone(),
-        armed: true,
-    };
-    let mut report = Report {
-        dir: dir.to_path_buf(),
-        ..Report::default()
-    };
-    let read = conn.unchecked_transaction().map_err(sql)?;
+    // The half-written folder is removed when the export fails, and when ALLOW panics (the guard).
+    let _scratch = Scratch { path: &tmp };
+    let built = (|| -> Result<Report, String> {
+        let mut report = Report {
+            dir: dir.to_path_buf(),
+            ..Report::default()
+        };
+        let read = conn.unchecked_transaction().map_err(sql)?;
 
-    let (ent_extra, link_extra) = if opts.with_activity {
-        (
-            " or origin = 'inferred' or kind = 'session'",
-            " or kind = 'touched' or origin = 'inferred'",
-        )
-    } else {
-        ("", "")
-    };
+        let (ent_extra, link_extra) = if opts.with_activity {
+            (
+                " or origin = 'inferred' or kind = 'session'",
+                " or kind = 'touched' or origin = 'inferred'",
+            )
+        } else {
+            ("", "")
+        };
 
-    // Entities, sorted by id; the allowed ones give the ids links and history refer to.
-    let mut ids: HashMap<i64, String> = HashMap::new();
-    let mut refused: Vec<i64> = Vec::new();
-    let mut ents = Lines::create(&tmp, "entities.jsonl").map_err(io)?;
-    let exported =
-        format!("retired_tx is null and (origin in ('recorded', 'imported'){ent_extra})");
-    {
-        let mut stmt = read
-            .prepare(&format!(
-                "select {COLS} from entity where {exported} order by id"
-            ))
-            .map_err(sql)?;
-        for ent in stmt.query_map([], from_row).map_err(sql)? {
-            let ent = ent.map_err(sql)?;
-            if !allow(&ent) {
-                report.skipped += 1;
-                refused.push(ent.n);
-                continue;
-            }
-            ents.put(&EntLine::of(&ent))?;
-            ids.insert(ent.n, ent.id);
-        }
-    }
-    report.entities = ents.finish(b2)?;
-    // ALLOW is asked for the entities not exported too (parsed, retired): what it refuses keeps its txs out below.
-    {
-        let mut stmt = read
-            .prepare(&format!("select {COLS} from entity where not ({exported})"))
-            .map_err(sql)?;
-        for ent in stmt.query_map([], from_row).map_err(sql)? {
-            let ent = ent.map_err(sql)?;
-            if !allow(&ent) {
-                refused.push(ent.n);
+        // Entities, sorted by id; the allowed ones give the ids links and history refer to.
+        let mut ids: HashMap<i64, String> = HashMap::new();
+        let mut refused: Vec<i64> = Vec::new();
+        let mut ents = Lines::create(&tmp, "entities.jsonl").map_err(io)?;
+        let exported =
+            format!("retired_tx is null and (origin in ('recorded', 'imported'){ent_extra})");
+        {
+            let mut stmt = read
+                .prepare(&format!(
+                    "select {COLS} from entity where {exported} order by id"
+                ))
+                .map_err(sql)?;
+            for ent in stmt.query_map([], from_row).map_err(sql)? {
+                let ent = ent.map_err(sql)?;
+                if !allow(b2, &ent) {
+                    report.skipped += 1;
+                    refused.push(ent.n);
+                    continue;
+                }
+                ents.put(&EntLine::of(&ent))?;
+                ids.insert(ent.n, ent.id);
             }
         }
-    }
-    // The txs that wrote a version of a refused entity, or a link at one: their notes may quote it (door 5).
-    let mut hidden: HashSet<i64> = HashSet::new();
-    {
-        let mut stmt = read
+        report.entities = ents.finish(b2)?;
+        // ALLOW is asked for the entities not exported too (parsed, retired): what it refuses keeps its txs out below.
+        {
+            let mut stmt = read
+                .prepare(&format!("select {COLS} from entity where not ({exported})"))
+                .map_err(sql)?;
+            for ent in stmt.query_map([], from_row).map_err(sql)? {
+                let ent = ent.map_err(sql)?;
+                if !allow(b2, &ent) {
+                    refused.push(ent.n);
+                }
+            }
+        }
+        // The txs that wrote a version of a refused entity, or a link at one: their notes may quote it (door 5).
+        let mut hidden: HashSet<i64> = HashSet::new();
+        {
+            let mut stmt = read
             .prepare(&format!(
                 "select created_tx from entity where n = ?1 union select updated_tx from entity where n = ?1 \
                  union select retired_tx from entity where n = ?1 and retired_tx is not null \
@@ -368,189 +365,193 @@ fn export_sync(
                  union select tx_to from link where dst = ?1 and tx_to <> {SENTINEL}"
             ))
             .map_err(sql)?;
-        for n in &refused {
-            for t in stmt.query_map([n], |r| r.get::<_, i64>(0)).map_err(sql)? {
-                hidden.insert(t.map_err(sql)?);
+            for n in &refused {
+                for t in stmt.query_map([n], |r| r.get::<_, i64>(0)).map_err(sql)? {
+                    hidden.insert(t.map_err(sql)?);
+                }
             }
         }
-    }
 
-    // Links between exported entities, sorted by (src, kind, dst).
-    let mut links: Vec<LinkLine> = Vec::new();
-    {
-        let mut stmt = read
+        // Links between exported entities, sorted by (src, kind, dst).
+        let mut links: Vec<LinkLine> = Vec::new();
+        {
+            let mut stmt = read
             .prepare(&format!(
                 "select src, kind, dst, data, origin, source from link where tx_to = {SENTINEL} \
                  and ((origin in ('recorded', 'imported') and kind <> 'touched'){link_extra})"
             ))
             .map_err(sql)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                ))
-            })
-            .map_err(sql)?;
-        for row in rows {
-            let (src, kind, dst, data, origin, source) = row.map_err(sql)?;
-            let (Some(s), Some(d), Some(origin)) =
-                (ids.get(&src), ids.get(&dst), Origin::parse(&origin))
-            else {
-                continue;
-            };
-            links.push(LinkLine {
-                src: s.clone(),
-                kind,
-                dst: d.clone(),
-                data: data.and_then(|t| serde_json::from_str(&t).ok()),
-                origin,
-                source,
-            });
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                    ))
+                })
+                .map_err(sql)?;
+            for row in rows {
+                let (src, kind, dst, data, origin, source) = row.map_err(sql)?;
+                let (Some(s), Some(d), Some(origin)) =
+                    (ids.get(&src), ids.get(&dst), Origin::parse(&origin))
+                else {
+                    continue;
+                };
+                links.push(LinkLine {
+                    src: s.clone(),
+                    kind,
+                    dst: d.clone(),
+                    data: data.and_then(|t| serde_json::from_str(&t).ok()),
+                    origin,
+                    source,
+                });
+            }
         }
-    }
-    links.sort_by(|a, b| (&a.src, &a.kind, &a.dst).cmp(&(&b.src, &b.kind, &b.dst)));
-    let mut out = Lines::create(&tmp, "links.jsonl").map_err(io)?;
-    for l in &links {
-        out.put(l)?;
-    }
-    report.links = out.finish(b2)?;
+        links.sort_by(|a, b| (&a.src, &a.kind, &a.dst).cmp(&(&b.src, &b.kind, &b.dst)));
+        let mut out = Lines::create(&tmp, "links.jsonl").map_err(io)?;
+        for l in &links {
+            out.put(l)?;
+        }
+        report.links = out.finish(b2)?;
 
-    // The tx log (append-only).
-    let mut out = Lines::create(&tmp, "tx.jsonl").map_err(io)?;
-    {
-        let mut stmt = read
+        // The tx log (append-only).
+        let mut out = Lines::create(&tmp, "tx.jsonl").map_err(io)?;
+        {
+            let mut stmt = read
             .prepare(
                 "select id, at, actor, class, session, profile, job, project, tool, req, state, reverts, \
                  imported, note from tx where id >= ?1 order by id",
             )
             .map_err(sql)?;
-        let rows = stmt
-            .query_map([opts.since.unwrap_or(0)], |r| {
-                Ok(TxLine {
-                    id: r.get(0)?,
-                    at: r.get(1)?,
-                    actor: r.get(2)?,
-                    class: r.get(3)?,
-                    session: r.get(4)?,
-                    profile: r.get(5)?,
-                    job: r.get(6)?,
-                    project: r.get(7)?,
-                    tool: r.get(8)?,
-                    req: r.get(9)?,
-                    state: r.get(10)?,
-                    reverts: r.get(11)?,
-                    imported: r.get(12)?,
-                    note: r.get(13)?,
+            let rows = stmt
+                .query_map([opts.since.unwrap_or(0)], |r| {
+                    Ok(TxLine {
+                        id: r.get(0)?,
+                        at: r.get(1)?,
+                        actor: r.get(2)?,
+                        class: r.get(3)?,
+                        session: r.get(4)?,
+                        profile: r.get(5)?,
+                        job: r.get(6)?,
+                        project: r.get(7)?,
+                        tool: r.get(8)?,
+                        req: r.get(9)?,
+                        state: r.get(10)?,
+                        reverts: r.get(11)?,
+                        imported: r.get(12)?,
+                        note: r.get(13)?,
+                    })
                 })
-            })
-            .map_err(sql)?;
-        for row in rows {
-            let row = row.map_err(sql)?;
-            if hidden.contains(&row.id) {
-                continue;
+                .map_err(sql)?;
+            for row in rows {
+                let row = row.map_err(sql)?;
+                if hidden.contains(&row.id) {
+                    continue;
+                }
+                out.put(&row)?;
             }
-            out.put(&row)?;
         }
-    }
-    report.txs = out.finish(b2)?;
+        report.txs = out.finish(b2)?;
 
-    if opts.history {
-        let mut out = Lines::create(&tmp, "history.jsonl").map_err(io)?;
-        let mut by_id: Vec<(&String, &i64)> = ids.iter().map(|(n, id)| (id, n)).collect();
-        by_id.sort();
-        let mut stmt = read
+        if opts.history {
+            let mut out = Lines::create(&tmp, "history.jsonl").map_err(io)?;
+            let mut by_id: Vec<(&String, &i64)> = ids.iter().map(|(n, id)| (id, n)).collect();
+            by_id.sort();
+            let mut stmt = read
             .prepare(
                 "select ver, tx_from, tx_to, kind, project, title, status, body, priority, assignee, data \
                  from entity_hist where n = ?1 order by ver",
             )
             .map_err(sql)?;
-        for (id, n) in by_id {
-            let rows = stmt
-                .query_map([n], |r| {
-                    Ok(HistLine {
-                        id: id.clone(),
-                        ver: r.get(0)?,
-                        tx_from: r.get(1)?,
-                        tx_to: r.get(2)?,
-                        kind: r.get(3)?,
-                        project: r.get(4)?,
-                        title: r.get(5)?,
-                        status: r.get(6)?,
-                        body: r.get(7)?,
-                        priority: r.get(8)?,
-                        assignee: r.get(9)?,
-                        data: json_text(r.get(10)?),
+            for (id, n) in by_id {
+                let rows = stmt
+                    .query_map([n], |r| {
+                        Ok(HistLine {
+                            id: id.clone(),
+                            ver: r.get(0)?,
+                            tx_from: r.get(1)?,
+                            tx_to: r.get(2)?,
+                            kind: r.get(3)?,
+                            project: r.get(4)?,
+                            title: r.get(5)?,
+                            status: r.get(6)?,
+                            body: r.get(7)?,
+                            priority: r.get(8)?,
+                            assignee: r.get(9)?,
+                            data: json_text(r.get(10)?),
+                        })
                     })
+                    .map_err(sql)?;
+                for row in rows {
+                    out.put(&row.map_err(sql)?)?;
+                }
+            }
+            out.finish(b2)?;
+        }
+
+        if opts.with_activity {
+            let mut stats: Vec<StatLine> = Vec::new();
+            let mut stmt = read
+                .prepare("select src, kind, dst, count, first_tx, last_tx from link_stat")
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
                 })
                 .map_err(sql)?;
             for row in rows {
-                out.put(&row.map_err(sql)?)?;
+                let (src, kind, dst, count, first_tx, last_tx) = row.map_err(sql)?;
+                if let (Some(s), Some(d)) = (ids.get(&src), ids.get(&dst)) {
+                    stats.push(StatLine {
+                        src: s.clone(),
+                        kind,
+                        dst: d.clone(),
+                        count,
+                        first_tx,
+                        last_tx,
+                    });
+                }
             }
-        }
-        out.finish(b2)?;
-    }
-
-    if opts.with_activity {
-        let mut stats: Vec<StatLine> = Vec::new();
-        let mut stmt = read
-            .prepare("select src, kind, dst, count, first_tx, last_tx from link_stat")
-            .map_err(sql)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                ))
-            })
-            .map_err(sql)?;
-        for row in rows {
-            let (src, kind, dst, count, first_tx, last_tx) = row.map_err(sql)?;
-            if let (Some(s), Some(d)) = (ids.get(&src), ids.get(&dst)) {
-                stats.push(StatLine {
-                    src: s.clone(),
-                    kind,
-                    dst: d.clone(),
-                    count,
-                    first_tx,
-                    last_tx,
-                });
+            stats.sort_by(|a, b| (&a.src, &a.kind, &a.dst).cmp(&(&b.src, &b.kind, &b.dst)));
+            let mut out = Lines::create(&tmp, "link_stat.jsonl").map_err(io)?;
+            for s in &stats {
+                out.put(s)?;
             }
+            out.finish(b2)?;
         }
-        stats.sort_by(|a, b| (&a.src, &a.kind, &a.dst).cmp(&(&b.src, &b.kind, &b.dst)));
-        let mut out = Lines::create(&tmp, "link_stat.jsonl").map_err(io)?;
-        for s in &stats {
-            out.put(s)?;
-        }
-        out.finish(b2)?;
-    }
-    drop(read);
+        drop(read);
 
-    // Swap the finished directory in; an older export moves aside first and goes after.
-    discard_dir(&old);
-    let had = dir.exists();
-    if had {
-        eitri::rename_dir(b2, dir, &old).map_err(|e| e.to_string())?;
-    }
-    if let Err(e) = eitri::rename_dir(b2, &tmp, dir) {
-        if had && let Err(back) = eitri::rename_dir(b2, &old, dir) {
-            tracing::warn!(error = %back, "the older export could not be put back");
+        // Swap the finished directory in; an older export moves aside first and goes after.
+        discard_dir(b2, &old);
+        let had = dir.exists();
+        if had {
+            eitri::rename_dir(b2, dir, &old).map_err(|e| e.to_string())?;
         }
-        return Err(e.to_string());
+        if let Err(e) = eitri::rename_dir(b2, &tmp, dir) {
+            if had && let Err(back) = eitri::rename_dir(b2, &old, dir) {
+                tracing::warn!(error = %back, "the older export could not be put back");
+            }
+            return Err(e.to_string());
+        }
+        if had {
+            discard_dir(b2, &old);
+        }
+        Ok(report)
+    })();
+    if built.is_err() {
+        discard_dir(b2, &tmp);
     }
-    scratch.armed = false;
-    if had {
-        discard_dir(&old);
-    }
-    Ok(report)
+    built
 }
 
 /// Export into DIR (through `DIR.tmp`, then renamed; the folders it makes are 0700). DIR, `DIR.tmp` and `DIR.old`
@@ -720,12 +721,16 @@ fn import_link(tx: &mut Tx<'_>, rec: &LinkLine) -> Result<Outcome, WriteError> {
 
 /// The records of FILE with their line numbers; a line that is not a record is refused.
 fn read_lines<T: for<'de> Deserialize<'de>>(
+    b: &saman::Blocking,
     path: &Path,
     refused: &mut Vec<(u64, String)>,
 ) -> std::io::Result<Vec<(u64, T)>> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut out = Vec::new();
-    for (i, line) in BufReader::new(File::open(path)?).lines().enumerate() {
+    for (i, line) in BufReader::new(eitri::fs::open(b, path)?)
+        .lines()
+        .enumerate()
+    {
         let line = line?;
         if line.trim().is_empty() {
             continue;
@@ -797,14 +802,14 @@ pub async fn import(writer: &WriterHandle, dir: PathBuf, allow: Allow) -> Report
     let read = {
         let dir = dir.clone();
         let allow = Arc::clone(&allow);
-        saman::spawn_blocking("urdr-import-read", move |_b| {
+        saman::spawn_blocking("urdr-import-read", move |b| {
             let mut refused = Vec::new();
             let mut skipped = 0u64;
             let ents: Vec<(u64, EntLine)> =
-                read_lines::<EntLine>(&dir.join("entities.jsonl"), &mut refused)?
+                read_lines::<EntLine>(b, &dir.join("entities.jsonl"), &mut refused)?
                     .into_iter()
                     .filter(|(_, e)| {
-                        let ok = allow(&e.as_ent());
+                        let ok = allow(b, &e.as_ent());
                         if !ok {
                             skipped += 1;
                         }
@@ -812,7 +817,7 @@ pub async fn import(writer: &WriterHandle, dir: PathBuf, allow: Allow) -> Report
                     })
                     .collect();
             let links: Vec<(u64, LinkLine)> = match dir.join("links.jsonl") {
-                p if p.exists() => read_lines(&p, &mut refused)?,
+                p if p.exists() => read_lines(b, &p, &mut refused)?,
                 _ => Vec::new(),
             };
             Ok::<_, std::io::Error>((ents, links, refused, skipped))
@@ -867,11 +872,11 @@ mod tests {
         }
     }
 
-    fn db() -> Db {
+    fn db(b: &saman::Blocking) -> Db {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let path = root.join("work.db");
-        let (w, h) = Writer::spawn(&path, opts(256, 1), rule()).unwrap();
+        let (w, h) = Writer::spawn(b, &path, opts(256, 1), rule()).unwrap();
         let pool = ReadPool::open(&path, 2);
         Db {
             _dir: dir,
@@ -883,7 +888,7 @@ mod tests {
     }
 
     fn all() -> Allow {
-        Arc::new(|_| true)
+        Arc::new(|_, _| true)
     }
 
     fn meta() -> TxMeta {
@@ -965,304 +970,347 @@ mod tests {
 
     #[test]
     fn sorted_stable_lines() {
-        saman::block_on_current(async {
-            let d = db();
-            seed(&d).await;
-            let one = d.root.join("export").join("one");
-            let two = d.root.join("export").join("two");
-            let r = export(&d.pool, one.clone(), Opts::default(), all()).await;
-            assert_eq!(r.error, None);
-            export(&d.pool, two.clone(), Opts::default(), all()).await;
-            let ents = lines(&one, "entities.jsonl").await;
-            assert_eq!(ents.len(), 3, "the parsed entity is not exported");
-            let ids: Vec<String> = ents
-                .iter()
-                .map(|l| {
-                    serde_json::from_str::<Value>(l).unwrap()["id"]
-                        .as_str()
-                        .unwrap()
-                        .to_string()
-                })
-                .collect();
-            assert_eq!(ids, ["note:c", "task:a", "task:b"]);
-            assert!(
-                ents[0].starts_with(r#"{"id":"note:c","kind":"note","project":null,"title":"C""#)
-            );
-            for f in ["entities.jsonl", "links.jsonl"] {
-                assert_eq!(lines(&one, f).await, lines(&two, f).await);
-            }
-            let links = lines(&one, "links.jsonl").await;
-            assert_eq!(links.len(), 2);
-            assert!(
-                links[0].contains(r#""src":"note:c""#) && links[1].contains(r#""src":"task:a""#)
-            );
-            let mode = std::fs::metadata(d.root.join("export"))
-                .unwrap()
-                .permissions();
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(mode.mode() & 0o777, 0o700);
-            assert_eq!((r.entities, r.links), (3, 2));
-            assert_eq!(r.txs, lines(&one, "tx.jsonl").await.len() as u64);
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = db(b);
+                seed(&d).await;
+                let one = d.root.join("export").join("one");
+                let two = d.root.join("export").join("two");
+                let r = export(&d.pool, one.clone(), Opts::default(), all()).await;
+                assert_eq!(r.error, None);
+                export(&d.pool, two.clone(), Opts::default(), all()).await;
+                let ents = lines(&one, "entities.jsonl").await;
+                assert_eq!(ents.len(), 3, "the parsed entity is not exported");
+                let ids: Vec<String> = ents
+                    .iter()
+                    .map(|l| {
+                        serde_json::from_str::<Value>(l).unwrap()["id"]
+                            .as_str()
+                            .unwrap()
+                            .to_string()
+                    })
+                    .collect();
+                assert_eq!(ids, ["note:c", "task:a", "task:b"]);
+                assert!(
+                    ents[0]
+                        .starts_with(r#"{"id":"note:c","kind":"note","project":null,"title":"C""#)
+                );
+                for f in ["entities.jsonl", "links.jsonl"] {
+                    assert_eq!(lines(&one, f).await, lines(&two, f).await);
+                }
+                let links = lines(&one, "links.jsonl").await;
+                assert_eq!(links.len(), 2);
+                assert!(
+                    links[0].contains(r#""src":"note:c""#)
+                        && links[1].contains(r#""src":"task:a""#)
+                );
+                let mode = eitri::fs::metadata_async(d.root.join("export"))
+                    .await
+                    .unwrap()
+                    .permissions();
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(mode.mode() & 0o777, 0o700);
+                assert_eq!((r.entities, r.links), (3, 2));
+                assert_eq!(r.txs, lines(&one, "tx.jsonl").await.len() as u64);
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_change_touches_only_its_lines() {
-        saman::block_on_current(async {
-            let d = db();
-            let (a, _, _) = seed(&d).await;
-            let dir = d.root.join("export").join("e");
-            export(&d.pool, dir.clone(), Opts::default(), all()).await;
-            let before = lines(&dir, "entities.jsonl").await;
-            let links_before = lines(&dir, "links.jsonl").await;
-            retitle(&d.h, a, "A, renamed").await;
-            let r = export(&d.pool, dir.clone(), Opts::default(), all()).await;
-            assert_eq!(r.error, None);
-            let after = lines(&dir, "entities.jsonl").await;
-            assert_eq!(before.len(), after.len());
-            let changed: Vec<usize> = (0..before.len())
-                .filter(|&i| before[i] != after[i])
-                .collect();
-            assert_eq!(changed.len(), 1);
-            assert!(after[changed[0]].contains("A, renamed"));
-            assert_eq!(links_before, lines(&dir, "links.jsonl").await);
-            assert!(!tmp_of(&dir).exists());
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = db(b);
+                let (a, _, _) = seed(&d).await;
+                let dir = d.root.join("export").join("e");
+                export(&d.pool, dir.clone(), Opts::default(), all()).await;
+                let before = lines(&dir, "entities.jsonl").await;
+                let links_before = lines(&dir, "links.jsonl").await;
+                retitle(&d.h, a, "A, renamed").await;
+                let r = export(&d.pool, dir.clone(), Opts::default(), all()).await;
+                assert_eq!(r.error, None);
+                let after = lines(&dir, "entities.jsonl").await;
+                assert_eq!(before.len(), after.len());
+                let changed: Vec<usize> = (0..before.len())
+                    .filter(|&i| before[i] != after[i])
+                    .collect();
+                assert_eq!(changed.len(), 1);
+                assert!(after[changed[0]].contains("A, renamed"));
+                assert_eq!(links_before, lines(&dir, "links.jsonl").await);
+                assert!(!tmp_of(&dir).exists());
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn activity_is_opt_in() {
-        saman::block_on_current(async {
-            let d = db();
-            let (a, _, _) = seed(&d).await;
-            let s = put(&d.h, "session:s1", "session", "s", Origin::Inferred).await;
-            join(&d.h, s, "touched", a, Origin::Inferred).await;
-            d.h.write(meta(), move |tx| {
-                link::stat_bump(tx, s, "touched", a)?;
-                Ok(())
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = db(b);
+                let (a, _, _) = seed(&d).await;
+                let s = put(&d.h, "session:s1", "session", "s", Origin::Inferred).await;
+                join(&d.h, s, "touched", a, Origin::Inferred).await;
+                d.h.write(meta(), move |tx| {
+                    link::stat_bump(tx, s, "touched", a)?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+                let plain = d.root.join("export").join("plain");
+                export(&d.pool, plain.clone(), Opts::default(), all()).await;
+                assert!(
+                    !lines(&plain, "entities.jsonl")
+                        .await
+                        .iter()
+                        .any(|l| l.contains("session:s1"))
+                );
+                assert!(
+                    !lines(&plain, "links.jsonl")
+                        .await
+                        .iter()
+                        .any(|l| l.contains("touched"))
+                );
+                assert!(!plain.join("link_stat.jsonl").exists());
+                let full = d.root.join("export").join("full");
+                let opts = Opts {
+                    with_activity: true,
+                    ..Opts::default()
+                };
+                export(&d.pool, full.clone(), opts, all()).await;
+                assert!(
+                    lines(&full, "entities.jsonl")
+                        .await
+                        .iter()
+                        .any(|l| l.contains("session:s1"))
+                );
+                assert!(
+                    lines(&full, "links.jsonl")
+                        .await
+                        .iter()
+                        .any(|l| l.contains("touched"))
+                );
+                assert_eq!(lines(&full, "link_stat.jsonl").await.len(), 1);
             })
-            .await
-            .unwrap();
-            let plain = d.root.join("export").join("plain");
-            export(&d.pool, plain.clone(), Opts::default(), all()).await;
-            assert!(
-                !lines(&plain, "entities.jsonl")
-                    .await
-                    .iter()
-                    .any(|l| l.contains("session:s1"))
-            );
-            assert!(
-                !lines(&plain, "links.jsonl")
-                    .await
-                    .iter()
-                    .any(|l| l.contains("touched"))
-            );
-            assert!(!plain.join("link_stat.jsonl").exists());
-            let full = d.root.join("export").join("full");
-            let opts = Opts {
-                with_activity: true,
-                ..Opts::default()
-            };
-            export(&d.pool, full.clone(), opts, all()).await;
-            assert!(
-                lines(&full, "entities.jsonl")
-                    .await
-                    .iter()
-                    .any(|l| l.contains("session:s1"))
-            );
-            assert!(
-                lines(&full, "links.jsonl")
-                    .await
-                    .iter()
-                    .any(|l| l.contains("touched"))
-            );
-            assert_eq!(lines(&full, "link_stat.jsonl").await.len(), 1);
         })
+        .unwrap();
     }
 
     #[test]
     fn allow_filters() {
-        saman::block_on_current(async {
-            let d = db();
-            let (_, _, c) = seed(&d).await;
-            retitle(&d.h, c, "C2").await;
-            let deny: Allow = Arc::new(|e| e.id != "note:c");
-            let dir = d.root.join("export").join("e");
-            let opts = Opts {
-                history: true,
-                ..Opts::default()
-            };
-            let r = export(&d.pool, dir.clone(), opts, deny).await;
-            assert_eq!(r.skipped, 1);
-            assert_eq!(r.entities, 2);
-            for f in ["entities.jsonl", "links.jsonl", "history.jsonl"] {
-                assert!(
-                    !lines(&dir, f).await.iter().any(|l| l.contains("note:c")),
-                    "{f} leaked the denied entity"
-                );
-            }
-            assert_eq!(r.links, 1, "the link to the denied entity is dropped");
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = db(b);
+                let (_, _, c) = seed(&d).await;
+                retitle(&d.h, c, "C2").await;
+                let deny: Allow = Arc::new(|_, e| e.id != "note:c");
+                let dir = d.root.join("export").join("e");
+                let opts = Opts {
+                    history: true,
+                    ..Opts::default()
+                };
+                let r = export(&d.pool, dir.clone(), opts, deny).await;
+                assert_eq!(r.skipped, 1);
+                assert_eq!(r.entities, 2);
+                for f in ["entities.jsonl", "links.jsonl", "history.jsonl"] {
+                    assert!(
+                        !lines(&dir, f).await.iter().any(|l| l.contains("note:c")),
+                        "{f} leaked the denied entity"
+                    );
+                }
+                assert_eq!(r.links, 1, "the link to the denied entity is dropped");
+            })
         })
+        .unwrap();
     }
 
     /// Door 5 covers the tx log: a tx that wrote a version of an entity ALLOW refuses leaves no line, so its note
     /// never leaves the store; the other txs stay.
     #[test]
     fn allow_filters_the_tx_log() {
-        saman::block_on_current(async {
-            let d = db();
-            let (a, _, c) = seed(&d).await;
-            // A parsed entity is never exported, but ALLOW is asked for it too.
-            let q = put(&d.h, "spec:q", "spec", "parsed q", Origin::Parsed).await;
-            for (n, note) in [
-                (c, "why: CANARY-door5-tx-note"),
-                (q, "why: CANARY-door5-parsed"),
-                (a, "a note about task a"),
-            ] {
-                let mut noted = meta();
-                noted.note = Some(note.into());
-                d.h.write(noted, move |tx| {
-                    entity::update(
-                        tx,
-                        n,
-                        None,
-                        Changes {
-                            body: Some(Some("changed".into())),
-                            ..Changes::default()
-                        },
-                    )?;
-                    Ok(())
-                })
-                .await
-                .unwrap();
-            }
-            let deny: Allow = Arc::new(|e| e.id != "note:c" && e.id != "spec:q");
-            let dir = d.root.join("export").join("e");
-            let r = export(&d.pool, dir.clone(), Opts::default(), deny).await;
-            assert_eq!(r.error, None);
-            let txs = lines(&dir, "tx.jsonl").await;
-            assert!(
-                !txs.iter().any(|l| l.contains("CANARY-door5")),
-                "the denied entity's tx note left the store"
-            );
-            assert!(txs.iter().any(|l| l.contains("a note about task a")));
-            assert_eq!(r.txs, txs.len() as u64);
-            // Unfiltered, every tx is there.
-            let all_dir = d.root.join("export").join("all");
-            let r = export(&d.pool, all_dir.clone(), Opts::default(), all()).await;
-            assert!(lines(&all_dir, "tx.jsonl").await.len() > txs.len());
-            assert_eq!(r.error, None);
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = db(b);
+                let (a, _, c) = seed(&d).await;
+                // A parsed entity is never exported, but ALLOW is asked for it too.
+                let q = put(&d.h, "spec:q", "spec", "parsed q", Origin::Parsed).await;
+                for (n, note) in [
+                    (c, "why: CANARY-door5-tx-note"),
+                    (q, "why: CANARY-door5-parsed"),
+                    (a, "a note about task a"),
+                ] {
+                    let mut noted = meta();
+                    noted.note = Some(note.into());
+                    d.h.write(noted, move |tx| {
+                        entity::update(
+                            tx,
+                            n,
+                            None,
+                            Changes {
+                                body: Some(Some("changed".into())),
+                                ..Changes::default()
+                            },
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                }
+                let deny: Allow = Arc::new(|_, e| e.id != "note:c" && e.id != "spec:q");
+                let dir = d.root.join("export").join("e");
+                let r = export(&d.pool, dir.clone(), Opts::default(), deny).await;
+                assert_eq!(r.error, None);
+                let txs = lines(&dir, "tx.jsonl").await;
+                assert!(
+                    !txs.iter().any(|l| l.contains("CANARY-door5")),
+                    "the denied entity's tx note left the store"
+                );
+                assert!(txs.iter().any(|l| l.contains("a note about task a")));
+                assert_eq!(r.txs, txs.len() as u64);
+                // Unfiltered, every tx is there.
+                let all_dir = d.root.join("export").join("all");
+                let r = export(&d.pool, all_dir.clone(), Opts::default(), all()).await;
+                assert!(lines(&all_dir, "tx.jsonl").await.len() > txs.len());
+                assert_eq!(r.error, None);
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_crash_leaves_no_half_export() {
-        saman::block_on_current(async {
-            let d = db();
-            seed(&d).await;
-            let dir = d.root.join("export").join("e");
-            export(&d.pool, dir.clone(), Opts::default(), all()).await;
-            let good = lines(&dir, "entities.jsonl").await;
-            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let boom: Allow = Arc::new(move |_| {
-                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
-                    panic!("crash mid-export");
-                }
-                true
-            });
-            let r = export(&d.pool, dir.clone(), Opts::default(), boom.clone()).await;
-            assert!(r.error.is_some());
-            assert_eq!(
-                lines(&dir, "entities.jsonl").await,
-                good,
-                "the earlier export is intact"
-            );
-            assert!(!tmp_of(&dir).exists(), "no half-written directory stays");
-            // A first export that crashes leaves nothing at all.
-            let fresh = d.root.join("export").join("fresh");
-            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(1));
-            let boom: Allow = Arc::new(move |_| {
-                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
-                    panic!("crash mid-export");
-                }
-                true
-            });
-            let r = export(&d.pool, fresh.clone(), Opts::default(), boom).await;
-            assert!(r.error.is_some());
-            assert!(!fresh.exists() && !tmp_of(&fresh).exists());
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = db(b);
+                seed(&d).await;
+                let dir = d.root.join("export").join("e");
+                export(&d.pool, dir.clone(), Opts::default(), all()).await;
+                let good = lines(&dir, "entities.jsonl").await;
+                let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let boom: Allow = Arc::new(move |_, _| {
+                    if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                        panic!("crash mid-export");
+                    }
+                    true
+                });
+                let r = export(&d.pool, dir.clone(), Opts::default(), boom.clone()).await;
+                assert!(r.error.is_some());
+                assert_eq!(
+                    lines(&dir, "entities.jsonl").await,
+                    good,
+                    "the earlier export is intact"
+                );
+                assert!(!tmp_of(&dir).exists(), "no half-written directory stays");
+                // A first export that crashes leaves nothing at all.
+                let fresh = d.root.join("export").join("fresh");
+                let calls = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+                let boom: Allow = Arc::new(move |_, _| {
+                    if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
+                        panic!("crash mid-export");
+                    }
+                    true
+                });
+                let r = export(&d.pool, fresh.clone(), Opts::default(), boom).await;
+                assert!(r.error.is_some());
+                assert!(!fresh.exists() && !tmp_of(&fresh).exists());
+            })
         })
+        .unwrap();
     }
 
     /// `--out` naming a folder of the user's (a repository) costs nothing: refused before anything is written, and
     /// an existing parent keeps its mode. The same holds for `DIR.tmp` and `DIR.old`.
     #[test]
     fn an_export_never_replaces_what_it_did_not_write() {
-        saman::block_on_current(async {
-            use std::os::unix::fs::PermissionsExt;
-            let d = db();
-            seed(&d).await;
-            let work = d.root.join("work");
-            std::fs::create_dir(&work).unwrap();
-            std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let repo = work.join("repo");
-            std::fs::create_dir_all(repo.join("src")).unwrap();
-            eitri::replace_file_async(&repo.join("README.md"), b"mine")
-                .await
-                .unwrap();
-            eitri::replace_file_async(&repo.join("entities.jsonl"), b"not an export's alone")
-                .await
-                .unwrap();
-            let r = export(&d.pool, repo.clone(), Opts::default(), all()).await;
-            let e = r.error.expect("refused");
-            assert!(e.contains("replaces only an earlier export"), "{e}");
-            assert_eq!(
-                eitri::read_string_async(&repo.join("README.md"), crate::graph::READ_CAP)
-                    .await
-                    .unwrap(),
-                "mine"
-            );
-            assert!(repo.join("src").is_dir());
-            assert!(!tmp_of(&repo).exists() && !work.join("repo.old").exists());
-            let mode = std::fs::metadata(&work).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o755, "an existing parent keeps its mode");
-            // A file at DIR, and foreign files at DIR.tmp or DIR.old, are refused alike.
-            eitri::replace_file_async(&work.join("plain"), b"mine")
-                .await
-                .unwrap();
-            for (name, side) in [("t", "t.tmp"), ("o", "o.old")] {
-                std::fs::create_dir(work.join(side)).unwrap();
-                eitri::replace_file_async(&work.join(side).join("keep"), b"mine")
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                use std::os::unix::fs::PermissionsExt;
+                let d = db(b);
+                seed(&d).await;
+                let work = d.root.join("work");
+                eitri::fs::create_dir_async(&work).await.unwrap();
+                eitri::fs::set_permissions_async(&work, std::fs::Permissions::from_mode(0o755))
                     .await
                     .unwrap();
-                let r = export(&d.pool, work.join(name), Opts::default(), all()).await;
-                assert!(r.error.is_some(), "{side}");
-                assert!(work.join(side).join("keep").exists(), "{side}");
-                assert!(!work.join(name).exists(), "{side}");
-            }
-            let r = export(&d.pool, work.join("plain"), Opts::default(), all()).await;
-            let e = r.error.expect("a file is refused");
-            assert!(e.contains("is not a folder"), "{e}");
-            assert_eq!(
-                eitri::read_string_async(&work.join("plain"), crate::graph::READ_CAP)
+                let repo = work.join("repo");
+                eitri::fs::create_dir_all_async(repo.join("src"))
                     .await
-                    .unwrap(),
-                "mine"
-            );
-            // An empty folder and an earlier export are replaced; the export's own folder is 0700.
-            let fresh = work.join("fresh");
-            std::fs::create_dir(&fresh).unwrap();
-            for _ in 0..2 {
-                let r = export(&d.pool, fresh.clone(), Opts::default(), all()).await;
-                assert_eq!(r.error, None);
-            }
-            assert_eq!(lines(&fresh, "entities.jsonl").await.len(), 3);
-            let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700);
-            assert_eq!(
-                std::fs::metadata(&work).unwrap().permissions().mode() & 0o777,
-                0o755
-            );
+                    .unwrap();
+                eitri::replace_file_async(&repo.join("README.md"), b"mine")
+                    .await
+                    .unwrap();
+                eitri::replace_file_async(&repo.join("entities.jsonl"), b"not an export's alone")
+                    .await
+                    .unwrap();
+                let r = export(&d.pool, repo.clone(), Opts::default(), all()).await;
+                let e = r.error.expect("refused");
+                assert!(e.contains("replaces only an earlier export"), "{e}");
+                assert_eq!(
+                    eitri::read_string_async(&repo.join("README.md"), crate::graph::READ_CAP)
+                        .await
+                        .unwrap(),
+                    "mine"
+                );
+                assert!(repo.join("src").is_dir());
+                assert!(!tmp_of(&repo).exists() && !work.join("repo.old").exists());
+                let mode = eitri::fs::metadata_async(&work)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o755, "an existing parent keeps its mode");
+                // A file at DIR, and foreign files at DIR.tmp or DIR.old, are refused alike.
+                eitri::replace_file_async(&work.join("plain"), b"mine")
+                    .await
+                    .unwrap();
+                for (name, side) in [("t", "t.tmp"), ("o", "o.old")] {
+                    eitri::fs::create_dir_async(work.join(side)).await.unwrap();
+                    eitri::replace_file_async(&work.join(side).join("keep"), b"mine")
+                        .await
+                        .unwrap();
+                    let r = export(&d.pool, work.join(name), Opts::default(), all()).await;
+                    assert!(r.error.is_some(), "{side}");
+                    assert!(work.join(side).join("keep").exists(), "{side}");
+                    assert!(!work.join(name).exists(), "{side}");
+                }
+                let r = export(&d.pool, work.join("plain"), Opts::default(), all()).await;
+                let e = r.error.expect("a file is refused");
+                assert!(e.contains("is not a folder"), "{e}");
+                assert_eq!(
+                    eitri::read_string_async(&work.join("plain"), crate::graph::READ_CAP)
+                        .await
+                        .unwrap(),
+                    "mine"
+                );
+                // An empty folder and an earlier export are replaced; the export's own folder is 0700.
+                let fresh = work.join("fresh");
+                eitri::fs::create_dir_async(&fresh).await.unwrap();
+                for _ in 0..2 {
+                    let r = export(&d.pool, fresh.clone(), Opts::default(), all()).await;
+                    assert_eq!(r.error, None);
+                }
+                assert_eq!(lines(&fresh, "entities.jsonl").await.len(), 3);
+                let mode = eitri::fs::metadata_async(&fresh)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o700);
+                assert_eq!(
+                    eitri::fs::metadata_async(&work)
+                        .await
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o755
+                );
+            })
         })
+        .unwrap();
     }
 
     async fn ents_of(d: &Db) -> Vec<(String, String, Option<String>, Value, i64)> {
@@ -1303,13 +1351,14 @@ mod tests {
 
     #[test]
     fn import_is_idempotent_by_ver() {
+        saman::entry(|b2| {
         saman::block_on_current(async {
-            let a = db();
+            let a = db(b2);
             let (an, _, _) = seed(&a).await;
             retitle(&a.h, an, "A2").await;
             let dir = a.root.join("export").join("e");
             export(&a.pool, dir.clone(), Opts::default(), all()).await;
-            let b = db();
+            let b = db(b2);
             let r = import(&b.h, dir.clone(), all()).await;
             assert_eq!(r.error, None);
             assert_eq!((r.entities, r.links, r.skipped), (3, 2, 0));
@@ -1350,7 +1399,7 @@ mod tests {
             assert!(imported >= 1);
             // The same id under another kind is refused, with its line.
             put(&b.h, "task:z", "task", "Z", Origin::Recorded).await;
-            let c = db();
+            let c = db(b2);
             put(&c.h, "task:z", "note", "Z", Origin::Recorded).await;
             let zdir = c.root.join("export").join("z");
             export(&c.pool, zdir.clone(), Opts::default(), all()).await;
@@ -1360,42 +1409,46 @@ mod tests {
             assert_eq!(r.refused[0].0, 1);
             assert!(r.refused[0].1.contains("task:z"));
         })
+    }).unwrap();
     }
 
     #[test]
     fn export_import_round_trip() {
-        saman::block_on_current(async {
-            let a = db();
-            seed(&a).await;
-            let dir = a.root.join("export").join("e");
-            let r = export(&a.pool, dir.clone(), Opts::default(), all()).await;
-            assert_eq!(r.error, None);
-            let b = db();
-            let deny: Allow = Arc::new(|e| e.id != "note:c");
-            let r = import(&b.h, dir.clone(), deny).await;
-            assert_eq!(r.skipped, 1);
-            assert_eq!(r.entities, 2);
-            assert_eq!(
-                r.refused.len(),
-                1,
-                "the link to the filtered entity is refused: {r:?}"
-            );
-            let b2 = db();
-            let r = import(&b2.h, dir.clone(), all()).await;
-            assert_eq!(r.error, None);
-            let mut want = ents_of(&a).await;
-            want.retain(|e| e.1 != "spec");
-            assert_eq!(ents_of(&b2).await, want);
-            let mut links = links_of(&a).await;
-            links.sort();
-            assert_eq!(links_of(&b2).await, links);
-            // Exporting the copy gives the same files.
-            let again = b2.root.join("export").join("again");
-            export(&b2.pool, again.clone(), Opts::default(), all()).await;
-            for f in ["entities.jsonl", "links.jsonl"] {
-                assert_eq!(lines(&dir, f).await, lines(&again, f).await);
-            }
+        saman::entry(|b3| {
+            saman::block_on_current(async {
+                let a = db(b3);
+                seed(&a).await;
+                let dir = a.root.join("export").join("e");
+                let r = export(&a.pool, dir.clone(), Opts::default(), all()).await;
+                assert_eq!(r.error, None);
+                let b = db(b3);
+                let deny: Allow = Arc::new(|_, e| e.id != "note:c");
+                let r = import(&b.h, dir.clone(), deny).await;
+                assert_eq!(r.skipped, 1);
+                assert_eq!(r.entities, 2);
+                assert_eq!(
+                    r.refused.len(),
+                    1,
+                    "the link to the filtered entity is refused: {r:?}"
+                );
+                let b2 = db(b3);
+                let r = import(&b2.h, dir.clone(), all()).await;
+                assert_eq!(r.error, None);
+                let mut want = ents_of(&a).await;
+                want.retain(|e| e.1 != "spec");
+                assert_eq!(ents_of(&b2).await, want);
+                let mut links = links_of(&a).await;
+                links.sort();
+                assert_eq!(links_of(&b2).await, links);
+                // Exporting the copy gives the same files.
+                let again = b2.root.join("export").join("again");
+                export(&b2.pool, again.clone(), Opts::default(), all()).await;
+                for f in ["entities.jsonl", "links.jsonl"] {
+                    assert_eq!(lines(&dir, f).await, lines(&again, f).await);
+                }
+            })
         })
+        .unwrap();
     }
 
     /// An imported record runs the kind's rule on both of its paths: a new id (through `entity::create`) and a newer

@@ -9,9 +9,16 @@ pub const ELLIPSIS: &str = "\u{2026}";
 
 /// TEXT as it fits ROOM device px in ROLE at SCALE: itself when it fits, else its longest prefix of whole grapheme
 /// clusters with the ellipsis that fits (only the ellipsis, or nothing, when no cluster fits).
-pub fn ellipsize(fonts: &Fonts, role: Role, text: &str, room: i32, scale: &Scale) -> String {
+pub fn ellipsize(
+    b: &saman::Blocking,
+    fonts: &Fonts,
+    role: Role,
+    text: &str,
+    room: i32,
+    scale: &Scale,
+) -> String {
     let room = room as f32;
-    let width = |t: &str| stafr::advance(fonts, role, t, None, scale);
+    let width = |t: &str| stafr::advance(b, fonts, role, t, None, scale);
     if width(text) <= room {
         return text.to_string();
     }

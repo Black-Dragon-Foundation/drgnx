@@ -273,13 +273,13 @@ fn now_ms() -> i64 {
 }
 
 /// The folder a relative path names, from this process's folder.
-pub(crate) fn absolute(p: &Path) -> PathBuf {
+pub(crate) fn absolute(b: &saman::Blocking, p: &Path) -> PathBuf {
     let p = if p.is_absolute() {
         p.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
     };
-    std::fs::canonicalize(&p).unwrap_or(p)
+    eitri::fs::canonicalize(b, &p).unwrap_or(p)
 }
 
 /// What one hook call came to: the rule that decided it, every rule that fired, and what to print.
@@ -687,7 +687,7 @@ fn handle_with(
             ] {
                 if let Some(n) = n {
                     if let Some(dir) = path.parent() {
-                        std::fs::create_dir_all(dir)?;
+                        eitri::fs::create_dir_all(b, dir)?;
                     }
                     eitri::fs::write(b, path, n.to_string())?;
                     fired.push(word.to_owned());
@@ -733,7 +733,7 @@ pub(crate) fn record_payload(
             .collect()
     };
     let folder = dir.join(word(kind));
-    std::fs::create_dir_all(&folder)?;
+    eitri::fs::create_dir_all(b, &folder)?;
     let mut n = 1u32;
     while !eitri::create_new(b, &folder.join(format!(".{n:06}")), 0o600)
         .map_err(|e| villa::Error::invalid(e.to_string()))?
@@ -867,7 +867,7 @@ pub(crate) fn run_setup(
     let (scope, code) = match project {
         None => (Scope::User, Vec::new()),
         Some(p) => {
-            let p = absolute(p);
+            let p = absolute(b2, p);
             let code = if remove {
                 Vec::new()
             } else {
@@ -1190,28 +1190,31 @@ mod tests {
     // Pattern D (two threads): hooks that run at the same moment each get a number of their own.
     #[test]
     fn two_hooks_at_once_get_two_sequence_numbers() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
-        let workers: Vec<_> = (0..2)
-            .map(|w| {
-                let root = root.clone();
-                saman::spawn_thread(&format!("rec-hook-{w}"), move |b| {
-                    (0..20)
-                        .map(|_| record_payload(b, &root, "codex", "stop", "{}").unwrap())
-                        .collect::<Vec<_>>()
+        saman::entry(|b2| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_path_buf();
+            let workers: Vec<_> = (0..2)
+                .map(|w| {
+                    let root = root.clone();
+                    saman::spawn_thread(&format!("rec-hook-{w}"), move |b| {
+                        (0..20)
+                            .map(|_| record_payload(b, &root, "codex", "stop", "{}").unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap()
                 })
-                .unwrap()
-            })
-            .collect();
-        let mut all: Vec<PathBuf> = workers
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .collect();
-        assert_eq!(all.len(), 40);
-        all.sort();
-        all.dedup();
-        assert_eq!(all.len(), 40, "no two hooks share a name");
-        assert!(all[0].ends_with("000001-stop.json"));
-        assert!(all[39].ends_with("000040-stop.json"));
+                .collect();
+            let mut all: Vec<PathBuf> = workers
+                .into_iter()
+                .flat_map(|h| saman::join(b2, h).unwrap())
+                .collect();
+            assert_eq!(all.len(), 40);
+            all.sort();
+            all.dedup();
+            assert_eq!(all.len(), 40, "no two hooks share a name");
+            assert!(all[0].ends_with("000001-stop.json"));
+            assert!(all[39].ends_with("000040-stop.json"));
+        })
+        .unwrap();
     }
 }

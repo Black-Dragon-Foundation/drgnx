@@ -342,13 +342,13 @@ impl Tree {
     /// A thread or a store's thread SPEC, ended by STOP, which asks it to end and blocks until it has (a join): for an owner
     /// that cannot give a [`ThreadEnd`]. STOP runs on a thread of its own ([`crate::spawn_thread`]), never on a pool thread
     /// of the caller's runtime, so a STOP that does not return ends as [`End::Stuck`] and holds no runtime's drop; the
-    /// stuck thread is left and `live_threads` names it.
-    pub fn blocking(&self, spec: Spec, stop: impl FnOnce() + Send + 'static) {
+    /// stuck thread is left and `live_threads` names it. STOP gets the token of that thread, for the join and the files.
+    pub fn blocking(&self, spec: Spec, stop: impl FnOnce(&crate::Blocking) + Send + 'static) {
         self.add(spec, move || {
             let (done, ended) = tokio::sync::oneshot::channel::<()>();
             let waiting = crate::wait::begin();
-            let started = crate::spawn_thread("tree:stop", move |_b| {
-                stop();
+            let started = crate::spawn_thread("tree:stop", move |b| {
+                stop(b);
                 // a receiver that is gone is a stop that was given up on: nothing to tell
                 crate::delivered(done.send(()), "a blocking owner's end");
             });

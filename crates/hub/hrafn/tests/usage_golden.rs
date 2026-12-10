@@ -19,13 +19,21 @@ fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-fn golden() -> Vec<UsageCase> {
-    read_usages(&Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/drgnx/usages.jsonl")).unwrap()
+fn golden(b: &saman::Blocking) -> Vec<UsageCase> {
+    read_usages(
+        b,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("eval/drgnx/usages.jsonl"),
+    )
+    .unwrap()
 }
 
 /// PATH's text at the pin.
-fn at_pin(repo: &Path, path: &str) -> String {
-    let o = crate::gitfx::out(repo, &["cat-file", "blob", &format!("{USAGES_PIN}:{path}")]);
+fn at_pin(b: &saman::Blocking, repo: &Path, path: &str) -> String {
+    let o = crate::gitfx::out(
+        b,
+        repo,
+        &["cat-file", "blob", &format!("{USAGES_PIN}:{path}")],
+    );
     assert!(
         o.status.success(),
         "{path} at {USAGES_PIN}: {} (the pin must be in this checkout's history)",
@@ -38,44 +46,47 @@ fn at_pin(repo: &Path, path: &str) -> String {
 /// the pin (its last segment for a path).
 #[test]
 fn the_usage_golden_covers_every_kind_at_its_pin() {
-    let cases = golden();
-    assert!(cases.len() >= 39, "{} cases", cases.len());
-    let ids: BTreeSet<&str> = cases.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!(ids.len(), cases.len(), "the ids are unique");
-    for k in KINDS.iter().chain([&TEXT]) {
-        assert!(cases.iter().any(|c| c.kind == *k), "no case of kind {k}");
-    }
-    let repo = checkout();
-    let mut texts: HashMap<String, String> = HashMap::new();
-    for c in &cases {
-        assert!(
-            KINDS.contains(&c.kind.as_str()) || c.kind == TEXT,
-            "{}: kind {}",
-            c.id,
-            c.kind
-        );
-        assert!(!c.sites.is_empty(), "{}: no site", c.id);
-        assert_eq!(c.defs.is_empty(), c.kind == TEXT, "{}: definitions", c.id);
-        let last = c.name.rsplit("::").next().unwrap();
-        for (path, line) in &c.defs {
-            let text = texts
-                .entry(path.clone())
-                .or_insert_with(|| at_pin(&repo, path));
-            let l = text.lines().nth(*line as usize - 1).unwrap_or("");
-            assert!(l.contains(last), "{}: {path}:{line} is {l:?}", c.id);
+    saman::entry(|b| {
+        let cases = golden(b);
+        assert!(cases.len() >= 39, "{} cases", cases.len());
+        let ids: BTreeSet<&str> = cases.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids.len(), cases.len(), "the ids are unique");
+        for k in KINDS.iter().chain([&TEXT]) {
+            assert!(cases.iter().any(|c| c.kind == *k), "no case of kind {k}");
         }
-        for path in &c.sites {
-            let text = texts
-                .entry(path.clone())
-                .or_insert_with(|| at_pin(&repo, path));
-            let needle = if c.kind == TEXT {
-                c.name.as_str()
-            } else {
-                last
-            };
-            assert!(text.contains(needle), "{}: {path} has no {needle}", c.id);
+        let repo = checkout();
+        let mut texts: HashMap<String, String> = HashMap::new();
+        for c in &cases {
+            assert!(
+                KINDS.contains(&c.kind.as_str()) || c.kind == TEXT,
+                "{}: kind {}",
+                c.id,
+                c.kind
+            );
+            assert!(!c.sites.is_empty(), "{}: no site", c.id);
+            assert_eq!(c.defs.is_empty(), c.kind == TEXT, "{}: definitions", c.id);
+            let last = c.name.rsplit("::").next().unwrap();
+            for (path, line) in &c.defs {
+                let text = texts
+                    .entry(path.clone())
+                    .or_insert_with(|| at_pin(b, &repo, path));
+                let l = text.lines().nth(*line as usize - 1).unwrap_or("");
+                assert!(l.contains(last), "{}: {path}:{line} is {l:?}", c.id);
+            }
+            for path in &c.sites {
+                let text = texts
+                    .entry(path.clone())
+                    .or_insert_with(|| at_pin(b, &repo, path));
+                let needle = if c.kind == TEXT {
+                    c.name.as_str()
+                } else {
+                    last
+                };
+                assert!(text.contains(needle), "{}: {path} has no {needle}", c.id);
+            }
         }
-    }
+    })
+    .unwrap();
 }
 
 fn case(id: &str, kind: &str, defs: &[(&str, u32)], sites: &[&str]) -> UsageCase {
@@ -144,86 +155,90 @@ fn listed(path: &str, text: &str) -> Listed {
 /// The golden asked of an index of its files at the pin: every definition and every site found, per kind.
 #[test]
 fn every_listed_usage_is_found_at_the_pin() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let cases = golden();
-        let repo = checkout();
-        let paths: BTreeSet<String> = cases
-            .iter()
-            .flat_map(|c| c.defs.iter().map(|(p, _)| p.clone()).chain(c.sites.clone()))
-            .collect();
-        let files: HashMap<String, String> = paths
-            .iter()
-            .map(|p| (p.clone(), at_pin(&repo, p)))
-            .collect();
-        let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store_on(&dir.path().join("s.db"))
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let cases = golden(b);
+            let repo = checkout();
+            let paths: BTreeSet<String> = cases
+                .iter()
+                .flat_map(|c| c.defs.iter().map(|(p, _)| p.clone()).chain(c.sites.clone()))
+                .collect();
+            let files: HashMap<String, String> = paths
+                .iter()
+                .map(|p| (p.clone(), at_pin(b, &repo, p)))
+                .collect();
+            let dir = tempfile::tempdir().unwrap();
+            let s = crate::open_store_on(&dir.path().join("s.db"))
+                .await
+                .unwrap();
+            let l: Vec<Listed> = files.iter().map(|(p, t)| listed(p, t)).collect();
+            refresh(
+                &s,
+                &l,
+                &hrafn::read_with(move |_, p| {
+                    files
+                        .get(p)
+                        .map(|t| t.as_bytes().to_vec())
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+                }),
+                &[],
+            )
             .await
             .unwrap();
-        let l: Vec<Listed> = files.iter().map(|(p, t)| listed(p, t)).collect();
-        refresh(
-            &s,
-            &l,
-            &hrafn::read_with(move |_, p| {
-                files
-                    .get(p)
-                    .map(|t| t.as_bytes().to_vec())
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            }),
-            &[],
-        )
-        .await
-        .unwrap();
-        let mut answers = BTreeMap::new();
-        for c in &cases {
-            let a = if c.kind == TEXT {
-                let q = Query {
-                    text: c.name.clone(),
-                    scope: Scope::All,
-                    k: 20,
-                    path_weight: PATH_WEIGHT,
-                    dir_weight: DIR_WEIGHT,
+            let mut answers = BTreeMap::new();
+            for c in &cases {
+                let a = if c.kind == TEXT {
+                    let q = Query {
+                        text: c.name.clone(),
+                        scope: Scope::All,
+                        k: 20,
+                        path_weight: PATH_WEIGHT,
+                        dir_weight: DIR_WEIGHT,
+                    };
+                    let hits =
+                        hrafn::search(&s, &q, View::Base, None, &hrafn::now_with(|_, _| None))
+                            .await
+                            .unwrap()
+                            .hits;
+                    UsageAnswer {
+                        defs: Vec::new(),
+                        sites: hits.into_iter().map(|h| h.path).collect(),
+                    }
+                } else {
+                    let u = usages(&s, View::Base, &c.name, Scope::All, 500)
+                        .await
+                        .unwrap();
+                    UsageAnswer {
+                        defs: u
+                            .defined
+                            .iter()
+                            .map(|d| (d.path.clone(), d.line_start))
+                            .collect(),
+                        sites: u.usages.iter().map(|p| p.path.clone()).collect(),
+                    }
                 };
-                let hits = hrafn::search(&s, &q, View::Base, None, &hrafn::now_with(|_, _| None))
-                    .await
-                    .unwrap()
-                    .hits;
-                UsageAnswer {
-                    defs: Vec::new(),
-                    sites: hits.into_iter().map(|h| h.path).collect(),
-                }
-            } else {
-                let u = usages(&s, View::Base, &c.name, Scope::All, 500)
-                    .await
-                    .unwrap();
-                UsageAnswer {
-                    defs: u
-                        .defined
-                        .iter()
-                        .map(|d| (d.path.clone(), d.line_start))
-                        .collect(),
-                    sites: u.usages.iter().map(|p| p.path.clone()).collect(),
-                }
-            };
-            answers.insert(c.id.clone(), a);
-        }
-        let r = score(&cases, &answers);
-        let per_kind: Vec<String> = r
-            .kinds
-            .iter()
-            .map(|(k, (f, n))| format!("{k} {f}/{n}"))
-            .collect();
-        // every answer, so a red run shows what the queries found against what the golden lists
-        let found: Vec<String> = answers
-            .iter()
-            .map(|(id, a)| format!("{id}: defs {:?} sites {:?}", a.defs, a.sites))
-            .collect();
-        assert!(
-            r.misses.is_empty() && !r.kinds.is_empty(),
-            "recall {:.3} ({}); misses:\n{}\nfound:\n{}",
-            r.recall(),
-            per_kind.join(", "),
-            r.misses.join("\n"),
-            found.join("\n")
-        );
-    });
+                answers.insert(c.id.clone(), a);
+            }
+            let r = score(&cases, &answers);
+            let per_kind: Vec<String> = r
+                .kinds
+                .iter()
+                .map(|(k, (f, n))| format!("{k} {f}/{n}"))
+                .collect();
+            // every answer, so a red run shows what the queries found against what the golden lists
+            let found: Vec<String> = answers
+                .iter()
+                .map(|(id, a)| format!("{id}: defs {:?} sites {:?}", a.defs, a.sites))
+                .collect();
+            assert!(
+                r.misses.is_empty() && !r.kinds.is_empty(),
+                "recall {:.3} ({}); misses:\n{}\nfound:\n{}",
+                r.recall(),
+                per_kind.join(", "),
+                r.misses.join("\n"),
+                found.join("\n")
+            );
+        });
+    })
+    .unwrap();
 }

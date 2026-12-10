@@ -52,7 +52,7 @@ impl DiskSource for ShadowReposSource {
     }
 
     fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
-        let rd = match std::fs::read_dir(&self.root) {
+        let rd = match eitri::fs::read_dir(b, &self.root) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
@@ -61,7 +61,7 @@ impl DiskSource for ShadowReposSource {
         for e in rd.flatten() {
             let path = e.path();
             let (Ok(md), Some(name)) = (
-                std::fs::symlink_metadata(&path),
+                eitri::fs::symlink_metadata(b, &path),
                 e.file_name().to_str().map(str::to_owned),
             ) else {
                 continue;
@@ -119,7 +119,7 @@ impl DiskSource for VectorCachesSource {
     }
 
     fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
-        let rd = match std::fs::read_dir(&self.dir) {
+        let rd = match eitri::fs::read_dir(b, &self.dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
@@ -128,7 +128,7 @@ impl DiskSource for VectorCachesSource {
         for e in rd.flatten() {
             let path = e.path();
             let (Ok(md), Some(name)) = (
-                std::fs::symlink_metadata(&path),
+                eitri::fs::symlink_metadata(b, &path),
                 e.file_name().to_str().map(str::to_owned),
             ) else {
                 continue;
@@ -176,9 +176,9 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let (checkpoints, vectors) = (d.path().join("checkpoints"), d.path().join("vectors"));
             let repo = checkpoints.join("00000000000000aa.git");
-            std::fs::create_dir_all(&repo).unwrap();
+            eitri::fs::create_dir_all(b, &repo).unwrap();
             eitri::replace_file(b, &repo.join("pack"), &[b'p'; 16384]).unwrap();
-            std::fs::create_dir_all(&vectors).unwrap();
+            eitri::fs::create_dir_all(b, &vectors).unwrap();
             eitri::replace_file(b, &vectors.join("0123456789abcdef.db"), &[b'v'; 16384]).unwrap();
             eitri::replace_file(b, &vectors.join("0123456789abcdef.db-wal"), &[b'w'; 8192])
                 .unwrap();

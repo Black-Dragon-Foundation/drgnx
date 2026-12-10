@@ -32,214 +32,229 @@ fn extent(rs: &[Rect]) -> Rect {
 
 #[test]
 fn a_keystroke_damages_one_row() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let (l, objs) = files(&mut e, 10_000);
-    let list = Rc::new(Cell::new(None::<BlockId>));
-    let mut docs = Documents::new();
-    let out = list.clone();
-    docs.register("list", move |ui, a| {
-        let l = a.list::<common::File>(0)?;
-        let b = ui
-            .list(l, |ui, f| {
-                ui.text(move |r| f.name(r).to_string());
-            })
-            .height(Size::Fill(1.0))
-            .id();
-        out.set(Some(b));
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
-        .expect("open");
-    let first = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert!(
-        !content_damage(&first).is_empty(),
-        "the first frame drew nothing"
-    );
-    let b = list.get().expect("the list");
-    let row = docs
-        .item_block(b, objs[3].key())
-        .and_then(|x| docs.placed(x))
-        .expect("row 3 is placed")
-        .rect
-        .to_px(&scale(1.0));
-    e.write(Origin::User, |wr| {
-        objs[3].update(wr, |f| f.name = Arc::from("file-3.rsx"));
-    });
-    let next = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert_eq!(content_damage(&next), vec![row]);
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10_000);
+        let list = Rc::new(Cell::new(None::<BlockId>));
+        let mut docs = Documents::new();
+        let out = list.clone();
+        docs.register("list", move |ui, a| {
+            let l = a.list::<common::File>(0)?;
+            let b = ui
+                .list(l, |ui, f| {
+                    ui.text(move |r| f.name(r).to_string());
+                })
+                .height(Size::Fill(1.0))
+                .id();
+            out.set(Some(b));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        let first = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(
+            !content_damage(&first).is_empty(),
+            "the first frame drew nothing"
+        );
+        let b = list.get().expect("the list");
+        let row = docs
+            .item_block(b, objs[3].key())
+            .and_then(|x| docs.placed(x))
+            .expect("row 3 is placed")
+            .rect
+            .to_px(&scale(1.0));
+        e.write(Origin::User, |wr| {
+            objs[3].update(wr, |f| f.name = Arc::from("file-3.rsx"));
+        });
+        let next = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(content_damage(&next), vec![row]);
+    })
+    .unwrap();
 }
 
 #[test]
 fn item_ids_are_stable_across_reruns() {
-    let (_sb, mut e) = engine();
-    let s = slab(&mut e);
-    let n = e.state(s, 0u32);
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    docs.register("parity", move |ui, _| {
-        ui.card(Level::Raised, |ui| {
-            ui.text(move |r| if n.get(r) % 2 == 0 { "even" } else { "odd" }.to_string());
-        })
-        .width(Lp(200.0))
-        .height(Lp(80.0));
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "parity", Args::new(), at(400.0, 300.0))
-        .expect("open");
-    let first = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let ids0: Vec<u64> = content_prims(&first).iter().map(|p| p.id()).collect();
-    assert!(!ids0.is_empty(), "the frame has no items");
-    e.write(Origin::User, |wr| n.set(wr, 2));
-    let next = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert_eq!(
-        content_damage(&next),
-        Vec::<Rect>::new(),
-        "an equal re-run damaged"
-    );
-    let ids1: Vec<u64> = content_prims(&next).iter().map(|p| p.id()).collect();
-    assert!(
-        ids1.is_empty() || ids1 == ids0,
-        "the ids changed: {ids0:?} {ids1:?}"
-    );
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let s = slab(&mut e);
+        let n = e.state(s, 0u32);
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("parity", move |ui, _| {
+            ui.card(Level::Raised, |ui| {
+                ui.text(move |r| if n.get(r) % 2 == 0 { "even" } else { "odd" }.to_string());
+            })
+            .width(Lp(200.0))
+            .height(Lp(80.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "parity", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        let first = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let ids0: Vec<u64> = content_prims(&first).iter().map(|p| p.id()).collect();
+        assert!(!ids0.is_empty(), "the frame has no items");
+        e.write(Origin::User, |wr| n.set(wr, 2));
+        let next = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(
+            content_damage(&next),
+            Vec::<Rect>::new(),
+            "an equal re-run damaged"
+        );
+        let ids1: Vec<u64> = content_prims(&next).iter().map(|p| p.id()).collect();
+        assert!(
+            ids1.is_empty() || ids1 == ids0,
+            "the ids changed: {ids0:?} {ids1:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_hide_and_a_show_in_one_frame_cancel() {
-    let (_sb, mut e) = engine();
-    let s = slab(&mut e);
-    let show = e.state(s, true);
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    docs.register("blink", move |ui, _| {
-        ui.when(
-            move |r| show.get(r),
-            |ui| {
-                ui.label("here");
-            },
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let s = slab(&mut e);
+        let show = e.state(s, true);
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("blink", move |ui, _| {
+            ui.when(
+                move |r| show.get(r),
+                |ui| {
+                    ui.label("here");
+                },
+            );
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "blink", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        let first = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(
+            !content_damage(&first).is_empty(),
+            "the first frame drew nothing"
         );
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "blink", Args::new(), at(400.0, 300.0))
-        .expect("open");
-    let first = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert!(
-        !content_damage(&first).is_empty(),
-        "the first frame drew nothing"
-    );
-    e.write(Origin::User, |wr| show.set(wr, false));
-    e.write(Origin::User, |wr| show.set(wr, true));
-    let next = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert_eq!(content_damage(&next), Vec::<Rect>::new());
+        e.write(Origin::User, |wr| show.set(wr, false));
+        e.write(Origin::User, |wr| show.set(wr, true));
+        let next = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(content_damage(&next), Vec::<Rect>::new());
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_shadows_extent_is_in_the_damage() {
-    let (_sb, mut e) = engine();
-    let s = slab(&mut e);
-    let show = e.state(s, false);
-    let card = Rc::new(Cell::new(None::<BlockId>));
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let out = card.clone();
-    docs.register("pop", move |ui, _| {
-        ui.label("top");
-        let out = out.clone();
-        ui.when(
-            move |r| show.get(r),
-            move |ui| {
-                let c = ui
-                    .card(Level::Raised, |ui| {
-                        ui.label("card");
-                    })
-                    .width(Lp(120.0))
-                    .height(Lp(60.0))
-                    .id();
-                out.set(Some(c));
-            },
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let s = slab(&mut e);
+        let show = e.state(s, false);
+        let card = Rc::new(Cell::new(None::<BlockId>));
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let out = card.clone();
+        docs.register("pop", move |ui, _| {
+            ui.label("top");
+            let out = out.clone();
+            ui.when(
+                move |r| show.get(r),
+                move |ui| {
+                    let c = ui
+                        .card(Level::Raised, |ui| {
+                            ui.label("card");
+                        })
+                        .width(Lp(120.0))
+                        .height(Lp(60.0))
+                        .id();
+                    out.set(Some(c));
+                },
+            );
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "pop", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        e.write(Origin::User, |wr| show.set(wr, true));
+        let next = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let c = card
+            .get()
+            .and_then(|b| docs.placed(b))
+            .expect("the card is placed")
+            .rect
+            .to_px(&scale(1.0));
+        let d = extent(&content_damage(&next));
+        // the card's shadow falls below it: its reach is damaged, not just the card
+        assert!(
+            d.contains(Px(c.x), Px(c.y + c.h + 1)),
+            "{d:?} misses below {c:?}"
         );
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "pop", Args::new(), at(400.0, 300.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    e.write(Origin::User, |wr| show.set(wr, true));
-    let next = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let c = card
-        .get()
-        .and_then(|b| docs.placed(b))
-        .expect("the card is placed")
-        .rect
-        .to_px(&scale(1.0));
-    let d = extent(&content_damage(&next));
-    // the card's shadow falls below it: its reach is damaged, not just the card
-    assert!(
-        d.contains(Px(c.x), Px(c.y + c.h + 1)),
-        "{d:?} misses below {c:?}"
-    );
-    assert!(
-        d.h > c.h && d.w > c.w,
-        "{d:?} is no bigger than the card {c:?}"
-    );
+        assert!(
+            d.h > c.h && d.w > c.w,
+            "{d:?} is no bigger than the card {c:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_overlay_card_is_a_floating_layer_of_its_own() {
-    let (_sb, mut e) = engine();
-    let s = slab(&mut e);
-    let n = e.state(s, 0u32);
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    docs.register("float", move |ui, _| {
-        ui.text(move |r| format!("count {}", n.get(r)));
-        ui.card(Level::Overlay, |ui| {
-            ui.label("palette");
-        })
-        .width(Lp(160.0))
-        .height(Lp(80.0));
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "float", Args::new(), at(400.0, 300.0))
-        .expect("open");
-    let first = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let floating = |c: &[LayerCommit]| -> Vec<LayerCommit> {
-        c.iter()
-            .filter(|l| l.kind == LayerKind::Floating)
-            .cloned()
-            .collect()
-    };
-    let f0 = floating(&first);
-    assert_eq!(f0.len(), 1, "the overlay card has no layer of its own");
-    let card_ids: Vec<u64> = f0[0]
-        .scene
-        .iter()
-        .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter().map(|p| p.id())))
-        .collect();
-    assert!(!card_ids.is_empty(), "the floating layer draws nothing");
-    assert!(
-        content_prims(&first)
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let s = slab(&mut e);
+        let n = e.state(s, 0u32);
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("float", move |ui, _| {
+            ui.text(move |r| format!("count {}", n.get(r)));
+            ui.card(Level::Overlay, |ui| {
+                ui.label("palette");
+            })
+            .width(Lp(160.0))
+            .height(Lp(80.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "float", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        let first = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let floating = |c: &[LayerCommit]| -> Vec<LayerCommit> {
+            c.iter()
+                .filter(|l| l.kind == LayerKind::Floating)
+                .cloned()
+                .collect()
+        };
+        let f0 = floating(&first);
+        assert_eq!(f0.len(), 1, "the overlay card has no layer of its own");
+        let card_ids: Vec<u64> = f0[0]
+            .scene
             .iter()
-            .all(|p| !card_ids.contains(&p.id())),
-        "the card is drawn into the content layer too"
-    );
-    e.write(Origin::User, |wr| n.set(wr, 1));
-    let next = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert!(
-        !content_damage(&next).is_empty(),
-        "the text did not damage its layer"
-    );
-    let f1 = floating(&next);
-    assert_eq!(f1.len(), 1);
-    assert_eq!(f1[0].id, f0[0].id, "the card's layer is the same layer");
-    assert!(
-        f1[0].damage.is_empty(),
-        "a change under the card damaged the card's layer"
-    );
+            .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter().map(|p| p.id())))
+            .collect();
+        assert!(!card_ids.is_empty(), "the floating layer draws nothing");
+        assert!(
+            content_prims(&first)
+                .iter()
+                .all(|p| !card_ids.contains(&p.id())),
+            "the card is drawn into the content layer too"
+        );
+        e.write(Origin::User, |wr| n.set(wr, 1));
+        let next = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(
+            !content_damage(&next).is_empty(),
+            "the text did not damage its layer"
+        );
+        let f1 = floating(&next);
+        assert_eq!(f1.len(), 1);
+        assert_eq!(f1[0].id, f0[0].id, "the card's layer is the same layer");
+        assert!(
+            f1[0].damage.is_empty(),
+            "a change under the card damaged the card's layer"
+        );
+    })
+    .unwrap();
 }
 
 fn seg(drop: Option<i64>, width: i64) -> Seg {
@@ -443,23 +458,26 @@ fn the_cuttable_segment_is_cut_after_the_drop_order() {
 
 #[test]
 fn an_ellipsis_cuts_between_grapheme_clusters() {
-    let w = win("dark");
-    let s = scale(1.0);
-    // twenty decomposed "é" (e and a combining acute): a cut between the e and its accent splits a cluster
-    let text = "e\u{301}".repeat(20);
-    let whole = stafr::advance(&w.fonts, stafr::Role::Ui, &text, None, &s);
-    let room = (whole / 2.0).round() as i32;
-    let out = mynd::layout::text::ellipsize(&w.fonts, stafr::Role::Ui, &text, room, &s);
-    assert!(
-        out.ends_with(mynd::layout::text::ELLIPSIS),
-        "{out:?} has no ellipsis"
-    );
-    let kept = out.trim_end_matches(mynd::layout::text::ELLIPSIS);
-    assert!(!kept.is_empty(), "nothing was kept");
-    assert!(
-        kept.graphemes(true).all(|g| g == "e\u{301}"),
-        "{kept:?} splits a cluster"
-    );
-    let drawn = stafr::advance(&w.fonts, stafr::Role::Ui, &out, None, &s);
-    assert!(drawn <= room as f32, "{drawn} px is wider than {room}");
+    saman::entry(|b| {
+        let w = win("dark");
+        let s = scale(1.0);
+        // twenty decomposed "é" (e and a combining acute): a cut between the e and its accent splits a cluster
+        let text = "e\u{301}".repeat(20);
+        let whole = stafr::advance(b, &w.fonts, stafr::Role::Ui, &text, None, &s);
+        let room = (whole / 2.0).round() as i32;
+        let out = mynd::layout::text::ellipsize(b, &w.fonts, stafr::Role::Ui, &text, room, &s);
+        assert!(
+            out.ends_with(mynd::layout::text::ELLIPSIS),
+            "{out:?} has no ellipsis"
+        );
+        let kept = out.trim_end_matches(mynd::layout::text::ELLIPSIS);
+        assert!(!kept.is_empty(), "nothing was kept");
+        assert!(
+            kept.graphemes(true).all(|g| g == "e\u{301}"),
+            "{kept:?} splits a cluster"
+        );
+        let drawn = stafr::advance(b, &w.fonts, stafr::Role::Ui, &out, None, &s);
+        assert!(drawn <= room as f32, "{drawn} px is wider than {room}");
+    })
+    .unwrap();
 }

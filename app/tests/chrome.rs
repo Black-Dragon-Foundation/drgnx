@@ -45,15 +45,15 @@ fn first_frame(b: &saman::Blocking, size: (i32, i32)) -> (App, Frame) {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
     assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
-    let f = app.commit().expect("the first frame");
+    let f = app.commit(b).expect("the first frame");
     app.step(frame_done()).unwrap();
     (app, f)
 }
 
 /// The next frame of APP (its last one is shown first).
-fn next_frame(app: &mut App) -> Frame {
+fn next_frame(b: &saman::Blocking, app: &mut App) -> Frame {
     app.step(frame_done()).unwrap();
-    app.commit().expect("a frame")
+    app.commit(b).expect("a frame")
 }
 
 /// Every primitive of the content layer's committed scene in F (none when the layer kept its last scene).
@@ -103,9 +103,9 @@ fn title_row_is_the_designs() {
         let mut app = shown(b, (1440, 900));
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
-        app.open_path(&project).unwrap();
-        app.commit().expect("a frame for the new title");
+        eitri::fs::create_dir(b, &project).unwrap();
+        app.open_path(b, &project).unwrap();
+        app.commit(b).expect("a frame for the new title");
         let text = app.window_text(W);
         // the project's name, the search box with its key, and the window's three buttons
         for part in ["orchard", SEARCH, "Ctrl P"] {
@@ -130,7 +130,7 @@ fn a_window_given_room_shows_its_docks() {
             app.step(configure(2, (1440, 900))).unwrap(),
             Changed::Redraw
         );
-        app.commit().expect("a frame for the new size");
+        app.commit(b).expect("a frame for the new size");
         let wide = app.cards(W);
         assert_eq!(wide.len(), 3, "a wide window has its three cards: {wide:?}");
         assert!(
@@ -139,7 +139,7 @@ fn a_window_given_room_shows_its_docks() {
         );
         app.step(frame_done()).unwrap();
         assert_eq!(app.step(configure(3, (700, 600))).unwrap(), Changed::Redraw);
-        app.commit().expect("a frame for the small size");
+        app.commit(b).expect("a frame for the small size");
         assert!(
             app.cards(W).len() < 3,
             "a window made small again kept its docks"
@@ -157,13 +157,13 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         let mut app = shown(b, (1440, 900));
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
-        app.open_path(&project).unwrap();
-        app.commit().expect("a frame for the new title");
+        eitri::fs::create_dir(b, &project).unwrap();
+        app.open_path(b, &project).unwrap();
+        app.commit(b).expect("a frame for the new title");
         for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
             app.step(frame_done()).unwrap();
             assert_eq!(app.step(configure(serial, size)).unwrap(), Changed::Redraw);
-            app.commit().expect("a frame for the new size");
+            app.commit(b).expect("a frame for the new size");
             let text = app.window_text(W);
             for part in ["orchard", SEARCH] {
                 assert!(
@@ -219,14 +219,14 @@ fn a_failing_segment_is_skipped_and_recorded_once() {
     app.start_chrome(b, Mode::Overrides(dir.path().to_path_buf()))
         .unwrap();
     for (serial, w) in [(2, 1441), (3, 1442), (4, 1443)] {
-        next_frame(&mut app);
+        next_frame(b, &mut app);
         assert_eq!(
             app.step(configure(serial, (w, 900))).unwrap(),
             Changed::Redraw
         );
     }
     // the last frame says what the builds before it could not raise
-    app.commit();
+    app.commit(b);
     let said: Vec<_> = app
         .notices()
         .window(0, 50)
@@ -255,10 +255,10 @@ fn a_preview_tab_is_italic_until_kept() {
             let editor = c[1];
             (editor.y.0 as i32, editor.y.0 as i32 + 34)
         };
-        let preview = runs(&next_frame(&mut app), strip.0, strip.1);
+        let preview = runs(&next_frame(b, &mut app), strip.0, strip.1);
         assert!(!preview.is_empty(), "the tab strip has no text");
         app.intent(W, |d, _| d.pin(tab, Origin::User)).unwrap();
-        let kept = runs(&next_frame(&mut app), strip.0, strip.1);
+        let kept = runs(&next_frame(b, &mut app), strip.0, strip.1);
         let faces = |v: &[(u32, u32)]| v.iter().map(|r| r.0).collect::<BTreeSet<u32>>();
         assert_ne!(
             faces(&preview),
@@ -279,7 +279,7 @@ fn theme_switch_redraws_the_chrome_at_once() {
             .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
             .unwrap();
         assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
-        let light = app.commit().expect("a frame for the new theme");
+        let light = app.commit(b).expect("a frame for the new theme");
         let damaged: u64 = light
             .layers
             .iter()
@@ -313,7 +313,7 @@ fn chrome_part_ids_are_stable_across_rebuilds() {
         let before = ids(&first);
         assert!(before.len() > 20, "{} prims", before.len());
         app.start_chrome(b, Mode::Shipped).unwrap();
-        if let Some(f) = app.commit() {
+        if let Some(f) = app.commit(b) {
             let after = ids(&f);
             if !after.is_empty() {
                 assert_eq!(before, after, "a rebuilt chrome drew other ids");
@@ -332,9 +332,9 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
         let (mut app, f) = first_frame(b, (1440, 900));
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
-        app.open_path(&project).unwrap();
-        app.commit();
+        eitri::fs::create_dir(b, &project).unwrap();
+        app.open_path(b, &project).unwrap();
+        app.commit(b);
         let text = app.window_text(W);
         for part in [
             "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Explorer",
@@ -361,11 +361,11 @@ fn the_cards_follow_the_workbench() {
         assert_eq!(app.cards(W).len(), 3);
         app.intent(W, |d, w| d.side(w, Region::Right, Vis::Hide, Origin::User))
             .unwrap();
-        next_frame(&mut app);
+        next_frame(b, &mut app);
         assert_eq!(app.cards(W).len(), 2, "the right card stayed");
         app.intent(W, |d, w| d.side(w, Region::Right, Vis::Show, Origin::User))
             .unwrap();
-        next_frame(&mut app);
+        next_frame(b, &mut app);
         assert_eq!(app.cards(W).len(), 3, "the right card did not come back");
     })
     .unwrap();
@@ -382,7 +382,7 @@ fn windows_that_tile_a_rectangle_are_one_card() {
         let g = app.group_ids(W)[0];
         app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
             .unwrap();
-        next_frame(&mut app);
+        next_frame(b2, &mut app);
         let c = app.cards(W);
         assert_eq!(c.len(), 4, "the explorer, two groups and the agent: {c:?}");
         let (a, b) = (c[1], c[2]);
@@ -425,7 +425,7 @@ fn a_tab_drag_drops_over_the_documents_hit() {
         let g = app.group_ids(W)[0];
         app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
             .unwrap();
-        next_frame(&mut app);
+        next_frame(b2, &mut app);
         assert_eq!(app.group_ids(W).len(), 2);
         let c = app.cards(W);
         let (a, b) = (c[1], c[2]);
@@ -473,7 +473,7 @@ fn a_persisted_layout_restores_through_the_one_writer() {
             })
             .expect("the restore");
         assert_eq!(other.group_ids(W).len(), groups);
-        next_frame(&mut other);
+        next_frame(b, &mut other);
         assert_eq!(
             other.cards(W).len(),
             4,
@@ -493,7 +493,7 @@ fn resizing_a_split_over_and_over_leaves_no_cells_behind() {
         let g = app.group_ids(W)[0];
         app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
             .unwrap();
-        next_frame(&mut app);
+        next_frame(b, &mut app);
         let mut cells = None;
         for n in 0..50u8 {
             let a = 0.3 + 0.01 * f32::from(n % 20);
@@ -501,7 +501,7 @@ fn resizing_a_split_over_and_over_leaves_no_cells_behind() {
                 d.resize_split(w, &[], &[a, 1.0 - a], Origin::User)
             })
             .unwrap();
-            next_frame(&mut app);
+            next_frame(b, &mut app);
             let now = app.models().engine.stats().cells;
             let first = *cells.get_or_insert(now);
             assert_eq!(now, first, "resize {n} left cells behind");
@@ -543,10 +543,10 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
         assert_eq!(changed, Changed::Redraw, "the wake asks for a frame");
         assert_eq!(app.saves_pending(), 1, "nothing lands before the frame");
         assert!(app.notices().is_empty(), "nothing is posted before a frame");
-        next_frame(&mut app);
+        next_frame(b, &mut app);
         assert_eq!(app.saves_pending(), 0, "the frame did not land the save");
         assert_eq!(app.notices().len(), 1, "the failed write is one notice");
-        next_frame(&mut app);
+        next_frame(b, &mut app);
         assert_eq!(
             app.notices().len(),
             1,
@@ -563,7 +563,7 @@ fn a_nameless_button_built_later_is_a_notice_at_the_next_frame() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let chrome = dir.path().join("chrome");
-        std::fs::create_dir(&chrome).unwrap();
+        eitri::fs::create_dir(b, &chrome).unwrap();
         // the first presentation (no data) is clean; with something that needs the user, the second button has no name
         eitri::replace_file(
             b,
@@ -595,7 +595,7 @@ fn a_nameless_button_built_later_is_a_notice_at_the_next_frame() {
                 (1440, 900 - i32::try_from(serial).unwrap()),
             ))
             .unwrap();
-            app.commit().expect("a frame");
+            app.commit(b).expect("a frame");
         }
         let said: Vec<String> = app
             .notices()

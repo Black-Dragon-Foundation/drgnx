@@ -609,7 +609,13 @@ async fn start_as(
         (None, None) => None,
     };
     let cwd = match &worktree {
-        Some(wt) => confined(&cwd, wt)?,
+        Some(wt) => {
+            let (cwd, wt) = (cwd.clone(), wt.clone());
+            saman::blocking::FS
+                .run("exec-confined", move |b| confined(b, &cwd, &wt))
+                .await
+                .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
+        }
         None => cwd,
     };
     // each phase's real time, logged when the start took over a second (macOS round 5: an agent's start took ~15 s,
@@ -829,13 +835,13 @@ pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error>
     }
     if let Some(bytes) = p.tail_bytes {
         return Ok(LogSlice {
-            lines: r.log_tail(p.id.as_str(), bytes),
+            lines: r.log_tail_async(p.id.as_str(), bytes).await,
             ..slice
         });
     }
     let from = p.from.unwrap_or(0);
     let n = p.n.unwrap_or(200) as usize;
-    let mut lines = r.log_slice(p.id.as_str(), from as usize, n + 1);
+    let mut lines = r.log_slice_async(p.id.as_str(), from as usize, n + 1).await;
     let more = lines.len() > n;
     lines.truncate(n);
     Ok(LogSlice {

@@ -34,11 +34,15 @@ fn a_file_at_the_target_is_current() {
         let path = path_in(dir.path());
         let s = t(Class::Derived);
         drop(open(b, &s, &path, &plain(&dir)).unwrap());
-        let before = std::fs::read(&path).unwrap();
+        let before = eitri::fs::read(b, &path).unwrap();
         let (conn, opened) = open(b, &s, &path, &plain(&dir)).unwrap();
         assert_eq!(opened, Opened::Current);
         drop(conn);
-        assert_eq!(std::fs::read(&path).unwrap(), before, "nothing written");
+        assert_eq!(
+            eitri::fs::read(b, &path).unwrap(),
+            before,
+            "nothing written"
+        );
     })
     .unwrap();
 }
@@ -102,7 +106,7 @@ fn a_foreign_application_id_is_refused_and_kept() {
             .unwrap()
             .pragma_update(None, "application_id", 7)
             .unwrap();
-        let before = std::fs::read(&path).unwrap();
+        let before = eitri::fs::read(b, &path).unwrap();
         for class in [Class::Source, Class::Live, Class::Derived] {
             let (conn, opened) = open(b, &t(class), &path, &plain(&dir)).unwrap();
             assert!(conn.is_none());
@@ -116,7 +120,11 @@ fn a_foreign_application_id_is_refused_and_kept() {
                 ),
                 "{class:?}: {opened:?}"
             );
-            assert_eq!(std::fs::read(&path).unwrap(), before, "{class:?}: kept");
+            assert_eq!(
+                eitri::fs::read(b, &path).unwrap(),
+                before,
+                "{class:?}: kept"
+            );
         }
     })
     .unwrap();

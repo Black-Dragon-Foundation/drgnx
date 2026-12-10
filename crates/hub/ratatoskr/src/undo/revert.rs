@@ -626,7 +626,7 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
         take.extend(p.merges.iter().map(|m| m.path.clone()));
         take.extend(p.overlaps.iter().map(|(path, _)| path.clone()));
     } else {
-        let dir = std::fs::File::open(&p.cwd)
+        let dir = eitri::fs::open(b, &p.cwd)
             .map_err(|e| villa::Error::io(format!("{}: {e}", p.cwd.display())))?;
         let mut puts: Vec<(&Path, &[u8], u32)> = p
             .merges

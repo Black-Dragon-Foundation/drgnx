@@ -118,12 +118,12 @@ fn inn(c: &urdr::Connection, id: &str, kind: &str) -> Result<Vec<String>, CoordE
 }
 
 /// The repositories under ROOT (folders with a `.git`), and ROOT itself when it is one.
-fn repos(root: &Path) -> Vec<PathBuf> {
+fn repos(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if root.join(".git").exists() {
         out.push(root.to_path_buf());
     }
-    if let Ok(rd) = std::fs::read_dir(root) {
+    if let Ok(rd) = eitri::fs::read_dir(b, root) {
         let mut subs: Vec<PathBuf> = rd
             .flatten()
             .map(|e| e.path())
@@ -152,9 +152,9 @@ fn locate(root: &Path, repos: &[PathBuf], rel: &str) -> Option<(PathBuf, String)
 }
 
 /// Whether the crate NAME has a folder with a manifest under `crates/` of a repository.
-fn crate_exists(repos: &[PathBuf], name: &str) -> bool {
+fn crate_exists(b: &saman::Blocking, repos: &[PathBuf], name: &str) -> bool {
     repos.iter().any(|r| {
-        std::fs::read_dir(r.join("crates")).is_ok_and(|areas| {
+        eitri::fs::read_dir(b, r.join("crates")).is_ok_and(|areas| {
             areas
                 .flatten()
                 .any(|a| a.path().join(name).join("Cargo.toml").is_file())
@@ -243,7 +243,7 @@ fn anchor_findings(
     work: &[AnchorWork],
     now: f64,
 ) -> Vec<(String, Finding)> {
-    let repos = repos(root);
+    let repos = repos(b, root);
     let mut found: Vec<(String, Finding)> = Vec::new();
     for w in work {
         let mut changed = false;
@@ -265,7 +265,7 @@ fn anchor_findings(
                         }
                     }
                 },
-                Anchor::Crate(name) if !crate_exists(&repos, name) => {
+                Anchor::Crate(name) if !crate_exists(b, &repos, name) => {
                     found.push((w.id.clone(), Finding::AnchorGone(a.as_text())));
                 }
                 Anchor::Commit(sha)

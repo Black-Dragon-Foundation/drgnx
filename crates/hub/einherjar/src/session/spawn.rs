@@ -144,7 +144,7 @@ pub(super) async fn spawn_spec(
     crate::clock::blocking(move |b| -> Result<(), String> {
         for (path, bytes) in files {
             if let Some(d) = path.parent() {
-                annall::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
+                annall::done(eitri::fs::create_dir_all(b, d), "std::fs::create_dir_all");
             }
             eitri::fs::write(b, &path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         }
@@ -165,7 +165,12 @@ pub(super) async fn spawn_spec(
         let env = runstav::paths::Env::process();
         let made_for = sid.to_string();
         let run = crate::clock::blocking(move |b| {
-            runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+            runstav::paths::make_session_dir(
+                b,
+                &env,
+                &runstav::paths::socket_path(b, &env),
+                &made_for,
+            )
         })
         .await
         .map_err(|e| internal(format!("session dir: {e}")))?
@@ -173,9 +178,9 @@ pub(super) async fn spawn_spec(
         let link = run.join(gleipnir::trace::WRAPPER_NAME);
         let exe = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
         let at = link.clone();
-        crate::clock::blocking(move |_b| -> Result<(), String> {
-            annall::done(std::fs::remove_file(&at), "std::fs::remove_file");
-            std::os::unix::fs::symlink(&exe, &at).map_err(|e| format!("{}: {e}", at.display()))
+        crate::clock::blocking(move |b| -> Result<(), String> {
+            annall::done(eitri::fs::remove_file(b, &at), "std::fs::remove_file");
+            eitri::fs::symlink(b, &exe, &at).map_err(|e| format!("{}: {e}", at.display()))
         })
         .await
         .map_err(|e| internal(e.to_string()))?
@@ -204,7 +209,9 @@ pub(super) async fn spawn_spec(
     if cell != norn::matrix::Verdict::Never && std::env::var_os("DRGNX_TEST_BROWSER").is_some() {
         let (hub, far) = std::os::unix::net::UnixStream::pair()
             .map_err(|e| internal(format!("the browser's socketpair: {e}")))?;
-        let secret = crate::browser::Secret::new()
+        let secret = crate::clock::blocking(crate::browser::Secret::new)
+            .await
+            .map_err(|e| internal(format!("the browser's secret: {e}")))?
             .map_err(|e| internal(format!("the browser's secret: {e}")))?;
         browser.hub = Some(super::super::net::BrowserHub {
             hub,
@@ -308,8 +315,14 @@ pub(super) async fn browser_shape(
             fix: format!("the browser lookup failed: {e}"),
         })
     });
-    let secret = match crate::browser::Secret::new() {
-        Ok(s) => s,
+    let secret = match crate::clock::blocking(crate::browser::Secret::new).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            return (
+                None,
+                Some(format!("no random bytes for the CDP secret: {e}")),
+            );
+        }
         Err(e) => {
             return (
                 None,
@@ -479,7 +492,10 @@ pub(crate) async fn prepare(
     if profile.provider() == Some(crate::settings::profiles::Provider::Claude)
         && let Some(home) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
     {
-        let (deny, ask) = plock::claude_deny_ask(&PathBuf::from(home).join(".claude"), cwd);
+        let (config, at) = (PathBuf::from(home).join(".claude"), cwd.to_path_buf());
+        let (deny, ask) = crate::clock::blocking(move |b| plock::claude_deny_ask(b, &config, &at))
+            .await
+            .map_err(|e| internal(format!("the Claude settings were not read: {e}")))?;
         plan = plan.with_claude_rules(deny, ask);
     }
     // the kinds the before-tool hooks and rules of its plugin set at launch subscribe to: the lock makes the agent
@@ -489,7 +505,7 @@ pub(crate) async fn prepare(
     let env = runstav::paths::Env::process();
     let made_for = sid.to_string();
     let run = crate::clock::blocking(move |b| {
-        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), &made_for)
     })
     .await
     .map_err(|e| internal(format!("session dir: {e}")))?
@@ -1154,7 +1170,7 @@ pub(super) async fn launch_steps(
     let env = runstav::paths::Env::process();
     let made_for = sid.to_string();
     let run = crate::clock::blocking(move |b| {
-        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), &made_for)
     })
     .await
     .map_err(|e| internal(format!("session dir: {e}")))?
@@ -1167,8 +1183,19 @@ pub(super) async fn launch_steps(
             .as_mut()
             .ok_or_else(|| internal("a session with the keychain bus needs its network"))?;
         let shell = front.shell_env();
-        let upstream = session_bus(|k| shell.var_os(k).and_then(|v| v.into_string().ok()))
-            .map_err(|e| refuse(&e.to_string()))?;
+        let vars: Vec<(&str, Option<String>)> =
+            ["DBUS_SESSION_BUS_ADDRESS", stig::Xdg::Runtime.var()]
+                .into_iter()
+                .map(|k| (k, shell.var_os(k).and_then(|v| v.into_string().ok())))
+                .collect();
+        let upstream = crate::clock::blocking(move |b| {
+            session_bus(b, |k| {
+                vars.iter().find(|(n, _)| *n == k).and_then(|(_, v)| v.clone())
+            })
+        })
+        .await
+        .map_err(|e| internal(format!("the session bus lookup: {e}")))?
+        .map_err(|e| refuse(&e.to_string()))?;
         let program = on_path(shell.var_os("PATH"), SECRETS_PROXY).ok_or_else(|| {
             refuse(&format!(
                 "{} keeps its login in the keychain, which a session reaches through {SECRETS_PROXY}: install it (Fedora, Debian and Ubuntu: the package xdg-dbus-proxy)",

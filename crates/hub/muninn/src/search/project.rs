@@ -516,21 +516,39 @@ impl Drop for Project {
 impl Project {
     /// Opens (creating) the project's store; refuses a root the deny-list refuses, before anything is listed.
     pub async fn open(spec: ProjectSpec) -> Result<Project, ProjectError> {
-        let deny = DenyList::load(&spec.home, &spec.config_dir);
-        if let RootVerdict::Denied { why } = deny.check_root(&spec.root) {
+        let (home, config_dir, first) = (
+            spec.home.clone(),
+            spec.config_dir.clone(),
+            spec.root.clone(),
+        );
+        let (deny, verdict) = saman::blocking::FS
+            .run("muninn-deny-load", move |b| {
+                let deny = DenyList::load(b, &home, &config_dir);
+                let verdict = deny.check_root(b, &first);
+                (deny, verdict)
+            })
+            .await?;
+        if let RootVerdict::Denied { why } = verdict {
             return Err(ProjectError::Denied(why));
         }
         let (root, id) = project_id(&spec.door, &spec.root)
             .await
             .map_err(|e| io::Error::other(e.to_string()))?;
-        if let RootVerdict::Denied { why } = deny.check_root(&root) {
+        let named = root.clone();
+        let (deny, verdict) = saman::blocking::FS
+            .run("muninn-deny-root", move |b| {
+                let verdict = deny.check_root(b, &named);
+                (deny, verdict)
+            })
+            .await?;
+        if let RootVerdict::Denied { why } = verdict {
             return Err(ProjectError::Denied(why));
         }
         // the base: another checkout of this project when the setting names one, else the main checkout
         let base = match spec.base {
             Some(b) => {
                 let b2 = b.clone();
-                let real = crate::clock::blocking(move |_b| std::fs::canonicalize(&b2).ok())
+                let real = crate::clock::blocking(move |b| eitri::fs::canonicalize(b, &b2).ok())
                     .await
                     .ok()
                     .flatten();
@@ -687,8 +705,8 @@ impl Project {
 
     /// Whether the deny-list lets REL under ROOT (the base or one of its worktrees) in: the `allow` every listing and
     /// exact scan of this project takes.
-    pub fn allowed_under(&self, root: &Path, rel: &str) -> bool {
-        self.inner.deny.check(&root.join(rel)) == Verdict::Allowed
+    pub fn allowed_under(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
+        self.inner.deny.check(b, &root.join(rel)) == Verdict::Allowed
     }
 
     pub fn status(&self) -> watch::Receiver<Status> {
@@ -728,13 +746,13 @@ impl Project {
         // and wakes whoever waits on [`Inner::arrived`]. It ends with the stream (the watcher dropped) or the project:
         // it looks at the project's end every 100 ms (as the watcher's own thread does), and [`Project::close`] joins it.
         let weak = Arc::downgrade(&self.inner);
-        match saman::spawn_thread("search:watch", move |_b| {
+        match saman::spawn_thread("search:watch", move |b| {
             loop {
                 let Some(inner) = weak.upgrade() else { return };
                 if inner.ending.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
-                let ev = match rx.recv_timeout(Duration::from_millis(100)) {
+                let ev = match saman::recv_timeout(b, &rx, Duration::from_millis(100)) {
                     Ok(ev) => ev,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
@@ -1177,12 +1195,12 @@ impl Project {
         let watcher = saman::lock(&self.inner.watcher).take();
         let threads: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.threads));
         annall::done(
-            crate::clock::blocking(move |_b| {
+            crate::clock::blocking(move |b| {
                 if let Some(w) = &watcher {
                     hrafn::Watch::end(&**w);
                 }
                 for t in threads {
-                    annall::done(t.join(), "project");
+                    annall::done(saman::join(b, t), "project");
                 }
             })
             .await,
@@ -1290,10 +1308,10 @@ impl Project {
         // overlay reads and watches the true names: `eitri` refuses a link in a path, and a watcher reports true names
         // (macOS's temporary folders are under /var, a link to /private/var)
         let key = super::key::worktree_key(&given_root, &given_git);
-        let (troot, git_dir) = clock::blocking(move |_b| {
+        let (troot, git_dir) = clock::blocking(move |b| {
             Ok::<_, io::Error>((
-                std::fs::canonicalize(&given_root)?,
-                std::fs::canonicalize(&given_git)?,
+                eitri::fs::canonicalize(b, &given_root)?,
+                eitri::fs::canonicalize(b, &given_git)?,
             ))
         })
         .await
@@ -1327,7 +1345,9 @@ impl Project {
     /// `symbols`, `find_usages`) close their gap with it.
     pub async fn live_of(&self, of: &ViewOf) -> Result<hrafn::live::Live, ProjectError> {
         let (me, under) = (self.inner.clone(), of.root.clone());
-        let allow = Arc::new(move |p: &str| me.deny.check(&under.join(p)) == Verdict::Allowed);
+        let allow = Arc::new(move |b: &saman::Blocking, p: &str| {
+            me.deny.check(b, &under.join(p)) == Verdict::Allowed
+        });
         Ok(hrafn::live::read(&self.inner.store, of.view, &of.root, allow).await?)
     }
 
@@ -1514,8 +1534,8 @@ impl Project {
     pub async fn history_sync(&self) -> Result<SyncReport, ProjectError> {
         let h = self.inner.history().await?;
         let inner = self.inner.clone();
-        let allow: Arc<dyn Fn(&str) -> bool + Send + Sync> =
-            Arc::new(move |p: &str| inner.allowed(p));
+        let allow: Arc<hrafn::rules::Allow<'static>> =
+            Arc::new(move |b: &saman::Blocking, p: &str| inner.allowed(b, p));
         let (base, user) = (self.inner.base.clone(), self.inner.config.user.clone());
         let filter = clock::blocking(move |b| Filter::read(b, &base, &user, allow))
             .await
@@ -1578,8 +1598,8 @@ fn tree_of(
 ) -> io::Result<Option<(PathBuf, PathBuf)>> {
     let mut at = Some(given);
     while let Some(d) = at {
-        if std::fs::symlink_metadata(d.join(".git")).is_ok() {
-            if std::fs::canonicalize(d)? == main {
+        if eitri::fs::symlink_metadata(b, d.join(".git")).is_ok() {
+            if eitri::fs::canonicalize(b, d)? == main {
                 return Ok(None);
             }
             return Ok(stofn::gitdirs::git_dirs(b, d).map(|(g, _)| (d.to_path_buf(), g)));
@@ -1617,10 +1637,13 @@ fn worktree_list(b: &saman::Blocking, main: &Path) -> io::Result<Vec<(PathBuf, b
 }
 
 /// A and B name one folder.
-fn same_path(a: &Path, b: &Path) -> bool {
+async fn same_path(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (
+                eitri::fs::canonicalize_async(a).await,
+                eitri::fs::canonicalize_async(b).await
+            ),
             (Ok(x), Ok(y)) if x == y
         )
 }
@@ -1858,7 +1881,9 @@ impl Inner {
         // owned: the overlay's git work runs on a blocking class
         let door: Arc<dyn hrafn::TreeGit + Send + Sync> = Arc::from(hrafn::door(row.door));
         let (me, under) = (self.clone(), root.clone());
-        let allow = Arc::new(move |p: &str| me.deny.check(&under.join(p)) == Verdict::Allowed);
+        let allow = Arc::new(move |b: &saman::Blocking, p: &str| {
+            me.deny.check(b, &under.join(p)) == Verdict::Allowed
+        });
         // the repo's rules are read for every run, so an edit of `.drgnx/search.toml` takes effect at once
         let base = self.base.clone();
         let repo = crate::clock::blocking(move |b| hrafn::files::read_repo(b, &base))
@@ -1940,11 +1965,18 @@ impl Inner {
         let mut dropped = 0;
         for r in self.store.trees().await? {
             let root = Path::new(&r.root);
-            let keep = match listed.iter().find(|(p, _)| same_path(p, root)) {
+            let mut found = None;
+            for (p, locked) in &listed {
+                if same_path(p, root).await {
+                    found = Some(*locked);
+                    break;
+                }
+            }
+            let keep = match found {
                 None => false,
                 // a locked worktree is never dropped, even with its folder gone (a removable disk)
-                Some((_, true)) => true,
-                Some((_, false)) => root.is_dir() && now - r.last_used < idle,
+                Some(true) => true,
+                Some(false) => root.is_dir() && now - r.last_used < idle,
             };
             if !keep {
                 self.drop_tree(&r).await?;
@@ -1954,8 +1986,8 @@ impl Inner {
         Ok(dropped)
     }
 
-    fn allowed(&self, rel: &str) -> bool {
-        self.deny.check(&self.base.join(rel)) == Verdict::Allowed
+    fn allowed(&self, b: &saman::Blocking, rel: &str) -> bool {
+        self.deny.check(b, &self.base.join(rel)) == Verdict::Allowed
     }
 
     /// The file list (blocking: git and a read of every file).
@@ -1966,7 +1998,7 @@ impl Inner {
             &self.base,
             &GitCli,
             &self.config,
-            &|p: &str| self.allowed(p),
+            &|b: &saman::Blocking, p: &str| self.allowed(b, p),
             &mut snap,
         )
     }
@@ -2071,7 +2103,7 @@ impl Inner {
                 git: Arc::new(GitCli),
                 door: Arc::new(GitCli),
                 config: &self.config,
-                allow: Arc::new(move |p: &str| me.allowed(p)),
+                allow: Arc::new(move |b: &saman::Blocking, p: &str| me.allowed(b, p)),
                 now_ms: now,
             };
             let out = hrafn::save::saved(&self.store, &ctx, &saves).await?;

@@ -42,7 +42,7 @@ fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
     let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
     assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
-    assert!(app.commit().is_some(), "the first frame");
+    assert!(app.commit(b).is_some(), "the first frame");
     app.step(frame_done()).unwrap();
     app
 }
@@ -71,7 +71,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
             app.step(configure(2, (1000, 700))).unwrap(),
             Changed::Redraw
         );
-        app.commit().expect("a frame for the new size");
+        app.commit(b).expect("a frame for the new size");
         let cards = app.cards(W);
         // at 1000 px both docks fold (the fold table): the editor and the right dock's strip are left
         assert_eq!(cards.len(), 2, "the editor and the agent's strip");
@@ -79,7 +79,7 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         let right = cards[1];
         assert_eq!(right.x.0 + right.w.0, 1000.0 - 6.0);
         assert_eq!(app.commits, 2, "one frame for the resize");
-        assert!(app.commit().is_none());
+        assert!(app.commit(b).is_none());
     })
     .unwrap();
 }
@@ -92,7 +92,7 @@ fn a_theme_change_redraws_the_live_window_at_once() {
             .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
             .unwrap();
         assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
-        let f = app.commit().expect("a frame for the new theme");
+        let f = app.commit(b).expect("a frame for the new theme");
         assert!(
             damage(&f).iter().map(Rect::area).sum::<u64>() > 0,
             "no damage"
@@ -124,13 +124,13 @@ fn an_unchanged_window_commits_no_frame() {
     saman::entry(|b| {
         let mut app = shown(b, (1440, 900));
         assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
-        assert!(app.commit().is_none());
+        assert!(app.commit(b).is_none());
         // the next real change (the title: a project opens) damages its own bounds, not the whole window
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
-        assert_eq!(app.open_path(&project).unwrap(), Changed::Redraw);
-        let f = app.commit().expect("a frame for the new title");
+        eitri::fs::create_dir(b, &project).unwrap();
+        assert_eq!(app.open_path(b, &project).unwrap(), Changed::Redraw);
+        let f = app.commit(b).expect("a frame for the new title");
         let damage = &damage(&f);
         assert!(!damage.is_empty(), "the title changed: no damage");
         let title_h = theme("dark")
@@ -156,7 +156,6 @@ mod live_frame_path {
     use super::*;
     use std::ffi::OsStr;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
     use stund::Instant;
@@ -200,8 +199,8 @@ mod live_frame_path {
             Recorder { _child: child, dir }
         }
 
-        fn control(&self, req: &str) -> String {
-            let mut s = UnixStream::connect(self.dir.path().join("control")).unwrap();
+        fn control(&self, b: &saman::Blocking, req: &str) -> String {
+            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
             writeln!(s, "{req}").unwrap();
             let mut line = String::new();
             BufReader::new(s).read_line(&mut line).unwrap();
@@ -210,9 +209,9 @@ mod live_frame_path {
         }
 
         /// The toplevel commits that attached a buffer, so far.
-        fn buffer_commits(&self) -> Vec<serde_json::Value> {
+        fn buffer_commits(&self, b: &saman::Blocking) -> Vec<serde_json::Value> {
             let mut log: serde_json::Value =
-                serde_json::from_str(&self.control(r#"{"cmd":"log"}"#)).unwrap();
+                serde_json::from_str(&self.control(b, r#"{"cmd":"log"}"#)).unwrap();
             let serde_json::Value::Array(all) = log["commits"].take() else {
                 panic!("a log without commits");
             };
@@ -222,10 +221,10 @@ mod live_frame_path {
         }
 
         /// Present frames until the newest toplevel buffer is `w` x `h` device px (5 s at most); that commit.
-        fn wait_buffer(&self, w: i64, h: i64) -> serde_json::Value {
+        fn wait_buffer(&self, b: &saman::Blocking, w: i64, h: i64) -> serde_json::Value {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                if let Some(c) = self.buffer_commits().pop()
+                if let Some(c) = self.buffer_commits(b).pop()
                     && c["buffer"]["w"] == w
                     && c["buffer"]["h"] == h
                 {
@@ -235,19 +234,22 @@ mod live_frame_path {
                     Instant::now() < deadline,
                     "the editor never committed a {w}x{h} frame"
                 );
-                self.control(r#"{"cmd":"present","advance_ns":16666667}"#);
+                self.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
                 stund::sleep_blocking(Duration::from_millis(10));
             }
         }
 
         /// The output's pixels now: premultiplied ARGB, rows packed.
-        fn snapshot(&self) -> Vec<u32> {
+        fn snapshot(&self, b: &saman::Blocking) -> Vec<u32> {
             let path = self.dir.path().join("snap.bgra");
-            self.control(&format!(
-                r#"{{"cmd":"snapshot","path":"{}","format":"bgra"}}"#,
-                path.display()
-            ));
-            std::fs::read(&path)
+            self.control(
+                b,
+                &format!(
+                    r#"{{"cmd":"snapshot","path":"{}","format":"bgra"}}"#,
+                    path.display()
+                ),
+            );
+            eitri::fs::read(b, &path)
                 .unwrap()
                 .as_chunks::<4>()
                 .0
@@ -259,7 +261,7 @@ mod live_frame_path {
 
     /// The editor on REC with a temporary HOME, a 1440 x 900 window, opened on PATH when given; its last frame's
     /// commit once it is `1440·M` x `900·M` device px, and the output's pixels then.
-    fn live(m: u32, path: Option<&Path>) -> (serde_json::Value, Vec<u32>) {
+    fn live(b: &saman::Blocking, m: u32, path: Option<&Path>) -> (serde_json::Value, Vec<u32>) {
         let (w, h) = (1440 * m as i32, 900 * m as i32);
         let rec = Recorder::start(w, h, 120 * m);
         let home = tempfile::tempdir().unwrap();
@@ -275,16 +277,19 @@ mod live_frame_path {
         let ed = raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &args, &env)
             .expect("spawn drgnx");
         let deadline = Instant::now() + Duration::from_secs(5);
-        while rec.buffer_commits().is_empty() {
+        while rec.buffer_commits(b).is_empty() {
             assert!(
                 Instant::now() < deadline,
                 "the editor never committed a frame"
             );
             stund::sleep_blocking(Duration::from_millis(10));
         }
-        rec.control(r#"{"cmd":"configure","surface":"focused","size":[1440,900],"states":[]}"#);
-        let commit = rec.wait_buffer(i64::from(w), i64::from(h));
-        let px = rec.snapshot();
+        rec.control(
+            b,
+            r#"{"cmd":"configure","surface":"focused","size":[1440,900],"states":[]}"#,
+        );
+        let commit = rec.wait_buffer(b, i64::from(w), i64::from(h));
+        let px = rec.snapshot(b);
         drop(ed);
         (commit, px)
     }
@@ -303,7 +308,7 @@ mod live_frame_path {
                     ..Scale::default()
                 };
                 let (w, h) = (1440 * m as i32, 900 * m as i32);
-                let (_, px) = live(m, None);
+                let (_, px) = live(b, m, None);
                 assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
                 let at = |x: i64, y: i64| px[(y * i64::from(w) + x) as usize];
                 // the cards of the scene (the same documents draw the live window)
@@ -355,7 +360,7 @@ mod live_frame_path {
     fn the_live_frame_path_equals_the_scene() {
         saman::entry(|b2| {
             for m in [1u32, 2] {
-                let (_, px) = live(m, None);
+                let (_, px) = live(b2, m, None);
                 let scene = scene_px(b2, m);
                 assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
                 // all but the status bar: its hub segment tells the live link's state (the editor dials a hub that is not
@@ -382,30 +387,33 @@ mod live_frame_path {
 
     #[test]
     fn the_title_row_shows_the_project_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
-        let (commit, px) = live(1, Some(&project));
-        assert_eq!(commit["title"], "orchard", "the window's title");
-        let dark = theme("dark");
-        let gap = dark.colour(Token::Gap).to_argb();
-        let s = Scale::default();
-        let title_h = dark.metric(Token::TitleH).to_px(&s).0;
-        // the project's mark and name: in the title row's left run (above the reach of the cards' shadows), from the
-        // row's 14 px of room, and nowhere left of it
-        let lit: Vec<(i32, i32)> = (0..title_h - 12)
-            .flat_map(|y| (0..320).map(move |x| (x, y)))
-            .filter(|&(x, y)| px[(y * 1440 + x) as usize] != gap)
-            .collect();
-        assert!(
-            lit.len() > 20,
-            "no mark or text in the title row: {} pixels",
-            lit.len()
-        );
-        assert!(
-            lit.iter().all(|&(x, _)| x >= 13),
-            "title pixels left of the row's room: {:?}",
-            lit.iter().map(|p| p.0).min()
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let project = dir.path().join("orchard");
+            eitri::fs::create_dir(b, &project).unwrap();
+            let (commit, px) = live(b, 1, Some(&project));
+            assert_eq!(commit["title"], "orchard", "the window's title");
+            let dark = theme("dark");
+            let gap = dark.colour(Token::Gap).to_argb();
+            let s = Scale::default();
+            let title_h = dark.metric(Token::TitleH).to_px(&s).0;
+            // the project's mark and name: in the title row's left run (above the reach of the cards' shadows), from the
+            // row's 14 px of room, and nowhere left of it
+            let lit: Vec<(i32, i32)> = (0..title_h - 12)
+                .flat_map(|y| (0..320).map(move |x| (x, y)))
+                .filter(|&(x, y)| px[(y * 1440 + x) as usize] != gap)
+                .collect();
+            assert!(
+                lit.len() > 20,
+                "no mark or text in the title row: {} pixels",
+                lit.len()
+            );
+            assert!(
+                lit.iter().all(|&(x, _)| x >= 13),
+                "title pixels left of the row's room: {:?}",
+                lit.iter().map(|p| p.0).min()
+            );
+        })
+        .unwrap();
     }
 }

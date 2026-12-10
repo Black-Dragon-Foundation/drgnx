@@ -65,119 +65,128 @@ fn consumer() -> Submit {
 /// are pinned); no `disk` frame comes in between
 #[test]
 fn pins_go_out_when_a_job_enters_and_on_commit() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let (mut heard, _answer) = add_heard(&q, "r1");
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        frames_heard(&q, "r1", &mut heard, 1, "pins").await;
-        let s = consumer();
-        let key = s.spec.artifacts[0].key.clone();
-        let project = s.spec.project.0.clone();
-        let role = s.spec.role;
-        let ids = forseti::artifact::item_ids(&project, "command", role, &key);
-        // the runner commits the artifact: it hears its pins again
-        frame(
-            &q,
-            "r1",
-            committed(
-                &project,
-                &key.0,
-                forseti::artifact::variant_of("command", role),
-                "command",
-            ),
-            101,
-        );
-        let after_commit = frames_heard(&q, "r1", &mut heard, 2, "pins").await;
-        assert!(!after_commit.is_empty(), "no pins after the commit");
-        // a consumer enters: the runner hears the artifact pinned
-        q.submit_on_owner(s, 102);
-        let after_enter = frames_heard(&q, "r1", &mut heard, 3, "pins").await;
-        let last = after_enter
-            .last()
-            .expect("no pins after the consumer entered");
-        assert!(ids.iter().any(|id| pins_name(last, id)), "{last}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            frames_heard(&q, "r1", &mut heard, 1, "pins").await;
+            let s = consumer();
+            let key = s.spec.artifacts[0].key.clone();
+            let project = s.spec.project.0.clone();
+            let role = s.spec.role;
+            let ids = forseti::artifact::item_ids(&project, "command", role, &key);
+            // the runner commits the artifact: it hears its pins again
+            frame(
+                &q,
+                "r1",
+                committed(
+                    &project,
+                    &key.0,
+                    forseti::artifact::variant_of("command", role),
+                    "command",
+                ),
+                101,
+            );
+            let after_commit = frames_heard(&q, "r1", &mut heard, 2, "pins").await;
+            assert!(!after_commit.is_empty(), "no pins after the commit");
+            // a consumer enters: the runner hears the artifact pinned
+            q.submit_on_owner(s, 102);
+            let after_enter = frames_heard(&q, "r1", &mut heard, 3, "pins").await;
+            let last = after_enter
+                .last()
+                .expect("no pins after the consumer entered");
+            assert!(ids.iter().any(|id| pins_name(last, id)), "{last}");
+        })
     })
+    .unwrap();
 }
 
 /// [D] pure (links fed by hand; placement spec §7.2): a queued consumer of an artifact ends (the user stops it): the
 /// runner hears its pins at once, and they no longer name the artifact
 #[test]
 fn pins_let_go_when_a_job_ends() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let (mut heard, _answer) = add_heard(&q, "r1");
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        let s = consumer();
-        let key = s.spec.artifacts[0].key.clone();
-        let project = s.spec.project.0.clone();
-        let role = s.spec.role;
-        let ids = forseti::artifact::item_ids(&project, "command", role, &key);
-        frame(
-            &q,
-            "r1",
-            committed(
-                &project,
-                &key.0,
-                forseti::artifact::variant_of("command", role),
-                "command",
-            ),
-            101,
-        );
-        q.submit_on_owner(s, 102);
-        frames_heard(&q, "r1", &mut heard, 1, "pins").await;
-        q.stop_on_owner("x1", "test", 103).unwrap();
-        let after_end = frames_heard(&q, "r1", &mut heard, 2, "pins").await;
-        let last = after_end.last().expect("no pins after the consumer ended");
-        assert!(ids.iter().all(|id| !pins_name(last, id)), "{last}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let s = consumer();
+            let key = s.spec.artifacts[0].key.clone();
+            let project = s.spec.project.0.clone();
+            let role = s.spec.role;
+            let ids = forseti::artifact::item_ids(&project, "command", role, &key);
+            frame(
+                &q,
+                "r1",
+                committed(
+                    &project,
+                    &key.0,
+                    forseti::artifact::variant_of("command", role),
+                    "command",
+                ),
+                101,
+            );
+            q.submit_on_owner(s, 102);
+            frames_heard(&q, "r1", &mut heard, 1, "pins").await;
+            q.stop_on_owner("x1", "test", 103).unwrap();
+            let after_end = frames_heard(&q, "r1", &mut heard, 2, "pins").await;
+            let last = after_end.last().expect("no pins after the consumer ended");
+            assert!(ids.iter().all(|id| !pins_name(last, id)), "{last}");
+        })
     })
+    .unwrap();
 }
 
 /// [D] pure (links fed by hand; placement spec §7.1): the runner plans its own disk. A `disk` report far below the
 /// floor and over the quota, with an old item past its age, makes no `evict` order
 #[test]
 fn a_report_never_makes_an_order() {
-    use forseti::disk::{DiskItem, DiskReport, ItemKind};
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let (mut heard, _answer) = add_heard(&q, "r1");
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        let gb = 1u64 << 30;
-        let now = 100 + 30 * 24 * 3600;
-        let old = DiskItem {
-            id: "build:old".into(),
-            kind: ItemKind::BuildDir,
-            owner: "p".into(),
-            machine: String::new(),
-            bytes: 100 * gb,
-            last_used: 100,
-            created: 100,
-            name: None,
-            budget_bytes: None,
-            trust: forseti::JobTrust::Private,
-        };
-        let rep = DiskReport {
-            free: gb,
-            total: 1000 * gb,
-            ours: 100 * gb,
-            quota: Some(gb),
-            btrfs_unallocated: None,
-            classes: vec![],
-            changed: vec![old],
-            gone: vec![],
-            fs: vec![],
-            ephemeral: false,
-            hosted: false,
-            ..Default::default()
-        };
-        frame(&q, "r1", Frame::Disk(Box::new(rep)), now);
-        let evicts = frames_heard(&q, "r1", &mut heard, 1, "evict").await;
-        assert!(evicts.is_empty(), "the hub ordered an eviction: {evicts:?}");
-        assert!(q.core(|st| st.disk.open_orders().is_empty()));
+    saman::entry(|b| {
+        use forseti::disk::{DiskItem, DiskReport, ItemKind};
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let gb = 1u64 << 30;
+            let now = 100 + 30 * 24 * 3600;
+            let old = DiskItem {
+                id: "build:old".into(),
+                kind: ItemKind::BuildDir,
+                owner: "p".into(),
+                machine: String::new(),
+                bytes: 100 * gb,
+                last_used: 100,
+                created: 100,
+                name: None,
+                budget_bytes: None,
+                trust: forseti::JobTrust::Private,
+            };
+            let rep = DiskReport {
+                free: gb,
+                total: 1000 * gb,
+                ours: 100 * gb,
+                quota: Some(gb),
+                btrfs_unallocated: None,
+                classes: vec![],
+                changed: vec![old],
+                gone: vec![],
+                fs: vec![],
+                ephemeral: false,
+                hosted: false,
+                ..Default::default()
+            };
+            frame(&q, "r1", Frame::Disk(Box::new(rep)), now);
+            let evicts = frames_heard(&q, "r1", &mut heard, 1, "evict").await;
+            assert!(evicts.is_empty(), "the hub ordered an eviction: {evicts:?}");
+            assert!(q.core(|st| st.disk.open_orders().is_empty()));
+        })
     })
+    .unwrap();
 }

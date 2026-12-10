@@ -19,15 +19,15 @@ fn touched_tree_seeds_without_git_cli() {
 
         let t = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let r = t.path();
-        git(r, &["init", "-q", "-b", "main"]);
+        git(b2, r, &["init", "-q", "-b", "main"]);
         eitri::replace_file(b2, &r.join("a.rs"), b"fn a() {}\n").unwrap();
         eitri::replace_file(b2, &r.join("b.rs"), b"fn b() {}\n").unwrap();
-        git(r, &["add", "-A"]);
-        git(r, &["commit", "-q", "-m", "one"]);
-        let c1 = git(r, &["rev-parse", "HEAD"]);
+        git(b2, r, &["add", "-A"]);
+        git(b2, r, &["commit", "-q", "-m", "one"]);
+        let c1 = git(b2, r, &["rev-parse", "HEAD"]);
         eitri::replace_file(b2, &r.join("b.rs"), b"fn b2() {}\n").unwrap();
-        git(r, &["commit", "-q", "-am", "two"]);
-        let c2 = git(r, &["rev-parse", "HEAD"]);
+        git(b2, r, &["commit", "-q", "-am", "two"]);
+        let c2 = git(b2, r, &["rev-parse", "HEAD"]);
         eitri::replace_file(b2, &r.join("u.rs"), b"fn u() {}\n").unwrap();
 
         let empty = tempfile::tempdir().unwrap();
@@ -64,7 +64,7 @@ fn touched_tree_seeds_without_git_cli() {
         let f = d.filtered(b2, r, &["u.rs".to_string()]);
         assert!(matches!(&f, Ok(v) if v.is_empty()), "{f:?}");
         // the fallback: the file list on the gix door's listing
-        let l = list(b2, r, d.as_git(), &Config::default(), &|_| true);
+        let l = list(b2, r, d.as_git(), &Config::default(), &|_, _| true);
         let paths: Vec<String> = l
             .map(|v| v.into_iter().map(|x| x.path).collect())
             .unwrap_or_default();

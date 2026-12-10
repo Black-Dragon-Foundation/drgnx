@@ -13,7 +13,7 @@ fn fixture(b: &saman::Blocking, name: &str) -> (String, PathBuf) {
 fn chunks(b: &saman::Blocking, text: &str, budget: usize) -> (Vec<Chunk>, Vec<Symbol>) {
     chunk_file(
         b,
-        crate::set(),
+        crate::set(b),
         "core/sample.el",
         Lang::Elisp,
         false,
@@ -212,7 +212,7 @@ fn elisp_title_never_carries_the_file_name() {
             let text = format!("{first}\n{body}");
             let mut headers = Vec::new();
             for path in ["core/foo.el", "moved/elsewhere/bar.el"] {
-                let (cs, _) = chunk_file(b, crate::set(), path, Lang::Elisp, false, &text, BUDGET);
+                let (cs, _) = chunk_file(b, crate::set(b), path, Lang::Elisp, false, &text, BUDGET);
                 for c in &cs {
                     // the title is the first line; a `;;;` first line is also the file's first section heading, which
                     // is the file's own text (the same wherever it is), not its name
@@ -271,7 +271,7 @@ fn generated_file_fts_only() {
         let (text, _) = fixture(b, "basic.el");
         let (cs, syms) = chunk_file(
             b,
-            crate::set(),
+            crate::set(b),
             "loaddefs.el",
             Lang::Elisp,
             true,

@@ -437,7 +437,12 @@ fn new_token_revokes_old() {
             assert!(!at_rest.contains(&m.token), "the token itself is kept");
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata_async(&kept)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
                 0o600
             );
             let new = m.running().new_token_async().await.unwrap();

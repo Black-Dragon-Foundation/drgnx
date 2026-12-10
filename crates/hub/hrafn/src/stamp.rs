@@ -36,7 +36,7 @@ pub fn gitdirs(b: &saman::Blocking, root: &Path) -> Option<(PathBuf, PathBuf)> {
         }
         Err(_) => gitdir.clone(),
     };
-    Some((gitdir, std::fs::canonicalize(common).ok()?))
+    Some((gitdir, eitri::fs::canonicalize(b, common).ok()?))
 }
 
 /// The stamp of GITDIR (its COMMON gitdir holds the refs).
@@ -44,7 +44,7 @@ pub fn read(b: &saman::Blocking, common: &Path, gitdir: &Path) -> Stamp {
     use std::os::unix::fs::MetadataExt;
     Stamp {
         head: crate::watch::head_commit(b, common, gitdir),
-        index: std::fs::metadata(gitdir.join("index")).ok().map(|m| {
+        index: eitri::fs::metadata(b, gitdir.join("index")).ok().map(|m| {
             format!(
                 "{}:{}:{}",
                 m.mtime() * 1_000_000_000 + m.mtime_nsec(),

@@ -278,7 +278,7 @@ fn a_store_owners_end_comes_only_after_its_thread_is_joined() {
         })
         .unwrap();
         assert!(saman::live_threads().contains(&"tree-test-store".to_string()));
-        tree.blocking(Spec::new("store", Kind::Store), move || {
+        tree.blocking(Spec::new("store", Kind::Store), move |_b| {
             saman::delivered(ask.send(()), "the test store's ask");
             thread.join().unwrap();
         });
@@ -301,7 +301,7 @@ fn a_stuck_blocking_owner_does_not_hold_the_runtimes_drop() {
     let end = ex.block_on(async {
         let tree = Tree::strict("t", Mode::InOrder);
         // an owner whose stop waits on a channel: it does not come until the test lets it
-        tree.blocking(Spec::new("hung", Kind::Thread), move || {
+        tree.blocking(Spec::new("hung", Kind::Thread), move |_b| {
             saman::delivered(held.recv(), "the test owner's hold");
         });
         drive(&clock, tree.stop(&Cancel::new())).await

@@ -280,7 +280,7 @@ end)
         let i = docs
             .open(&mut e, "query", Args::new(), at(400.0, 100.0))
             .expect("open");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert!(docs.set_focus(1, first(&docs, i, "input")), "no focus");
         docs.text_input(b, &mut e, 1, TextEv::Commit("ab".into()));
         assert_eq!(text(&docs, &mut e, i), "ab q=ab");
@@ -488,7 +488,7 @@ end)
         let b = docs
             .open(&mut e, "shared", Args::new(), at(400.0, 100.0))
             .expect("open the second");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[a, b]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[a, b]);
         assert!(docs.set_focus(1, first(&docs, a, "input")));
         docs.text_input(b2, &mut e, 1, TextEv::Commit("rs".into()));
         assert!(
@@ -530,7 +530,7 @@ end)
         let i = docs
             .open(&mut e, "tools", Args::new().with_obj(f), at(400.0, 100.0))
             .expect("open");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let root = docs.root(i).expect("the root");
         let buttons = docs.find(root, "button");
         assert_eq!(buttons.len(), 2, "the buttons were not built");

@@ -113,7 +113,7 @@ fn median(mut v: Vec<u64>) -> u64 {
 
 /// Untraced and traced runs, alternating: the medians of (loop, p95) for each arm.
 fn measure(b: &saman::Blocking) -> ((u64, u64), (u64, u64)) {
-    let s = Sup::new();
+    let s = Sup::new(b);
     let paths: Vec<String> = (0..50)
         .map(|i| {
             s.file(b, &format!("src/f{i}.rs"), "x\n")

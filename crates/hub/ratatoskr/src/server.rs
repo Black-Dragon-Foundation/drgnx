@@ -90,7 +90,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         crate::sequencer::install();
     }
     // the executable's path, once, while it still names the file on disk (restart-when-idle, re-exec)
-    if let Err(e) = idle::resolve_exe() {
+    let resolved = crate::clock::blocking(|b| idle::resolve_exe(b).map(|_| ()))
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))
+        .and_then(|r| r);
+    if let Err(e) = resolved {
         annall::err_line(&format!(
             "ratatoskr: cannot resolve its own path ({e}): restart-when-idle is off"
         ));
@@ -106,7 +110,16 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         return Exit::CannotStart;
     }
     let env = Env::process();
-    let socket = paths::socket_path(&env);
+    let socket = {
+        let at = env.clone();
+        match crate::clock::blocking(move |b| paths::socket_path(b, &at)).await {
+            Ok(s) => s,
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr: cannot start: the socket path: {e}"));
+                return Exit::CannotStart;
+            }
+        }
+    };
     let hub_dir = paths::state_dir(&env).join("hub");
     let log_dir = hub_dir.join("log");
     let private = [
@@ -129,11 +142,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
     let true_hub_dir = hub_dir.clone();
-    let hub_dir = match crate::clock::blocking(move |_b| std::fs::canonicalize(true_hub_dir)).await
-    {
-        Ok(Ok(real)) => real,
-        _ => hub_dir,
-    };
+    let hub_dir =
+        match crate::clock::blocking(move |b| eitri::fs::canonicalize(b, true_hub_dir)).await {
+            Ok(Ok(real)) => real,
+            _ => hub_dir,
+        };
     let log_at = log_dir.clone();
     let started = crate::clock::blocking(move |b| log::init(b, &log_at)).await;
     let _log = match started
@@ -156,7 +169,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // canary tasks end with its `stop`, in the stop's thread)
     if let Some(t) = stall {
         let watchdog = crate::stall::start(t, RUNTIME_WORKERS);
-        tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move || {
+        tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move |_b| {
             watchdog.stop()
         });
     }
@@ -281,7 +294,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
-            remove(&socket, &cap_path);
+            sweep(&[], &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -298,8 +311,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             }
             Err(e) => {
                 tracing::error!("cannot start: {e}");
-                remove_all(&agent_paths);
-                remove(&socket, &cap_path);
+                sweep(&agent_paths, &socket, &cap_path).await;
                 return Exit::CannotStart;
             }
         }
@@ -321,8 +333,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Err(e) => {
             tracing::error!("cannot start: {e}");
             drop(listener);
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -335,8 +346,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     if let Err(e) = made {
         tracing::error!("cannot start: {e}");
         drop(listener);
-        remove_all(&agent_paths);
-        remove(&socket, &cap_path);
+        sweep(&agent_paths, &socket, &cap_path).await;
         return Exit::CannotStart;
     }
     // what the user decided in the hub (the settings overrides, the budgets, the plugin approvals): a source store beside
@@ -350,8 +360,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Err(e) => {
             tracing::error!("cannot start: {e}");
             drop(listener);
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -362,8 +371,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Err(e) => {
             tracing::error!("cannot start: {e}");
             drop(listener);
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -371,8 +379,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(w) => w,
         Err(e) => {
             tracing::error!("cannot start: no work.db reader: {e}");
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -383,8 +390,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: no work.db writer: {e}");
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -440,7 +446,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         store.stopper(),
         Some(Box::new(move || now.running())),
         move || queue.queued(),
-        move || store.shutdown(),
+        move |_b| store.shutdown(),
     );
     let (kept_queue, kept_now) = (kept.clone(), kept.clone());
     store_owner(
@@ -449,7 +455,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         kept_store.stopper(),
         Some(Box::new(move || kept_now.running())),
         move || kept_queue.queued(),
-        move || kept_store.shutdown(),
+        move |_b| kept_store.shutdown(),
     );
     let (decisions_queue, decisions_now) = (decisions.clone(), decisions.clone());
     store_owner(
@@ -458,7 +464,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         decisions_store.stopper(),
         Some(Box::new(move || decisions_now.running())),
         move || decisions_queue.queued(),
-        move || decisions_store.shutdown(),
+        move |_b| decisions_store.shutdown(),
     );
     let graph_queue = graph.writer.clone();
     store_owner(
@@ -467,7 +473,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         graph_writer.stopper(),
         None,
         move || graph_queue.queued(),
-        move || graph_writer.shutdown(),
+        move |_b| graph_writer.shutdown(),
     );
     // the forced end drains the same threads: its one list is the tree's
     for (name, stopper) in tree.take_forced() {
@@ -517,7 +523,13 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
     // live from now on (the gateway's port is added once it listens)
-    front.browser_nevers.start(&tree);
+    {
+        let (nevers, t) = (front.browser_nevers.clone(), tree.clone());
+        annall::done(
+            crate::clock::blocking(move |b| nevers.start(b, &t)).await,
+            "server",
+        );
+    }
     annall::done(
         front.dirs.set(crate::graph::StoreDirs {
             home,
@@ -582,7 +594,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                     };
                     // the runners' tasks, their links and the local runner's process end first; then the queue's threads
                     f.core.exec.stop_tasks().await;
-                    match saman::spawn_blocking("tree:queue", move |_b| f.core.exec.shutdown_queue())
+                    match saman::spawn_blocking("tree:queue", move |b| f.core.exec.shutdown_queue(b))
                         .await
                     {
                         Ok(_) => End::Stopped,
@@ -982,9 +994,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         seq.end().await;
     }
     // the lock is still held: these are ours (the sessions' rows stay for the next start)
-    front.mcp.unbind_all();
-    remove_all(&agent_paths);
-    remove(&socket, &cap_path);
+    front.mcp.unbind_all().await;
+    sweep(&agent_paths, &socket, &cap_path).await;
     // nothing more is served: the clients hear the end now, before any wait below that can hang
     front.end_connections().await;
     stage("the connections closed");
@@ -1019,7 +1030,10 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         threads = saman::live_threads().join(", "),
         "stop: the tree ended; the threads still running are named"
     );
-    control.remove_socket();
+    annall::done(
+        crate::clock::blocking(move |b| control.remove_socket(b)).await,
+        "server",
+    );
     if exit == Exit::Restart && args.supervisor == Supervisor::SelfDetached {
         // nothing supervises this hub, so `main` executes the binary again: the lock stays held until the exec
         // closes it (every descriptor is close-on-exec), and the new image takes it
@@ -1202,7 +1216,7 @@ fn store_owner(
     stopper: urdr::Stopper,
     running: Option<RunningNow>,
     queued: impl Fn() -> usize + Send + Sync + 'static,
-    stop: impl FnOnce() + Send + 'static,
+    stop: impl FnOnce(&saman::Blocking) + Send + 'static,
 ) {
     let spec = Spec::new(name, Kind::Store)
         .forced(control::Drain::new(name, stopper).stopper)
@@ -1234,7 +1248,8 @@ async fn hold_store(db: &urdr::Handle) {
             h.read(move |_| {
                 annall::done(held.send(()), "held send");
                 // only SIGUSR1 releases it: a runtime that ends (the sender dropped) leaves it held, as a hung job
-                if released.recv().is_err() {
+                // the store's own thread, which no runtime owns: it takes its token here
+                if saman::entry(|b| saman::recv(b, &released)).is_ok_and(|r| r.is_err()) {
                     loop {
                         std::thread::park();
                     }
@@ -1334,7 +1349,10 @@ async fn open_store(
         .ok_or("HOME is not set to an absolute path: the personal-notes deny-list needs it")?;
     let config = paths::config_dir(env);
     let path = data.join(urdr::graph::WORK_DB);
-    crate::backup_timer::seed(&data.join("backup"));
+    let backup = data.join("backup");
+    crate::clock::blocking(move |b| crate::backup_timer::seed(b, &backup))
+        .await
+        .map_err(|e| e.to_string())?;
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
     let opts = urdr::graph::WriterOpts {
@@ -1345,7 +1363,7 @@ async fn open_store(
     // the open rule reads the store's file: made on a blocking thread
     let at = path.clone();
     let (writer, handle) = crate::clock::blocking(move |b| {
-        urdr::graph::Writer::spawn(&at, opts, norn::schema::open_rule(b, &at))
+        urdr::graph::Writer::spawn(b, &at, opts, norn::schema::open_rule(b, &at))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1361,9 +1379,12 @@ async fn open_store(
         Some(other) => tracing::warn!("work.db is not open for writing: {other:?}"),
         None => {}
     }
-    let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(
-        norn::deny::DenyList::load(&home, &config),
-    )));
+    // the list reads the personal-notes entries: on a blocking thread
+    let at_home = home.clone();
+    let list = crate::clock::blocking(move |b| norn::deny::DenyList::load(b, &at_home, &config))
+        .await
+        .map_err(|e| e.to_string())?;
+    let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(list)));
     let graph = norn::tools::GraphStore {
         writer: handle.clone(),
         pool: urdr::graph::ReadPool::open(&path, 4),
@@ -1594,7 +1615,7 @@ fn bind_agent(
     let dir = paths::make_session_dir(b, env, socket, &a.sid)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let path = dir.join(paths::SESSION_HUB_SOCKET);
-    match std::fs::remove_file(&path) {
+    match eitri::fs::remove_file(b, &path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -1605,7 +1626,7 @@ fn bind_agent(
     }
     let listener = UnixListener::bind(&path)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", path.display())))?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(b, &path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", path.display())))?;
     tracing::info!(sid = a.sid, "agent socket {}", path.display());
     let s = Socket::Agent {
@@ -1615,10 +1636,24 @@ fn bind_agent(
     Ok((dir, listener, s))
 }
 
+/// The start's end by an error: the session dirs and the socket and cap files this hub made, removed in one run of the
+/// files class.
+async fn sweep(dirs: &[PathBuf], socket: &Path, cap: &Path) {
+    let (dirs, socket, cap) = (dirs.to_vec(), socket.to_path_buf(), cap.to_path_buf());
+    annall::done(
+        crate::clock::blocking(move |b| {
+            remove_all(b, &dirs);
+            remove(b, &socket, &cap);
+        })
+        .await,
+        "server",
+    );
+}
+
 /// The session dirs this hub made, with what is in them (under the lock: they are ours).
-fn remove_all(dirs: &[PathBuf]) {
+fn remove_all(b: &saman::Blocking, dirs: &[PathBuf]) {
     for f in dirs {
-        match std::fs::remove_dir_all(f) {
+        match eitri::fs::remove_dir_all(b, f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", f.display());
             }
@@ -1644,7 +1679,7 @@ where
 
 /// Under the lock: the stale socket removed, the cap written, the socket bound and made 0600.
 fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
-    match std::fs::remove_file(socket) {
+    match eitri::fs::remove_file(b, socket) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -1658,7 +1693,7 @@ fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(U
         .map_err(|e| villa::Error::invalid(format!("cannot write {}: {e}", cap_path.display())))?;
     let listener = UnixListener::bind(socket)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(b, socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", socket.display())))?;
     Ok((listener, cap))
 }
@@ -1668,7 +1703,7 @@ fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Resu
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
     let written = (|| {
         let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text)?;
@@ -1676,14 +1711,14 @@ fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Resu
         eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {
-        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
     }
     written
 }
 
-fn remove(socket: &Path, cap: &Path) {
+fn remove(b: &saman::Blocking, socket: &Path, cap: &Path) {
     for f in [socket, cap] {
-        match std::fs::remove_file(f) {
+        match eitri::fs::remove_file(b, f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", f.display());
             }
@@ -1765,7 +1800,7 @@ mod tests {
             );
         } else {
             assert!(
-                std::fs::read_link(format!("/proc/{pid}/exe")).is_err(),
+                eitri::fs::read_link(b, format!("/proc/{pid}/exe")).is_err(),
                 "another process reads the hub's /proc/PID/exe"
             );
         }
@@ -1844,8 +1879,8 @@ mod tests {
             let done = Arc::new(AtomicBool::new(false));
             let d = done.clone();
             let tree = Tree::strict("test", Mode::InOrder);
-            tree.blocking(Spec::new("a test thread", Kind::Store), move || {
-                annall::done(released.recv(), "server");
+            tree.blocking(Spec::new("a test thread", Kind::Store), move |b| {
+                annall::done(saman::recv(b, &released), "server");
                 d.store(true, Ordering::SeqCst);
             });
             let abandon = saman::Cancel::new();

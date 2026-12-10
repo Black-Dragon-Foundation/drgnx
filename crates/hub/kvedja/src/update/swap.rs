@@ -56,23 +56,23 @@ impl Layout {
     }
 
     /// The version folder the link LINK names (none: no link, or not a link into `versions/`).
-    fn target_of(&self, link: &Path) -> Option<String> {
-        let to = std::fs::read_link(link).ok()?;
+    fn target_of(&self, b: &saman::Blocking, link: &Path) -> Option<String> {
+        let to = eitri::fs::read_link(b, link).ok()?;
         to.file_name().map(|n| n.to_string_lossy().into_owned())
     }
 
-    pub fn current_id(&self) -> Option<String> {
-        self.target_of(&self.current())
+    pub fn current_id(&self, b: &saman::Blocking) -> Option<String> {
+        self.target_of(b, &self.current())
     }
 
-    pub fn previous_id(&self) -> Option<String> {
-        self.target_of(&self.previous())
+    pub fn previous_id(&self, b: &saman::Blocking) -> Option<String> {
+        self.target_of(b, &self.previous())
     }
 }
 
 /// The link NAME in the folder DIR made to hold TARGET, renamed over an old one.
 fn set_link(b: &saman::Blocking, dir: &Path, name: &str, target: &str) -> villa::Result<()> {
-    std::fs::create_dir_all(dir)
+    eitri::fs::create_dir_all(b, dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     let pinned = eitri::open_path(b, dir, eitri::Kind::Dir)?;
     eitri::symlink_beneath(
@@ -95,7 +95,7 @@ pub fn swap(b: &saman::Blocking, layout: &Layout, id: &str) -> villa::Result<()>
     }
     // previous first: a crash in between leaves `current` and `previous` the same, never a `current` that has no
     // `previous` to go back to
-    if let Some(old) = layout.current_id()
+    if let Some(old) = layout.current_id(b)
         && old != id
     {
         set_link(b, &layout.root, "previous", &format!("versions/{old}"))?;
@@ -111,7 +111,7 @@ pub fn swap(b: &saman::Blocking, layout: &Layout, id: &str) -> villa::Result<()>
 
 /// `previous` made current again, and the version that was current now `previous` (so another `--back` returns).
 pub fn swap_back(b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
-    let Some(back) = layout.previous_id() else {
+    let Some(back) = layout.previous_id(b) else {
         return Err(villa::Error::invalid("there is no previous version"));
     };
     swap(b, layout, &back)

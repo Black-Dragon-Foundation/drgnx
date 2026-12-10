@@ -51,7 +51,7 @@ pub fn prepare(b: &saman::Blocking, dir: &Path, size: usize, events: u64) -> vil
         seq += 1;
         idx.entry(DOC).or_default().note_event();
     }
-    let (mtime_ns, len) = file_stamp(&file)?;
+    let (mtime_ns, len) = file_stamp(b, &file)?;
     idx.entry(DOC).or_default().push(
         seg.next_offset(),
         Checkpoint::File {
@@ -65,7 +65,7 @@ pub fn prepare(b: &saman::Blocking, dir: &Path, size: usize, events: u64) -> vil
         seq += 1;
         idx.entry(DOC).or_default().note_event();
     }
-    seg.sync()?;
+    seg.sync(b)?;
     Ok(Scene { seg, idx, file })
 }
 

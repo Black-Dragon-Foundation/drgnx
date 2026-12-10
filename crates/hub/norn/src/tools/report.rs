@@ -186,12 +186,12 @@ fn normal(path: &Path) -> PathBuf {
 }
 
 /// `file-truename` with no file handler: links resolved as far as the path exists, the rest kept as written.
-fn truename(path: &Path) -> PathBuf {
+fn truename(b: &saman::Blocking, path: &Path) -> PathBuf {
     let path = normal(path);
     let mut existing = path.clone();
     let mut rest: Vec<OsString> = Vec::new();
     loop {
-        if let Ok(mut real) = std::fs::canonicalize(&existing) {
+        if let Ok(mut real) = eitri::fs::canonicalize(b, &existing) {
             real.extend(rest.iter().rev());
             return real;
         }
@@ -206,16 +206,16 @@ fn truename(path: &Path) -> PathBuf {
 }
 
 /// `$HOME` as a truename, when set.
-fn home_dir() -> Option<PathBuf> {
+fn home_dir(b: &saman::Blocking) -> Option<PathBuf> {
     std::env::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
-        .map(|h| truename(Path::new(&h)))
+        .map(|h| truename(b, Path::new(&h)))
 }
 
 /// PATH made absolute against BASE (`expand-file-name`, `~` included).
-fn expand(path: &str, base: &Path) -> PathBuf {
+fn expand(b: &saman::Blocking, path: &str, base: &Path) -> PathBuf {
     let p = match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => home_dir()
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => home_dir(b)
             .unwrap_or_else(|| PathBuf::from("/"))
             .join(rest.trim_start_matches('/')),
         _ => PathBuf::from(path),
@@ -234,7 +234,7 @@ fn is_control(c: char) -> bool {
 
 /// PATH, relative to BASE, as a local truename (`drgnx-coord-mcp--local`).  Refused: a blank name, a control
 /// character, a remote (TRAMP) name — refused before anything looks at it, so nothing connects — and a `..`.
-fn local(path: &str, base: &Path) -> Result<PathBuf, String> {
+fn local(b: &saman::Blocking, path: &str, base: &Path) -> Result<PathBuf, String> {
     if path.chars().all(char::is_whitespace) || path.chars().any(is_control) {
         return Err(format!("Not a path: {}", lisp_quote(path)));
     }
@@ -251,7 +251,7 @@ fn local(path: &str, base: &Path) -> Result<PathBuf, String> {
             "{path} has a `..': name it from the folder you work in"
         ));
     }
-    Ok(truename(&expand(path, base)))
+    Ok(truename(b, &expand(b, path, base)))
 }
 
 /// PATH as a directory name (`file-name-as-directory`).
@@ -284,8 +284,8 @@ fn relative(file: &Path, root: &Path) -> String {
 }
 
 /// Whether ROOT is too wide to report about: a file system root, the home folder or one above it.
-fn too_wide(root: &Path) -> bool {
-    root == Path::new("/") || home_dir().is_some_and(|home| under(&home, root))
+fn too_wide(b: &saman::Blocking, root: &Path) -> bool {
+    root == Path::new("/") || home_dir(b).is_some_and(|home| under(&home, root))
 }
 
 /// How long a git command may take before it is given up (`drgnx-coord-mcp--git-timeout`).
@@ -355,13 +355,41 @@ async fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 /// The git worktree DIR is in (its truename), or `None` — `None` too for the home folder itself: a repository of
 /// dotfiles holds no project (`drgnx-coord-mcp--worktree`).
-fn worktree_of(facts: &Facts) -> Option<PathBuf> {
-    let top = truename(Path::new(facts.top.as_deref()?));
-    if home_dir().as_ref() == Some(&top) {
-        None
-    } else {
-        Some(top)
-    }
+async fn worktree_of(facts: &Facts) -> Option<PathBuf> {
+    let top = PathBuf::from(facts.top.as_deref()?);
+    on_fs(move |b| {
+        let top = truename(b, &top);
+        if home_dir(b).as_ref() == Some(&top) {
+            None
+        } else {
+            Some(top)
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// F on a blocking class: these answers read the disk, and they run on a runtime worker.
+async fn on_fs<T: Send + 'static>(
+    f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+) -> Result<T, String> {
+    saman::blocking::FS
+        .run("norn-report", f)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// [`local`] on a blocking class.
+async fn local_on(path: &str, base: &Path) -> Result<PathBuf, String> {
+    let (path, base) = (path.to_owned(), base.to_path_buf());
+    on_fs(move |b| local(b, &path, &base)).await?
+}
+
+/// [`too_wide`] on a blocking class; a root it cannot judge is too wide.
+async fn too_wide_on(root: &Path) -> bool {
+    let root = root.to_path_buf();
+    on_fs(move |b| too_wide(b, &root)).await.unwrap_or(true)
 }
 
 /// [`git`] as the [`GitRun`] the facts are read through.
@@ -375,10 +403,11 @@ pub fn real_git() -> GitRun {
 }
 
 /// The folder the agent started in, as a truename (the Lisp server's `default-directory`).
-fn start_dir(who: &Identity) -> Result<PathBuf, String> {
-    who.home().map(truename).ok_or_else(|| {
+async fn start_dir(who: &Identity) -> Result<PathBuf, String> {
+    let home = who.home().map(|h| h.to_path_buf()).ok_or_else(|| {
         "No folder is known for you: the bridge that reached this server named none".to_string()
-    })
+    })?;
+    on_fs(move |b| truename(b, &home)).await
 }
 
 /// The folder the agent may report about (`drgnx-coord-mcp--home`): the git worktree of the folder it started in,
@@ -390,9 +419,9 @@ async fn home(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf), Strin
 
 /// [`home`] with the git facts of the start folder it read.
 async fn home_facts(coord: &Coord, who: &Identity) -> Result<(PathBuf, PathBuf, Facts), String> {
-    let start = start_dir(who)?;
+    let start = start_dir(who).await?;
     let facts = coord.git().get(&start).await;
-    let home = worktree_of(&facts).unwrap_or_else(|| start.clone());
+    let home = worktree_of(&facts).await.unwrap_or_else(|| start.clone());
     Ok((start, home, facts))
 }
 
@@ -541,7 +570,7 @@ async fn hello_register(
     let (start, home, start_facts) = home_facts(coord, who).await?;
     // not given: the one an earlier hello registered (when still valid), else where the agent started
     let cwd = match args.cwd.as_deref() {
-        Some(given) => local(given, &start)?,
+        Some(given) => local_on(given, &start).await?,
         None => {
             where_registered(coord, me, start.clone(), home.clone())
                 .await
@@ -566,7 +595,7 @@ async fn hello_register(
     } else {
         coord.git().get(&cwd).await
     };
-    let worktree = worktree_of(&facts).as_deref().map(path_text);
+    let worktree = worktree_of(&facts).await.as_deref().map(path_text);
     let old = agent_row(coord, me).await.map_err(err)?;
     let fresh = match &old {
         None => true,
@@ -764,7 +793,7 @@ async fn report_edit(
         Strings::List(v) => v,
         Strings::Text(s) => split_trimmed(&s, if s.contains('\n') { '\n' } else { ',' }),
     };
-    if too_wide(&root) {
+    if too_wide_on(&root).await {
         return Err(format!(
             "The folder you work in is {} — your home folder or above it, too wide to report about: start drgnx's MCP server in the project folder (the agent's working directory there)",
             root.display()
@@ -778,7 +807,7 @@ async fn report_edit(
     }
     let mut paths = Vec::with_capacity(given.len());
     for p in &given {
-        let file = local(p, &cwd)?;
+        let file = local_on(p, &cwd).await?;
         if !under(&file, &root) {
             return Err(format!(
                 "{p} is outside {}, the folder you work in",
@@ -1115,33 +1144,40 @@ mod tests {
 
     #[test]
     fn paths_are_local_and_relative() {
-        let base = Path::new("/nonexistent-norn/repo");
-        assert_eq!(
-            local("src/./a.rs", base).unwrap(),
-            PathBuf::from("/nonexistent-norn/repo/src/a.rs")
-        );
-        assert_eq!(
-            local("/ssh:x:/y", base).unwrap_err(),
-            "/ssh:x:/y is not a local path"
-        );
-        assert_eq!(
-            local("/sudo::/etc", base).unwrap_err(),
-            "/sudo::/etc is not a local path"
-        );
-        assert!(local("a/../b", base).unwrap_err().contains("has a `..'"));
-        assert!(local("a\\..\\b", base).unwrap_err().contains("has a `..'"));
-        assert_eq!(local("  ", base).unwrap_err(), "Not a path: \"  \"");
-        assert!(
-            local("a\u{202e}b", base)
-                .unwrap_err()
-                .starts_with("Not a path")
-        );
-        let root = Path::new("/nonexistent-norn/repo");
-        assert_eq!(relative(&root.join("x/y.rs"), root), "x/y.rs");
-        assert_eq!(relative(root, root), ".");
-        assert!(under(&root.join("x"), root) && under(root, root));
-        assert!(!under(Path::new("/nonexistent-norn/repo2"), root));
-        assert!(too_wide(Path::new("/")));
+        saman::entry(|b| {
+            let base = Path::new("/nonexistent-norn/repo");
+            assert_eq!(
+                local(b, "src/./a.rs", base).unwrap(),
+                PathBuf::from("/nonexistent-norn/repo/src/a.rs")
+            );
+            assert_eq!(
+                local(b, "/ssh:x:/y", base).unwrap_err(),
+                "/ssh:x:/y is not a local path"
+            );
+            assert_eq!(
+                local(b, "/sudo::/etc", base).unwrap_err(),
+                "/sudo::/etc is not a local path"
+            );
+            assert!(local(b, "a/../b", base).unwrap_err().contains("has a `..'"));
+            assert!(
+                local(b, "a\\..\\b", base)
+                    .unwrap_err()
+                    .contains("has a `..'")
+            );
+            assert_eq!(local(b, "  ", base).unwrap_err(), "Not a path: \"  \"");
+            assert!(
+                local(b, "a\u{202e}b", base)
+                    .unwrap_err()
+                    .starts_with("Not a path")
+            );
+            let root = Path::new("/nonexistent-norn/repo");
+            assert_eq!(relative(&root.join("x/y.rs"), root), "x/y.rs");
+            assert_eq!(relative(root, root), ".");
+            assert!(under(&root.join("x"), root) && under(root, root));
+            assert!(!under(Path::new("/nonexistent-norn/repo2"), root));
+            assert!(too_wide(b, Path::new("/")));
+        })
+        .unwrap();
     }
 
     #[test]

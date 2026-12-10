@@ -105,7 +105,7 @@ fn two_hubs_sharing_the_lock_directory_never_share_a_block() {
         drop(a);
         assert_eq!(two.claim(b2).unwrap().ports()[0], 46400);
         // the directory is shared and sticky, each lock file open to every account
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let mode = |p: &Path| eitri::fs::metadata(b2, p).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode(&locks(&t)), 0o1777);
         assert_eq!(mode(&locks(&t).join("block-46400")), 0o666);
     })
@@ -147,8 +147,8 @@ fn a_lock_directory_others_could_empty_is_refused() {
         // not sticky: another account could delete a held lock file and lock a new one of the same name
         let t = tempfile::tempdir().unwrap();
         let d = locks(&t);
-        std::fs::create_dir(&d).unwrap();
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o777)).unwrap();
+        eitri::fs::create_dir(b, &d).unwrap();
+        eitri::fs::set_permissions(b, &d, std::fs::Permissions::from_mode(0o777)).unwrap();
         let e = Blocks::with(46500..46508, 8, |_| true, &d)
             .claim(b)
             .unwrap_err();

@@ -1043,8 +1043,8 @@ pub struct SysfsGpu {
 
 impl SysfsGpu {
     /// The first card under SYS (`/sys`) that has the files, none when there is no such card.
-    pub fn find(sys: &Path) -> Option<SysfsGpu> {
-        let mut cards: Vec<PathBuf> = std::fs::read_dir(sys.join("class/drm"))
+    pub fn find(b: &saman::Blocking, sys: &Path) -> Option<SysfsGpu> {
+        let mut cards: Vec<PathBuf> = eitri::fs::read_dir(b, sys.join("class/drm"))
             .ok()?
             .flatten()
             .filter(|e| {
@@ -1060,7 +1060,7 @@ impl SysfsGpu {
             busy.exists().then(|| SysfsGpu {
                 vram: c.join("device/mem_info_vram_used"),
                 vram_total: c.join("device/mem_info_vram_total"),
-                hwmon: std::fs::read_dir(c.join("device/hwmon"))
+                hwmon: eitri::fs::read_dir(b, c.join("device/hwmon"))
                     .ok()
                     .and_then(|rd| rd.flatten().map(|e| e.path()).min()),
                 busy,
@@ -1133,7 +1133,7 @@ pub fn spawn(
         loop {
             let now = now_ms();
             let wait = engine.next_due_ms().saturating_sub(now).clamp(1, 1000);
-            let cmd = match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
+            let cmd = match saman::recv_timeout(b, &rx, std::time::Duration::from_millis(wait)) {
                 Ok(c) => Some(c),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => Some(Cmd::Stop),
@@ -1229,7 +1229,7 @@ mod tests {
 
         fn put(&self, b: &saman::Blocking, rel: &str, text: &str) {
             let p = self.path(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             // a file the engine holds open is rewritten where it is, as a kernel file is
             if p.exists() {
                 eitri::write_in_place(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
@@ -1707,7 +1707,7 @@ mod tests {
     fn an_amdgpu_card_reads_from_sysfs() {
         saman::entry(|b| {
             let t = Tree::new(b);
-            assert!(SysfsGpu::find(&t.path("sys")).is_none());
+            assert!(SysfsGpu::find(b, &t.path("sys")).is_none());
             t.put(b, "sys/class/drm/card0-DP-1/status", "connected\n");
             t.put(b, "sys/class/drm/card1/device/gpu_busy_percent", "37\n");
             t.put(
@@ -1715,7 +1715,7 @@ mod tests {
                 "sys/class/drm/card1/device/mem_info_vram_used",
                 &format!("{}\n", 2048 * MIB),
             );
-            let mut g = SysfsGpu::find(&t.path("sys")).unwrap();
+            let mut g = SysfsGpu::find(b, &t.path("sys")).unwrap();
             assert_eq!(
                 g.read(b),
                 Some(GpuReading {
@@ -1740,7 +1740,7 @@ mod tests {
                 "180250000\n",
             );
             // the card's hwmon folder is found when the card is
-            let mut g = SysfsGpu::find(&t.path("sys")).unwrap();
+            let mut g = SysfsGpu::find(b, &t.path("sys")).unwrap();
             assert_eq!(
                 g.read(b),
                 Some(GpuReading {
@@ -1781,7 +1781,7 @@ mod tests {
             .unwrap();
             let wait = std::time::Duration::from_secs(20);
             let first = loop {
-                match rx.recv_timeout(wait).expect("a telemetry frame") {
+                match saman::recv_timeout(b, &rx, wait).expect("a telemetry frame") {
                     Frame::Telemetry { id, samples, .. } if !samples.is_empty() => {
                         break (id, samples);
                     }
@@ -1804,7 +1804,7 @@ mod tests {
             .unwrap();
             let ranged = loop {
                 if let Frame::TelemetryRanged { id, ranged } =
-                    rx.recv_timeout(wait).expect("a range answer")
+                    saman::recv_timeout(b, &rx, wait).expect("a range answer")
                 {
                     break (id, ranged);
                 }

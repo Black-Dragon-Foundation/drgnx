@@ -1,7 +1,7 @@
 use super::*;
 
 fn defs(b: &saman::Blocking, path: &str, text: &str) -> Option<Defs> {
-    super::defs(b, &crate::parse_worker::test_set(), path, text)
+    super::defs(b, &crate::parse_worker::test_set(b), path, text)
 }
 
 const RUST: &str = "use std::fmt;\n\

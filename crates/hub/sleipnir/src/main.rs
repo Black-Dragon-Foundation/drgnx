@@ -78,7 +78,7 @@ fn run(b: &saman::Blocking, args: Vec<String>) -> ExitCode {
         #[cfg(feature = "sync")]
         ["git-receive", "--root", root, repo] => sync::git_receive(b, root, repo),
         #[cfg(feature = "sync")]
-        ["credential-helper", sock, op] => sync::credential_helper(sock, op),
+        ["credential-helper", sock, op] => sync::credential_helper(b, sock, op),
         #[cfg(all(feature = "sync", feature = "test-hooks"))]
         [
             "sync-bundle",
@@ -319,7 +319,7 @@ fn job_setup_failed(b: &saman::Blocking, dir: &std::path::Path, why: &str) -> Ex
     use sleipnir::linux::{jobexec::JobExec, result::ResultJson};
     use std::io::Write;
     annall::eline!("sleipnir job-exec: {}: {why}", dir.display());
-    let Ok(spec) = JobExec::read(dir) else {
+    let Ok(spec) = JobExec::read(b, dir) else {
         return ExitCode::from(2);
     };
     if let Err(e) = eitri::open_append(b, std::path::Path::new(&spec.log), Some(0o644))
@@ -362,7 +362,7 @@ fn job_setup_failed(dir: &std::path::Path, why: &str) -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn job_exec(b: &saman::Blocking, dir: &std::path::Path) -> ExitCode {
-    match sleipnir::linux::jobexec::JobExec::read(dir) {
+    match sleipnir::linux::jobexec::JobExec::read(b, dir) {
         Ok(spec) => {
             sleipnir::linux::jobexec::run(b, dir, &spec);
             ExitCode::SUCCESS
@@ -459,8 +459,8 @@ mod sync {
         }
     }
 
-    pub fn credential_helper(sock: &str, op: &str) -> ExitCode {
-        match cred::helper(Path::new(sock), op) {
+    pub fn credential_helper(b: &saman::Blocking, sock: &str, op: &str) -> ExitCode {
+        match cred::helper(b, Path::new(sock), op) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 annall::eline!("sleipnir credential-helper: {e}");

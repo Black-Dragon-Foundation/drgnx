@@ -209,16 +209,15 @@ mod macos {
         saman::entry(|b| {
             use ratatoskr::runners::returned::write;
             use std::os::fd::{AsFd, OwnedFd};
-            use std::os::unix::fs::symlink;
             let d = tempfile::tempdir().unwrap();
-            let job: OwnedFd = std::fs::File::open(d.path()).unwrap().into();
+            let job: OwnedFd = eitri::fs::open(b, d.path()).unwrap().into();
             let outside = tempfile::tempdir().unwrap();
             let sentinel = outside.path().join("sentinel");
             eitri::fs::write(b, &sentinel, "keep").unwrap();
-            symlink(outside.path(), d.path().join("reports")).unwrap();
-            symlink(&sentinel, d.path().join("out.txt")).unwrap();
-            std::fs::create_dir(d.path().join("real")).unwrap();
-            symlink(outside.path(), d.path().join("real/inner")).unwrap();
+            eitri::fs::symlink(b, outside.path(), d.path().join("reports")).unwrap();
+            eitri::fs::symlink(b, &sentinel, d.path().join("out.txt")).unwrap();
+            eitri::fs::create_dir(b, d.path().join("real")).unwrap();
+            eitri::fs::symlink(b, outside.path(), d.path().join("real/inner")).unwrap();
 
             for rel in [
                 "reports/junit.xml",
@@ -229,7 +228,7 @@ mod macos {
                 let r = write(b, job.as_fd(), rel.as_bytes(), b"x");
                 assert!(r.is_err(), "{rel}: {r:?}");
             }
-            let mut behind: Vec<_> = std::fs::read_dir(outside.path())
+            let mut behind: Vec<_> = eitri::fs::read_dir(b, outside.path())
                 .unwrap()
                 .map(|e| e.unwrap().file_name())
                 .collect();
@@ -242,7 +241,7 @@ mod macos {
                 PathBuf::from("out.txt")
             );
             assert!(
-                std::fs::symlink_metadata(d.path().join("out.txt"))
+                eitri::fs::symlink_metadata(b, d.path().join("out.txt"))
                     .unwrap()
                     .is_file()
             );
@@ -251,7 +250,10 @@ mod macos {
                 write(b, job.as_fd(), b"a/b/c.txt", b"c").unwrap(),
                 PathBuf::from("a/b/c.txt")
             );
-            assert_eq!(std::fs::read(d.path().join("a/b/c.txt")).unwrap(), b"c");
+            assert_eq!(
+                eitri::fs::read(b, d.path().join("a/b/c.txt")).unwrap(),
+                b"c"
+            );
         })
         .unwrap();
     }
@@ -275,12 +277,15 @@ mod macos {
                 Some("runs here: needs key `TOKEN`, which no runner may get")
             );
             let dir = tempfile::tempdir().unwrap();
-            let (q, _events) = Queue::for_test(QueueCfg {
-                hub_id: "hub".into(),
-                exec_root: dir.path().join("exec"),
-                local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
-                store: dir.path().join("runtime.db"),
-            });
+            let (q, _events) = Queue::for_test(
+                b,
+                QueueCfg {
+                    hub_id: "hub".into(),
+                    exec_root: dir.path().join("exec"),
+                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                    store: dir.path().join("runtime.db"),
+                },
+            );
             q.submit_on_owner(
                 Submit {
                     id: "xagent".into(),
@@ -428,7 +433,7 @@ mod macos {
     /// The fake Mac's tools, in BIN: `uname` (arm64, Darwin), `sysctl` (Rosetta's flag: TRANSLATED), `shasum` (GNU's
     /// `sha256sum` under macOS's name) and `tmutil`, which writes what it was asked into LOG.
     fn mac_tools(b: &saman::Blocking, bin: &Path, translated: &str, log: &Path) {
-        std::fs::create_dir_all(bin).unwrap();
+        eitri::fs::create_dir_all(b, bin).unwrap();
         let tools = [
             (
                 "uname",
@@ -459,21 +464,24 @@ mod macos {
                 let dir = tempfile::tempdir().unwrap();
                 let bin = dir.path().join("bin");
                 let home = dir.path().join("home");
-                std::fs::create_dir_all(&home).unwrap();
+                eitri::fs::create_dir_all_async(&home).await.unwrap();
                 let tm = dir.path().join("tmutil.log");
                 mac_tools(b, &bin, "0", &tm);
                 let bundle = dir.path().join("bundles/aarch64-apple-darwin");
-                std::fs::create_dir_all(&bundle).unwrap();
+                eitri::fs::create_dir_all_async(&bundle).await.unwrap();
                 let fake = b"#!/bin/sh\nexit 3\n";
                 eitri::fs::write_async(bundle.join("sleipnir"), fake)
                     .await
                     .unwrap();
-                let (queue, _events) = Queue::for_test(QueueCfg {
-                    hub_id: "hub".into(),
-                    exec_root: dir.path().join("exec"),
-                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
-                    store: dir.path().join("runtime.db"),
-                });
+                let (queue, _events) = Queue::for_test(
+                    b,
+                    QueueCfg {
+                        hub_id: "hub".into(),
+                        exec_root: dir.path().join("exec"),
+                        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                        store: dir.path().join("runtime.db"),
+                    },
+                );
                 let store = Arc::new(MemStore::default());
                 let reg = Registry::new(Cfg {
                     transport: Arc::new(MacHost {
@@ -500,14 +508,20 @@ mod macos {
                 };
                 assert!(!why.contains("runs Darwin"), "{why}");
                 let root = home.join(".drgnx-runner.noindex");
-                let copied: Vec<_> = std::fs::read_dir(root.join("bin"))
+                let copied: Vec<_> = eitri::fs::read_dir_async(root.join("bin"))
+                    .await
                     .unwrap()
                     .map(|e| e.unwrap().path().join("sleipnir"))
                     .collect();
                 assert_eq!(copied.len(), 1, "{copied:?}");
-                assert_eq!(std::fs::read(&copied[0]).unwrap(), fake);
+                assert_eq!(eitri::fs::read_async(&copied[0]).await.unwrap(), fake);
                 use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+                let mode = eitri::fs::metadata_async(&root)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
                 assert_eq!(mode, 0o700);
                 let tm = eitri::fs::read_to_string_async(&tm).await.unwrap();
                 assert_eq!(tm.trim(), format!("addexclusion {}", root.display()));
@@ -528,10 +542,10 @@ mod macos {
             let dir = tempfile::tempdir().unwrap();
             let bin = dir.path().join("bin");
             let home = dir.path().join("home");
-            std::fs::create_dir_all(&home).unwrap();
+            eitri::fs::create_dir_all_async(&home).await.unwrap();
             mac_tools(b, &bin, "0", &dir.path().join("tm.log"));
             let bundle = dir.path().join("bundles/aarch64-apple-darwin");
-            std::fs::create_dir_all(&bundle).unwrap();
+            eitri::fs::create_dir_all_async(&bundle).await.unwrap();
             let log = dir.path().join("sleipnir.log");
             eitri::fs::write_async(
             bundle.join("sleipnir"),
@@ -541,7 +555,7 @@ mod macos {
             ),
         ).await
         .unwrap();
-            let (queue, _events) = Queue::for_test(QueueCfg {
+            let (queue, _events) = Queue::for_test(b, QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
@@ -587,7 +601,7 @@ mod macos {
                     let dir = tempfile::tempdir().unwrap();
                     let bin = dir.path().join("bin");
                     let home = dir.path().join("home");
-                    std::fs::create_dir_all(&home).unwrap();
+                    eitri::fs::create_dir_all_async(&home).await.unwrap();
                     mac_tools(b, &bin, translated, &dir.path().join("tm.log"));
                     eitri::fs::write_async(
                         bin.join("uname"),
@@ -595,12 +609,15 @@ mod macos {
                     )
                     .await
                     .unwrap();
-                    let (queue, _events) = Queue::for_test(QueueCfg {
-                        hub_id: "hub".into(),
-                        exec_root: dir.path().join("exec"),
-                        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
-                        store: dir.path().join("runtime.db"),
-                    });
+                    let (queue, _events) = Queue::for_test(
+                        b,
+                        QueueCfg {
+                            hub_id: "hub".into(),
+                            exec_root: dir.path().join("exec"),
+                            local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                            store: dir.path().join("runtime.db"),
+                        },
+                    );
                     let reg = Registry::new(Cfg {
                         transport: Arc::new(MacHost { bin, home }),
                         store: Arc::new(MemStore::default()),
@@ -639,7 +656,7 @@ mod macos {
             saman::block_on_current(async move {
                 let dir = tempfile::tempdir().unwrap();
                 let bin = dir.path().join("bin");
-                std::fs::create_dir_all(&bin).unwrap();
+                eitri::fs::create_dir_all_async(&bin).await.unwrap();
                 let uname = bin.join("uname");
                 hlaup::write(
                     b,
@@ -647,12 +664,15 @@ mod macos {
                     "#!/bin/sh\ncase \"$1\" in -m) echo amd64 ;; -s) echo FreeBSD ;; esac\n",
                 )
                 .unwrap();
-                let (queue, _events) = Queue::for_test(QueueCfg {
-                    hub_id: "hub".into(),
-                    exec_root: dir.path().join("exec"),
-                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
-                    store: dir.path().join("runtime.db"),
-                });
+                let (queue, _events) = Queue::for_test(
+                    b,
+                    QueueCfg {
+                        hub_id: "hub".into(),
+                        exec_root: dir.path().join("exec"),
+                        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                        store: dir.path().join("runtime.db"),
+                    },
+                );
                 let store = Arc::new(MemStore::default());
                 let reg = Registry::new(Cfg {
                     transport: Arc::new(MacHost {
@@ -699,7 +719,7 @@ mod macos {
                     .expect("DRGNX_TEST_SSHD_HOST: the lane sets it");
                 let dir = tempfile::tempdir().unwrap();
                 let run = dir.path().join("run");
-                std::fs::create_dir_all(&run).unwrap();
+                eitri::fs::create_dir_all_async(&run).await.unwrap();
                 let cfg = RunnerCfg {
                     name: "localsshd".into(),
                     host: host.clone(),

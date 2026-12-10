@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,16 +28,17 @@ const CHILD_DEADLINE: Duration = Duration::from_secs(120);
 struct MemKv(Mutex<HashMap<String, Vec<u8>>>);
 
 impl Kv for MemKv {
-    fn get(&self, key: &str) -> Option<Vec<u8>> {
-        saman::lock(&self.0).get(key).cloned()
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Option<Vec<u8>>> {
+        let v = saman::lock(&self.0).get(key).cloned();
+        Box::pin(async move { v })
     }
-    fn put(&self, key: &str, value: &[u8]) -> Result<(), String> {
+    fn put<'a>(&'a self, key: &'a str, value: &'a [u8]) -> BoxFuture<'a, Result<(), String>> {
         saman::lock(&self.0).insert(key.into(), value.to_vec());
-        Ok(())
+        Box::pin(async { Ok(()) })
     }
-    fn delete(&self, key: &str) -> Result<(), String> {
+    fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), String>> {
         saman::lock(&self.0).remove(key);
-        Ok(())
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -178,9 +178,9 @@ fn renamed(b: &saman::Blocking, name: &str, new: &str, root: &Path) -> Installed
             &format!("\"name\": \"{new}\""),
         );
     let dir = root.join(new);
-    fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     eitri::replace_file(b, &dir.join("plugin.json"), manifest.as_bytes()).unwrap();
-    fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
+    eitri::fs::copy(b, from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
     find(b, root, new)
 }
 
@@ -221,7 +221,7 @@ fn text_plugin(
     );
     let wasm = wat::parse_str(&text).unwrap();
     let dir = root.join(name);
-    fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     let manifest = json!({"name": name, "version": "0.1.0", "abilities": [
         {"name": "echo", "description": "Answers {}.", "input_schema": {"type": "object"}}]});
     eitri::replace_file(b, &dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();
@@ -658,7 +658,8 @@ fn a_hash_mismatch_never_instantiates() {
             Err(HostError::NotApproved(_))
         ));
         // the code swapped on disk after the scan, approved hash in hand
-        fs::copy(
+        eitri::fs::copy(
+            b,
             fixture(b, "trap-hook").join("plugin.wasm"),
             i.dir.join("plugin.wasm"),
         )
@@ -950,7 +951,7 @@ fn fault_plugin(b: &saman::Blocking, root: &Path) -> Installed {
   (instance $ability (export "call" (func $call)))
   (export "drgnx:agent-tools/ability@0.1.0" (instance $ability)))"#;
     let dir = root.join("fault");
-    fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     let manifest = json!({"name": "fault", "version": "0.1.0", "abilities": [
         {"name": "echo", "description": "Faults.", "input_schema": {"type": "object"}}]});
     eitri::replace_file(&dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();

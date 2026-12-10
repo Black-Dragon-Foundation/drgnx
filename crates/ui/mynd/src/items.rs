@@ -17,7 +17,7 @@ use stafr::{Fonts, LineCache, Role as TextRole};
 use crate::block::{BlockId, Kind, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::{Layout, LpRect, Placed};
+use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
 /// One placing walk: it fills the layout's places and gives the items.
@@ -47,6 +47,13 @@ pub(crate) struct Emit<'a> {
 /// A floating layer's block, its items and its origin in the window (device px).
 pub(crate) type Float = (BlockId, Vec<Prim>, (i32, i32));
 
+/// A rectangle R (device px) and the CLIP it is drawn inside.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub r: Rect,
+    pub clip: Rect,
+}
+
 impl Emit<'_> {
     /// Item P into the layer the walk is in, in that layer's coordinates.
     fn push(&mut self, p: Prim) {
@@ -58,7 +65,14 @@ impl Emit<'_> {
     }
     /// Place B at (X, Y) (logical px) and its children under it; CLIP is what an item of it may show in (device px).
     /// A `place`d block is at its position in its stack.
-    pub fn place(&mut self, b: BlockId, x: f32, y: f32, clip: Rect) -> villa::Result<()> {
+    pub fn place(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        x: f32,
+        y: f32,
+        clip: Rect,
+    ) -> villa::Result<()> {
         let (x, y) = match self.lay.places.get(&b) {
             Some((dx, dy)) => (x + dx, y + dy),
             None => (x, y),
@@ -71,7 +85,7 @@ impl Emit<'_> {
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
-            Placed {
+            LayoutPlaced {
                 rect,
                 baseline: baseline.map(|v| Lp(y + v)),
             },
@@ -94,7 +108,7 @@ impl Emit<'_> {
             _ => {}
         }
         if !px.intersect(&clip).is_empty() {
-            self.items(b, px, clip, content.as_deref().unwrap_or(""))?;
+            self.items(b2, b, px, clip, content.as_deref().unwrap_or(""))?;
         }
         let inner = match kind {
             Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),
@@ -119,9 +133,9 @@ impl Emit<'_> {
                     let side = LpRect::new(Lp(x + dx), Lp(y + dy), Lp(size.0), Lp(size.1));
                     let by = if i == 0 { s.0.0 } else { s.1.0 };
                     let side_clip = side.to_px(self.scale).intersect(&inner);
-                    self.place(k, x + dx, y + dy - by, side_clip)?;
+                    self.place(b2, k, x + dx, y + dy - by, side_clip)?;
                 }
-                None => self.place(k, x + dx, y + dy, inner)?,
+                None => self.place(b2, k, x + dx, y + dy, inner)?,
             }
         }
         self.into = outer;
@@ -129,7 +143,14 @@ impl Emit<'_> {
     }
 
     /// Block B's items at R (device px), inside CLIP; TEXT is what it shows.
-    fn items(&mut self, b: BlockId, r: Rect, clip: Rect, text: &str) -> villa::Result<()> {
+    fn items(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        r: Rect,
+        clip: Rect,
+        text: &str,
+    ) -> villa::Result<()> {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
             return Ok(());
@@ -217,7 +238,7 @@ impl Emit<'_> {
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
                 let style = (role, n.mods.colour.unwrap_or(colour));
-                self.text(name.item(0), style, text, r, clip, 0)?;
+                self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
             }
             Kind::Icon(_) => self.icon(
                 name.item(0),
@@ -238,7 +259,14 @@ impl Emit<'_> {
                     Some(i) => self.icon(name.item(1), i.0, r, n.mods.colour.unwrap_or(Token::Fg)),
                     None => {
                         let pad = Lp(PAD).to_px(s).0;
-                        self.text(name.item(1), (TextRole::Ui, Token::Fg), text, r, clip, pad)?;
+                        self.text(
+                            b2,
+                            name.item(1),
+                            (TextRole::Ui, Token::Fg),
+                            text,
+                            Placed { r, clip },
+                            pad,
+                        )?;
                     }
                 }
             }
@@ -254,14 +282,21 @@ impl Emit<'_> {
                 match n.mods.hint.as_deref() {
                     Some(hint) if text.is_empty() => {
                         let muted = (TextRole::Ui, Token::Muted);
-                        self.text(name.item(1), muted, hint, r, clip, pad)?;
+                        self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
                     }
-                    _ => self.text(name.item(1), (TextRole::Ui, Token::Fg), text, r, clip, pad)?,
+                    _ => self.text(
+                        b2,
+                        name.item(1),
+                        (TextRole::Ui, Token::Fg),
+                        text,
+                        Placed { r, clip },
+                        pad,
+                    )?,
                 }
             }
-            Kind::Canvas { .. } => self.canvas(b, r, clip)?,
-            Kind::View(_) => self.view(b, r, clip)?,
-            Kind::Minimap { view } => self.minimap(b, *view, r, clip)?,
+            Kind::Canvas { .. } => self.canvas(b2, b, r, clip)?,
+            Kind::View(_) => self.view(b2, b, r, clip)?,
+            Kind::Minimap { view } => self.minimap(b2, b, *view, r, clip)?,
             _ => {}
         }
         Ok(())
@@ -271,7 +306,13 @@ impl Emit<'_> {
     /// one hairline wide, a path a filled path, a text one run. Each shape is an item of its own (the 254th and later
     /// share the last id: the damage compares an id's items together). A shape being dragged is drawn again on a layer
     /// of its own, at the drag's offset: moving it moves the layer, never its pixels.
-    fn canvas(&mut self, b: BlockId, r: Rect, clip: Rect) -> villa::Result<()> {
+    fn canvas(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        r: Rect,
+        clip: Rect,
+    ) -> villa::Result<()> {
         let (Some(n), Some(shapes)) = (self.tree.get(b), self.lay.shapes.get(&b).cloned()) else {
             return Ok(());
         };
@@ -283,14 +324,14 @@ impl Emit<'_> {
         });
         for (i, shape) in shapes.iter().enumerate() {
             let id = name.item(u8::try_from(i + 1).unwrap_or(254).min(254));
-            if let Some(p) = self.shape(shape, id, r, inner)? {
+            if let Some(p) = self.shape(b2, shape, id, r, inner)? {
                 self.push(p);
             }
         }
         self.push(Prim::Unclip { id: name.item(255) });
         if let Some(d) = self.drag.filter(|d| d.canvas == b)
             && let Some(shape) = shapes.get(d.index)
-            && let Some(p) = self.shape(shape, name.item(1), r, r)?
+            && let Some(p) = self.shape(b2, shape, name.item(1), r, r)?
         {
             let s = self.scale;
             let dx = Lp(d.to.0.0 - d.from.0.0).to_px(s).0;
@@ -303,6 +344,7 @@ impl Emit<'_> {
     /// SHAPE's item as ID, the canvas at R (device px), clipped to CLIP (its text's).
     fn shape(
         &mut self,
+        b: &saman::Blocking,
         shape: &crate::spatial::ShapeSpec,
         id: u64,
         r: Rect,
@@ -318,10 +360,17 @@ impl Emit<'_> {
         Ok(Some(match shape.geom.clone() {
             Geom::Text(p, text) => {
                 let (x, y) = at(p);
-                let h = self.fonts.metrics(TextRole::Ui, s).line_height.0;
+                let h = self.fonts.metrics(b, TextRole::Ui, s).line_height.0;
                 let (x, y) = (x.round() as i32, y.round() as i32);
                 let tr = Rect::new(Px(x), Px(y), Px((r.x + r.w - x).max(0)), Px(h));
-                return self.text_prim(id, (TextRole::Ui, token), &text, tr, clip, 0);
+                return self.text_prim(
+                    b,
+                    id,
+                    (TextRole::Ui, token),
+                    &text,
+                    Placed { r: tr, clip },
+                    0,
+                );
             }
             Geom::Path(p) => Prim::Path {
                 id,
@@ -367,14 +416,14 @@ impl Emit<'_> {
     /// and descent, clipped to R inside CLIP. Its glyphs go into the atlases.
     fn text(
         &mut self,
+        b: &saman::Blocking,
         id: u64,
         style: (TextRole, Token),
         text: &str,
-        r: Rect,
-        clip: Rect,
+        at: Placed,
         inset: i32,
     ) -> villa::Result<()> {
-        if let Some(p) = self.text_prim(id, style, text, r, clip, inset)? {
+        if let Some(p) = self.text_prim(b, id, style, text, at, inset)? {
             self.push(p);
         }
         Ok(())
@@ -383,24 +432,24 @@ impl Emit<'_> {
     /// The item [`Emit::text`] pushes, none for no text.
     fn text_prim(
         &mut self,
+        b: &saman::Blocking,
         id: u64,
         (role, colour): (TextRole, Token),
         text: &str,
-        r: Rect,
-        clip: Rect,
+        Placed { r, clip }: Placed,
         inset: i32,
     ) -> villa::Result<Option<Prim>> {
         if text.is_empty() {
             return Ok(None);
         }
-        let run = self.cache.get(self.fonts, role, text, None, self.scale);
+        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
         for g in &run.glyphs {
             stafr::rasterise(self.fonts, g.key, self.atlases)?;
         }
         if let Some(e) = run.ellipsis {
             stafr::rasterise(self.fonts, e.key, self.atlases)?;
         }
-        let m = self.fonts.metrics(role, self.scale);
+        let m = self.fonts.metrics(b, role, self.scale);
         let mut run = (*run).clone();
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;

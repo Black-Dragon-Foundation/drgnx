@@ -84,11 +84,11 @@ impl Gate {
         (Arc::new(gate), open_tx, heard)
     }
 
-    fn at(&self, call: &'static str) {
+    fn at(&self, b: &saman::Blocking, call: &'static str) {
         saman::delivered(saman::lock(&self.said).send(call), "the test's ear");
         if call == self.held {
             // a gate the test dropped is open for good
-            let _opened = saman::lock(&self.open).recv().is_ok();
+            let _opened = saman::recv(b, &saman::lock(&self.open)).is_ok();
         }
     }
 }
@@ -118,9 +118,9 @@ pub struct Fake {
 
 impl Fake {
     /// The call NAME begins: said to the gate, and held there when it holds that call.
-    fn at(&self, name: &'static str) {
+    fn at(&self, b: &saman::Blocking, name: &'static str) {
         if let Some(g) = &self.gate {
-            g.at(name);
+            g.at(b, name);
         }
     }
 
@@ -193,8 +193,8 @@ impl Platform for Fake {
     fn boot_id(&self, _b: &saman::Blocking) -> String {
         self.boot_id.clone()
     }
-    fn contract(&self, _b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
-        self.at("contract");
+    fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
+        self.at(b, "contract");
         if !self.missing.is_empty() {
             return Err(self.missing.clone());
         }
@@ -216,8 +216,8 @@ impl Platform for Fake {
         features.extend(self.features.iter().cloned());
         (None, None, features)
     }
-    fn reservations(&self) -> Reservations {
-        self.at("reservations");
+    fn reservations(&self, b: &saman::Blocking) -> Reservations {
+        self.at(b, "reservations");
         Reservations::at(&self.runtime)
     }
     fn start_time(&self, _b: &saman::Blocking, _pid: u32) -> io::Result<u64> {
@@ -239,7 +239,7 @@ impl Platform for Fake {
             .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
     }
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
-        self.at("launch");
+        self.at(b, "launch");
         let unit = format!("fake-{}", req.meta.r.job);
         {
             let mut c = saman::lock(&self.calls);
@@ -292,11 +292,11 @@ impl Platform for Fake {
     fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         saman::lock(&self.up).contains(unit)
     }
-    fn kill(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
+    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
         // recorded before the gate hears it: a test that heard the kill reads it in `killed` (said first, a loaded
         // machine let the test read `killed` between the two)
         saman::lock(&self.calls).killed.push(id.to_string());
-        self.at("kill");
+        self.at(b, "kill");
         Ok(())
     }
     fn pause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
@@ -325,7 +325,13 @@ impl Platform for Fake {
     fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Ok(())
     }
-    fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
+    fn hand_key(
+        &self,
+        _b: &saman::Blocking,
+        _dir: &Path,
+        _name: &str,
+        _value: &[u8],
+    ) -> io::Result<()> {
         Err(io::ErrorKind::NotFound.into())
     }
     fn island_check(&self, _b: &saman::Blocking, _island: &str) -> villa::Result<()> {
@@ -339,11 +345,12 @@ impl Platform for Fake {
     }
     fn cleanup_pass(
         &self,
+        b2: &saman::Blocking,
         _root: &Path,
         _owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         // made on the loop itself: a test holds it here to hold the loop
-        self.at("cleanup-pass");
+        self.at(b2, "cleanup-pass");
         let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();

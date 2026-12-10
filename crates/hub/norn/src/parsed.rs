@@ -144,36 +144,41 @@ fn data_of(e: &api::ParsedEntity) -> Map<String, Value> {
 }
 
 /// Whether the id ID (an entity's, a link's end, a `data.parent`) carries a denied path.
-fn id_denied(deny: &DenyList, id: &str) -> bool {
+fn id_denied(b: &saman::Blocking, deny: &DenyList, id: &str) -> bool {
     paths_of(&Source::Recorded, id, &json!({}))
         .iter()
-        .any(|p| is_denied(&deny.check(p)))
+        .any(|p| is_denied(&deny.check(b, p)))
 }
 
 /// Whether the text at DATA's KEY, when there is one, is a denied path.
-fn data_path_denied(deny: &DenyList, data: &Map<String, Value>, key: &str) -> bool {
+fn data_path_denied(
+    b: &saman::Blocking,
+    deny: &DenyList,
+    data: &Map<String, Value>,
+    key: &str,
+) -> bool {
     data.get(key)
         .and_then(Value::as_str)
-        .is_some_and(|p| is_denied(&deny.check(Path::new(p))))
+        .is_some_and(|p| is_denied(&deny.check(b, Path::new(p))))
 }
 
 /// Door 1: whether any path the source S carries is denied.
-fn source_denied(deny: &DenyList, s: &ParsedSource) -> bool {
+fn source_denied(b: &saman::Blocking, deny: &DenyList, s: &ParsedSource) -> bool {
     let src = deny_source(&s.source);
     if let Source::File(p) | Source::Spec(p) = &src
-        && is_denied(&deny.check(p))
+        && is_denied(&deny.check(b, p))
     {
         return true;
     }
     for e in s.entities.iter().flat_map(|v| v.iter()) {
         let data = data_of(e);
-        if is_denied(&deny.check_record(&src, &e.id, &Value::Object(data.clone())))
-            || data_path_denied(deny, &data, "repo")
-            || data_path_denied(deny, &data, "worktree")
+        if is_denied(&deny.check_record(b, &src, &e.id, &Value::Object(data.clone())))
+            || data_path_denied(b, deny, &data, "repo")
+            || data_path_denied(b, deny, &data, "worktree")
             || data
                 .get("parent")
                 .and_then(Value::as_str)
-                .is_some_and(|p| id_denied(deny, p))
+                .is_some_and(|p| id_denied(b, deny, p))
         {
             return true;
         }
@@ -181,7 +186,7 @@ fn source_denied(deny: &DenyList, s: &ParsedSource) -> bool {
     s.links
         .iter()
         .flat_map(|v| v.iter())
-        .any(|l| id_denied(deny, &l.src) || id_denied(deny, &l.dst))
+        .any(|l| id_denied(b, deny, &l.src) || id_denied(b, deny, &l.dst))
 }
 
 /// The link kind and data a parsed link NAME from FROM to TO is kept as: a kind of storage §5.4 that joins them
@@ -324,13 +329,13 @@ fn check_shape(tx: &Tx<'_>, s: &ParsedSource) -> Result<(), String> {
 /// An update's checks (door 1 first): a parsed entity (never a plan or a task: [`RECORDS_OWN`]), a status from
 /// [`STATUSES`] on a step, and only
 /// [`PATCH_KEYS`].
-fn check_update(deny: &DenyList, u: &ParsedUpdate) -> Result<(), String> {
+fn check_update(b: &saman::Blocking, deny: &DenyList, u: &ParsedUpdate) -> Result<(), String> {
     let id = u.id.as_str();
     let patch = u.data_patch.as_ref().map(|d| d.clone().into_inner());
-    if id_denied(deny, id)
+    if id_denied(b, deny, id)
         || patch
             .as_ref()
-            .is_some_and(|p| PATH_KEYS.iter().any(|k| data_path_denied(deny, p, k)))
+            .is_some_and(|p| PATH_KEYS.iter().any(|k| data_path_denied(b, deny, p, k)))
     {
         return Err(DENIED.into());
     }
@@ -652,13 +657,14 @@ fn register_projects(tx: &mut Tx<'_>, projects: &mut ProjectCache) -> Result<(),
 /// The folders whose projects a put of REQ needs (resolved outside the write, with git): those of the entities of
 /// sources door 1 lets through that are new or have no project, the denied ones left out.
 pub fn dirs(
+    b: &saman::Blocking,
     conn: &Connection,
     deny: &DenyList,
     req: &PutParsed,
 ) -> Result<BTreeSet<PathBuf>, urdr::SqliteError> {
     let mut out = BTreeSet::new();
     for s in req.sources.iter().flat_map(|v| v.iter()) {
-        if source_denied(deny, s) {
+        if source_denied(b, deny, s) {
             continue;
         }
         let path = s.source.path.as_ref().map(|p| p.as_str());
@@ -675,7 +681,7 @@ pub fn dirs(
                 Err(urdr::SqliteError::QueryReturnedNoRows) => None,
                 Err(e) => return Err(e),
             };
-            if !matches!(has, Some(Some(_))) && !is_denied(&deny.check(&dir)) {
+            if !matches!(has, Some(Some(_))) && !is_denied(&deny.check(b, &dir)) {
                 out.insert(dir);
             }
         }
@@ -684,18 +690,24 @@ pub fn dirs(
 }
 
 /// The folder whose project `graph/record`'s commits get (its `repo`), when the deny-list lets it through.
-pub fn record_dir(deny: &DenyList, req: &Record) -> Option<PathBuf> {
+pub fn record_dir(b: &saman::Blocking, deny: &DenyList, req: &Record) -> Option<PathBuf> {
     let repo = PathBuf::from(req.repo.as_str());
-    (!is_denied(&deny.check(&repo))).then_some(repo)
+    (!is_denied(&deny.check(b, &repo))).then_some(repo)
 }
 
 /// Apply one scan's REQ in TX (actor `scan:<root>`, class `system`, tool `scan`), with no projects resolved.
-pub fn put(tx: &mut Tx<'_>, deny: &DenyList, req: PutParsed) -> Result<PutAnswer, WriteError> {
-    put_with(tx, deny, &mut ProjectCache::default(), req)
+pub fn put(
+    b: &saman::Blocking,
+    tx: &mut Tx<'_>,
+    deny: &DenyList,
+    req: PutParsed,
+) -> Result<PutAnswer, WriteError> {
+    put_with(b, tx, deny, &mut ProjectCache::default(), req)
 }
 
 /// [`put`] with PROJECTS: the folders [`dirs`] named, resolved outside the write (new projects are registered here).
 pub fn put_with(
+    b: &saman::Blocking,
     tx: &mut Tx<'_>,
     deny: &DenyList,
     projects: &mut ProjectCache,
@@ -706,7 +718,7 @@ pub fn put_with(
     // Door 1, then each source's shape: a refused source stores nothing.
     let mut accepted: Vec<ParsedSource> = Vec::new();
     for s in sources {
-        let why = if source_denied(deny, &s) {
+        let why = if source_denied(b, deny, &s) {
             Some(DENIED.to_string())
         } else {
             check_shape(tx, &s).err()
@@ -773,7 +785,7 @@ pub fn put_with(
         {
             continue;
         }
-        if let Err(why) = check_update(deny, &u) {
+        if let Err(why) = check_update(b, deny, &u) {
             answer.refused.push(Refusal {
                 source: None,
                 id: Some(u.id.to_string()),
@@ -944,13 +956,14 @@ fn cleanups(tx: &mut Tx<'_>, sent: &HashSet<&str>) -> Result<u64, WriteError> {
 /// (keyed by `collected` when given: the writer answers a repeat with the first answer). A collected key already kept
 /// (by the Lisp collector before the cutover, or a put) writes nothing.
 pub fn record(
+    b: &saman::Blocking,
     tx: &mut Tx<'_>,
     deny: &DenyList,
     projects: &mut ProjectCache,
     req: Record,
 ) -> Result<RecordAnswer, WriteError> {
     let repo = req.repo.as_str().to_string();
-    if is_denied(&deny.check(Path::new(&repo))) || id_denied(deny, &req.task) {
+    if is_denied(&deny.check(b, Path::new(&repo))) || id_denied(b, deny, &req.task) {
         return Err(WriteError::Refused(DENIED.into()));
     }
     if let Some(key) = &req.collected {

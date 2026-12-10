@@ -156,17 +156,11 @@ async fn start(s: &RerankSpec) -> Result<Running, String> {
         tracing::warn!("search: {n}");
     }
     let folder = s.exe.parent().map(PathBuf::from).unwrap_or_default();
+    let libs = crate::search::engine_doctor::lib_path_async(&s.exe).await;
     let spawn = draugr::Spec {
         program,
         args,
-        env: draugr::env::build(
-            ENV,
-            ENV_PREFIXES,
-            &[(
-                "LD_LIBRARY_PATH",
-                crate::search::engine_doctor::lib_path(&s.exe).as_os_str(),
-            )],
-        ),
+        env: draugr::env::build(ENV, ENV_PREFIXES, &[("LD_LIBRARY_PATH", libs.as_os_str())]),
         cwd: Some(folder),
         stdin_null: true,
         pass_fds: Vec::new(),

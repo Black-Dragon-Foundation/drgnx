@@ -18,7 +18,6 @@
 //! itself, out of scope here).  Test code is out of scope too (`tests/`, `tests.rs`, `*_tests.rs`, `#[cfg(test)]`
 //! items and the files their `mod NAME;` names).
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/hub/`.
@@ -320,12 +319,14 @@ fn problems(rel: &str, src: &str) -> Vec<String> {
     out
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
+fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
-            rust_files(&p, out);
+            rust_files(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
@@ -340,7 +341,7 @@ fn read_text(b: &saman::Blocking, path: &Path) -> String {
 fn sources(b: &saman::Blocking, hub: &Path) -> Vec<(String, String)> {
     let mut files = Vec::new();
     for c in CRATES {
-        rust_files(&hub.join(c).join("src"), &mut files);
+        rust_files(b, &hub.join(c).join("src"), &mut files);
     }
     files.sort();
     let mut test_files = Vec::new();

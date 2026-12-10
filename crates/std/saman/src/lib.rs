@@ -13,6 +13,9 @@
 //!   and `stofn`); an async caller awaits the helper's async form instead.
 //! - [`unwinding`]: a token while the thread unwinds from a panic, the one place a `Drop` may clean up; a guard that
 //!   holds a resource has an explicit end that takes the token.
+//! - [`join`], [`recv`] and [`recv_timeout`]: the waits of `std` for a thread's end and a channel's message, with the
+//!   token (the methods themselves are banned outside saman). With `test-util`, `recv_held` waits with no token, for a
+//!   test of the stall watchdog that holds a runtime worker in sync work on purpose.
 //! - [`apart`]: the one way a token step runs async work: on a thread and a runtime of its own, so under any caller
 //!   (never a `block_on` in a function that takes the token; `no-runtime-under-token` refuses it).
 //! - Every starter ([`spawn_thread`], [`spawn_blocking`] and the classes, [`spawn`], [`Executor::spawn`],
@@ -31,6 +34,7 @@
 //! `std::sync::Mutex` directly.
 
 pub mod beat;
+mod block;
 pub mod blocking;
 pub mod owner;
 pub mod stall;
@@ -42,6 +46,9 @@ mod carry_tests;
 pub mod tree;
 pub mod wait;
 
+#[cfg(feature = "test-util")]
+pub use block::recv_held;
+pub use block::{join, recv, recv_timeout};
 pub use token::{Blocking, entry, unwinding};
 
 use std::collections::BTreeMap;

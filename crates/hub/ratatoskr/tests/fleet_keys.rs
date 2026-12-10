@@ -280,12 +280,15 @@ fn queue_r1_with(
         trust,
         drop_keys,
     } = *r1;
-    let (q, events) = Queue::for_test(QueueCfg {
-        hub_id: hub.into(),
-        exec_root: dir.join("exec"),
-        local: LocalRunner::new(b, Admission::Fixed(1), dir),
-        store: dir.join("runtime.db"),
-    });
+    let (q, events) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: hub.into(),
+            exec_root: dir.join("exec"),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
+            store: dir.join("runtime.db"),
+        },
+    );
     q.adopt_on_owner("xbusy", Priority::P1, now());
     let (mut channels, child) = serve(b, "r1", root, prefix, hub);
     if drop_keys {
@@ -391,8 +394,9 @@ async fn result(
     .await
 }
 
-fn hold(q: &Queue, pairs: &[(&str, &str)]) {
+fn hold(b: &saman::Blocking, q: &Queue, pairs: &[(&str, &str)]) {
     q.take_keys_on_owner(
+        b,
         pairs
             .iter()
             .map(|(n, v)| (n.to_string(), SecretString::from(v.to_string()))),
@@ -452,7 +456,7 @@ mod keys {
                     queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
-                hold(&q, &[("FLEET_A", &va), ("FLEET_B", &vb)]);
+                hold(b, &q, &[("FLEET_A", &va), ("FLEET_B", &vb)]);
                 let script =
                     "printf %s \"$FLEET_A\" | sha256sum; printf %s \"$FLEET_B\" | sha256sum";
                 q.submit_on_owner(job("xkeys", script, &["FLEET_A", "FLEET_B"], &img), now());
@@ -508,7 +512,7 @@ mod keys {
                 queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
-            hold(&q, &[("FLEET_TOKEN", &v)]);
+            hold(b, &q, &[("FLEET_TOKEN", &v)]);
             let script = "echo \"raw=$FLEET_TOKEN.\"; printf %s \"$FLEET_TOKEN\" | base64 -w0; echo; echo end";
             q.submit_on_owner(job("xredact", script, &["FLEET_TOKEN"], &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xredact").await;
@@ -539,7 +543,7 @@ mod keys {
                     queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Shared);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
-                hold(&q, &[("FLEET_TOKEN", &v)]);
+                hold(b, &q, &[("FLEET_TOKEN", &v)]);
                 q.submit_on_owner(job("xshared", "true", &["FLEET_TOKEN"], &img), now());
                 for _ in 0..5 {
                     q.tick(now());
@@ -583,7 +587,7 @@ mod keys {
                 let (q, mut events, _child) = queue_r1_with(b, dir.path(), &r1);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
-                hold(&q, &[("FLEET_LOST", &v)]);
+                hold(b, &q, &[("FLEET_LOST", &v)]);
                 q.submit_on_owner(job("xnokey", "true", &["FLEET_LOST"], &img), now());
                 let r = result(&q, &mut events, &mut outcomes, "xnokey").await;
                 assert_eq!(
@@ -621,7 +625,7 @@ mod keys {
                 queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
-            hold(&q, &[("FLEET_TOKEN", &v)]);
+            hold(b, &q, &[("FLEET_TOKEN", &v)]);
             let script = "test -n \"$FLEET_TOKEN\" && echo parked; mkfifo /tmp/gate; read x < /tmp/gate; echo released";
             q.submit_on_owner(job("xinsp", script, &["FLEET_TOKEN"], &img), now());
             drive(&q, &mut events, &mut outcomes, "the job parks", |_, o| {

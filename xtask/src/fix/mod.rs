@@ -728,13 +728,13 @@ impl<'a> Tree<'a> {
 }
 
 /// The `.rs` files of PKGS, or of the ones named in ONLY when it is not empty.
-fn tree_files(pkgs: &[Package], only: &[String]) -> Vec<PathBuf> {
+fn tree_files(b: &saman::Blocking, pkgs: &[Package], only: &[String]) -> Vec<PathBuf> {
     let mut files = BTreeSet::new();
     for p in pkgs
         .iter()
         .filter(|p| only.is_empty() || only.contains(&p.name))
     {
-        rust_files(&p.dir, &mut files);
+        rust_files(b, &p.dir, &mut files);
     }
     files.into_iter().collect()
 }
@@ -1074,7 +1074,7 @@ pub fn run_with(
     let mut report = Report::default();
     let mut rejected: HashSet<(PathBuf, &'static str, usize, String)> = HashSet::new();
     let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
-    let files = tree_files(&pkgs, packages);
+    let files = tree_files(b, &pkgs, packages);
     for round in 1..=SAFETY_ROUNDS + 1 {
         report.rounds = round.min(SAFETY_ROUNDS);
         let mut left = Vec::new();
@@ -1304,8 +1304,8 @@ fn inactive_sites(
 }
 
 /// The `.rs` files under DIR, but not `target`, a dot folder, or another package's folder.
-fn rust_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut BTreeSet<PathBuf>) {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in entries.flatten() {
@@ -1313,7 +1313,7 @@ fn rust_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {
         let name = e.file_name().to_string_lossy().into_owned();
         if p.is_dir() {
             if name != "target" && !name.starts_with('.') && !p.join("Cargo.toml").is_file() {
-                rust_files(&p, out);
+                rust_files(b, &p, out);
             }
         } else if name.ends_with(".rs") {
             out.insert(p);
@@ -1355,7 +1355,7 @@ fn format_changed(
 
 fn write_report(b: &saman::Blocking, root: &Path, report: &Report) -> villa::Result<()> {
     let dir = root.join("target");
-    std::fs::create_dir_all(&dir)
+    eitri::fs::create_dir_all(b, &dir)
         .map_err(|e| villa::Error::from(e).with_detail(dir.display().to_string()))?;
     let json = serde_json::to_string_pretty(report)
         .map_err(|e| villa::Error::internal("the report is not JSON").with_source(e))?;

@@ -4,7 +4,6 @@ use super::*;
 use crate::runners::disk::{DiskRegister, DiskSource};
 use forseti::disk::{Evicted, ItemKind};
 use sleipnir::sync::guard::{self, Df};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -16,13 +15,13 @@ fn now() -> u64 {
 }
 
 /// PATH's modification time set to SECS ago (a directory's too).
-fn age(path: &Path, secs: u64) {
+fn age(b: &saman::Blocking, path: &Path, secs: u64) {
     let t = SystemTime::UNIX_EPOCH + Duration::from_secs(now() - secs);
-    File::open(path).unwrap().set_modified(t).unwrap();
+    eitri::fs::open(b, path).unwrap().set_modified(t).unwrap();
 }
 
 fn put(b: &saman::Blocking, path: &Path, bytes: usize) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
     eitri::fs::write(b, path, vec![b'x'; bytes]).unwrap();
 }
 
@@ -51,12 +50,12 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Fx {
+    fn new(b: &saman::Blocking) -> Fx {
         let tmp = tempfile::tempdir().unwrap();
         let hub = tmp.path().join("state/hub");
         let backup = tmp.path().join("data/backup");
-        std::fs::create_dir_all(&hub).unwrap();
-        std::fs::create_dir_all(&backup).unwrap();
+        eitri::fs::create_dir_all(b, &hub).unwrap();
+        eitri::fs::create_dir_all(b, &backup).unwrap();
         Fx {
             _tmp: tmp,
             hub,
@@ -73,7 +72,7 @@ impl Fx {
         let d = self.hub.join("records-backup").join(name);
         put(b, &d.join("plans/a.org"), 20_000);
         put(b, &d.join("outside/specs/b.org"), 20_000);
-        age(&d, age_s);
+        age(b, &d, age_s);
         d
     }
 
@@ -81,7 +80,7 @@ impl Fx {
     fn nightly(&self, b: &saman::Blocking, date: &str, age_s: u64) -> PathBuf {
         let f = self.backup.join(format!("work-{date}.db"));
         put(b, &f, 50_000);
-        age(&f, age_s);
+        age(b, &f, age_s);
         f
     }
 }
@@ -90,7 +89,7 @@ impl Fx {
 #[test]
 fn backups_report_as_register_items_with_their_sizes() {
     saman::entry(|b2| {
-        let fx = Fx::new();
+        let fx = Fx::new(b2);
         fx.records_backup(b2, "2026-11-20", 5 * DAY);
         fx.records_backup(b2, "2026-11-21-2", 4 * DAY);
         fx.nightly(b2, "20261120", 5 * DAY);
@@ -118,7 +117,7 @@ fn backups_report_as_register_items_with_their_sizes() {
         assert!(items[2].bytes >= 50_000, "{}", items[2].bytes);
         assert!(items[0].last_used <= now() - 5 * DAY + 5);
         // a state folder with nothing in it reports nothing
-        let empty = Fx::new();
+        let empty = Fx::new(b2);
         assert!(empty.source().items(b2, now()).unwrap().is_empty());
     })
     .unwrap();
@@ -129,7 +128,7 @@ fn backups_report_as_register_items_with_their_sizes() {
 #[test]
 fn the_engine_never_removes_a_backup() {
     saman::entry(|b| {
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let old = fx.records_backup(b, "2026-11-01", 40 * DAY);
         let nightly: Vec<PathBuf> = ["20261001", "20261002", "20261003"]
             .iter()
@@ -195,7 +194,7 @@ impl Rx {
     fn new(b: &saman::Blocking) -> Rx {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("org");
-        std::fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all(b, &repo).unwrap();
         sh(
             b,
             &repo,
@@ -203,7 +202,7 @@ impl Rx {
              && git config commit.gpgsign false && printf 'x\\n' > README && git add . && git commit -q -m init",
         );
         let root = repo.join("recordings/drgnx");
-        std::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all(b, &root).unwrap();
         let pins = tmp.path().join("state/hub/recording-pins");
         Rx {
             _tmp: tmp,
@@ -220,7 +219,7 @@ impl Rx {
             "{{\"format\":\"drgnx-recording\",\"version\":1,\"status\":\"{status}\",\
              \"provenance\":\"live\",\"started\":\"2026-11-01T10:00:00Z\"}}\n"
         );
-        std::fs::create_dir_all(&d).unwrap();
+        eitri::fs::create_dir_all(b, &d).unwrap();
         eitri::fs::write(b, d.join("manifest.json"), manifest).unwrap();
         put(b, &d.join("llm.jsonl"), 30_000);
         sh(
@@ -228,7 +227,7 @@ impl Rx {
             &self.repo,
             &format!("git add -A && git commit -q -m {name}"),
         );
-        age(&d, age_s);
+        age(b, &d, age_s);
         d
     }
 
@@ -413,7 +412,7 @@ fn a_recording_id_never_leaves_the_root() {
         let outside = rx.repo.join("precious");
         put(b, &outside.join("keep.txt"), 100);
         let linked = rx.root.join("2026-10-02-link");
-        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        eitri::fs::symlink(b, &outside, &linked).unwrap();
         let src = rx.source(None);
         assert!(
             src.items(b, now())

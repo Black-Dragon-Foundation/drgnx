@@ -12,7 +12,6 @@ use skel::wayland::WaylandShell;
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -24,31 +23,39 @@ pub static ENV: Mutex<()> = Mutex::new(());
 pub struct Recorder {
     child: raun::proc::TestChild,
     pub dir: PathBuf,
+    /// The scratch folder: removed when the recorder goes (after its drop has killed the child).
+    _scratch: tempfile::TempDir,
 }
 
 impl Recorder {
     /// A recorder imitating `profile` (`nidhogg/test/recorder/profiles/PROFILE.json`) on the real-time clock.
-    pub fn start(profile: &str) -> Recorder {
-        Recorder::start_clock(profile, "auto")
+    pub fn start(b: &saman::Blocking, profile: &str) -> Recorder {
+        Recorder::start_clock(b, profile, "auto")
     }
 
     /// The same on `clock`: `auto`, or `manual` (frames only on the `present` command).
-    pub fn start_clock(profile: &str, clock: &str) -> Recorder {
-        Recorder::start_refresh(profile, clock, 60_000)
+    pub fn start_clock(b: &saman::Blocking, profile: &str, clock: &str) -> Recorder {
+        Recorder::start_refresh(b, profile, clock, 60_000)
     }
 
     /// The same with an output that refreshes at `refresh_mhz` (what presentation feedback reports).
-    pub fn start_refresh(profile: &str, clock: &str, refresh_mhz: u32) -> Recorder {
+    pub fn start_refresh(
+        _b: &saman::Blocking,
+        profile: &str,
+        clock: &str,
+        refresh_mhz: u32,
+    ) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
         let bin = std::env::var_os("NH_RECORDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")
             });
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("nhshell-t1-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = tempfile::Builder::new()
+            .prefix("nhshell-t1-")
+            .tempdir()
+            .unwrap();
+        let dir = scratch.path().to_path_buf();
         let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ritari/profiles")
             .join(format!("{profile}.json"));
@@ -76,26 +83,30 @@ impl Recorder {
             "READY
 "
         );
-        Recorder { child, dir }
+        Recorder {
+            child,
+            dir,
+            _scratch: scratch,
+        }
     }
 
     pub fn display(&self) -> CString {
         CString::new(self.dir.join("wl").as_os_str().as_bytes()).unwrap()
     }
 
-    pub fn open(&self) -> WaylandShell {
+    pub fn open(&self, b: &saman::Blocking) -> WaylandShell {
         let _env = saman::lock(&ENV);
-        self.open_locked()
+        self.open_locked(b)
     }
 
     /// `open` for a test that holds `ENV` already.
-    pub fn open_locked(&self) -> WaylandShell {
-        WaylandShell::open(Some(&self.display())).expect("open the shell on the recorder")
+    pub fn open_locked(&self, b: &saman::Blocking) -> WaylandShell {
+        WaylandShell::open(b, Some(&self.display())).expect("open the shell on the recorder")
     }
 
     /// One control command; the reply line.
-    pub fn control(&self, req: &str) -> String {
-        let mut s = UnixStream::connect(self.dir.join("control")).unwrap();
+    pub fn control(&self, b: &saman::Blocking, req: &str) -> String {
+        let mut s = eitri::socket::connect_unix(b, self.dir.join("control")).unwrap();
         writeln!(s, "{req}").unwrap();
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
@@ -103,10 +114,10 @@ impl Recorder {
     }
 
     /// Retry a control command until it succeeds (a request the shell just flushed may not be processed yet).
-    pub fn control_ok(&self, req: &str) -> String {
+    pub fn control_ok(&self, b: &saman::Blocking, req: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let reply = self.control(req);
+            let reply = self.control(b, req);
             if reply.contains("\"ok\":true") || Instant::now() > deadline {
                 return reply;
             }
@@ -115,20 +126,26 @@ impl Recorder {
     }
 
     /// One frame of a manual clock: it moves on by `advance_ns`, and what waits for a frame is answered.
-    pub fn present(&self, advance_ns: u64) {
-        let r = self.control(&format!(r#"{{"cmd":"present","advance_ns":{advance_ns}}}"#));
+    pub fn present(&self, b: &saman::Blocking, advance_ns: u64) {
+        let r = self.control(
+            b,
+            &format!(r#"{{"cmd":"present","advance_ns":{advance_ns}}}"#),
+        );
         assert!(r.contains("\"ok\":true"), "{r}");
     }
 
     /// The output as the compositor shows it now: (width, its BGRA pixels, 4 bytes each, rows packed).
-    pub fn snapshot(&self) -> (usize, Vec<u8>) {
+    pub fn snapshot(&self, b: &saman::Blocking) -> (usize, Vec<u8>) {
         let path = self.dir.join("snap.bgra");
-        let r = self.control(&format!(
-            r#"{{"cmd":"snapshot","path":"{}","format":"bgra"}}"#,
-            path.display()
-        ));
+        let r = self.control(
+            b,
+            &format!(
+                r#"{{"cmd":"snapshot","path":"{}","format":"bgra"}}"#,
+                path.display()
+            ),
+        );
         let w = number(&r, "w").unwrap_or_else(|| panic!("snapshot: {r}")) as usize;
-        (w, std::fs::read(&path).unwrap())
+        (w, eitri::fs::read(b, &path).unwrap())
     }
 
     /// The pixel at (`x`, `y`) of a snapshot, as premultiplied ARGB.
@@ -139,8 +156,8 @@ impl Recorder {
 
     /// The recorder's surface `id`'s entry in the `tree` reply once `pred` holds for it, within 3 s.  `id` is the
     /// recorder's own name, a protocol id of a connection that reused none; a shell window goes through `wait_window`.
-    pub fn wait_node(&self, id: u64, pred: impl Fn(&str) -> bool) -> String {
-        self.wait_entry(&format!("surface {id}"), |n| n == id, pred)
+    pub fn wait_node(&self, b: &saman::Blocking, id: u64, pred: impl Fn(&str) -> bool) -> String {
+        self.wait_entry(b, &format!("surface {id}"), |n| n == id, pred)
     }
 
     /// Window `id`'s entry in the `tree` reply once `pred` holds for it, within 3 s.  The recorder names a surface by
@@ -149,12 +166,14 @@ impl Recorder {
     /// other live surface has.
     pub fn wait_window(
         &self,
+        b: &saman::Blocking,
         shell: &WaylandShell,
         id: u64,
         pred: impl Fn(&str) -> bool,
     ) -> String {
         let pid = u64::from(shell.surface_protocol_id(id).expect("a window"));
         self.wait_entry(
+            b,
             &format!("window {id} (protocol id {pid})"),
             |n| n & 0xffff_ffff == pid,
             pred,
@@ -165,13 +184,14 @@ impl Recorder {
     /// so each surface's object opens with `{"above":`, and its first `"id":` is the surface's.
     fn wait_entry(
         &self,
+        b: &saman::Blocking,
         what: &str,
         which: impl Fn(u64) -> bool,
         pred: impl Fn(&str) -> bool,
     ) -> String {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let r = self.control(r#"{"cmd":"tree"}"#);
+            let r = self.control(b, r#"{"cmd":"tree"}"#);
             let node = r
                 .split("{\"above\":")
                 .skip(1)
@@ -194,15 +214,15 @@ impl Recorder {
     /// (`wl_display.delete_id`) included, and nothing was made for it: the recorder's `xdg_wm_base.ping`, which the
     /// reader answers.  What the shell queued is flushed first, so the recorder handles it before it pings.  A
     /// roundtrip would make a callback, which takes an id and lets it go again.
-    pub fn ping(&self, shell: &WaylandShell) {
+    pub fn ping(&self, b: &saman::Blocking, shell: &WaylandShell) {
         shell.flush().unwrap();
-        let r = self.control(r#"{"cmd":"ping"}"#);
+        let r = self.control(b, r#"{"cmd":"ping"}"#);
         assert!(r.contains("\"pong_ms\""), "no pong: {r}");
     }
 
     /// The number of surfaces of `role` (`toplevel`, `popup`, `subsurface`) in the `tree` reply.
-    pub fn surfaces(&self, role: &str) -> usize {
-        self.control(r#"{"cmd":"tree"}"#)
+    pub fn surfaces(&self, b: &saman::Blocking, role: &str) -> usize {
+        self.control(b, r#"{"cmd":"tree"}"#)
             .matches(&format!("\"role\":\"{role}\""))
             .count()
     }
@@ -216,7 +236,6 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -243,9 +262,9 @@ pub fn readable_within(fd: i32, ms: i64) -> bool {
 
 /// The recorder has handled every request the shell sent so far, and the shell every event the recorder sent before
 /// answering: their records are queued, and a state the recorder reports now is the one those requests left.
-pub fn sync(shell: &dyn ShellBackend) {
+pub fn sync(b: &saman::Blocking, shell: &dyn ShellBackend) {
     shell
-        .reader_roundtrip(Duration::from_secs(10))
+        .reader_roundtrip(b, Duration::from_secs(10))
         .expect("the reader's roundtrip");
 }
 
@@ -350,7 +369,7 @@ const PF_EXITING: u64 = 0x4;
 /// outlives the join for a moment: the kernel wakes the joiner from the thread's exit (clearing its tid) before it
 /// reaps it, and marks it exiting before that.
 pub fn live_threads(b: &saman::Blocking) -> usize {
-    std::fs::read_dir("/proc/self/task")
+    eitri::fs::read_dir(b, "/proc/self/task")
         .unwrap()
         .filter_map(|e| eitri::read_string(b, &e.ok()?.path().join("stat"), 1 << 16).ok())
         .filter(|stat| {

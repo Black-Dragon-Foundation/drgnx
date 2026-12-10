@@ -611,11 +611,12 @@ fn the_sidecar_has_no_core_dump() {
             .expect("the core limit");
         assert!(core.split_whitespace().nth(4) == Some("1"), "{core}");
         use std::os::unix::fs::MetadataExt;
-        let me = std::fs::metadata("/proc/self").unwrap().uid();
+        let me = eitri::fs::metadata_async("/proc/self").await.unwrap().uid();
         if me != 0 {
             // a process that isn't dumpable has its /proc files owned by root
             assert_eq!(
-                std::fs::metadata(format!("/proc/{pid}/environ"))
+                eitri::fs::metadata_async(format!("/proc/{pid}/environ"))
+                    .await
                     .unwrap()
                     .uid(),
                 0,

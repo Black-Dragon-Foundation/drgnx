@@ -4,7 +4,7 @@
 use super::*;
 use crate::agents::lock::NEVER_RESTORED;
 use crate::timeline::snapshot::{self, Restored};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
@@ -64,15 +64,19 @@ async fn base_repo(wt: &Path) {
 }
 
 /// A temp folder with a checkpoint root `cp` and a worktree `wt`.
-fn trees() -> (tempfile::TempDir, PathBuf, PathBuf) {
+fn trees(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let d = tempfile::tempdir().unwrap();
     let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-    std::fs::create_dir_all(&wt).unwrap();
+    eitri::fs::create_dir_all(b, &wt).unwrap();
     (d, root, wt)
 }
 
-fn mode(p: &Path) -> u32 {
-    std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+fn mode(b: &saman::Blocking, p: &Path) -> u32 {
+    eitri::fs::symlink_metadata(b, p)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777
 }
 
 /// WT made equal to the checkpoint TO, every path.
@@ -83,20 +87,20 @@ fn restore(b: &saman::Blocking, root: &Path, wt: &Path, to: &str) -> Restored {
 #[test]
 fn restore_keeps_the_executable_bit() {
     saman::entry(|b| {
-        let (_d, root, wt) = trees();
+        let (_d, root, wt) = trees(b);
         eitri::fs::write(b, wt.join("run.sh"), "v1").unwrap();
-        std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+        eitri::fs::set_permissions(b, wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         let cp = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
         eitri::fs::write(b, wt.join("run.sh"), "v2").unwrap();
-        std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o644))
+        eitri::fs::set_permissions(b, wt.join("run.sh"), std::fs::Permissions::from_mode(0o644))
             .unwrap();
         let r = restore(b, &root, &wt, &cp);
         assert_eq!(
             eitri::fs::read_to_string(b, wt.join("run.sh")).unwrap(),
             "v1"
         );
-        assert_eq!(mode(&wt.join("run.sh")), 0o755);
+        assert_eq!(mode(b, &wt.join("run.sh")), 0o755);
         assert_eq!(r.written, [PathBuf::from("run.sh")]);
     })
     .unwrap();
@@ -105,8 +109,8 @@ fn restore_keeps_the_executable_bit() {
 #[test]
 fn restore_never_writes_protected_paths() {
     saman::entry(|b| {
-        let (_d, root, wt) = trees();
-        std::fs::create_dir_all(wt.join(".claude")).unwrap();
+        let (_d, root, wt) = trees(b);
+        eitri::fs::create_dir_all(b, wt.join(".claude")).unwrap();
         eitri::fs::write(b, wt.join(".claude/settings.json"), "{}").unwrap();
         eitri::fs::write(b, wt.join(".envrc"), "export A=1").unwrap();
         eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
@@ -192,17 +196,17 @@ fn secret_patterns_are_skipped() {
 #[test]
 fn restore_keeps_a_link_as_a_link() {
     saman::entry(|b| {
-        let (d, root, wt) = trees();
+        let (d, root, wt) = trees(b);
         let outside = d.path().join("outside");
         eitri::fs::write(b, &outside, "keep").unwrap();
-        symlink("target-a", wt.join("l")).unwrap();
+        eitri::fs::symlink(b, "target-a", wt.join("l")).unwrap();
         let cp = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
         // the agent planted a link to a file outside its tree in its place
-        std::fs::remove_file(wt.join("l")).unwrap();
-        symlink(&outside, wt.join("l")).unwrap();
+        eitri::fs::remove_file(b, wt.join("l")).unwrap();
+        eitri::fs::symlink(b, &outside, wt.join("l")).unwrap();
         let r = restore(b, &root, &wt, &cp);
         assert_eq!(
-            std::fs::read_link(wt.join("l")).unwrap(),
+            eitri::fs::read_link(b, wt.join("l")).unwrap(),
             Path::new("target-a")
         );
         assert_eq!(eitri::fs::read_to_string(b, &outside).unwrap(), "keep");
@@ -214,7 +218,7 @@ fn restore_keeps_a_link_as_a_link() {
 #[test]
 fn gitlink_is_skipped_and_listed() {
     saman::entry(|b| {
-        let (_d, root, wt) = trees();
+        let (_d, root, wt) = trees(b);
         eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
         let base = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
         // a checkpoint holding a submodule: written by hand into the shadow repository
@@ -240,7 +244,7 @@ fn gitlink_is_skipped_and_listed() {
         ]);
         let cp = git(&["write-tree"]);
         let r = restore(b, &root, &wt, &cp);
-        assert!(std::fs::symlink_metadata(wt.join("sub")).is_err());
+        assert!(eitri::fs::symlink_metadata(b, wt.join("sub")).is_err());
         assert_eq!(r.skipped, [(PathBuf::from("sub"), "gitlink".to_string())]);
         assert!(r.written.is_empty());
     })
@@ -249,70 +253,76 @@ fn gitlink_is_skipped_and_listed() {
 
 #[test]
 fn commit_nothing_is_none() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (d, _root, wt) = trees();
-        let f = crate::runner::graph_plan_tests::front(d.path()).await;
-        base_repo(&wt).await;
-        let paths = [PathBuf::from("a.txt")];
-        // an untouched folder of a session with no sandbox: plain git, and nothing to commit is quiet
-        assert_eq!(
-            commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
-            Ok(None)
-        );
-        eitri::fs::write_async(wt.join("a.txt"), "two")
-            .await
-            .unwrap();
-        eitri::fs::write_async(wt.join("b.txt"), "new")
-            .await
-            .unwrap();
-        let paths = [PathBuf::from("a.txt"), PathBuf::from("b.txt")];
-        let made = commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
-            .await
-            .unwrap();
-        assert_eq!(made, head_at(&wt).await);
-        assert!(made.is_some());
-        assert_eq!(sh_on(&wt, &["log", "-1", "--format=%s"]).await, "revert");
-        // again after a crash: quiet
-        assert_eq!(
-            commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
-            Ok(None)
-        );
-        f.end_now().await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (d, _root, wt) = trees(b);
+            let f = crate::runner::graph_plan_tests::front(d.path()).await;
+            base_repo(&wt).await;
+            let paths = [PathBuf::from("a.txt")];
+            // an untouched folder of a session with no sandbox: plain git, and nothing to commit is quiet
+            assert_eq!(
+                commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
+                Ok(None)
+            );
+            eitri::fs::write_async(wt.join("a.txt"), "two")
+                .await
+                .unwrap();
+            eitri::fs::write_async(wt.join("b.txt"), "new")
+                .await
+                .unwrap();
+            let paths = [PathBuf::from("a.txt"), PathBuf::from("b.txt")];
+            let made = commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
+                .await
+                .unwrap();
+            assert_eq!(made, head_at(&wt).await);
+            assert!(made.is_some());
+            assert_eq!(sh_on(&wt, &["log", "-1", "--format=%s"]).await, "revert");
+            // again after a crash: quiet
+            assert_eq!(
+                commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
+                Ok(None)
+            );
+            f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// The commit takes only its paths: a file the agent staged besides them stays staged and out of the commit, and a
 /// path neither HEAD nor the tree has (a file the revert removed that was never added) is no error.
 #[test]
 fn commit_takes_only_its_paths() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (d, _root, wt) = trees();
-        let f = crate::runner::graph_plan_tests::front(d.path()).await;
-        base_repo(&wt).await;
-        eitri::fs::write_async(wt.join("other.txt"), "staged")
-            .await
-            .unwrap();
-        sh_on(&wt, &["add", "other.txt"]).await;
-        eitri::fs::write_async(wt.join("a.txt"), "two")
-            .await
-            .unwrap();
-        let paths = [PathBuf::from("a.txt"), PathBuf::from("never-added.txt")];
-        let made = commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
-            .await
-            .unwrap();
-        assert!(made.is_some());
-        assert_eq!(
-            sh_on(&wt, &["show", "--name-only", "--format=", "HEAD"]).await,
-            "a.txt"
-        );
-        assert_eq!(
-            sh_on(&wt, &["diff", "--cached", "--name-only"]).await,
-            "other.txt"
-        );
-        assert_eq!(sh_on(&wt, &["diff", "--name-only"]).await, "");
-        assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
-        f.end_now().await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (d, _root, wt) = trees(b);
+            let f = crate::runner::graph_plan_tests::front(d.path()).await;
+            base_repo(&wt).await;
+            eitri::fs::write_async(wt.join("other.txt"), "staged")
+                .await
+                .unwrap();
+            sh_on(&wt, &["add", "other.txt"]).await;
+            eitri::fs::write_async(wt.join("a.txt"), "two")
+                .await
+                .unwrap();
+            let paths = [PathBuf::from("a.txt"), PathBuf::from("never-added.txt")];
+            let made = commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
+                .await
+                .unwrap();
+            assert!(made.is_some());
+            assert_eq!(
+                sh_on(&wt, &["show", "--name-only", "--format=", "HEAD"]).await,
+                "a.txt"
+            );
+            assert_eq!(
+                sh_on(&wt, &["diff", "--cached", "--name-only"]).await,
+                "other.txt"
+            );
+            assert_eq!(sh_on(&wt, &["diff", "--name-only"]).await, "");
+            assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
+            f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// A source session S1 in its own repository WT with steps 1 and 2: step 2's checkpoint (`a.txt` "two", `new.txt`,
@@ -330,7 +340,7 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
         let head = sh(b, &wt, &["rev-parse", "HEAD"]);
         eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
         eitri::fs::write(b, wt.join("new.txt"), "n").unwrap();
-        std::fs::remove_file(wt.join("gone.txt")).unwrap();
+        eitri::fs::remove_file(b, wt.join("gone.txt")).unwrap();
         let cp = snapshot::take(b, &root, &wt, "s1", 2, &[]).unwrap();
         (head, cp)
     })
@@ -395,7 +405,7 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
 async fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
     let f = crate::runner::graph_plan_tests::front(d).await;
     for s in ["home", "config", "hub"] {
-        std::fs::create_dir_all(d.join(s)).unwrap();
+        eitri::fs::create_dir_all_async(d.join(s)).await.unwrap();
     }
     annall::done(
         f.dirs.set(crate::graph::StoreDirs {
@@ -412,7 +422,7 @@ async fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
 async fn listing(dir: &Path) -> Vec<(String, String)> {
     let dir = dir.to_owned();
     crate::clock::blocking(move |b| {
-        let mut v: Vec<(String, String)> = std::fs::read_dir(&dir)
+        let mut v: Vec<(String, String)> = eitri::fs::read_dir(b, &dir)
             .unwrap()
             .flatten()
             .filter(|e| e.file_name() != ".git")
@@ -436,7 +446,7 @@ fn fork_tree_equals_the_checkpoint() {
         let d = tempfile::tempdir().unwrap();
         let (f, root) = front_with_dirs(d.path()).await;
         let wt = d.path().join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all_async(&wt).await.unwrap();
         let (head, _cp) = source(&f, &root, &wt, false).await;
         let t = Target {
             sid: "s1".into(),
@@ -495,7 +505,7 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
         let d = tempfile::tempdir().unwrap();
         let (f, root) = front_with_dirs(d.path()).await;
         let repo = d.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all_async(&repo).await.unwrap();
         base_repo(&repo).await;
         let base = sh_on(&repo, &["rev-parse", "HEAD"]).await;
         let git = crate::runner::git::HubGit::new(
@@ -602,7 +612,7 @@ fn fork_tree_falls_back_to_the_worktree_base() {
         let d = tempfile::tempdir().unwrap();
         let (f, root) = front_with_dirs(d.path()).await;
         let wt = d.path().join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all_async(&wt).await.unwrap();
         // the step's recorded head does not verify in the repository: the worktree's recorded base is the fork's
         let (head, _cp) = source(&f, &root, &wt, true).await;
         let t = Target {

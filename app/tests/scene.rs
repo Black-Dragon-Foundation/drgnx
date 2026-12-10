@@ -24,7 +24,7 @@ fn every_scene_renders_at_s1_and_s2() {
             // m: the output's multiplier (the scene's own scale option)
             for m in [1u32, 2] {
                 let out = dir.path().join(format!("s{m}"));
-                std::fs::create_dir_all(&out).unwrap();
+                eitri::fs::create_dir_all(b, &out).unwrap();
                 let a = SceneArgs::parse(os(&[
                     "--out",
                     out.to_str().unwrap(),
@@ -34,10 +34,10 @@ fn every_scene_renders_at_s1_and_s2() {
                 ]))
                 .unwrap();
                 let _code = drgnx::scene::run(b, &a).unwrap();
-                let png = std::fs::read(out.join(format!("{name}.png"))).unwrap();
+                let png = eitri::fs::read(b, out.join(format!("{name}.png"))).unwrap();
                 assert_eq!(png_size(&png), (1440 * m, 900 * m), "{name} at {m}");
                 let facts: serde_json::Value = serde_json::from_slice(
-                    &std::fs::read(out.join(format!("{name}-facts.json"))).unwrap(),
+                    &eitri::fs::read(b, out.join(format!("{name}-facts.json"))).unwrap(),
                 )
                 .unwrap();
                 assert_eq!(facts["scene"], name);

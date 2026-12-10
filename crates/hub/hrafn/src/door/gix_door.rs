@@ -184,12 +184,12 @@ fn raw_hash(
                 eitri::open_beneath(b2, root.fd.as_fd(), dir, eitri::Kind::Dir)
                     .map_err(|e| io::Error::other(format!("{rel}: {e}")))?;
             }
-            let meta = std::fs::symlink_metadata(root_path.join(rel))?;
+            let meta = eitri::fs::symlink_metadata(b2, root_path.join(rel))?;
             if !meta.file_type().is_symlink() {
                 return Err(io::Error::other(format!("{rel}: not a file or a link")));
             }
             std::os::unix::ffi::OsStringExt::into_vec(
-                std::fs::read_link(root_path.join(rel))?.into_os_string(),
+                eitri::fs::read_link(b2, root_path.join(rel))?.into_os_string(),
             )
         }
         Err(e) => return Err(io::Error::other(format!("{rel}: {e}"))),

@@ -194,7 +194,7 @@ pub fn write_private(b: &saman::Blocking, file: &Path, text: &str) -> io::Result
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
     let written = (|| {
         let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text.as_bytes())?;
@@ -202,7 +202,7 @@ pub fn write_private(b: &saman::Blocking, file: &Path, text: &str) -> io::Result
         eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {
-        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
     }
     written
 }
@@ -377,16 +377,16 @@ pub fn wait_exit(
 }
 
 /// PATH when it is a file owned by root that no one else can write, in a directory the same holds for.
-fn trusted(path: &Path) -> bool {
+fn trusted(b: &saman::Blocking, path: &Path) -> bool {
     let safe = |p: &Path| {
-        std::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.permissions().mode() & 0o022 == 0)
+        eitri::fs::metadata(b, p).is_ok_and(|m| m.uid() == 0 && m.permissions().mode() & 0o022 == 0)
     };
     path.is_file() && safe(path) && path.parent().is_some_and(safe)
 }
 
 /// The first of CANDIDATES that is [`trusted`].
-fn program(candidates: &[&str]) -> Option<PathBuf> {
-    candidates.iter().map(PathBuf::from).find(|p| trusted(p))
+fn program(b: &saman::Blocking, candidates: &[&str]) -> Option<PathBuf> {
+    candidates.iter().map(PathBuf::from).find(|p| trusted(b, p))
 }
 
 /// How `ensure` starts a hub here.
@@ -400,12 +400,12 @@ pub enum Mode {
 
 /// The supervisor for ENV: `RATATOSKR_SUPERVISOR=none` is none; Linux with a user systemd (the manager's directory
 /// in `XDG_RUNTIME_DIR`) is systemd; macOS is launchd (its domain is checked when it starts).
-pub fn choose(env: &Env) -> Mode {
+pub fn choose(b: &saman::Blocking, env: &Env) -> Mode {
     if env.vars.get("RATATOSKR_SUPERVISOR").map(String::as_str) == Some("none") {
         return Mode::SelfDetach(None);
     }
     if cfg!(target_os = "macos") {
-        return match program(&["/bin/launchctl"]) {
+        return match program(b, &["/bin/launchctl"]) {
             Some(p) => Mode::Launchd(p),
             None => Mode::SelfDetach(Some("no /bin/launchctl".into())),
         };
@@ -422,7 +422,7 @@ pub fn choose(env: &Env) -> Mode {
     if !manager {
         return Mode::SelfDetach(Some("no systemd user manager".into()));
     }
-    match program(&["/usr/bin/systemd-run", "/bin/systemd-run"]) {
+    match program(b, &["/usr/bin/systemd-run", "/bin/systemd-run"]) {
         Some(p) => Mode::Systemd(p),
         None => Mode::SelfDetach(Some("no root-owned systemd-run".into())),
     }
@@ -471,13 +471,13 @@ fn start(
     deadline: stund::real::Instant,
 ) -> villa::Result<Option<std::process::Child>> {
     let h = hash(socket);
-    match choose(env) {
+    match choose(b, env) {
         Mode::Systemd(prog) => {
             let unit = unit_name(&h);
             let args = systemd_args(&unit, exe, &present(env));
             let sd = RealSystemd {
                 run: prog,
-                ctl: program(&["/usr/bin/systemctl", "/bin/systemctl"]),
+                ctl: program(b, &["/usr/bin/systemctl", "/bin/systemctl"]),
             };
             systemd_start(
                 b,
@@ -537,9 +537,9 @@ fn start(
 }
 
 /// The newest error the hub logged, for a wait that timed out: the last ERROR line of the newest log file.
-fn log_reason(env: &Env) -> Option<(String, PathBuf)> {
+fn log_reason(b: &saman::Blocking, env: &Env) -> Option<(String, PathBuf)> {
     let dir = paths::state_dir(env).join("hub").join("log");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+    let mut files: Vec<PathBuf> = eitri::fs::read_dir(b, &dir)
         .ok()?
         .flatten()
         .map(|e| e.path())
@@ -547,7 +547,7 @@ fn log_reason(env: &Env) -> Option<(String, PathBuf)> {
         .collect();
     files.sort();
     let file = files.pop()?;
-    let text = std::fs::read(&file).ok()?;
+    let text = eitri::fs::read(b, &file).ok()?;
     let tail = &text[text.len().saturating_sub(1 << 16)..];
     let reason = String::from_utf8_lossy(tail)
         .lines()
@@ -561,8 +561,8 @@ fn log_reason(env: &Env) -> Option<(String, PathBuf)> {
 /// The path a supervisor starts the hub at: a hub of the install runs at its stable path (`bin/ratatoskr`, through
 /// `current`), so a supervisor that restarts it after a swap of `current` starts the new build, not the folder of the old
 /// one. EXE is the running binary as resolved; any other binary (a development build) keeps its own path.
-pub fn unit_exe(env: &Env, exe: &Path) -> PathBuf {
-    crate::idle::watch_target(exe, &paths::data_dir(env))
+pub fn unit_exe(b: &saman::Blocking, env: &Env, exe: &Path) -> PathBuf {
+    crate::idle::watch_target(b, exe, &paths::data_dir(env))
 }
 
 /// `ensure`: the exit code (0 running, 1 not started, 3 a Lisp hub serves).
@@ -576,7 +576,7 @@ pub fn ensure_quiet(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
 }
 
 fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i32 {
-    let socket = paths::socket_path(env);
+    let socket = paths::socket_path(b, env);
     // a socket directory that is not this user's private one: nothing there is trusted, and no hub could start there
     if let Some(why) = client::refused(b, &socket) {
         annall::err_line(&format!("ratatoskr ensure: {why}"));
@@ -584,7 +584,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     }
     // a Lisp hub from before Ratatoskr serves here, answering a ping or not: said as `serve` says it (review M1)
     let lock_path = paths::lock_path(&socket);
-    if let Some((pid, lock::LispLock::Respect)) = lock::lisp_dir(&lock_path, &lock::System) {
+    if let Some((pid, lock::LispLock::Respect)) = lock::lisp_dir(b, &lock_path, &lock::System) {
         annall::err_line(&format!(
             "ratatoskr ensure: {} (pid {})",
             lock::LISP_HUB_SERVES,
@@ -608,14 +608,14 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         ));
         return 1;
     }
-    let exe = match crate::idle::resolve_exe() {
+    let exe = match crate::idle::resolve_exe(b) {
         Ok(e) => e,
         Err(e) => {
             annall::err_line(&format!("ratatoskr ensure: cannot find its own path: {e}"));
             return 1;
         }
     };
-    let exe = unit_exe(env, exe);
+    let exe = unit_exe(b, env, exe);
     let mut child = match start(b, env, &socket, &exe, deadline) {
         Ok(c) => c,
         Err(e) => {
@@ -643,7 +643,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         }
         stund::real::sleep_blocking(Duration::from_millis(50));
     }
-    let why = match (log_reason(env), ended) {
+    let why = match (log_reason(b, env), ended) {
         (Some((r, file)), _) => format!("{r} (log: {})", file.display()),
         (None, Some(s)) => format!(
             "the hub ended with {s} (log: {}/hub/log)",
@@ -710,9 +710,9 @@ fn ending(b: &saman::Blocking, path: &Path, deadline: stund::real::Instant) -> O
 }
 
 /// Wait up to WITHIN for the Lisp lock directory at PATH to be gone.
-fn wait_gone(path: &Path, within: Duration) -> bool {
+fn wait_gone(b: &saman::Blocking, path: &Path, within: Duration) -> bool {
     let deadline = clock::real_now() + within;
-    while std::fs::symlink_metadata(path).is_ok() {
+    while eitri::fs::symlink_metadata(b, path).is_ok() {
         if clock::real_now() >= deadline {
             return false;
         }
@@ -738,7 +738,7 @@ fn start_time_of(b: &saman::Blocking, pid: u32) -> Option<u64> {
 
 /// `stop`: the exit code (0 stopped or not running, 1 it would not stop).
 pub fn stop(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
-    let socket = paths::socket_path(env);
+    let socket = paths::socket_path(b, env);
     let lock_path = paths::lock_path(&socket);
     match lock::holder(b, &lock_path, &lock::System) {
         // a refused directory says why itself
@@ -831,18 +831,18 @@ fn stop_lisp(
 ) -> i32 {
     // a Lisp hub serves a v0 `shutdown` without a hello
     client::v0_call(b, socket, "shutdown");
-    if wait_gone(lock_dir, timeout) {
+    if wait_gone(b, lock_dir, timeout) {
         annall::out_line(&format!("stopped the Lisp hub{}", named(pid)));
         return 0;
     }
     // it stays: SIGTERM only a live process whose command line names the hub
-    let current = lock::lisp_dir(lock_dir, &lock::System)
+    let current = lock::lisp_dir(b, lock_dir, &lock::System)
         .and_then(|(p, _)| p)
         .or(pid);
     match current {
-        Some(p) if lock::alive(p) && lock::System.is_lisp_hub(p) => {
+        Some(p) if lock::alive(p) && lock::System.is_lisp_hub(b, p) => {
             term(p);
-            if wait_gone(lock_dir, timeout) {
+            if wait_gone(b, lock_dir, timeout) {
                 annall::out_line(&format!("stopped the Lisp hub (pid {p}, by SIGTERM)"));
                 0
             } else {
@@ -1058,7 +1058,7 @@ mod tests {
             );
             write_private(b, &file, &text).unwrap();
             assert_eq!(
-                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata(b, &file).unwrap().permissions().mode() & 0o777,
                 0o600
             );
             let got = eitri::fs::read_to_string(b, &file).unwrap();
@@ -1071,7 +1071,7 @@ mod tests {
             // values are escaped
             assert!(got.contains("/srv/u &amp; &lt;x&gt;"), "{got}");
             // no temporary file is left
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert_eq!(eitri::fs::read_dir(b, dir.path()).unwrap().count(), 1);
         })
         .unwrap();
     }
@@ -1354,7 +1354,7 @@ mod tests {
             *n > 0
         }
 
-        fn is_lisp_hub(&self, _pid: u32) -> bool {
+        fn is_lisp_hub(&self, _b: &saman::Blocking, _pid: u32) -> bool {
             false
         }
     }
@@ -1376,14 +1376,17 @@ mod tests {
 
     #[test]
     fn the_hash_is_the_sockets_and_none_means_no_supervisor() {
-        assert_eq!(
-            hash(Path::new("/run/u/drgnx/hub-0a1b2c3d.sock")),
-            "0a1b2c3d"
-        );
-        assert_eq!(unit_name("0a1b2c3d"), "ratatoskr-0a1b2c3d");
-        assert_eq!(
-            choose(&env(&[("RATATOSKR_SUPERVISOR", "none")])),
-            Mode::SelfDetach(None)
-        );
+        saman::entry(|b| {
+            assert_eq!(
+                hash(Path::new("/run/u/drgnx/hub-0a1b2c3d.sock")),
+                "0a1b2c3d"
+            );
+            assert_eq!(unit_name("0a1b2c3d"), "ratatoskr-0a1b2c3d");
+            assert_eq!(
+                choose(b, &env(&[("RATATOSKR_SUPERVISOR", "none")])),
+                Mode::SelfDetach(None)
+            );
+        })
+        .unwrap();
     }
 }

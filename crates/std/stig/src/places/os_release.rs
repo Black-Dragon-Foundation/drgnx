@@ -49,7 +49,7 @@ pub fn os_release_from(text: &str) -> OsRelease {
 pub fn os_release_in(b: &saman::Blocking, root: &Path) -> villa::Result<OsRelease> {
     for rel in ["etc/os-release", "usr/lib/os-release"] {
         // the link is followed here, once; the file is then read by its real name, which holds no link
-        let Ok(real) = std::fs::canonicalize(root.join(rel)) else {
+        let Ok(real) = eitri::fs::canonicalize(b, root.join(rel)) else {
             continue;
         };
         let text = eitri::read_string(b, &real, eitri::SMALL_FILE)?;

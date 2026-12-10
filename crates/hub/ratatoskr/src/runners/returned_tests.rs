@@ -4,7 +4,6 @@
 use super::returned::{Back, Writes, take_back};
 use forseti::RunnerTrust;
 use sleipnir::proto::{JobRef, Nonce};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// A job folder, the user's tree (README and src/a.rs) and the runner's copy changed as CHANGE did, its returned
@@ -18,13 +17,13 @@ fn returned(b: &saman::Blocking, change: impl Fn(&Path)) -> (tempfile::TempDir, 
         t.path().join("job"),
     );
     for d in [&tree, &base, &copy] {
-        fs::create_dir_all(d.join("src")).unwrap();
+        eitri::fs::create_dir_all(b, d.join("src")).unwrap();
         eitri::fs::write(b, d.join("README"), "one\n").unwrap();
         eitri::fs::write(b, d.join("src/a.rs"), "fn a() {}\n").unwrap();
     }
-    fs::create_dir(&job).unwrap();
+    eitri::fs::create_dir(b, &job).unwrap();
     change(&copy);
-    let c = sleipnir::sync::returned::changes(&base, &copy, &["**".to_string()]).unwrap();
+    let c = sleipnir::sync::returned::changes(b, &base, &copy, &["**".to_string()]).unwrap();
     eitri::fs::write(b, super::queue::returned_file(&job, "patch", ""), c.patch).unwrap();
     (t, tree, job)
 }

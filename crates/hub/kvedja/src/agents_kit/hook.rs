@@ -267,7 +267,7 @@ pub fn worktrees_of(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
             Err(_) => return Vec::new(),
         }
     };
-    let Ok(entries) = std::fs::read_dir(common.join("worktrees")) else {
+    let Ok(entries) = eitri::fs::read_dir(b, common.join("worktrees")) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = entries

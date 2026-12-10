@@ -113,6 +113,7 @@ impl Store {
     /// that is committed already answers [`Begun::Present`] with its folder.
     pub fn begin(
         &self,
+        b: &saman::Blocking,
         project: &str,
         variant: Variant,
         kind: &str,
@@ -130,11 +131,11 @@ impl Store {
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
         ));
-        fs::create_dir_all(&dir).map_err(|e| io_err("making", &dir, e))?;
+        eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err("making", &dir, e))?;
         if part.exists() {
-            fs::remove_dir_all(&part).map_err(|e| io_err("clearing", &part, e))?;
+            eitri::fs::remove_dir_all(b, &part).map_err(|e| io_err("clearing", &part, e))?;
         }
-        fs::create_dir(&part).map_err(|e| io_err("making", &part, e))?;
+        eitri::fs::create_dir(b, &part).map_err(|e| io_err("making", &part, e))?;
         Ok(Begun::Part(PartDir {
             part,
             done,
@@ -187,6 +188,7 @@ impl Store {
     /// The folder of the committed artifact KEY of PROJECT in ROLE; none while it is only a part, or absent.
     pub fn path(
         &self,
+        b: &saman::Blocking,
         project: &str,
         variant: Variant,
         kind: &str,
@@ -194,7 +196,7 @@ impl Store {
     ) -> Option<PathBuf> {
         Self::check(kind, key).ok()?;
         let p = self.dir().join(Self::name(project, variant, kind, key));
-        fs::symlink_metadata(&p)
+        eitri::fs::symlink_metadata(b, &p)
             .ok()
             .filter(|m| m.is_dir())
             .map(|_| p)
@@ -212,6 +214,18 @@ impl PartDir {
     pub fn release(mut self) -> PathBuf {
         self.committed = true;
         self.part.clone()
+    }
+
+    /// The build did not commit: the part is removed.
+    pub fn abandon(mut self, b: &saman::Blocking) {
+        self.remove_part(b);
+        self.committed = true;
+    }
+
+    fn remove_part(&self, b: &saman::Blocking) {
+        if let Err(e) = eitri::fs::remove_dir_all(b, &self.part) {
+            tracing::debug!(error = %e, "the artifact store: the part was already gone");
+        }
     }
 
     /// What the build cost, seconds: the commit records it with the artifact (none: not measured).
@@ -237,7 +251,22 @@ impl PartDir {
         reg: &mut Register,
         now: u64,
     ) -> villa::Result<PathBuf> {
-        readonly(&self.part)?;
+        let placed = self.place(b, reg, now);
+        // a commit that failed before the folder moved leaves no part behind
+        if !self.committed {
+            self.remove_part(b);
+            self.committed = true;
+        }
+        placed
+    }
+
+    fn place(
+        &mut self,
+        b: &saman::Blocking,
+        reg: &mut Register,
+        now: u64,
+    ) -> villa::Result<PathBuf> {
+        readonly(b, &self.part)?;
         match eitri::rename_dir(
             b,
             std::path::Path::new(&self.part),
@@ -247,7 +276,8 @@ impl PartDir {
             // a folder that is not empty: the key was committed meanwhile
             Err(e) if self.done.exists() => {
                 tracing::debug!(error = %e, "the artifact store: the key was committed first");
-                fs::remove_dir_all(&self.part).map_err(|e| io_err("removing", &self.part, e))?;
+                eitri::fs::remove_dir_all(b, &self.part)
+                    .map_err(|e| io_err("removing", &self.part, e))?;
             }
             Err(e) => return Err(io_err("committing", &self.done, e.into())),
         }
@@ -278,34 +308,35 @@ impl PartDir {
             reg.transition(b, &id, Change::Cost(c), now)?;
         }
         // its content digest, once: the inventory and the `committed` frame read it from the register
-        reg.transition(b, &id, Change::Digest(content_digest(&self.done)?), now)?;
+        reg.transition(b, &id, Change::Digest(content_digest(b, &self.done)?), now)?;
         Ok(self.done.clone())
     }
 }
 
 impl Drop for PartDir {
-    /// A build that did not commit leaves no part behind.
+    /// A part that was neither committed, released nor [`PartDir::abandon`]ed reports; the thread that unwinds from a
+    /// panic removes it (a drop in the normal course never waits on the disk), else the next `begin` of the key does.
     fn drop(&mut self) {
-        if !self.committed
-            && let Err(e) = fs::remove_dir_all(&self.part)
-        {
-            tracing::debug!(error = %e, "the artifact store: the part was already gone");
+        if self.committed {
+            return;
         }
+        tracing::error!("the artifact store: a part was dropped without its end");
+        saman::unwinding(|b| self.remove_part(b));
     }
 }
 
 /// The content digest of a `command` or `fetch` artifact's folder DIR (artifact placement spec §4): `sha256:<hex>` of
 /// its manifest, one line per entry in path order (the path, its mode, its size and the file's `sha256`), so two
 /// folders with the same files have one digest however they were written.
-pub fn content_digest(dir: &Path) -> villa::Result<String> {
+pub fn content_digest(b: &saman::Blocking, dir: &Path) -> villa::Result<String> {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    for (rel, path, e) in entries(dir)? {
+    for (rel, path, e) in entries(b, dir)? {
         let line = match e {
             Entry::Dir => format!("d\t{rel}\n"),
             Entry::Link(target) => format!("l {}\t{rel}\n", target.to_string_lossy()),
             Entry::File { mode, size } => {
-                let mut f = fs::File::open(&path).map_err(|e| io_err("reading", &path, e))?;
+                let mut f = eitri::fs::open(b, &path).map_err(|e| io_err("reading", &path, e))?;
                 let mut fh = Sha256::new();
                 let mut buf = vec![0u8; 64 * 1024];
                 loop {
@@ -343,13 +374,17 @@ pub(crate) enum Entry {
 
 /// Every entry under DIR in path order: its relative `/`-separated path, its path, and what it is. Other file types
 /// (a socket, a device) are no part of an artifact and are left out.
-pub(crate) fn entries(dir: &Path) -> villa::Result<Vec<(String, PathBuf, Entry)>> {
+pub(crate) fn entries(
+    b2: &saman::Blocking,
+    dir: &Path,
+) -> villa::Result<Vec<(String, PathBuf, Entry)>> {
     fn walk(
+        b: &saman::Blocking,
         dir: &Path,
         rel: &str,
         out: &mut std::collections::BTreeMap<String, (PathBuf, Entry)>,
     ) -> villa::Result<()> {
-        for e in fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
+        for e in eitri::fs::read_dir(b, dir).map_err(|e| io_err("reading", dir, e))? {
             let e = e.map_err(|e| io_err("reading", dir, e))?;
             let name = e.file_name().to_string_lossy().into_owned();
             let at = if rel.is_empty() {
@@ -358,12 +393,12 @@ pub(crate) fn entries(dir: &Path) -> villa::Result<Vec<(String, PathBuf, Entry)>
                 format!("{rel}/{name}")
             };
             let p = e.path();
-            let m = fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
+            let m = eitri::fs::symlink_metadata(b, &p).map_err(|e| io_err("reading", &p, e))?;
             if m.is_dir() {
                 out.insert(at.clone(), (p.clone(), Entry::Dir));
-                walk(&p, &at, out)?;
+                walk(b, &p, &at, out)?;
             } else if m.is_symlink() {
-                let target = fs::read_link(&p).map_err(|e| io_err("reading", &p, e))?;
+                let target = eitri::fs::read_link(b, &p).map_err(|e| io_err("reading", &p, e))?;
                 out.insert(at, (p, Entry::Link(target)));
             } else if m.is_file() {
                 let mode = m.permissions().mode() & 0o7777;
@@ -382,23 +417,23 @@ pub(crate) fn entries(dir: &Path) -> villa::Result<Vec<(String, PathBuf, Entry)>
         Ok(())
     }
     let mut out = std::collections::BTreeMap::new();
-    walk(dir, "", &mut out)?;
+    walk(b2, dir, "", &mut out)?;
     Ok(out.into_iter().map(|(rel, (p, e))| (rel, p, e)).collect())
 }
 
 /// Every file under DIR loses its write bits (a link is left as it is); folders stay as they are, so the guard can
 /// remove the artifact later.
-fn readonly(dir: &Path) -> villa::Result<()> {
-    for e in fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
+fn readonly(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
+    for e in eitri::fs::read_dir(b, dir).map_err(|e| io_err("reading", dir, e))? {
         let e = e.map_err(|e| io_err("reading", dir, e))?;
         let p = e.path();
         let t = e.file_type().map_err(|e| io_err("reading", &p, e))?;
         if t.is_dir() {
-            readonly(&p)?;
+            readonly(b, &p)?;
         } else if t.is_file() {
-            let m = fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
+            let m = eitri::fs::symlink_metadata(b, &p).map_err(|e| io_err("reading", &p, e))?;
             let mode = m.permissions().mode() & !0o222;
-            fs::set_permissions(&p, fs::Permissions::from_mode(mode))
+            eitri::fs::set_permissions(b, &p, fs::Permissions::from_mode(mode))
                 .map_err(|e| io_err("protecting", &p, e))?;
         }
     }
@@ -422,7 +457,7 @@ mod tests {
             let store = Store::at(t.path());
             let k = key('a');
             let part = store
-                .begin("p", Variant::Gate, "command", &k)
+                .begin(b, "p", Variant::Gate, "command", &k)
                 .unwrap()
                 .part()
                 .unwrap();
@@ -433,41 +468,48 @@ mod tests {
             )
             .unwrap();
             // while it is a part the store answers none, and the part is not at the committed name
-            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
             assert!(!part.done().exists());
             // a build that never commits leaves nothing
             let gone = part.path().to_path_buf();
-            drop(part);
+            part.abandon(b);
             assert!(!gone.exists());
-            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
             // a part a crash left is replaced by the next begin
             let crashed = store
-                .begin("p", Variant::Gate, "command", &k)
+                .begin(b, "p", Variant::Gate, "command", &k)
                 .unwrap()
                 .part()
                 .unwrap();
             std::mem::forget(crashed);
             let again = store
-                .begin("p", Variant::Gate, "command", &k)
+                .begin(b, "p", Variant::Gate, "command", &k)
                 .unwrap()
                 .part()
                 .unwrap();
             assert!(
-                fs::read_dir(again.path()).unwrap().next().is_none(),
+                eitri::fs::read_dir(b, again.path())
+                    .unwrap()
+                    .next()
+                    .is_none(),
                 "a fresh part is empty"
             );
             // only a committed folder is answered
             let mut reg = Register::open(b, t.path()).unwrap();
             let done = again.commit(b, &mut reg, 5).unwrap();
-            assert_eq!(store.path("p", Variant::Gate, "command", &k), Some(done));
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), Some(done));
             // the role and the project partition the store
-            assert_eq!(store.path("p", Variant::Author, "command", &k), None);
-            assert_eq!(store.path("q", Variant::Gate, "command", &k), None);
+            assert_eq!(store.path(b, "p", Variant::Author, "command", &k), None);
+            assert_eq!(store.path(b, "q", Variant::Gate, "command", &k), None);
             // the names are checked
-            assert!(store.begin("p", Variant::Gate, "frobnicate", &k).is_err());
             assert!(
                 store
-                    .begin("p", Variant::Gate, "image", &ArtifactKey("../x".into()))
+                    .begin(b, "p", Variant::Gate, "frobnicate", &k)
+                    .is_err()
+            );
+            assert!(
+                store
+                    .begin(b, "p", Variant::Gate, "image", &ArtifactKey("../x".into()))
                     .is_err()
             );
         })
@@ -482,15 +524,15 @@ mod tests {
             let store = Store::at(t.path());
             let k = key('f');
             let part = store
-                .begin("p", Variant::Gate, "fetch", &k)
+                .begin(b, "p", Variant::Gate, "fetch", &k)
                 .unwrap()
                 .part()
                 .unwrap();
             let mut reg = Register::open(b, t.path()).unwrap();
             let at = part.commit(b, &mut reg, 5).unwrap();
-            assert_eq!(store.path("p", Variant::Gate, "fetch", &k), Some(at));
-            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
-            assert_eq!(store.path("p", Variant::Gate, "image", &k), None);
+            assert_eq!(store.path(b, "p", Variant::Gate, "fetch", &k), Some(at));
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
+            assert_eq!(store.path(b, "p", Variant::Gate, "image", &k), None);
         })
         .unwrap();
     }
@@ -503,7 +545,7 @@ mod tests {
         let store = Store::at(t.path());
         let k = key('9');
         let at = store
-            .begin("p", Variant::Gate, "command", &k)
+            .begin(b, "p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap()
@@ -543,7 +585,7 @@ mod tests {
             let mut reg = Register::open(b, t.path()).unwrap();
             let k = key('c');
             let mut part = store
-                .begin("proj", Variant::Gate, "command", &k)
+                .begin(b, "proj", Variant::Gate, "command", &k)
                 .unwrap()
                 .part()
                 .unwrap();
@@ -570,24 +612,25 @@ mod tests {
             let mut reg = Register::open(b, t.path()).unwrap();
             let k = key('b');
             let part = store
-                .begin("proj", Variant::Author, "command", &k)
+                .begin(b, "proj", Variant::Author, "command", &k)
                 .unwrap()
                 .part()
                 .unwrap();
-            fs::create_dir(part.path().join("bin")).unwrap();
+            eitri::fs::create_dir(b, part.path().join("bin")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&part.path().join("bin/tool")),
                 "#!/bin/sh\n".as_bytes(),
             )
             .unwrap();
-            fs::set_permissions(
+            eitri::fs::set_permissions(
+                b,
                 part.path().join("bin/tool"),
                 fs::Permissions::from_mode(0o755),
             )
             .unwrap();
             let done = part.commit(b, &mut reg, 42).unwrap();
-            let mode = fs::metadata(done.join("bin/tool"))
+            let mode = eitri::fs::metadata(b, done.join("bin/tool"))
                 .unwrap()
                 .permissions()
                 .mode();
@@ -605,12 +648,12 @@ mod tests {
             assert!(Register::open(b, t.path()).unwrap().get(&id).is_some());
             // a second build of the key is the same artifact: begin answers where it is, and the store is unchanged
             // (w5f step 9: a refusal here turned a runner's passing rebuild into infra)
-            let tool = fs::read(done.join("bin/tool")).unwrap();
-            match store.begin("proj", Variant::Author, "command", &k) {
+            let tool = eitri::fs::read(b, done.join("bin/tool")).unwrap();
+            match store.begin(b, "proj", Variant::Author, "command", &k) {
                 Ok(Begun::Present(at)) => assert_eq!(at, done),
                 other => panic!("a committed key answers Present: {other:?}"),
             }
-            assert_eq!(fs::read(done.join("bin/tool")).unwrap(), tool);
+            assert_eq!(eitri::fs::read(b, done.join("bin/tool")).unwrap(), tool);
             assert!(
                 !done
                     .with_file_name(format!(
@@ -632,9 +675,9 @@ mod tests {
             let write = |dir: &Path, files: &[(&str, &str, u32)]| {
                 for (path, text, mode) in files {
                     let p = dir.join(path);
-                    fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    eitri::fs::create_dir_all(b2, p.parent().unwrap()).unwrap();
                     eitri::replace_file(b2, &p, text.as_bytes()).unwrap();
-                    fs::set_permissions(&p, fs::Permissions::from_mode(*mode)).unwrap();
+                    eitri::fs::set_permissions(b2, &p, fs::Permissions::from_mode(*mode)).unwrap();
                 }
             };
             let files = [
@@ -647,24 +690,25 @@ mod tests {
             let mut reversed = files;
             reversed.reverse();
             write(&b, &reversed);
-            let da = content_digest(&a).unwrap();
+            let da = content_digest(b2, &a).unwrap();
             assert!(
                 da.strip_prefix("sha256:")
                     .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit())),
                 "{da:?}"
             );
             assert_eq!(
-                content_digest(&b).unwrap(),
+                content_digest(b2, &b).unwrap(),
                 da,
                 "the write order is not in it"
             );
-            assert_eq!(content_digest(&a).unwrap(), da, "stable");
+            assert_eq!(content_digest(b2, &a).unwrap(), da, "stable");
             // a mode, a byte or a path changes it
-            fs::set_permissions(a.join("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
-            let mode = content_digest(&a).unwrap();
+            eitri::fs::set_permissions(b2, a.join("a.txt"), fs::Permissions::from_mode(0o600))
+                .unwrap();
+            let mode = content_digest(b2, &a).unwrap();
             assert_ne!(mode, da);
             eitri::replace_file(b2, &b.join("a.txt"), "b".as_bytes()).unwrap();
-            let byte = content_digest(&b).unwrap();
+            let byte = content_digest(b2, &b).unwrap();
             assert_ne!(byte, da);
             let c = t.path().join("c");
             write(
@@ -675,7 +719,7 @@ mod tests {
                     ("lib/z/y", "y", 0o644),
                 ],
             );
-            assert_ne!(content_digest(&c).unwrap(), da);
+            assert_ne!(content_digest(b2, &c).unwrap(), da);
         })
         .unwrap();
     }
@@ -692,7 +736,7 @@ mod tests {
             let (needed, idle) = (key('c'), key('d'));
             for k in [&needed, &idle] {
                 store
-                    .begin("p", Variant::Gate, "command", k)
+                    .begin(b, "p", Variant::Gate, "command", k)
                     .unwrap()
                     .part()
                     .unwrap()

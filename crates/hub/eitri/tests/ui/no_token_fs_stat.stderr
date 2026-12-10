@@ -1,0 +1,15 @@
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+ --> tests/ui/no_token_fs_stat.rs:5:26
+  |
+5 |     std::hint::black_box(eitri::fs::metadata(std::path::Path::new("/tmp/x")));
+  |                          ^^^^^^^^^^^^^^^^^^^ ------------------------------ argument #1 of type `&saman::token::Blocking` is missing
+  |
+note: function defined here
+ --> src/fs.rs
+  |
+  | pub fn metadata(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<std::fs::Metadata> {
+  |        ^^^^^^^^
+help: provide the argument
+  |
+5 |     std::hint::black_box(eitri::fs::metadata(/* &Blocking */, std::path::Path::new("/tmp/x")));
+  |                                              ++++++++++++++++

@@ -133,11 +133,12 @@ async fn resolve(
         }));
     }
     launch::check_answers(&config, &inputs, &answers).map_err(err)?;
-    launch::substitute(
+    super::wire::substituted(
         &config,
         &vars(front, &start, disk.tasks.as_deref()),
         &answers,
     )
+    .await
     .map(Ok)
     .map_err(err)
 }
@@ -243,7 +244,10 @@ pub async fn run_in(
     watch: Watch,
     limit: Duration,
 ) -> villa::Result<RunEnd> {
-    let tree = in_slots(&slots_root(&front.shell_env.paths_env()), &tree)
+    let slots = slots_root(&front.shell_env.paths_env());
+    let tree = crate::clock::blocking(move |b| in_slots(b, &slots, &tree))
+        .await
+        .and_then(|r| r)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let f = forks(&front)?;
     let info = f
@@ -255,15 +259,15 @@ pub async fn run_in(
 }
 
 /// TREE, links resolved, when it is strictly under SLOTS (also resolved).
-pub(super) fn in_slots(slots: &Path, tree: &Path) -> villa::Result<PathBuf> {
+pub(super) fn in_slots(b: &saman::Blocking, slots: &Path, tree: &Path) -> villa::Result<PathBuf> {
     let refuse = || {
         villa::Error::refused(format!(
             "{} is not a bisect slot of the hub's",
             tree.display()
         ))
     };
-    let slots = std::fs::canonicalize(slots).map_err(|_| refuse())?;
-    let t = std::fs::canonicalize(tree).map_err(|_| refuse())?;
+    let slots = eitri::fs::canonicalize(b, slots).map_err(|_| refuse())?;
+    let t = eitri::fs::canonicalize(b, tree).map_err(|_| refuse())?;
     if t != slots && t.starts_with(&slots) {
         Ok(t)
     } else {

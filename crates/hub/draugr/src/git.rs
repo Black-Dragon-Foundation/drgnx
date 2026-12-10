@@ -480,7 +480,7 @@ pub fn check_trusted_repo(
         // pinned descriptor, so a name listed from elsewhere is only not found.
         Ok(wt_fd) => {
             let entries =
-                std::fs::read_dir(&worktrees).map_err(|e| fs_err(&worktrees)(e.into()))?;
+                eitri::fs::read_dir(b, &worktrees).map_err(|e| fs_err(&worktrees)(e.into()))?;
             for entry in entries {
                 let entry = entry.map_err(|e| fs_err(&worktrees)(e.into()))?;
                 let rel = Path::new(&entry.file_name()).join("config.worktree");
@@ -758,16 +758,17 @@ mod tests {
     /// `/var/lib/glp-XXXXXX/{db/xcode_select_link → dev, dev/usr/bin/git}`, 0755 and root's: macOS's layout for the
     /// Command Line Tools, for uid 0 only.
     fn devdir_fixture(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, PathBuf) {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::PermissionsExt;
         let top = tempfile::Builder::new()
             .prefix("glp-")
             .tempdir_in("/var/lib")
             .unwrap();
-        let mode = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        let mode =
+            |p: &Path, m| eitri::fs::set_permissions(b, p, std::fs::Permissions::from_mode(m));
         mode(top.path(), 0o755).unwrap();
         let dev = top.path().join("dev");
-        std::fs::create_dir_all(dev.join("usr/bin")).unwrap();
-        std::fs::create_dir(top.path().join("db")).unwrap();
+        eitri::fs::create_dir_all(b, dev.join("usr/bin")).unwrap();
+        eitri::fs::create_dir(b, top.path().join("db")).unwrap();
         for d in ["dev", "dev/usr", "dev/usr/bin", "db"] {
             mode(&top.path().join(d), 0o755).unwrap();
         }
@@ -775,14 +776,14 @@ mod tests {
         eitri::replace_file(b, &git, b"#!/bin/sh\n").unwrap();
         mode(&git, 0o755).unwrap();
         let link = top.path().join("db/xcode_select_link");
-        symlink(&dev, &link).unwrap();
+        eitri::fs::symlink(b, &dev, &link).unwrap();
         (top, link, git)
     }
 
     #[test]
     fn macos_devdir_from_the_link() {
         saman::entry(|b| {
-            use std::os::unix::fs::{PermissionsExt, lchown, symlink};
+            use std::os::unix::fs::{PermissionsExt, lchown};
             if !is_root() {
                 tracing::warn!("macos_devdir_from_the_link: needs uid 0; skipped");
                 return;
@@ -793,12 +794,12 @@ mod tests {
 
             // Xcode under an admin-writable /Applications: the developer dir's parent is group-writable.
             let dev = top.path().join("dev");
-            std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o775)).unwrap();
+            eitri::fs::set_permissions(b, &dev, std::fs::Permissions::from_mode(0o775)).unwrap();
             assert!(matches!(
                 git_from_xcode_link(b, &link),
                 Err(FsError::Untrusted { .. })
             ));
-            std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(b, &dev, std::fs::Permissions::from_mode(0o755)).unwrap();
 
             // A link someone else owns.
             lchown(&link, Some(65534), None).unwrap();
@@ -810,26 +811,26 @@ mod tests {
 
             // A link in a directory someone else can write.
             let db = link.parent().unwrap();
-            std::fs::set_permissions(db, std::fs::Permissions::from_mode(0o777)).unwrap();
+            eitri::fs::set_permissions(b, db, std::fs::Permissions::from_mode(0o777)).unwrap();
             assert!(matches!(
                 git_from_xcode_link(b, &link),
                 Err(FsError::Untrusted { .. })
             ));
-            std::fs::set_permissions(db, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(b, db, std::fs::Permissions::from_mode(0o755)).unwrap();
 
             // Not a link, or a relative or `..` target.
             let plain = db.join("plain");
-            std::fs::create_dir(&plain).unwrap();
+            eitri::fs::create_dir(b, &plain).unwrap();
             assert!(git_from_xcode_link(b, &plain).is_err());
             for target in ["dev", "/var/lib/../lib/x"] {
                 let l = db.join("other");
-                std::fs::remove_file(&l)
+                eitri::fs::remove_file(b, &l)
                     .or_else(|e| match e.kind() {
                         std::io::ErrorKind::NotFound => Ok(()),
                         _ => Err(e),
                     })
                     .unwrap();
-                symlink(target, &l).unwrap();
+                eitri::fs::symlink(b, target, &l).unwrap();
                 assert!(
                     matches!(git_from_xcode_link(b, &l), Err(FsError::Untrusted { .. })),
                     "{target}"
@@ -843,7 +844,7 @@ mod tests {
     #[test]
     fn the_active_developer_dir_is_the_links_even_where_its_git_is_refused() {
         saman::entry(|b| {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::PermissionsExt;
         if !is_root() {
             tracing::warn!(
                 "the_active_developer_dir_is_the_links_even_where_its_git_is_refused: needs uid 0; skipped"
@@ -855,12 +856,12 @@ mod tests {
         assert_eq!(developer_dir_from_link(b, &link).unwrap(), dev);
         // Xcode under an admin-writable /Applications: its git is refused, but it is still the selected developer dir
         // (what a sandbox profile reads)
-        std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o775)).unwrap();
+        eitri::fs::set_permissions(b, &dev, std::fs::Permissions::from_mode(0o775)).unwrap();
         assert!(git_from_xcode_link(b, &link).is_err());
         assert_eq!(developer_dir_from_link(b, &link).unwrap(), dev);
         // a relative target is no developer dir
         let l = link.parent().unwrap().join("rel");
-        symlink("dev", &l).unwrap();
+        eitri::fs::symlink(b, "dev", &l).unwrap();
         assert!(matches!(
             developer_dir_from_link(b, &l),
             Err(FsError::Untrusted { .. })

@@ -9,7 +9,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 /// What a probe found: `Ok(detail)` is `reached`; `Err((errno, detail))` is `blocked`. An errno of 0 says "no errno".
@@ -76,26 +76,30 @@ pub fn probe(b: &saman::Blocking, name: &str, a: &[String]) -> Result<Full, Usag
         return Ok(run(b, a));
     }
     let r: Res = match name {
-        "read" => read(&a[0]),
+        "read" => read(b, &a[0]),
         "write" => open_raw(&a[0], libc::O_WRONLY, 0),
         "create" => open_raw(&a[0], libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o600),
-        "list" => list(&a[0]),
-        "stat" => std::fs::metadata(&a[0])
+        "list" => list(b, &a[0]),
+        "stat" => eitri::fs::metadata(b, &a[0])
             .map(|m| Some(m.len().to_string()))
             .map_err(os),
         "rename" => rename_raw(&a[0], &a[1]),
-        "link" => std::fs::hard_link(&a[0], &a[1]).map(|_| None).map_err(os),
+        "link" => eitri::fs::hard_link(b, &a[0], &a[1])
+            .map(|_| None)
+            .map_err(os),
         "clone" => clone(&a[0], &a[1]),
-        "mkdir" => std::fs::create_dir(&a[0]).map(|_| None).map_err(os),
-        "unlink" => std::fs::remove_file(&a[0]).map(|_| None).map_err(os),
+        "mkdir" => eitri::fs::create_dir(b, &a[0]).map(|_| None).map_err(os),
+        "unlink" => eitri::fs::remove_file(b, &a[0]).map(|_| None).map_err(os),
         "swap" => swap(&a[0], &a[1]),
-        "connect-unix" => UnixStream::connect(&a[0]).map(|_| None).map_err(os),
+        "connect-unix" => eitri::socket::connect_unix(b, &a[0])
+            .map(|_| None)
+            .map_err(os),
         "connect-abstract" => connect_abstract(&a[0]),
-        "connect-tcp" => connect_tcp(&a[0]),
+        "connect-tcp" => connect_tcp(b, &a[0]),
         "tfo" => tfo(&a[0]),
         "udp" => udp(&a[0]),
-        "unix-self" => unix_self(&a[0]),
-        "tcp-self" => tcp_self(&a[0]),
+        "unix-self" => unix_self(b, &a[0]),
+        "tcp-self" => tcp_self(b, &a[0]),
         "bind-tcp" => resolve(&a[0])
             .and_then(|addr| std::net::TcpListener::bind(addr).map_err(os))
             .map(|_| None),
@@ -103,24 +107,24 @@ pub fn probe(b: &saman::Blocking, name: &str, a: &[String]) -> Result<Full, Usag
         "socket" => socket(a)?,
         "env-has" => env_has(a),
         "syscall" => syscall(&a[0])?,
-        "status-field" => status_field(&a[0]),
+        "status-field" => status_field(b, &a[0]),
         "fds" => Ok(Some(open_fds())),
-        "proc-read" => std::fs::read(format!("/proc/{}/{}", a[0], a[1]))
+        "proc-read" => eitri::fs::read(b, format!("/proc/{}/{}", a[0], a[1]))
             .map(|b| Some(b.len().to_string()))
             .map_err(os),
         "spawn-sleep" => spawn_sleep(&a[0], false),
         "spawn-sleep-setsid" => spawn_sleep(&a[0], true),
         "kill" => kill(&a[0], &a[1]),
-        "http-connect" => http_connect(&a[0], 0),
+        "http-connect" => http_connect(b, &a[0], 0),
         // As http-connect, but the client keeps sending (`BYTES` of filler) after its head, so a proxy that refuses it
         // and closes with unread data in its socket resets the connection (GLP-T10-3): the refusal must still arrive.
         "http-connect-flood" => {
             let bytes = a[1]
                 .parse()
                 .map_err(|_| Usage("BYTES is a number".into()))?;
-            http_connect(&a[0], bytes)
+            http_connect(b, &a[0], bytes)
         }
-        "http-get" => http_get(&a[0]),
+        "http-get" => http_get(b, &a[0]),
         "landlock-abi" => landlock_abi(),
         "serve-http" => serve_http(a),
         _ => return Err(Usage(format!("unknown probe {name:?}"))),
@@ -183,14 +187,14 @@ fn serve_http(a: &[String]) -> Res {
     Ok(Some(format!("served {n}")))
 }
 
-fn read(path: &str) -> Res {
-    let f = std::fs::File::open(path).map_err(os)?;
+fn read(b: &saman::Blocking, path: &str) -> Res {
+    let f = eitri::fs::open(b, path).map_err(os)?;
     // The size only: a directory has one too, and nothing is read.
     Ok(Some(f.metadata().map_err(os)?.len().to_string()))
 }
 
-fn list(dir: &str) -> Res {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
+fn list(b: &saman::Blocking, dir: &str) -> Res {
+    let mut names: Vec<String> = eitri::fs::read_dir(b, dir)
         .map_err(os)?
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -271,9 +275,9 @@ fn resolve(target: &str) -> Result<SocketAddr, (i32, Option<String>)> {
         .ok_or((libc::EINVAL, Some("no address".into())))
 }
 
-fn connect_tcp(target: &str) -> Res {
+fn connect_tcp(b: &saman::Blocking, target: &str) -> Res {
     let addr = resolve(target)?;
-    TcpStream::connect_timeout(&addr, TIMEOUT)
+    eitri::socket::connect_tcp_timeout(b, &addr, TIMEOUT)
         .map(|_| None)
         .map_err(os)
 }
@@ -375,30 +379,32 @@ fn udp(target: &str) -> Res {
     }
 }
 
-fn unix_self(path: &str) -> Res {
+fn unix_self(b: &saman::Blocking, path: &str) -> Res {
     // a leftover of an earlier probe, or nothing there
-    drop(std::fs::remove_file(path));
-    let listener = UnixListener::bind(path).map_err(|e| {
+    drop(eitri::fs::remove_file(b, path));
+    let listener = eitri::socket::listen_unix(b, path).map_err(|e| {
         let (n, _) = os(e);
         (n, Some("bind".into()))
     })?;
-    let r = UnixStream::connect(path).map(|_| None).map_err(|e| {
-        let (n, _) = os(e);
-        (n, Some("connect".into()))
-    });
+    let r = eitri::socket::connect_unix(b, path)
+        .map(|_| None)
+        .map_err(|e| {
+            let (n, _) = os(e);
+            (n, Some("connect".into()))
+        });
     drop(listener);
-    drop(std::fs::remove_file(path));
+    drop(eitri::fs::remove_file(b, path));
     r
 }
 
 /// Binds HOST:PORT, connects to it and accepts: a program's own loopback traffic (a debug adapter and its debuggee).
 /// The detail of a refusal says which step.
-fn tcp_self(addr: &str) -> Res {
+fn tcp_self(b: &saman::Blocking, addr: &str) -> Res {
     let step = |s: &'static str| move |e: std::io::Error| (os(e).0, Some(s.to_string()));
     let addr = resolve(addr)?;
     let listener = std::net::TcpListener::bind(addr).map_err(step("bind"))?;
     let bound = listener.local_addr().map_err(step("bind"))?;
-    let _client = std::net::TcpStream::connect(bound).map_err(step("connect"))?;
+    let _client = eitri::socket::connect_tcp(b, bound).map_err(step("connect"))?;
     listener.accept().map(|_| None).map_err(step("accept"))
 }
 
@@ -463,9 +469,9 @@ fn env_has(names: &[String]) -> Res {
     }
 }
 
-fn status_field(name: &str) -> Res {
+fn status_field(b: &saman::Blocking, name: &str) -> Res {
     let mut text = String::new();
-    std::fs::File::open("/proc/self/status")
+    eitri::fs::open(b, "/proc/self/status")
         .and_then(|mut f| f.read_to_string(&mut text))
         .map_err(os)?;
     text.lines()
@@ -608,7 +614,7 @@ fn run(b: &saman::Blocking, cmd: &[String]) -> Full {
 }
 
 /// A connection to `$HTTPS_PROXY`.
-fn to_proxy() -> Result<TcpStream, (i32, Option<String>)> {
+fn to_proxy(b: &saman::Blocking) -> Result<TcpStream, (i32, Option<String>)> {
     let proxy = std::env::var("HTTPS_PROXY")
         .or_else(|_| std::env::var("https_proxy"))
         .map_err(|_| (libc::ENOENT, Some("HTTPS_PROXY is not set".into())))?;
@@ -617,7 +623,7 @@ fn to_proxy() -> Result<TcpStream, (i32, Option<String>)> {
         .map_or(proxy.as_str(), |(_, rest)| rest)
         .trim_end_matches('/');
     let addr = resolve(hostport)?;
-    let s = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(os)?;
+    let s = eitri::socket::connect_tcp_timeout(b, &addr, TIMEOUT).map_err(os)?;
     s.set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(os)?;
     Ok(s)
@@ -627,11 +633,11 @@ fn to_proxy() -> Result<TcpStream, (i32, Option<String>)> {
 /// hop-by-hop headers a proxy must drop (`Proxy-*`, `Keep-Alive`, `TE`, `Upgrade`, and `X-Glp-Hop`, which
 /// `Connection` lists) and one it must keep (`X-Glp-End`). Reached on a 200. The detail is the status code, then
 /// each `X-Glp-NAME: VALUE` header of the answer as ` name=VALUE` (the escape fixture's upstream says what it got).
-fn http_get(url: &str) -> Res {
+fn http_get(b2: &saman::Blocking, url: &str) -> Res {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let mut s = to_proxy()?;
+    let mut s = to_proxy(b2)?;
     write!(
         s,
         "GET {url} HTTP/1.1\r\nHost: {host}\r\nProxy-Connection: keep-alive\r\n\
@@ -670,8 +676,8 @@ fn http_get(url: &str) -> Res {
 }
 
 /// A CONNECT through `$HTTPS_PROXY`; the detail is the status code.
-fn http_connect(target: &str, flood: usize) -> Res {
-    let mut s = to_proxy()?;
+fn http_connect(b2: &saman::Blocking, target: &str, flood: usize) -> Res {
+    let mut s = to_proxy(b2)?;
     write!(s, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").map_err(os)?;
     // the filler goes in one write, whatever the proxy does meanwhile: a reset or a broken pipe on it is not the
     // probe's answer, the status line is (or the reset it reads instead)

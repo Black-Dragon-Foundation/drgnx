@@ -28,36 +28,42 @@ fn refused(q: &Queue, reason: forseti::WaitReason) {
 // [D] pure: a light-only refusal gives no second offer to that runner until its state changes; a new link is one
 #[test]
 fn a_light_only_refusal_gives_no_second_offer_until_the_runners_link_is_new() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        refused(&q, forseti::WaitReason::LightOnly);
-        hello(&q, "r1", true, 106);
-        ready(&q, "r1", 8000, &[], &[], 106);
-        assert_eq!(
-            placed(&q, 106).as_deref(),
-            Some("r1"),
-            "offered again after a new link"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            refused(&q, forseti::WaitReason::LightOnly);
+            hello(&q, "r1", true, 106);
+            ready(&q, "r1", 8000, &[], &[], 106);
+            assert_eq!(
+                placed(&q, 106).as_deref(),
+                Some("r1"),
+                "offered again after a new link"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: the job says the real reason, not a send mode
 #[test]
 fn a_held_light_only_job_says_the_machine_takes_light_jobs_only() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        refused(&q, forseti::WaitReason::LightOnly);
-        let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
-        assert!(why.contains("light jobs only"), "{why}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            refused(&q, forseti::WaitReason::LightOnly);
+            let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(why.contains("light jobs only"), "{why}");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: the text of a pin names the machine it is fixed to

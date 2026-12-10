@@ -4,9 +4,9 @@
 //! cache (a non-empty Zig 0.17 cache can crash the build, and an empty one proves the build used only the pinned
 //! packages). Zig is a build tool only and must be 0.17.x.
 use sha2::{Digest, Sha256};
+use std::env;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{env, fs};
 
 fn main() -> villa::Result<()> {
     saman::entry(build)?
@@ -65,7 +65,7 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
     }
     for (file, sha) in [&pin.source, &pin.deps] {
         let path = tarballs.join(file);
-        let bytes = fs::read(&path).unwrap_or_else(|e| {
+        let bytes = eitri::fs::read(b, &path).unwrap_or_else(|e| {
             panic!("cannot read {} ({e}): run crates/hub/ghostty-vt-sys/fetch.sh, or set GHOSTTY_VT_TARBALLS to the directory holding the pinned tarballs", path.display())
         });
         let got = hex(&Sha256::digest(&bytes));
@@ -77,8 +77,8 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
         );
     }
     let src = out.join("src");
-    clear(&src)?;
-    fs::create_dir_all(&src).unwrap();
+    clear(b, &src)?;
+    eitri::fs::create_dir_all(b, &src).unwrap();
     for (file, _) in [&pin.source, &pin.deps] {
         run(
             b,
@@ -118,9 +118,9 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
     }
     let cache = out.join("zig-cache");
     let zig_local = out.join("zig-local");
-    clear(&cache)?;
-    fs::create_dir_all(&cache).unwrap();
-    clear(&prefix)?;
+    clear(b, &cache)?;
+    eitri::fs::create_dir_all(b, &cache).unwrap();
+    clear(b, &prefix)?;
     let mut args: Vec<std::ffi::OsString> = vec![
         "build".into(),
         "--prefix".into(),
@@ -201,8 +201,8 @@ fn run(b: &saman::Blocking, spec: draugr::Spec, what: &str) -> villa::Result<()>
 }
 
 /// DIR and everything in it removed; a folder that is not there is already clear.
-fn clear(dir: &Path) -> villa::Result<()> {
-    match fs::remove_dir_all(dir) {
+fn clear(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
+    match eitri::fs::remove_dir_all(b, dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(villa::Error::from(e)),
         _ => Ok(()),
     }

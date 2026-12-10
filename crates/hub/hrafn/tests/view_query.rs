@@ -83,7 +83,7 @@ async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let (chunks, symbols) = crate::on_class(move |b| {
         hrafn::chunk::chunk_file(
             b,
-            crate::set(),
+            crate::set(b),
             &p,
             Lang::Rust,
             false,

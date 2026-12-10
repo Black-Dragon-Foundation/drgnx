@@ -115,6 +115,7 @@ pub fn scale(output: f32) -> Scale {
 
 /// Window 1's frame of ROOTS at scale OUTPUT.
 pub fn frame(
+    b: &saman::Blocking,
     docs: &mut Documents,
     e: &mut Engine,
     w: &mut Win,
@@ -122,6 +123,7 @@ pub fn frame(
     roots: &[InstanceId],
 ) -> Vec<LayerCommit> {
     docs.frame(
+        b,
         WindowFrame {
             engine: e,
             window: 1,

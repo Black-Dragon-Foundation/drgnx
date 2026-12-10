@@ -65,7 +65,8 @@ async task has none:
   (`crates/std/saman/tests/ui/token_across_await.rs`), and a call without it does not compile
   (`crates/hub/draugr/tests/ui/no_token.rs`).
 - The helpers that take it: every function of `eitri::fs`; `eitri::{open_path, read_regular, remove_beneath,
-  exchange}`; `draugr::run` and `run_with_input`; `stofn::proc::Command::output` and `status`;
+  exchange}`; `eitri::socket`'s binds and connects (and `stofn::socket::bind_socket`); `saman::join`, `saman::recv` and `saman::recv_timeout`;
+  `draugr::run` and `run_with_input`; `stofn::proc::Command::output` and `status`;
   `ratatoskr::streams::Service::call_sync`; `norn::project::run_blocking`; and norn's `Door::*_blocking`.
 - Each helper has an async form for a task: the same name with `_async` (`eitri::fs::write_async`,
   `draugr::run_async`, `Command::output_async`), or the async method the `_blocking` or `_sync` one wraps
@@ -95,6 +96,13 @@ async task has none:
   thread, which the pool does not take. Never `block_on` there: it makes the thread the runtime's, and a token step that
   starts a runtime of its own (`draugr::run`, so every `Command::status` and `output`) then panics. A token step never
   runs inside a task that the body spawns.
+- **The blocking `std` calls are banned outside their owner** (clippy `disallowed-methods`, in the generated
+  `clippy.toml` of every crate but the owner, so a call with no token does not compile): the `std::fs` reads, removes,
+  folders, status calls and `File::open` (owner `eitri`, [files](files.md)); `UnixListener::bind`,
+  `UnixStream::connect` and `TcpStream::connect` (owner `eitri`, [sockets](sockets.md)); and, owner `saman`,
+  `JoinHandle::join` (`saman::join(b, handle)`), `mpsc::Receiver::recv` (`saman::recv(b, &rx)`) and `recv_timeout`
+  (`saman::recv_timeout(b, &rx, within)`). The test that every crate bans each path:
+  `crates/hub/eitri/tests/blocking_ban.rs`. `cargo xtask fix paths,blocking` rewrites the calls.
 - A read of `/proc` never waits on a disk and needs no token (`eitri::read_under_string(Path::new("/proc"), …)`).
 - `cargo xtask fix blocking` rewrites the call sites (docs/develop/standards/README.md, "The fixer").
 - A token that no blocking step uses is taken away (the rule `unblock`, run as `cargo xtask fix blocking,unblock`): a
@@ -103,6 +111,13 @@ async task has none:
   or a callback shape that others fix). The scanner rule `blocking-without-token` (state.md) is the other direction:
   a hub function that calls a blocking primitive has a token in scope. The owner crates of the primitives (`eitri` for
   files, `draugr` for processes, in their non-`pub` functions) are exempt.
+- A `Drop` has no token. A guard that holds a resource that needs the disk (a folder to remove, a socket file) has an
+  explicit end that takes the token (`end(self, b)`, and an `end_async` that runs it on `FS`), and its drop only calls
+  `saman::unwinding(|b| …)`: the token exists there only while the thread unwinds from a panic, else the closure does not
+  run (an unended guard reports). A folder that a test makes is a `tempfile::TempDir`, whose drop is the owner's.
+- `saman::tree::Tree::blocking` gives its `stop` closure the token of the thread it runs on (`move |b| …`).
+- With the feature `test-util`, `saman::recv_held(&rx)` waits with no token: only for a test of the stall watchdog that
+  holds a runtime worker in sync work on purpose (`eykt`'s). A product never calls it.
 
 **Owner threads.** State that a thread must own (a store connection, a queue) gets one owner thread and a mailbox,
 `saman::owner::Mailbox` (the pattern of urdr's writer):

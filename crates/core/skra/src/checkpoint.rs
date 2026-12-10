@@ -100,9 +100,9 @@ pub fn write_checkpoint(
 }
 
 /// The modification time (nanoseconds) and length of the file now: what a `File` checkpoint holds.
-pub fn file_stamp(path: &Path) -> villa::Result<(i128, u64)> {
+pub fn file_stamp(b: &saman::Blocking, path: &Path) -> villa::Result<(i128, u64)> {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(path)?;
+    let m = eitri::fs::metadata(b, path)?;
     let ns = i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec());
     Ok((ns, m.len()))
 }

@@ -34,7 +34,7 @@ pub trait Trees: Send + Sync {
     /// TREE and everything of its fork goes.
     fn remove<'a>(&'a self, tree: &'a Path) -> BoxFut<'a, ()>;
     /// A scratch folder for ID's sandbox (its tmp), outside any tree; [`Trees::remove`] of it takes it away.
-    fn scratch(&self, id: &str) -> villa::Result<PathBuf>;
+    fn scratch(&self, b: &saman::Blocking, id: &str) -> villa::Result<PathBuf>;
 }
 
 /// The sealed adapter of a fork.
@@ -383,7 +383,12 @@ impl Forks {
                 }
             };
             let id = me.next_id("r");
-            let tmp = me.inner.trees.scratch(&id)?;
+            let (trees, scratch_id) = (me.inner.trees.clone(), id.clone());
+            let tmp = saman::blocking::FS
+                .run("skyggna-fork-scratch", move |b| {
+                    trees.scratch(b, &scratch_id)
+                })
+                .await??;
             let r = async {
                 let launcher = me.launcher_on(adapter, &run, &tree, &config, &tmp).await?;
                 let mut start = Start {

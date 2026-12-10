@@ -49,6 +49,7 @@ pub struct Window<'a> {
 
 /// The rows of M that the window WIN shows, shaped. A map older than BUF is `Conflict`: nothing is shaped.
 pub fn layout_visible(
+    b: &saman::Blocking,
     m: &DisplayMap,
     buf: &Buffer,
     win: &Window<'_>,
@@ -61,7 +62,7 @@ pub fn layout_visible(
             "The display map is older than its text: sync it before the layout.",
         ));
     }
-    let line_h = i64::from(f.metrics(Role::Code, win.scale).line_height.0.max(1));
+    let line_h = i64::from(f.metrics(b, Role::Code, win.scale).line_height.0.max(1));
     let height = i64::from(win.height.to_px(win.scale).0.max(1));
     let visible = u64::try_from((height + line_h - 1) / line_h).unwrap_or(1);
     let top = m.row_of_line(win.scroll.top_line);
@@ -71,7 +72,7 @@ pub fn layout_visible(
     for row in first..end {
         let mut line = m.window_line(buf, row, win.scroll.left_col, m.cols() as usize);
         line.spans = text_spans(m, buf, &line, hl);
-        let run = cache.get(f, Role::Code, &line.text, None, win.scale);
+        let run = cache.get(b, f, Role::Code, &line.text, None, win.scale);
         lines.push((line, run));
     }
     Ok(Visible {

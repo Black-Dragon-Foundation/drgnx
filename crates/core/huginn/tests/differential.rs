@@ -7,7 +7,6 @@ mod common;
 use common::{dump, dump_all, same};
 use huginn::read::{Limits, read_all};
 use serde_json::Value;
-use std::fs;
 use std::path::PathBuf;
 
 fn fixtures() -> PathBuf {
@@ -15,8 +14,8 @@ fn fixtures() -> PathBuf {
 }
 
 /// The files with extension `ext` in `corpus/<dir>`, sorted.
-fn corpus_files(dir: &str, ext: &str) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(fixtures().join("corpus").join(dir))
+fn corpus_files(b: &saman::Blocking, dir: &str, ext: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = eitri::fs::read_dir(b, fixtures().join("corpus").join(dir))
         .unwrap_or_else(|e| panic!("corpus/{dir}: {e}"))
         .map(|entry| entry.expect("a directory entry").path())
         .filter(|p| p.extension().is_some_and(|e| e == ext))
@@ -30,11 +29,11 @@ fn committed_corpus_matches() {
     saman::entry(|b2| {
         let mut failures = Vec::new();
 
-        let accept = corpus_files("accept", "el");
+        let accept = corpus_files(b2, "accept", "el");
         assert!(accept.len() >= 40, "only {} accept files", accept.len());
         for file in &accept {
             let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            let bytes = fs::read(file).unwrap();
+            let bytes = eitri::fs::read(b2, file).unwrap();
             let Ok(json) = eitri::read_string(b2, &file.with_extension("json"), 1 << 24) else {
                 failures.push(format!("{name}: no .json dump beside it"));
                 continue;
@@ -52,17 +51,17 @@ fn committed_corpus_matches() {
             }
         }
         // a dump without its source is a leftover
-        for json in corpus_files("accept", "json") {
+        for json in corpus_files(b2, "accept", "json") {
             if !json.with_extension("el").exists() {
                 failures.push(format!("{}: no .el beside it", json.display()));
             }
         }
 
-        let refuse = corpus_files("refuse", "el");
+        let refuse = corpus_files(b2, "refuse", "el");
         assert!(refuse.len() >= 40, "only {} refuse files", refuse.len());
         for file in &refuse {
             let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            let bytes = fs::read(file).unwrap();
+            let bytes = eitri::fs::read(b2, file).unwrap();
             let first = bytes.split(|&b| b == b'\n').next().unwrap_or_default();
             let Some(kind) = std::str::from_utf8(first)
                 .ok()
@@ -92,7 +91,8 @@ fn committed_corpus_matches() {
 #[test]
 fn random_seeded_matches() {
     saman::entry(|b| {
-        let eld = fs::read(fixtures().join("random-seeded.eld")).expect("random-seeded.eld");
+        let eld =
+            eitri::fs::read(b, fixtures().join("random-seeded.eld")).expect("random-seeded.eld");
         let dumps = eitri::read_string(b, &fixtures().join("random-seeded.dump"), 1 << 24)
             .expect("random-seeded.dump");
         let expected: Vec<Value> = dumps

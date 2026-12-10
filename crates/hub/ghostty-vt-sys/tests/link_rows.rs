@@ -197,6 +197,7 @@ fn no_libstdcxx_reference() {
 #[cfg(target_os = "linux")]
 #[test]
 fn builds_offline() {
+    saman::entry(|b| {
     // A network namespace needs `unshare(2)`, which Docker's default seccomp profile refuses (EPERM): there the row says
     // so and stops; the escape-host job (runtime.yml: a runner, not a container) sets DRGNX_REQUIRE_NETNS=1, and a
     // namespace it cannot make is a failure, so the row runs where it can and never passes by default.
@@ -264,10 +265,11 @@ fn builds_offline() {
     )
     .expect("unshare (util-linux)")
     .status;
-    if let Err(e) = std::fs::remove_dir_all(&target) {
+    if let Err(e) = eitri::fs::remove_dir_all(b, &target) {
         tracing::warn!("removing {}: {e}", target.display());
     }
     assert!(st.success(), "the offline build failed: {st}");
+}).unwrap();
 }
 
 #[test]

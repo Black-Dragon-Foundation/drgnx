@@ -85,14 +85,14 @@ fn change(version: u64) -> serde_json::Value {
 }
 
 /// Every file of DIR with its bytes.
-fn snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
-    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+fn snapshot(b: &saman::Blocking, dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = eitri::fs::read_dir(b, dir)
         .unwrap()
         .map(|e| {
             let p = e.unwrap().path();
             (
                 p.file_name().unwrap().to_string_lossy().into_owned(),
-                std::fs::read(&p).unwrap(),
+                eitri::fs::read(b, &p).unwrap(),
             )
         })
         .collect();
@@ -106,7 +106,7 @@ fn the_editor_never_writes_a_settings_file(b) {
     let dir = tempfile::tempdir().unwrap();
     eitri::fs::write(b, dir.path().join("settings.toml"), "font.code.size = 14.0\n").unwrap();
     eitri::fs::write(b, dir.path().join("machine.toml"), "# the machine's\n").unwrap();
-    let before = snapshot(dir.path());
+    let before = snapshot(b, dir.path());
     // with the hub ready: the change goes to the hub, the editor's files stay as they are
     let mut stub = rt.block_on(Stub::start(false));
     stub.answer("settings/set", json!({"key": "ui.zoom", "level": "user", "file": "/x"}));
@@ -123,7 +123,7 @@ fn the_editor_never_writes_a_settings_file(b) {
         .set_override(b, "font.code.size", json!(16.0), None, "test")
         .unwrap();
     alone.poll_settings().unwrap();
-    assert_eq!(snapshot(dir.path()), before, "no file was written or made");
+    assert_eq!(snapshot(b, dir.path()), before, "no file was written or made");
     (stub, app, alone, rt)
 }
 

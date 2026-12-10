@@ -301,7 +301,7 @@ impl Machine {
             });
             return m;
         }
-        let mut cards: Vec<_> = std::fs::read_dir(sys.join("class/drm"))
+        let mut cards: Vec<_> = eitri::fs::read_dir(b2, sys.join("class/drm"))
             .into_iter()
             .flatten()
             .flatten()
@@ -426,7 +426,7 @@ pub fn nvidia_compute_caps(b2: &saman::Blocking) -> Vec<Option<(u32, u32)>> {
 
 /// The gfx name of each GPU node of `/sys/class/kfd/kfd/topology/nodes`, in node order (a CPU node says 0).
 fn kfd_gfx(b: &saman::Blocking, sys: &Path) -> Vec<String> {
-    let mut nodes: Vec<_> = std::fs::read_dir(sys.join("class/kfd/kfd/topology/nodes"))
+    let mut nodes: Vec<_> = eitri::fs::read_dir(b, sys.join("class/kfd/kfd/topology/nodes"))
         .into_iter()
         .flatten()
         .flatten()
@@ -928,9 +928,9 @@ pub fn pin_key(devices: &[EngineDevice], driver: Option<u32>, tag: &str) -> Stri
 
 impl Pin {
     /// The pin at PATH when its key is KEY; otherwise an empty one of that key.
-    pub fn load(path: &Path, key: &str) -> Pin {
+    pub fn load(b: &saman::Blocking, path: &Path, key: &str) -> Pin {
         let read = || -> Option<Pin> {
-            let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+            let v: Value = serde_json::from_slice(&eitri::fs::read(b, path).ok()?).ok()?;
             (v["key"] == key).then(|| Pin {
                 key: key.to_owned(),
                 rates: v["rates"]
@@ -977,18 +977,17 @@ pub fn assets_to_install(picks: &[VendorPick], cfg: &Config) -> Vec<&'static Eng
 #[cfg(test)]
 mod sysfs_tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     /// A stand-in sysfs the way the kernel lays it out: `class/drm/cardN` is a link into `devices`, and its `device` is a
     /// link to the PCI device's folder, which holds the files.
     fn card(b: &saman::Blocking, sys: &Path, n: u32, vendor: &str) {
         let pci = sys.join(format!("devices/pci0000:00/0000:0{n}:00.0"));
         let drm = pci.join(format!("drm/card{n}"));
-        std::fs::create_dir_all(&drm).unwrap();
+        eitri::fs::create_dir_all(b, &drm).unwrap();
         eitri::fs::write(b, pci.join("vendor"), format!("{vendor}\n")).unwrap();
-        std::fs::create_dir_all(sys.join("class/drm")).unwrap();
-        symlink(&drm, sys.join(format!("class/drm/card{n}"))).unwrap();
-        symlink(&pci, drm.join("device")).unwrap();
+        eitri::fs::create_dir_all(b, sys.join("class/drm")).unwrap();
+        eitri::fs::symlink(b, &drm, sys.join(format!("class/drm/card{n}"))).unwrap();
+        eitri::fs::symlink(b, &pci, drm.join("device")).unwrap();
     }
 
     /// Pattern D. Every `class/drm/cardN` and its `device` are links: the GPUs are found through them.
@@ -1011,10 +1010,11 @@ mod sysfs_tests {
         saman::entry(|b| {
             let sys = tempfile::tempdir().unwrap();
             let topo = sys.path().join("devices/virtual/kfd/kfd/topology/nodes/1");
-            std::fs::create_dir_all(&topo).unwrap();
+            eitri::fs::create_dir_all(b, &topo).unwrap();
             eitri::fs::write(b, topo.join("properties"), "gfx_target_version 110000\n").unwrap();
-            std::fs::create_dir_all(sys.path().join("class/kfd")).unwrap();
-            symlink(
+            eitri::fs::create_dir_all(b, sys.path().join("class/kfd")).unwrap();
+            eitri::fs::symlink(
+                b,
                 sys.path().join("devices/virtual/kfd/kfd"),
                 sys.path().join("class/kfd/kfd"),
             )

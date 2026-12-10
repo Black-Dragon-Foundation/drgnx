@@ -111,15 +111,17 @@ impl Script {
 }
 
 impl Prober for Script {
-    fn run(&self, dir: &Path) -> BoxFut<'static, Outcome> {
+    fn run(&self, b2: &saman::Blocking, dir: &Path) -> BoxFut<'static, Outcome> {
         // the prober is called on the runtime: the stand-in reads its state file on a thread of its own, here, so the
         // runs are counted in the order they start
         let file = dir.join("state");
-        let state = saman::spawn_thread("skyggna:test-state", move |b| {
-            eitri::read_string(b, &file, eitri::SMALL_FILE).unwrap_or_default()
-        })
-        .expect("a test thread")
-        .join()
+        let state = saman::join(
+            b2,
+            saman::spawn_thread("skyggna:test-state", move |b| {
+                eitri::read_string(b, &file, eitri::SMALL_FILE).unwrap_or_default()
+            })
+            .expect("a test thread"),
+        )
         .expect("the test thread ended");
         let state = state.trim().to_owned();
         let n = {
@@ -150,7 +152,7 @@ impl Prober for Script {
 /// that comes at state 4.
 fn history(b: &saman::Blocking, d: &Path) -> (PathBuf, PathBuf, Vec<Candidate>) {
     let (root, src) = (d.join("cp"), d.join("src"));
-    std::fs::create_dir_all(&src).unwrap();
+    eitri::fs::create_dir_all(b, &src).unwrap();
     let mut out = Vec::new();
     for i in 0..9 {
         eitri::fs::write(b, src.join("state"), format!("s{i}\n")).unwrap();
@@ -341,7 +343,7 @@ fn narrowing_a_step_of_several_hunks_on_real_trees() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let (root, src) = (d.path().join("cp"), d.path().join("src"));
-        std::fs::create_dir_all(&src).unwrap();
+        eitri::fs::create_dir_all_async(&src).await.unwrap();
         eitri::fs::write_async(
             src.join("a.py"),
             "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\ng = 7\nh = 8\n",

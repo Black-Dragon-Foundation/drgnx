@@ -1,8 +1,5 @@
 //! Pattern D (pure): every test parses bytes or reads a temporary folder; no clock, no thread, no network.
 
-use std::fs;
-use std::os::unix::fs::symlink;
-
 use serde_json::{Value, json};
 
 use super::*;
@@ -376,7 +373,7 @@ fn hash_changes_with_either_file() {
 
 fn install(b: &saman::Blocking, root: &std::path::Path, dir: &str, manifest: &Value, wasm: &[u8]) {
     let d = root.join(dir);
-    fs::create_dir_all(&d).unwrap();
+    eitri::fs::create_dir_all(b, &d).unwrap();
     eitri::replace_file(b, &d.join("plugin.json"), &bytes(manifest)).unwrap();
     eitri::replace_file(b, &d.join("plugin.wasm"), wasm).unwrap();
 }
@@ -389,8 +386,13 @@ fn scan_skips_a_link_out_of_root() {
         let data = tempfile::tempdir().unwrap();
         let root = data.path().join("plugins");
         install(b, &root, "deny-rm", &base(), b"\0asm");
-        symlink(outside.path().join("evil"), root.join("evil")).unwrap();
-        symlink(outside.path().join("evil/plugin.wasm"), root.join("stray")).unwrap();
+        eitri::fs::symlink(b, outside.path().join("evil"), root.join("evil")).unwrap();
+        eitri::fs::symlink(
+            b,
+            outside.path().join("evil/plugin.wasm"),
+            root.join("stray"),
+        )
+        .unwrap();
         eitri::replace_file(b, &root.join("a-file"), b"x").unwrap();
 
         let found = scan(b, &root);
@@ -416,12 +418,12 @@ fn scan_reports_a_bad_manifest_by_name() {
         // a folder whose manifest names another plugin
         install(b2, root, "other", &base(), b"\0asm");
         // no wasm, no manifest, a linked file inside the folder
-        fs::create_dir(root.join("empty")).unwrap();
+        eitri::fs::create_dir(b2, root.join("empty")).unwrap();
         let mut b = base();
         b["name"] = json!("linked");
         install(b2, root, "linked", &b, b"\0asm");
-        fs::remove_file(root.join("linked/plugin.wasm")).unwrap();
-        symlink("/etc/hostname", root.join("linked/plugin.wasm")).unwrap();
+        eitri::fs::remove_file(b2, root.join("linked/plugin.wasm")).unwrap();
+        eitri::fs::symlink(b2, "/etc/hostname", root.join("linked/plugin.wasm")).unwrap();
 
         let found = scan(b2, root);
         let mut names: Vec<(String, bool)> = found

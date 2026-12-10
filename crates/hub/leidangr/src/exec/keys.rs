@@ -167,7 +167,7 @@ pub fn static_key_name(podman_arch: &str) -> String {
     format!("drgnx-key-{arch}-linux-musl")
 }
 
-/// A job's key socket: removed, and its answers stopped, when dropped.
+/// A job's key socket: its answers stop when it is dropped; [`Socket::end_async`] also removes the file.
 pub struct Socket {
     path: PathBuf,
     task: crate::clock::Spawned<()>,
@@ -177,12 +177,32 @@ impl Socket {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// The answers stopped and the socket's file removed, on the `FS` class.
+    pub async fn end_async(self) {
+        self.task.abort();
+        let path = self.path.clone();
+        annall::done(
+            saman::blocking::FS
+                .run("leidangr-key-socket-end", move |b| {
+                    annall::done(eitri::fs::remove_file(b, &path), "std::fs::remove_file");
+                })
+                .await,
+            "the key socket's end",
+        );
+    }
 }
 
 impl Drop for Socket {
     fn drop(&mut self) {
         self.task.abort();
-        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        // the file goes only here when a panic unwinds; the owner's end ([`Socket::end_async`]) removes it
+        saman::unwinding(|b| {
+            annall::done(
+                eitri::fs::remove_file(b, &self.path),
+                "std::fs::remove_file",
+            );
+        });
     }
 }
 
@@ -195,9 +215,9 @@ pub fn serve(b: &saman::Blocking, path: &Path, keys: Arc<JobKeys>) -> io::Result
     tmp_name.push(path.file_name().unwrap_or_default());
     tmp_name.push(".tmp");
     let tmp = dir.join(tmp_name);
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
-    let l = std::os::unix::net::UnixListener::bind(&tmp)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
+    let l = eitri::socket::listen_unix(b, &tmp)?;
+    eitri::fs::set_permissions(b, &tmp, std::fs::Permissions::from_mode(0o600))?;
     eitri::fs::rename(b, &tmp, path)?;
     l.set_nonblocking(true)?;
     let l = tokio::net::UnixListener::from_std(l)?;
@@ -290,6 +310,7 @@ pub fn wrapped_argv(bin: &Path, keys: &[String], argv: &[String]) -> Vec<String>
 /// reach are there), else in the job's folder DIR; a path over a socket's limit falls back to the hub's private
 /// temporary folder. None: no path fits.
 pub fn socket_path(
+    b: &saman::Blocking,
     env: &runstav::paths::Env,
     session: Option<&str>,
     dir: &Path,
@@ -297,7 +318,7 @@ pub fn socket_path(
 ) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let fits = |p: &Path| p.as_os_str().as_bytes().len() <= runstav::paths::MAX_SOCKET_PATH;
-    let hub = runstav::paths::socket_path(env);
+    let hub = runstav::paths::socket_path(b, env);
     let name = format!("k-{id}.sock");
     if let Some(sid) = session {
         let p = runstav::paths::session_dir(env, &hub, sid).ok()?.join(name);
@@ -329,8 +350,8 @@ mod tests {
     }
 
     /// One request on the socket at PATH, as `drgnx-key` sends it; the whole answer.
-    fn ask(path: &Path, req: &str) -> Vec<u8> {
-        let mut s = std::os::unix::net::UnixStream::connect(path).unwrap();
+    fn ask(b: &saman::Blocking, path: &Path, req: &str) -> Vec<u8> {
+        let mut s = eitri::socket::connect_unix(b, path).unwrap();
         s.write_all(format!("{req}\n").as_bytes()).unwrap();
         let mut out = vec![];
         std::io::BufReader::new(s).read_to_end(&mut out).unwrap();
@@ -359,15 +380,19 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            let mode = eitri::fs::metadata_async(&path)
+                .await
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
             let p = path.clone();
-            let (a, b, c, e) = crate::clock::blocking(move |_b| {
+            let (a, b, c, e) = crate::clock::blocking(move |b| {
                 (
-                    ask(&p, "get TOKEN"),
-                    ask(&p, "get TOKEN"),
-                    ask(&p, "get OTHER"),
-                    ask(&p, "TOKEN"),
+                    ask(b, &p, "get TOKEN"),
+                    ask(b, &p, "get TOKEN"),
+                    ask(b, &p, "get OTHER"),
+                    ask(b, &p, "TOKEN"),
                 )
             })
             .await
@@ -385,7 +410,7 @@ mod tests {
             let mut r = saman::lock(&jk.redactor()).redact(b"say v-3q8Zk.");
             r.extend(saman::lock(&jk.redactor()).finish());
             assert_eq!(r, b"say *******.");
-            drop(sock);
+            sock.end_async().await;
             assert!(!path.exists());
         })
     }

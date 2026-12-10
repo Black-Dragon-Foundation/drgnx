@@ -36,8 +36,8 @@ use std::ffi::CStr;
 
 /// Connect to `display` (`None`: the environment's).  The backends are added here as they are written.
 #[cfg(feature = "wayland")]
-pub fn open(display: Option<&CStr>) -> ShellResult<Box<dyn ShellBackend>> {
-    let shell = wayland::WaylandShell::open(display)?;
+pub fn open(b: &saman::Blocking, display: Option<&CStr>) -> ShellResult<Box<dyn ShellBackend>> {
+    let shell = wayland::WaylandShell::open(b, display)?;
     Ok(Box::new(shell))
 }
 

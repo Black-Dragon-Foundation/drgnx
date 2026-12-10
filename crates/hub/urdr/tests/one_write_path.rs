@@ -14,8 +14,8 @@ const TABLES: [&str; 9] = [
     "excise_log",
 ];
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for entry in rd.flatten() {
@@ -23,7 +23,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let name = entry.file_name();
         if path.is_dir() {
             if name != "target" && name != ".git" && name != "node_modules" {
-                rust_files(&path, out);
+                rust_files(b, &path, out);
             }
         } else if path.extension().is_some_and(|e| e == "rs") {
             out.push(path);
@@ -79,7 +79,7 @@ fn no_other_code_writes_graph_tables() {
             .join("src")
             .join("graph");
         let mut files = Vec::new();
-        rust_files(&crates, &mut files);
+        rust_files(b, &crates, &mut files);
         assert!(
             files.len() > 10,
             "found only {} Rust files: wrong root?",
@@ -127,7 +127,7 @@ fn only_the_event_writer_inserts_events() {
         let writer = crates.join("norn/src/write/event.rs");
         let writer = writer.canonicalize().unwrap_or(writer);
         let mut files = Vec::new();
-        rust_files(&crates, &mut files);
+        rust_files(b, &crates, &mut files);
         let mut bad = Vec::new();
         for file in files {
             let canon = file.canonicalize().unwrap_or(file.clone());

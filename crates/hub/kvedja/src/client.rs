@@ -80,7 +80,7 @@ pub fn connect(b: &saman::Blocking, socket: &Path, within: Duration) -> villa::R
         }
         _ => {}
     }
-    let s = UnixStream::connect(socket)
+    let s = eitri::socket::connect_unix(b, socket)
         .map_err(|e| villa::Error::io(format!("{}: {e}", socket.display())))?;
     s.set_write_timeout(Some(within))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -128,7 +128,7 @@ pub fn v0_call(b: &saman::Blocking, socket: &Path, method: &str) -> bool {
 impl Client {
     /// A user connection to the hub at ENV's socket.  Errors say what failed (no cap, no socket, a wrong proof).
     pub fn user(b: &saman::Blocking, env: &Env, within: Duration) -> villa::Result<Client> {
-        let socket = paths::socket_path(env);
+        let socket = paths::socket_path(b, env);
         Client::user_at(b, &socket, within)
     }
 
@@ -252,7 +252,6 @@ impl Client {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
 
     /// A stub hub on DIR/hub-x.sock: a challenge, then `ping` answers pid 7 and `hello` a proof of PROOF (`None`: the
     /// right one).  Each connection it takes is counted.
@@ -264,7 +263,7 @@ mod tests {
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
         eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = eitri::socket::listen_unix(b, &socket).unwrap();
         let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = taken.clone();
         saman::spawn_thread("ratatoskr:client", move |_b| {
@@ -313,11 +312,12 @@ mod tests {
     /// order of the queue, so when its challenge is here, every connection made before is counted. `own` counts such
     /// connections, which are not the code's.
     fn taken_by_the_code(
+        b: &saman::Blocking,
         socket: &Path,
         taken: &std::sync::atomic::AtomicUsize,
         own: &std::cell::Cell<usize>,
     ) -> usize {
-        let s = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        let s = eitri::socket::connect_unix(b, socket).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         let mut challenge = String::new();
         BufReader::new(s).read_line(&mut challenge).unwrap();
@@ -326,8 +326,8 @@ mod tests {
         taken.load(std::sync::atomic::Ordering::SeqCst) - own.get()
     }
 
-    fn private(dir: &Path) {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    fn private(b: &saman::Blocking, dir: &Path) {
+        eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]
@@ -335,8 +335,8 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("drgnx");
-            std::fs::create_dir(&dir).unwrap();
-            private(&dir);
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
             let (socket, taken) = stub(b, &dir, None);
             // a private directory: served
             assert_eq!(ping(b, &socket, Duration::from_secs(2)), Some(7));
@@ -348,9 +348,9 @@ mod tests {
             );
             assert_eq!(refused(b, &socket), None);
             let own = std::cell::Cell::new(0);
-            let before = taken_by_the_code(&socket, &taken, &own);
+            let before = taken_by_the_code(b, &socket, &taken, &own);
             // open to others: each path refuses and nothing connects
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(ping(b, &socket, Duration::from_secs(2)), None);
             assert!(!v0_call(b, &socket, "shutdown"));
             let e = Client::user_at(b, &socket, Duration::from_secs(2))
@@ -362,14 +362,14 @@ mod tests {
             );
             assert!(refused(b, &socket).is_some_and(|r| r.contains("open to other users")));
             assert_eq!(
-                taken_by_the_code(&socket, &taken, &own),
+                taken_by_the_code(b, &socket, &taken, &own),
                 before,
                 "a refused path connected"
             );
             // a link to the private directory is refused too
-            private(&dir);
+            private(b, &dir);
             let link = root.path().join("link");
-            std::os::unix::fs::symlink(&dir, &link).unwrap();
+            eitri::fs::symlink(b, &dir, &link).unwrap();
             let via = link.join("hub-x.sock");
             assert_eq!(ping(b, &via, Duration::from_secs(2)), None);
             assert!(
@@ -383,7 +383,7 @@ mod tests {
             assert_eq!(refused(b, &root.path().join("gone/hub-x.sock")), None);
             // a socket of another user's in a private directory (only root can make one here): not connected to
             if rustix::process::geteuid().is_root() {
-                let before = taken_by_the_code(&socket, &taken, &own);
+                let before = taken_by_the_code(b, &socket, &taken, &own);
                 std::os::unix::fs::lchown(&socket, Some(65534), Some(65534)).unwrap();
                 assert_eq!(ping(b, &socket, Duration::from_secs(2)), None);
                 let e = Client::user_at(b, &socket, Duration::from_secs(2))
@@ -391,7 +391,7 @@ mod tests {
                     .unwrap();
                 assert!(e.message().ends_with("belongs to another user"), "{e}");
                 // (root connects to the other user's socket for the count, whatever its mode)
-                assert_eq!(taken_by_the_code(&socket, &taken, &own), before);
+                assert_eq!(taken_by_the_code(b, &socket, &taken, &own), before);
             }
         })
         .unwrap();
@@ -402,16 +402,16 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("drgnx");
-            std::fs::create_dir(&dir).unwrap();
-            private(&dir);
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
             let (socket, taken) = stub(b, &dir, None);
             let elsewhere = root.path().join("elsewhere.cap");
             eitri::fs::write(b, &elsewhere, "ab".repeat(32)).unwrap();
-            std::fs::remove_file(dir.join("hub-x.cap")).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, dir.join("hub-x.cap")).unwrap();
+            eitri::fs::remove_file(b, dir.join("hub-x.cap")).unwrap();
+            eitri::fs::symlink(b, &elsewhere, dir.join("hub-x.cap")).unwrap();
             assert!(Client::user_at(b, &socket, Duration::from_secs(2)).is_err());
             assert_eq!(
-                taken_by_the_code(&socket, &taken, &std::cell::Cell::new(0)),
+                taken_by_the_code(b, &socket, &taken, &std::cell::Cell::new(0)),
                 0,
                 "connected without a cap"
             );
@@ -424,8 +424,8 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let dir = root.path().join("drgnx");
-            std::fs::create_dir(&dir).unwrap();
-            private(&dir);
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
             let (socket, _) = stub(
                 b,
                 &dir,

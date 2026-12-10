@@ -3,7 +3,6 @@
 
 use super::*;
 use gleipnir::{Bind, Layers, Mode, Net, Rule, Spec, Target, validate};
-use std::fs;
 
 struct Fx {
     _dir: tempfile::TempDir,
@@ -18,7 +17,7 @@ impl Fx {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         for d in [
             "home/proj",
             "run",
@@ -28,10 +27,10 @@ impl Fx {
             "real-data",
             "bin",
         ] {
-            fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
         }
-        std::os::unix::fs::symlink(b.join("realbin"), b.join("linkbin")).unwrap();
-        std::os::unix::fs::symlink(b.join("real-data"), b.join("data-link")).unwrap();
+        eitri::fs::symlink(b2, b.join("realbin"), b.join("linkbin")).unwrap();
+        eitri::fs::symlink(b2, b.join("real-data"), b.join("data-link")).unwrap();
         for f in ["agent.sock", "bin/ratatoskr"] {
             eitri::fs::write(b2, b.join(f), "x").unwrap();
         }
@@ -76,7 +75,7 @@ impl Fx {
 fn context_closes_data_state_config_and_sockets() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        let ctx = context_for(&fx.env(), Some(&fx.p("bin/ratatoskr")));
+        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/ratatoskr")));
         assert_eq!(ctx.home, fx.p("home"));
         for want in [
             fx.p("real-data/drgnx"), // XDG_DATA_HOME through a link: its true name
@@ -107,7 +106,7 @@ fn context_closes_data_state_config_and_sockets() {
         assert_eq!(ctx.user_sockets, sockets);
         // Absolute entries only, each by its true name (a missing one keeps its own).
         let mut dirs = vec![
-            fs::canonicalize("/usr/bin").unwrap(),
+            eitri::fs::canonicalize(b, "/usr/bin").unwrap(),
             fx.p("realbin"),
             fx.p("nope/bin"),
         ];
@@ -146,16 +145,17 @@ fn context_closes_data_state_config_and_sockets() {
             trace: Default::default(),
             browser: None,
         };
-        validate(spec(fx.p("home/proj")), &ctx, Target::LinuxBwrap).expect("a task folder passes");
+        validate(b, spec(fx.p("home/proj")), &ctx, Target::LinuxBwrap)
+            .expect("a task folder passes");
         for closed in [fx.p("real-data/drgnx/x"), fx.p("src"), fx.p("run/drgnx/s")] {
-            fs::create_dir_all(&closed).unwrap();
-            let r = validate(spec(closed.clone()), &ctx, Target::LinuxBwrap).unwrap_err();
+            eitri::fs::create_dir_all(b, &closed).unwrap();
+            let r = validate(b, spec(closed.clone()), &ctx, Target::LinuxBwrap).unwrap_err();
             assert!(
                 matches!(r.rule, Rule::Closed | Rule::ExposesUser | Rule::SessionDir),
                 "{closed:?}: {r:?}"
             );
         }
-        let r = validate(spec(fx.p("realbin")), &ctx, Target::LinuxBwrap).unwrap_err();
+        let r = validate(b, spec(fx.p("realbin")), &ctx, Target::LinuxBwrap).unwrap_err();
         assert_eq!(r.rule, Rule::ProgramDir, "{}", r.message);
     })
     .unwrap();
@@ -167,9 +167,9 @@ fn context_closes_data_state_config_and_sockets() {
 fn an_agent_cannot_write_the_trusted_folders_file() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        let ctx = context_for(&fx.env(), Some(&fx.p("bin/ratatoskr")));
+        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/ratatoskr")));
         let file = fx.p("home/.local/state/drgnx/trusted-folders.eld");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
         eitri::fs::write(b, &file, "(:version 2 :folders ())\n").unwrap();
         let spec = |write: PathBuf, chdir: PathBuf| Spec {
             read: vec![],
@@ -191,6 +191,7 @@ fn an_agent_cannot_write_the_trusted_folders_file() {
         };
         for write in [file.clone(), file.parent().unwrap().to_path_buf()] {
             let r = validate(
+                b,
                 spec(write.clone(), fx.p("home/proj")),
                 &ctx,
                 Target::LinuxBwrap,
@@ -213,8 +214,8 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let env = fx.env();
-        let ctx = context_for(&env, Some(&fx.p("bin/ratatoskr")));
-        let socket = paths::socket_path(&env);
+        let ctx = context_for(b, &env, Some(&fx.p("bin/ratatoskr")));
+        let socket = paths::socket_path(b, &env);
         let session = paths::make_session_dir(b, &env, &socket, "0123456789ab").unwrap();
         eitri::fs::write(b, session.join(paths::SESSION_HUB_SOCKET), "").unwrap();
         let stem = socket.file_stem().unwrap().to_string_lossy().into_owned();
@@ -251,6 +252,7 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
         };
         // the session dir is a run source, its hub.sock a socket inside it
         validate(
+            b,
             spec(
                 run(&session),
                 vec![],
@@ -272,7 +274,7 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
                 spec(run(session.parent().unwrap()), vec![], vec![]),
             ),
         ] {
-            let r = validate(s, &ctx, Target::LinuxBwrap).unwrap_err();
+            let r = validate(b, s, &ctx, Target::LinuxBwrap).unwrap_err();
             assert!(
                 matches!(r.rule, Rule::Closed | Rule::SessionDir | Rule::ExposesUser),
                 "{what}: {r:?}"
@@ -287,7 +289,7 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
 fn helper_dir_is_closed() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        let ctx = context_for(&fx.env(), Some(&fx.p("bin/ratatoskr")));
+        let ctx = context_for(b, &fx.env(), Some(&fx.p("bin/ratatoskr")));
         assert!(ctx.closed.contains(&fx.p("bin")));
         let spec = Spec {
             read: vec![],
@@ -311,13 +313,13 @@ fn helper_dir_is_closed() {
             trace: Default::default(),
             browser: None,
         };
-        let r = validate(spec, &ctx, Target::LinuxBwrap).unwrap_err();
+        let r = validate(b, spec, &ctx, Target::LinuxBwrap).unwrap_err();
         assert_eq!(r.rule, Rule::ExposesUser, "{}", r.message);
         // The process's own binary, through the real lookup.
-        let own = stofn::exe::resolve_exe().unwrap();
-        let dir = fs::canonicalize(own.parent().unwrap()).unwrap();
-        assert!(context(&fx.env()).closed.contains(&dir));
-        let h = helper().unwrap();
+        let own = stofn::exe::resolve_exe(b).unwrap();
+        let dir = eitri::fs::canonicalize(b, own.parent().unwrap()).unwrap();
+        assert!(context(b, &fx.env()).closed.contains(&dir));
+        let h = helper(b).unwrap();
         assert_eq!(h.source, own);
         assert_eq!(h.inner_args, ["sandbox-inner"]);
         assert_eq!(h.relay_args, ["relay"]);
@@ -329,15 +331,18 @@ fn helper_dir_is_closed() {
 fn true_names_resolve_links_and_keep_missing_tails() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        assert_eq!(true_name(&fx.p("linkbin")), Some(fx.p("realbin")));
-        assert_eq!(true_name(&fx.p("linkbin/a/../b")), Some(fx.p("realbin/b")));
+        assert_eq!(true_name(b, &fx.p("linkbin")), Some(fx.p("realbin")));
         assert_eq!(
-            true_name(Path::new(&format!("{}//./t/", fx.s("home")))),
+            true_name(b, &fx.p("linkbin/a/../b")),
+            Some(fx.p("realbin/b"))
+        );
+        assert_eq!(
+            true_name(b, Path::new(&format!("{}//./t/", fx.s("home")))),
             Some(fx.p("home/t"))
         );
-        assert_eq!(true_name(Path::new("relative")), None);
-        std::os::unix::fs::symlink(fx.p("gone"), fx.p("dangling")).unwrap();
-        assert_eq!(true_name(&fx.p("dangling")), None);
+        assert_eq!(true_name(b, Path::new("relative")), None);
+        eitri::fs::symlink(b, fx.p("gone"), fx.p("dangling")).unwrap();
+        assert_eq!(true_name(b, &fx.p("dangling")), None);
         assert_eq!(unescape("a%2cb%zz%2"), b"a,b%zz%2");
     })
     .unwrap();
@@ -367,7 +372,7 @@ fn to_draugr_maps_every_field() {
 /// A browser shape for the fixture's stand-in program (outside `/usr` and `/opt`), local ports 3000 and 5173.
 fn browser(b: &saman::Blocking, fx: &Fx) -> BrowserShape {
     let program = fx.p("chrome/headless_shell");
-    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, program.parent().unwrap()).unwrap();
     eitri::fs::write(b, &program, "#!/bin/sh\n").unwrap();
     let found = kanna::resolve::Found {
         path: program,
@@ -411,10 +416,10 @@ fn browser_plan(env: Vec<(String, String)>) -> las::LaunchPlan {
 fn lock_files_are_written_bound_or_refused() {
     saman::entry(|b2| {
         let fx = Fx::new(b2);
-        fs::create_dir_all(fx.p("wt")).unwrap();
+        eitri::fs::create_dir_all(b2, fx.p("wt")).unwrap();
         let env = fx.env();
-        let ctx = context_for(&env, None);
-        let run = paths::session_dir(&env, &paths::socket_path(&env), "S2").unwrap();
+        let ctx = context_for(b2, &env, None);
+        let run = paths::session_dir(&env, &paths::socket_path(b2, &env), "S2").unwrap();
         let shape = SessionShape {
             sid: "S2".into(),
             cwd: fx.p("wt"),
@@ -490,10 +495,10 @@ fn lock_files_are_written_bound_or_refused() {
 fn the_keychain_bus_is_the_sessions_secrets_socket() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        fs::create_dir_all(fx.p("wt")).unwrap();
+        eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
         let env = fx.env();
-        let ctx = context_for(&env, None);
-        let run = paths::session_dir(&env, &paths::socket_path(&env), "S3").unwrap();
+        let ctx = context_for(b, &env, None);
+        let run = paths::session_dir(&env, &paths::socket_path(b, &env), "S3").unwrap();
         let shape = SessionShape {
             sid: "S3".into(),
             cwd: fx.p("wt"),
@@ -556,13 +561,13 @@ fn the_keychain_bus_is_the_sessions_secrets_socket() {
 fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        fs::create_dir_all(fx.p("wt")).unwrap();
+        eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
         let bin = fx.p("hub/drgnx-key");
-        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, bin.parent().unwrap()).unwrap();
         eitri::fs::write(b, &bin, "x").unwrap();
         let env = fx.env();
-        let ctx = context_for(&env, None);
-        let run = paths::session_dir(&env, &paths::socket_path(&env), "S4").unwrap();
+        let ctx = context_for(b, &env, None);
+        let run = paths::session_dir(&env, &paths::socket_path(b, &env), "S4").unwrap();
         let key = run.join("k-x1.sock");
         let shape = SessionShape {
             sid: "S4".into(),
@@ -598,8 +603,8 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
             );
             assert!(built.spec.read.contains(&bin), "{:?}", built.spec.read);
             if target == Target::Macos {
-                let valid =
-                    validate(built.spec, &ctx, target).unwrap_or_else(|r| panic!("refused: {r}"));
+                let valid = validate(b, built.spec, &ctx, target)
+                    .unwrap_or_else(|r| panic!("refused: {r}"));
                 let profile =
                     gleipnir::sbpl::profile(&valid, &gleipnir::sbpl::MacContext::default())
                         .unwrap();
@@ -625,9 +630,9 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
 fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_beside_them() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        fs::create_dir_all(fx.p("wt")).unwrap();
+        eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
         let env = fx.env();
-        let ctx = context_for(&env, None);
+        let ctx = context_for(b, &env, None);
         let agents = fx.p("home/.local/state/drgnx/agents");
         for home in ["kimi-code", "dsh", "codex"] {
             assert!(
@@ -666,13 +671,13 @@ fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_besi
         // strictly inside an open entry, never the entry itself
         for ok in ["kimi-code/sessions", "dsh/profiles"] {
             let p = agents.join(ok);
-            fs::create_dir_all(&p).unwrap();
-            validate(spec(p.clone()), &ctx, Target::LinuxBwrap)
+            eitri::fs::create_dir_all(b, &p).unwrap();
+            validate(b, spec(p.clone()), &ctx, Target::LinuxBwrap)
                 .unwrap_or_else(|r| panic!("{ok} refused: {r}"));
         }
         let other = agents.join("other");
-        fs::create_dir_all(&other).unwrap();
-        let r = validate(spec(other), &ctx, Target::LinuxBwrap).unwrap_err();
+        eitri::fs::create_dir_all(b, &other).unwrap();
+        let r = validate(b, spec(other), &ctx, Target::LinuxBwrap).unwrap_err();
         assert_eq!(r.rule, Rule::Closed, "{}", r.message);
     })
     .unwrap();
@@ -682,9 +687,9 @@ fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_besi
 fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
     saman::entry(|b2| {
         let fx = Fx::new(b2);
-        fs::create_dir_all(fx.p("wt")).unwrap();
+        eitri::fs::create_dir_all(b2, fx.p("wt")).unwrap();
         let env = fx.env();
-        let ctx = context_for(&env, None);
+        let ctx = context_for(b2, &env, None);
         let home = fx.p("home/.local/state/drgnx/agents/kimi-code");
         let config = home.join("config.toml");
         let mut plan = browser_plan(vec![]);
@@ -750,7 +755,8 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
             built.spec.binds
         );
         // the spec as built validates (it was refused as "inside a closed directory")
-        validate(built.spec, &ctx, Target::LinuxBwrap).unwrap_or_else(|r| panic!("refused: {r}"));
+        validate(b2, built.spec, &ctx, Target::LinuxBwrap)
+            .unwrap_or_else(|r| panic!("refused: {r}"));
     })
     .unwrap();
 }
@@ -759,9 +765,9 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
 fn browser_spec_shape() {
     saman::entry(|b2| {
         let fx = Fx::new(b2);
-        fs::create_dir_all(fx.p("wt")).unwrap();
+        eitri::fs::create_dir_all(b2, fx.p("wt")).unwrap();
         let env = fx.env();
-        let ctx = context_for(&env, None);
+        let ctx = context_for(b2, &env, None);
         let b = browser(b2, &fx);
         let secret = b.secret.hex();
         // the shape never shows its secret
@@ -799,11 +805,11 @@ fn browser_spec_shape() {
             &scratch,
         )
         .unwrap();
-        let spec = validate(built.spec, &ctx, Target::LinuxBwrap)
+        let spec = validate(b2, built.spec, &ctx, Target::LinuxBwrap)
             .unwrap_or_else(|r| panic!("refused: {r}"))
             .spec()
             .clone();
-        let run = paths::session_dir(&env, &paths::socket_path(&env), "S1").unwrap();
+        let run = paths::session_dir(&env, &paths::socket_path(b2, &env), "S1").unwrap();
         let Net::Isolated { relay, .. } = &spec.net else {
             panic!("{:?}", spec.net)
         };
@@ -858,7 +864,7 @@ fn browser_spec_shape() {
         // and the data dir's browsers are open for a download's program
         assert!(
             ctx.open_inside_closed
-                .contains(&true_name(&paths::data_dir(&env).join("browsers")).unwrap()),
+                .contains(&true_name(b2, &paths::data_dir(&env).join("browsers")).unwrap()),
             "{:?}",
             ctx.open_inside_closed
         );
@@ -919,8 +925,8 @@ fn a_one_shot_run_removes_only_the_stubs_it_made() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let (scratch, wt) = (fx.p("scratch"), fx.p("wt"));
-        fs::create_dir_all(&scratch).unwrap();
-        fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all(b, &scratch).unwrap();
+        eitri::fs::create_dir_all(b, &wt).unwrap();
         // the session's launch pinned `.envrc`
         eitri::fs::write(b, wt.join(".envrc"), "").unwrap();
         eitri::fs::write(
@@ -969,7 +975,7 @@ fn a_job_removes_the_stubs_its_launch_made() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let wt = fx.p("wt");
-        fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all(b, &wt).unwrap();
         eitri::fs::write(b, wt.join(".envrc"), "export A=1\n").unwrap();
         let protected: Vec<PathBuf> = [".envrc", "mise.toml", ".claude", ".codex"]
             .iter()
@@ -1074,11 +1080,11 @@ fn past_fixture(
 ) -> (PathBuf, PathBuf, SessionShape, PathBuf) {
     let dir = fx.p("home/.claude");
     let project = las::claude_project(&dir, &fx.p("home/proj")).unwrap();
-    fs::create_dir_all(project.join("A/subagents")).unwrap();
+    eitri::fs::create_dir_all(b, project.join("A/subagents")).unwrap();
     eitri::fs::write(b, project.join("A.jsonl"), "{\"a\":1}\n").unwrap();
     eitri::fs::write(b, project.join("B.jsonl"), "{\"b\":1}\n").unwrap();
     eitri::fs::write(b, project.join("A/subagents/agent-1.jsonl"), "{\"s\":1}\n").unwrap();
-    fs::create_dir_all(dir.join("projects/-other")).unwrap();
+    eitri::fs::create_dir_all(b, dir.join("projects/-other")).unwrap();
     eitri::fs::write(b, dir.join("projects/-other/C.jsonl"), "{\"c\":1}\n").unwrap();
     let shape = SessionShape {
         sid: sid.into(),
@@ -1091,7 +1097,7 @@ fn past_fixture(
         resume: None,
     };
     let scratch = fx.p(&format!("t/{sid}"));
-    fs::create_dir_all(&scratch).unwrap();
+    eitri::fs::create_dir_all(b, &scratch).unwrap();
     (dir, project, shape, scratch)
 }
 
@@ -1186,7 +1192,7 @@ fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
         );
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            fs::metadata(own.join("A.jsonl"))
+            eitri::fs::metadata(b, own.join("A.jsonl"))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -1218,7 +1224,7 @@ fn a_link_or_a_file_outside_the_clis_folder_is_never_granted() {
         let fx = Fx::new(b);
         let (dir, project, mut shape, scratch) = past_fixture(b, &fx, "P3");
         let link = project.join("L.jsonl");
-        std::os::unix::fs::symlink(fx.p("home/proj"), &link).unwrap();
+        eitri::fs::symlink(b, fx.p("home/proj"), &link).unwrap();
         grant_past(
             &mut shape,
             &dir,
@@ -1340,7 +1346,7 @@ exit $fail"#,
             eitri::fs::read_to_string(b2, project.join("A/subagents/agent-1.jsonl")).unwrap(),
             "{\"s\":1}\n"
         );
-        let mut names: Vec<_> = fs::read_dir(&project)
+        let mut names: Vec<_> = eitri::fs::read_dir(b2, &project)
             .unwrap()
             .flatten()
             .map(|e| e.file_name())
@@ -1367,7 +1373,7 @@ fn hub_home_fixture(
 ) -> (PathBuf, SessionShape, PathBuf) {
     let dir = fx.p(&format!("state/agents/{name}"));
     for d in ["sessions", "logs"] {
-        fs::create_dir_all(dir.join(d)).unwrap();
+        eitri::fs::create_dir_all(b, dir.join(d)).unwrap();
     }
     eitri::fs::write(b, dir.join("config.toml"), "x = 1\n").unwrap();
     eitri::fs::write(b, dir.join("projects.json"), "{\"old\":1}\n").unwrap();
@@ -1382,7 +1388,7 @@ fn hub_home_fixture(
         resume: None,
     };
     let scratch = fx.p(&format!("t/{sid}"));
-    fs::create_dir_all(&scratch).unwrap();
+    eitri::fs::create_dir_all(b, &scratch).unwrap();
     (dir, shape, scratch)
 }
 
@@ -1405,7 +1411,7 @@ fn a_hub_owned_home_root_is_bound_first_and_its_entries_inside() {
         );
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            fs::metadata(scratch.join("home"))
+            eitri::fs::metadata(b2, scratch.join("home"))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -1518,19 +1524,19 @@ fn the_users_kimi_sign_in_is_bound_as_one_folder_and_refused_when_missing() {
         // no home, an empty home, a home with no `.kimi-code`
         refused(None);
         refused(Some(std::ffi::OsStr::new("")));
-        fs::create_dir_all(&home).unwrap();
+        eitri::fs::create_dir_all(b2, &home).unwrap();
         refused(Some(home.as_os_str()));
         // a `credentials` that is a file, or a link to a folder, is not granted
         let creds = home.join(".kimi-code/credentials");
-        fs::create_dir_all(creds.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b2, creds.parent().unwrap()).unwrap();
         eitri::fs::write(b2, &creds, "x").unwrap();
         refused(Some(home.as_os_str()));
-        fs::remove_file(&creds).unwrap();
-        std::os::unix::fs::symlink(fx.p("real-data"), &creds).unwrap();
+        eitri::fs::remove_file(b2, &creds).unwrap();
+        eitri::fs::symlink(b2, fx.p("real-data"), &creds).unwrap();
         refused(Some(home.as_os_str()));
-        fs::remove_file(&creds).unwrap();
+        eitri::fs::remove_file(b2, &creds).unwrap();
         // the real folder: bound read-write, from the home's own path, at the place asked
-        fs::create_dir_all(&creds).unwrap();
+        eitri::fs::create_dir_all(b2, &creds).unwrap();
         eitri::fs::write(b2, creds.join("managed-kimi-code.json"), "{}").unwrap();
         let b =
             user_login_bind(Some(home.as_os_str()), dest.clone()).unwrap_or_else(|r| panic!("{r}"));

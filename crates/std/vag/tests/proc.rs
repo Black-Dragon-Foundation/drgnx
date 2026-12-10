@@ -4,7 +4,6 @@
 //! written under cargo's target tmp dir. Nothing reads the real home.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,12 +13,12 @@ use std::time::Duration;
 use stund::Instant;
 use vag::{Error, Report, pss_kib, pss_kib_at, wakeups};
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(b: &saman::Blocking, name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("budget-{name}"));
     if dir.exists() {
-        fs::remove_dir_all(&dir).unwrap();
+        eitri::fs::remove_dir_all(b, &dir).unwrap();
     }
-    fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     dir
 }
 
@@ -31,7 +30,7 @@ fn proc_text(path: &Path) -> std::io::Result<String> {
 /// One fake process: `<root>/<pid>/stat` (with an awkward comm) and `<root>/<pid>/smaps_rollup`.
 fn fake_proc(b: &saman::Blocking, root: &Path, pid: u32, ppid: u32, pss_kb: u64) {
     let dir = root.join(pid.to_string());
-    fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     eitri::replace_file(
         b,
         &dir.join("stat"),
@@ -45,8 +44,8 @@ fn fake_proc(b: &saman::Blocking, root: &Path, pid: u32, ppid: u32, pss_kb: u64)
     .unwrap();
 }
 
-fn tid_of(comm: &str) -> Option<u32> {
-    for entry in fs::read_dir("/proc/self/task").unwrap().flatten() {
+fn tid_of(b: &saman::Blocking, comm: &str) -> Option<u32> {
+    for entry in eitri::fs::read_dir(b, "/proc/self/task").unwrap().flatten() {
         let tid = entry.file_name().to_string_lossy().parse::<u32>().unwrap();
         if proc_text(&entry.path().join("comm")).is_ok_and(|c| c.trim_end() == comm) {
             return Some(tid);
@@ -75,8 +74,8 @@ fn entry(w: &vag::ThreadWakeups, comm: &str) -> u64 {
 
 #[test]
 fn pss_of_self_is_nonzero() {
-    saman::entry(|_b| {
-        assert!(pss_kib(std::process::id()).unwrap() > 0);
+    saman::entry(|b| {
+        assert!(pss_kib(b, std::process::id()).unwrap() > 0);
     })
     .unwrap();
 }
@@ -84,23 +83,23 @@ fn pss_of_self_is_nonzero() {
 #[test]
 fn pss_sums_process_tree() {
     saman::entry(|b| {
-        let root = scratch("tree");
+        let root = scratch(b, "tree");
         fake_proc(b, &root, 100, 1, 1000);
         fake_proc(b, &root, 101, 100, 200); // child
         fake_proc(b, &root, 102, 101, 300); // grandchild
         fake_proc(b, &root, 103, 1, 5000); // unrelated
         fake_proc(b, &root, 104, 100, 40); // second child
-        assert_eq!(pss_kib_at(&root, 100).unwrap(), 1540);
-        assert_eq!(pss_kib_at(&root, 101).unwrap(), 500);
+        assert_eq!(pss_kib_at(b, &root, 100).unwrap(), 1540);
+        assert_eq!(pss_kib_at(b, &root, 101).unwrap(), 500);
     })
     .unwrap();
 }
 
 #[test]
 fn pss_of_missing_pid_is_error() {
-    saman::entry(|_b| {
-        let root = scratch("missing");
-        assert!(matches!(pss_kib_at(&root, 4242), Err(Error::Io { .. })));
+    saman::entry(|b| {
+        let root = scratch(b, "missing");
+        assert!(matches!(pss_kib_at(b, &root, 4242), Err(Error::Io { .. })));
     })
     .unwrap();
 }
@@ -109,7 +108,7 @@ fn pss_of_missing_pid_is_error() {
 /// the thread asleep (state `S`): before that its last switch into the futex wait may still be ahead of us.
 #[test]
 fn idle_thread_has_zero_wakeups() {
-    saman::entry(|_b2| {
+    saman::entry(|b2| {
         let pair = Arc::new((Mutex::new((false, false)), Condvar::new())); // (ready, stop)
         let worker = {
             let pair = Arc::clone(&pair);
@@ -131,7 +130,7 @@ fn idle_thread_has_zero_wakeups() {
                 g = cv.wait(g).unwrap();
             }
         }
-        let tid = tid_of("idle-parked").expect("the parked thread is listed");
+        let tid = tid_of(b2, "idle-parked").expect("the parked thread is listed");
         let deadline = Instant::now() + Duration::from_secs(30);
         while !thread_state(tid).starts_with('S') {
             assert!(
@@ -141,13 +140,13 @@ fn idle_thread_has_zero_wakeups() {
             thread::yield_now();
         }
 
-        let w = wakeups(std::process::id(), Duration::from_secs(2)).unwrap();
+        let w = wakeups(b2, std::process::id(), Duration::from_secs(2)).unwrap();
         assert_eq!(entry(&w, "idle-parked"), 0, "{:?}", w.per_thread);
 
         let (lock, cv) = &*pair;
         saman::lock(lock).1 = true;
         cv.notify_all();
-        worker.join().unwrap();
+        saman::join(b2, worker).unwrap();
     })
     .unwrap();
 }
@@ -156,7 +155,7 @@ fn idle_thread_has_zero_wakeups() {
 /// nothing when no other thread is runnable on its CPU) shows many switches over the window.
 #[test]
 fn busy_thread_counts() {
-    saman::entry(|_b2| {
+    saman::entry(|b2| {
         let stop = Arc::new(AtomicBool::new(false));
         let worker = {
             let stop = Arc::clone(&stop);
@@ -167,9 +166,9 @@ fn busy_thread_counts() {
             })
             .unwrap()
         };
-        let w = wakeups(std::process::id(), Duration::from_millis(500)).unwrap();
+        let w = wakeups(b2, std::process::id(), Duration::from_millis(500)).unwrap();
         stop.store(true, Ordering::Relaxed);
-        worker.join().unwrap();
+        saman::join(b2, worker).unwrap();
         assert!(entry(&w, "busy-sleeper") >= 100, "{:?}", w.per_thread);
         assert_eq!(w.total, w.per_thread.iter().map(|(_, n)| n).sum::<u64>());
     })
@@ -211,7 +210,7 @@ fn compare_flags_growth_from_zero_and_skips_new_metrics() {
 #[test]
 fn report_json_roundtrip() {
     saman::entry(|b| {
-        let dir = scratch("json");
+        let dir = scratch(b, "json");
         let path = dir.join("r.json");
         let mut r = report(123.456);
         r.metrics.insert("wakeups_per_s".into(), 0.0);

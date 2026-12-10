@@ -21,7 +21,7 @@ fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
 /// A repository in a new folder of TMP called NAME with one commit of a.txt and b.txt.
 fn repo(b: &saman::Blocking, tmp: &Path, name: &str) -> PathBuf {
     let d = tmp.join(name);
-    std::fs::create_dir_all(&d).unwrap();
+    eitri::fs::create_dir_all(b, &d).unwrap();
     sh(
         b,
         &d,

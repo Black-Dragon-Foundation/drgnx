@@ -7,6 +7,7 @@ use crate::door::TreeGit;
 use crate::exact::blob_id;
 use crate::files::{Config, Git, MAX_FILE_BYTES, judge};
 use crate::published::trusted;
+use crate::rules::Allow;
 use crate::snapshot::{Change, Outcome, Stat};
 use crate::state::Cause;
 use crate::store::{CodeStore, StoreError};
@@ -39,7 +40,7 @@ pub struct SaveCtx<'a> {
     pub git: Arc<dyn Git + Send + Sync>,
     pub door: Arc<dyn TreeGit + Send + Sync>,
     pub config: &'a Config,
-    pub allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub allow: Arc<Allow<'static>>,
     /// Now, in milliseconds, on the owner's clock.
     pub now_ms: i64,
 }
@@ -93,7 +94,7 @@ struct Fates {
     door: Arc<dyn TreeGit + Send + Sync>,
     root: PathBuf,
     config: Config,
-    allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    allow: Arc<Allow<'static>>,
     files: Vec<(String, Vec<u8>, bool)>,
 }
 

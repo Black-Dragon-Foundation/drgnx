@@ -23,7 +23,7 @@ impl<W: Write + 'static> Serve<W> {
         let Some(events) = self.events.clone() else {
             return;
         };
-        let Some((roots, gpu)) = self.platform.telemetry_source() else {
+        let Some((roots, gpu)) = self.platform.telemetry_source(b) else {
             return;
         };
         let rates = rates_in(b, &self.cfg.root);

@@ -772,7 +772,7 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
     let (method, params, json) = match &cmd {
         SearchCommand::Mcp { root } => {
             let root = root.as_ref().map_or(cwd.clone(), |r| cwd.join(r));
-            return i32::from(crate::bridge::search_main(root));
+            return i32::from(crate::bridge::search_main(b2, root));
         }
         SearchCommand::Eval(_) => unreachable!("handled above"),
         SearchCommand::List { json } => ("search/list", json!({}), *json),

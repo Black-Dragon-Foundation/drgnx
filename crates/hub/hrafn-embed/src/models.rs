@@ -613,10 +613,10 @@ fn real(c: &Value, key: &str) -> Result<f64, LoadError> {
 
 impl ModelConfig {
     /// Reads `<dir>/config.json`. A model of a family, or with a bias or activation, that no engine has is refused here.
-    pub fn read(dir: &Path) -> Result<ModelConfig, LoadError> {
+    pub fn read(b: &saman::Blocking, dir: &Path) -> Result<ModelConfig, LoadError> {
         let path = dir.join("config.json");
-        let bytes =
-            std::fs::read(&path).map_err(|e| LoadError::Io(format!("{}: {e}", path.display())))?;
+        let bytes = eitri::fs::read(b, &path)
+            .map_err(|e| LoadError::Io(format!("{}: {e}", path.display())))?;
         let c: Value = serde_json::from_slice(&bytes)
             .map_err(|e| LoadError::Format(format!("config.json: {e}")))?;
         match c["model_type"].as_str() {

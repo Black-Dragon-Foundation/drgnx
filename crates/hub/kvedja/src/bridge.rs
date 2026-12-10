@@ -204,7 +204,7 @@ async fn search_attach(
 }
 
 /// `ratatoskr search mcp`: the exit status. The hub is up (the caller ensured it); it may go away and come back.
-pub fn search_main(root: PathBuf) -> u8 {
+pub fn search_main(b: &saman::Blocking, root: PathBuf) -> u8 {
     let Some(root) = root.to_str().map(str::to_owned) else {
         annall::err_line("ratatoskr search mcp: the root is not text");
         return 1;
@@ -218,10 +218,10 @@ pub fn search_main(root: PathBuf) -> u8 {
         }
     };
     let conn = Search {
-        socket: paths::socket_path(&Env::process()),
+        socket: paths::socket_path(b, &Env::process()),
         root,
     };
-    let end = runtime.block_on(mimir::bridge::run(
+    let end = runtime.drive(mimir::bridge::run(
         conn,
         tokio::io::stdin(),
         tokio::io::stdout(),
@@ -314,9 +314,9 @@ async fn call(
 }
 
 /// Is PATH a socket? Else why not.
-fn is_socket(path: &Path) -> Result<(), String> {
+fn is_socket(b: &saman::Blocking, path: &Path) -> Result<(), String> {
     use std::os::unix::fs::FileTypeExt;
-    match std::fs::metadata(path) {
+    match eitri::fs::metadata(b, path) {
         Ok(m) if m.file_type().is_socket() => Ok(()),
         Ok(_) => Err(format!("{} is not a socket", path.display())),
         Err(e) => Err(format!("{}: {e}", path.display())),
@@ -324,7 +324,7 @@ fn is_socket(path: &Path) -> Result<(), String> {
 }
 
 /// `ratatoskr mcp-bridge`: the exit status.
-pub fn main(args: BridgeArgs) -> u8 {
+pub fn main(b: &saman::Blocking, args: BridgeArgs) -> u8 {
     let defaults = BridgeOpts::default();
     let opts = BridgeOpts {
         backoff: args
@@ -347,14 +347,14 @@ pub fn main(args: BridgeArgs) -> u8 {
     let (stdin, stdout) = (tokio::io::stdin(), tokio::io::stdout());
     let end = match args.target {
         BridgeTarget::Socket(socket) => {
-            if let Err(why) = is_socket(&socket) {
+            if let Err(why) = is_socket(b, &socket) {
                 annall::err_line(&format!("ratatoskr mcp-bridge: {why}"));
                 return 1;
             }
-            runtime.block_on(mimir::bridge::run(Inside { socket }, stdin, stdout, opts))
+            runtime.drive(mimir::bridge::run(Inside { socket }, stdin, stdout, opts))
         }
         BridgeTarget::Outside { kind, cwd, tier } => {
-            let socket = paths::socket_path(&Env::process());
+            let socket = paths::socket_path(b, &Env::process());
             let cwd = cwd
                 .or_else(|| std::env::current_dir().ok())
                 .filter(|c| crate::cli::abs_path(c))
@@ -370,7 +370,7 @@ pub fn main(args: BridgeArgs) -> u8 {
                 cwd,
                 tier,
             };
-            runtime.block_on(mimir::bridge::run_with(
+            runtime.drive(mimir::bridge::run_with(
                 conn,
                 stdin,
                 stdout,
@@ -392,13 +392,16 @@ mod tests {
     use super::*;
     use std::io::{BufRead, Write};
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
 
     /// A stub hub on DIR/hub-x.sock for one connection: its challenge, then each line it reads is kept and answered
     /// (`hello` with the service class, `mcp/attach` with ANSWER), then `mcp` after the attach answer.
-    fn stub(dir: &Path, answer: Value) -> (PathBuf, std::thread::JoinHandle<Vec<Value>>) {
+    fn stub(
+        b2: &saman::Blocking,
+        dir: &Path,
+        answer: Value,
+    ) -> (PathBuf, std::thread::JoinHandle<Vec<Value>>) {
         let socket = dir.join("hub-x.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = eitri::socket::listen_unix(b2, &socket).unwrap();
         let hub = saman::spawn_thread("ratatoskr:bridge", move |_b| {
             let (s, _) = listener.accept().unwrap();
             let mut w = s.try_clone().unwrap();
@@ -429,9 +432,9 @@ mod tests {
         (socket, hub)
     }
 
-    fn private_dir() -> tempfile::TempDir {
+    fn private_dir(b: &saman::Blocking) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions(b, root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         root
     }
 
@@ -447,35 +450,39 @@ mod tests {
     /// The bridge tells the hub the tier it was given, and only that one (`process` is the hub's default: left out).
     #[test]
     fn the_bridge_serves_the_tier_it_was_given() {
-        saman::block_on_current(async move {
-            use runstav::methods::mcp::ToolTier;
-            for (tier, params) in [
-                (
-                    Some(ToolTier::Core),
-                    json!({"kind": "codex", "tier": "core"}),
-                ),
-                (
-                    Some(ToolTier::Full),
-                    json!({"kind": "codex", "tier": "full"}),
-                ),
-                (None, json!({"kind": "codex"})),
-            ] {
-                let root = private_dir();
-                let (socket, hub) = stub(
-                    root.path(),
-                    json!({"result": {"identity": "ext:codex:7-abcdef"}}),
-                );
-                let conn = Outside {
-                    tier,
-                    ..outside(socket)
-                };
-                let (r, w) = dial(&conn).await.expect("attached");
-                drop((r, w));
-                let seen = hub.join().unwrap();
-                assert_eq!(seen[1]["method"], "mcp/attach");
-                assert_eq!(seen[1]["params"], params);
-            }
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                use runstav::methods::mcp::ToolTier;
+                for (tier, params) in [
+                    (
+                        Some(ToolTier::Core),
+                        json!({"kind": "codex", "tier": "core"}),
+                    ),
+                    (
+                        Some(ToolTier::Full),
+                        json!({"kind": "codex", "tier": "full"}),
+                    ),
+                    (None, json!({"kind": "codex"})),
+                ] {
+                    let root = private_dir(b);
+                    let (socket, hub) = stub(
+                        b,
+                        root.path(),
+                        json!({"result": {"identity": "ext:codex:7-abcdef"}}),
+                    );
+                    let conn = Outside {
+                        tier,
+                        ..outside(socket)
+                    };
+                    let (r, w) = dial(&conn).await.expect("attached");
+                    drop((r, w));
+                    let seen = saman::join(b, hub).unwrap();
+                    assert_eq!(seen[1]["method"], "mcp/attach");
+                    assert_eq!(seen[1]["params"], params);
+                }
+            })
         })
+        .unwrap();
     }
 
     async fn dial(c: &Outside) -> Prelude {
@@ -485,42 +492,46 @@ mod tests {
 
     #[test]
     fn outside_says_hello_without_a_proof_then_attaches() {
-        saman::block_on_current(async move {
-            let root = private_dir();
-            let (socket, hub) = stub(
-                root.path(),
-                json!({"result": {"identity": "ext:codex:7-abcdef"}}),
-            );
-            let (mut r, mut w) = dial(&outside(socket)).await.expect("attached");
-            // the connection is MCP's now
-            w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n")
-                .await
-                .unwrap();
-            let mut text = String::new();
-            r.read_line(&mut text).await.unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&text).unwrap()["result"],
-                "mcp"
-            );
-            drop((r, w));
-            let seen = hub.join().unwrap();
-            assert_eq!(seen[0]["method"], "hello");
-            let hello = &seen[0]["params"];
-            assert_eq!(hello["proto"], 1);
-            assert_eq!(hello["client"], "mcp-bridge");
-            assert_eq!(hello["cwd"], "/w/proj");
-            assert!(
-                hello["nonce"].as_str().is_some_and(|n| n.len() == 32),
-                "{hello}"
-            );
-            assert!(
-                hello.get("proof").is_none(),
-                "no proof: the bridge never reads the cap"
-            );
-            assert_eq!(seen[1]["method"], "mcp/attach");
-            assert_eq!(seen[1]["params"], json!({"kind": "codex"}));
-            assert_eq!(seen[2]["method"], "ping");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let root = private_dir(b);
+                let (socket, hub) = stub(
+                    b,
+                    root.path(),
+                    json!({"result": {"identity": "ext:codex:7-abcdef"}}),
+                );
+                let (mut r, mut w) = dial(&outside(socket)).await.expect("attached");
+                // the connection is MCP's now
+                w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n")
+                    .await
+                    .unwrap();
+                let mut text = String::new();
+                r.read_line(&mut text).await.unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap()["result"],
+                    "mcp"
+                );
+                drop((r, w));
+                let seen = saman::join(b, hub).unwrap();
+                assert_eq!(seen[0]["method"], "hello");
+                let hello = &seen[0]["params"];
+                assert_eq!(hello["proto"], 1);
+                assert_eq!(hello["client"], "mcp-bridge");
+                assert_eq!(hello["cwd"], "/w/proj");
+                assert!(
+                    hello["nonce"].as_str().is_some_and(|n| n.len() == 32),
+                    "{hello}"
+                );
+                assert!(
+                    hello.get("proof").is_none(),
+                    "no proof: the bridge never reads the cap"
+                );
+                assert_eq!(seen[1]["method"], "mcp/attach");
+                assert_eq!(seen[1]["params"], json!({"kind": "codex"}));
+                assert_eq!(seen[2]["method"], "ping");
+            })
         })
+        .unwrap();
     }
 
     /// A stub hub on DIR/hub-x.sock (its cap beside it) for one connection: the challenge, then `hello` answered as a
@@ -534,7 +545,7 @@ mod tests {
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
         eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = eitri::socket::listen_unix(b, &socket).unwrap();
         let hub = saman::spawn_thread("ratatoskr:bridge", move |_b| {
             let (s, _) = listener.accept().unwrap();
             let mut w = s.try_clone().unwrap();
@@ -586,7 +597,7 @@ mod tests {
     fn a_search_bridge_proves_itself_then_pins_the_root() {
         saman::entry(|b| {
             saman::block_on_current(async move {
-                let root = private_dir();
+                let root = private_dir(b);
                 let (socket, hub) = search_stub(b, root.path(), true);
                 let conn = Search {
                     socket,
@@ -604,7 +615,7 @@ mod tests {
                     "mcp"
                 );
                 drop((r, w));
-                let seen = hub.join().unwrap();
+                let seen = saman::join(b, hub).unwrap();
                 let methods: Vec<&str> = seen.iter().filter_map(|v| v["method"].as_str()).collect();
                 assert_eq!(methods, ["hello", "mcp/search-attach", "ping"]);
                 let hello = &seen[0]["params"];
@@ -623,7 +634,7 @@ mod tests {
     fn a_search_bridge_sends_a_hub_without_the_cap_nothing() {
         saman::entry(|b| {
             saman::block_on_current(async move {
-                let root = private_dir();
+                let root = private_dir(b);
                 let (socket, hub) = search_stub(b, root.path(), false);
                 let conn = Search {
                     socket,
@@ -634,7 +645,7 @@ mod tests {
                     matches!(&e, Dial::Fatal(why) if why.contains("did not prove it holds the cap")),
                     "{e:?}"
                 );
-                let seen = hub.join().unwrap();
+                let seen = saman::join(b, hub).unwrap();
                 let methods: Vec<&str> = seen.iter().filter_map(|v| v["method"].as_str()).collect();
                 assert_eq!(methods, ["hello"], "no mcp/search-attach after a bad proof");
             })
@@ -644,9 +655,10 @@ mod tests {
 
     #[test]
     fn a_refused_attach_ends_it_and_no_hub_dials_again() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
-            let root = private_dir();
-            let (socket, _hub) = stub(
+            let root = private_dir(b);
+            let (socket, _hub) = stub(b,
                 root.path(),
                 json!({"error": {"code": "not-allowed", "message": "an outside agent needs a parent process"}}),
             );
@@ -663,38 +675,48 @@ mod tests {
             let none = root.path().join("hub-y.sock");
             assert!(matches!(dial(&outside(none)).await, Err(Dial::Again(_))));
         })
+    }).unwrap();
     }
 
     #[test]
     fn an_untrusted_directory_ends_it_before_connecting() {
-        saman::block_on_current(async move {
-            let root = private_dir();
-            let dir = root.path().join("run");
-            std::fs::create_dir(&dir).unwrap();
-            let socket = dir.join("hub-x.sock");
-            let listener = UnixListener::bind(&socket).unwrap();
-            listener.set_nonblocking(true).unwrap();
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let e = dial(&outside(socket)).await.expect_err("refused");
-            let Dial::Fatal(why) = e else {
-                panic!("{e:?}");
-            };
-            assert!(why.contains("is open to other users (mode 755"), "{why}");
-            assert!(listener.accept().is_err(), "nothing connected");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let root = private_dir(b);
+                let dir = root.path().join("run");
+                eitri::fs::create_dir_async(&dir).await.unwrap();
+                let socket = dir.join("hub-x.sock");
+                let listener = eitri::socket::listen_unix_async(&socket).await.unwrap();
+                listener.set_nonblocking(true).unwrap();
+                eitri::fs::set_permissions_async(&dir, std::fs::Permissions::from_mode(0o755))
+                    .await
+                    .unwrap();
+                let e = dial(&outside(socket)).await.expect_err("refused");
+                let Dial::Fatal(why) = e else {
+                    panic!("{e:?}");
+                };
+                assert!(why.contains("is open to other users (mode 755"), "{why}");
+                assert!(listener.accept().is_err(), "nothing connected");
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn the_socket_must_be_a_socket() {
         saman::entry(|b| {
-            let root = private_dir();
+            let root = private_dir(b);
             let file = root.path().join("mcp.sock");
             eitri::fs::write(b, &file, "").unwrap();
-            assert!(is_socket(&file).unwrap_err().ends_with("is not a socket"));
-            assert!(is_socket(&root.path().join("none")).is_err());
+            assert!(
+                is_socket(b, &file)
+                    .unwrap_err()
+                    .ends_with("is not a socket")
+            );
+            assert!(is_socket(b, &root.path().join("none")).is_err());
             let socket = root.path().join("real.sock");
-            let _l = UnixListener::bind(&socket).unwrap();
-            assert_eq!(is_socket(&socket), Ok(()));
+            let _l = eitri::socket::listen_unix(b, &socket).unwrap();
+            assert_eq!(is_socket(b, &socket), Ok(()));
         })
         .unwrap();
     }

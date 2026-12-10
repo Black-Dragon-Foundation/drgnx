@@ -4,7 +4,6 @@
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 
 mod support;
@@ -12,10 +11,13 @@ mod support;
 const KEY: &str = env!("CARGO_BIN_EXE_drgnx-key");
 
 /// A helper on a fresh socket that answers its one request with REPLY and gives back the request line it read.
-fn helper(reply: &'static [u8]) -> (tempfile::TempDir, PathBuf, std::thread::JoinHandle<String>) {
+fn helper(
+    b2: &saman::Blocking,
+    reply: &'static [u8],
+) -> (tempfile::TempDir, PathBuf, std::thread::JoinHandle<String>) {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("helper.sock");
-    let listener = UnixListener::bind(&sock).unwrap();
+    let listener = eitri::socket::listen_unix(b2, &sock).unwrap();
     let served = saman::spawn_thread("key-helper", move |_b| {
         let (mut s, _) = listener.accept().unwrap();
         let mut line = String::new();
@@ -44,11 +46,11 @@ fn run_key(
 #[test]
 fn get_prints_the_key_and_nothing_else() {
     saman::entry(|b| {
-        let (_dir, sock, served) = helper(b"ok 3\nabc");
+        let (_dir, sock, served) = helper(b, b"ok 3\nabc");
         let out = run_key(b, &sock, &["get", "TOKEN"], &[]);
         assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
         assert_eq!(out.stdout, b"abc");
-        assert_eq!(served.join().unwrap(), "get TOKEN\n");
+        assert_eq!(saman::join(b, served).unwrap(), "get TOKEN\n");
     })
     .unwrap();
 }
@@ -56,7 +58,7 @@ fn get_prints_the_key_and_nothing_else() {
 #[test]
 fn a_key_that_never_comes_exits_75() {
     saman::entry(|b| {
-        let (_dir, sock, _served) = helper(b"timeout\n");
+        let (_dir, sock, _served) = helper(b, b"timeout\n");
         let out = run_key(b, &sock, &["get", "TOKEN"], &[]);
         assert_eq!(out.status.code(), Some(75), "{}", out.stderr_text());
         assert!(out.stdout.is_empty());
@@ -88,7 +90,7 @@ fn a_helper_that_cannot_be_reached_exits_75() {
 #[test]
 fn a_refusal_exits_64_and_says_why() {
     saman::entry(|b| {
-        let (_dir, sock, _served) = helper(b"no not granted\n");
+        let (_dir, sock, _served) = helper(b, b"no not granted\n");
         let out = run_key(b, &sock, &["get", "TOKEN"], &[]);
         assert_eq!(out.status.code(), Some(64), "{}", out.stderr_text());
         assert!(
@@ -104,7 +106,7 @@ fn a_refusal_exits_64_and_says_why() {
 #[test]
 fn a_key_with_a_nul_in_it_is_refused() {
     saman::entry(|b| {
-        let (_dir, sock, _served) = helper(b"ok 3\na\0b");
+        let (_dir, sock, _served) = helper(b, b"ok 3\na\0b");
         let out = run_key(
             b,
             &sock,
@@ -124,7 +126,7 @@ fn a_key_with_a_nul_in_it_is_refused() {
 #[test]
 fn exec_gives_the_key_to_the_command_and_keeps_the_rest_of_its_environment() {
     saman::entry(|b| {
-        let (_dir, sock, served) = helper(b"ok 3\nabc");
+        let (_dir, sock, served) = helper(b, b"ok 3\nabc");
         let out = run_key(
             b,
             &sock,
@@ -141,7 +143,7 @@ fn exec_gives_the_key_to_the_command_and_keeps_the_rest_of_its_environment() {
         );
         assert_eq!(out.status.code(), Some(0), "{}", out.stderr_text());
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "abc|kept");
-        assert_eq!(served.join().unwrap(), "get TOKEN\n");
+        assert_eq!(saman::join(b, served).unwrap(), "get TOKEN\n");
     })
     .unwrap();
 }
@@ -149,7 +151,7 @@ fn exec_gives_the_key_to_the_command_and_keeps_the_rest_of_its_environment() {
 #[test]
 fn a_command_that_cannot_start_exits_127() {
     saman::entry(|b| {
-        let (_dir, sock, _served) = helper(b"ok 3\nabc");
+        let (_dir, sock, _served) = helper(b, b"ok 3\nabc");
         let out = run_key(
             b,
             &sock,

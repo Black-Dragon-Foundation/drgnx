@@ -51,7 +51,7 @@ pub fn run_client(
         // No runtime: threads per started Chromium. It refuses to run outside the browser layer.
         Command::BrowserHost { args } => code(kanna::host_main(b2, args)),
         // Its own single-threaded runtime; it reads no environment variable but, outside, the data dir's.
-        Command::McpBridge(args) => ExitCode::from(bridge::main(args)),
+        Command::McpBridge(args) => ExitCode::from(bridge::main(b2, args)),
         // No runtime: a blocking client of the running hub (started first when none runs).
         Command::Graph(g) => code(graph_cli::run(b2, &env(), g)),
         // The same: one call to the running hub.

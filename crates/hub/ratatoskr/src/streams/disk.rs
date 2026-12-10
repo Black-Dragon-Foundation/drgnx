@@ -33,7 +33,7 @@ fn tree_bytes(b: &saman::Blocking, path: &Path) -> u64 {
 /// that is a link is refused.
 pub(super) fn remove_tree(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u64> {
     let path = root.join(name);
-    let md = match std::fs::symlink_metadata(&path) {
+    let md = match eitri::fs::symlink_metadata(b, &path) {
         Ok(md) => md,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e.into()),
@@ -58,14 +58,14 @@ pub(super) fn remove_file_in(b: &saman::Blocking, dir: &Path, rel: &Path) -> vil
 }
 
 /// The files below `dir`, relative to it (a link is not followed or listed).
-fn files_below(dir: &Path, rel: &Path, out: &mut BTreeSet<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir.join(rel)) else {
+fn files_below(b: &saman::Blocking, dir: &Path, rel: &Path, out: &mut BTreeSet<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir.join(rel)) else {
         return;
     };
     for e in rd.flatten() {
         let r = rel.join(e.file_name());
         match e.file_type() {
-            Ok(t) if t.is_dir() => files_below(dir, &r, out),
+            Ok(t) if t.is_dir() => files_below(b, dir, &r, out),
             Ok(t) if t.is_file() => {
                 out.insert(r);
             }
@@ -83,7 +83,7 @@ fn unlogged(
     dir: &Path,
 ) -> villa::Result<Vec<PathBuf>> {
     let mut on_disk = BTreeSet::new();
-    files_below(dir, Path::new(""), &mut on_disk);
+    files_below(b, dir, Path::new(""), &mut on_disk);
     let in_stream: BTreeSet<PathBuf> = st.paths(b, s)?.into_keys().collect();
     let mut diff = Vec::new();
     for path in on_disk.union(&in_stream) {
@@ -145,7 +145,7 @@ impl DiskSource for StreamsSource {
                 let mut out = Vec::new();
                 for (s, state) in st.worktrees()? {
                     let dir = svc.worktree_path(s);
-                    let Ok(md) = std::fs::symlink_metadata(&dir) else {
+                    let Ok(md) = eitri::fs::symlink_metadata(b, &dir) else {
                         continue;
                     };
                     let diff = unlogged(b, st, s, &dir)?;
@@ -169,7 +169,7 @@ impl DiskSource for StreamsSource {
                 out.push(item(
                     LOG_ID.into(),
                     ItemKind::StreamLog,
-                    st.log_bytes()?,
+                    st.log_bytes(b)?,
                     None,
                 ));
                 Ok(out)

@@ -119,12 +119,12 @@ impl Segment {
     }
 
     /// Waits until everything queued so far is on disk. `Io` when a write failed.
-    pub fn sync(&self) -> villa::Result<()> {
+    pub fn sync(&self, b: &saman::Blocking) -> villa::Result<()> {
         let (tx, rx) = mpsc::channel();
         syncer::queue()?
             .send(Job::Flush { reply: tx })
             .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
-        rx.recv()
+        saman::recv(b, &rx)
             .map_err(|_| villa::Error::unavailable("the log's writer thread has stopped"))?;
         self.inner.check()
     }

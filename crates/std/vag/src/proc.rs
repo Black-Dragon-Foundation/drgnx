@@ -1,7 +1,6 @@
 //! `/proc` readers: PSS over a process tree and per-thread context-switch deltas.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,14 +31,17 @@ fn read(root: &Path, path: &Path) -> Result<String, Error> {
 
 /// The proportional set size of `pid` and all its descendants, in KiB (`Pss:` of `/proc/PID/smaps_rollup`).
 /// A descendant that exits while we walk is skipped; `pid` itself must be readable.
-pub fn pss_kib(pid: u32) -> Result<u64, Error> {
-    pss_kib_at(Path::new(PROC), pid)
+pub fn pss_kib(b: &saman::Blocking, pid: u32) -> Result<u64, Error> {
+    pss_kib_at(b, Path::new(PROC), pid)
 }
 
 /// [`pss_kib`] against another `/proc` root (a fake tree in the tests).
-pub fn pss_kib_at(root: &Path, pid: u32) -> Result<u64, Error> {
+pub fn pss_kib_at(b: &saman::Blocking, root: &Path, pid: u32) -> Result<u64, Error> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    for entry in fs::read_dir(root).map_err(|e| io_err(root, e))?.flatten() {
+    for entry in eitri::fs::read_dir(b, root)
+        .map_err(|e| io_err(root, e))?
+        .flatten()
+    {
         let Some(child) = entry
             .file_name()
             .to_str()
@@ -106,15 +108,20 @@ pub struct ThreadWakeups {
 /// Counts every thread of `pid`'s context switches over `window`: the deltas of
 /// `voluntary_ctxt_switches + nonvoluntary_ctxt_switches` in `/proc/PID/task/*/status`. A thread that starts inside
 /// the window counts all its switches; one that exits inside it is not listed.
-pub fn wakeups(pid: u32, window: Duration) -> Result<ThreadWakeups, Error> {
-    wakeups_at(Path::new(PROC), pid, window)
+pub fn wakeups(b: &saman::Blocking, pid: u32, window: Duration) -> Result<ThreadWakeups, Error> {
+    wakeups_at(b, Path::new(PROC), pid, window)
 }
 
 /// [`wakeups`] against another `/proc` root.
-pub fn wakeups_at(root: &Path, pid: u32, window: Duration) -> Result<ThreadWakeups, Error> {
-    let before = snapshot(root, pid)?;
+pub fn wakeups_at(
+    b: &saman::Blocking,
+    root: &Path,
+    pid: u32,
+    window: Duration,
+) -> Result<ThreadWakeups, Error> {
+    let before = snapshot(b, root, pid)?;
     stund::sleep_blocking(window);
-    let after = snapshot(root, pid)?;
+    let after = snapshot(b, root, pid)?;
     let per_thread: Vec<(String, u64)> = after
         .into_iter()
         .map(|(tid, (comm, now))| {
@@ -127,10 +134,14 @@ pub fn wakeups_at(root: &Path, pid: u32, window: Duration) -> Result<ThreadWakeu
 }
 
 /// tid -> (comm, switches so far).
-fn snapshot(root: &Path, pid: u32) -> Result<BTreeMap<u32, (String, u64)>, Error> {
+fn snapshot(
+    b: &saman::Blocking,
+    root: &Path,
+    pid: u32,
+) -> Result<BTreeMap<u32, (String, u64)>, Error> {
     let tasks: PathBuf = root.join(pid.to_string()).join("task");
     let mut out = BTreeMap::new();
-    for entry in fs::read_dir(&tasks)
+    for entry in eitri::fs::read_dir(b, &tasks)
         .map_err(|e| io_err(&tasks, e))?
         .flatten()
     {

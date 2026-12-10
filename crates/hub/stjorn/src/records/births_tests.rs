@@ -10,7 +10,9 @@ const REL: &str = "docs/plans/drgnx/births.md";
 
 async fn write(f: &Fix, text: &str) {
     let p = f.root.join(REL);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all_async(p.parent().unwrap())
+        .await
+        .unwrap();
     eitri::fs::write_async(&p, text.to_owned()).await.unwrap();
 }
 

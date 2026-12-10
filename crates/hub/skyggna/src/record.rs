@@ -868,7 +868,7 @@ impl Records {
     /// META to its record on disk; false: no key to seal it with.
     fn write_meta(&self, b: &saman::Blocking, meta: &RunMeta) -> bool {
         annall::done(
-            std::fs::create_dir_all(&self.opts.runs),
+            eitri::fs::create_dir_all(b, &self.opts.runs),
             "std::fs::create_dir_all",
         );
         let Some(key) = lock(&self.key).clone() else {
@@ -927,7 +927,7 @@ impl Records {
     /// Every run's record (ROOT's only, unless empty), newest first.
     pub fn list(&self, b2: &saman::Blocking, root: &str) -> Vec<RunMeta> {
         let live = lock(&self.live);
-        let mut v: Vec<RunMeta> = std::fs::read_dir(&self.opts.runs)
+        let mut v: Vec<RunMeta> = eitri::fs::read_dir(b2, &self.opts.runs)
             .into_iter()
             .flatten()
             .flatten()
@@ -958,7 +958,7 @@ impl Records {
                 "run {id} cannot be read until the keyring unlocks"
             )));
         };
-        Reader::open(&self.file(id, "drun"), &key).map_err(|e| match e {
+        Reader::open(b, &self.file(id, "drun"), &key).map_err(|e| match e {
             runfile::Unread::Io(_) => villa::Error::not_found(format!("run {id} has no file")),
             e @ runfile::Unread::Sealed => villa::Error::refused(format!("run {id} {e}")),
         })
@@ -1143,10 +1143,10 @@ impl Records {
         let mut freed = 0;
         for ext in ["drun", "drun.idx", "json"] {
             let file = self.file(id, ext);
-            match std::fs::metadata(&file) {
+            match eitri::fs::metadata(b, &file) {
                 Ok(m) => {
                     freed += m.len();
-                    std::fs::remove_file(&file)?;
+                    eitri::fs::remove_file(b, &file)?;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),

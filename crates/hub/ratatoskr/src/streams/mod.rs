@@ -165,7 +165,7 @@ pub struct Service {
 impl Service {
     /// The service over the store in `dir` (`<state>/hub/streams`; made when missing), publishing on `bus`.
     pub fn open(b: &saman::Blocking, dir: &Path, bus: Bus) -> villa::Result<Service> {
-        std::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(b, dir)?;
         let store = Store::open(b, dir, seal_key(b, dir)?, bus)?;
         Ok(Service {
             owner: Owner::start(store)?,
@@ -182,10 +182,10 @@ impl Service {
     /// The service ends: the OS watch goes (its thread ends with the channel and is joined, after the pass it was in),
     /// then the store's owner thread (after every job sent to it). Blocks until both have ended; calls after it are
     /// answered as cancelled, and a second stop finds nothing to do.
-    pub fn stop(&self) {
+    pub fn stop(&self, b: &saman::Blocking) {
         drop(saman::lock(&self.watcher).take());
         if let Some(t) = saman::lock(&self.watch_thread).take()
-            && t.join().is_err()
+            && saman::join(b, t).is_err()
         {
             tracing::warn!("the streams watch thread ended with a panic");
         }
@@ -240,7 +240,7 @@ impl Service {
     /// call it from the store's own thread.
     pub(crate) fn call_sync<R: Send + 'static>(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         f: impl FnOnce(&saman::Blocking, &mut Store) -> R + Send + 'static,
     ) -> villa::Result<R> {
         let Some(mailbox) = self.owner.mailbox() else {
@@ -252,7 +252,7 @@ impl Service {
                 tracing::debug!("a streams call was dropped before its answer");
             }
         }) as Job);
-        rx.recv()
+        saman::recv(b, &rx)
             .map_err(|_| villa::Error::cancelled("the streams service ended before it answered"))
     }
 
@@ -266,9 +266,9 @@ impl Service {
         let journals = self.journal_dir(root);
         let branch = branch.to_owned();
         let (trunk, version, instance) = self
-            .call(move |_b, st| -> villa::Result<_> {
+            .call(move |b, st| -> villa::Result<_> {
                 // on the store's own thread: the one place that may block
-                std::fs::create_dir_all(&journals)?;
+                eitri::fs::create_dir_all(b, &journals)?;
                 Ok((st.trunk(&branch)?, st.version()?, st.instance().to_owned()))
             })
             .await??;

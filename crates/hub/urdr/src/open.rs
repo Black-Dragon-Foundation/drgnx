@@ -338,39 +338,42 @@ mod tests {
     /// test moves the clock past the bound, with no real wait (a real wait would take 5 s: the test would time out).
     #[test]
     fn the_busy_wait_is_the_clocks_not_the_real_time() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("r.db");
-        let holder = Connection::open(&file).unwrap();
-        holder
-            .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
-            .unwrap();
-        let spec = StoreSpec {
-            path: file,
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: true,
-            },
-            schema: Some(&R),
-        };
-        let clock = stund::Manual::default();
-        let opener = {
-            let clock = clock.clone();
-            saman::spawn_thread("busy-open", move |b| {
-                stund::set_thread_clock(Some(std::sync::Arc::new(clock)));
-                open_store(b, &spec).unwrap_err()
-            })
-            .unwrap()
-        };
-        // the opener found the file held and sleeps on the clock
-        skuld::wait_until("the open waits on the clock", 10, || {
-            (clock.sleepers() == 1).then_some(())
-        });
-        clock.advance(BUSY);
-        let err = opener.join().unwrap();
-        assert!(
-            matches!(&err, Error::Busy { store, waited } if store == "r.db" && *waited == BUSY),
-            "{err:?}"
-        );
+        saman::entry(|b2| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("r.db");
+            let holder = Connection::open(&file).unwrap();
+            holder
+                .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
+                .unwrap();
+            let spec = StoreSpec {
+                path: file,
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: true,
+                },
+                schema: Some(&R),
+            };
+            let clock = stund::Manual::default();
+            let opener = {
+                let clock = clock.clone();
+                saman::spawn_thread("busy-open", move |b| {
+                    stund::set_thread_clock(Some(std::sync::Arc::new(clock)));
+                    open_store(b, &spec).unwrap_err()
+                })
+                .unwrap()
+            };
+            // the opener found the file held and sleeps on the clock
+            skuld::wait_until("the open waits on the clock", 10, || {
+                (clock.sleepers() == 1).then_some(())
+            });
+            clock.advance(BUSY);
+            let err = saman::join(b2, opener).unwrap();
+            assert!(
+                matches!(&err, Error::Busy { store, waited } if store == "r.db" && *waited == BUSY),
+                "{err:?}"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
@@ -393,12 +396,12 @@ mod tests {
                 )
                 .unwrap();
             }
-            let before = std::fs::read(&file).unwrap();
+            let before = eitri::fs::read(b, &file).unwrap();
             assert!(matches!(
                 open_store(b, &spec(file.clone(), 6)),
                 Err(Error::Schema { found: 5 })
             ));
-            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert_eq!(eitri::fs::read(b, &file).unwrap(), before);
             // Schema 6: opens read-write, and the data is writable.
             Connection::open(&file)
                 .unwrap()

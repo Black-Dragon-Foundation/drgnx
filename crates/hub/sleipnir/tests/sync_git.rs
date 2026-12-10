@@ -9,7 +9,6 @@
 
 mod git {
     use std::ffi::OsStr;
-    use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
@@ -69,7 +68,7 @@ mod git {
 
             // the user's repository, made with the real git before anything hostile is set
             let repo = t.join("repo");
-            fs::create_dir(&repo).unwrap();
+            eitri::fs::create_dir(b2, &repo).unwrap();
             real_git(b2, &repo, &git, &["init", "-q"]);
             eitri::replace_file(b2, std::path::Path::new(&repo.join("a")), "a\n".as_bytes())
                 .unwrap();
@@ -87,7 +86,7 @@ mod git {
                 "a in the overlay\n".as_bytes(),
             )
             .unwrap();
-            fs::create_dir(repo.join("cache")).unwrap();
+            eitri::fs::create_dir(b2, repo.join("cache")).unwrap();
             eitri::replace_file(
                 b2,
                 std::path::Path::new(&repo.join("cache/x")),
@@ -95,7 +94,7 @@ mod git {
             )
             .unwrap();
             let global = t.join("home/.gitconfig");
-            fs::create_dir_all(global.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b2, global.parent().unwrap()).unwrap();
             eitri::replace_file(
                 b2,
                 std::path::Path::new(&global),
@@ -104,7 +103,7 @@ mod git {
             .unwrap();
 
             let bin = t.join("bin");
-            fs::create_dir(&bin).unwrap();
+            eitri::fs::create_dir(b2, &bin).unwrap();
             let log = t.join("git.log");
             // the hardened git runs with a closed environment, so the wrapper carries its two paths itself
             script(
@@ -144,11 +143,11 @@ mod git {
 
             let i = capture::capture(b2, &repo, &[PathBuf::from("cache")]).unwrap();
             let blobs = t.join("blobs");
-            fs::create_dir(&blobs).unwrap();
+            eitri::fs::create_dir(b2, &blobs).unwrap();
             for e in i.manifest.iter().chain(&i.extras) {
                 if let Entry::File { path, sha256, .. } = e {
                     let b = DirBlobs(blobs.clone()).path(sha256);
-                    fs::copy(repo.join(OsStr::from_bytes(path)), b).unwrap();
+                    eitri::fs::copy(b2, repo.join(OsStr::from_bytes(path)), b).unwrap();
                 }
             }
             let key = SlotFamily {
@@ -176,8 +175,11 @@ mod git {
                 &Overlay::of(&i, &store),
             )
             .unwrap();
-            assert_eq!(fs::read(p.slot.join("a")).unwrap(), b"a in the overlay\n");
-            assert_eq!(fs::read(p.slot.join("cache/x")).unwrap(), b"x\n");
+            assert_eq!(
+                eitri::fs::read(b2, p.slot.join("a")).unwrap(),
+                b"a in the overlay\n"
+            );
+            assert_eq!(eitri::fs::read(b2, p.slot.join("cache/x")).unwrap(), b"x\n");
 
             let text =
                 eitri::read_string(b2, std::path::Path::new(&log), eitri::SMALL_FILE).unwrap();

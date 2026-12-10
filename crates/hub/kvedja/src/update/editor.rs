@@ -73,7 +73,7 @@ fn put(b: &saman::Blocking, path: &Path, bytes: &[u8]) -> villa::Result<bool> {
         return Ok(false);
     }
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
+        eitri::fs::create_dir_all(b, dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     }
     eitri::fs::write(b, path, bytes)
@@ -99,10 +99,10 @@ pub fn install_entries(
         written.push(entry);
     }
     // eitri follows no link: the icons are read from the folder `current` names
-    let version = std::fs::canonicalize(layout.current())
+    let version = eitri::fs::canonicalize(b, layout.current())
         .map_err(|e| villa::Error::io(format!("{}: {e}", layout.current().display())))?;
     let sizes = version.join("share").join("icons").join("hicolor");
-    let mut names: Vec<_> = std::fs::read_dir(&sizes)
+    let mut names: Vec<_> = eitri::fs::read_dir(b, &sizes)
         .map(|d| d.flatten().map(|e| e.file_name()).collect())
         .unwrap_or_default();
     names.sort();

@@ -541,55 +541,58 @@ mod tests {
     /// thread), so its next poll sees them at once, with most of the client's 32 MiB still to come.
     #[test]
     fn an_answer_sent_before_the_socket_went_reaches_a_client_still_sending() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let sock = dir.path().join("p.sock");
-            let ul = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-            let tl = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = tl.local_addr().unwrap();
-            // the client: its head, then 32 MiB without reading (more than both sockets' buffers), then its answer
-            let client = saman::spawn_thread("flooding-client", move |_b| {
-                let mut c = std::net::TcpStream::connect(addr).unwrap();
-                c.write_all(b"HEAD\n").unwrap();
-                let sent = c.write_all(&vec![b'x'; 32 << 20]).map_err(|e| e.kind());
-                let mut got = Vec::new();
-                // a reset here is what the test's assertion on `got` reports
-                peer_gone(c.read_to_end(&mut got), "the client's read");
-                (sent, got)
-            })
-            .unwrap();
-            let (tcp, _) = tl.accept().unwrap();
-            tcp.set_nonblocking(true).unwrap();
-            let tcp = TcpStream::from_std(tcp).unwrap();
-            let unix = UnixStream::connect(&sock).await.unwrap();
-            let (mut server, _) = ul.accept().unwrap();
-            let (head_tx, head_rx) = tokio::sync::oneshot::channel();
-            let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-            let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
-            let srv = saman::spawn_thread("closing-server", move |_b| {
-                let mut head = [0u8; 5];
-                server.read_exact(&mut head).unwrap();
-                head_tx.send(()).unwrap();
-                go_rx.recv().unwrap();
-                server.write_all(b"403\n").unwrap();
-                // closed with the flood unread
-                drop(server);
-                gone_tx.send(()).unwrap();
-            })
-            .unwrap();
-            let relay = saman::spawn("splice", splice(tcp, unix));
-            head_rx.await.unwrap();
-            // this thread is the relay's: held here, it runs again only after the answer and the close
-            go_tx.send(()).unwrap();
-            gone_rx.recv().unwrap();
-            relay.await.unwrap();
-            srv.join().unwrap();
-            // the client's flood was read to its end (a relay that closed with it unread resets the connection, and a reset
-            // can take the answer with it), and the answer arrived
-            let (sent, got) = client.join().unwrap();
-            assert_eq!(sent, Ok(()), "the client's connection was reset");
-            assert_eq!(got, b"403\n");
-        });
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let sock = dir.path().join("p.sock");
+                let ul = eitri::socket::listen_unix_async(&sock).await.unwrap();
+                let tl = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = tl.local_addr().unwrap();
+                // the client: its head, then 32 MiB without reading (more than both sockets' buffers), then its answer
+                let client = saman::spawn_thread("flooding-client", move |b| {
+                    let mut c = eitri::socket::connect_tcp(b, addr).unwrap();
+                    c.write_all(b"HEAD\n").unwrap();
+                    let sent = c.write_all(&vec![b'x'; 32 << 20]).map_err(|e| e.kind());
+                    let mut got = Vec::new();
+                    // a reset here is what the test's assertion on `got` reports
+                    peer_gone(c.read_to_end(&mut got), "the client's read");
+                    (sent, got)
+                })
+                .unwrap();
+                let (tcp, _) = tl.accept().unwrap();
+                tcp.set_nonblocking(true).unwrap();
+                let tcp = TcpStream::from_std(tcp).unwrap();
+                let unix = UnixStream::connect(&sock).await.unwrap();
+                let (mut server, _) = ul.accept().unwrap();
+                let (head_tx, head_rx) = tokio::sync::oneshot::channel();
+                let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+                let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
+                let srv = saman::spawn_thread("closing-server", move |b| {
+                    let mut head = [0u8; 5];
+                    server.read_exact(&mut head).unwrap();
+                    head_tx.send(()).unwrap();
+                    saman::recv(b, &go_rx).unwrap();
+                    server.write_all(b"403\n").unwrap();
+                    // closed with the flood unread
+                    drop(server);
+                    gone_tx.send(()).unwrap();
+                })
+                .unwrap();
+                let relay = saman::spawn("splice", splice(tcp, unix));
+                head_rx.await.unwrap();
+                // this thread is the relay's: held here, it runs again only after the answer and the close
+                go_tx.send(()).unwrap();
+                saman::recv(b2, &gone_rx).unwrap();
+                relay.await.unwrap();
+                saman::join(b2, srv).unwrap();
+                // the client's flood was read to its end (a relay that closed with it unread resets the connection, and a reset
+                // can take the answer with it), and the answer arrived
+                let (sent, got) = saman::join(b2, client).unwrap();
+                assert_eq!(sent, Ok(()), "the client's connection was reset");
+                assert_eq!(got, b"403\n");
+            });
+        })
+        .unwrap();
     }
 
     /// Not a test of its own: the entry the parent test re-executes this binary into.

@@ -158,7 +158,7 @@ pub(crate) fn folder_check(b: &saman::Blocking, peer: i32, home: &Path) -> Resul
         }
     };
     // a folder that is gone (or a deleted one, `/proc`'s " (deleted)") has no truename: compared as it is, it differs
-    let truename = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let truename = |p: &Path| eitri::fs::canonicalize(b, p).unwrap_or_else(|_| p.to_path_buf());
     let (claimed, actual) = (truename(home), truename(&real));
     if claimed == actual {
         Ok(())
@@ -409,15 +409,14 @@ fn users_only(c: &Caller) -> Result<(), Error> {
 }
 
 /// `$HOME` as a truename.
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os(stig::HOME_VAR)
-        .filter(|h| !h.is_empty())
-        .and_then(|h| std::fs::canonicalize(h).ok())
+async fn home_dir() -> Option<PathBuf> {
+    let home = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())?;
+    eitri::fs::canonicalize_async(home).await.ok()
 }
 
 /// `outside/bind`.
 pub async fn bind(f: &dyn Host, c: &Caller, p: BindParams) -> Result<BindingRow, Error> {
-    bind_in(f, c, p, home_dir()).await
+    bind_in(f, c, p, home_dir().await).await
 }
 
 /// `outside/bind` with HOME for the home folder: ROOT's project top-level (a worktree's main repository) is bound;
@@ -441,7 +440,7 @@ pub async fn bind_in(
     let given = PathBuf::from(p.root.as_str());
     not_home(&given)?;
     let to_resolve = given.clone();
-    let at = crate::clock::blocking(move |_b| std::fs::canonicalize(&to_resolve))
+    let at = crate::clock::blocking(move |b| eitri::fs::canonicalize(b, &to_resolve))
         .await
         .map_err(internal)?
         .map_err(|e| invalid(format!("{}: {e}", given.display())))?;

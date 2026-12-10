@@ -755,7 +755,7 @@ mod tests {
 
     /// Everything readable from `r` until EOF, or `None` when no EOF came within 30 s (a writer is still open; the
     /// deadline only bounds a failure).
-    fn read_to_eof(r: OwnedFd) -> Option<String> {
+    fn read_to_eof(b: &saman::Blocking, r: OwnedFd) -> Option<String> {
         let (tx, rx) = std::sync::mpsc::channel();
         saman::spawn_thread("read-to-eof", move |_| {
             let mut s = String::new();
@@ -767,7 +767,7 @@ mod tests {
             }
         })
         .unwrap();
-        rx.recv_timeout(Duration::from_secs(30)).ok()
+        saman::recv_timeout(b, &rx, Duration::from_secs(30)).ok()
     }
 
     fn pass(fd: &Arc<OwnedFd>, target: i32) -> PassFd {
@@ -781,9 +781,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "a hub's listening socket was passed to a child")]
     fn a_hubs_listening_socket_is_never_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock =
+            saman::entry(|b| eitri::socket::listen_unix(b, dir.path().join("s")).unwrap()).unwrap();
         saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let sock = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
             let fd = Arc::new(OwnedFd::from(sock.try_clone().unwrap()));
             let mut spec = sh("exit 0", true);
             spec.pass_fds.push(pass(&fd, 3));
@@ -793,55 +794,58 @@ mod tests {
 
     #[test]
     fn passed_fds_arrive_at_their_numbers() {
-        saman::block_on_current(async {
-            // Targets 3, 4, 5, listed out of order.
-            let pipes: Vec<_> = (0..3).map(|_| pipe()).collect();
-            let mut spec = sh(
-                "for n in 3 4 5; do echo fd$n > /dev/fd/$n; done; exit 0",
-                true,
-            );
-            for (i, target) in [(0, 5), (1, 3), (2, 4)] {
-                spec.pass_fds.push(PassFd {
-                    fd: Arc::new(pipes[i].1.try_clone().unwrap()),
-                    target,
-                });
-            }
-            let reads: Vec<OwnedFd> = pipes.into_iter().map(|(r, _)| r).collect();
-            let mut child = spawn(spec).await.unwrap();
-            assert!(child.wait().await.unwrap().unwrap().success());
-            let got: Vec<_> = reads.into_iter().map(read_to_eof).collect();
-            assert_eq!(
-                got,
-                [
-                    Some("fd5\n".into()),
-                    Some("fd3\n".into()),
-                    Some("fd4\n".into())
-                ]
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                // Targets 3, 4, 5, listed out of order.
+                let pipes: Vec<_> = (0..3).map(|_| pipe()).collect();
+                let mut spec = sh(
+                    "for n in 3 4 5; do echo fd$n > /dev/fd/$n; done; exit 0",
+                    true,
+                );
+                for (i, target) in [(0, 5), (1, 3), (2, 4)] {
+                    spec.pass_fds.push(PassFd {
+                        fd: Arc::new(pipes[i].1.try_clone().unwrap()),
+                        target,
+                    });
+                }
+                let reads: Vec<OwnedFd> = pipes.into_iter().map(|(r, _)| r).collect();
+                let mut child = spawn(spec).await.unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                let got: Vec<_> = reads.into_iter().map(|r| read_to_eof(b, r)).collect();
+                assert_eq!(
+                    got,
+                    [
+                        Some("fd5\n".into()),
+                        Some("fd3\n".into()),
+                        Some("fd4\n".into())
+                    ]
+                );
 
-            // Targets that are the sources' own numbers, rotated: a dup2 in list order would overwrite a source
-            // before it is moved.
-            let pipes: Vec<_> = (0..3).map(|_| pipe()).collect();
-            let nums: Vec<i32> = pipes.iter().map(|(_, w)| w.as_raw_fd()).collect();
-            let script = format!(
-                "for n in {} {} {}; do echo fd$n > /dev/fd/$n; done; exit 0",
-                nums[0], nums[1], nums[2]
-            );
-            let mut spec = sh(&script, true);
-            let (reads, writes): (Vec<OwnedFd>, Vec<OwnedFd>) = pipes.into_iter().unzip();
-            let writes: Vec<Arc<OwnedFd>> = writes.into_iter().map(Arc::new).collect();
-            for i in 0..3 {
-                spec.pass_fds.push(pass(&writes[i], nums[(i + 1) % 3]));
-            }
-            drop(writes);
-            let mut child = spawn(spec).await.unwrap();
-            assert!(child.wait().await.unwrap().unwrap().success());
-            let got: Vec<_> = reads.into_iter().map(read_to_eof).collect();
-            let want: Vec<_> = (0..3)
-                .map(|i| Some(format!("fd{}\n", nums[(i + 1) % 3])))
-                .collect();
-            assert_eq!(got, want);
+                // Targets that are the sources' own numbers, rotated: a dup2 in list order would overwrite a source
+                // before it is moved.
+                let pipes: Vec<_> = (0..3).map(|_| pipe()).collect();
+                let nums: Vec<i32> = pipes.iter().map(|(_, w)| w.as_raw_fd()).collect();
+                let script = format!(
+                    "for n in {} {} {}; do echo fd$n > /dev/fd/$n; done; exit 0",
+                    nums[0], nums[1], nums[2]
+                );
+                let mut spec = sh(&script, true);
+                let (reads, writes): (Vec<OwnedFd>, Vec<OwnedFd>) = pipes.into_iter().unzip();
+                let writes: Vec<Arc<OwnedFd>> = writes.into_iter().map(Arc::new).collect();
+                for i in 0..3 {
+                    spec.pass_fds.push(pass(&writes[i], nums[(i + 1) % 3]));
+                }
+                drop(writes);
+                let mut child = spawn(spec).await.unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                let got: Vec<_> = reads.into_iter().map(|r| read_to_eof(b, r)).collect();
+                let want: Vec<_> = (0..3)
+                    .map(|i| Some(format!("fd{}\n", nums[(i + 1) % 3])))
+                    .collect();
+                assert_eq!(got, want);
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -888,21 +892,24 @@ mod tests {
 
     #[test]
     fn spawn_drops_passed_fds() {
-        saman::block_on_current(async {
-            let (r, w) = pipe();
-            let mut spec = sh("exit 0", true);
-            spec.pass_fds.push(PassFd {
-                fd: Arc::new(w),
-                target: 3,
-            });
-            let mut child = spawn(spec).await.unwrap();
-            assert!(child.wait().await.unwrap().unwrap().success());
-            assert_eq!(
-                read_to_eof(r).as_deref(),
-                Some(""),
-                "a copy of the write end is still open"
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (r, w) = pipe();
+                let mut spec = sh("exit 0", true);
+                spec.pass_fds.push(PassFd {
+                    fd: Arc::new(w),
+                    target: 3,
+                });
+                let mut child = spawn(spec).await.unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                assert_eq!(
+                    read_to_eof(b, r).as_deref(),
+                    Some(""),
+                    "a copy of the write end is still open"
+                );
+            })
         })
+        .unwrap();
     }
 
     /// GL-T6-1: another thread closes a held number that is a target; std's exec-report socket may take it, and the
@@ -1077,17 +1084,20 @@ mod tests {
 
     #[test]
     fn pinned_spawn_passes_fds_too() {
-        saman::block_on_current(async {
-            let (r, w) = pipe();
-            let mut spec = sh("echo pinned >&3", true);
-            spec.pass_fds.push(PassFd {
-                fd: Arc::new(w),
-                target: 3,
-            });
-            let mut child = spawn_pinned(spec).await.unwrap();
-            assert!(child.wait().await.unwrap().unwrap().success());
-            assert_eq!(read_to_eof(r).as_deref(), Some("pinned\n"));
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (r, w) = pipe();
+                let mut spec = sh("echo pinned >&3", true);
+                spec.pass_fds.push(PassFd {
+                    fd: Arc::new(w),
+                    target: 3,
+                });
+                let mut child = spawn_pinned(spec).await.unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                assert_eq!(read_to_eof(b, r).as_deref(), Some("pinned\n"));
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -1376,7 +1386,7 @@ mod tests {
             let o = opts(|o| {
                 o.stdout = to.clone();
                 o.stderr = to.clone();
-                o.stdin = Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
+                o.stdin = Some(Arc::new(eitri::fs::open(b, "/dev/null").unwrap().into()));
             });
             let mut child =
                 spawn_std(b, &sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();

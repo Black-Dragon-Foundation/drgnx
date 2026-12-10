@@ -771,7 +771,7 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let wt = dir.path().join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all_async(&wt).await.unwrap();
         eitri::fs::write_async(wt.join("a.txt"), "edited")
             .await
             .unwrap();
@@ -871,7 +871,7 @@ async fn written_turn(dir: &Path) -> (crate::coord::Writer, Vec<norn::read::step
         signals: Arc::new(crate::coord::Signals::default()),
     };
     let wt = dir.join("wt");
-    std::fs::create_dir_all(&wt).unwrap();
+    eitri::fs::create_dir_all_async(&wt).await.unwrap();
     eitri::fs::write_async(wt.join("a.txt"), "edited")
         .await
         .unwrap();
@@ -1277,9 +1277,9 @@ fn the_fence_keeps_files_inside_the_directory() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().join("work");
-        std::fs::create_dir(&cwd).unwrap();
+        eitri::fs::create_dir(b, &cwd).unwrap();
         eitri::fs::write(b, dir.path().join("secret"), "x").unwrap();
-        std::os::unix::fs::symlink(dir.path().join("secret"), cwd.join("link")).unwrap();
+        eitri::fs::symlink(b, dir.path().join("secret"), cwd.join("link")).unwrap();
         let f = Fence {
             cwd: cwd.clone(),
             document: None,

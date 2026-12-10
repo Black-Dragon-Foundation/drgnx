@@ -62,7 +62,7 @@ fn an_agents_step_write_carries_its_cause_into_the_stream() {
     run(async {
         let d = tempfile::tempdir().unwrap();
         let root: PathBuf = d.path().join("work");
-        std::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
         let svc = service(d.path()).await;
         opened(&svc, &root).await;
         // the port blocks (the store's thread answers it): its calls go in one blocking hop
@@ -112,7 +112,7 @@ fn a_session_keeps_one_writer_across_epochs() {
     run(async {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("work");
-        std::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
         let svc = service(d.path()).await;
         opened(&svc, &root).await;
         let (s2, r2) = (svc.clone(), root.clone());
@@ -153,7 +153,7 @@ fn an_ended_sessions_write_is_refused() {
     run(async {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("work");
-        std::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
         let svc = service(d.path()).await;
         opened(&svc, &root).await;
         let ended: Ended = Arc::new(|sid| sid == "a1");

@@ -133,9 +133,12 @@ async fn run(k: &mut Kernel, code: &str, input: Option<&str>) -> Run {
 
 /// The whole life of one real kernel on TRANSPORT: ready, code, an error, `input()` through the stdin socket, an interrupt, an
 /// orderly shutdown, and nothing left behind.
-async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBuf) {
+async fn a_real_kernel_lives(
+    b2: &saman::Blocking,
+    transport: Transport,
+) -> (tempfile::TempDir, PathBuf) {
     let d = tmp();
-    let folder = private_folder(&d.path().join("s")).unwrap();
+    let folder = private_folder(b2, &d.path().join("s")).unwrap();
     // the spec runs the kernel's python once to check it: on a blocking thread
     let spec = crate::clock::blocking(move |b| live_spec(b, transport))
         .await
@@ -159,7 +162,12 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata_async(&file)
+                .await
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o600
         );
     }
@@ -248,16 +256,20 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
 #[test]
 #[ignore = "live: a real ipykernel (the adapter image: test/container/Containerfile.debug)"]
 fn a_real_ipykernel_lives_over_ipc() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_keep, folder) = a_real_kernel_lives(Transport::Ipc).await;
-        // the sockets were files in the 0700 folder, and went with the kernel
-        assert!(
-            std::fs::read_dir(&folder)
-                .unwrap()
-                .flatten()
-                .all(|e| !e.file_name().to_string_lossy().starts_with("k-live-"))
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (_keep, folder) = a_real_kernel_lives(b, Transport::Ipc).await;
+            // the sockets were files in the 0700 folder, and went with the kernel
+            assert!(
+                eitri::fs::read_dir_async(&folder)
+                    .await
+                    .unwrap()
+                    .flatten()
+                    .all(|e| !e.file_name().to_string_lossy().starts_with("k-live-"))
+            );
+        })
     })
+    .unwrap();
 }
 
 /// The positive path of the tcp transport and of `debug::ports::owned` over a kernel's group: a kernelspec that says it cannot
@@ -265,14 +277,18 @@ fn a_real_ipykernel_lives_over_ipc() {
 #[test]
 #[ignore = "live: a real ipykernel (the adapter image: test/container/Containerfile.debug)"]
 fn a_real_ipykernel_lives_over_tcp() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_keep, folder) = a_real_kernel_lives(Transport::Tcp).await;
-        // no socket files in the folder: the sockets were loopback ports, released with the kernel
-        assert!(
-            std::fs::read_dir(&folder)
-                .unwrap()
-                .flatten()
-                .all(|e| !e.file_name().to_string_lossy().starts_with("k-live"))
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (_keep, folder) = a_real_kernel_lives(b, Transport::Tcp).await;
+            // no socket files in the folder: the sockets were loopback ports, released with the kernel
+            assert!(
+                eitri::fs::read_dir_async(&folder)
+                    .await
+                    .unwrap()
+                    .flatten()
+                    .all(|e| !e.file_name().to_string_lossy().starts_with("k-live"))
+            );
+        })
     })
+    .unwrap();
 }

@@ -53,12 +53,12 @@ fn run(tk: &saman::Blocking) -> ExitCode {
     let i = docs
         .open(&mut e, "form", Args::new(), common::at(800.0, 400.0))
         .expect("open the form");
-    common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    common::frame(tk, &mut docs, &mut e, &mut w, 1.0, &[i]);
     let root = docs.root(i).expect("the root");
     let input = *docs.find(root, "input").first().expect("the field");
     assert!(docs.set_focus(1, input), "the field takes no focus");
     docs.text_input(tk, &mut e, 1, TextEv::Commit("kept".into()));
-    common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    common::frame(tk, &mut docs, &mut e, &mut w, 1.0, &[i]);
     let mut took = Vec::with_capacity(SAVES);
     let (mut lost, mut stale) = (0u32, 0u32);
     for n in 1..=SAVES {
@@ -70,7 +70,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
                 lua.load(tk, &mut e, &mut docs, &p)
                     .expect("reload the module");
             }
-            common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+            common::frame(tk, &mut docs, &mut e, &mut w, 1.0, &[i]);
         });
         took.push(ms);
         let root = docs.root(i).expect("the root");

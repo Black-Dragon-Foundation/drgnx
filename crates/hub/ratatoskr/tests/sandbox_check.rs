@@ -91,7 +91,7 @@ fn the_probe_dir_is_removed() {
             .output(b)
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{:?}", out);
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+        assert_eq!(eitri::fs::read_dir(b, tmp.path()).unwrap().count(), 0);
     })
     .unwrap();
 }

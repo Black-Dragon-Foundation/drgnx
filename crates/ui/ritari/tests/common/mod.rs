@@ -4,7 +4,6 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wayland_client::protocol::{
@@ -27,16 +26,20 @@ pub struct Recorder {
     child: raun::proc::TestChild,
     pub dir: PathBuf,
     socket: String,
+    /// The scratch folder: removed when the recorder goes (after its drop has killed the child).
+    _scratch: tempfile::TempDir,
 }
 
 impl Recorder {
     /// Start with `profiles/<profile>.json` and extra command-line arguments (e.g. `--clock manual`).
-    pub fn start(profile: &str, extra: &[&str]) -> Recorder {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let socket = format!("nh-test-{}-{n}", std::process::id());
-        let dir = std::env::temp_dir().join(&socket);
-        std::fs::create_dir_all(&dir).unwrap();
+    pub fn start(_b: &saman::Blocking, profile: &str, extra: &[&str]) -> Recorder {
+        let scratch = tempfile::Builder::new()
+            .prefix("nh-test-")
+            .tempdir()
+            .unwrap();
+        let dir = scratch.path().to_path_buf();
+        // the wayland socket's name: the scratch folder's own
+        let socket = dir.file_name().unwrap().to_string_lossy().into_owned();
         let profile_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("profiles")
             .join(format!("{profile}.json"));
@@ -60,7 +63,12 @@ impl Recorder {
         )
         .expect("spawn nh-recorder");
         assert_eq!(child.read_line().unwrap(), "READY\n");
-        Recorder { child, dir, socket }
+        Recorder {
+            child,
+            dir,
+            socket,
+            _scratch: scratch,
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -71,25 +79,28 @@ impl Recorder {
         self.dir.join("control")
     }
 
-    pub fn control(&self, req: Value) -> Value {
-        send(&self.control_path(), req)
+    pub fn control(&self, b: &saman::Blocking, req: Value) -> Value {
+        send(b, &self.control_path(), req)
     }
 
     /// The commits logged so far.
-    pub fn commits(&self) -> Vec<Value> {
-        self.control(json!({"cmd": "log", "since": 0}))["commits"]
+    pub fn commits(&self, b: &saman::Blocking) -> Vec<Value> {
+        self.control(b, json!({"cmd": "log", "since": 0}))["commits"]
             .as_array()
             .unwrap()
             .clone()
     }
 
-    pub fn connect(&self) -> Connection {
-        Connection::from_socket(UnixStream::connect(self.dir.join(&self.socket)).unwrap()).unwrap()
+    pub fn connect(&self, b: &saman::Blocking) -> Connection {
+        Connection::from_socket(
+            eitri::socket::connect_unix(b, self.dir.join(&self.socket)).unwrap(),
+        )
+        .unwrap()
     }
 }
 
-pub fn send(path: &Path, req: Value) -> Value {
-    let mut s = UnixStream::connect(path).unwrap();
+pub fn send(b: &saman::Blocking, path: &Path, req: Value) -> Value {
+    let mut s = eitri::socket::connect_unix(b, path).unwrap();
     writeln!(s, "{req}").unwrap();
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).unwrap();
@@ -99,7 +110,6 @@ pub fn send(path: &Path, req: Value) -> Value {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -362,17 +372,17 @@ pub struct Env {
 }
 
 impl Env {
-    pub fn new(profile: &str, extra: &[&str]) -> Env {
-        Env::connect_to(std::rc::Rc::new(Recorder::start(profile, extra)))
+    pub fn new(b: &saman::Blocking, profile: &str, extra: &[&str]) -> Env {
+        Env::connect_to(b, std::rc::Rc::new(Recorder::start(b, profile, extra)))
     }
 
     /// Another client of the same recorder.
-    pub fn join(&self) -> Env {
-        Env::connect_to(self.rec.clone())
+    pub fn join(&self, b: &saman::Blocking) -> Env {
+        Env::connect_to(b, self.rec.clone())
     }
 
-    fn connect_to(rec: std::rc::Rc<Recorder>) -> Env {
-        let conn = rec.connect();
+    fn connect_to(b: &saman::Blocking, rec: std::rc::Rc<Recorder>) -> Env {
+        let conn = rec.connect(b);
         let queue = conn.new_event_queue::<Client>();
         let qh = queue.handle();
         let registry = conn.display().get_registry(&qh, ());

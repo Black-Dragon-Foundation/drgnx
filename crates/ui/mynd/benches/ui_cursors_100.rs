@@ -36,7 +36,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
     let v = docs.open_view(&mut e, doc).expect("the view");
     let lh = w
         .fonts
-        .metrics(stafr::Role::Code, &common::scale(1.0))
+        .metrics(tk, stafr::Role::Code, &common::scale(1.0))
         .line_height
         .0 as f32;
     let h = lh * (CURSORS as f32 + 2.0);
@@ -61,11 +61,11 @@ fn run(tk: &saman::Blocking) -> ExitCode {
         })
         .collect();
     docs.set_cursors(&mut e, v, ME, &sels).expect("the cursors");
-    common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    common::frame(tk, &mut docs, &mut e, &mut w, 1.0, &[i]);
     let root = docs.root(i).expect("the root");
     let b = *docs.find(root, "view").first().expect("the view block");
     assert!(docs.set_focus(1, b), "the view takes no focus");
-    common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    common::frame(tk, &mut docs, &mut e, &mut w, 1.0, &[i]);
     let mut ui = Vec::with_capacity(KEYS);
     let (mut passes_max, mut passes_min) = (0u64, u64::MAX);
     let mut rows_max: f64 = 0.0;
@@ -73,7 +73,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
         let before = e.stats().mark_passes;
         let (commits, took) = common::ms(|| {
             docs.text_input(tk, &mut e, 1, TextEv::Commit("x".into()));
-            common::frame(&mut docs, &mut e, &mut w, 1.0, &[i])
+            common::frame(tk, &mut docs, &mut e, &mut w, 1.0, &[i])
         });
         let passes = e.stats().mark_passes - before;
         let rows: f64 = commits

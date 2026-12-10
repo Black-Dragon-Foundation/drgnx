@@ -8,13 +8,13 @@ use std::sync::atomic::AtomicBool;
 
 fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 
-fn repo() -> tempfile::TempDir {
+fn repo(b: &saman::Blocking) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    let ok = crate::gitfx::out(d.path(), &["init", "-q"])
+    let ok = crate::gitfx::out(b, d.path(), &["init", "-q"])
         .status
         .success();
     assert!(ok, "git init");
@@ -69,7 +69,7 @@ fn by_name_only_the_basenames_count() {
 #[test]
 fn respects_ignore_rules() {
     saman::entry(|b| {
-        let d = repo();
+        let d = repo(b);
         write(b, d.path(), ".gitignore", b"build/\n*.log\n");
         for f in ["a.rs", "build/out.rs", "x.log", "vendor/v.rs"] {
             write(b, d.path(), f, b"x\n");
@@ -84,7 +84,7 @@ fn respects_ignore_rules() {
 #[test]
 fn lists_binary_and_large_files() {
     saman::entry(|b| {
-        let d = repo();
+        let d = repo(b);
         write(b, d.path(), "bin.dat", b"\0\x01\x02\0");
         write(
             b,
@@ -106,9 +106,9 @@ fn lists_links_without_following() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         write(b, d.path(), "d/f.rs", b"x\n");
-        std::os::unix::fs::symlink(d.path().join("d"), d.path().join("ld")).unwrap();
-        std::os::unix::fs::symlink(d.path().join("d/f.rs"), d.path().join("lf")).unwrap();
-        std::os::unix::fs::symlink("/", d.path().join("root")).unwrap();
+        eitri::fs::symlink(b, d.path().join("d"), d.path().join("ld")).unwrap();
+        eitri::fs::symlink(b, d.path().join("d/f.rs"), d.path().join("lf")).unwrap();
+        eitri::fs::symlink(b, "/", d.path().join("root")).unwrap();
         assert_eq!(
             names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
             ["d/f.rs", "ld", "lf", "root"]
@@ -182,7 +182,7 @@ fn cancels_stale_query() {
 }
 
 fn dotted(b: &saman::Blocking) -> tempfile::TempDir {
-    let d = repo();
+    let d = repo(b);
     for f in [".github/ci.yml", ".env", "id_rsa.pem", "a.rs"] {
         write(b, d.path(), f, b"x\n");
     }
@@ -221,7 +221,7 @@ fn a_gitignore_that_is_a_link_is_not_read() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         write(b, d.path(), "rules.txt", b"linked.rs\n");
-        std::os::unix::fs::symlink("rules.txt", d.path().join(".gitignore")).unwrap();
+        eitri::fs::symlink(b, "rules.txt", d.path().join(".gitignore")).unwrap();
         write(b, d.path(), "linked.rs", b"x\n");
         write(b, d.path(), "a.rs", b"x\n");
         assert_eq!(

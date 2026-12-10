@@ -386,7 +386,7 @@ impl Search {
                 let rr = hrafn_embed::RERANK_MODEL;
                 let path = self.models.join(rr.id).join(rr.file);
                 let at = path.clone();
-                let whole = crate::clock::blocking(move |_b| std::fs::metadata(at))
+                let whole = crate::clock::blocking(move |b| eitri::fs::metadata(b, at))
                     .await
                     .is_ok_and(|m| m.is_ok_and(|m| m.len() == rr.bytes));
                 if whole {
@@ -628,12 +628,15 @@ mod tests {
 
     #[test]
     fn test_tiny_is_what_its_row_says() {
-        let fixtures =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
-        assert_eq!(state(&TEST_TINY, &fixtures), ModelState::Ready);
-        assert_eq!(model("test-tiny").unwrap().id, "test-tiny");
-        assert_eq!(model(MODELS[0].id).unwrap().id, MODELS[0].id);
-        assert!(model("no-such-model").is_none());
+        saman::entry(|b| {
+            let fixtures =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
+            assert_eq!(state(b, &TEST_TINY, &fixtures), ModelState::Ready);
+            assert_eq!(model("test-tiny").unwrap().id, "test-tiny");
+            assert_eq!(model(MODELS[0].id).unwrap().id, MODELS[0].id);
+            assert!(model("no-such-model").is_none());
+        })
+        .unwrap();
     }
 
     #[test]

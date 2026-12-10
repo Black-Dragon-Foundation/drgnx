@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use tempfile::TempDir;
 use urdr::graph::search::Embedder;
 
@@ -377,9 +378,9 @@ fn model_dir() -> PathBuf {
 }
 
 /// The built-in model's worker, on the CPU path.
-fn builtin(dir: &Path) -> WorkerEmbedder {
+fn builtin(b: &saman::Blocking, dir: &Path) -> WorkerEmbedder {
     let power = dir.join("power");
-    std::fs::create_dir_all(&power).unwrap();
+    eitri::fs::create_dir_all(b, &power).unwrap();
     WorkerEmbedder::new(WorkerSpec {
         exe: PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr")),
         model: BUILTIN.into(),
@@ -450,12 +451,16 @@ fn entity_vectors_fill_with_builtin() {
             )
             .await;
             let down = g.embedders(&tei_chain()).unwrap().remove(0);
-            let own = builtin(dir.path());
+            let own = builtin(b, dir.path());
             let db = CoordDb::spawn(b, dir.path().join("work.db"));
             for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
                 put(&db, id, title).await;
             }
-            let deny = DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
+            let deny = Arc::new(DenyList::load(
+                b,
+                &dir.path().join("home"),
+                &dir.path().join("config"),
+            ));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&down, &own], &deny, &mut chain, now, &mut changes).await;
@@ -503,7 +508,11 @@ fn entity_round_writes_fingerprint_hex() {
             for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
                 put(&db, id, title).await;
             }
-            let deny = DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
+            let deny = Arc::new(DenyList::load(
+                b,
+                &dir.path().join("home"),
+                &dir.path().join("config"),
+            ));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
@@ -546,7 +555,7 @@ fn f6_a_denied_entity_is_recorded_and_not_listed_again() {
                 json!({"path": home.join("org/notes.org")}),
             )
             .await;
-            let deny = DenyList::load(&home, &dir.path().join("config"));
+            let deny = Arc::new(DenyList::load(b, &home, &dir.path().join("config")));
             let mut chain = embed::Chain::default();
             let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
             let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;

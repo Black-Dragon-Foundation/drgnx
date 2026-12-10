@@ -32,14 +32,20 @@ pub struct Composed {
 /// What composes a frame: the real one fills the background and draws each layer's scene into the backing; a test
 /// may put a slow one in its place.
 pub trait Compose: Send + 'static {
-    fn compose(&mut self, backings: &mut Backings, frame: &Frame, size: (i32, i32)) -> Composed;
+    fn compose(
+        &mut self,
+        b: &saman::Blocking,
+        backings: &mut Backings,
+        frame: &Frame,
+        size: (i32, i32),
+    ) -> Composed;
     /// How long until the compose has work without a frame (the GPU's drop after its idle time), else `None`: no
     /// timer runs while nothing is due.
-    fn due(&mut self) -> Option<Duration> {
+    fn due(&mut self, _b: &saman::Blocking) -> Option<Duration> {
         None
     }
     /// The time `due` named has come.
-    fn tick(&mut self) {}
+    fn tick(&mut self, _b: &saman::Blocking) {}
     /// The `render.gpu` setting changed to M.
     fn set_gpu_mode(&mut self, _m: GpuMode) {}
     /// The plan's cost model came in (read from the state folder, or calibrated).
@@ -70,10 +76,10 @@ impl Units {
 
     /// The unit for a change of DAMAGE over LAYERS. A wake the plan asks for starts the device on the work pool; until
     /// it is ready the CPU draws.
-    fn decide(&mut self, layers: &[&Committed], damage: &[Rect]) -> Unit {
-        let off = matches!(self.gpu.state(), logi::State::Off { .. });
+    fn decide(&mut self, b: &saman::Blocking, layers: &[&Committed], damage: &[Rect]) -> Unit {
+        let off = matches!(self.gpu.state(b), logi::State::Off { .. });
         self.plan.set_device(Device {
-            awake: self.gpu.ready(),
+            awake: self.gpu.ready(b),
             available: !off,
         });
         let prims = layers
@@ -142,7 +148,13 @@ impl Scenes {
 }
 
 impl Compose for Scenes {
-    fn compose(&mut self, backings: &mut Backings, frame: &Frame, size: (i32, i32)) -> Composed {
+    fn compose(
+        &mut self,
+        b2: &saman::Blocking,
+        backings: &mut Backings,
+        frame: &Frame,
+        size: (i32, i32),
+    ) -> Composed {
         let b = backings.ensure(frame.window, size.0, size.1);
         for l in &frame.layers {
             if let Some(s) = &l.scene {
@@ -162,13 +174,13 @@ impl Compose for Scenes {
             && let Some(u) = &mut self.units
         {
             let t0 = stund::Instant::now();
-            let unit = u.decide(&layers, &damage);
+            let unit = u.decide(b2, &layers, &damage);
             let mut drew = false;
             if unit == Unit::Gpu {
                 // the GPU draws what it can (quads); a part it refuses, or a failure, is drawn on the CPU
                 let gpu = &mut u.gpu;
                 let mut draw = |prims: &[Prim], t: &mut Target| {
-                    let ok = gpu.raster(prims, t).is_ok();
+                    let ok = gpu.raster(b2, prims, t).is_ok();
                     drew |= ok;
                     ok
                 };
@@ -194,13 +206,13 @@ impl Compose for Scenes {
         }
     }
 
-    fn due(&mut self) -> Option<Duration> {
-        self.units.as_mut().and_then(|u| u.gpu.drop_due())
+    fn due(&mut self, b: &saman::Blocking) -> Option<Duration> {
+        self.units.as_mut().and_then(|u| u.gpu.drop_due(b))
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self, b: &saman::Blocking) {
         if let Some(u) = &mut self.units {
-            u.gpu.tick();
+            u.gpu.tick(b);
         }
     }
 
@@ -267,7 +279,7 @@ impl Raster {
                 saman::lock(m).stop = true;
                 cv.notify_one();
             },
-            move |_b| run(c, &q, &tx, kick),
+            move |b| run(b, c, &q, &tx, kick),
         )?;
         Ok(Raster {
             queue,
@@ -348,6 +360,7 @@ fn carry_damage(old: Frame, new: &mut Frame) {
 
 /// The raster thread: take the oldest window's waiting frame, compose it, hand the picture back.
 fn run(
+    b: &saman::Blocking,
     mut c: impl Compose,
     queue: &(Mutex<Queue>, Condvar),
     done: &mpsc::Sender<Composed>,
@@ -373,7 +386,7 @@ fn run(
                     break Some(next.1);
                 }
                 // a wait bounded only while something is due (the GPU's drop): else no timer runs
-                match c.due() {
+                match c.due(b) {
                     Some(d) => {
                         let (g, waited) = cv
                             .wait_timeout(q, d)
@@ -392,7 +405,7 @@ fn run(
             }
         };
         let Some((frame, size)) = taken else {
-            c.tick();
+            c.tick(b);
             continue;
         };
         let seen = scale_gens.entry(frame.window).or_default();
@@ -400,7 +413,7 @@ fn run(
             continue;
         }
         *seen = frame.scale_gen;
-        let pic = c.compose(&mut backings, &frame, size);
+        let pic = c.compose(b, &mut backings, &frame, size);
         if !saman::delivered(done.send(pic), "a composed picture") {
             return;
         }

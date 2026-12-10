@@ -210,20 +210,17 @@ impl Vt {
         out
     }
 
-    fn close(mut self) {
+    fn close(mut self, b: &saman::Blocking) {
         self.send(&In::Close { signal: Some(9) });
-        self.loop_
-            .take()
-            .unwrap()
-            .join()
+        saman::join(b, self.loop_.take().unwrap())
             .expect("the worker's loop")
             .expect("the worker's loop ended well");
     }
 }
 
-fn golden_path(name: &str) -> PathBuf {
+fn golden_path(b: &saman::Blocking, name: &str) -> PathBuf {
     // eitri refuses a link in any component of a path: the checkout's own are resolved first
-    std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+    eitri::fs::canonicalize(b, env!("CARGO_MANIFEST_DIR"))
         .unwrap()
         .join(format!("../../../test/conformance/vttest/{name}.txt"))
 }
@@ -237,10 +234,10 @@ fn golden(b: &saman::Blocking, name: &str, steps: &[(&str, &str)]) {
         vt.key(keys, mark);
     }
     let got = vt.golden();
-    vt.close();
-    let path = golden_path(name);
+    vt.close(b);
+    let path = golden_path(b, name);
     if std::env::var_os("UPDATE_VTTEST_GOLDENS").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
         eitri::replace_file(b, &path, got.as_bytes()).unwrap();
         annall::cli_out(&format!("=== {name}\n{got}")).unwrap();
         return;

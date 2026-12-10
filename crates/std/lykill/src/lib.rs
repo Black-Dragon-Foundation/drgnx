@@ -280,7 +280,7 @@ impl Keymap {
         }
         let text = doc.to_string();
         if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(villa::Error::from)?;
+            eitri::fs::create_dir_all(b, dir).map_err(villa::Error::from)?;
         }
         eitri::replace_file(b, file, text.as_bytes()).map_err(|e| {
             villa::Error::io(format!(
@@ -613,7 +613,7 @@ pub struct Profiles {
 impl Profiles {
     pub fn load(b2: &saman::Blocking, dir: &Path) -> villa::Result<Profiles> {
         let mut out = Profiles::default();
-        let entries = std::fs::read_dir(dir).map_err(villa::Error::from)?;
+        let entries = eitri::fs::read_dir(b2, dir).map_err(villa::Error::from)?;
         let mut files: Vec<_> = entries
             .flatten()
             .map(|e| e.path())

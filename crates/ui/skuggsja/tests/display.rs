@@ -69,31 +69,35 @@ fn view() -> View {
 
 #[test]
 fn only_visible_lines_are_shaped() {
-    let b = lines(100_000);
-    let v = view();
-    let m = DisplayMap::new(&b, &v, cfg()).expect("map");
-    let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(512));
-    let scroll = Scroll {
-        top_line: 50_000,
-        left_col: 0,
-    };
-    let vis = layout_visible(
-        &m,
-        &b,
-        &window(&scroll, &scale),
-        &f,
-        &mut cache,
-        &NoHighlights,
-    )
-    .expect("layout");
-    assert_eq!(vis.first, 50_000 - u64::from(vis.overscan.min(50_000)));
-    assert!(vis.lines.len() >= 40, "{} rows", vis.lines.len());
-    assert!(vis.lines.len() < 100, "{} rows", vis.lines.len());
-    assert_eq!(
-        cache.misses(),
-        vis.lines.len() as u64,
-        "one shaping per row"
-    );
+    saman::entry(|b2| {
+        let b = lines(100_000);
+        let v = view();
+        let m = DisplayMap::new(&b, &v, cfg()).expect("map");
+        let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(512));
+        let scroll = Scroll {
+            top_line: 50_000,
+            left_col: 0,
+        };
+        let vis = layout_visible(
+            b2,
+            &m,
+            &b,
+            &window(&scroll, &scale),
+            &f,
+            &mut cache,
+            &NoHighlights,
+        )
+        .expect("layout");
+        assert_eq!(vis.first, 50_000 - u64::from(vis.overscan.min(50_000)));
+        assert!(vis.lines.len() >= 40, "{} rows", vis.lines.len());
+        assert!(vis.lines.len() < 100, "{} rows", vis.lines.len());
+        assert_eq!(
+            cache.misses(),
+            vis.lines.len() as u64,
+            "one shaping per row"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -162,35 +166,39 @@ proptest! {
 
 #[test]
 fn a_10mb_line_shapes_only_its_visible_slice() {
-    let b = Buffer::from_bytes(&vec![b'x'; 10 * 1024 * 1024]);
-    let v = view();
-    let m = DisplayMap::new(&b, &v, cfg()).expect("map");
-    let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(16));
-    let scroll = Scroll {
-        top_line: 0,
-        left_col: 5_000_000,
-    };
-    let vis = layout_visible(
-        &m,
-        &b,
-        &window(&scroll, &scale),
-        &f,
-        &mut cache,
-        &NoHighlights,
-    )
-    .expect("layout");
-    assert_eq!(vis.lines.len(), 1);
-    let (line, _) = &vis.lines[0];
-    assert!(
-        line.text.chars().count() < 1000,
-        "{} chars",
-        line.text.chars().count()
-    );
-    assert!(
-        line.chars.start >= 4_999_000 && line.chars.end <= 5_001_000,
-        "{:?}",
-        line.chars
-    );
+    saman::entry(|b2| {
+        let b = Buffer::from_bytes(&vec![b'x'; 10 * 1024 * 1024]);
+        let v = view();
+        let m = DisplayMap::new(&b, &v, cfg()).expect("map");
+        let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(16));
+        let scroll = Scroll {
+            top_line: 0,
+            left_col: 5_000_000,
+        };
+        let vis = layout_visible(
+            b2,
+            &m,
+            &b,
+            &window(&scroll, &scale),
+            &f,
+            &mut cache,
+            &NoHighlights,
+        )
+        .expect("layout");
+        assert_eq!(vis.lines.len(), 1);
+        let (line, _) = &vis.lines[0];
+        assert!(
+            line.text.chars().count() < 1000,
+            "{} chars",
+            line.text.chars().count()
+        );
+        assert!(
+            line.chars.start >= 4_999_000 && line.chars.end <= 5_001_000,
+            "{:?}",
+            line.chars
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -236,20 +244,24 @@ fn an_inlay_shows_in_its_line_and_maps_no_buffer_chars() {
 
 #[test]
 fn a_map_older_than_its_buffer_refuses_to_lay_out() {
-    let mut b = lines(10);
-    let v = view();
-    let m = DisplayMap::new(&b, &v, cfg()).expect("map");
-    edit(&mut b, 0, 0, "x");
-    let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(16));
-    let scroll = Scroll::default();
-    let r = layout_visible(
-        &m,
-        &b,
-        &window(&scroll, &scale),
-        &f,
-        &mut cache,
-        &NoHighlights,
-    );
-    assert!(r.is_err(), "an older map must not lay out");
-    assert_eq!(cache.misses(), 0, "nothing was shaped");
+    saman::entry(|b2| {
+        let mut b = lines(10);
+        let v = view();
+        let m = DisplayMap::new(&b, &v, cfg()).expect("map");
+        edit(&mut b, 0, 0, "x");
+        let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(16));
+        let scroll = Scroll::default();
+        let r = layout_visible(
+            b2,
+            &m,
+            &b,
+            &window(&scroll, &scale),
+            &f,
+            &mut cache,
+            &NoHighlights,
+        );
+        assert!(r.is_err(), "an older map must not lay out");
+        assert_eq!(cache.misses(), 0, "nothing was shaped");
+    })
+    .unwrap();
 }

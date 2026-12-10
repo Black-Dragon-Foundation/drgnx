@@ -187,7 +187,7 @@ async fn listing(
                 return Ok(Ok(g));
             }
             Err(class) => {
-                let said = front.exec().log_slice(&id, 0, 3).join(" / ");
+                let said = super::gates::log_head(front.exec(), &id).await;
                 let hold = {
                     let mut ends = saman::lock(&front.groups().ends);
                     let e = ends.entry(tree.to_owned()).or_default();

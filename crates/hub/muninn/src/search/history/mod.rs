@@ -24,7 +24,7 @@ mod symbols;
 
 use super::sources::{FillOutcome, Item, Slot};
 use crate::clock;
-use hrafn::rules::{Layer, RuleSet, Rules, Verdict};
+use hrafn::rules::{Allow, Layer, RuleSet, Rules, Verdict};
 use hrafn::{KeyKind, VectorCache};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ impl Treat {
 #[derive(Clone)]
 pub struct Filter {
     rules: Arc<Rules>,
-    allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    allow: Arc<Allow<'static>>,
 }
 
 impl Filter {
@@ -94,7 +94,7 @@ impl Filter {
         b: &saman::Blocking,
         repo: &Path,
         user: &RuleSet,
-        allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+        allow: Arc<Allow<'static>>,
     ) -> std::io::Result<Filter> {
         use hrafn::Git;
         let repo_layer = hrafn::files::read_repo(b, repo)?;
@@ -111,8 +111,8 @@ impl Filter {
     }
 
     /// How PATH's hunks are kept.
-    pub fn treat(&self, path: &str) -> Treat {
-        let d = self.rules.decide(path, &*self.allow);
+    pub fn treat(&self, b: &saman::Blocking, path: &str) -> Treat {
+        let d = self.rules.decide(b, path, &*self.allow);
         match (d.verdict, d.layer) {
             (Verdict::Ignored, Layer::Builtin) => Treat::Names,
             (Verdict::Ignored, _) | (Verdict::NoEmbed, _) => Treat::Keyword,
@@ -626,7 +626,7 @@ fn rows_of(
     let raws = read::commits(b, repo, shas)?;
     let mut out = Vec::with_capacity(raws.len());
     for c in raws {
-        let treats: Vec<Treat> = c.files.iter().map(|f| filter.treat(&f.path)).collect();
+        let treats: Vec<Treat> = c.files.iter().map(|f| filter.treat(b, &f.path)).collect();
         let cut = c.files.len() > WIDE_FILES;
         let keep = if cut { WIDE_KEEP } else { c.files.len() };
         let mut hunks = Vec::new();

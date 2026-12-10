@@ -585,7 +585,9 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 async fn project(b: &saman::Blocking, n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/proj");
-    std::fs::create_dir_all(root.join("core")).unwrap();
+    eitri::fs::create_dir_all_async(root.join("core"))
+        .await
+        .unwrap();
     git(b, &root, &["init", "-q"]);
     for i in 0..n {
         eitri::fs::write_async(
@@ -604,7 +606,7 @@ async fn project(b: &saman::Blocking, n: usize) -> (tempfile::TempDir, tempfile:
         state: state.path().to_path_buf(),
         home: home.path().to_path_buf(),
         config_dir: home.path().join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(),
+        parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: Path::new("/nonexistent").to_path_buf(),

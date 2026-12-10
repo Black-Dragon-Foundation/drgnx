@@ -56,7 +56,7 @@ fn a_clean_worktree_at_the_commit_is_found_from_a_subfolder() {
     saman::entry(|b| {
         let tmp = tempfile::tempdir().unwrap();
         let top = tmp.path().join("app");
-        std::fs::create_dir_all(top.join("sub")).unwrap();
+        eitri::fs::create_dir_all(b, top.join("sub")).unwrap();
         sh(
             b,
             &top,
@@ -69,8 +69,8 @@ fn a_clean_worktree_at_the_commit_is_found_from_a_subfolder() {
         let found = clean_worktree_at(b, &top.join("sub"), sha)
             .expect("HEAD is the commit, nothing changed");
         assert_eq!(
-            std::fs::canonicalize(found).unwrap(),
-            std::fs::canonicalize(&top).unwrap()
+            eitri::fs::canonicalize(b, found).unwrap(),
+            eitri::fs::canonicalize(b, &top).unwrap()
         );
         assert_eq!(
             clean_worktree_at(b, &top, &"0".repeat(40)),

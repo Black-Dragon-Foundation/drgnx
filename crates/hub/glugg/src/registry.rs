@@ -49,14 +49,14 @@ impl Record {
     }
 
     pub fn write(&self, b: &saman::Blocking, dir: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(b, dir)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         eitri::replace_file(b, &Record::path(dir, &self.id), &bytes).map_err(io::Error::other)
     }
 
-    pub fn remove(dir: &Path, id: &str) {
+    pub fn remove(b: &saman::Blocking, dir: &Path, id: &str) {
         crate::removed(
-            std::fs::remove_file(Record::path(dir, id)),
+            eitri::fs::remove_file(b, Record::path(dir, id)),
             "a worker record",
         );
     }
@@ -64,7 +64,7 @@ impl Record {
 
 /// Every record in DIR (unreadable ones skipped), by id.
 pub fn read_all(b2: &saman::Blocking, dir: &Path) -> Vec<Record> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(b2, dir) else {
         return Vec::new();
     };
     let mut out: Vec<Record> = rd
@@ -103,8 +103,8 @@ mod tests {
             r.write(b, &dir).unwrap();
             eitri::replace_file(b, &dir.join("junk.json"), b"{").unwrap();
             assert_eq!(read_all(b, &dir), vec![r.clone()]);
-            Record::remove(&dir, "a1");
-            std::fs::remove_dir_all(&dir).unwrap();
+            Record::remove(b, &dir, "a1");
+            eitri::fs::remove_dir_all(b, &dir).unwrap();
         })
         .unwrap();
     }

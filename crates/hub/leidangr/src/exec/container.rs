@@ -89,8 +89,11 @@ pub fn placement(owner: &str, slice: Option<&str>) -> podman::RunnerArgs {
 
 /// This hub's tag in container names and labels: the 8 hex of its socket's name (`hub-<tag>.sock`), which the hash of
 /// its data dir makes.
-pub fn owner_tag() -> String {
-    tag_of(&runstav::paths::socket_path(&runstav::paths::Env::process()))
+pub fn owner_tag(b: &saman::Blocking) -> String {
+    tag_of(&runstav::paths::socket_path(
+        b,
+        &runstav::paths::Env::process(),
+    ))
 }
 
 /// The tag in the hub's socket name SOCKET (`hub-<tag>.sock`); `00000000` for a name of another shape.
@@ -450,14 +453,14 @@ mod name_and_pull_tests {
             let mut busy = vec![];
             for i in 0..200 {
                 let dir = d.path().join(i.to_string());
-                std::fs::create_dir(&dir).unwrap();
+                eitri::fs::create_dir(b, &dir).unwrap();
                 let p = script(b, &dir, "echo ok");
                 if let Err(e) = crate::proc::Command::new(&p).output(b) {
                     busy.push(e.to_string());
                 }
             }
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            forks.join().unwrap();
+            saman::join(b, forks).unwrap();
             assert!(
                 busy.is_empty(),
                 "{} of 200 runs failed: {:?}",

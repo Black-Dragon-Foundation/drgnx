@@ -33,56 +33,65 @@ fn probe_refused(q: &Queue) {
 // again then
 #[test]
 fn a_probe_refusal_holds_the_job_off_the_runner_until_its_link_is_new() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        probe_refused(&q);
-        hello(&q, "r1", true, 106);
-        ready(&q, "r1", 8000, &[], &[], 106);
-        assert_eq!(
-            placed(&q, 106).as_deref(),
-            Some("r1"),
-            "offered again after a new link"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            probe_refused(&q);
+            hello(&q, "r1", true, 106);
+            ready(&q, "r1", 8000, &[], &[], 106);
+            assert_eq!(
+                placed(&q, 106).as_deref(),
+                Some("r1"),
+                "offered again after a new link"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: the same wait ends when an attempt finishes on that runner (a probe may have ended there), and not before
 #[test]
 fn a_probe_refusal_holds_the_job_off_the_runner_until_an_attempt_there_finishes() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit_on_owner(job("x2", Priority::P3, 64), 99);
-        q.tick(99);
-        probe_refused(&q);
-        finished_on(&q, "r1", "x2", "Pass", 106);
-        ready(&q, "r1", 8000, &[], &[], 107);
-        assert_eq!(
-            placed(&q, 107).as_deref(),
-            Some("r1"),
-            "offered again after a finish there"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x2", Priority::P3, 64), 99);
+            q.tick(99);
+            probe_refused(&q);
+            finished_on(&q, "r1", "x2", "Pass", 106);
+            ready(&q, "r1", 8000, &[], &[], 107);
+            assert_eq!(
+                placed(&q, 107).as_deref(),
+                Some("r1"),
+                "offered again after a finish there"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure: a job the runner held off for its probes still shows the reason it waits
 #[test]
 fn a_held_probe_job_says_why_it_waits() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        probe_refused(&q);
-        let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
-        assert!(why.contains("no measured cold run"), "{why}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            probe_refused(&q);
+            let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(why.contains("no measured cold run"), "{why}");
+        })
     })
+    .unwrap();
 }

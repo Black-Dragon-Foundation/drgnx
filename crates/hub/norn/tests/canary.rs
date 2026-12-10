@@ -7,7 +7,7 @@
 //! under that HOME's `org/`; nothing reads the real `~`.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
@@ -25,10 +25,10 @@ use urdr::graph::search::{EmbedError, Embedder};
 use urdr::graph::{Class, ReadPool, TxMeta};
 
 /// 32 random bytes as hex: a canary no fixture, code or test text holds.
-fn canary() -> String {
+fn canary(b2: &saman::Blocking) -> String {
     use std::io::Read;
     let mut bytes = [0u8; 32];
-    fs::File::open("/dev/urandom")
+    eitri::fs::open(b2, "/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .expect("random bytes");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -49,7 +49,7 @@ impl Fx {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let home = root.join("home");
-        let (notes, other) = (canary(), canary());
+        let (notes, other) = (canary(b), canary(b));
         let fx = Fx {
             _dir: dir,
             home,
@@ -67,14 +67,14 @@ impl Fx {
         );
         fx.write(b, "proj/plans/p.md", "# P\n### Task 1: one\n");
         fx.write(b, "proj/notes.md", "P\n- [ ] one\n");
-        symlink(fx.home.join("org/notes.org"), fx.home.join("proj/n.org")).unwrap();
-        fs::create_dir_all(fx.root.join("config")).unwrap();
+        eitri::fs::symlink(b, fx.home.join("org/notes.org"), fx.home.join("proj/n.org")).unwrap();
+        eitri::fs::create_dir_all(b, fx.root.join("config")).unwrap();
         fx
     }
 
     fn write(&self, b: &saman::Blocking, rel: &str, text: &str) {
         let path = self.home.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
         crate::put_file(b, path, text);
     }
 
@@ -86,8 +86,8 @@ impl Fx {
         self.root.join("work.db")
     }
 
-    fn deny(&self) -> Arc<DenyList> {
-        Arc::new(DenyList::load(&self.home, &self.root.join("config")))
+    fn deny(&self, b: &saman::Blocking) -> Arc<DenyList> {
+        Arc::new(DenyList::load(b, &self.home, &self.root.join("config")))
     }
 
     /// An empty `work.db`, made whole.
@@ -96,13 +96,13 @@ impl Fx {
     }
 
     /// Every file under `HOME/org` with its bytes and time: the hub writes none of them.
-    fn org_snapshot(&self) -> Vec<(PathBuf, Vec<u8>, SystemTime, u32)> {
+    fn org_snapshot(&self, b: &saman::Blocking) -> Vec<(PathBuf, Vec<u8>, SystemTime, u32)> {
         let mut out = Vec::new();
-        for f in files_under(&self.home.join("org")) {
-            let meta = fs::symlink_metadata(&f).unwrap();
+        for f in files_under(b, &self.home.join("org")) {
+            let meta = eitri::fs::symlink_metadata(b, &f).unwrap();
             out.push((
                 f.clone(),
-                fs::read(&f).unwrap(),
+                eitri::fs::read(b, &f).unwrap(),
                 meta.modified().unwrap(),
                 meta.permissions().mode(),
             ));
@@ -111,12 +111,12 @@ impl Fx {
     }
 }
 
-fn files_under(dir: &Path) -> Vec<PathBuf> {
+fn files_under(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+    for e in eitri::fs::read_dir(b, dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() && !p.is_symlink() {
-            out.extend(files_under(&p));
+            out.extend(files_under(b, &p));
         } else {
             out.push(p);
         }
@@ -126,8 +126,8 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether the file at PATH (absent: no) holds NEEDLE's bytes.
-fn holds(path: &Path, needle: &str) -> bool {
-    fs::read(path).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+fn holds(b2: &saman::Blocking, path: &Path, needle: &str) -> bool {
+    eitri::fs::read(b2, path).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
 }
 
 /// Door 4's provider: it keeps every text it is sent and answers a vector for each.
@@ -183,7 +183,8 @@ async fn put(db: &CoordDb, deny: &Arc<DenyList>, req: Value) -> PutAnswer {
     db.graph_writer()
         .unwrap()
         .write(TxMeta::new("scan:/w", Class::System, "scan"), move |tx| {
-            parsed::put(tx, &deny, req)
+            // the writer's thread is no runtime's: it takes its own token
+            saman::entry(|b| parsed::put(b, tx, &deny, req)).unwrap()
         })
         .await
         .unwrap()
@@ -208,7 +209,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
         .await
         .unwrap();
-    let deny = fx.deny();
+    let deny = fx.deny(b);
 
     // Door 1, put-parsed with what a scan without its own door (or a forged one) could send.
     let (notes, other, link) = (
@@ -288,7 +289,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
 
     // Door 2, import: an export a fixture tampered with to carry the notes, beside one plain record.
     let tampered = fx.root.join("tampered");
-    fs::create_dir_all(&tampered).unwrap();
+    eitri::fs::create_dir_all_async(&tampered).await.unwrap();
     let lines = [
         line(
             "note:from-notes",
@@ -329,13 +330,14 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     crate::put_file(b, tampered.join("entities.jsonl"), lines.join("\n") + "\n");
     let writer = db.graph_writer().unwrap().clone();
     let import_deny = Arc::clone(&deny);
-    let allow: Allow =
-        Arc::new(move |e: &Ent| may_import(&import_deny, e.source.as_deref(), &e.id, &e.data));
+    let allow: Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        may_import(b, &import_deny, e.source.as_deref(), &e.id, &e.data)
+    });
     let imported = export::import(&writer, tampered, allow).await;
 
     // Door 5, export: a record stored before the user kept its folder out (a new entry in the deny file) must not
     // leave; its own canary is in the store by design, so only the export is searched for it.
-    let kept_out = canary();
+    let kept_out = canary(b);
     let private = fx.at("docs/private.txt");
     fx.write(b, "docs/private.txt", "a private file\n");
     let title = kept_out.clone();
@@ -372,15 +374,20 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
         &config,
         json!({"version": 1, "entries": [{"kind": "folder", "path": "~/docs"}]}).to_string(),
     );
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-    let now_deny = fx.deny();
+    eitri::fs::set_permissions_async(&config, fs::Permissions::from_mode(0o600))
+        .await
+        .unwrap();
+    let now_deny = fx.deny(b);
     let export_dir = fx.root.join("export").join("all");
     let pool = ReadPool::open(fx.db(), 2);
-    let allow: Allow =
-        Arc::new(move |e: &Ent| may_export(&now_deny, e.source.as_deref(), &e.id, &e.data));
+    let allow: Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        may_export(b, &now_deny, e.source.as_deref(), &e.id, &e.data)
+    });
     let exported = export::export(&pool, export_dir.clone(), Opts::default(), allow).await;
     assert!(
-        !files_under(&export_dir).iter().any(|f| holds(f, &kept_out)),
+        !files_under(b, &export_dir)
+            .iter()
+            .any(|f| holds(b, f, &kept_out)),
         "door 5: a record the deny-list now refuses left the store"
     );
 
@@ -453,11 +460,11 @@ fn rust_doors_never_store_the_canary() {
 
         // The canaries are nowhere: not in work.db, its WAL, or the export.
         let mut places = vec![db.clone(), fx.root.join("work.db-wal")];
-        places.extend(files_under(&ran.export_dir));
+        places.extend(files_under(b, &ran.export_dir));
         for place in &places {
             for (name, c) in [("notes.org", &fx.notes), ("org/other.md", &fx.other)] {
                 assert!(
-                    !holds(place, c),
+                    !holds(b, place, c),
                     "the canary of {name} is in {}",
                     place.display()
                 );
@@ -478,7 +485,7 @@ fn rust_doors_never_store_the_canary() {
         // Door 4, the embedder: a round over every stale entity sends none of the canaries, nor the record the user's deny
         // file kept out after it was stored (it stays in the store, unsent), and the allowed ones are sent.
         let recorder = Recorder::default();
-        let out = ratatoskr::embed::fill(&ran.db, &recorder, &fx.deny()).await;
+        let out = ratatoskr::embed::fill(&ran.db, &recorder, &fx.deny(b)).await;
         assert!(
             matches!(out, ratatoskr::embed::Outcome::Filled { embedded, denied: 1 } if embedded >= 4),
             "door 4: {out:?}"
@@ -502,7 +509,7 @@ fn rust_doors_never_store_the_canary() {
 fn the_hub_never_writes_org() {
     saman::entry(|b| saman::block_on_current(async {
         let fx = Fx::new(b);
-        let before = fx.org_snapshot();
+        let before = fx.org_snapshot(b);
         let ran = run_doors(b, &fx).await;
         let todo = format!("todo:{}#1", fx.at("org/board.org"));
         let row = || {
@@ -547,6 +554,6 @@ fn the_hub_never_writes_org() {
         }
         assert_eq!(row(), read, "the board's TODO is as the scan left it");
         // No file under HOME/org changed: the same files, bytes, times and modes.
-        assert_eq!(fx.org_snapshot(), before);
+        assert_eq!(fx.org_snapshot(b), before);
     })).unwrap()
 }

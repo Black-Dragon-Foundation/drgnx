@@ -23,7 +23,6 @@
 //!
 //! The check reads the sources as text (comments and string literals blanked); `cargo test --workspace` runs it.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -435,7 +434,9 @@ fn rust_files_skipping(
             ),
         }
     }
-    let Ok(rd) = fs::read_dir(dir) else { return };
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if skip.iter().any(|s| p.starts_with(s)) {
@@ -506,7 +507,7 @@ fn find(b: &saman::Blocking, runtime: &Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut members: Vec<PathBuf> = Vec::new();
     for group in ["core", "hub"] {
-        if let Ok(rd) = fs::read_dir(runtime.join("crates").join(group)) {
+        if let Ok(rd) = eitri::fs::read_dir(b, runtime.join("crates").join(group)) {
             members.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
         }
     }
@@ -561,10 +562,10 @@ fn rust_files_skips_replaced_folders() {
     saman::entry(|b| {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replaced-walk");
         if root.exists() {
-            fs::remove_dir_all(&root).unwrap();
+            eitri::fs::remove_dir_all(b, &root).unwrap();
         }
         let gone = root.join("src/gone");
-        fs::create_dir_all(&gone).unwrap();
+        eitri::fs::create_dir_all(b, &gone).unwrap();
         let put = |p: &Path, text: &str| eitri::replace_file(b, p, text.as_bytes()).unwrap();
         put(&root.join("src/live.rs"), "");
         put(&gone.join("a.rs"), "");

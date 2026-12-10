@@ -75,7 +75,7 @@ impl Fonts {
     }
 
     /// Role R's ascent and descent (its first font's, at its size) and its line height, at scale S.
-    pub fn metrics(&self, r: Role, scale: &Scale) -> LineMetrics {
+    pub fn metrics(&self, b: &saman::Blocking, r: Role, scale: &Scale) -> LineMetrics {
         let rf = self.settings.get(r);
         let size = rf.size.to_px_f32(scale);
         let mut inner = self.inner.borrow_mut();
@@ -88,7 +88,7 @@ impl Fonts {
         let chain = inner.disc.chain(&key);
         let (mut ascent, mut descent) = (0, 0);
         if let Some(c) = chain.first()
-            && let Some(i) = inner.faces.open(&c.file, c.index, rf.weight)
+            && let Some(i) = inner.faces.open(b, &c.file, c.index, rf.weight)
         {
             let face = inner.faces.get(i);
             let k = size / face.upem;
@@ -120,10 +120,17 @@ impl Fonts {
 /// TEXT shaped in role R: the glyphs on a pen line from x 0 and baseline 0, with no colour and no clip yet. Each glyph's
 /// `x` is the whole pixel under its pen and its key carries the pen's quarter pixel (the rasteriser's subpixel bin); `adv`
 /// is the advance rounded.
-pub fn shape(f: &Fonts, r: Role, text: &str, lang: Option<&str>, scale: &Scale) -> TextRun {
+pub fn shape(
+    b: &saman::Blocking,
+    f: &Fonts,
+    r: Role,
+    text: &str,
+    lang: Option<&str>,
+    scale: &Scale,
+) -> TextRun {
     let rf = f.settings.get(r);
     let size = rf.size.to_px_f32(scale);
-    let (gs, _) = f.inner.borrow_mut().line(rf, text, lang, size);
+    let (gs, _) = f.inner.borrow_mut().line(b, rf, text, lang, size);
     let scale120 = (scale.effective() * 120.0).round() as u32;
     let size_px = (size * 64.0).round() as u32;
     let glyphs = gs
@@ -155,10 +162,17 @@ pub fn shape(f: &Fonts, r: Role, text: &str, lang: Option<&str>, scale: &Scale) 
 }
 
 /// The width of TEXT in device pixels, as the sum of the fractional advances.
-pub fn advance(f: &Fonts, r: Role, text: &str, lang: Option<&str>, scale: &Scale) -> f32 {
+pub fn advance(
+    b: &saman::Blocking,
+    f: &Fonts,
+    r: Role,
+    text: &str,
+    lang: Option<&str>,
+    scale: &Scale,
+) -> f32 {
     let rf = f.settings.get(r);
     let size = rf.size.to_px_f32(scale);
-    f.inner.borrow_mut().line(rf, text, lang, size).1
+    f.inner.borrow_mut().line(b, rf, text, lang, size).1
 }
 
 /// The font's glyph id inside glyph key G (the key also carries the subpixel bin).

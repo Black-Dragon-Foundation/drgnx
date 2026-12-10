@@ -147,6 +147,11 @@ impl Worker {
         })
     }
 
+    /// The worker's end: its image folder removed.
+    pub fn end(&mut self, b: &saman::Blocking) {
+        self.gallery.end(b);
+    }
+
     /// The program's pid (the loop sets it once the program runs).
     pub fn set_shell_pid(&mut self, pid: u32) {
         self.shell_pid = pid;
@@ -332,7 +337,7 @@ impl Worker {
                 cell_px,
                 ..
             } => self.resize(cols, rows, cell_px),
-            In::Ack { version } => self.ack(version),
+            In::Ack { version } => self.ack(b2, version),
             In::Resync { model: false } => self.resync(),
             In::Resync { model: true } => {
                 if let Some(m) = self.model.clone() {
@@ -470,11 +475,11 @@ impl Worker {
         self.clock.acked();
     }
 
-    pub fn ack(&mut self, version: u64) {
+    pub fn ack(&mut self, b: &saman::Blocking, version: u64) {
         if version == self.version {
             self.clock.acked();
         }
-        self.gallery.acked(version);
+        self.gallery.acked(b, version);
     }
 
     /// The editor lost track (or attached): forget what is in flight, send a reset.
@@ -612,14 +617,14 @@ impl Worker {
     }
 
     /// Draw what changed now, whatever the clock says (the program ended).
-    pub fn flush(&mut self, now: Ms) {
+    pub fn flush(&mut self, b: &saman::Blocking, now: Ms) {
         if self.clock.dirty() {
-            self.frame(now);
+            self.frame(b, now);
         }
     }
 
     /// Do what is due at NOW; returns what comes after.
-    pub fn step(&mut self, now: Ms) -> Next {
+    pub fn step(&mut self, b: &saman::Blocking, now: Ms) -> Next {
         if self.attach.is_none() && self.lonely_until().is_some_and(|t| now >= t) {
             tracing::info!("no editor within detached-keep: ending the program");
             self.alone_since = None;
@@ -630,7 +635,7 @@ impl Worker {
             self.clock.touch();
         }
         match self.next(now) {
-            Next::Frame => self.frame(now),
+            Next::Frame => self.frame(b, now),
             Next::Backfill => self.backfill(),
             _ => {}
         }
@@ -674,7 +679,7 @@ impl Worker {
     }
 
     /// Draw a frame: the screen's changed rows (a reset when due), the cursor and the screen's state.
-    fn frame(&mut self, now: Ms) {
+    fn frame(&mut self, b: &saman::Blocking, now: Ms) {
         if self.attach.is_none() {
             self.clock.drew(now, false);
             return;
@@ -688,7 +693,7 @@ impl Worker {
         self.engine.update(rows_n);
         let alt = self.engine.alt_screen();
         let reset = self.reset_due || alt != self.alt;
-        let slices = self.gallery.slices(&mut self.engine, rows_n as i32);
+        let slices = self.gallery.slices(b, &mut self.engine, rows_n as i32);
         let mut screen: Vec<(RowId, bool)> = Vec::new();
         let mut cells: HashMap<RowId, Vec<Cell>> = HashMap::new();
         let mut ys: HashMap<RowId, i32> = HashMap::new();
@@ -794,7 +799,7 @@ impl Worker {
                 // over image-disk-max: rows above the screen show an evicted file's alt
                 let on: std::collections::HashSet<String> =
                     slices.values().flatten().map(|s| s.file.clone()).collect();
-                changed.extend(self.gallery.evict(&on));
+                changed.extend(self.gallery.evict(b, &on));
                 if !changed.is_empty() {
                     ops.push(Op::Replace(changed));
                 }

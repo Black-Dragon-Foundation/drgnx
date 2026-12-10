@@ -67,7 +67,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> villa::Result<String> 
 pub fn stable(b: &saman::Blocking, name: &str, files: &Path) -> villa::Result<PathBuf> {
     let dest = stig::data().join("fixtures").join(name);
     if !dest.join(".git").is_dir() {
-        std::fs::create_dir_all(&dest)
+        eitri::fs::create_dir_all(b, &dest)
             .map_err(|e| villa::Error::from(e).with_detail(format!("making {}", dest.display())))?;
         git(b, &dest, &["init", "-q", "-b", "main"])?;
         git(
@@ -138,7 +138,7 @@ mod tests {
     fn files(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
         for (p, text) in files {
             let f = dir.join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
             eitri::fs::write(b, &f, text).unwrap();
         }
     }

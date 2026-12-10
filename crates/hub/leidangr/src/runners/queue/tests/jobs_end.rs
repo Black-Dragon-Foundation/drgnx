@@ -72,124 +72,133 @@ async fn stored(q: &Queue, id: &str) -> crate::runners::job::Job {
 // network reaches, the step and its exit, and the tail of the output; the wire's reason says it in data
 #[test]
 fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let r = fetch_on_r1(&q);
-        let result = json!({
-            "verdict": "Red",
-            "step": {
-                "index": 1, "of": 1, "exit": 6, "signal": null,
-                "tail": ["curl: (6) could not resolve host"],
-            },
-        });
-        frame(&q, "r1", Frame::Finished { r, result }, 102);
-        let job = stored(&q, &fetch_id()).await;
-        let end = job.phase.ended().cloned().expect("it ended");
-        assert_eq!(
-            end.failure,
-            Some(Failure::Fetch {
-                hosts: vec!["github.com:443".into()],
-                step: 1,
-                steps: 1,
-                exit: Some(6),
-                tail: vec!["curl: (6) could not resolve host".into()],
-            })
-        );
-        assert_eq!(
-            end_reason(&end),
-            EndReason::FetchFailed {
-                hosts: vec!["github.com:443".into()],
-                step: 1,
-                steps: 1,
-                exit: Some(6),
-            }
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            let result = json!({
+                "verdict": "Red",
+                "step": {
+                    "index": 1, "of": 1, "exit": 6, "signal": null,
+                    "tail": ["curl: (6) could not resolve host"],
+                },
+            });
+            frame(&q, "r1", Frame::Finished { r, result }, 102);
+            let job = stored(&q, &fetch_id()).await;
+            let end = job.phase.ended().cloned().expect("it ended");
+            assert_eq!(
+                end.failure,
+                Some(Failure::Fetch {
+                    hosts: vec!["github.com:443".into()],
+                    step: 1,
+                    steps: 1,
+                    exit: Some(6),
+                    tail: vec!["curl: (6) could not resolve host".into()],
+                })
+            );
+            assert_eq!(
+                end_reason(&end),
+                EndReason::FetchFailed {
+                    hosts: vec!["github.com:443".into()],
+                    step: 1,
+                    steps: 1,
+                    exit: Some(6),
+                }
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (D7): a runner's `finished` frame whose result carries the compiler cache's hits and misses gives the job's end
 // its cache; the wire says it with the rate in whole percent. A result with none, and one with zero of both, give none.
 #[test]
 fn a_stage_end_keeps_its_cache_hits() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let r = fetch_on_r1(&q);
-        frame(
-            &q,
-            "r1",
-            Frame::Finished {
-                r,
-                result: json!({
-                    "verdict": "Red",
-                    "cache": { "hits": 812, "misses": 40 },
-                }),
-            },
-            102,
-        );
-        let end = stored(&q, &fetch_id())
-            .await
-            .phase
-            .ended()
-            .cloned()
-            .expect("ended");
-        assert_eq!(
-            end.cache,
-            Some(crate::runners::job::CacheStats {
-                hits: 812,
-                misses: 40
-            })
-        );
-        assert_eq!(
-            cache_hits(&end),
-            Some(CacheHits {
-                hits: 812,
-                misses: 40,
-                rate_pct: 95
-            })
-        );
-        // an end with none, and one with zero of both, say nothing
-        let mut none = end.clone();
-        none.cache = None;
-        assert_eq!(cache_hits(&none), None);
-        none.cache = Some(crate::runners::job::CacheStats::default());
-        assert_eq!(cache_hits(&none), None);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r,
+                    result: json!({
+                        "verdict": "Red",
+                        "cache": { "hits": 812, "misses": 40 },
+                    }),
+                },
+                102,
+            );
+            let end = stored(&q, &fetch_id())
+                .await
+                .phase
+                .ended()
+                .cloned()
+                .expect("ended");
+            assert_eq!(
+                end.cache,
+                Some(crate::runners::job::CacheStats {
+                    hits: 812,
+                    misses: 40
+                })
+            );
+            assert_eq!(
+                cache_hits(&end),
+                Some(CacheHits {
+                    hits: 812,
+                    misses: 40,
+                    rate_pct: 95
+                })
+            );
+            // an end with none, and one with zero of both, say nothing
+            let mut none = end.clone();
+            none.cache = None;
+            assert_eq!(cache_hits(&none), None);
+            none.cache = Some(crate::runners::job::CacheStats::default());
+            assert_eq!(cache_hits(&none), None);
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (D1): a runner's red with no step in its result (an older runner) still has a failure, from the verdict; a
 // red whose rows name failing tests says tests
 #[test]
 fn a_finished_frame_always_gives_a_ran_job_that_did_not_pass_its_failure() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let r = fetch_on_r1(&q);
-        frame(
-            &q,
-            "r1",
-            Frame::Finished {
-                r,
-                result: json!({ "verdict": { "Infra": "setup" } }),
-            },
-            102,
-        );
-        let end = stored(&q, &fetch_id())
-            .await
-            .phase
-            .ended()
-            .cloned()
-            .expect("ended");
-        assert_eq!(
-            end.failure,
-            Some(Failure::Infra {
-                class: "setup".into(),
-                detail: "setup".into()
-            }),
-            "{end:?}"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r,
+                    result: json!({ "verdict": { "Infra": "setup" } }),
+                },
+                102,
+            );
+            let end = stored(&q, &fetch_id())
+                .await
+                .phase
+                .ended()
+                .cloned()
+                .expect("ended");
+            assert_eq!(
+                end.failure,
+                Some(Failure::Infra {
+                    class: "setup".into(),
+                    detail: "setup".into()
+                }),
+                "{end:?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (D2, Review focus 2): a job on a runner whose link is lost is detached in the store with the time it was lost,
@@ -197,45 +206,51 @@ fn a_finished_frame_always_gives_a_ran_job_that_did_not_pass_its_failure() {
 // `exec::tests::job_ends::a_detached_job_row_says_its_runner_is_unreachable`.)
 #[test]
 fn a_detached_runner_job_is_detached_in_the_store_and_ends_runner_lost() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        fetch_on_r1(&q);
-        lost(&q, "r1", 110);
-        let j = stored(&q, &fetch_id()).await;
-        assert!(
-            matches!(&j.phase, Phase::Detached { runner, since: 110, .. } if runner == "r1"),
-            "{:?}",
-            j.phase
-        );
-        // case B: nothing within the grace
-        q.tick(110 + 601);
-        let j = stored(&q, &fetch_id()).await;
-        let end = j
-            .phase
-            .ended()
-            .cloned()
-            .unwrap_or_else(|| panic!("it ended after the grace: {:?}", j.phase));
-        assert_eq!(
-            end_reason(&end),
-            EndReason::RunnerLost {
-                runner: "r1".into()
-            }
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            fetch_on_r1(&q);
+            lost(&q, "r1", 110);
+            let j = stored(&q, &fetch_id()).await;
+            assert!(
+                matches!(&j.phase, Phase::Detached { runner, since: 110, .. } if runner == "r1"),
+                "{:?}",
+                j.phase
+            );
+            // case B: nothing within the grace
+            q.tick(110 + 601);
+            let j = stored(&q, &fetch_id()).await;
+            let end = j
+                .phase
+                .ended()
+                .cloned()
+                .unwrap_or_else(|| panic!("it ended after the grace: {:?}", j.phase));
+            assert_eq!(
+                end_reason(&end),
+                EndReason::RunnerLost {
+                    runner: "r1".into()
+                }
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (D2): the jobs store's cursor names the store, and moves with each commit
 #[test]
 fn jobs_status_carries_the_jobs_cursor() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let first = q.jobs_cursor().await.unwrap();
-        assert_eq!(first.store, straumr::StoreId::from("jobs"));
-        fetch_on_r1(&q);
-        let next = q.jobs_cursor().await.unwrap();
-        assert!(next.version > first.version, "{first:?} then {next:?}");
-        assert_eq!(next.instance_id, first.instance_id);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let first = q.jobs_cursor().await.unwrap();
+            assert_eq!(first.store, straumr::StoreId::from("jobs"));
+            fetch_on_r1(&q);
+            let next = q.jobs_cursor().await.unwrap();
+            assert!(next.version > first.version, "{first:?} then {next:?}");
+            assert_eq!(next.instance_id, first.instance_id);
+        })
     })
+    .unwrap();
 }

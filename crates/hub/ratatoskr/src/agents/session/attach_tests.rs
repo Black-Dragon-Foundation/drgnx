@@ -64,7 +64,7 @@ impl Fx {
         let db = dir.path().join("work.db");
         let p = |s: &str| dir.path().join(s);
         for d in ["config", "work", "state", "home", "hub"] {
-            std::fs::create_dir_all(p(d)).unwrap();
+            eitri::fs::create_dir_all(b, p(d)).unwrap();
         }
         let front = std::sync::Arc::new(Front::new(
             runstav::proof::Cap::generate().unwrap(),
@@ -195,7 +195,7 @@ impl Fx {
 /// The settings FILE with TEXT, readable by its owner only.
 fn settings_file(b: &saman::Blocking, file: &std::path::Path, text: String) {
     eitri::fs::write(b, file, text).unwrap();
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    eitri::fs::set_permissions(b, file, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 fn fork_of(source: &str, at: Option<&str>) -> Attach {
@@ -253,7 +253,9 @@ fn fork_failure_falls_back_to_summary() {
         let (mut src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
         let source = src.acp.0.to_string();
         // the provider's transcript is gone
-        std::fs::remove_file(fx.dir.path().join("state").join(format!("{source}.json"))).unwrap();
+        eitri::fs::remove_file_async(fx.dir.path().join("state").join(format!("{source}.json")))
+            .await
+            .unwrap();
         src.end_net().await;
         drop(src);
         let (mut l, _rx2) = fx
@@ -341,28 +343,32 @@ fn the_queue_is_kept_in_the_sessions_row() {
 /// `status` names the busy sessions (`ratatoskr update` waits on them and names them when it gives up).
 #[test]
 fn the_status_names_the_busy_sessions() {
-    saman::block_on_current(async move {
-        let fx = Fx::open().await;
-        let p: runstav::methods::agents::StartParams =
-            serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
-        let sid = fx
-            .front
-            .core
-            .agents
-            .start(&fx.front, p, &crate::runner::user())
-            .await
-            .expect("a session")
-            .id;
-        let s = fx.front.core.agents.find_process(&sid).unwrap();
-        s.steps_written().await;
-        let busy = || fx.front.status().busy;
-        assert!(busy().is_empty(), "an idle session");
-        s.flow.sent.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(busy(), vec![sid.clone()]);
-        s.flow.written.send_modify(|w| *w += 1);
-        assert!(busy().is_empty(), "written: idle again");
-        fx.front.end_now().await;
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = Fx::open().await;
+            let p: runstav::methods::agents::StartParams =
+                serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()}))
+                    .unwrap();
+            let sid = fx
+                .front
+                .core
+                .agents
+                .start(&fx.front, p, &crate::runner::user())
+                .await
+                .expect("a session")
+                .id;
+            let s = fx.front.core.agents.find_process(&sid).unwrap();
+            s.steps_written().await;
+            let busy = || fx.front.status(b).busy;
+            assert!(busy().is_empty(), "an idle session");
+            s.flow.sent.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(busy(), vec![sid.clone()]);
+            s.flow.written.send_modify(|w| *w += 1);
+            assert!(busy().is_empty(), "written: idle again");
+            fx.front.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// A turn counts as busy until its last step is written: restart-when-idle asks [`Agents::busy_count`], and a restart that
@@ -405,30 +411,35 @@ fn a_session_is_busy_until_its_last_step_is_written() {
 /// agent's exit, when it is seen, leaves the network to the hub's end).
 #[test]
 fn the_hubs_end_ends_each_sessions_network() {
-    saman::block_on_current(async move {
-        let fx = Fx::open().await;
-        let p: runstav::methods::agents::StartParams =
-            serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
-        let agents = &fx.front.core.agents;
-        let sid = agents
-            .start(&fx.front, p, &crate::runner::user())
-            .await
-            .expect("a session")
-            .id;
-        let env = fx.front.shell_env.paths_env();
-        let sock = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid)
-            .unwrap()
-            .join(runstav::paths::SESSION_PROXY_SOCKET);
-        assert!(
-            std::fs::symlink_metadata(&sock).is_ok(),
-            "no proxy socket at {}",
-            sock.display()
-        );
-        agents.shutdown().await;
-        assert!(
-            std::fs::symlink_metadata(&sock).is_err(),
-            "the session's proxy socket stays after the hub's end"
-        );
-        fx.front.end_now().await;
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = Fx::open().await;
+            let p: runstav::methods::agents::StartParams =
+                serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()}))
+                    .unwrap();
+            let agents = &fx.front.core.agents;
+            let sid = agents
+                .start(&fx.front, p, &crate::runner::user())
+                .await
+                .expect("a session")
+                .id;
+            let env = fx.front.shell_env.paths_env();
+            let sock =
+                runstav::paths::session_dir(&env, &runstav::paths::socket_path(b, &env), &sid)
+                    .unwrap()
+                    .join(runstav::paths::SESSION_PROXY_SOCKET);
+            assert!(
+                eitri::fs::symlink_metadata_async(&sock).await.is_ok(),
+                "no proxy socket at {}",
+                sock.display()
+            );
+            agents.shutdown().await;
+            assert!(
+                eitri::fs::symlink_metadata_async(&sock).await.is_err(),
+                "the session's proxy socket stays after the hub's end"
+            );
+            fx.front.end_now().await;
+        })
     })
+    .unwrap();
 }

@@ -4,14 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-fn rust_files(dir: &Path, skip: Option<&Path>, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap() {
+fn rust_files(b: &saman::Blocking, dir: &Path, skip: Option<&Path>, out: &mut Vec<PathBuf>) {
+    for e in eitri::fs::read_dir(b, dir).unwrap() {
         let p = e.unwrap().path();
         if Some(p.as_path()) == skip {
             continue;
         }
         if p.is_dir() {
-            rust_files(&p, skip, out);
+            rust_files(b, &p, skip, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
@@ -38,10 +38,10 @@ fn no_exported_c_entry_is_left() {
         let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let ui = ws.join("crates/ui");
         let mut files = Vec::new();
-        rust_files(&ui.join("glitnir/src"), None, &mut files);
+        rust_files(b, &ui.join("glitnir/src"), None, &mut files);
         let macos = ui.join("skel/src/macos");
-        rust_files(&ui.join("skel/src"), Some(&macos), &mut files);
-        rust_files(&ui.join("smidja/src"), None, &mut files);
+        rust_files(b, &ui.join("skel/src"), Some(&macos), &mut files);
+        rust_files(b, &ui.join("smidja/src"), None, &mut files);
         assert!(files.len() > 50, "read only {} files", files.len());
         let mut found = Vec::new();
         for f in &files {

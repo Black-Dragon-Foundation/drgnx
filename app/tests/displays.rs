@@ -280,7 +280,7 @@ fn a_scale_change_mid_frame_drops_the_stale_frame() {
         let mut app = App::new(b).unwrap();
         app.add_window(W, (1024, 768), 120);
         assert_eq!(app.step(configure(1)).unwrap(), Changed::Redraw);
-        let frame = app.commit().unwrap();
+        let frame = app.commit(b).unwrap();
         assert!(!frame.is_stale(app.displays().generation(W)));
         // the compositor changes the scale while that frame is on its way
         assert_eq!(
@@ -304,7 +304,7 @@ fn a_zoom_setting_change_applies_at_once() {
         let mut app = App::new(b).unwrap();
         app.add_window(W, (1024, 768), 120);
         app.step(configure(1)).unwrap();
-        app.commit().unwrap();
+        app.commit(b).unwrap();
         assert_eq!(app.displays().scale(W).unwrap().app, 1.0);
         app.settings()
             .set_override(b, SETTING, json!(1.5), None, "test")

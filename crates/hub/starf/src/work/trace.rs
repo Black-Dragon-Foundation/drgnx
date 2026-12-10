@@ -336,7 +336,7 @@ impl Core {
 /// The rules' I/O: a path's true name, and which paths git ignores.
 pub trait Probe {
     /// P's true name (links followed), or `None` when it does not exist.
-    fn real(&mut self, p: &Path) -> Option<PathBuf>;
+    fn real(&mut self, b: &saman::Blocking, p: &Path) -> Option<PathBuf>;
     /// Of PATHS (true names under ROOT), those git ignores.
     fn ignored(&mut self, b: &saman::Blocking, root: &Path, paths: &[PathBuf])
     -> BTreeSet<PathBuf>;
@@ -411,7 +411,7 @@ pub fn touches(
         .map(|p| (p, Mode::Read))
         .chain(seen.writes.iter().map(|p| (p, Mode::Write)));
     for (p, mode) in all {
-        let Some(real) = probe.real(&clean(p)) else {
+        let Some(real) = probe.real(b, &clean(p)) else {
             continue;
         };
         if rules.never.iter().any(|n| real.starts_with(n)) {

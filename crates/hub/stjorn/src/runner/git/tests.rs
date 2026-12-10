@@ -48,8 +48,8 @@ fn env_in(b: &saman::Blocking) -> Env {
     let home = dir.path().join("home");
     let repo = dir.path().join("repo");
     let root = dir.path().join("trees");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
+    eitri::fs::create_dir_all(b, &home).unwrap();
+    eitri::fs::create_dir_all(b, &repo).unwrap();
     sh_in(b, &home, &repo, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, repo.join("x.txt"), "one\ntwo\nthree\n").unwrap();
     sh_in(b, &home, &repo, &["add", "-A"]);
@@ -73,7 +73,7 @@ async fn commit(e: &Env, tree: &TaskTree, file: &str, body: &str) {
     let (file, body) = (file.to_owned(), body.to_owned());
     crate::clock::blocking(move |b| {
         let p = path.join(&file);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
         eitri::fs::write(b, p, body).unwrap();
         sh_in(b, &home, &path, &["add", "-A"]);
         sh_in(b, &home, &path, &["commit", "-q", "-m", &file]);
@@ -326,38 +326,40 @@ fn mkfifo(p: &Path) {
 /// never read, so neither the tip's read nor a task asked for again blocks the hub.
 #[test]
 fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
-    let (tx, rx) = std::sync::mpsc::channel();
-    saman::spawn_thread("ratatoskr:tests", move |b| {
-        let e = env_in(b);
-        let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
-        let rt = saman::Executor::new(1).unwrap();
-        let a = rt
-            .block_on(h.task_worktree(&e.repo, "r1", "a", &base_in(b, &e)))
-            .unwrap();
-        let dot = a.path.join(".git");
-        let loose = dot.join("refs/heads").join(&a.branch);
-        annall::done(std::fs::remove_file(&loose), "std::fs::remove_file");
-        mkfifo(&loose);
-        let tip = snapshot_tip(b, &a.path, &a.branch);
-        std::fs::remove_file(&loose).unwrap();
-        annall::done(
-            std::fs::remove_file(dot.join("packed-refs")),
-            "std::fs::remove_file",
-        );
-        mkfifo(&dot.join("packed-refs"));
-        let packed = snapshot_tip(b, &a.path, &a.branch);
-        // whatever it answers (the branch is gone, so the tree is made again), it answers
-        annall::done(
-            rt.block_on(h.task_worktree(&e.repo, "r1", "a", &base_in(b, &e))),
-            "tests",
-        );
-        tx.send((tip, packed)).unwrap();
+    saman::entry(|b2| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        saman::spawn_thread("ratatoskr:tests", move |b| {
+            let e = env_in(b);
+            let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
+            let rt = saman::Executor::new(1).unwrap();
+            let a = rt
+                .block_on(h.task_worktree(&e.repo, "r1", "a", &base_in(b, &e)))
+                .unwrap();
+            let dot = a.path.join(".git");
+            let loose = dot.join("refs/heads").join(&a.branch);
+            annall::done(eitri::fs::remove_file(b, &loose), "std::fs::remove_file");
+            mkfifo(&loose);
+            let tip = snapshot_tip(b, &a.path, &a.branch);
+            eitri::fs::remove_file(b, &loose).unwrap();
+            annall::done(
+                eitri::fs::remove_file(b, dot.join("packed-refs")),
+                "std::fs::remove_file",
+            );
+            mkfifo(&dot.join("packed-refs"));
+            let packed = snapshot_tip(b, &a.path, &a.branch);
+            // whatever it answers (the branch is gone, so the tree is made again), it answers
+            annall::done(
+                rt.block_on(h.task_worktree(&e.repo, "r1", "a", &base_in(b, &e))),
+                "tests",
+            );
+            tx.send((tip, packed)).unwrap();
+        })
+        .unwrap();
+        let got = saman::recv_timeout(b2, &rx, Duration::from_secs(60))
+            .expect("a FIFO at a ref file blocked the hub's read");
+        assert_eq!(got, (None, None));
     })
     .unwrap();
-    let got = rx
-        .recv_timeout(Duration::from_secs(60))
-        .expect("a FIFO at a ref file blocked the hub's read");
-    assert_eq!(got, (None, None));
 }
 
 /// A snapshot task asked for again (a review begins, a mark is made) is the same tree: the agent's commits survive,
@@ -580,7 +582,7 @@ fn snapshot_bundle_fsck() {
         )
         .await;
         let bundle = h.write_bundle(&t2, true).await.unwrap();
-        let mut bytes = std::fs::read(&bundle).unwrap();
+        let mut bytes = eitri::fs::read_async(&bundle).await.unwrap();
         let n = bytes.len();
         bytes[n - 5] ^= 0xff;
         eitri::fs::write_async(&bundle, bytes).await.unwrap();

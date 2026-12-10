@@ -19,17 +19,18 @@ pub struct Staged {
 }
 
 /// The size of the files MANIFEST lists in DIR.
-pub fn size_of(manifest: &Manifest, dir: &Path) -> u64 {
+pub fn size_of(b: &saman::Blocking, manifest: &Manifest, dir: &Path) -> u64 {
     manifest
         .sha256
         .keys()
-        .filter_map(|rel| std::fs::metadata(dir.join(rel)).ok())
+        .filter_map(|rel| eitri::fs::metadata(b, dir.join(rel)).ok())
         .map(|m| m.len())
         .sum()
 }
 
-fn made(path: &Path) -> villa::Result<()> {
-    std::fs::create_dir_all(path).map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
+fn made(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
+    eitri::fs::create_dir_all(b, path)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
 }
 
 /// The build in FROM as a version of LAYOUT. ASK is `<bin> version --json` of a binary: the staged one must say it is the
@@ -49,31 +50,31 @@ pub fn stage(
     let dest = layout.version(&id);
     if dest.is_dir() && judged(b, &manifest, &dest, ask).is_ok() {
         return Ok(Staged {
-            bytes: size_of(&manifest, &dest),
+            bytes: size_of(b, &manifest, &dest),
             id,
             dir: dest,
         });
     }
     let new = layout.staging(&id);
     if new.exists() {
-        std::fs::remove_dir_all(&new)
+        eitri::fs::remove_dir_all(b, &new)
             .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
     }
-    made(&new)?;
+    made(b, &new)?;
     let copied = copy_and_judge(b, &manifest, from, &new, ask);
     if let Err(e) = copied {
         // a half version never stays: the next update starts from nothing
-        annall::done(std::fs::remove_dir_all(&new), "stage cleanup");
+        annall::done(eitri::fs::remove_dir_all(b, &new), "stage cleanup");
         return Err(e);
     }
     if dest.exists() {
         // a version of this name that failed its checks is no use
-        std::fs::remove_dir_all(&dest)
+        eitri::fs::remove_dir_all(b, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(b, &new, &dest)?;
     Ok(Staged {
-        bytes: size_of(&manifest, &dest),
+        bytes: size_of(b, &manifest, &dest),
         id,
         dir: dest,
     })
@@ -91,7 +92,8 @@ pub fn adopt_flat(
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<Option<String>> {
     let bin = layout.stable();
-    if layout.current_id().is_some() || !std::fs::symlink_metadata(&bin).is_ok_and(|m| m.is_file())
+    if layout.current_id(b).is_some()
+        || !eitri::fs::symlink_metadata(b, &bin).is_ok_and(|m| m.is_file())
     {
         return Ok(None);
     }
@@ -107,10 +109,10 @@ pub fn adopt_flat(
     let id = version_id(&commit, &build_id);
     let (dest, new) = (layout.version(&id), layout.staging(&id));
     if new.exists() {
-        std::fs::remove_dir_all(&new)
+        eitri::fs::remove_dir_all(b, &new)
             .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
     }
-    made(&new.join("bin"))?;
+    made(b, &new.join("bin"))?;
     let copied = copy_flat(b, layout, &bin, &new).and_then(|()| {
         let mut m = Manifest::compute(b, &new, &build_id)?;
         m.commit = commit;
@@ -120,11 +122,11 @@ pub fn adopt_flat(
         m.write(b, &new)
     });
     if let Err(e) = copied {
-        annall::done(std::fs::remove_dir_all(&new), "adopt cleanup");
+        annall::done(eitri::fs::remove_dir_all(b, &new), "adopt cleanup");
         return Err(e);
     }
     if dest.exists() {
-        std::fs::remove_dir_all(&dest)
+        eitri::fs::remove_dir_all(b, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
     eitri::rename_dir(b, &new, &dest)?;
@@ -142,7 +144,7 @@ fn copy_flat(b: &saman::Blocking, layout: &Layout, bin: &Path, new: &Path) -> vi
 /// The files under FROM copied to TO, a name with `.bak-` in it left out (a backup the user made by hand); links are
 /// not followed. No FROM: nothing to copy.
 fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
-    let Ok(entries) = std::fs::read_dir(from) else {
+    let Ok(entries) = eitri::fs::read_dir(b, from) else {
         return Ok(());
     };
     for e in entries.flatten() {
@@ -153,10 +155,10 @@ fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
         let (src, dst) = (e.path(), to.join(&name));
         let Ok(kind) = e.file_type() else { continue };
         if kind.is_dir() {
-            made(&dst)?;
+            made(b, &dst)?;
             copy_tree(b, &src, &dst)?;
         } else if kind.is_file() {
-            made(to)?;
+            made(b, to)?;
             hlaup::copy(b, &src, &dst)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", src.display())))?;
         }
@@ -175,7 +177,7 @@ fn copy_and_judge(
     for rel in manifest.sha256.keys() {
         let to = new.join(rel);
         if let Some(parent) = to.parent() {
-            made(parent)?;
+            made(b, parent)?;
         }
         hlaup::copy(b, &from.join(rel), &to)
             .map_err(|e| villa::Error::io(format!("{}: {e}", rel.display())))?;
@@ -183,7 +185,7 @@ fn copy_and_judge(
     hlaup::copy(b, &from.join(manifest::FILE), &new.join(manifest::FILE))
         .map_err(|e| villa::Error::io(format!("{}: {e}", manifest::FILE)))?;
     judged(b, manifest, new, ask)?;
-    std::fs::File::open(new)
+    eitri::fs::open(b, new)
         .and_then(|d| d.sync_all())
         .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))
 }

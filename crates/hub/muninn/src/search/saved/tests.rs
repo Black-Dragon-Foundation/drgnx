@@ -51,9 +51,9 @@ impl Fx {
 fn a_search_is_recorded_only_once_it_stood_for_the_pause() {
     saman::entry(|b| {
         let f = fx();
-        f.saved.offer(f.root(), "v", text("f"), f.at(0));
-        f.saved.offer(f.root(), "v", text("fo"), f.at(100));
-        f.saved.offer(f.root(), "v", text("foo"), f.at(200));
+        f.saved.offer(b, f.root(), "v", text("f"), f.at(0));
+        f.saved.offer(b, f.root(), "v", text("fo"), f.at(100));
+        f.saved.offer(b, f.root(), "v", text("foo"), f.at(200));
         assert_eq!(
             typed(&f.saved.recent(b, f.root(), f.at(300))),
             Vec::<&str>::new()
@@ -67,8 +67,8 @@ fn a_search_is_recorded_only_once_it_stood_for_the_pause() {
 fn a_search_that_stood_is_recorded_when_the_next_one_comes() {
     saman::entry(|b| {
         let f = fx();
-        f.saved.offer(f.root(), "v", text("one"), f.at(0));
-        f.saved.offer(f.root(), "v", text("two"), f.at(1000));
+        f.saved.offer(b, f.root(), "v", text("one"), f.at(0));
+        f.saved.offer(b, f.root(), "v", text("two"), f.at(1000));
         assert_eq!(typed(&f.saved.recent(b, f.root(), f.at(1100))), vec!["one"]);
     })
     .unwrap();
@@ -78,8 +78,8 @@ fn a_search_that_stood_is_recorded_when_the_next_one_comes() {
 fn an_empty_search_is_never_recorded() {
     saman::entry(|b| {
         let f = fx();
-        f.saved.offer(f.root(), "v", text(""), f.at(0));
-        f.saved.offer(f.root(), "v", text("   "), f.at(1000));
+        f.saved.offer(b, f.root(), "v", text(""), f.at(0));
+        f.saved.offer(b, f.root(), "v", text("   "), f.at(1000));
         assert!(f.saved.recent(b, f.root(), f.at(5000)).is_empty());
     })
     .unwrap();
@@ -91,9 +91,9 @@ fn recent_is_newest_first_once_each_and_the_last_fifty() {
         let f = fx();
         for i in 0..60u64 {
             f.saved
-                .offer(f.root(), "v", text(&format!("q{i}")), f.at(i * 1000));
+                .offer(b, f.root(), "v", text(&format!("q{i}")), f.at(i * 1000));
         }
-        f.saved.offer(f.root(), "v", text("q58"), f.at(60_000));
+        f.saved.offer(b, f.root(), "v", text("q58"), f.at(60_000));
         let r = f.saved.recent(b, f.root(), f.at(61_000));
         assert_eq!(r.len(), RECENT_MAX);
         assert_eq!(typed(&r[..3]), vec!["q58", "q59", "q57"]);
@@ -110,8 +110,8 @@ fn an_offer_writes_only_through_flush_and_only_a_change() {
     saman::entry(|b| {
         let f = fx();
         let file = f.saved.file(f.root());
-        assert!(!f.saved.offer(f.root(), "v", text("one"), f.at(0)));
-        assert!(f.saved.offer(f.root(), "v", text("one"), f.at(1000)));
+        assert!(!f.saved.offer(b, f.root(), "v", text("one"), f.at(0)));
+        assert!(f.saved.offer(b, f.root(), "v", text("one"), f.at(1000)));
         assert!(!file.exists());
         f.saved.flush(b, f.root()).unwrap();
         let again = Saved::new(f.state.path().join("hub/search"));
@@ -119,9 +119,9 @@ fn an_offer_writes_only_through_flush_and_only_a_change() {
             typed(&again.recent(b, f.root(), crate::clock::now())),
             vec!["one"]
         );
-        assert!(!f.saved.offer(f.root(), "v", text("one"), f.at(2000)));
-        assert!(!f.saved.offer(f.root(), "v", text("two"), f.at(3000)));
-        assert!(f.saved.offer(f.root(), "v", text("three"), f.at(4000)));
+        assert!(!f.saved.offer(b, f.root(), "v", text("one"), f.at(2000)));
+        assert!(!f.saved.offer(b, f.root(), "v", text("two"), f.at(3000)));
+        assert!(f.saved.offer(b, f.root(), "v", text("three"), f.at(4000)));
     })
     .unwrap();
 }
@@ -131,8 +131,8 @@ fn recent_is_per_project_and_kept_across_hubs() {
     saman::entry(|b| {
         let f = fx();
         let other = tempfile::tempdir().unwrap();
-        f.saved.offer(f.root(), "v", text("here"), f.at(0));
-        f.saved.offer(other.path(), "v", text("there"), f.at(0));
+        f.saved.offer(b, f.root(), "v", text("here"), f.at(0));
+        f.saved.offer(b, other.path(), "v", text("there"), f.at(0));
         assert_eq!(
             typed(&f.saved.recent(b, f.root(), f.at(1000))),
             vec!["here"]
@@ -168,7 +168,7 @@ fn recent_keeps_the_mode_scope_and_toggles_but_not_the_open_files() {
             files: Some(vec![AbsPath::new("/x/a.rs").unwrap()]),
         });
         s.replace = Some("unimplemented!(".into());
-        f.saved.offer(f.root(), "v", s.clone(), f.at(0));
+        f.saved.offer(b, f.root(), "v", s.clone(), f.at(0));
         let r = f.saved.recent(b, f.root(), f.at(1000));
         let mut want = s;
         want.scope.as_mut().unwrap().files = None;
@@ -212,7 +212,7 @@ fn saved_put_list_and_delete() {
 }
 
 fn project_file(b: &saman::Blocking, f: &Fx, text: &str) {
-    std::fs::create_dir_all(f.root().join(".drgnx")).unwrap();
+    eitri::fs::create_dir_all(b, f.root().join(".drgnx")).unwrap();
     eitri::fs::write(b, f.root().join(PROJECT_FILE), text).unwrap();
 }
 
@@ -345,7 +345,7 @@ fn share_writes_the_project_file_atomically_and_keeps_the_rest() {
             .map(|(n, s)| (n.as_str(), s.query.typed()))
             .collect();
         assert_eq!(names, vec![("Other", "o"), ("Mine", "second")]);
-        let left: Vec<_> = std::fs::read_dir(f.root().join(".drgnx"))
+        let left: Vec<_> = eitri::fs::read_dir(b, f.root().join(".drgnx"))
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();

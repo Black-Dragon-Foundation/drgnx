@@ -153,7 +153,7 @@ pub fn repo_of(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<String>>
     else {
         return Ok(None);
     };
-    let p = std::fs::canonicalize(common.trim())
+    let p = eitri::fs::canonicalize(b, common.trim())
         .map_err(|e| villa::Error::internal(format!("the git dir {}: {e}", common.trim())))?;
     Ok(Some(p.to_string_lossy().into_owned()))
 }
@@ -229,10 +229,10 @@ fn first_line(text: &str) -> Option<&str> {
 }
 
 /// `$HOME` as a truename.
-fn home_dir() -> Option<PathBuf> {
+fn home_dir(b: &saman::Blocking) -> Option<PathBuf> {
     std::env::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
-        .and_then(|h| std::fs::canonicalize(h).ok())
+        .and_then(|h| eitri::fs::canonicalize(b, h).ok())
 }
 
 /// A new project id: `p` and 12 hex digits, random, not in TAKEN (which then holds it).
@@ -283,26 +283,30 @@ pub fn normalise_origin(url: &str) -> String {
 /// An error, naming git, when git cannot answer (not trusted, cannot start, over its time): never read as "not a
 /// repository". Blocking (runs git): not on an async worker, never under the writer's lock.
 pub fn observe(b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
-    observe_by(dir, |d, args| git(b, d, args))
+    observe_by(b, dir, |d, args| git(b, d, args))
 }
 
 /// [`observe`] with GIT for the trusted git.
-fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::Result<Observed> {
+fn observe_by(
+    b2: &saman::Blocking,
+    dir: &Path,
+    git: impl Fn(&Path, &[&str]) -> GitAnswer,
+) -> villa::Result<Observed> {
     let folder =
-        || Observed::Folder(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        || Observed::Folder(eitri::fs::canonicalize(b2, dir).unwrap_or_else(|_| dir.to_path_buf()));
     let Some(top) = git(dir, &["rev-parse", "--show-toplevel"])? else {
         return Ok(folder());
     };
     let Some(top) = first_line(&top) else {
         return Ok(folder());
     };
-    let top = std::fs::canonicalize(top)
+    let top = eitri::fs::canonicalize(b2, top)
         .map_err(|e| villa::Error::io(format!("git's top-level {top}: {e}")).with_source(e))?;
     let common = git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?
-    .and_then(|out| first_line(&out).and_then(|l| std::fs::canonicalize(l).ok()));
+    .and_then(|out| first_line(&out).and_then(|l| eitri::fs::canonicalize(b2, l).ok()));
     let key = common
         .as_deref()
         .unwrap_or(top.as_path())
@@ -315,7 +319,8 @@ fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::R
         .filter(|c| c.file_name() == Some(OsStr::new(".git")))
         .and_then(Path::parent)
         .filter(|main| {
-            std::fs::read_dir(main).is_ok_and(|d| d.flatten().any(|e| e.file_name() != ".git"))
+            eitri::fs::read_dir(b2, main)
+                .is_ok_and(|d| d.flatten().any(|e| e.file_name() != ".git"))
         })
         .map_or_else(|| top.clone(), Path::to_path_buf);
     let slug = root
@@ -364,18 +369,19 @@ fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::R
 /// cannot answer (not trusted, cannot start, over its time): never read as "no project". Blocking (runs git): not on
 /// an async worker, never under the writer's lock.
 pub fn resolve(b: &saman::Blocking, cwd: &Path) -> villa::Result<Option<ProjectRef>> {
-    resolve_by(cwd, |d, args| git(b, d, args))
+    resolve_by(b, cwd, |d, args| git(b, d, args))
 }
 
 /// [`resolve`] with GIT for the trusted git.
 fn resolve_by(
+    b: &saman::Blocking,
     cwd: &Path,
     git: impl Fn(&Path, &[&str]) -> GitAnswer,
 ) -> villa::Result<Option<ProjectRef>> {
-    let Observed::Repo(p) = observe_by(cwd, git)? else {
+    let Observed::Repo(p) = observe_by(b, cwd, git)? else {
         return Ok(None);
     };
-    if home_dir().as_deref() == Some(p.root.as_path()) || p.slug.is_empty() {
+    if home_dir(b).as_deref() == Some(p.root.as_path()) || p.slug.is_empty() {
         return Ok(None);
     }
     Ok(Some(p))
@@ -743,7 +749,7 @@ impl Door {
     fn observe_here(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
         #[cfg(feature = "test-hooks")]
         if let Some(g) = &self.git {
-            return observe_by(dir, |d, a| g(b, d, a));
+            return observe_by(b, dir, |d, a| g(b, d, a));
         }
         observe(b, dir)
     }
@@ -774,7 +780,7 @@ impl Door {
             .run("project-observe", move |b| {
                 door.observe_here(b, &at).map_err(|e| {
                     // the folder as git could not read it: its real path, so a known place still matches
-                    (e, std::fs::canonicalize(&at).unwrap_or(at))
+                    (e, eitri::fs::canonicalize(b, &at).unwrap_or(at))
                 })
             })
             .await
@@ -1123,7 +1129,7 @@ pub(crate) mod tests {
     /// A repository NAME under BASE with one commit at DATE.
     pub(crate) fn repo(b: &saman::Blocking, base: &Path, name: &str, date: Option<i64>) -> PathBuf {
         let dir = base.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         sh(b, &dir, &["init", "-q"], None);
         eitri::fs::write(b, dir.join("f"), name).unwrap();
         if let Some(d) = date {
@@ -1275,7 +1281,7 @@ pub(crate) mod tests {
             assert_eq!(a.look.key, b.look.key);
             assert_eq!(a.look.roots, b.look.roots);
             assert_eq!(b.slug, "main-repo");
-            std::fs::create_dir(wt.join("sub")).unwrap();
+            eitri::fs::create_dir(b2, wt.join("sub")).unwrap();
             assert_eq!(repo_of_ref(b2, &wt.join("sub")).look.key, a.look.key);
             let (_d, _p, mut conn) = testkit::db();
             let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
@@ -1408,7 +1414,7 @@ pub(crate) mod tests {
             let slow = d.path().join("slow-git");
             hlaup::write(b, &slow, "#!/bin/sh\nsleep 5\n").unwrap();
             // the error names the 300 ms bound it gave up at: the first call, not the sleep's 5 s
-            let r = resolve_by(&dir, |d, a| {
+            let r = resolve_by(b, &dir, |d, a| {
                 git_at(b, &slow, d, a, Duration::from_millis(300))
             });
             let e = r
@@ -1423,12 +1429,12 @@ pub(crate) mod tests {
             let no = d.path().join("no-git");
             hlaup::write(b, &no, "#!/bin/sh\nexit 128\n").unwrap();
             assert!(
-                resolve_by(&dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5)))
+                resolve_by(b, &dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5)))
                     .unwrap()
                     .is_none()
             );
             assert!(matches!(
-                observe_by(&dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5))).unwrap(),
+                observe_by(b, &dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5))).unwrap(),
                 Observed::Folder(_)
             ));
         })
@@ -1530,7 +1536,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
             let plain = base.path().join("plain");
-            std::fs::create_dir(&plain).unwrap();
+            eitri::fs::create_dir_async(&plain).await.unwrap();
             let (a_id, plain_id) = {
                 let door = Door::new(spawn(work.clone()).await);
                 let a = door.identify(&dir).await.unwrap();

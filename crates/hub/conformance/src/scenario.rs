@@ -337,7 +337,7 @@ pub(crate) fn load_dir(
                 ),
             }
         }
-        for e in std::fs::read_dir(dir)? {
+        for e in eitri::fs::read_dir(b, dir)? {
             let p = e?.path();
             if skip.iter().any(|s| p.starts_with(s)) {
                 continue;
@@ -601,7 +601,7 @@ mod tests {
             let ok = "{\"scenario\": \"t/ok\"}\n";
             eitri::fs::write(b, dir.path().join("ok.jsonl"), ok).unwrap();
             let gone = dir.path().join("gone");
-            std::fs::create_dir(&gone).unwrap();
+            eitri::fs::create_dir(b, &gone).unwrap();
             eitri::fs::write(b, gone.join("a.jsonl"), "not json\n").unwrap();
             eitri::fs::write(b, gone.join("b.jsonl"), "not json\n").unwrap();
             assert!(

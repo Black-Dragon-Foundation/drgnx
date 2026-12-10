@@ -247,13 +247,14 @@ fn failed(e: EmbedFail) -> LoadError {
 /// One embedding of the self-check text on DEVICE: its speed (the second of two runs, so shader builds and caches
 /// don't count) and its cosine to the stored vector.
 pub fn probe(
+    b2: &saman::Blocking,
     spec: &'static ModelSpec,
     dir: &Path,
     device: &Device,
 ) -> Result<Candidate, LoadError> {
     let check = self_check(spec.id)
         .ok_or_else(|| LoadError::Format(format!("{}: no self-check", spec.id)))?;
-    let mut embedder = LocalEmbedder::load(spec, dir, device)?;
+    let mut embedder = LocalEmbedder::load(b2, spec, dir, device)?;
     let batch = [embedder.encode_doc(&check.text)];
     embedder.embed_ids(&batch).map_err(failed)?;
     let start = stund::real::instant();

@@ -128,12 +128,14 @@ struct Race {
 }
 
 impl Race {
-    async fn new() -> Race {
+    async fn new(b: &saman::Blocking) -> Race {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let config = dir.path().join("config");
-        std::fs::create_dir_all(home.join("org")).unwrap();
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all_async(home.join("org"))
+            .await
+            .unwrap();
+        eitri::fs::create_dir_all_async(&config).await.unwrap();
         eitri::fs::write_async(home.join("org/reading.org"), format!("* {CANARY}\n"))
             .await
             .unwrap();
@@ -142,7 +144,7 @@ impl Race {
         db.write(system(), |_| Ok(())).await.unwrap();
         let writer = db.graph_writer().unwrap().clone();
         let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(
-            DenyList::load(&home, &config),
+            DenyList::load(b, &home, &config),
         )));
         let coord = Coord::new(db.clone(), Arc::new(Quiet)).with_graph(GraphStore {
             writer,
@@ -160,13 +162,13 @@ impl Race {
             config,
             deny,
         };
-        r.allow(&[&r.reading()]).await;
-        r.reload().await;
+        r.allow(&[&r.reading(b)]).await;
+        r.reload(b).await;
         r
     }
 
-    fn reading(&self) -> PathBuf {
-        std::fs::canonicalize(self.home.join("org/reading.org")).unwrap()
+    fn reading(&self, b: &saman::Blocking) -> PathBuf {
+        eitri::fs::canonicalize(b, self.home.join("org/reading.org")).unwrap()
     }
 
     fn writer(&self) -> urdr::graph::WriterHandle {
@@ -183,8 +185,8 @@ impl Race {
     }
 
     /// What `privacy::tick` does on a change: the list reloaded, in force at once, then applied.
-    async fn reload(&self) -> norn::privacy::PrivacyReport {
-        let list = Arc::new(DenyList::load(&self.home, &self.config));
+    async fn reload(&self, b: &saman::Blocking) -> norn::privacy::PrivacyReport {
+        let list = Arc::new(DenyList::load(b, &self.home, &self.config));
         *self.deny.write().unwrap() = list.clone();
         norn::privacy::apply(&self.writer(), list).await.unwrap()
     }
@@ -209,80 +211,90 @@ impl Race {
 /// still lists them (the excise blanked the values, so only the hub's memory can), and deleting them empties it.
 #[test]
 fn backups_held_after_a_no_are_offered_again() {
-    saman::block_on_current(async move {
-        let race = Race::new().await;
-        let r = race.reading().to_string_lossy().into_owned();
-        let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
-            {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
-             "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
-                           "data": {"path": r, "line": 1}}]}
-        ]}))
-        .unwrap();
-        put_parsed(&race.w, &race.coord, p).await.unwrap();
-        let backup = race.dir.path().join("backup/old.db");
-        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
-        eitri::fs::write_async(&backup, format!("row {CANARY} end"))
-            .await
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let r = race.reading(b).to_string_lossy().into_owned();
+            let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
+                {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
+                 "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
+                               "data": {"path": r, "line": 1}}]}
+            ]}))
             .unwrap();
-        let dirs = StoreDirs {
-            home: race.home.clone(),
-            config: race.config.clone(),
-            hub: race.dir.path().join("hub"),
-        };
-        let ask = |delete: Value| {
-            let (w, coord, dirs) = (race.w.clone(), race.coord.clone(), dirs.clone());
-            async move {
-                let mut p = json!({"reload": true});
-                if !delete.is_null() {
-                    p["delete_copies"] = delete;
+            put_parsed(&race.w, &race.coord, p).await.unwrap();
+            let backup = race.dir.path().join("backup/old.db");
+            eitri::fs::create_dir_all_async(backup.parent().unwrap())
+                .await
+                .unwrap();
+            eitri::fs::write_async(&backup, format!("row {CANARY} end"))
+                .await
+                .unwrap();
+            let dirs = StoreDirs {
+                home: race.home.clone(),
+                config: race.config.clone(),
+                hub: race.dir.path().join("hub"),
+            };
+            let ask = |delete: Value| {
+                let (w, coord, dirs) = (race.w.clone(), race.coord.clone(), dirs.clone());
+                async move {
+                    let mut p = json!({"reload": true});
+                    if !delete.is_null() {
+                        p["delete_copies"] = delete;
+                    }
+                    privacy(&w, &coord, Some(&dirs), serde_json::from_value(p).unwrap())
+                        .await
+                        .unwrap()
                 }
-                privacy(&w, &coord, Some(&dirs), serde_json::from_value(p).unwrap())
-                    .await
-                    .unwrap()
-            }
-        };
-        race.allow(&[]).await;
-        let held = json!([backup.to_string_lossy()]);
-        assert_eq!(ask(Value::Null).await["backups_holding"], held);
-        // The user said no: the next answer, with nothing new revoked, lists the copy again.
-        assert_eq!(ask(Value::Null).await["backups_holding"], held);
-        let a = ask(held.clone()).await;
-        assert_eq!(a["backups_removed"], held, "{a}");
-        assert_eq!(a["backups_holding"], json!([]), "{a}");
-        assert_eq!(ask(Value::Null).await["backups_holding"], json!([]));
+            };
+            race.allow(&[]).await;
+            let held = json!([backup.to_string_lossy()]);
+            assert_eq!(ask(Value::Null).await["backups_holding"], held);
+            // The user said no: the next answer, with nothing new revoked, lists the copy again.
+            assert_eq!(ask(Value::Null).await["backups_holding"], held);
+            let a = ask(held.clone()).await;
+            assert_eq!(a["backups_removed"], held, "{a}");
+            assert_eq!(a["backups_holding"], json!([]), "{a}");
+            assert_eq!(ask(Value::Null).await["backups_holding"], json!([]));
+        })
     })
+    .unwrap();
 }
 
 /// F12: the copies a revoke found are the store's (`held_copy`), not the process's: a restart offers them again.
 #[test]
 fn held_copies_survive_a_restart() {
-    saman::block_on_current(async move {
-        let race = Race::new().await;
-        let r = race.reading().to_string_lossy().into_owned();
-        let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
-            {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
-             "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
-                           "data": {"path": r, "line": 1}}]}
-        ]}))
-        .unwrap();
-        put_parsed(&race.w, &race.coord, p).await.unwrap();
-        let backup = race.dir.path().join("backup/old.db");
-        std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
-        eitri::fs::write_async(&backup, format!("row {CANARY} end"))
-            .await
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let r = race.reading(b).to_string_lossy().into_owned();
+            let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
+                {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
+                 "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
+                               "data": {"path": r, "line": 1}}]}
+            ]}))
             .unwrap();
-        let dirs = StoreDirs {
-            home: race.home.clone(),
-            config: race.config.clone(),
-            hub: race.dir.path().join("hub"),
-        };
-        race.allow(&[]).await;
-        let p = serde_json::from_value(json!({"reload": true})).unwrap();
-        privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap();
-        // a new process: only the store remembers
-        let again = spawn_db(race.dir.path().join("work.db")).await;
-        assert_eq!(copies::held(&again).await.unwrap(), vec![backup]);
+            put_parsed(&race.w, &race.coord, p).await.unwrap();
+            let backup = race.dir.path().join("backup/old.db");
+            eitri::fs::create_dir_all_async(backup.parent().unwrap())
+                .await
+                .unwrap();
+            eitri::fs::write_async(&backup, format!("row {CANARY} end"))
+                .await
+                .unwrap();
+            let dirs = StoreDirs {
+                home: race.home.clone(),
+                config: race.config.clone(),
+                hub: race.dir.path().join("hub"),
+            };
+            race.allow(&[]).await;
+            let p = serde_json::from_value(json!({"reload": true})).unwrap();
+            privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap();
+            // a new process: only the store remembers
+            let again = spawn_db(race.dir.path().join("work.db")).await;
+            assert_eq!(copies::held(&again).await.unwrap(), vec![backup]);
+        })
     })
+    .unwrap();
 }
 
 /// The revoke race (call 8), the scan's half: a `graph/put-parsed` that resolved its projects before the opt-in
@@ -290,96 +302,102 @@ fn held_copies_survive_a_restart() {
 /// of the file. Held by the test seam between resolve and write, never by a wait.
 #[test]
 fn a_put_resolved_before_a_revoke_stores_nothing() {
-    saman::block_on_current(async move {
-        let race = Race::new().await;
-        let r = race.reading().to_string_lossy().into_owned();
-        let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
-            {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
-             "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
-                           "data": {"path": r, "line": 1}}]}
-        ]}))
-        .unwrap();
-        let (reached, go) = hooks::arm(race.writer().path());
-        let (w, coord) = (race.w.clone(), race.coord.clone());
-        let scan = crate::clock::spawn_untracked(module_path!(), async move {
-            put_parsed(&w, &coord, p).await
-        });
-        reached.await.unwrap();
-        race.allow(&[]).await;
-        let revoked = race.reload().await;
-        assert_eq!(revoked.removed, [race.reading()]);
-        go.send(()).unwrap();
-        let answer = scan.await.unwrap().unwrap();
-        assert_eq!(
-            answer["refused"].as_array().map(Vec::len),
-            Some(1),
-            "{answer}"
-        );
-        assert_eq!(
-            race.canaries().await,
-            0,
-            "the put brought the file in after the revoke"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let r = race.reading(b).to_string_lossy().into_owned();
+            let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
+                {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
+                 "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
+                               "data": {"path": r, "line": 1}}]}
+            ]}))
+            .unwrap();
+            let (reached, go) = hooks::arm(race.writer().path());
+            let (w, coord) = (race.w.clone(), race.coord.clone());
+            let scan = crate::clock::spawn_untracked(module_path!(), async move {
+                put_parsed(&w, &coord, p).await
+            });
+            reached.await.unwrap();
+            race.allow(&[]).await;
+            let revoked = race.reload(b).await;
+            assert_eq!(revoked.removed, [race.reading(b)]);
+            go.send(()).unwrap();
+            let answer = scan.await.unwrap().unwrap();
+            assert_eq!(
+                answer["refused"].as_array().map(Vec::len),
+                Some(1),
+                "{answer}"
+            );
+            assert_eq!(
+                race.canaries().await,
+                0,
+                "the put brought the file in after the revoke"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// The same race for `graph/record`: a folder added to the user's deny file while a record resolves.
 #[test]
 fn a_record_resolved_before_a_deny_entry_stores_nothing() {
-    saman::block_on_current(async move {
-        let race = Race::new().await;
-        let repo = race.dir.path().join("w/repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let repo = std::fs::canonicalize(&repo).unwrap();
-        race.w
-            .db
-            .write(system(), |tx| {
-                entity::create(
-                    tx,
-                    entity::EntityNew {
-                        id: "task:t1".into(),
-                        kind: "task".into(),
-                        project: None,
-                        title: Some("t".into()),
-                        status: Some("open".into()),
-                        body: None,
-                        priority: None,
-                        assignee: None,
-                        data: json!({}),
-                        origin: entity::Origin::Recorded,
-                        source: None,
-                    },
-                )?;
-                Ok(())
-            })
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let repo = race.dir.path().join("w/repo");
+            eitri::fs::create_dir_all_async(&repo).await.unwrap();
+            let repo = eitri::fs::canonicalize_async(&repo).await.unwrap();
+            race.w
+                .db
+                .write(system(), |tx| {
+                    entity::create(
+                        tx,
+                        entity::EntityNew {
+                            id: "task:t1".into(),
+                            kind: "task".into(),
+                            project: None,
+                            title: Some("t".into()),
+                            status: Some("open".into()),
+                            body: None,
+                            priority: None,
+                            assignee: None,
+                            data: json!({}),
+                            origin: entity::Origin::Recorded,
+                            source: None,
+                        },
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let p: api::RecordParams = serde_json::from_value(json!({
+                "task": "task:t1", "repo": repo,
+                "commits": [{"sha": "abcdef0123456789", "date": 1.0, "subject": CANARY}]
+            }))
+            .unwrap();
+            let (reached, go) = hooks::arm(race.writer().path());
+            let (w, coord) = (race.w.clone(), race.coord.clone());
+            let rec = crate::clock::spawn_untracked(module_path!(), async move {
+                record(&w, &coord, &user(), p).await
+            });
+            reached.await.unwrap();
+            eitri::fs::write_async(
+                race.config.join(norn::deny::DENY_FILE),
+                json!({"version": 1, "entries": [{"kind": "folder", "path": repo}]}).to_string(),
+            )
             .await
             .unwrap();
-        let p: api::RecordParams = serde_json::from_value(json!({
-            "task": "task:t1", "repo": repo,
-            "commits": [{"sha": "abcdef0123456789", "date": 1.0, "subject": CANARY}]
-        }))
-        .unwrap();
-        let (reached, go) = hooks::arm(race.writer().path());
-        let (w, coord) = (race.w.clone(), race.coord.clone());
-        let rec = crate::clock::spawn_untracked(module_path!(), async move {
-            record(&w, &coord, &user(), p).await
-        });
-        reached.await.unwrap();
-        eitri::fs::write_async(
-            race.config.join(norn::deny::DENY_FILE),
-            json!({"version": 1, "entries": [{"kind": "folder", "path": repo}]}).to_string(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(race.reload().await.denied_added.len(), 1);
-        go.send(()).unwrap();
-        assert!(rec.await.unwrap().is_err(), "the record is refused");
-        assert_eq!(
-            race.canaries().await,
-            0,
-            "the record wrote after the deny entry"
-        );
+            assert_eq!(race.reload(b).await.denied_added.len(), 1);
+            go.send(()).unwrap();
+            assert!(rec.await.unwrap().is_err(), "the record is refused");
+            assert_eq!(
+                race.canaries().await,
+                0,
+                "the record wrote after the deny entry"
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
@@ -814,7 +832,7 @@ fn settings_are_user_only() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all_async(&config).await.unwrap();
         let at = dir.path().to_path_buf();
         let (_store, runtime) = crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
             .await
@@ -855,7 +873,7 @@ fn a_projects_own_value_beats_the_users_for_its_tasks_only() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all_async(&config).await.unwrap();
         let at = dir.path().to_path_buf();
         let ((_store, runtime), door) = crate::clock::blocking(move |b| {
             (
@@ -869,8 +887,8 @@ fn a_projects_own_value_beats_the_users_for_its_tasks_only() {
         hub.bind_projects(door);
         hub.open(config, runtime);
         let (mine, theirs) = (dir.path().join("mine"), dir.path().join("theirs"));
-        std::fs::create_dir_all(&mine).unwrap();
-        std::fs::create_dir_all(&theirs).unwrap();
+        eitri::fs::create_dir_all_async(&mine).await.unwrap();
+        eitri::fs::create_dir_all_async(&theirs).await.unwrap();
         let set = |on, project: Option<&Path>| api::SettingsParams {
             get: None,
             set: Some(api::SettingsSet {
@@ -897,8 +915,10 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
     let id = made["id"].as_str().unwrap().to_owned();
     let backup = dir.path().join("backup/old.db");
     let sessions = dir.path().join("hub/sessions");
-    std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(&sessions).unwrap();
+    eitri::fs::create_dir_all_async(backup.parent().unwrap())
+        .await
+        .unwrap();
+    eitri::fs::create_dir_all_async(&sessions).await.unwrap();
     let transcript = sessions.join("s1.jsonl");
     eitri::fs::write_async(&backup, format!("row {TEXT} end"))
         .await

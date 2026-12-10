@@ -1,0 +1,7 @@
+[workspace]
+
+[package]
+name = "paths_with_token"
+version = "0.0.0"
+edition = "2024"
+publish = false

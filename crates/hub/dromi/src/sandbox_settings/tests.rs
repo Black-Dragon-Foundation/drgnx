@@ -4,8 +4,6 @@
 use super::*;
 use gleipnir::check::Check;
 use gleipnir::{Context, Layers, Net, Rule, Spec, Target, validate};
-use std::fs;
-use std::os::unix::fs::symlink;
 
 struct Fx {
     _dir: tempfile::TempDir,
@@ -20,11 +18,11 @@ impl Fx {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         for d in ["home", "config", "dot", "w", "w2", "outside", "bin"] {
-            fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
         }
-        symlink(b.join("config"), b.join("config-link")).unwrap();
+        eitri::fs::symlink(b2, b.join("config"), b.join("config-link")).unwrap();
         eitri::fs::write(b2, b.join("bin/ratatoskr"), "x").unwrap();
         Fx { _dir: dir, b }
     }
@@ -35,12 +33,12 @@ impl Fx {
 
     fn file(&self, b: &saman::Blocking, rel: &str) {
         let p = self.p(rel);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
         eitri::fs::write(b, &p, "x").unwrap();
     }
 
-    fn link(&self, rel: &str, target: &str) {
-        symlink(target, self.p(rel)).unwrap();
+    fn link(&self, b: &saman::Blocking, rel: &str, target: &str) {
+        eitri::fs::symlink(b, target, self.p(rel)).unwrap();
     }
 
     fn ctx(&self, closed: Vec<PathBuf>) -> Context {
@@ -82,14 +80,14 @@ fn a_stow_link_target_is_closed() {
         fx.file(b, "config/config.el");
         fx.file(b, "dot/sub/m.toml");
         // A relative stow link, a dangling one and a self-loop.
-        fx.link("config/settings.toml", "../dot/settings.toml");
-        fx.link("config/custom.el", "../dot/not-yet-custom.el");
-        fx.link("config/described.el", "described.el");
+        fx.link(b, "config/settings.toml", "../dot/settings.toml");
+        fx.link(b, "config/custom.el", "../dot/not-yet-custom.el");
+        fx.link(b, "config/described.el", "described.el");
         // Inside a link's target, `..` is the kernel's: from the true folder (`lnk` is `sub/deeper`, so `lnk/..` is `sub`).
-        fs::create_dir(fx.p("dot/sub/deeper")).unwrap();
-        fx.link("dot/lnk", "sub/deeper");
-        fx.link("config/machine.toml", "../dot/lnk/../m.toml");
-        let got = closed_config_targets(&fx.p("config-link"));
+        eitri::fs::create_dir(b, fx.p("dot/sub/deeper")).unwrap();
+        fx.link(b, "dot/lnk", "sub/deeper");
+        fx.link(b, "config/machine.toml", "../dot/lnk/../m.toml");
+        let got = closed_config_targets(b, &fx.p("config-link"));
         let mut want = vec![
             fx.p("dot/settings.toml"),
             fx.p("dot/sub/m.toml"),
@@ -102,6 +100,7 @@ fn a_stow_link_target_is_closed() {
         assert_eq!(got, want);
         // Each is a name the context takes: gleipnir accepts it as a closed entry.
         validate(
+            b,
             spec(vec![fx.p("w")], vec![], Target::LinuxBwrap),
             &fx.ctx(got),
             Target::LinuxBwrap,
@@ -119,15 +118,15 @@ fn forty_links_are_followed_and_no_more() {
         fx.file(b, "end");
         for n in [40, 41] {
             let d = fx.p(&format!("chain{n}"));
-            fs::create_dir(&d).unwrap();
+            eitri::fs::create_dir(b, &d).unwrap();
             for i in 1..n {
-                symlink(d.join((i + 1).to_string()), d.join(i.to_string())).unwrap();
+                eitri::fs::symlink(b, d.join((i + 1).to_string()), d.join(i.to_string())).unwrap();
             }
-            symlink(fx.p("end"), d.join(n.to_string())).unwrap();
-            let got = followed(&d.join("1"), &mut 0);
+            eitri::fs::symlink(b, fx.p("end"), d.join(n.to_string())).unwrap();
+            let got = followed(b, &d.join("1"), &mut 0);
             assert_eq!(got, (n == 40).then(|| fx.p("end")), "{n} links");
         }
-        assert_eq!(followed(Path::new("relative/x"), &mut 0), None);
+        assert_eq!(followed(b, Path::new("relative/x"), &mut 0), None);
         assert_eq!(lexical(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
     })
     .unwrap();
@@ -140,15 +139,16 @@ fn a_per_file_workspace_link_is_closed() {
         let fx = Fx::new(b);
         fx.file(b, "dot/ws/proj.el");
         fx.file(b, "config/workspaces/plain.el");
-        fx.link("config/workspaces/proj.el", "../../dot/ws/proj.el");
+        fx.link(b, "config/workspaces/proj.el", "../../dot/ws/proj.el");
         // the project-local file of a project, linked alone: `projects/<id>/settings.toml`, two levels down
         fx.file(b, "dot/p/settings.toml");
-        fs::create_dir_all(fx.p("config/projects/abc")).unwrap();
+        eitri::fs::create_dir_all(b, fx.p("config/projects/abc")).unwrap();
         fx.link(
+            b,
             "config/projects/abc/settings.toml",
             "../../../dot/p/settings.toml",
         );
-        let got = closed_config_targets(&fx.p("config"));
+        let got = closed_config_targets(b, &fx.p("config"));
         assert!(got.contains(&fx.p("dot/p/settings.toml")), "{got:?}");
         assert!(got.contains(&fx.p("dot/ws/proj.el")), "{got:?}");
         assert!(
@@ -157,6 +157,7 @@ fn a_per_file_workspace_link_is_closed() {
         );
         let ctx = fx.ctx(got);
         let r = validate(
+            b,
             spec(vec![fx.p("dot")], vec![], Target::LinuxBwrap),
             &ctx,
             Target::LinuxBwrap,
@@ -172,15 +173,16 @@ fn a_write_root_holding_a_target_is_refused() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         fx.file(b, "dot/settings.toml");
-        fx.link("config/settings.toml", "../dot/settings.toml");
-        let ctx = fx.ctx(closed_config_targets(&fx.p("config")));
+        fx.link(b, "config/settings.toml", "../dot/settings.toml");
+        let ctx = fx.ctx(closed_config_targets(b, &fx.p("config")));
         for target in [Target::LinuxBwrap, Target::LinuxReduced, Target::Macos] {
-            let r = validate(spec(vec![fx.p("dot")], vec![], target), &ctx, target).unwrap_err();
+            let r = validate(b, spec(vec![fx.p("dot")], vec![], target), &ctx, target).unwrap_err();
             assert_eq!(r.rule, Rule::ExposesUser, "{target:?}: {}", r.message);
             assert!(r.message.contains("dot/settings.toml"), "{}", r.message);
         }
         // the folder of the project-local files is closed too: a job may not be given it as a write root
         let r = validate(
+            b,
             spec(vec![fx.p("config")], vec![], Target::LinuxBwrap),
             &ctx,
             Target::LinuxBwrap,
@@ -188,6 +190,7 @@ fn a_write_root_holding_a_target_is_refused() {
         .unwrap_err();
         assert_eq!(r.rule, Rule::ExposesUser, "{}", r.message);
         validate(
+            b,
             spec(vec![fx.p("w")], vec![], Target::LinuxBwrap),
             &ctx,
             Target::LinuxBwrap,
@@ -203,14 +206,14 @@ fn pins_only_existing_files() {
         let fx = Fx::new(b);
         // Emacs's folder settings are not drgnx's: never pinned.
         fx.file(b, "w/.dir-locals.el");
-        fs::create_dir(fx.p("w/.drgnx")).unwrap();
+        eitri::fs::create_dir(b, fx.p("w/.drgnx")).unwrap();
         fx.file(b, "w/target.el");
         fx.file(b, "outside/x.el");
         // w2's `.drgnx` is a link into a write root (pinned at its target), w3's one out of them (not writable: not
         // pinned).
-        fx.link("w2/.drgnx", &fx.p("w/target.el").to_string_lossy());
-        fs::create_dir(fx.p("w3")).unwrap();
-        fx.link("w3/.drgnx", &fx.p("outside/x.el").to_string_lossy());
+        fx.link(b, "w2/.drgnx", &fx.p("w/target.el").to_string_lossy());
+        eitri::fs::create_dir(b, fx.p("w3")).unwrap();
+        fx.link(b, "w3/.drgnx", &fx.p("outside/x.el").to_string_lossy());
         let roots = [fx.p("w"), fx.p("w2"), fx.p("w3"), fx.p("w")];
         let ro = |p: PathBuf| Bind {
             mode: Mode::Ro,
@@ -218,10 +221,10 @@ fn pins_only_existing_files() {
             dest: p,
         };
         assert_eq!(
-            settings_pins(&roots),
+            settings_pins(b, &roots),
             [ro(fx.p("w/.drgnx")), ro(fx.p("w/target.el"))]
         );
-        assert!(settings_pins(&[fx.p("outside")]).is_empty());
+        assert!(settings_pins(b, &[fx.p("outside")]).is_empty());
     })
     .unwrap();
 }
@@ -232,10 +235,10 @@ fn the_bwrap_argv_has_the_ro_binds() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         fx.file(b, "w/.dir-locals.el");
-        fs::create_dir(fx.p("w/.drgnx")).unwrap();
+        eitri::fs::create_dir(b, fx.p("w/.drgnx")).unwrap();
         let roots = vec![fx.p("w")];
-        let s = spec(roots.clone(), settings_pins(&roots), Target::LinuxBwrap);
-        let valid = validate(s, &fx.ctx(vec![]), Target::LinuxBwrap).expect("valid");
+        let s = spec(roots.clone(), settings_pins(b, &roots), Target::LinuxBwrap);
+        let valid = validate(b, s, &fx.ctx(vec![]), Target::LinuxBwrap).expect("valid");
         let helper = crate::helper_at(&fx.p("bin/ratatoskr"));
         let opened =
             gleipnir::backend::linux::bwrap::open_sources(b, &valid, &helper).expect("opened");
@@ -261,10 +264,10 @@ fn the_bwrap_argv_has_the_ro_binds() {
 fn the_seatbelt_profile_denies_case_insensitively() {
     saman::entry(|b| {
         let fx = Fx::new(b);
-        fs::create_dir(fx.p("w/.drgnx")).unwrap();
+        eitri::fs::create_dir(b, fx.p("w/.drgnx")).unwrap();
         let roots = vec![fx.p("w")];
-        let s = spec(roots.clone(), settings_pins(&roots), Target::Macos);
-        let valid = validate(s, &fx.ctx(vec![]), Target::Macos).expect("valid");
+        let s = spec(roots.clone(), settings_pins(b, &roots), Target::Macos);
+        let valid = validate(b, s, &fx.ctx(vec![]), Target::Macos).expect("valid");
         let profile =
             gleipnir::sbpl::profile(&valid, &gleipnir::sbpl::MacContext::default()).unwrap();
         let pin = fx.p("w/.drgnx");

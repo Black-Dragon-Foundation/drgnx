@@ -70,8 +70,8 @@ impl Sender {
 impl Receiver {
     /// The next words, all that are queued, as one: the paths of them, or none when any of them said that words were
     /// lost (or the queue overflowed). None when the producer is gone and nothing is queued.
-    fn next(&self) -> Option<Vec<PathBuf>> {
-        let mut paths = self.rx.recv().ok()?;
+    fn next(&self, b: &saman::Blocking) -> Option<Vec<PathBuf>> {
+        let mut paths = saman::recv(b, &self.rx).ok()?;
         let mut lost = paths.is_empty();
         while let Ok(more) = self.rx.try_recv() {
             lost |= more.is_empty();
@@ -113,12 +113,12 @@ fn word_of(res: notify::Result<notify::Event>, worktrees: &Path) -> Option<Vec<P
 impl Service {
     /// Follows the journal folder of the project at `root` and the worktrees: an event on either asks for an intake or a
     /// check. Stops when the service ends.
-    pub fn follow(self: &Arc<Self>, root: &Path) -> villa::Result<()> {
+    pub fn follow(self: &Arc<Self>, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
         if self.is_stopped() {
             return Err(villa::Error::cancelled("the streams service has ended"));
         }
         let dir = self.journal_dir(root);
-        std::fs::create_dir_all(&dir)?;
+        eitri::fs::create_dir_all(b, &dir)?;
         {
             let mut w = saman::lock(&self.watcher);
             if w.is_none() {
@@ -153,7 +153,7 @@ impl Service {
         let weak = Arc::downgrade(self);
         let thread = saman::spawn_thread("streams-watch", move |b| {
             // the watcher is dropped by the service's stop (or with it), which closes the channel and ends this loop
-            while let Some(paths) = rx.next() {
+            while let Some(paths) = rx.next(b) {
                 let Some(svc) = weak.upgrade() else {
                     break;
                 };
@@ -233,37 +233,50 @@ mod tests {
     /// Words within the cap come out as one, in order.
     #[test]
     fn queued_words_come_out_as_one() {
-        let (tx, rx) = queue(8);
-        assert!(tx.send(word("a")));
-        assert!(tx.send(word("b")));
-        assert_eq!(
-            rx.next(),
-            Some(vec![PathBuf::from("a"), PathBuf::from("b")])
-        );
-        drop(tx);
-        assert_eq!(rx.next(), None, "the producer is gone");
+        saman::entry(|b| {
+            let (tx, rx) = queue(8);
+            assert!(tx.send(word("a")));
+            assert!(tx.send(word("b")));
+            assert_eq!(
+                rx.next(b),
+                Some(vec![PathBuf::from("a"), PathBuf::from("b")])
+            );
+            drop(tx);
+            assert_eq!(rx.next(b), None, "the producer is gone");
+        })
+        .unwrap();
     }
 
     /// A burst past the cap is one lost word: the queue does not grow, and the consumer looks at everything.
     #[test]
     fn a_burst_past_the_cap_is_one_lost_word() {
-        let (tx, rx) = queue(2);
-        for n in 0..50 {
-            assert!(tx.send(word(&format!("f{n}"))));
-        }
-        assert_eq!(rx.next(), Some(Vec::new()), "lost: everything is looked at");
-        assert!(tx.send(word("after")));
-        assert_eq!(rx.next(), Some(word("after")), "the loss is told once");
+        saman::entry(|b| {
+            let (tx, rx) = queue(2);
+            for n in 0..50 {
+                assert!(tx.send(word(&format!("f{n}"))));
+            }
+            assert_eq!(
+                rx.next(b),
+                Some(Vec::new()),
+                "lost: everything is looked at"
+            );
+            assert!(tx.send(word("after")));
+            assert_eq!(rx.next(b), Some(word("after")), "the loss is told once");
+        })
+        .unwrap();
     }
 
     /// A lost word among others stays lost: the paths of the others do not hide it.
     #[test]
     fn a_lost_word_is_not_hidden_by_paths() {
-        let (tx, rx) = queue(8);
-        assert!(tx.send(word("a")));
-        assert!(tx.send(Vec::new()));
-        assert!(tx.send(word("b")));
-        assert_eq!(rx.next(), Some(Vec::new()));
+        saman::entry(|b| {
+            let (tx, rx) = queue(8);
+            assert!(tx.send(word("a")));
+            assert!(tx.send(Vec::new()));
+            assert!(tx.send(word("b")));
+            assert_eq!(rx.next(b), Some(Vec::new()));
+        })
+        .unwrap();
     }
 
     /// What a build writes under an agent's worktree is not a change the streams look at.

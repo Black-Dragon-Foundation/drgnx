@@ -43,7 +43,7 @@ impl Hub {
             None => {
                 let dir = project.base_root().join(".drgnx/packs");
                 let d = dir.clone();
-                clock::blocking(move |_b| std::fs::create_dir_all(d))
+                clock::blocking(move |b| eitri::fs::create_dir_all(b, d))
                     .await
                     .map_err(internal)?
                     .map_err(internal)?;

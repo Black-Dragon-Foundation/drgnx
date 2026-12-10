@@ -79,13 +79,14 @@ impl Reservations {
     }
 
     /// SCHEDULER's reservation for JOB.
-    pub fn read(&self, scheduler: &str, job: &str) -> io::Result<Reservation> {
-        serde_json::from_slice(&fs::read(self.file(scheduler, job)?)?).map_err(io::Error::other)
+    pub fn read(&self, b: &saman::Blocking, scheduler: &str, job: &str) -> io::Result<Reservation> {
+        serde_json::from_slice(&eitri::fs::read(b, self.file(scheduler, job)?)?)
+            .map_err(io::Error::other)
     }
 
     /// Removes SCHEDULER's reservation for JOB; one that is not there is no error.
-    pub fn remove(&self, scheduler: &str, job: &str) -> io::Result<()> {
-        match fs::remove_file(self.file(scheduler, job)?) {
+    pub fn remove(&self, b: &saman::Blocking, scheduler: &str, job: &str) -> io::Result<()> {
+        match eitri::fs::remove_file(b, self.file(scheduler, job)?) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
@@ -93,14 +94,16 @@ impl Reservations {
 
     /// Every reservation not written by OWN. A file that does not parse is skipped; liveness and the boot id are the
     /// counting rule's to judge.
-    pub fn read_others(&self, own: &str) -> Vec<Reservation> {
-        let Ok(dir) = fs::read_dir(self.files()) else {
+    pub fn read_others(&self, b2: &saman::Blocking, own: &str) -> Vec<Reservation> {
+        let Ok(dir) = eitri::fs::read_dir(b2, self.files()) else {
             return vec![];
         };
         let mut out: Vec<Reservation> = dir
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
-            .filter_map(|e| serde_json::from_slice::<Reservation>(&fs::read(e.path()).ok()?).ok())
+            .filter_map(|e| {
+                serde_json::from_slice::<Reservation>(&eitri::fs::read(b2, e.path()).ok()?).ok()
+            })
             .filter(|r| r.scheduler != own)
             .collect();
         out.sort_by(|a, b| (&a.scheduler, &a.job).cmp(&(&b.scheduler, &b.job)));
@@ -189,30 +192,30 @@ mod tests {
             let rs = Reservations::at(d.path());
             let r = res("jobq", "a3f", 4242, 777);
             rs.put(b, &r).unwrap();
-            assert_eq!(rs.read_others("drgnx-hub"), vec![r.clone()]);
-            assert!(rs.read_others("jobq").is_empty());
+            assert_eq!(rs.read_others(b, "drgnx-hub"), vec![r.clone()]);
+            assert!(rs.read_others(b, "jobq").is_empty());
             // a second put replaces it
             let r2 = Reservation {
                 current_mib: 1024,
                 ..r.clone()
             };
             rs.put(b, &r2).unwrap();
-            assert_eq!(rs.read_others("drgnx-hub"), vec![r2]);
+            assert_eq!(rs.read_others(b, "drgnx-hub"), vec![r2]);
             // under the lock, too; and junk next to it is skipped
             eitri::replace_file(b, std::path::Path::new(&rs.files().join("junk.json")), b"{")
                 .unwrap();
             let seen = rs
-                .with_admit_lock(b, || rs.read_others("drgnx-hub").len())
+                .with_admit_lock(b, || rs.read_others(b, "drgnx-hub").len())
                 .unwrap();
             assert_eq!(seen, 1);
-            rs.remove("jobq", "a3f").unwrap();
-            rs.remove("jobq", "a3f").unwrap();
-            assert!(rs.read_others("drgnx-hub").is_empty());
+            rs.remove(b, "jobq", "a3f").unwrap();
+            rs.remove(b, "jobq", "a3f").unwrap();
+            assert!(rs.read_others(b, "drgnx-hub").is_empty());
             for (s, j) in [("../x", "a"), ("jobq", "a/b"), ("", "a"), ("jobq", "a.b")] {
                 assert!(rs.put(b, &res(s, j, 1, 1)).is_err(), "{s:?} {j:?}");
             }
             assert_eq!(
-                fs::metadata(rs.files())
+                eitri::fs::metadata(b, rs.files())
                     .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
                     .unwrap(),
                 0o700
@@ -243,7 +246,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let proc_root = d.path().join("proc");
-            fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
+            eitri::fs::create_dir_all(b, proc_root.join("sys/kernel/random")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&proc_root.join("sys/kernel/random/boot_id")),
@@ -252,7 +255,7 @@ mod tests {
             .unwrap();
             let stat = |pid: u32, start: u64| {
                 let p = proc_root.join(pid.to_string());
-                fs::create_dir_all(&p).unwrap();
+                eitri::fs::create_dir_all(b, &p).unwrap();
                 eitri::replace_file(
                     b,
                     std::path::Path::new(&p.join("stat")),

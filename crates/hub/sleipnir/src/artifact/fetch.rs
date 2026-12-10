@@ -46,21 +46,25 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The regular files under DIR (but [`RECORD`] at its top): `path` (relative, `/`-separated) to SHA-256 hex, and their
 /// bytes together. A link is recorded by its target's text, never followed.
-pub fn inputs_of(dir: &Path) -> villa::Result<(BTreeMap<String, String>, u64)> {
+pub fn inputs_of(
+    b: &saman::Blocking,
+    dir: &Path,
+) -> villa::Result<(BTreeMap<String, String>, u64)> {
     let mut files = BTreeMap::new();
     let mut bytes = 0;
-    walk(dir, "", &mut files, &mut bytes)?;
+    walk(b, dir, "", &mut files, &mut bytes)?;
     Ok((files, bytes))
 }
 
 fn walk(
+    b: &saman::Blocking,
     dir: &Path,
     rel: &str,
     out: &mut BTreeMap<String, String>,
     bytes: &mut u64,
 ) -> villa::Result<()> {
     let io = |p: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", p.display()));
-    for e in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
+    for e in eitri::fs::read_dir(b, dir).map_err(|e| io(dir, e))? {
         let e = e.map_err(|e| io(dir, e))?;
         let name = e.file_name().to_string_lossy().into_owned();
         if rel.is_empty() && name == RECORD {
@@ -72,16 +76,16 @@ fn walk(
         } else {
             format!("{rel}/{name}")
         };
-        let kind = std::fs::symlink_metadata(&path).map_err(|e| io(&path, e))?;
+        let kind = eitri::fs::symlink_metadata(b, &path).map_err(|e| io(&path, e))?;
         if kind.is_dir() {
-            walk(&path, &at, out, bytes)?;
+            walk(b, &path, &at, out, bytes)?;
         } else if kind.is_symlink() {
-            let target = std::fs::read_link(&path).map_err(|e| io(&path, e))?;
+            let target = eitri::fs::read_link(b, &path).map_err(|e| io(&path, e))?;
             let text = target.to_string_lossy().into_owned();
             *bytes += text.len() as u64;
             out.insert(at, hex(&Sha256::digest(text.as_bytes())));
         } else if kind.is_file() {
-            let mut f = std::fs::File::open(&path).map_err(|e| io(&path, e))?;
+            let mut f = eitri::fs::open(b, &path).map_err(|e| io(&path, e))?;
             let mut h = Sha256::new();
             let mut buf = vec![0u8; 64 * 1024];
             loop {
@@ -128,15 +132,29 @@ pub fn finish(
     now: u64,
 ) -> villa::Result<Option<PathBuf>> {
     if !passed {
+        part.abandon(b);
         return Ok(None);
     }
-    let (inputs, bytes) = inputs_of(part.path())?;
+    if let Err(e) = write_record(b, part.path(), key, hosts) {
+        part.abandon(b);
+        return Err(e);
+    }
+    part.commit(b, reg, now).map(Some)
+}
+
+/// The record of the fetch KEY written into the part folder PART.
+fn write_record(
+    b: &saman::Blocking,
+    part: &Path,
+    key: &str,
+    hosts: &[String],
+) -> villa::Result<()> {
+    let (inputs, bytes) = inputs_of(b, part)?;
     let rec = FetchRecord::new(key, inputs, hosts.to_vec(), bytes);
     let text =
         serde_json::to_vec_pretty(&rec).map_err(|e| villa::Error::internal(e.to_string()))?;
-    eitri::fs::write(b, part.path().join(RECORD), text)
-        .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))?;
-    part.commit(b, reg, now).map(Some)
+    eitri::fs::write(b, part.join(RECORD), text)
+        .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))
 }
 
 #[cfg(test)]
@@ -146,7 +164,6 @@ mod tests {
     use forseti::ArtifactKey;
     use forseti::artifact::Variant;
     use sha2::{Digest, Sha256};
-    use std::fs;
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -165,11 +182,11 @@ mod tests {
             let store = Store::at(t.path());
             let key = ArtifactKey("c".repeat(64));
             let part = store
-                .begin("p", Variant::Any, "fetch", &key)
+                .begin(b, "p", Variant::Any, "fetch", &key)
                 .unwrap()
                 .part()
                 .unwrap();
-            fs::create_dir_all(part.path().join("vendor/a")).unwrap();
+            eitri::fs::create_dir_all(b, part.path().join("vendor/a")).unwrap();
             eitri::fs::write(b, part.path().join("vendor/a/lib.rs"), b"pub fn a() {}").unwrap();
             eitri::fs::write(b, part.path().join("Cargo.lock"), b"lock").unwrap();
             let mut reg = Register::open(b, t.path()).unwrap();
@@ -194,7 +211,7 @@ mod tests {
             // a fetch that did not pass leaves nothing the store answers
             let k2 = ArtifactKey("d".repeat(64));
             let part = store
-                .begin("p", Variant::Any, "fetch", &k2)
+                .begin(b, "p", Variant::Any, "fetch", &k2)
                 .unwrap()
                 .part()
                 .unwrap();
@@ -202,7 +219,7 @@ mod tests {
                 finish(b, part, false, &k2.0, &[], &mut reg, 6).unwrap(),
                 None
             );
-            assert_eq!(store.path("p", Variant::Any, "fetch", &k2), None);
+            assert_eq!(store.path(b, "p", Variant::Any, "fetch", &k2), None);
         })
         .unwrap();
     }

@@ -40,7 +40,7 @@ fn one(b: &saman::Blocking, luau: bool) -> f64 {
     let mut w = common::win("dark");
     let row = w
         .fonts
-        .metrics(stafr::Role::Ui, &common::scale(1.0))
+        .metrics(b, stafr::Role::Ui, &common::scale(1.0))
         .line_height
         .0 as f32;
     let mut docs = Documents::new();
@@ -65,7 +65,7 @@ fn one(b: &saman::Blocking, luau: bool) -> f64 {
             common::at(800.0, row * VISIBLE),
         )
         .expect("open the sample");
-    common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    common::frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
     let added = common::live() - before;
     drop(lua);
     added as f64 / f64::from(VISIBLE)

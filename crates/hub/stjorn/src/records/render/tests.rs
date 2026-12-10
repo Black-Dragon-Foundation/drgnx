@@ -8,9 +8,9 @@ use crate::records::fixture::fixed;
 use crate::records::mirror::{self, State};
 
 /// The file's inode and mtime: a swapped-in render gives it a new inode.
-fn stamp(p: &Path) -> (u64, std::time::SystemTime) {
+fn stamp(b: &saman::Blocking, p: &Path) -> (u64, std::time::SystemTime) {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(p).unwrap();
+    let m = eitri::fs::metadata(b, p).unwrap();
     (m.ino(), m.modified().unwrap())
 }
 
@@ -18,6 +18,7 @@ fn stamp(p: &Path) -> (u64, std::time::SystemTime) {
 /// write.
 #[test]
 fn a_status_change_rerenders_the_mirror_once() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
@@ -31,12 +32,13 @@ fn a_status_change_rerenders_the_mirror_once() {
             matches!(&first, State::Clean { rendered, .. } if *rendered == saga::view::digest(&text)),
             "{first:?}"
         );
-        let was = stamp(&p);
+        let was = stamp(b, &p);
         mirror::records_changed(f.mirrors.lane(), &f.db, &p)
             .await
             .unwrap();
-        assert_eq!(stamp(&p), was, "not rewritten");
+        assert_eq!(stamp(b, &p), was, "not rewritten");
     })
+}).unwrap();
 }
 
 /// Pattern D. A render writes its swap file, swaps it in and reads what it displaced on a blocking class, never on the
@@ -69,7 +71,9 @@ fn a_mirrors_render_does_not_hold_the_runtime() {
 fn a_decisions_render_does_not_hold_the_runtime() {
     saman::block_on_current(async move {
         let f = fixed().await;
-        std::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
+        eitri::fs::create_dir_all_async(f.root.join("drgnx/.git"))
+            .await
+            .unwrap();
         let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
         f.db.write(user, |tx| {
             let d = norn::write::decisions::Decide {
@@ -100,19 +104,22 @@ fn a_decisions_render_does_not_hold_the_runtime() {
 /// Pattern D. A render of records that did not change leaves the file as it is: the same bytes and the same mtime.
 #[test]
 fn an_unchanged_record_does_not_rewrite_the_file() {
-    saman::block_on_current(async move {
-        let f = fixed().await;
-        let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
-        let (before, was) = (
-            eitri::fs::read_to_string_async(&p).await.unwrap(),
-            stamp(&p),
-        );
-        mirror::records_changed(f.mirrors.lane(), &f.db, &p)
-            .await
-            .unwrap();
-        assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), before);
-        assert_eq!(stamp(&p), was, "not rewritten");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+            let (before, was) = (
+                eitri::fs::read_to_string_async(&p).await.unwrap(),
+                stamp(b, &p),
+            );
+            mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+                .await
+                .unwrap();
+            assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), before);
+            assert_eq!(stamp(b, &p), was, "not rewritten");
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. Each render's digest is kept, newest first, so a checkout of an earlier one is known.
@@ -152,7 +159,9 @@ fn the_render_digests_are_kept_newest_first() {
 fn a_decision_renders_to_its_mirror_file() {
     saman::block_on_current(async move {
         let f = fixed().await;
-        std::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
+        eitri::fs::create_dir_all_async(f.root.join("drgnx/.git"))
+            .await
+            .unwrap();
         let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
         f.db.write(user, |tx| {
             let d = norn::write::decisions::Decide {

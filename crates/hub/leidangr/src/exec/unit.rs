@@ -322,50 +322,53 @@ mod tests {
 
     #[test]
     fn session_scope_argv() {
-        let mut inner = bare(&["--die-with-parent", "x"]);
-        inner.program = "/usr/bin/bwrap".into();
-        inner.env = vec![("A".into(), "1".into())];
-        inner.stdin_null = false;
-        inner.pass_fds = vec![draugr::PassFd {
-            fd: std::sync::Arc::new(std::os::fd::OwnedFd::from(
-                std::fs::File::open("/dev/null").unwrap(),
-            )),
-            target: 5,
-        }];
-        let s = session_scope(inner, "S1", "4G");
-        assert!(s.program.ends_with("systemd-run"), "{:?}", s.program);
-        let args: Vec<String> = s
-            .args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            args,
-            [
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "--unit",
-                "drgnx-session-S1",
-                "-p",
-                "MemoryMax=4G",
-                "-p",
-                "TasksMax=4096",
-                "--",
-                "/usr/bin/bwrap",
-                "--die-with-parent",
-                "x"
-            ]
-        );
-        // the sandbox's own environment and fds, stdin as the session has it
-        assert_eq!(s.env[0], ("A".into(), "1".into()));
-        assert!(s.env.iter().all(|(k, _)| k == "A"
-            || k == stig::SYSTEM_RUNTIME_VAR
-            || k == "DBUS_SESSION_BUS_ADDRESS"));
-        assert!(!s.stdin_null);
-        assert_eq!(s.pass_fds.len(), 1);
-        assert_eq!(s.pass_fds[0].target, 5);
+        saman::entry(|b| {
+            let mut inner = bare(&["--die-with-parent", "x"]);
+            inner.program = "/usr/bin/bwrap".into();
+            inner.env = vec![("A".into(), "1".into())];
+            inner.stdin_null = false;
+            inner.pass_fds = vec![draugr::PassFd {
+                fd: std::sync::Arc::new(std::os::fd::OwnedFd::from(
+                    eitri::fs::open(b, "/dev/null").unwrap(),
+                )),
+                target: 5,
+            }];
+            let s = session_scope(inner, "S1", "4G");
+            assert!(s.program.ends_with("systemd-run"), "{:?}", s.program);
+            let args: Vec<String> = s
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                args,
+                [
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--collect",
+                    "--unit",
+                    "drgnx-session-S1",
+                    "-p",
+                    "MemoryMax=4G",
+                    "-p",
+                    "TasksMax=4096",
+                    "--",
+                    "/usr/bin/bwrap",
+                    "--die-with-parent",
+                    "x"
+                ]
+            );
+            // the sandbox's own environment and fds, stdin as the session has it
+            assert_eq!(s.env[0], ("A".into(), "1".into()));
+            assert!(s.env.iter().all(|(k, _)| k == "A"
+                || k == stig::SYSTEM_RUNTIME_VAR
+                || k == "DBUS_SESSION_BUS_ADDRESS"));
+            assert!(!s.stdin_null);
+            assert_eq!(s.pass_fds.len(), 1);
+            assert_eq!(s.pass_fds[0].target, 5);
+        })
+        .unwrap();
     }
 
     #[test]

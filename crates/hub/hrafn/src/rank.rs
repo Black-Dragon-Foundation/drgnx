@@ -377,7 +377,7 @@ fn walk(
         }
         None => false,
     };
-    let entries = match std::fs::read_dir(&abs) {
+    let entries = match eitri::fs::read_dir(b, &abs) {
         Ok(e) => e,
         // a folder that cannot be read lists nothing (the root itself must)
         Err(_) if !dir.is_empty() => {

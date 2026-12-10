@@ -180,7 +180,7 @@ pub fn free_native(b: &saman::Blocking, device: &str) -> Option<u64> {
             .ok()?;
         return parse_nvidia_free(&String::from_utf8_lossy(&out.stdout));
     }
-    let dir = std::path::Path::new("/sys/bus/pci/devices").join(drm_pdev(index)?);
+    let dir = std::path::Path::new("/sys/bus/pci/devices").join(drm_pdev(b, index)?);
     let read = |f: &str| -> Option<u64> {
         eitri::fs::read_to_string(b, dir.join(f))
             .ok()?
@@ -366,7 +366,7 @@ impl Probe {
                 own,
             ));
         }
-        let pdev = drm_pdev(index)?;
+        let pdev = drm_pdev(b, index)?;
         let now = crate::clock::real_now();
         let after = read_clients(b);
         let mut last = saman::lock(&self.last);
@@ -389,8 +389,8 @@ impl Probe {
 }
 
 /// The PCI address of the INDEXth DRM GPU (by address), the order llama.cpp's AMD and Vulkan devices follow.
-fn drm_pdev(index: u32) -> Option<String> {
-    let mut v: Vec<String> = std::fs::read_dir("/sys/class/drm")
+fn drm_pdev(b: &saman::Blocking, index: u32) -> Option<String> {
+    let mut v: Vec<String> = eitri::fs::read_dir(b, "/sys/class/drm")
         .ok()?
         .flatten()
         .filter(|e| {
@@ -398,7 +398,7 @@ fn drm_pdev(index: u32) -> Option<String> {
             let n = n.to_string_lossy();
             n.starts_with("card") && !n.contains('-')
         })
-        .filter_map(|e| std::fs::read_link(e.path().join("device")).ok())
+        .filter_map(|e| eitri::fs::read_link(b, e.path().join("device")).ok())
         .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
         .collect();
     v.sort();
@@ -408,7 +408,7 @@ fn drm_pdev(index: u32) -> Option<String> {
 /// Every DRM client of every process this user may read.
 fn read_clients(b: &saman::Blocking) -> Vec<Client> {
     let mut out = Vec::new();
-    let Ok(procs) = std::fs::read_dir("/proc") else {
+    let Ok(procs) = eitri::fs::read_dir(b, "/proc") else {
         return out;
     };
     for p in procs.flatten() {
@@ -416,7 +416,7 @@ fn read_clients(b: &saman::Blocking) -> Vec<Client> {
             continue;
         };
         let name = eitri::fs::read_to_string(b, p.path().join("comm")).unwrap_or_default();
-        let Ok(fds) = std::fs::read_dir(p.path().join("fdinfo")) else {
+        let Ok(fds) = eitri::fs::read_dir(b, p.path().join("fdinfo")) else {
             continue;
         };
         for fd in fds.flatten() {

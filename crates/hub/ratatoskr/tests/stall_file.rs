@@ -30,7 +30,7 @@ fn a_hub_that_stalled_fails_its_test_at_its_end() {
     saman::entry(|b| {
         let root = Root::new(b);
         let mut hub = Hub::start(b, &root, 1);
-        hub.wait_ready(b, &root.socket());
+        hub.wait_ready(b, &root.socket(b));
         eitri::fs::write(b, root.stall_file(), LINE).unwrap();
         let ended = catch_unwind(AssertUnwindSafe(|| hub.end(b)));
         assert!(ended.is_err(), "the hub's end passed a stall");
@@ -44,7 +44,7 @@ fn a_hub_dropped_without_its_end_fails_its_test() {
     saman::entry(|b| {
         let root = Root::new(b);
         let mut hub = Hub::start(b, &root, 1);
-        hub.wait_ready(b, &root.socket());
+        hub.wait_ready(b, &root.socket(b));
         let pid = hub.pid();
         let dropped = catch_unwind(AssertUnwindSafe(|| drop(hub)));
         assert!(dropped.is_err(), "a hub not ended passed");

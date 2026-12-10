@@ -30,8 +30,8 @@ pub struct Nevers {
 impl Nevers {
     /// The hub's watches, from now until the hub stops: owners of TREE (the tasks, and the thread that reads the kernel's
     /// announcements), ended by its stop.  Call it inside a tokio runtime.
-    pub fn start(&self, tree: &saman::tree::Tree) {
-        let changes = address_changes(tree);
+    pub fn start(&self, b: &saman::Blocking, tree: &saman::tree::Tree) {
+        let changes = address_changes(b, tree);
         eykt::clock::spawn_in(
             tree,
             "browser:host-addrs",
@@ -116,7 +116,7 @@ fn address_changes(_tree: &saman::tree::Tree) -> Changes {
 /// owns the read, and is an owner of TREE: it waits (`poll`) on the socket and on an eventfd the stop writes, so the
 /// stop ends it at once, and joins it. None when the socket or the eventfd cannot be made.
 #[cfg(target_os = "linux")]
-fn address_changes(tree: &saman::tree::Tree) -> Changes {
+fn address_changes(_b2: &saman::Blocking, tree: &saman::tree::Tree) -> Changes {
     use rustix::net::{AddressFamily, RecvFlags, SocketType, bind, netlink, recv, socket};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let fd = socket(
@@ -180,11 +180,11 @@ fn address_changes(tree: &saman::tree::Tree) -> Changes {
     .ok()?;
     tree.blocking(
         saman::tree::Spec::new("browser:host-addrs-thread", saman::tree::Kind::Thread),
-        move || {
+        move |b| {
             let one = 1u64.to_ne_bytes();
             // SAFETY: write(2) of eight live bytes to the eventfd, which `wake` keeps open (the thread's copy too).
             unsafe { libc::write(wake.as_raw_fd(), one.as_ptr().cast(), one.len()) };
-            annall::done(thread.join(), "host-addrs");
+            annall::done(saman::join(b, thread), "host-addrs");
         },
     );
     Some(rx)
@@ -340,11 +340,17 @@ async fn read_machine_ports() -> Result<Vec<u16>, String> {
     let all: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("podman machine inspect: {e}"))?;
     let m = all.get(0).unwrap_or(&all);
-    let config = m["ConfigDir"]["Path"]
+    let file = m["ConfigDir"]["Path"]
         .as_str()
         .zip(m["Name"].as_str())
-        .and_then(|(d, n)| std::fs::read(std::path::Path::new(d).join(format!("{n}.json"))).ok())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        .map(|(d, n)| std::path::Path::new(d).join(format!("{n}.json")));
+    let config = match file {
+        Some(file) => eitri::fs::read_async(file)
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()),
+        None => None,
+    };
     machine_ports(m, config.as_ref())
 }
 
@@ -466,26 +472,29 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_address_thread_ends_at_the_stop_not_at_a_poll_period() {
-        use saman::tree::{Mode, Tree};
-        saman::block_on_current(async {
-            for round in 0..5 {
-                let tree = Tree::new("test-nevers", Mode::InOrder);
-                let changes = address_changes(&tree);
-                assert!(changes.is_some(), "no route socket in this environment");
-                // the thread is blocked in its wait by now
-                stund::real::sleep(Duration::from_millis(20)).await;
-                let began = stund::real::instant();
-                let ends = tree.stop(&saman::Cancel::new()).await;
-                let took = began.elapsed();
-                assert!(
-                    ends.iter().all(|(_, e)| e.is_clean()),
-                    "round {round}: {ends:?}"
-                );
-                assert!(
-                    took < Duration::from_millis(100),
-                    "round {round}: the stop took {took:?}"
-                );
-            }
-        });
+        saman::entry(|b| {
+            use saman::tree::{Mode, Tree};
+            saman::block_on_current(async {
+                for round in 0..5 {
+                    let tree = Tree::new("test-nevers", Mode::InOrder);
+                    let changes = address_changes(b, &tree);
+                    assert!(changes.is_some(), "no route socket in this environment");
+                    // the thread is blocked in its wait by now
+                    stund::real::sleep(Duration::from_millis(20)).await;
+                    let began = stund::real::instant();
+                    let ends = tree.stop(&saman::Cancel::new()).await;
+                    let took = began.elapsed();
+                    assert!(
+                        ends.iter().all(|(_, e)| e.is_clean()),
+                        "round {round}: {ends:?}"
+                    );
+                    assert!(
+                        took < Duration::from_millis(100),
+                        "round {round}: the stop took {took:?}"
+                    );
+                }
+            });
+        })
+        .unwrap();
     }
 }

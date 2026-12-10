@@ -254,11 +254,24 @@ impl Installs {
         let Install::Installed { sha, assets } = &row else {
             return None;
         };
-        if let Some(file) = files(assets).into_iter().find_map(|(p, size)| {
-            let there = std::fs::metadata(&p)
-                .is_ok_and(|m| m.is_file() && size.is_none_or(|s| s == m.len()));
-            (!there).then(|| p.display().to_string())
-        }) {
+        let described = files(assets);
+        let gone = saman::blocking::FS
+            .run("muninn-install-files", move |b| {
+                described.into_iter().find_map(|(p, size)| {
+                    let there = eitri::fs::metadata(b, &p)
+                        .is_ok_and(|m| m.is_file() && size.is_none_or(|s| s == m.len()));
+                    (!there).then(|| p.display().to_string())
+                })
+            })
+            .await;
+        let gone = match gone {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::warn!("search: {model}: its files were not checked: {e}");
+                return None;
+            }
+        };
+        if let Some(file) = gone {
             tracing::warn!("search: {model}: {file} is gone");
             annall::done(
                 self.apply(model, Event::FileGone { file }).await,
@@ -314,22 +327,24 @@ pub fn place(
     let corrupt = || ImportError::Corrupt {
         file: file.name.to_string(),
     };
-    let sum = |p: &Path| hrafn_embed::cache::sha256_file(p).map_err(io);
-    if std::fs::metadata(&source).map_err(io)?.len() != file.bytes || sum(&source)? != file.sha256 {
+    let sum = |p: &Path| hrafn_embed::cache::sha256_file(b, p).map_err(io);
+    if eitri::fs::metadata(b, &source).map_err(io)?.len() != file.bytes
+        || sum(&source)? != file.sha256
+    {
         return Err(corrupt());
     }
     let dest = dir.join(file.name);
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
+        eitri::fs::create_dir_all(b, parent).map_err(io)?;
     }
     let part = dir.join(format!("{}.import", file.name));
     if part.exists() {
-        std::fs::remove_file(&part).map_err(io)?;
+        eitri::fs::remove_file(b, &part).map_err(io)?;
     }
-    if std::fs::hard_link(&source, &part).is_err() {
-        std::fs::copy(&source, &part).map_err(io)?;
+    if eitri::fs::hard_link(b, &source, &part).is_err() {
+        eitri::fs::copy(b, &source, &part).map_err(io)?;
         if sum(&part)? != file.sha256 {
-            annall::done(std::fs::remove_file(&part), "std::fs::remove_file");
+            annall::done(eitri::fs::remove_file(b, &part), "std::fs::remove_file");
             return Err(corrupt());
         }
     }
@@ -486,7 +501,7 @@ mod tests {
             };
             let ready = i.ready("m", files).await.unwrap();
             assert_eq!((ready.sha.as_str(), ready.assets.len()), ("s", 1));
-            std::fs::remove_file(&file).unwrap();
+            eitri::fs::remove_file_async(&file).await.unwrap();
             assert_eq!(i.ready("m", files).await, None);
             assert_eq!(
                 i.row("m").await,

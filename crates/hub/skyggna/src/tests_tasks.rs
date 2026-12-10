@@ -153,7 +153,7 @@ fn the_steps_run_in_order_and_the_first_failure_stops_the_rest() {
 fn a_pre_launch_task_comes_from_the_roots_tasks_json() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir(d.path().join(".vscode")).unwrap();
+        eitri::fs::create_dir(b, d.path().join(".vscode")).unwrap();
         eitri::fs::write(
             b,
             d.path().join(".vscode/tasks.json"),
@@ -161,7 +161,7 @@ fn a_pre_launch_task_comes_from_the_roots_tasks_json() {
                         "args": ["-c", "echo built > out"], "options": {"cwd": "${workspaceFolder}/sub"}}]}"#,
         )
         .unwrap();
-        std::fs::create_dir(d.path().join("sub")).unwrap();
+        eitri::fs::create_dir(b, d.path().join("sub")).unwrap();
         let steps = tasks::before_launch(
             b,
             d.path(),
@@ -198,7 +198,7 @@ fn a_pre_launch_task_comes_from_the_roots_tasks_json() {
 fn a_post_debug_task_comes_from_the_same_file() {
     saman::entry(|b| {
     let d = tempfile::tempdir().unwrap();
-    std::fs::create_dir(d.path().join(".vscode")).unwrap();
+    eitri::fs::create_dir(b, d.path().join(".vscode")).unwrap();
     eitri::fs::write(b,
         d.path().join(".vscode/tasks.json"),
         r#"{"tasks": [{"label": "clean", "type": "process", "command": "rm", "args": ["-f", "out"]}]}"#,

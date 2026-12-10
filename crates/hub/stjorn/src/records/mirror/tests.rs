@@ -751,7 +751,7 @@ fn a_deleted_mirror_is_rendered_again() {
         let f = fixed().await;
         let p = adopted(&f, REL, SMALL).await;
         let before = text(&p).await;
-        std::fs::remove_file(&p).unwrap();
+        eitri::fs::remove_file_async(&p).await.unwrap();
         let s = file_seen(f.mirrors.lane(), &f.db, &p, Author::Unattributed)
             .await
             .unwrap();

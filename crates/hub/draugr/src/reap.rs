@@ -324,7 +324,7 @@ fn only_zombies(b: &saman::Blocking, pgid: i32) -> bool {
     if !leader_is_zombie {
         return false;
     }
-    let Ok(dir) = std::fs::read_dir("/proc") else {
+    let Ok(dir) = eitri::fs::read_dir(b, "/proc") else {
         return false;
     };
     for entry in dir.flatten() {

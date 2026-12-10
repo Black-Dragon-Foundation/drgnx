@@ -135,7 +135,7 @@ pub fn scan(b2: &saman::Blocking, slice: &std::path::Path) -> Vec<Proc> {
         ) {
             out.extend(t.lines().filter_map(|l| l.trim().parse::<u32>().ok()));
         }
-        if let Ok(rd) = std::fs::read_dir(dir) {
+        if let Ok(rd) = eitri::fs::read_dir(b, dir) {
             for e in rd.flatten() {
                 if e.file_type().is_ok_and(|t| t.is_dir()) {
                     pids(b, &e.path(), out);
@@ -188,9 +188,9 @@ pub fn watch(slice: std::path::PathBuf, pattern: Option<&str>) -> Option<Watch> 
 #[cfg(target_os = "linux")]
 impl Watch {
     /// Stops the sampling: the peaks it saw.
-    pub fn end(self) -> Vec<Peak> {
+    pub fn end(self, b: &saman::Blocking) -> Vec<Peak> {
         self.stop.cancel();
-        self.thread.join().unwrap_or_default()
+        saman::join(b, self.thread).unwrap_or_default()
     }
 }
 
@@ -215,7 +215,7 @@ pub fn read_proc(b2: &saman::Blocking, pid: u32) -> Option<Proc> {
     .ok()?
     .trim()
     .to_string();
-    let argv = std::fs::read(format!("/proc/{pid}/cmdline"))
+    let argv = eitri::fs::read(b2, format!("/proc/{pid}/cmdline"))
         .ok()?
         .split(|b| *b == 0)
         .filter(|a| !a.is_empty())

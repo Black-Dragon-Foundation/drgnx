@@ -44,10 +44,13 @@ fn serve(b: &saman::Blocking) -> villa::Result<glugg::run::Exit> {
         _ => tracing::Level::INFO,
     };
     // the hub keeps a worker's stderr in a log of its own: the events go there, not to the state log
-    let _log = annall::init(annall::LogConfig {
-        level,
-        sink: annall::Sink::Stderr,
-    })?;
+    let _log = annall::init(
+        b,
+        annall::LogConfig {
+            level,
+            sink: annall::Sink::Stderr,
+        },
+    )?;
     ghostty_vt_sys::ghostty_vt_check()?;
 
     let mut args = std::env::args().skip(1);
@@ -88,7 +91,7 @@ fn serve(b: &saman::Blocking) -> villa::Result<glugg::run::Exit> {
     let (program, rest) = command
         .split_first()
         .ok_or_else(|| villa::Error::invalid("There is no program after --."))?;
-    let listener = glugg::run::listen(std::path::Path::new(&socket))
+    let listener = glugg::run::listen(b, std::path::Path::new(&socket))
         .map_err(|e| villa::Error::from(e).with_detail(socket.clone()))?;
     let env: Vec<(String, String)> = std::env::vars().collect();
     let size = pty::winsize(opts.cols, opts.rows, opts.cell_px);
@@ -98,6 +101,6 @@ fn serve(b: &saman::Blocking) -> villa::Result<glugg::run::Exit> {
     opts.img_dir = Some(std::path::Path::new(&socket).with_extension("img"));
     let worker = worker::Worker::new(b, &opts)?;
     let exit = glugg::run::run(b, worker, pty, None, Some(listener)).map_err(villa::Error::from);
-    glugg::removed(std::fs::remove_file(&socket), "the worker's socket");
+    glugg::removed(eitri::fs::remove_file(b, &socket), "the worker's socket");
     exit
 }

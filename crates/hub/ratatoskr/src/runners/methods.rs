@@ -232,8 +232,10 @@ mod on {
                 return Ok(r.clone());
             }
             let queue = crate::exec::queue(f)?;
-            let runtime_dir =
-                link_dir(std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from))?;
+            let runtime_dir = link_dir(
+                b,
+                std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from),
+            )?;
             let boot_id = hub_boot_id(b);
             let settings = f.settings.clone();
             let pins = f.settings.clone();
@@ -282,12 +284,16 @@ mod on {
     /// socket's 108 bytes with the runner's name and ssh's own suffix (~65 bytes) after them. A longer one (or none)
     /// gives a private folder under the temporary one, as the hub's own socket does; under `/tmp` when the temporary
     /// one is long too (macOS's `/var/folders/…/T/`).
-    pub(super) fn link_dir(run: Option<PathBuf>) -> Result<PathBuf, Error> {
-        link_dir_in(run, &std::env::temp_dir())
+    pub(super) fn link_dir(b: &saman::Blocking, run: Option<PathBuf>) -> Result<PathBuf, Error> {
+        link_dir_in(b, run, &std::env::temp_dir())
     }
 
     /// [`link_dir`] with TMP as the temporary folder.
-    pub(super) fn link_dir_in(run: Option<PathBuf>, tmp: &Path) -> Result<PathBuf, Error> {
+    pub(super) fn link_dir_in(
+        b: &saman::Blocking,
+        run: Option<PathBuf>,
+        tmp: &Path,
+    ) -> Result<PathBuf, Error> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         if let Some(r) = run.filter(|r| r.as_os_str().len() <= 24) {
             return Ok(r);
@@ -307,7 +313,7 @@ mod on {
             .recursive(true)
             .create(&dir)
             .map_err(fail)?;
-        let m = std::fs::symlink_metadata(&dir).map_err(fail)?;
+        let m = eitri::fs::symlink_metadata(b, &dir).map_err(fail)?;
         if !m.is_dir() || m.uid() != rustix::process::getuid().as_raw() || m.mode() & 0o077 != 0 {
             return Err(error(
                 ErrorCode::Internal,
@@ -356,22 +362,28 @@ mod link_dir_tests {
     // [D] pure
     #[test]
     fn a_long_runtime_folder_gets_a_short_private_one_and_a_short_one_stays() {
-        assert_eq!(
-            link_dir(Some("/run/user/1000".into())).unwrap(),
-            PathBuf::from("/run/user/1000")
-        );
-        let long = PathBuf::from("/tmp/a-runtime-folder-far-too-long-for-ssh-sockets");
-        let d = link_dir(Some(long.clone())).unwrap();
-        assert_ne!(d, long);
-        assert!(d.as_os_str().len() <= 24, "{d:?}");
+        saman::entry(|b| {
+            assert_eq!(
+                link_dir(b, Some("/run/user/1000".into())).unwrap(),
+                PathBuf::from("/run/user/1000")
+            );
+            let long = PathBuf::from("/tmp/a-runtime-folder-far-too-long-for-ssh-sockets");
+            let d = link_dir(b, Some(long.clone())).unwrap();
+            assert_ne!(d, long);
+            assert!(d.as_os_str().len() <= 24, "{d:?}");
+        })
+        .unwrap();
     }
 
     // [D] pure: a long temporary folder (macOS's /var/folders/…/T/) is passed over for /tmp
     #[test]
     fn a_long_temporary_folder_gives_one_under_tmp() {
-        let long = std::path::Path::new("/var/folders/5n/5t77mfb93jd7q8v9s6f0dn0m0000gn/T");
-        let d = link_dir_in(None, long).unwrap();
-        assert!(d.starts_with("/tmp") && d.as_os_str().len() <= 24, "{d:?}");
+        saman::entry(|b| {
+            let long = std::path::Path::new("/var/folders/5n/5t77mfb93jd7q8v9s6f0dn0m0000gn/T");
+            let d = link_dir_in(b, None, long).unwrap();
+            assert!(d.starts_with("/tmp") && d.as_os_str().len() <= 24, "{d:?}");
+        })
+        .unwrap();
     }
 }
 

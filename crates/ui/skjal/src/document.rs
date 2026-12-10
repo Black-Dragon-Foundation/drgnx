@@ -105,8 +105,8 @@ pub struct JournalSync(Arc<Journal>);
 
 impl JournalSync {
     /// Waits until every event queued so far is on disk.
-    pub fn sync(&self) -> villa::Result<()> {
-        self.0.sync()
+    pub fn sync(&self, b: &saman::Blocking) -> villa::Result<()> {
+        self.0.sync(b)
     }
 }
 
@@ -155,7 +155,7 @@ impl SaveJob {
         if let Some(j) = &self.journal {
             let hash = skra::content_hash(&self.bytes);
             j.saving(self.doc, self.upto, hash, self.seqs.clone())?
-                .sync()?;
+                .sync(b)?;
         }
         eitri::replace_file(b, &self.path, &self.bytes).map_err(|e| {
             villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
@@ -380,9 +380,9 @@ impl Document {
     }
 
     /// Waits until the journal is on disk (a save, a close). The editing path never calls it.
-    pub fn sync_journal(&self) -> villa::Result<()> {
+    pub fn sync_journal(&self, b: &saman::Blocking) -> villa::Result<()> {
         match &self.journal {
-            Some(j) => j.sync(),
+            Some(j) => j.sync(b),
             None => Ok(()),
         }
     }

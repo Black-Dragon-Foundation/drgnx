@@ -48,10 +48,10 @@ fn plain(rel: &Path) -> bool {
 /// The files of stream `s`'s text written under `dir`, which is made again from nothing.
 fn materialise(b: &saman::Blocking, st: &mut Store, s: StreamId, dir: &Path) -> villa::Result<()> {
     if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) {
-        std::fs::create_dir_all(parent)?;
+        eitri::fs::create_dir_all(b, parent)?;
         remove_tree(b, parent, name)?;
     }
-    std::fs::create_dir_all(dir)?;
+    eitri::fs::create_dir_all(b, dir)?;
     for path in st.paths(b, s)?.into_keys() {
         if !plain(&path) {
             continue;
@@ -61,7 +61,7 @@ fn materialise(b: &saman::Blocking, st: &mut Store, s: StreamId, dir: &Path) -> 
         };
         let abs = dir.join(&path);
         if let Some(p) = abs.parent() {
-            std::fs::create_dir_all(p)?;
+            eitri::fs::create_dir_all(b, p)?;
         }
         eitri::fs::write(b, &abs, bytes)?;
     }
@@ -118,7 +118,7 @@ pub(super) fn check_inner(
             match &current {
                 Some(bytes) => {
                     if let Some(p) = abs.parent() {
-                        std::fs::create_dir_all(p)?;
+                        eitri::fs::create_dir_all(b2, p)?;
                     }
                     eitri::fs::write(b2, &abs, bytes)?;
                 }

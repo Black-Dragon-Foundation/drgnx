@@ -232,7 +232,7 @@ fn jail(b: &saman::Blocking, c: &Kid) -> ! {
         deny_noatime();
     }
     if let Some(outer) = &c.outer {
-        let got = trace::offer(outer, trace::Scope::Tree, "outer");
+        let got = trace::offer(b, outer, trace::Scope::Tree, "outer");
         assert_eq!(got, trace::Offered::Traced, "the outer listener");
     }
     let err = draugr::exec(&draugr::Spec {
@@ -291,14 +291,14 @@ pub struct Sup {
 }
 
 impl Sup {
-    pub fn new() -> Sup {
+    pub fn new(b: &saman::Blocking) -> Sup {
         let dir = tempfile::Builder::new()
             .prefix("glp-trace-")
             .tempdir_in("/tmp")
             .unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let sock = root.join("trace.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = eitri::socket::listen_unix(b, &sock).unwrap();
         Sup {
             dir,
             root,
@@ -309,7 +309,7 @@ impl Sup {
 
     pub fn file(&self, b: &saman::Blocking, rel: &str, text: &str) -> PathBuf {
         let p = self.root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
         eitri::replace_file(b, &p, text.as_bytes()).unwrap();
         p
     }

@@ -55,7 +55,7 @@ pub fn write(
     version: Option<&str>,
     end: &UpdateEnd,
 ) -> villa::Result<()> {
-    std::fs::create_dir_all(data)
+    eitri::fs::create_dir_all(b, data)
         .map_err(|e| villa::Error::io(format!("{}: {e}", data.display())))?;
     let file = path(data);
     eitri::fs::write_atomic(b, &file, &text(version, end))

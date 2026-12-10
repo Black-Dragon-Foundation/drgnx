@@ -98,7 +98,7 @@ async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
     let (l2, bytes) = (l.clone(), text.as_bytes().to_vec());
     let (chunks, symbols) =
-        crate::on_class(move |b| hrafn::index::built(b, crate::set(), &l2, &bytes)).await;
+        crate::on_class(move |b| hrafn::index::built(b, crate::set(b), &l2, &bytes)).await;
     let row = FileRow {
         path: path.into(),
         blob: Some(l.blob),
@@ -355,19 +355,19 @@ fn a_text_outlines_as_the_indexed_file() {
     saman::block_on_current(async {
         let (_d, s, _t) = store().await;
         let indexed = outline(&s, View::Base, "src/a.rs").await.unwrap();
-        let (lang, entries) = crate::on_class(|b| outline_text(b, crate::set(), "src/a.rs", RS))
+        let (lang, entries) = crate::on_class(|b| outline_text(b, crate::set(b), "src/a.rs", RS))
             .await
             .expect("rust has definitions");
         assert_eq!((lang.as_str(), &entries), ("rust", &indexed.entries));
         let edited = format!("{RS}\nfn later() {{}}\n");
         let (_, more) =
-            crate::on_class(move |b| outline_text(b, crate::set(), "src/a.rs", &edited))
+            crate::on_class(move |b| outline_text(b, crate::set(b), "src/a.rs", &edited))
                 .await
                 .unwrap();
         assert_eq!(more.len(), entries.len() + 1);
         assert_eq!((more[5].name.as_str(), more[5].depth), ("later", 0));
         assert!(
-            crate::on_class(|b| outline_text(b, crate::set(), "notes.txt", "just words\n"))
+            crate::on_class(|b| outline_text(b, crate::set(b), "notes.txt", "just words\n"))
                 .await
                 .is_none()
         );
@@ -478,7 +478,7 @@ fn a_markdown_files_outline_is_its_headings() {
         );
         assert_eq!(o.entries[1].sig, "## Task 1: one");
         // an editor's buffer outlines the same
-        let (_, text) = crate::on_class(|b| outline_text(b, crate::set(), "docs/plan.md", MD))
+        let (_, text) = crate::on_class(|b| outline_text(b, crate::set(b), "docs/plan.md", MD))
             .await
             .expect("markdown has headings");
         assert_eq!(text, o.entries);
@@ -530,7 +530,7 @@ fn a_setext_heading_counts_too() {
     saman::entry(|b| {
         let text = "Title\n=====\n\nPara.\n\nPart\n----\n\ntext\n\n---\n\nafter the rule\n";
         let (lang, entries) =
-            outline_text(b, crate::set(), "notes.md", text).expect("markdown has headings");
+            outline_text(b, crate::set(b), "notes.md", text).expect("markdown has headings");
         assert_eq!(lang.as_str(), "markdown");
         assert_eq!(
             shape(&entries),
@@ -549,65 +549,71 @@ mod listed {
     use hrafn::{Config, GitCli, list};
     use std::path::Path;
 
-    fn git(dir: &Path, args: &[&str]) {
-        crate::gitfx::git(dir, args);
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+        crate::gitfx::git(b, dir, args);
     }
 
     /// What the file list leaves out (a secret-looking name, the configuration's excludes) has no definitions and no
     /// outline: the tools answer from the index alone.
     #[test]
     fn excluded_files_never_answer() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-            git(dir.path(), &["init", "-q"]);
-            std::fs::create_dir(dir.path().join("src")).unwrap();
-            for (p, c) in [
-                ("src/x.rs", "fn shown_fn() {}\n"),
-                ("src/secret_key.rs", "fn hidden_fn() {}\n"),
-                ("src/skip.rs", "fn skipped_fn() {}\n"),
-            ] {
-                eitri::replace_file_async(&dir.path().join(p), c.as_bytes())
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir =
+                    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+                git(b2, dir.path(), &["init", "-q"]);
+                eitri::fs::create_dir_async(dir.path().join("src"))
                     .await
                     .unwrap();
-            }
-            git(dir.path(), &["add", "-A"]);
-            git(dir.path(), &["commit", "-q", "-m", "one"]);
-            let config = Config {
-                user: hrafn::rules::RuleSet {
-                    ignore: vec!["src/skip.rs".into()],
-                    ..Default::default()
-                },
-                ..Config::default()
-            };
-            let root = dir.path().to_path_buf();
-            let l = crate::on_class(move |b| list(b, &root, &GitCli, &config, &|_: &str| true))
-                .await
-                .unwrap();
-            let s = crate::open_store_on(&dir.path().join("code.db"))
-                .await
-                .unwrap();
-            let root = dir.path().to_path_buf();
-            let read = hrafn::read_with(move |_, p| std::fs::read(root.join(p)));
-            refresh(&s, &l, &read, &[]).await.unwrap();
-            assert_eq!(
-                names(&s, View::Base, &f("shown_fn", Match::Exact))
+                for (p, c) in [
+                    ("src/x.rs", "fn shown_fn() {}\n"),
+                    ("src/secret_key.rs", "fn hidden_fn() {}\n"),
+                    ("src/skip.rs", "fn skipped_fn() {}\n"),
+                ] {
+                    eitri::replace_file_async(&dir.path().join(p), c.as_bytes())
+                        .await
+                        .unwrap();
+                }
+                git(b2, dir.path(), &["add", "-A"]);
+                git(b2, dir.path(), &["commit", "-q", "-m", "one"]);
+                let config = Config {
+                    user: hrafn::rules::RuleSet {
+                        ignore: vec!["src/skip.rs".into()],
+                        ..Default::default()
+                    },
+                    ..Config::default()
+                };
+                let root = dir.path().to_path_buf();
+                let l = crate::on_class(move |b| list(b, &root, &GitCli, &config, &|_, _| true))
                     .await
-                    .1
-                    .len(),
-                1
-            );
-            for n in ["hidden_fn", "skipped_fn"] {
-                assert!(
-                    names(&s, View::Base, &f(n, Match::Auto)).await.1.is_empty(),
-                    "{n}"
+                    .unwrap();
+                let s = crate::open_store_on(&dir.path().join("code.db"))
+                    .await
+                    .unwrap();
+                let root = dir.path().to_path_buf();
+                let read = hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p)));
+                refresh(&s, &l, &read, &[]).await.unwrap();
+                assert_eq!(
+                    names(&s, View::Base, &f("shown_fn", Match::Exact))
+                        .await
+                        .1
+                        .len(),
+                    1
                 );
-            }
-            for p in ["src/secret_key.rs", "src/skip.rs"] {
-                assert!(matches!(
-                    outline(&s, View::Base, p).await,
-                    Err(SymbolsError::NotIndexed)
-                ));
-            }
+                for n in ["hidden_fn", "skipped_fn"] {
+                    assert!(
+                        names(&s, View::Base, &f(n, Match::Auto)).await.1.is_empty(),
+                        "{n}"
+                    );
+                }
+                for p in ["src/secret_key.rs", "src/skip.rs"] {
+                    assert!(matches!(
+                        outline(&s, View::Base, p).await,
+                        Err(SymbolsError::NotIndexed)
+                    ));
+                }
+            })
         })
+        .unwrap();
     }
 }

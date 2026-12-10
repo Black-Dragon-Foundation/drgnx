@@ -1099,7 +1099,7 @@ impl Queue {
         let r = JobRef {
             job: id.clone(),
             attempt,
-            nonce: nonce(),
+            nonce: nonce(b),
         };
         st.attempts.step(
             now,

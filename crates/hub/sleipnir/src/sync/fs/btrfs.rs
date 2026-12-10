@@ -11,7 +11,7 @@ use super::{Ctx, Mount};
 /// The allocation of the btrfs whose device is DEV (a name under `/sys/class/block`), read under SYS_BTRFS
 /// (`/sys/fs/btrfs`). None when no btrfs there lists the device. A file the kernel lacks reads as unknown.
 pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Btrfs> {
-    let fs = std::fs::read_dir(sys_btrfs)
+    let fs = eitri::fs::read_dir(b, sys_btrfs)
         .ok()?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
@@ -24,7 +24,7 @@ pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Bt
             .ok()
     };
     // the devices' sizes (512-byte sectors) less what every class holds on disk
-    let devices: u64 = std::fs::read_dir(fs.join("devices"))
+    let devices: u64 = eitri::fs::read_dir(b, fs.join("devices"))
         .ok()?
         .filter_map(|e| e.ok())
         .filter_map(|e| num(e.path().join("size")))
@@ -52,7 +52,7 @@ pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Bt
 /// Adds btrfs's readings and findings to R. The notice's reclaim stillness is the hub's to measure (it sees the
 /// counters over time), so the adapter's notes are the state of the moment: unallocated space only.
 pub fn read(b2: &saman::Blocking, m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
-    let Some(dev) = super::block_name(&m.source).or_else(|| {
+    let Some(dev) = super::block_name(b2, &m.source).or_else(|| {
         Path::new(&m.source)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

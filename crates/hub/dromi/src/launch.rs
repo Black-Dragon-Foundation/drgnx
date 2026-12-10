@@ -176,7 +176,7 @@ pub fn chat_launch(
     sid: &str,
     project: &Path,
 ) -> Result<(LaunchPlan, SessionShape), Refusal> {
-    let dir = sandbox::true_name(project)
+    let dir = sandbox::true_name(b, project)
         .filter(|p| p.is_dir())
         .ok_or_else(|| setup(project, "the chat's project is not a folder"))?;
     let scratch = scratch_dir(b, env, sid)?;
@@ -272,15 +272,15 @@ pub fn launch_on(
     let target = sb
         .target()
         .ok_or_else(|| refusal("no sandbox backend here"))?;
-    let new_dir = paths::session_dir(env, &paths::socket_path(env), &shape.sid)
+    let new_dir = paths::session_dir(env, &paths::socket_path(b, env), &shape.sid)
         .ok()
-        .filter(|d| std::fs::symlink_metadata(d).is_err());
+        .filter(|d| eitri::fs::symlink_metadata(b, d).is_err());
     let launched = launch_in(b, env, sb, target, plan, shape);
     if launched.is_err()
         && let Some(d) = new_dir
     {
         // empty, as it was just made; one that something filled since is left
-        annall::done(std::fs::remove_dir(d), "std::fs::remove_dir");
+        annall::done(eitri::fs::remove_dir(b, d), "std::fs::remove_dir");
     }
     launched
 }
@@ -293,7 +293,7 @@ fn launch_in(
     plan: &LaunchPlan,
     shape: &SessionShape,
 ) -> Result<Launch, Refusal> {
-    let ctx = sandbox::context(env);
+    let ctx = sandbox::context(b, env);
     let scratch = scratch_dir(b, env, &shape.sid)?;
     let on = sandbox::On {
         b,
@@ -301,7 +301,7 @@ fn launch_in(
         target,
     };
     let built = sandbox::session_spec(b, on, env, &ctx, plan, shape, &scratch)?;
-    let valid = gleipnir::validate(built.spec, &ctx, target)?;
+    let valid = gleipnir::validate(b, built.spec, &ctx, target)?;
     // the program by the path the spec showed it at; its arguments as the plan has them
     let command = std::iter::once(built.program.as_os_str())
         .chain(plan.argv.iter().skip(1).map(|a| a.as_os_str()))

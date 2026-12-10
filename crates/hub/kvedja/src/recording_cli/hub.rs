@@ -131,7 +131,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         return fail("start", format!("{} already exists", run.display()));
     }
     let root = root.clone().unwrap_or_else(|| default_root(env, name));
-    let held = std::fs::read_dir(&root).is_ok_and(|mut d| d.next().is_some());
+    let held = eitri::fs::read_dir(b, &root).is_ok_and(|mut d| d.next().is_some());
     if held {
         return fail(
             "start",
@@ -142,7 +142,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
         Ok(e) => e,
         Err(e) => return fail("start", e),
     };
-    if let Err(e) = std::fs::create_dir_all(&run)
+    if let Err(e) = eitri::fs::create_dir_all(b, &run)
         .map_err(|e| e.to_string())
         .and_then(|()| {
             eitri::fs::write(b, run.join("root.txt"), format!("{}\n", root.display()))
@@ -192,7 +192,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
     if let Err(e) = eitri::fs::write(b, run.join("hub.pid"), format!("{}\n", child.id())) {
         return fail("start", e);
     }
-    let socket = runstav::paths::socket_path(&hub_env);
+    let socket = runstav::paths::socket_path(b, &hub_env);
     for _ in 0..START_TRIES {
         if client::ping(b, &socket, Duration::from_millis(500)).is_some() {
             annall::out_line(&format!(
@@ -212,7 +212,7 @@ pub(super) fn start(b: &saman::Blocking, env: &Env, cmd: &RecordingCommand) -> i
 
 /// `recording stop NAME`: the exit code.
 pub(super) fn stop(b: &saman::Blocking, env: &Env, name: &str) -> i32 {
-    let Some(run) = super::find_run(name, env) else {
+    let Some(run) = super::find_run(b, name, env) else {
         return fail("stop", format!("no recording named {name}"));
     };
     let root = match super::run_root(b, &run) {
@@ -223,7 +223,7 @@ pub(super) fn stop(b: &saman::Blocking, env: &Env, name: &str) -> i32 {
         Ok(e) => e,
         Err(e) => return fail("stop", e),
     };
-    let socket = runstav::paths::socket_path(&hub_env);
+    let socket = runstav::paths::socket_path(b, &hub_env);
     // a hub that is not answering now was killed (or never ran): the run is what its streams hold
     let answered = client::ping(b, &socket, Duration::from_secs(2)).is_some();
     let spend = answered

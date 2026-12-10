@@ -204,18 +204,22 @@ pub fn hub_tool_name(name: Option<&str>) -> bool {
     name.is_some_and(|n| n.starts_with("mcp__drgnx__") || n.starts_with("mcp__drgnx-plugins__"))
 }
 
-/// PATH relative to ROOT when inside it (as given, or with ROOT's links resolved), else as it is.
-fn relative(root: Option<&Path>, path: &Path) -> PathBuf {
+/// PATH relative to ROOT when inside it (as given, or with ROOT's links resolved: LINKS, [`root_links`]), else as it is.
+fn relative(root: Option<&Path>, links: Option<&Path>, path: &Path) -> PathBuf {
     let Some(root) = root.filter(|_| path.is_absolute()) else {
         return path.to_path_buf();
     };
     if let Ok(r) = path.strip_prefix(root) {
         return r.to_path_buf();
     }
-    std::fs::canonicalize(root)
-        .ok()
+    links
         .and_then(|c| path.strip_prefix(c).ok().map(Path::to_path_buf))
         .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// ROOT with every link in it resolved (none: it cannot be, and a path is then relative to ROOT as given only).
+pub async fn root_links(root: Option<&Path>) -> Option<PathBuf> {
+    eitri::fs::canonicalize_async(root?).await.ok()
 }
 
 /// The most of a tool's input a hook gets; a larger one is replaced by `{"truncated": true}` (the host refuses an
@@ -233,9 +237,18 @@ fn cell_word(cell: Option<Cell>) -> Value {
 
 /// The `before-tool` input of CALL at SITE under CELL (design addendum §4.2): `run` adds `v`, `point`, `session`,
 /// `step` and `previous`.
-pub fn hook_input(site: &Site, call: &ToolCallInfo, cell: Option<Cell>) -> HookInput {
+pub fn hook_input(
+    site: &Site,
+    call: &ToolCallInfo,
+    cell: Option<Cell>,
+    links: Option<&Path>,
+) -> HookInput {
     let root = site.root.as_deref();
-    let paths: Vec<PathBuf> = call.paths.iter().map(|p| relative(root, p)).collect();
+    let paths: Vec<PathBuf> = call
+        .paths
+        .iter()
+        .map(|p| relative(root, links, p))
+        .collect();
     let input = if call.input.to_string().len() > MAX_TOOL_INPUT {
         json!({"truncated": true})
     } else {
@@ -260,13 +273,13 @@ pub fn hook_input(site: &Site, call: &ToolCallInfo, cell: Option<Cell>) -> HookI
 }
 
 /// Re-reads a `before-tool` input's `paths` and `command` from its `tool.input` once a change is written in.
-fn refresh_tool(root: Option<PathBuf>) -> impl Fn(&mut HookInput) + Sync {
+fn refresh_tool(root: Option<PathBuf>, links: Option<PathBuf>) -> impl Fn(&mut HookInput) + Sync {
     move |input: &mut HookInput| {
         let i = &input.detail["tool"]["input"];
         let command = i.get("command").and_then(Value::as_str).map(str::to_owned);
         let paths: Vec<PathBuf> = input_paths(i)
             .iter()
-            .map(|p| relative(root.as_deref(), p))
+            .map(|p| relative(root.as_deref(), links.as_deref(), p))
             .collect();
         input.command = command;
         input.paths = paths;
@@ -281,14 +294,19 @@ pub struct Prepared {
 
 /// The fast path: the rules and enabled plugins of SITE's project, when at least one looks at CALL; `None` when
 /// nothing subscribes (the point is then what it was before hooks: no `dry`, no row).
-pub fn prepare(plugins: &Plugins, site: &Site, call: &ToolCallInfo) -> Option<Prepared> {
+pub fn prepare(
+    plugins: &Plugins,
+    site: &Site,
+    call: &ToolCallInfo,
+    links: Option<&Path>,
+) -> Option<Prepared> {
     let project = site.project.as_deref();
     let rules = plugins.rules_for(project);
     let enabled = plugins.enabled_for(project);
     if rules.is_empty() && enabled.is_empty() {
         return None;
     }
-    let input = hook_input(site, call, None);
+    let input = hook_input(site, call, None, links);
     hooks::subscribed(&input, &rules, &enabled).then_some(Prepared {
         rules,
         plugins: enabled,
@@ -388,7 +406,8 @@ pub async fn run(
     prepared: Prepared,
     cell: Option<Cell>,
 ) -> Outcome {
-    let input = hook_input(site, call, cell);
+    let links = root_links(site.root.as_deref()).await;
+    let input = hook_input(site, call, cell, links.as_deref());
     let budget = Duration::from_millis(u64::from(Point::BeforeTool.budget_ms()));
     let accepts = site.at.accepts_change();
     let (loaded, mut failed) = load(front.plugins(), &prepared.plugins).await;
@@ -409,7 +428,7 @@ pub async fn run(
                 let h = hooks::PluginHooks {
                     host,
                     io,
-                    refresh: refresh_tool(site.root.clone()),
+                    refresh: refresh_tool(site.root.clone(), links.clone()),
                 };
                 hooks::run(&input, budget, accepts, &prepared.rules, &loaded, &h).await
             }
@@ -486,7 +505,8 @@ pub async fn before_tool(
     call: &ToolCallInfo,
     cell: Option<Cell>,
 ) -> Outcome {
-    match prepare(front.plugins(), site, call) {
+    let links = root_links(site.root.as_deref()).await;
+    match prepare(front.plugins(), site, call, links.as_deref()) {
         Some(p) => run(front, site, call, p, cell).await,
         None => hooks::combine(cell, site.at.accepts_change(), &[]),
     }
@@ -517,7 +537,8 @@ pub async fn at_hub_server(
         },
     };
     call.step = session.as_ref().and_then(|s| s.current_step());
-    let Some(prepared) = prepare(front.plugins(), &site, &call) else {
+    let links = root_links(site.root.as_deref()).await;
+    let Some(prepared) = prepare(front.plugins(), &site, &call, links.as_deref()) else {
         return Ok(args);
     };
     let out = run(front, &site, &call, prepared, None).await;
@@ -553,7 +574,8 @@ pub async fn hub_tool_at_the_seam(front: &dyn Host, site: &Site, call: &ToolCall
             .into(),
         ..call.clone()
     };
-    if prepare(front.plugins(), &at_server, &server_call).is_none() {
+    let links = root_links(at_server.root.as_deref()).await;
+    if prepare(front.plugins(), &at_server, &server_call, links.as_deref()).is_none() {
         return;
     }
     let mut data = envelope(
