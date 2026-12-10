@@ -1212,8 +1212,9 @@ pub type ForcedEnd = Arc<dyn Fn(&jb::WriterState) + Send + Sync>;
 /// A listener of finished checks.
 type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + Sync>;
 
-/// The reader of a job's use on this machine, by job id: its slice's memory less page cache, in MiB.
-pub type LocalUse = Box<dyn Fn(&str) -> Option<u64> + Send + Sync>;
+/// The reader of a job's use on this machine, by job id: its slice's memory less page cache, in MiB. It reads files:
+/// it takes the reading thread's token.
+pub type LocalUse = Box<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
 
 /// The reader of `jobs.wait-limit` in seconds, as the settings say now ([`Queue::read_wait_limit`]).
 pub type WaitLimit = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -2743,14 +2744,14 @@ impl Queue {
     /// Each job the store holds here counts what its slice uses now (this tick's reading, keyed by the store's jobs
     /// here, replacing the last): a job whose slice can't be read counts its whole reservation, and the queue says so
     /// once for it.
-    fn count_local_use(&self, st: &mut Core) {
+    fn count_local_use(&self, b: &saman::Blocking, st: &mut Core) {
         let read = saman::lock(&self.local_use);
         let Some(read) = read.as_ref() else { return };
         let here = st.local_running(&HashMap::new());
         let mut measured = BTreeMap::new();
         for rj in &here {
             let id = &rj.id.0;
-            let mib = match read(id) {
+            let mib = match read(b, id) {
                 Some(mib) => mib,
                 None => {
                     if st.unread.insert(id.clone()) {

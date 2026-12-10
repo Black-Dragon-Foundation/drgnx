@@ -649,7 +649,7 @@ pub fn slice_used_mib(b: &saman::Blocking, manager: &Path, slice: &str) -> Optio
 #[cfg(target_os = "linux")]
 pub fn local_use(b: &saman::Blocking) -> crate::runners::queue::LocalUse {
     let manager = own_manager(b);
-    Box::new(move |id| slice_used_mib(b, &manager, &crate::exec::unit::job_slice_name(id)))
+    Box::new(move |b, id| slice_used_mib(b, &manager, &crate::exec::unit::job_slice_name(id)))
 }
 
 /// The cgroup folder of this process's user manager.

@@ -14,7 +14,7 @@ impl Queue {
         self.watch.gate.enter();
         let mut t = Ticked::default();
         // what the jobs here use now, from their slices: admission's budget and eviction read it
-        self.count_local_use(st);
+        self.count_local_use(b, st);
         st.sync_inputs();
         for (job, attempt) in st.attempts.graces_due(now) {
             let effects = st.attempts.step(

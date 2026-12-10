@@ -421,8 +421,8 @@ fn a_local_job_counts_what_its_slice_uses() {
         )
         .unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.read_local_use(Box::new(move |id| {
-            super::super::local::slice_used_mib(&manager, &crate::exec::unit::job_slice_name(id))
+        q.read_local_use(Box::new(move |b, id| {
+            super::super::local::slice_used_mib(b, &manager, &crate::exec::unit::job_slice_name(id))
         }));
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
@@ -536,7 +536,7 @@ fn an_unreadable_slice_counts_its_reserve_and_says_so_once() {
     saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.read_local_use(Box::new(|_| None));
+        q.read_local_use(Box::new(|_, _| None));
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         q.tick(100);
         q.tick(101);
