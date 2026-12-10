@@ -102,6 +102,12 @@ fn hub(e: &Env, mode: TreeMode) -> (HubGit, Rows) {
             e.snaps.clone(),
             Arc::new(move |r| saman::lock(&sink).push(r)),
         );
+    // the owners run on the test's runtime; the tree that holds them lives as long as the test process
+    let tree: &'static saman::tree::Tree = Box::leak(Box::new(saman::tree::Tree::new(
+        "test-git",
+        saman::tree::Mode::Together,
+    )));
+    h.start(tree);
     (h, rows)
 }
 

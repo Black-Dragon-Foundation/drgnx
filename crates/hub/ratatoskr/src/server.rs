@@ -866,6 +866,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             }),
         );
     }
+    // its owners of the run stores' and the trees' turns run in the hub's stop tree, before any run asks for a tree
+    git.start(&tree);
     front.core.runs.set_git(Arc::new(git));
     front
         .core

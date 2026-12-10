@@ -2499,6 +2499,9 @@ mod tests {
                 Box::new(NoPolicy),
                 None,
             );
+            // the owners of its turns run on this test's runtime
+            let owners = saman::tree::Tree::new("test-git", saman::tree::Mode::Together);
+            git.start(&owners);
             for i in 0..8 {
                 let job = format!("J{i}");
                 sh(&repo, &["branch", &format!("job/{job}")]).await;

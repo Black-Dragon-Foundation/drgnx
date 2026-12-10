@@ -133,11 +133,24 @@ impl GatePolicy for Policy {
     }
 }
 
+/// The git, with its owners started on the runtime the test runs in (the tree that holds them lives as long as the test
+/// process: a test's runtime ends them).
+fn started(h: HubGit) -> HubGit {
+    let tree: &'static saman::tree::Tree = Box::leak(Box::new(saman::tree::Tree::new(
+        "test-git",
+        saman::tree::Mode::Together,
+    )));
+    h.start(tree);
+    h
+}
+
 fn hub(e: &Env, mode: TreeMode, p: Policy, db: Option<urdr::Handle>) -> HubGit {
-    HubGit::new(e.root.clone(), mode, Box::new(p), db).with_env(vec![(
-        stig::HOME_VAR.into(),
-        e.home.to_string_lossy().into_owned(),
-    )])
+    started(
+        HubGit::new(e.root.clone(), mode, Box::new(p), db).with_env(vec![(
+            stig::HOME_VAR.into(),
+            e.home.to_string_lossy().into_owned(),
+        )]),
+    )
 }
 
 /// Accept every path of the task as it is now.
@@ -163,10 +176,12 @@ fn shared(
     db: Option<urdr::Handle>,
 ) -> (HubGit, std::sync::Arc<Policy>) {
     let p = std::sync::Arc::new(p);
-    let h = HubGit::new(e.root.clone(), mode, Box::new(Shared(p.clone())), db).with_env(vec![(
-        stig::HOME_VAR.into(),
-        e.home.to_string_lossy().into_owned(),
-    )]);
+    let h = started(
+        HubGit::new(e.root.clone(), mode, Box::new(Shared(p.clone())), db).with_env(vec![(
+            stig::HOME_VAR.into(),
+            e.home.to_string_lossy().into_owned(),
+        )]),
+    );
     (h, p)
 }
 

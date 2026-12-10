@@ -492,6 +492,8 @@ mod openssh_impl {
         fn drop(&mut self) {
             let links = std::mem::take(self.links.get_mut().unwrap_or_else(|e| e.into_inner()));
             for (_, link) in links {
+                // the link's owner ends with the transport: the turn that runs finishes, no other starts
+                link.turns.stop();
                 // a link that a turn works on now is not in its slot: that turn ends with the hub
                 if let Some(l) = saman::lock(&link.link).as_mut()
                     && let Some(m) = l.master.take()
@@ -713,13 +715,18 @@ mod openssh_impl {
             Box::pin(async move {
                 let link = saman::lock(&self.links).remove(r);
                 let master = match link {
-                    Some(link) => link
-                        .turn(|mut l| async move {
-                            let master = l.master.take();
-                            (l, Ok(master))
-                        })
-                        .await
-                        .unwrap_or(None),
+                    Some(link) => {
+                        let master = link
+                            .turn(|mut l| async move {
+                                let master = l.master.take();
+                                (l, Ok(master))
+                            })
+                            .await
+                            .unwrap_or(None);
+                        // the slot left the table: nothing asks its owner again, so the owner ends with the link
+                        link.turns.stop();
+                        master
+                    }
                     None => None,
                 };
                 if let Some(m) = master {

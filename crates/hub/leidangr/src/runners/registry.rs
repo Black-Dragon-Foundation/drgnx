@@ -17,7 +17,6 @@ use super::ssh_config;
 use super::transport::{Channels, LinkError, Transport};
 use super::{NAME_MAX, Remote, RunnerCfg};
 use forseti::{Accept as FAccept, ProjectId, RunnerTrust};
-use mimir::BoxFuture;
 use runstav::methods::runners::{
     self as wire, Accept, AddParams, Effective, HostFacts, Missing, Probed, Profile, Trust,
 };

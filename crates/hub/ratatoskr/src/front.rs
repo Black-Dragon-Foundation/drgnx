@@ -77,7 +77,7 @@ pub struct Front {
     /// The repositories whose refs the merge queue's watcher follows ([`stjorn::refs`]).
     pub ref_watches: stjorn::refs::RefWatches,
     /// The tools on the sessions' sockets and for outside bridges ([`crate::sessions`]).
-    pub mcp: Arc<Sessions>,
+    pub mcp: crate::sessions::McpHandle,
     /// The gateway ([`crate::gateway`]).
     pub gate: Gate,
     /// What the hub read of the settings files and the shipped defaults ([`crate::settings`]).
@@ -264,7 +264,7 @@ impl Front {
                 db: coord_db,
                 signals,
             },
-            mcp: Arc::new(Sessions::new(
+            mcp: crate::sessions::McpHandle::new(Sessions::new(
                 uid,
                 tools.clone(),
                 tool_list.clone(),

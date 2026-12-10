@@ -804,7 +804,11 @@ mod virt {
         fresh: Vec<Arc<Task>>,
         /// During an advance: the tasks the woken ones spawned.
         born: Vec<Arc<Task>>,
+        /// The advance that moves the clock now is its one owner. While it runs, `target` is where it moves the clock to:
+        /// an advance that comes meanwhile adds its distance to it (and waits for the clock to get there), so no two
+        /// advances ever move the clock at once and none waits on a lock.
         advancing: bool,
+        target: Duration,
         /// Every task spawned, until a settle or a spawn sees it ended.
         live: Vec<Arc<Task>>,
         /// What a barrier waits for outside the tasks ([`super::outside`]): a name and how much is in flight.
@@ -914,6 +918,7 @@ mod virt {
                     fresh: Vec::new(),
                     born: Vec::new(),
                     advancing: false,
+                    target: Duration::ZERO,
                     live: Vec::new(),
                     outside: Vec::new(),
                     workers: HashMap::new(),
@@ -944,10 +949,14 @@ mod virt {
             self.base_wall + self.elapsed()
         }
 
-        /// Advances run one at a time: the clock's own state says which one runs (`advancing`, the one owner of it), and
-        /// the next takes it when the running one ends, or is dropped ([`Advancing`]).
+        /// The clock moves by D, and the answer says what woke. One advance moves it at a time (`advancing`, the clock's
+        /// own state): one that comes while another runs hands its distance to the running one, which moves the clock
+        /// that much further, and returns when the clock has got there (the answer then holds the clock's time only). If
+        /// the running advance is dropped first, the next one takes over at the target the handed distance made
+        /// ([`Advancing`]).
         pub(super) async fn advance(&self, d: Duration) -> Advanced {
-            let target = loop {
+            let mut handed: Option<Duration> = None;
+            loop {
                 let note = self.changed.notified();
                 let mut note = std::pin::pin!(note);
                 note.as_mut().enable();
@@ -955,16 +964,34 @@ mod virt {
                     let mut st = self.state();
                     if !st.advancing {
                         st.advancing = true;
-                        break st.elapsed + d;
+                        st.target = handed.unwrap_or(st.elapsed + d).max(st.elapsed);
+                        break;
+                    }
+                    match handed {
+                        None => {
+                            st.target += d;
+                            handed = Some(st.target);
+                        }
+                        Some(to) if st.elapsed >= to => {
+                            return Advanced {
+                                now_ms: u64::try_from(st.elapsed.as_millis()).unwrap_or(u64::MAX),
+                                ..Advanced::default()
+                            };
+                        }
+                        Some(_) => {}
                     }
                 }
                 note.await;
-            };
+            }
             let _running = Advancing(self);
             let mut out = Advanced::default();
             let mut busy = BTreeSet::new();
             self.settle(None, &mut busy).await;
-            while let Some(task) = self.fire_next(target) {
+            // the target is read each round: an advance that came meanwhile has moved it
+            while let Some(task) = {
+                let target = self.state().target;
+                self.fire_next(target)
+            } {
                 out.woken += 1;
                 if task.is_none() {
                     out.unnamed += 1;
@@ -973,7 +1000,7 @@ mod virt {
             }
             let now = {
                 let mut st = self.state();
-                st.elapsed = st.elapsed.max(target);
+                st.elapsed = st.elapsed.max(st.target);
                 st.elapsed
             };
             out.now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);

@@ -511,6 +511,8 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
             ("GIT_COMMITTER_NAME".into(), "t".into()),
             ("GIT_COMMITTER_EMAIL".into(), "t@t".into()),
         ]);
+        let owners = saman::tree::Tree::new("test-git", saman::tree::Mode::Together);
+        git.start(&owners);
         let src = crate::runner::RunGit::task_worktree(&git, &repo, "r1", "s1", &base)
             .await
             .unwrap();

@@ -345,6 +345,25 @@ pub struct Sessions {
     whos: Mutex<BTreeMap<String, norn::matrix::Who>>,
 }
 
+/// The front's hold on its [`Sessions`]: the moves that are one turn of the owner (`open`, `close`, `manager_tools`) take
+/// the shared handle, so the einherjar host trait is implemented here, on the handle.
+#[derive(Clone)]
+pub struct McpHandle(pub(crate) Arc<Sessions>);
+
+impl McpHandle {
+    pub fn new(sessions: Sessions) -> McpHandle {
+        McpHandle(Arc::new(sessions))
+    }
+}
+
+impl std::ops::Deref for McpHandle {
+    type Target = Arc<Sessions>;
+
+    fn deref(&self) -> &Arc<Sessions> {
+        &self.0
+    }
+}
+
 /// An `mcp/session` (or the front's work before it) slower than this, in real time, logs how long each stage took.
 pub const SLOW_OPEN: Duration = Duration::from_secs(1);
 
@@ -958,7 +977,7 @@ impl Sessions {
             .map_err(|e| internal(format!("the owner's start time: {e}")))?
             .ok_or_else(|| invalid("owner", format!("process {owner} is not running")))?;
         stages.mark("owner");
-        self.turn(move |me| me.opened(p, bind, stages, owner, owner_start))
+        self.turn(move |me| async move { me.opened(p, bind, stages, owner, owner_start).await })
             .await
     }
 

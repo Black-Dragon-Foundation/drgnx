@@ -906,11 +906,7 @@ impl Hub {
     }
 
     /// The project of ROOT, opened if it is not (and opened again when its embedders changed).
-    pub async fn project(
-        self: &Arc<Self>,
-        front: &Front,
-        root: &Path,
-    ) -> Result<Arc<Project>, Error> {
+    pub async fn project(&self, front: &Front, root: &Path) -> Result<Arc<Project>, Error> {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
@@ -977,8 +973,9 @@ impl Hub {
         let Some(bound) = self.front() else {
             return Err(internal("search: the hub is not bound to its front"));
         };
+        // the job owns its hub: the bound front holds the one the hub is in
         let (me, given) = (
-            self.clone(),
+            bound.search.clone(),
             OpenWith {
                 real,
                 base,
@@ -2249,12 +2246,11 @@ impl Hub {
     }
 
     async fn typing(&self) {
-        for slot in self.projects.all().await {
-            // a project that opens now has no typing to note yet, and its call must not wait for the open
-            if let Ok(open) = slot.try_lock()
-                && let Some(o) = open.as_ref()
-            {
-                o.project.note_typing();
+        for slot in self.projects.all() {
+            // a project that opens now has no typing to note yet (its state is out of the slot), and its call must
+            // not wait for the open
+            if let Some(project) = slot.peek(|o| o.project.clone()) {
+                project.note_typing();
             }
         }
     }

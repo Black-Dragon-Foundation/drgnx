@@ -39,6 +39,55 @@ fn virtual_time_moves_only_on_advance() {
     });
 }
 
+/// Two advances at once move the clock by both distances, one mover at a time: the second hands its distance to the
+/// running one and returns when the clock has got there, so the sleeper at 50 ms wakes once and the clock stands at 70.
+#[test]
+fn advances_at_once_add_their_distances_and_one_moves_the_clock() {
+    on_virtual(async {
+        let l = log();
+        let mine = l.clone();
+        spawn("t", async move {
+            sleep(ms(50)).await;
+            saman::lock(&mine).push("woke");
+        });
+        let (a, b) = (advance(ms(40)), advance(ms(30)));
+        let (a, b) = join_both(a, b).await;
+        assert_eq!(a.now_ms.max(b.now_ms), 70, "{a:?} {b:?}");
+        assert_eq!(a.woken + b.woken, 1, "{a:?} {b:?}");
+        assert_eq!(seen(&l), ["woke"]);
+        assert_eq!(advance(Duration::ZERO).await.now_ms, 70);
+    });
+}
+
+/// Both futures polled to their ends, the first one first.
+async fn join_both<A, B>(a: A, b: B) -> (A::Output, B::Output)
+where
+    A: std::future::Future,
+    B: std::future::Future,
+{
+    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+    let (mut ra, mut rb) = (None, None);
+    std::future::poll_fn(|cx| {
+        if ra.is_none()
+            && let std::task::Poll::Ready(v) = a.as_mut().poll(cx)
+        {
+            ra = Some(v);
+        }
+        if rb.is_none()
+            && let std::task::Poll::Ready(v) = b.as_mut().poll(cx)
+        {
+            rb = Some(v);
+        }
+        if ra.is_some() && rb.is_some() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    (ra.unwrap(), rb.unwrap())
+}
+
 /// A timer in another crate (draugr's grace, ...) waits through stund: on the virtual clock it ends only when an
 /// advance moves it, and is counted among the woken.
 #[test]

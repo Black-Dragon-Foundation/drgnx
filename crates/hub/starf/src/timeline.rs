@@ -199,7 +199,7 @@ impl Snap {
                 sid.to_string(),
                 tree.take(),
             );
-            match crate::clock::blocking(move |b| {
+            match crate::clock::blocking(move |b| -> villa::Result<Option<String>> {
                 let mut m = saman::lock(&c.0);
                 if !matches!(*m, Mark::Open) {
                     return Ok(given);
