@@ -3748,6 +3748,7 @@ dependencies = [
  "eitri",
  "insta",
  "proptest",
+ "saman",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -4662,6 +4663,7 @@ name = "mal-gen"
 version = "0.1.0"
 dependencies = [
  "eitri",
+ "saman",
  "syn 2.0.119",
  "tempfile",
  "villa",
@@ -7370,6 +7372,7 @@ version = "0.1.0"
 dependencies = [
  "eitri",
  "kvardi",
+ "saman",
 ]
 
 [[package]]
@@ -8635,6 +8638,7 @@ dependencies = [
  "kvardi",
  "proptest",
  "rodd",
+ "saman",
  "serde",
  "serde_json",
  "skuld",
@@ -8698,6 +8702,7 @@ dependencies = [
  "eitri",
  "forseti",
  "saga",
+ "saman",
  "serde",
  "serde_json",
  "skuld",
