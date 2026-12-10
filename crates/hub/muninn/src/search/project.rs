@@ -441,7 +441,10 @@ struct Inner {
     /// The root state on the bus: its owner (a `Volatile`, since the state is the hub's memory plus the user's bit) and
     /// the state last published. Only [`Inner::announce`] writes the second, and it publishes under its lock.
     state_bus: std::sync::OnceLock<(straumr::Volatile, Mutex<Option<RootState>>)>,
-    tier1: tokio::sync::Mutex<()>,
+    /// Runs tier 1's passes, a worktree's seed or check and the drop of a tree, one at a time.
+    tier1: saman::ordered::Ordered,
+    /// The project's own stop tree: tier 1's owner starts in it when the project opens, [`Project::close`] ends it.
+    owners: saman::tree::Tree,
     /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
     /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
     events: Mutex<Option<Vec<WatchEvent>>>,
@@ -579,6 +582,10 @@ impl Project {
             tier2: Tier2::Waiting(Wait::User),
             embedded: 0,
         });
+        // tier 1's owner starts with the project, in the project's own stop tree, which its close ends
+        let owners = saman::tree::Tree::new("search-project", saman::tree::Mode::InOrder);
+        let tier1 = saman::ordered::Ordered::new("search-tier1");
+        tier1.start(&owners);
         let p = Project {
             inner: Arc::new(Inner {
                 root,
@@ -609,7 +616,8 @@ impl Project {
                 pass: Mutex::new(Tier2::Waiting(Wait::User)),
                 status,
                 state_bus: std::sync::OnceLock::new(),
-                tier1: tokio::sync::Mutex::new(()),
+                tier1,
+                owners,
                 events: Mutex::new(None),
                 arrived: watch::channel(0).0,
                 watcher: Mutex::new(None),
@@ -1188,6 +1196,11 @@ impl Project {
             .await,
             "project",
         );
+        // tier 1's owner: the job it runs finishes (it needs the store, still open), the ones queued end
+        let ends = self.inner.owners.stop(&saman::Cancel::new()).await;
+        if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
+            tracing::warn!("search: {name} did not end cleanly: {end}");
+        }
         if !self.inner.store.is_closed() {
             self.inner.caches.note_ended();
         }
@@ -1774,9 +1787,16 @@ impl Inner {
     }
 
     /// The tree's rows and registry row go, and its watch.
-    async fn drop_tree(&self, r: &hrafn::TreeRow) -> Result<(), ProjectError> {
+    async fn drop_tree(self: &Arc<Self>, r: &hrafn::TreeRow) -> Result<(), ProjectError> {
         // not under a seed or check of it, nor under a base batch
-        let _one = self.tier1.lock().await;
+        let (me, r) = (self.clone(), r.clone());
+        self.tier1
+            .run(async move { me.dropped_tree(&r).await })
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    async fn dropped_tree(&self, r: &hrafn::TreeRow) -> Result<(), ProjectError> {
         if let Some(w) = self.watcher() {
             let (w2, k) = (w.clone(), r.key.clone());
             annall::done(
@@ -1818,13 +1838,14 @@ impl Inner {
         let h = clock::spawn("search:tree", async move {
             let (i2, j2) = (inner.clone(), job.clone());
             let rt = tokio::runtime::Handle::current();
-            let r = {
-                // after any base batch: a base change moves the trees in its own transaction
-                let _one = inner.tier1.lock().await;
-                clock::blocking(move |_b| rt.block_on(i2.run(t, &j2))).await
-            };
+            // after any base batch: a base change moves the trees in its own transaction
+            let r = inner
+                .tier1
+                .run(async move { clock::blocking(move |_b| rt.block_on(i2.run(t, &j2))).await })
+                .await;
             match r {
-                Ok(Ok(())) => {}
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(e))) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
                 Ok(Err(e)) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
                 Err(e) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
             }
@@ -2123,7 +2144,18 @@ impl Inner {
         cause: Option<Cause>,
         listed: Option<Vec<Listed>>,
     ) -> Result<Refresh, ProjectError> {
-        let _one = self.tier1.lock().await;
+        let me = self.clone();
+        self.tier1
+            .run(async move { me.refreshed_once(cause, listed).await })
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    async fn refreshed_once(
+        self: &Arc<Self>,
+        cause: Option<Cause>,
+        listed: Option<Vec<Listed>>,
+    ) -> Result<Refresh, ProjectError> {
         // a row a save wrote after this point is the save's: the pass lists the tree after it
         let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
         // the token steps (git and the listing) on a blocking thread of their own: they may start a runtime of their

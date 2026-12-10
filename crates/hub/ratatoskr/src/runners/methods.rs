@@ -337,6 +337,8 @@ mod on {
             else {
                 return;
             };
+            // the owner of the registry's changes, before the first one: a call from a method waits for no one
+            reg.start(&f.tree);
             #[cfg(feature = "test-hooks")]
             if let Some(dir) = played_dir() {
                 reg.seed_played(&dir).await;

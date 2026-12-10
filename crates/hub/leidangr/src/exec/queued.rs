@@ -544,10 +544,14 @@ impl Inner {
             }
             sync::freeze(b, &tree, &[], visibility, overlay, &store)
         };
-        // one walk at a time: the gate is held while the blocking thread works
-        let _one_at_a_time = self.freezing.lock().await;
-        match crate::clock::blocking(freeze).await {
-            Ok(r) => r.map_err(|e| e.to_string()),
+        // one walk at a time: the walk is a job of the owner `freezing`, run on a blocking thread
+        let walked = self
+            .freezing
+            .run(async move { crate::clock::blocking(freeze).await })
+            .await;
+        match walked {
+            Ok(Ok(r)) => r.map_err(|e| e.to_string()),
+            Ok(Err(e)) => Err(e.to_string()),
             Err(e) => Err(e.to_string()),
         }
     }

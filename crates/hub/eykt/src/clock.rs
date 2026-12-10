@@ -885,7 +885,20 @@ mod virt {
         state: Mutex<State>,
         /// A task polled, registered, ended or dropped a sleeper.
         changed: Notify,
-        one_at_a_time: tokio::sync::Mutex<()>,
+    }
+
+    /// The running advance's claim on `advancing`: ended with it, or with its future when it is dropped, so the next
+    /// advance never waits on one that is gone.
+    struct Advancing<'a>(&'a Virtual);
+
+    impl Drop for Advancing<'_> {
+        fn drop(&mut self) {
+            let mut st = self.0.state();
+            st.advancing = false;
+            st.born.clear();
+            drop(st);
+            self.0.changed.notify_waiters();
+        }
     }
 
     impl Virtual {
@@ -906,7 +919,6 @@ mod virt {
                     workers: HashMap::new(),
                 }),
                 changed: Notify::new(),
-                one_at_a_time: tokio::sync::Mutex::new(()),
             }
         }
 
@@ -932,13 +944,23 @@ mod virt {
             self.base_wall + self.elapsed()
         }
 
+        /// Advances run one at a time: the clock's own state says which one runs (`advancing`, the one owner of it), and
+        /// the next takes it when the running one ends, or is dropped ([`Advancing`]).
         pub(super) async fn advance(&self, d: Duration) -> Advanced {
-            let _one = self.one_at_a_time.lock().await;
-            let target = {
-                let mut st = self.state();
-                st.advancing = true;
-                st.elapsed + d
+            let target = loop {
+                let note = self.changed.notified();
+                let mut note = std::pin::pin!(note);
+                note.as_mut().enable();
+                {
+                    let mut st = self.state();
+                    if !st.advancing {
+                        st.advancing = true;
+                        break st.elapsed + d;
+                    }
+                }
+                note.await;
             };
+            let _running = Advancing(self);
             let mut out = Advanced::default();
             let mut busy = BTreeSet::new();
             self.settle(None, &mut busy).await;
@@ -952,8 +974,6 @@ mod virt {
             let now = {
                 let mut st = self.state();
                 st.elapsed = st.elapsed.max(target);
-                st.advancing = false;
-                st.born.clear();
                 st.elapsed
             };
             out.now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);

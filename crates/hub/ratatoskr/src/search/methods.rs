@@ -91,8 +91,11 @@ type Projects = Arc<slots::Slots<Open>>;
 /// Every open project ended, its store closed and awaited: the roots they had.
 async fn close_all(projects: &Projects) -> Vec<PathBuf> {
     let mut ended: Vec<Open> = Vec::new();
-    for slot in projects.all().await {
-        ended.extend(slot.lock().await.take());
+    for slot in projects.all() {
+        // the project's own turn: after the open or the delete that runs now
+        if let Ok(held) = slot.turn(|held| async move { (None, held) }).await {
+            ended.extend(held);
+        }
     }
     let roots: Vec<PathBuf> = ended
         .iter()
@@ -143,7 +146,7 @@ async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
 pub struct Hub {
     front: OnceLock<Weak<Front>>,
     dirs: OnceLock<Dirs>,
-    search: OnceLock<Search>,
+    search: OnceLock<Arc<Search>>,
     /// The Search view's recent and saved searches (`search/recent`, `search/saved/*`).
     saved: OnceLock<Arc<Saved>>,
     projects: Projects,
@@ -155,13 +158,27 @@ pub struct Hub {
     /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`None` inside: it did not answer).
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
-    serve: tokio::sync::Mutex<Option<crate::embed_serve::Running>>,
+    serve: Mutex<Option<crate::embed_serve::Running>>,
     /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
     /// pause and a query's notice say it.
     engine_wait: Mutex<Option<String>>,
     /// The owner of the one-shot tasks of search in the hub's stop tree (a recent search's file, the install rows): given
     /// at construction, so a search without a tree cannot be built.
     shots: clock::Shots,
+    /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
+    owners: saman::tree::Tree,
+}
+
+/// What [`Hub::project`] worked out before the project's turn, which its open needs.
+struct OpenWith {
+    real: PathBuf,
+    base: Option<PathBuf>,
+    sig: String,
+    sources_sig: String,
+    tokens: Option<Arc<dyn hrafn::TokenCount>>,
+    embedders: Vec<Arc<dyn DocEmbedder>>,
+    remotes: Vec<(String, String, Option<String>, bool)>,
+    wait: Option<String>,
 }
 
 /// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
@@ -444,9 +461,10 @@ impl Hub {
             download: Downloads::default(),
             embed: Arc::default(),
             probes: Probes::default(),
-            serve: tokio::sync::Mutex::new(None),
+            serve: Mutex::new(None),
             engine_wait: Mutex::new(None),
             shots: clock::Shots::new(tree, "search:shots"),
+            owners: tree.clone(),
         }
     }
 
@@ -459,6 +477,7 @@ impl Hub {
     /// dropped at the exit.
     pub async fn close_projects(&self) {
         end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
+        self.projects.end().await;
         // the projects were the engines' users: now the engine's processes, the reranker and the embed worker end
         if let Some(search) = self.search.get() {
             search.stop().await;
@@ -480,11 +499,15 @@ impl Hub {
         kept: urdr::Handle,
         parsers: Arc<hrafn::chunk::Parsers>,
     ) {
-        annall::done(
-            self.search
-                .set(Search::new(env, kept.clone(), parsers.clone())),
-            "methods",
-        );
+        let search = Arc::new(Search::new(
+            env,
+            kept.clone(),
+            parsers.clone(),
+            self.owners.clone(),
+        ));
+        // the owners of its turns, before any request
+        search.start();
+        annall::done(self.search.set(search), "methods");
         // the installs' restart story: one an earlier hub run left running has failed (the row's, never the files');
         // one this run began meanwhile goes on, so its order with an early download does not matter
         if let Some(search) = self.search.get() {
@@ -873,9 +896,7 @@ impl Hub {
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
     /// not open (or opening now), or while another call holds the map of slots.
     pub fn opened(&self, id: &str) -> Option<Arc<Project>> {
-        let slot = self.projects.find(id)?;
-        let open = slot.try_lock().ok()?;
-        Some(open.as_ref()?.project.clone())
+        self.projects.find(id)?.peek(|o| o.project.clone())
     }
 
     /// How many projects were ended since the hub started (test-hooks: `__test_projects_ended`).
@@ -885,7 +906,11 @@ impl Hub {
     }
 
     /// The project of ROOT, opened if it is not (and opened again when its embedders changed).
-    pub async fn project(&self, front: &Front, root: &Path) -> Result<Arc<Project>, Error> {
+    pub async fn project(
+        self: &Arc<Self>,
+        front: &Front,
+        root: &Path,
+    ) -> Result<Arc<Project>, Error> {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
@@ -947,9 +972,52 @@ impl Hub {
             fingerprints.join(","),
             wait.as_deref().unwrap_or_default()
         );
-        // this project's own slot, held for its whole open: no other project waits for it
-        let slot = self.projects.slot(&id).await;
-        let mut open = slot.lock().await;
+        // this project's own turn, for its whole open: no other project waits for it
+        let slot = self.projects.slot(&id);
+        let Some(bound) = self.front() else {
+            return Err(internal("search: the hub is not bound to its front"));
+        };
+        let (me, given) = (
+            self.clone(),
+            OpenWith {
+                real,
+                base,
+                sig,
+                sources_sig,
+                tokens,
+                embedders,
+                remotes,
+                wait,
+            },
+        );
+        slot.turn(move |mut open| async move {
+            let opened = me.open_project(&bound, given, &mut open).await;
+            (open, opened)
+        })
+        .await
+        .map_err(|e| internal(format!("search: the project's turn: {e}")))?
+    }
+
+    /// The part of [`Hub::project`] that is one turn of the project's slot: OPEN is the state the slot kept (none: not
+    /// open), and what it holds after is what the slot keeps.
+    async fn open_project(
+        &self,
+        front: &Front,
+        given: OpenWith,
+        open: &mut Option<Open>,
+    ) -> Result<Arc<Project>, Error> {
+        let OpenWith {
+            real,
+            base,
+            sig,
+            sources_sig,
+            tokens,
+            embedders,
+            remotes,
+            wait,
+        } = given;
+        let dirs = self.dirs()?;
+        let unread = |e: String| internal(format!("search: {e}"));
         // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
         let battery_engine = front.settings.current().loaded.values.search_battery_engine;
         if let Some(o) = open.as_mut()
@@ -2384,23 +2452,31 @@ impl Hub {
             ));
         }
         // closed first: its tier 2 ends with it
-        let slot = self.projects.slot(&id).await;
-        let mut open = slot.lock().await;
-        let base = match open.take() {
-            Some(o) => {
-                let base = o.project.base_root().to_path_buf();
-                o.project.stop().await.map_err(project_error)?;
-                // its store closed and awaited before the files go
-                o.project.close().await;
-                base
-            }
-            None => real.clone(),
-        };
+        let slot = self.projects.slot(&id);
         let caches = self.dirs()?.caches.clone();
-        let gone = super::manage::delete_root(&caches, &id, Some(&base))
+        let (at, named) = (real.clone(), id.clone());
+        // the project's own turn: its close, its files' removal and nothing else of it run between
+        let gone = slot
+            .turn(move |open| async move {
+                let base = match open {
+                    Some(o) => {
+                        let base = o.project.base_root().to_path_buf();
+                        if let Err(e) = o.project.stop().await {
+                            return (None, Err(project_error(e)));
+                        }
+                        // its store closed and awaited before the files go
+                        o.project.close().await;
+                        base
+                    }
+                    None => at,
+                };
+                let gone = super::manage::delete_root(&caches, &named, Some(&base))
+                    .await
+                    .map_err(internal);
+                (None, gone)
+            })
             .await
-            .map_err(internal)?;
-        drop(open);
+            .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
         let record = json!({
             "root": real, "reason": "the user's search/delete", "at": clock::wall_secs() as i64,
             "bytes": gone.bytes, "vectors": gone.vectors, "packs": gone.packs,

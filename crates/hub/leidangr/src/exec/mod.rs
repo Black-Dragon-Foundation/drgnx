@@ -528,9 +528,9 @@ pub struct Inner {
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
     /// when the check ends (`ratatoskr`'s `exec::check::start`).
     pub frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
-    /// Held by the one freeze of a tree that no check made ([`Inner::freeze_inputs`]): such a freeze walks the whole
+    /// Runs the one freeze of a tree that no check made ([`Inner::freeze_inputs`]): such a freeze walks the whole
     /// worktree, so a burst of jobs makes one walk at a time, never one per job.
-    freezing: tokio::sync::Mutex<()>,
+    freezing: saman::ordered::Ordered,
     /// Turns true once the queue is put back after a restart ([`Inner::restore`]); a read of the jobs waits for it
     /// ([`Runner::restored`]), so a queued job is never shown before its queue row (its `waiting`) is back.
     restored: tokio::sync::watch::Sender<bool>,
@@ -820,6 +820,8 @@ pub struct Runner {
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
     starting: Mutex<Vec<PathBuf>>,
     unsettled: Arc<Unsettled>,
+    /// The runner's ordered owners (the freezes' turns), started by [`Runner::open`], ended by [`Runner::stop_tasks`].
+    owners: saman::tree::Tree,
     /// test-hooks: a merge gate asked about a tree and found a run with no result yet ([`Runner::held_start`] waits for
     /// it). A permit, so the order of the two never matters.
     #[cfg(feature = "test-hooks")]
@@ -843,6 +845,7 @@ impl Runner {
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
             unsettled: Arc::default(),
+            owners: saman::tree::Tree::new("exec-owners", saman::tree::Mode::InOrder),
             #[cfg(feature = "test-hooks")]
             gate_waited: tokio::sync::Notify::new(),
         }
@@ -1116,11 +1119,12 @@ impl Runner {
                 unsettled: self.unsettled.clone(),
                 projects: tokio::sync::OnceCell::new(),
                 frozen: Mutex::default(),
-                freezing: tokio::sync::Mutex::new(()),
+                freezing: saman::ordered::Ordered::new("exec-freeze"),
                 restored: tokio::sync::watch::channel(false).0,
                 tasks: crate::clock::Shots::unowned(),
                 owner: Mutex::new(Some(owner)),
             });
+            inner.freezing.start(&self.owners);
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
             let editors = inner.hooks.editors.clone();
@@ -1156,6 +1160,7 @@ impl Runner {
         let Some(inner) = self.inner.get() else {
             return;
         };
+        self.owners.stop(&saman::Cancel::new()).await;
         let end = inner.tasks.stop().await;
         if !end.is_clean() {
             tracing::warn!("runners: a task did not end cleanly: {end}");

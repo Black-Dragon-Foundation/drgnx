@@ -757,7 +757,7 @@ fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
         let config = home.path().join("config");
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new();
+        let s = std::sync::Arc::new(Settings::new());
         s.open(config.clone(), db);
         let bus = straumr::Bus::new(straumr::Limits::default());
         s.publish_to(bus.clone());
@@ -795,7 +795,7 @@ fn an_edit_of_a_settings_file_shows_until_the_next_read() {
         let dir = config(b, "agents.mcp = [\"bogus\"]\n");
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new();
+        let s = std::sync::Arc::new(Settings::new());
         assert!(!s.files_changed(), "nothing is read before open");
         s.open(dir.path().to_path_buf(), db);
         saman::block_on_current(s.refresh());
@@ -814,7 +814,7 @@ fn refresh_reads_again_only_when_the_stamp_changed() {
         let dir = config(b, "agents.mcp = [\"bogus\"]\n");
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new();
+        let s = std::sync::Arc::new(Settings::new());
         assert!(
             saman::block_on_current(s.refresh()).is_empty(),
             "nothing before open"
@@ -894,7 +894,7 @@ fn a_failed_write_of_the_overrides_is_an_error_and_changes_nothing() {
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
         let (decisions, kept) = vitni::decisions_db::open(b, db_dir.path()).unwrap();
-        let s = Settings::new();
+        let s = std::sync::Arc::new(Settings::new());
         let bus = straumr::Bus::new(straumr::Limits::default());
         saman::block_on_current(async {
             s.open(config.clone(), db);

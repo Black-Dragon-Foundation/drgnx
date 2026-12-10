@@ -234,8 +234,9 @@ pub struct Settings {
     pub(crate) overrides: Mutex<overrides::Overrides>,
     overrides_loaded: AtomicBool,
     read_once: AtomicBool,
-    /// One read, or one set of overrides, at a time.
-    reading: tokio::sync::Mutex<()>,
+    /// One read, or one set of overrides, at a time: each runs as a job of this owner ([`Settings::refresh`],
+    /// [`Settings::set_overrides`]).
+    turns: saman::ordered::Ordered,
     /// The config folder and `runtime.db`, once the server opened it.
     store: OnceLock<(PathBuf, urdr::Handle)>,
     /// `decisions.db`, where the editor's sets are kept ([`Settings::keep_overrides`]); none in a test front that keeps
@@ -293,7 +294,7 @@ impl Settings {
             overrides: Mutex::new(overrides::Overrides::default()),
             overrides_loaded: AtomicBool::new(false),
             read_once: AtomicBool::new(false),
-            reading: tokio::sync::Mutex::new(()),
+            turns: saman::ordered::Ordered::new("settings-turns"),
             store: OnceLock::new(),
             decided: OnceLock::new(),
             door: OnceLock::new(),
@@ -301,6 +302,12 @@ impl Settings {
             version: AtomicU64::new(0),
             order: Mutex::new(()),
         }
+    }
+
+    /// The owner of the turns ([`Settings::refresh`], [`Settings::set_overrides`]) started in TREE, on the runtime the caller
+    /// runs in: the hub's start does it, after [`Settings::open`]. Until then a turn is refused. Once.
+    pub fn start_turns(&self, tree: &saman::tree::Tree) -> bool {
+        self.turns.start(tree)
     }
 
     /// DOOR is where the project of a folder is asked from (the hub binds it once, as it opens the store).
@@ -1021,7 +1028,7 @@ impl Settings {
     /// is not a runtime setting, a global one in a project's set ([`overrides::PER_PROJECT`]) or a value that does
     /// not fit its type is refused with its path, and nothing changes.
     pub async fn set_overrides(
-        &self,
+        self: &Arc<Self>,
         project: Option<&str>,
         list: Vec<Override>,
     ) -> Result<u64, runstav::wire::Error> {
@@ -1033,14 +1040,25 @@ impl Settings {
     }
 
     /// LIST as PROJECT's whole set: kept in `decisions.db`, put on the stack as the `override` level, in effect at once. The
-    /// write comes first: when it fails, the call fails, and nothing is put in effect or published.
+    /// write comes first: when it fails, the call fails, and nothing is put in effect or published. One at a time with
+    /// refresh and each other (a job of `turns`): the kept row and memory hold the same last set.
     async fn store_set(
+        self: &Arc<Self>,
+        project: Option<&str>,
+        list: Vec<Override>,
+    ) -> Result<u64, runstav::wire::Error> {
+        let (me, project) = (self.clone(), project.map(String::from));
+        self.turns
+            .run(async move { me.keep_set(project.as_deref(), list).await })
+            .await
+            .unwrap_or_else(|e| Err(stofn::errors::internal(e.to_string())))
+    }
+
+    async fn keep_set(
         &self,
         project: Option<&str>,
         list: Vec<Override>,
     ) -> Result<u64, runstav::wire::Error> {
-        // one at a time with refresh and each other: the kept row and memory hold the same last set
-        let _one = self.reading.lock().await;
         if let Some(kept) = self.decided.get()
             && !overrides::keep(kept, project, &list).await
         {
@@ -1060,7 +1078,7 @@ impl Settings {
     /// [`Pending`] for the user to confirm ([`Settings::confirm`]).  The held value is never stored, so a restart
     /// drops it; the key's value in the set stays as it was until the user allows.  The other keys apply at once.
     pub async fn ask_overrides(
-        &self,
+        self: &Arc<Self>,
         project: Option<&str>,
         list: Vec<Override>,
     ) -> Result<Outcome, runstav::wire::Error> {
@@ -1126,7 +1144,11 @@ impl Settings {
     /// `config/settings-confirm`: the user's answer to a held override.  Allowed, the value joins the project's (or
     /// the global) set and applies; denied, it is dropped with a notice.  An id nothing waits on (answered, timed
     /// out, or lost in a restart) is refused.
-    pub async fn confirm(&self, id: &str, allow: bool) -> Result<Confirmed, runstav::wire::Error> {
+    pub async fn confirm(
+        self: &Arc<Self>,
+        id: &str,
+        allow: bool,
+    ) -> Result<Confirmed, runstav::wire::Error> {
         let mut notices = self.expire(eykt::clock::now());
         let taken = {
             let mut held = saman::lock(&self.held);
@@ -1199,11 +1221,22 @@ impl Settings {
 
     /// Read the files again when a stamp changed since the last read (the first time always): the notices of the
     /// problems the last read did not have.  Nothing before [`Settings::open`].
-    pub async fn refresh(&self) -> Vec<Value> {
+    pub async fn refresh(self: &Arc<Self>) -> Vec<Value> {
+        if self.store.get().is_none() {
+            return Vec::new();
+        }
+        // one at a time with the sets of overrides (a job of `turns`)
+        let me = self.clone();
+        self.turns
+            .run(async move { me.read_again().await })
+            .await
+            .unwrap_or_default()
+    }
+
+    async fn read_again(&self) -> Vec<Value> {
         let Some((_, db)) = self.store.get() else {
             return Vec::new();
         };
-        let _one = self.reading.lock().await;
         if !self.overrides_loaded.swap(true, Ordering::Relaxed)
             && let Some(decided) = self.decided.get()
         {

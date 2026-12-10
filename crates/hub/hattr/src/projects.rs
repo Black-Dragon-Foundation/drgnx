@@ -38,7 +38,7 @@ fn project_file(b: &saman::Blocking, worktree: &Path, text: &str) {
 /// A hub config folder with its `runtime.db`, and the settings opened over it.
 struct Hub {
     dir: tempfile::TempDir,
-    s: Settings,
+    s: std::sync::Arc<Settings>,
     _store: urdr::Store,
     /// `decisions.db`, where the editor's sets are kept.
     kept: urdr::Handle,
@@ -51,7 +51,7 @@ fn hub(b: &saman::Blocking) -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
     let (_decisions, kept) = vitni::decisions_db::open(b, dir.path()).unwrap();
-    let s = Settings::new();
+    let s = std::sync::Arc::new(Settings::new());
     let work = norn::store::CoordDb::spawn(b, dir.path().join(norn::schema::FILE));
     s.bind_projects(norn::project::Door::new(work.clone()));
     s.open(dir.path().to_path_buf(), db);
@@ -361,7 +361,7 @@ fn o(name: &str, value: serde_json::Value, source: &str) -> crate::overrides::Ov
 }
 
 fn ask(
-    s: &Settings,
+    s: &std::sync::Arc<Settings>,
     project: Option<&str>,
     list: Vec<crate::overrides::Override>,
 ) -> crate::Outcome {
@@ -464,7 +464,7 @@ fn a_held_value_is_not_kept_and_an_applied_one_is() {
         );
         // a new Settings over the same runtime.db, as after a restart
         let (_store, db) = vitni::runtime_db::open(b, h.dir.path()).unwrap();
-        let s2 = Settings::new();
+        let s2 = std::sync::Arc::new(Settings::new());
         s2.open(h.dir.path().to_path_buf(), db);
         s2.keep_overrides(h.kept.clone());
         saman::block_on_current(s2.refresh());

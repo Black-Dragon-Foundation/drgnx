@@ -437,6 +437,34 @@ impl Running {
 
     /// [`Running::new_token`] for a task: the token's file is written on a blocking thread.
     pub async fn new_token_async(&self) -> std::io::Result<String> {
+        self.minter().new_token_async().await
+    }
+
+    /// What mints this server's tokens, owned: it outlives a borrow of the server, so a task holds none across an await.
+    pub fn minter(&self) -> Minter {
+        Minter {
+            dir: self.dir.clone(),
+            token_sha: self.token_sha.clone(),
+        }
+    }
+
+    /// Stops listening; requests in flight end with their connections.
+    pub fn stop(self) {
+        self.task.abort();
+    }
+}
+
+/// What mints the tokens of a running server ([`Running::minter`]).
+#[derive(Clone)]
+pub struct Minter {
+    dir: PathBuf,
+    token_sha: Arc<Mutex<[u8; 32]>>,
+}
+
+impl Minter {
+    /// A new token, shown once: the old one is refused from the next request. The token's file is written on a blocking
+    /// thread.
+    pub async fn new_token_async(&self) -> std::io::Result<String> {
         let (dir, token_sha) = (self.dir.clone(), self.token_sha.clone());
         crate::clock::blocking(move |b| {
             let (token, sha) = mint_token(b, &dir)?;
@@ -445,11 +473,6 @@ impl Running {
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?
-    }
-
-    /// Stops listening; requests in flight end with their connections.
-    pub fn stop(self) {
-        self.task.abort();
     }
 }
 

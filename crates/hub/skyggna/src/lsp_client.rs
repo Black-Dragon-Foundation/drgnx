@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// The largest frame the client reads. A frame over it ends the connection (the server's answers are small).
 pub const MAX_FRAME: usize = 16 << 20;
@@ -86,7 +86,8 @@ struct Side {
 
 /// A connection to a language server.
 pub struct Client {
-    writer: tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
+    /// The task that writes to the server: each frame goes out whole, one after another, and its writer says how it went.
+    writer: mpsc::UnboundedSender<(Vec<u8>, oneshot::Sender<Result<(), Failure>>)>,
     pending: Arc<Pending>,
     next: AtomicI64,
     side: Arc<Mutex<Side>>,
@@ -110,8 +111,19 @@ impl Client {
         let side = Arc::new(Mutex::new(Side::default()));
         let (closed_tx, closed) = watch::channel(None);
         let (ready_tx, ready) = watch::channel(false);
+        let (frames, mut queued) =
+            mpsc::unbounded_channel::<(Vec<u8>, oneshot::Sender<Result<(), Failure>>)>();
+        crate::clock::spawn("debug:lsp-writer", async move {
+            let mut writer = writer;
+            while let Some((body, done)) = queued.recv().await {
+                let wrote = vor::frame::write(&mut writer, &[], &body)
+                    .await
+                    .map_err(|e| Failure::Closed(e.to_string()));
+                annall::done(done.send(wrote).map_err(|_| "done"), "lsp write done");
+            }
+        });
         let client = Arc::new(Client {
-            writer: tokio::sync::Mutex::new(Box::new(writer)),
+            writer: frames,
             pending: pending.clone(),
             next: AtomicI64::new(1),
             side: side.clone(),
@@ -211,10 +223,13 @@ impl Client {
 
     async fn send(&self, msg: &Value) -> Result<(), Failure> {
         let body = serde_json::to_vec(msg).map_err(|e| Failure::BadFrame(e.to_string()))?;
-        let mut w = self.writer.lock().await;
-        vor::frame::write(&mut *w, &[], &body)
+        let (done, wrote) = oneshot::channel();
+        self.writer
+            .send((body, done))
+            .map_err(|_| Failure::Closed("the writer to the server ended".into()))?;
+        wrote
             .await
-            .map_err(|e| Failure::Closed(e.to_string()))
+            .map_err(|_| Failure::Closed("the writer to the server ended".into()))?
     }
 
     /// METHOD with PARAMS, answered within WITHIN (WHAT names it in the deadline error).

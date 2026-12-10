@@ -3,7 +3,7 @@
 //!
 //! - **GPU only.** A lane with no GPU device (the CPU engine, or none) is refused with the reason; there is no CPU
 //!   fallback.
-//! - **One owner.** The process is [`RerankEngine`]'s alone, under one lock: a request starts it when it is not running
+//! - **One owner.** The process is [`RerankEngine`]'s alone, one turn at a time (an ordered owner): a request starts it when it is not running
 //!   (or died), and it is killed with the hub or when this is dropped. It keeps its video memory while it lives.
 //! - **Proved before use.** Each start asks the install check ([`hrafn::rerank::check_installable`]): a GGUF without its
 //!   rerank template scores every pair alike and is refused for good (until the hub restarts), never used.
@@ -27,22 +27,33 @@ pub struct RerankSpec {
     pub limits: Limits,
     /// `systemd-run`, when the user's manager is there to hold the CPU and memory limits.
     pub systemd: Option<PathBuf>,
+    /// The stop tree the lane's owner of turns starts in.
+    pub owners: saman::tree::Tree,
 }
 
 /// The reranking lane's handle.
 pub struct RerankEngine {
-    spec: RerankSpec,
-    live: tokio::sync::Mutex<Option<Running>>,
+    spec: Arc<RerankSpec>,
+    /// The server, in its slot between the turns of `turns`: a turn (a start, a check, an end) takes it out, works on
+    /// it, and puts it back.
+    live: Arc<Mutex<Option<Running>>>,
+    /// Runs the turns on the server, one at a time.
+    turns: saman::ordered::Ordered,
     /// Why the lane is not used (no GPU, the install check refused the file); kept until the hub restarts.
-    refused: Mutex<Option<String>>,
+    refused: Arc<Mutex<Option<String>>>,
 }
 
 impl RerankEngine {
+    /// The lane of SPEC, its owner of turns started in `spec.owners` (on the runtime the caller runs in) before the
+    /// first request.
     pub fn new(spec: RerankSpec) -> RerankEngine {
+        let turns = saman::ordered::Ordered::new("reranker");
+        turns.start(&spec.owners);
         RerankEngine {
-            spec,
-            live: tokio::sync::Mutex::new(None),
-            refused: Mutex::new(None),
+            spec: Arc::new(spec),
+            live: Arc::new(Mutex::new(None)),
+            turns,
+            refused: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -51,34 +62,16 @@ impl RerankEngine {
         if let Some(why) = saman::lock(&self.refused).clone() {
             return Err(RerankError(why));
         }
-        let mut live = self.live.lock().await;
-        if let Some(r) = live.as_ref()
-            && !r.dead.load(Ordering::SeqCst)
-        {
-            return Ok(r.port);
-        }
-        if let Some(old) = live.take() {
-            end(old).await;
-        }
-        let r = match start(&self.spec).await {
-            Ok(r) => r,
-            Err(why) => {
-                // a lane that has no GPU stays refused; a start that failed is asked again at the next request
-                if why.contains("GPU") {
-                    *saman::lock(&self.refused) = Some(why.clone());
-                }
-                return Err(RerankError(why));
-            }
-        };
-        if let Err(refused) = check_installable(&LlamaRerank::new(r.port)).await {
-            end(r).await;
-            let why = format!("{refused}");
-            *saman::lock(&self.refused) = Some(why.clone());
-            return Err(RerankError(why));
-        }
-        let port = r.port;
-        *live = Some(r);
-        Ok(port)
+        let (spec, live, refused) = (self.spec.clone(), self.live.clone(), self.refused.clone());
+        self.turns
+            .run(async move {
+                let mut running = saman::lock(&live).take();
+                let port = serve(&spec, &refused, &mut running).await;
+                *saman::lock(&live) = running;
+                port
+            })
+            .await
+            .map_err(|e| RerankError(e.to_string()))?
     }
 
     /// The lane ends for good (the hub's stop): its server ends, and no request starts one again.
@@ -89,10 +82,56 @@ impl RerankEngine {
 
     /// Ends the server (a test's, or the hub's stop).
     pub async fn close(&self) {
-        if let Some(r) = self.live.lock().await.take() {
-            end(r).await;
+        let live = self.live.clone();
+        let ended = self
+            .turns
+            .run(async move {
+                let running = saman::lock(&live).take();
+                if let Some(r) = running {
+                    end(r).await;
+                }
+            })
+            .await;
+        if let Err(e) = ended {
+            tracing::debug!("the reranker's end was not run: {e}");
         }
     }
+}
+
+/// The server in LIVE running and proved: the one it has when it lives, else a new one started and checked. One turn
+/// of the lane ([`RerankEngine::port`]).
+async fn serve(
+    spec: &RerankSpec,
+    refused: &Mutex<Option<String>>,
+    live: &mut Option<Running>,
+) -> Result<u16, RerankError> {
+    if let Some(r) = live.as_ref()
+        && !r.dead.load(Ordering::SeqCst)
+    {
+        return Ok(r.port);
+    }
+    if let Some(old) = live.take() {
+        end(old).await;
+    }
+    let r = match start(spec).await {
+        Ok(r) => r,
+        Err(why) => {
+            // a lane that has no GPU stays refused; a start that failed is asked again at the next request
+            if why.contains("GPU") {
+                *saman::lock(refused) = Some(why.clone());
+            }
+            return Err(RerankError(why));
+        }
+    };
+    if let Err(refused_why) = check_installable(&LlamaRerank::new(r.port)).await {
+        end(r).await;
+        let why = format!("{refused_why}");
+        *saman::lock(refused) = Some(why.clone());
+        return Err(RerankError(why));
+    }
+    let port = r.port;
+    *live = Some(r);
+    Ok(port)
 }
 
 impl Reranker for RerankEngine {

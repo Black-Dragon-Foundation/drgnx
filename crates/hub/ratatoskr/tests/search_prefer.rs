@@ -380,7 +380,13 @@ fn model_dir() -> PathBuf {
 fn builtin(dir: &Path) -> WorkerEmbedder {
     let power = dir.join("power");
     std::fs::create_dir_all(&power).unwrap();
+    // the stop tree of the worker's owner: one for the process, which ends with it
+    static OWNERS: std::sync::OnceLock<saman::tree::Tree> = std::sync::OnceLock::new();
+    let owners = OWNERS
+        .get_or_init(|| saman::tree::Tree::new("search-prefer-test", saman::tree::Mode::Together))
+        .clone();
     WorkerEmbedder::new(WorkerSpec {
+        owners,
         exe: PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr")),
         model: BUILTIN.into(),
         dir: model_dir(),

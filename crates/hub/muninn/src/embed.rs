@@ -998,14 +998,59 @@ impl Driver {
 /// says of the chain.
 #[derive(Default)]
 pub struct Shared {
-    /// None until the first step.
-    pub driver: std::sync::Arc<tokio::sync::Mutex<Option<Driver>>>,
+    /// The driver, in its slot between the steps (a step takes it out, [`Stepping::begin`]); none until the first step.
+    driver: std::sync::Mutex<Option<Driver>>,
+    /// A step runs now: it has the driver, and no other step starts.
+    stepping: std::sync::atomic::AtomicBool,
     /// The chain as the last step left it: each entry's label and health.
     pub view: std::sync::Mutex<Vec<(Label, Health)>>,
     /// Retry now was asked (`search/embed-retry`): the next tick probes every down embedder.
     pub retry: std::sync::atomic::AtomicBool,
     /// A test hub's shorter quiet time in ms (`--embed-idle-ms`); 0 is [`IDLE`].
     pub idle_ms: std::sync::atomic::AtomicU64,
+}
+
+/// The one step that runs: it holds the driver out of its slot until it is dropped, which puts the driver back. No other
+/// step starts while it lives ([`Stepping::begin`] gives none).
+pub struct Stepping {
+    shared: std::sync::Arc<Shared>,
+    driver: Option<Driver>,
+}
+
+impl Stepping {
+    /// The step, when none runs.
+    pub fn begin(shared: &std::sync::Arc<Shared>) -> Option<Stepping> {
+        if shared
+            .stepping
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        let driver = saman::lock(&shared.driver).take();
+        Some(Stepping {
+            shared: shared.clone(),
+            driver,
+        })
+    }
+
+    /// The driver, none until the first step.
+    pub fn driver(&self) -> Option<&Driver> {
+        self.driver.as_ref()
+    }
+
+    /// The driver, made by MAKE at the first step.
+    pub fn get_or_insert_with(&mut self, make: impl FnOnce() -> Driver) -> &mut Driver {
+        self.driver.get_or_insert_with(make)
+    }
+}
+
+impl Drop for Stepping {
+    fn drop(&mut self) {
+        *saman::lock(&self.shared.driver) = self.driver.take();
+        self.shared
+            .stepping
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// One entry of the chain as the user reads it: LABEL ("TEI at 127.0.0.1:8080", "the built-in model") and its model.

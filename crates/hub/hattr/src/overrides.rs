@@ -756,8 +756,8 @@ mod tests {
             .unwrap()
     }
 
-    async fn settings(r: &Rig) -> Settings {
-        let s = Settings::new();
+    async fn settings(r: &Rig) -> std::sync::Arc<Settings> {
+        let s = std::sync::Arc::new(Settings::new());
         s.open(r.dir.path().to_path_buf(), r.db.clone());
         s.keep_overrides(r.kept.clone());
         s.refresh().await;
@@ -789,7 +789,7 @@ mod tests {
     fn project_beats_global_beats_file_beats_default() {
         saman::block_on_current(async move {
             let bare = rig_on_fs("").await;
-            assert_eq!(default(&settings(&bare).await, None).0, Value::Null);
+            assert_eq!(default(&*settings(&bare).await, None).0, Value::Null);
             let r = rig_on_fs("agents.default = \"file\"\n").await;
             let s = settings(&r).await;
             assert_eq!(default(&s, None), (json!("file"), true));
@@ -884,7 +884,7 @@ mod tests {
                 let dir = dir.to_path_buf();
                 async move {
                     let (runtime_store, db, kept_store, kept) = open_both(&dir).await;
-                    let s = Settings::new();
+                    let s = std::sync::Arc::new(Settings::new());
                     s.open(dir, db);
                     s.keep_overrides(kept);
                     (runtime_store, kept_store, s)

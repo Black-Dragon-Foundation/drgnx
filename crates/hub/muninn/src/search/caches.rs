@@ -29,7 +29,7 @@ pub struct Caches {
     /// stop aborts leaves its open running: the next asker waits for it on the lock and takes its cache).
     open: Arc<Mutex<HashMap<String, Arc<VectorCache>>>>,
     /// The fingerprints (hex) whose cache has the repo stores registered as holders.
-    registered: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    registered: Mutex<std::collections::HashSet<String>>,
     cap: Mutex<Option<u64>>,
     /// The hub's change bus, once a project gave it: each cache's pressure is a fact there ([`Caches::publish_pressure_to`]).
     bus: Arc<std::sync::OnceLock<straumr::Bus>>,
@@ -137,17 +137,19 @@ impl Caches {
         })
         .await??;
         // the holders are registered once; a registration that failed or was cut off is made again by the next asker
-        let mut registered = self.registered.lock().await;
-        if !registered.contains(&hex) {
-            for store in repo_stores(&self.state) {
-                c.register(&store).await?;
-            }
-            // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
-            for stem in db_stems(&self.state.join("history")) {
-                c.register(&super::history::holder_id(&stem)).await?;
-            }
-            registered.insert(hex);
+        // two askers may register at once: a registration is idempotent (the cache keeps a holder once), and the set
+        // is written after the awaits, with no await inside the lock
+        if saman::lock(&self.registered).contains(&hex) {
+            return Ok(c);
         }
+        for store in repo_stores(&self.state) {
+            c.register(&store).await?;
+        }
+        // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
+        for stem in db_stems(&self.state.join("history")) {
+            c.register(&super::history::holder_id(&stem)).await?;
+        }
+        saman::lock(&self.registered).insert(hex);
         Ok(c)
     }
 

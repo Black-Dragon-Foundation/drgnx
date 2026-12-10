@@ -204,8 +204,9 @@ pub struct Gate {
     requests: AtomicU64,
     errors: AtomicU64,
     fallbacks: AtomicU64,
-    /// One registration change at a time: a row and memory change together.
-    serial: tokio::sync::Mutex<()>,
+    /// One registration change at a time: a row and memory change together, as one turn of this owner. It starts with the
+    /// hub ([`Gate::start`]); before that, a change is refused.
+    turns: saman::ordered::Ordered,
 }
 
 impl Gate {
@@ -231,8 +232,13 @@ impl Gate {
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             fallbacks: AtomicU64::new(0),
-            serial: tokio::sync::Mutex::new(()),
+            turns: saman::ordered::Ordered::new("gateway-registrations"),
         }
+    }
+
+    /// The owner of the registration changes started in TREE, on the runtime the caller runs in, before the first one.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.turns.start(tree);
     }
 
     /// Registrations and the provider table are kept in DB (`runtime.db`; once, at start).
@@ -489,19 +495,21 @@ impl Gate {
                 return;
             }
         };
-        let _one = self.serial.lock().await;
+        // each row's fate first (the sessions' answers, the sockets bound again); the rows and the map change together
+        // after, as one turn of the registrations' owner
+        let mut fates: Vec<(String, Option<Kept>)> = Vec::new();
         for (hash, row) in rows {
             let kept = match self.kept_of(&row) {
                 Ok(k) => k,
                 Err(why) => {
                     tracing::warn!("dropped a registration that does not read: {why}");
-                    delete(db, &hash).await;
+                    fates.push((hash, None));
                     continue;
                 }
             };
             if let Some(why) = gone(&kept, sessions).await {
                 tracing::info!(agent = kept.reg.agent, "dropped a registration: {why}");
-                delete(db, &hash).await;
+                fates.push((hash, None));
                 continue;
             }
             if let Some(old) = moved_from
@@ -511,17 +519,35 @@ impl Gate {
                     agent = kept.reg.agent,
                     "dropped a registration: its token was issued for port {old}, which another process holds now"
                 );
-                delete(db, &hash).await;
+                fates.push((hash, None));
                 continue;
             }
             if let ListenerId::Session(sid) = &kept.reg.listener
                 && let Err(e) = self.session_socket(sessions, sid).await
             {
                 tracing::warn!(sid, "dropped a registration: {}", e.message);
-                delete(db, &hash).await;
+                fates.push((hash, None));
                 continue;
             }
-            write(&self.regs.0).insert(hash, kept);
+            fates.push((hash, Some(kept)));
+        }
+        let (regs, store) = (self.regs.clone(), db.clone());
+        let applied = self
+            .turns
+            .run(async move {
+                for (hash, kept) in fates {
+                    match kept {
+                        Some(kept) => {
+                            write(&regs.0).insert(hash, kept);
+                        }
+                        None => delete(&store, &hash).await,
+                    }
+                }
+            })
+            .await;
+        if let Err(e) = applied {
+            tracing::warn!("the restored registrations were not applied: {e}");
+            return;
         }
         let missing = self.missing_keys();
         if !missing.is_empty() {
@@ -570,13 +596,21 @@ impl Gate {
         if gone.is_empty() {
             return;
         }
-        let _one = self.serial.lock().await;
-        for (hash, why) in gone {
-            let removed = write(&self.regs.0).remove(&hash);
-            delete(db, &hash).await;
-            if let Some(k) = removed {
-                tracing::info!(agent = k.reg.agent, "pruned a registration: {why}");
-            }
+        let (regs, store) = (self.regs.clone(), db.clone());
+        let pruned = self
+            .turns
+            .run(async move {
+                for (hash, why) in gone {
+                    let removed = write(&regs.0).remove(&hash);
+                    delete(&store, &hash).await;
+                    if let Some(k) = removed {
+                        tracing::info!(agent = k.reg.agent, "pruned a registration: {why}");
+                    }
+                }
+            })
+            .await;
+        if let Err(e) = pruned {
+            tracing::warn!("the prune was not applied: {e}");
         }
     }
 
@@ -629,7 +663,6 @@ impl Gate {
         let hash = token_hash(token.as_bytes());
         let db = self.db()?;
         let port = self.engine()?.1;
-        let _one = self.serial.lock().await;
         let (listener, url, socket) = match sid {
             Some(sid) => {
                 let sid = sid.as_str().to_owned();
@@ -655,11 +688,21 @@ impl Gate {
             },
             owner,
         };
-        // the row before the answer (and before the token admits anything)
-        insert(db, &hash, &kept, openrouter.as_ref())
+        // the row before the answer (and before the token admits anything); the row and the map change together, as one
+        // turn of the registrations' owner
+        let (regs, store) = (self.regs.clone(), db.clone());
+        self.turns
+            .run(async move {
+                insert(&store, &hash, &kept, openrouter.as_ref())
+                    .await
+                    .map_err(|e| {
+                        internal(format!("cannot record the registration in runtime.db: {e}"))
+                    })?;
+                write(&regs.0).insert(hash, kept);
+                Ok::<(), Error>(())
+            })
             .await
-            .map_err(|e| internal(format!("cannot record the registration in runtime.db: {e}")))?;
-        write(&self.regs.0).insert(hash, kept);
+            .map_err(|e| internal(e.to_string()))??;
         Ok(Registered {
             token,
             url,
@@ -735,9 +778,14 @@ impl Gate {
     pub async fn unregister(&self, token: &str) -> Result<bool, Error> {
         let db = self.db()?;
         let hash = token_hash(token.as_bytes());
-        let _one = self.serial.lock().await;
-        write(&self.regs.0).remove(&hash);
-        delete(db, &hash).await;
+        let (regs, store) = (self.regs.clone(), db.clone());
+        self.turns
+            .run(async move {
+                write(&regs.0).remove(&hash);
+                delete(&store, &hash).await;
+            })
+            .await
+            .map_err(|e| internal(e.to_string()))?;
         Ok(true)
     }
 
@@ -765,22 +813,28 @@ impl Gate {
             reg: Registration::editor(),
             owner: Some(owner),
         };
-        let _one = self.serial.lock().await;
-        let earlier: Vec<String> = read(&self.regs.0)
-            .iter()
-            .filter(|(_, k)| k.reg.class == Class::Editor && k.owner == Some(owner))
-            .map(|(h, _)| h.clone())
-            .collect();
-        for h in &earlier {
-            write(&self.regs.0).remove(h);
-            delete(db, h).await;
-        }
-        insert(db, &hash, &kept, None).await.map_err(|e| {
-            internal(format!(
-                "cannot record the editor's token in runtime.db: {e}"
-            ))
-        })?;
-        write(&self.regs.0).insert(hash, kept);
+        let (regs, store) = (self.regs.clone(), db.clone());
+        self.turns
+            .run(async move {
+                let earlier: Vec<String> = read(&regs.0)
+                    .iter()
+                    .filter(|(_, k)| k.reg.class == Class::Editor && k.owner == Some(owner))
+                    .map(|(h, _)| h.clone())
+                    .collect();
+                for h in &earlier {
+                    write(&regs.0).remove(h);
+                    delete(&store, h).await;
+                }
+                insert(&store, &hash, &kept, None).await.map_err(|e| {
+                    internal(format!(
+                        "cannot record the editor's token in runtime.db: {e}"
+                    ))
+                })?;
+                write(&regs.0).insert(hash, kept);
+                Ok::<(), Error>(())
+            })
+            .await
+            .map_err(|e| internal(e.to_string()))??;
         Ok(EditorToken {
             token: hulda::Secret::new(token),
             url: format!("http://127.0.0.1:{port}"),
@@ -898,23 +952,28 @@ impl Gate {
     }
 
     async fn set_budget_raw(&self, job: &str, budget: f64) -> Result<bool, Error> {
-        let db = self.db()?;
+        let db = self.db()?.clone();
         let job = job.to_owned();
-        let _one = self.serial.lock().await;
-        for k in write(&self.regs.0).values_mut() {
-            if k.reg.job.as_deref() == Some(job.as_str()) {
-                k.reg.budget = Some(budget);
-            }
-        }
-        db.write(move |c| {
-            Ok(c.execute(
-                "update registration set budget = ?1 where job = ?2",
-                (budget, job),
-            )?)
-        })
-        .await
-        .map_err(|e| internal(format!("cannot record the budget in runtime.db: {e}")))?;
-        Ok(true)
+        let regs = self.regs.clone();
+        self.turns
+            .run(async move {
+                for k in write(&regs.0).values_mut() {
+                    if k.reg.job.as_deref() == Some(job.as_str()) {
+                        k.reg.budget = Some(budget);
+                    }
+                }
+                db.write(move |c| {
+                    Ok(c.execute(
+                        "update registration set budget = ?1 where job = ?2",
+                        (budget, job),
+                    )?)
+                })
+                .await
+                .map_err(|e| internal(format!("cannot record the budget in runtime.db: {e}")))?;
+                Ok::<bool, Error>(true)
+            })
+            .await
+            .map_err(|e| internal(e.to_string()))?
     }
 
     /// TABLE made the provider table (the settings', [`crate::front::Front::apply_settings`]): its warnings, or the

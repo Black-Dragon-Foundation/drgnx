@@ -475,7 +475,8 @@ mod macos {
                     store: dir.path().join("runtime.db"),
                 });
                 let store = Arc::new(MemStore::default());
-                let reg = Registry::new(Cfg {
+                let owners = saman::tree::Tree::new("mac-test", saman::tree::Mode::InOrder);
+                let reg = Arc::new(Registry::new(Cfg {
                     transport: Arc::new(MacHost {
                         bin,
                         home: home.clone(),
@@ -489,7 +490,8 @@ mod macos {
                     bundle_foreign: None,
                     images: Arc::new(Vec::new),
                     toolchains: Arc::new(Vec::new),
-                });
+                }));
+                reg.start(&owners);
                 let p: AddParams = serde_json::from_value(
                     json!({"host": "a-mac", "trust": "mine", "name": "mac"}),
                 )
@@ -547,7 +549,8 @@ mod macos {
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
             });
-            let reg = Registry::new(Cfg {
+            let owners = saman::tree::Tree::new("mac-test", saman::tree::Mode::InOrder);
+            let reg = Arc::new(Registry::new(Cfg {
                 transport: Arc::new(MacHost {
                     bin,
                     home: home.clone(),
@@ -561,7 +564,8 @@ mod macos {
                 bundle_foreign: None,
                 images: Arc::new(Vec::new),
                 toolchains: Arc::new(|| vec!["node@22".into(), "rust@1.95".into()]),
-            });
+            }));
+            reg.start(&owners);
             let p: AddParams =
                 serde_json::from_value(json!({"host": "a-mac", "trust": "mine", "name": "mac"}))
                     .unwrap();
@@ -601,7 +605,8 @@ mod macos {
                         local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                         store: dir.path().join("runtime.db"),
                     });
-                    let reg = Registry::new(Cfg {
+                    let owners = saman::tree::Tree::new("mac-test", saman::tree::Mode::InOrder);
+                    let reg = Arc::new(Registry::new(Cfg {
                         transport: Arc::new(MacHost { bin, home }),
                         store: Arc::new(MemStore::default()),
                         queue: Arc::clone(&queue),
@@ -612,7 +617,8 @@ mod macos {
                         bundle_foreign: None,
                         images: Arc::new(Vec::new),
                         toolchains: Arc::new(Vec::new),
-                    });
+                    }));
+                    reg.start(&owners);
                     let p: AddParams = serde_json::from_value(
                         json!({"host": "a-mac", "trust": "mine", "name": "mac"}),
                     )
@@ -654,7 +660,8 @@ mod macos {
                     store: dir.path().join("runtime.db"),
                 });
                 let store = Arc::new(MemStore::default());
-                let reg = Registry::new(Cfg {
+                let owners = saman::tree::Tree::new("mac-test", saman::tree::Mode::InOrder);
+                let reg = Arc::new(Registry::new(Cfg {
                     transport: Arc::new(MacHost {
                         bin,
                         home: dir.path().join("home"),
@@ -668,7 +675,8 @@ mod macos {
                     bundle_foreign: None,
                     images: Arc::new(Vec::new),
                     toolchains: Arc::new(Vec::new),
-                });
+                }));
+                reg.start(&owners);
                 let p: AddParams = serde_json::from_value(
                     json!({"host": "a-bsd", "trust": "mine", "name": "bsd"}),
                 )

@@ -66,8 +66,6 @@ struct St {
 pub struct DebugViews {
     views: Mutex<HashMap<(u64, String), St>>,
     hooked: OnceLock<()>,
-    /// One build at a time.
-    gate: tokio::sync::Mutex<()>,
     /// A change came while the views were being built: build them again.
     building: AtomicBool,
     again: AtomicBool,
@@ -236,18 +234,29 @@ impl DebugViews {
         if self.building.swap(true, Ordering::SeqCst) {
             return;
         }
-        while self.again.swap(false, Ordering::SeqCst) {
-            let keys: Vec<(u64, String)> = lock(&self.views).keys().cloned().collect();
-            for (conn, view) in keys {
-                self.build(f, conn, &view).await;
-            }
-        }
-        self.building.store(false, Ordering::SeqCst);
+        self.build_claimed(f).await;
     }
 
-    /// CONN's VIEW built again: its sessions' trees brought to their stops and filled, its lines, model and rows.
+    /// Builds every view while a change is asked, then lets go of `building`. The caller claimed `building` (it is the
+    /// only one that builds or splices now); a change that comes while it lets go is built, never lost.
+    async fn build_claimed(&self, f: &Front) {
+        loop {
+            while self.again.swap(false, Ordering::SeqCst) {
+                let keys: Vec<(u64, String)> = lock(&self.views).keys().cloned().collect();
+                for (conn, view) in keys {
+                    self.build(f, conn, &view).await;
+                }
+            }
+            self.building.store(false, Ordering::SeqCst);
+            if !self.again.load(Ordering::SeqCst) || self.building.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
+    }
+
+    /// CONN's VIEW built again: its sessions' trees brought to their stops and filled, its lines, model and rows. The
+    /// caller claimed `building`.
     async fn build(&self, f: &Front, conn: u64, view: &str) {
-        let _gate = self.gate.lock().await;
         let key = (conn, view.to_owned());
         let Some((root, sel, opened, mut cache)) = lock(&self.views).get_mut(&key).map(|st| {
             (
@@ -342,7 +351,24 @@ impl DebugViews {
     /// they are. False, having done nothing, when that does not hold (a filter, another session shown, a new stop, a
     /// line with no [`model::Src`]): then the caller builds the whole view.
     async fn splice(&self, f: &Front, conn: u64, view: &str, node: &str, shut: &[String]) -> bool {
-        let _gate = self.gate.lock().await;
+        // a build under way owns the trees: this does nothing, and the caller builds the whole view
+        if self.building.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let done = self.spliced(f, conn, view, node, shut).await;
+        self.build_claimed(f).await;
+        done
+    }
+
+    /// [`DebugViews::splice`] under its claim of `building`.
+    async fn spliced(
+        &self,
+        f: &Front,
+        conn: u64,
+        view: &str,
+        node: &str,
+        shut: &[String],
+    ) -> bool {
         let key = (conn, view.to_owned());
         let Ok(d) = f.debug.debug(f).cloned() else {
             return false;

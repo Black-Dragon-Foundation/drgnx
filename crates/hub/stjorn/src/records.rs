@@ -70,15 +70,36 @@ pub type Reanchor = Arc<
 /// The records' bindings: what an imported file's read runs after it, and the settings `records.adopt` lives in.  It
 /// holds no file's state: an imported file is read from disk each time, a mirror's state is its row
 /// ([`mirror`]).  Cheap to clone.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Mirrors {
     reanchor: Arc<std::sync::OnceLock<Reanchor>>,
     /// The hub's settings, for `records.adopt` (the hub binds them once; unbound, every folder is adopted).
     settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
-    /// One imported file read at a time (tokio's mutex is fair): two reads of one file never land out of order.
-    read_queue: Arc<tokio::sync::Mutex<()>>,
+    /// One imported file read at a time, in the order the reads came: two reads of one file never land out of order.
+    /// Each read is one job of this owner ([`Mirrors::start`] starts it; before that a read is refused).
+    read_queue: saman::ordered::Ordered,
     /// The mirrors' queue and a test's hooks: every mirror move takes it ([`mirror`]).
     lane: Arc<mirror::MirrorLane>,
+}
+
+impl Default for Mirrors {
+    fn default() -> Mirrors {
+        Mirrors {
+            reanchor: Arc::default(),
+            settings: Arc::default(),
+            read_queue: saman::ordered::Ordered::new("records-reads"),
+            lane: Arc::default(),
+        }
+    }
+}
+
+impl Mirrors {
+    /// The owners of the reads and of the mirror moves started in TREE, on the runtime the caller runs in, before the
+    /// first read or move.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.read_queue.start(tree);
+        self.lane.start(tree);
+    }
 }
 
 fn now() -> f64 {
@@ -919,7 +940,17 @@ impl Mirrors {
 
     /// [`Mirrors::sync`]'s read of the file into its records, one read at a time.
     async fn read_one(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
-        let _q = self.read_queue.lock().await;
+        let (db, path) = (db.clone(), path.to_path_buf());
+        self.read_queue
+            .run(async move { read_file(&db, &path).await })
+            .await
+            .map_err(err)?
+    }
+}
+
+/// The read of the imported file at PATH into its records: a job of [`Mirrors`]' read owner.
+async fn read_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
+    {
         let at = path.to_path_buf();
         let too_big = crate::clock::blocking(move |_b| {
             std::fs::metadata(&at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
@@ -947,7 +978,9 @@ impl Mirrors {
             .map_err(structure::wire_of)?;
         Ok((a.created.len() + a.updated.len() + a.retired.len()) as u64)
     }
+}
 
+impl Mirrors {
     /// Every imported file the graph knows, read now.
     pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
         for path in record_files(db).await? {

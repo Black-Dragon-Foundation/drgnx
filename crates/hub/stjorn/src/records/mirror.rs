@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use urdr::graph::entity;
 use urdr::graph::{Class, TxMeta};
 
@@ -661,14 +662,54 @@ pub async fn edits(db: &CoordDb, path: &Path) -> villa::Result<Vec<Edit>> {
 
 /// What the mirrors keep beside their rows: the queue, and a test's hooks. [`super::Mirrors`] owns the one the hub
 /// holds (made once, where the hub starts the records side), and every move takes it as a parameter.
-#[derive(Default)]
-pub struct MirrorLane {
-    /// Every public move holds it, so moves run one at a time, in the order they came (tokio's mutex is fair).
-    queue: tokio::sync::Mutex<()>,
+#[derive(Clone, Default)]
+pub struct MirrorLane(Arc<Lane>);
+
+impl std::ops::Deref for MirrorLane {
+    type Target = Lane;
+
+    fn deref(&self) -> &Lane {
+        &self.0
+    }
+}
+
+/// What a [`MirrorLane`] holds: the handle is cheap to clone, so a move's job owns its lane.
+pub struct Lane {
+    /// Every public move is one job of it, so moves run one at a time, in the order they came. A move that was queued
+    /// runs to its end when its caller is dropped. It starts with the records side ([`MirrorLane::start`]); before that,
+    /// a move is refused.
+    queue: saman::ordered::Ordered,
     #[cfg(any(test, feature = "test-support"))]
     hooks: std::sync::Mutex<Vec<(PathBuf, Step, HookFn)>>,
     #[cfg(any(test, feature = "test-support"))]
     files: std::sync::Mutex<Option<FileHold>>,
+}
+
+impl Default for Lane {
+    fn default() -> Lane {
+        Lane {
+            queue: saman::ordered::Ordered::new("records-mirrors"),
+            #[cfg(any(test, feature = "test-support"))]
+            hooks: std::sync::Mutex::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            files: std::sync::Mutex::default(),
+        }
+    }
+}
+
+impl Lane {
+    /// The owner of the moves started in TREE, on the runtime the caller runs in, before the first move.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.queue.start(tree);
+    }
+
+    /// F as one move: after every move queued before it, before the next. The owner's end is an error of the move.
+    async fn turn<T: Send + 'static>(
+        &self,
+        f: impl std::future::Future<Output = villa::Result<T>> + Send + 'static,
+    ) -> villa::Result<T> {
+        self.queue.run(f).await.and_then(|r| r)
+    }
 }
 
 /// What a test's wait at the file steps of a render is ([`hold_files`]).
@@ -1420,9 +1461,12 @@ pub async fn file_seen(
     path: &Path,
     author: Author,
 ) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    file_seen_in(lane, db, path, author).await?;
-    now_state(db, path).await
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    lane.turn(async move {
+        file_seen_in(&l, &db, &path, author).await?;
+        now_state(&db, &path).await
+    })
+    .await
 }
 
 async fn file_seen_in(
@@ -1489,9 +1533,12 @@ async fn file_seen_in(
 /// The records of the mirror at PATH changed: rendered when the mirror is clean (a change of the file not seen yet is
 /// taken first, so a render never writes over it).
 pub async fn records_changed(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    records_changed_in(lane, db, path).await?;
-    now_state(db, path).await
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    lane.turn(async move {
+        records_changed_in(&l, &db, &path).await?;
+        now_state(&db, &path).await
+    })
+    .await
 }
 
 async fn records_changed_in(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()> {
@@ -1528,7 +1575,17 @@ pub async fn resolve(
     path: &Path,
     r: Resolution,
 ) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    lane.turn(async move { resolved(&l, &db, &path, r).await })
+        .await
+}
+
+async fn resolved(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    path: &Path,
+    r: Resolution,
+) -> villa::Result<State> {
     let Some(row) = row(db, path).await? else {
         return Err(villa::Error::invalid(format!(
             "{} is no mirror",
@@ -1613,17 +1670,20 @@ pub async fn forget(
     path: &Path,
     why: DetachWhy,
 ) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    let p = path.to_path_buf();
-    db.write(hub_meta(), move |tx| {
-        if row_of(tx.sql(), &p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
-            put(tx, &p, "forget", &State::Detached { why })?;
-        }
-        Ok(())
+    let (db, path) = (db.clone(), path.to_path_buf());
+    lane.turn(async move {
+        let p = path.clone();
+        db.write(hub_meta(), move |tx| {
+            if row_of(tx.sql(), &p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
+                put(tx, &p, "forget", &State::Detached { why })?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(coord)?;
+        now_state(&db, &path).await
     })
     .await
-    .map_err(coord)?;
-    now_state(db, path).await
 }
 
 /// The file at PATH (under ROOT, showing the records whose head is HEAD, of row kind KIND) becomes a mirror, or one
@@ -1636,9 +1696,17 @@ pub async fn attach(
     kind: &str,
     root: Option<&Path>,
 ) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    attach_in(lane, db, path, head, kind, root).await?;
-    now_state(db, path).await
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    let (head, kind, root) = (
+        head.to_owned(),
+        kind.to_owned(),
+        root.map(Path::to_path_buf),
+    );
+    lane.turn(async move {
+        attach_in(&l, &db, &path, &head, &kind, root.as_deref()).await?;
+        now_state(&db, &path).await
+    })
+    .await
 }
 
 async fn attach_in(
@@ -1726,7 +1794,21 @@ pub async fn create<T: Send + 'static>(
     meta: TxMeta,
     import: impl FnOnce(&mut WTx<'_>) -> Result<(String, T), CoordError> + Send + 'static,
 ) -> villa::Result<(State, T)> {
-    let _queue = lane.queue.lock().await;
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    let (kind, root) = (kind.to_owned(), root.map(Path::to_path_buf));
+    lane.turn(async move { created(&l, &db, &path, &kind, root.as_deref(), meta, import).await })
+        .await
+}
+
+async fn created<T: Send + 'static>(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    path: &Path,
+    kind: &str,
+    root: Option<&Path>,
+    meta: TxMeta,
+    import: impl FnOnce(&mut WTx<'_>) -> Result<(String, T), CoordError> + Send + 'static,
+) -> villa::Result<(State, T)> {
     let now_disk = disk_now(path).await?.map(|t| view::digest(&t));
     let (p, kind, root) = (
         path.to_path_buf(),
@@ -1839,7 +1921,11 @@ async fn settle(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<(
 
 /// The hub's start: every open claim ended, every mirror brought on from its row.
 pub async fn restart(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(PathBuf, State)>> {
-    let _queue = lane.queue.lock().await;
+    let (l, db) = (lane.clone(), db.clone());
+    lane.turn(async move { restarted(&l, &db).await }).await
+}
+
+async fn restarted(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(PathBuf, State)>> {
     // a start with no claim left writes nothing: an idle store's version does not move because a hub started
     let open: bool = db
         .read(|c| {
@@ -1867,9 +1953,12 @@ pub async fn restart(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(Path
 
 /// The mirror at PATH as at the hub's start (the worker's `Restart`).
 pub async fn restart_one(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    settle(lane, db, path).await?;
-    now_state(db, path).await
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    lane.turn(async move {
+        settle(&l, &db, &path).await?;
+        now_state(&db, &path).await
+    })
+    .await
 }
 
 // ---- claims ----
@@ -1881,7 +1970,12 @@ pub async fn claim_open(
     agent: &str,
     paths: &[PathBuf],
 ) -> villa::Result<u64> {
-    let _queue = lane.queue.lock().await;
+    let (db, agent, paths) = (db.clone(), agent.to_owned(), paths.to_vec());
+    lane.turn(async move { claimed(&db, &agent, &paths).await })
+        .await
+}
+
+async fn claimed(db: &CoordDb, agent: &str, paths: &[PathBuf]) -> villa::Result<u64> {
     let ps = paths.to_vec();
     let got: Vec<(PathBuf, Option<Digest>)> = crate::clock::blocking(move |b| {
         ps.into_iter()
@@ -1917,7 +2011,17 @@ pub async fn claim_release(
     agent: &str,
     paths: &[PathBuf],
 ) -> villa::Result<u64> {
-    let _queue = lane.queue.lock().await;
+    let (l, db, agent, paths) = (lane.clone(), db.clone(), agent.to_owned(), paths.to_vec());
+    lane.turn(async move { released(&l, &db, &agent, &paths).await })
+        .await
+}
+
+async fn released(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    agent: &str,
+    paths: &[PathBuf],
+) -> villa::Result<u64> {
     let (a, ps) = (agent.to_owned(), paths.to_vec());
     let ended: Vec<(PathBuf, i64, Option<Digest>)> = db
         .write(hub_meta(), move |tx| {
@@ -1960,15 +2064,17 @@ pub async fn claim_release(
 
 /// Every claim of AGENT ended (its session ended): how many.
 pub async fn claims_end(lane: &MirrorLane, db: &CoordDb, agent: &str) -> villa::Result<u64> {
-    let _queue = lane.queue.lock().await;
-    let a = agent.to_owned();
-    db.write(hub_meta(), move |tx| {
-        Ok(tx
-            .sql()
-            .execute("delete from mirror_claim where agent = ?1", [&a])? as u64)
+    let (db, a) = (db.clone(), agent.to_owned());
+    lane.turn(async move {
+        db.write(hub_meta(), move |tx| {
+            Ok(tx
+                .sql()
+                .execute("delete from mirror_claim where agent = ?1", [&a])? as u64)
+        })
+        .await
+        .map_err(coord)
     })
     .await
-    .map_err(coord)
 }
 
 fn author_in(conn: &urdr::Connection, path: &Path) -> Result<Author, CoordError> {

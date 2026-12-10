@@ -124,7 +124,8 @@ fn now() -> u64 {
 
 /// The hub of a row: a registry and its queue on DIR, the bundle from the lane, and the queue's link events.
 struct Hub {
-    reg: Registry,
+    _owners: saman::tree::Tree,
+    reg: Arc<Registry>,
     q: ratatoskr::runners::queue::TestQueue,
     events: UnboundedReceiver<LinkEvent>,
     outcomes: Vec<Outcome>,
@@ -149,7 +150,8 @@ impl Hub {
             local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("runtime.db"),
         });
-        let reg = Registry::new(Cfg {
+        let owners = saman::tree::Tree::new("mac-runner-test", saman::tree::Mode::InOrder);
+        let reg = Arc::new(Registry::new(Cfg {
             transport: Arc::new(OpensshTransport::new(&run)),
             store: Arc::new(MemStore::default()),
             queue: q.clone(),
@@ -161,8 +163,10 @@ impl Hub {
             bundle_foreign: None,
             images: Arc::new(Vec::new),
             toolchains: Arc::new(Vec::new),
-        });
+        }));
+        reg.start(&owners);
         Hub {
+            _owners: owners,
             reg,
             q,
             events,
