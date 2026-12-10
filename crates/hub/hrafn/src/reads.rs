@@ -35,6 +35,8 @@ pub(crate) struct ReadPool {
 struct PoolState {
     idle: Vec<Connection>,
     open: usize,
+    /// [`ReadPool::close`] ran: no connection is made or lent, and a returned one is closed.
+    closed: bool,
 }
 
 /// A connection of the pool, back in it when dropped (its transaction ended).
@@ -59,16 +61,21 @@ impl Drop for Lease {
         let Some(conn) = self.conn.take() else {
             return;
         };
-        if !conn.is_autocommit() && conn.execute_batch("ROLLBACK").is_err() {
-            // a connection that cannot end its transaction is not kept
+        let ended = conn.is_autocommit() || conn.execute_batch("ROLLBACK").is_ok();
+        {
             let mut s = saman::lock(&self.pool.state);
-            s.open -= 1;
-            self.pool.cv.notify_one();
-            return;
+            if ended && !s.closed {
+                s.idle.push(conn);
+                self.pool.cv.notify_all();
+                return;
+            }
         }
+        // a connection that cannot end its transaction is not kept, nor is one returned after the close: it is closed
+        // before it stops counting, so the close that waits for the last one finds its file free
+        drop(conn);
         let mut s = saman::lock(&self.pool.state);
-        s.idle.push(conn);
-        self.pool.cv.notify_one();
+        s.open -= 1;
+        self.pool.cv.notify_all();
     }
 }
 
@@ -80,15 +87,41 @@ impl ReadPool {
             state: Mutex::new(PoolState {
                 idle: Vec::new(),
                 open: 0,
+                closed: false,
             }),
             cv: Condvar::new(),
         })
+    }
+
+    /// The pool ends: nothing is lent or made from now on ([`urdr::Error::Closed`]), the idle connections are closed, and
+    /// this returns when the lent ones are back (and closed): a read in flight ends first, none begins. After it the pool
+    /// holds no connection on the file. Blocking: for the blocking pool. A second call finds nothing to do.
+    pub(crate) fn close(&self) {
+        let idle = {
+            let mut s = saman::lock(&self.state);
+            s.closed = true;
+            self.cv.notify_all();
+            std::mem::take(&mut s.idle)
+        };
+        let n = idle.len();
+        drop(idle);
+        let mut s = saman::lock(&self.state);
+        s.open -= n;
+        while s.open > 0 {
+            s = self
+                .cv
+                .wait(s)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
     }
 
     /// A connection: an idle one, a new one while fewer than `max` are open, else the next one given back.
     pub(crate) fn acquire(self: &Arc<Self>) -> urdr::Result<Lease> {
         let mut s = saman::lock(&self.state);
         loop {
+            if s.closed {
+                return Err(urdr::Error::Closed);
+            }
             if let Some(conn) = s.idle.pop() {
                 return Ok(Lease {
                     conn: Some(conn),
@@ -105,7 +138,7 @@ impl ReadPool {
                     }),
                     Err(e) => {
                         saman::lock(&self.state).open -= 1;
-                        self.cv.notify_one();
+                        self.cv.notify_all();
                         Err(e)
                     }
                 };
@@ -180,6 +213,11 @@ impl Shared {
 
     pub(crate) fn merge_chunk(&self) -> usize {
         self.merge_chunk.load(Ordering::SeqCst)
+    }
+
+    /// The read pool ends (see [`ReadPool::close`]). Blocking.
+    pub(crate) fn close_pool(&self) {
+        self.pool.close();
     }
 
     /// F in a read transaction of the pool (it ends when F does). Blocking: for the blocking pool.
