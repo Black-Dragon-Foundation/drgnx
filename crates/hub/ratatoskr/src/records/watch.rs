@@ -70,7 +70,7 @@ impl Watch {
         let begun = self.set(&now);
         let missed: Vec<PathBuf> = now
             .iter()
-            .filter(|m| m.parent().is_some_and(|d| begun.contains(d)))
+            .filter(|m| m.parent().is_some_and(|d| begun.iter().any(|b| b == d)))
             .cloned()
             .collect();
         send_seen(worker, missed).await;
