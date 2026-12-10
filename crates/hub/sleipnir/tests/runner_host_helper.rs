@@ -22,7 +22,6 @@ use sleipnir::linux::podman::{
 };
 use sleipnir::linux::result::ResultJson;
 use sleipnir::linux::{slices, unit};
-use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
