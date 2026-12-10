@@ -82,6 +82,38 @@ fn one_file_and_one_writer_per_fingerprint() {
     })
 }
 
+/// Pattern D. A `get` that is dropped while its cache opens (a stop aborts the task that asked) leaves the open on its
+/// blocking thread, and the next `get` waits for it and takes its cache: never a second writer, never `Busy`.
+#[test]
+fn a_get_dropped_while_the_cache_opens_leaves_one_writer() {
+    use std::future::Future;
+    saman::block_on_current(async move {
+        for round in 0..30 {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::new(state.path());
+            let id = builtin_identity(&TEST_TINY);
+            {
+                // one poll starts the open on a blocking thread; the future is dropped before the open ends
+                let mut asked = Box::pin(caches.get(&id));
+                std::future::poll_fn(|cx| {
+                    assert!(
+                        asked.as_mut().poll(cx).is_pending(),
+                        "the open ended in one poll"
+                    );
+                    std::task::Poll::Ready(())
+                })
+                .await;
+            }
+            let c = caches
+                .get(&id)
+                .await
+                .unwrap_or_else(|e| panic!("round {round}: the second get was refused: {e}"));
+            assert_eq!(caches.opened().await.len(), 1, "round {round}");
+            drop(c);
+        }
+    })
+}
+
 /// Pattern D. The hub's stop ends every opened cache: what was put is in the file, the cache answers no more, and a
 /// second end finds nothing to do.
 #[test]

@@ -24,8 +24,12 @@ pub const CACHE_SWEEP: Duration = Duration::from_secs(3600);
 pub struct Caches {
     state: PathBuf,
     dir: PathBuf,
-    /// The caches opened, by fingerprint hex (a lock held across an open, so a fingerprint is opened once).
-    open: tokio::sync::Mutex<HashMap<String, Arc<VectorCache>>>,
+    /// The caches opened, by fingerprint hex. A cache is opened inside the blocking closure that holds this lock, so a
+    /// fingerprint is opened once, whoever asks and whether or not the asker is still there when the open ends (a task a
+    /// stop aborts leaves its open running: the next asker waits for it on the lock and takes its cache).
+    open: Arc<Mutex<HashMap<String, Arc<VectorCache>>>>,
+    /// The fingerprints (hex) whose cache has the repo stores registered as holders.
+    registered: tokio::sync::Mutex<std::collections::HashSet<String>>,
     cap: Mutex<Option<u64>>,
     last_sweep: Mutex<Option<stund::Pace>>,
     /// The repo stores open now: the one owner of which handle is on a store's file.
@@ -64,6 +68,7 @@ impl Caches {
             state: state.to_path_buf(),
             dir: state.join("vectors"),
             open: Default::default(),
+            registered: Default::default(),
             cap: Mutex::new(None),
             last_sweep: Mutex::new(None),
             stores: Default::default(),
@@ -101,30 +106,37 @@ impl Caches {
     /// is a holder.
     pub async fn get(&self, id: &Identity) -> Result<Arc<VectorCache>, StoreError> {
         let hex = id.fp.hex();
-        let mut open = self.open.lock().await;
-        if let Some(c) = open.get(&hex) {
-            return Ok(c.clone());
-        }
-        // the cache file is opened on a blocking thread
+        // the cache file is opened on a blocking thread, under the lock of the open caches
         let (dir, name, record) = (self.dir.clone(), hex.clone(), id.record.to_json());
-        let c = Arc::new(
-            crate::clock::blocking(move |b| VectorCache::open_writer(b, &dir, &name, &record))
-                .await??,
-        );
-        for store in repo_stores(&self.state) {
-            c.register(&store).await?;
+        let open = Arc::clone(&self.open);
+        let c = crate::clock::blocking(move |b| {
+            let mut open = saman::lock(&open);
+            if let Some(c) = open.get(&name) {
+                return Ok(c.clone());
+            }
+            let c = Arc::new(VectorCache::open_writer(b, &dir, &name, &record)?);
+            open.insert(name, c.clone());
+            Ok::<_, StoreError>(c)
+        })
+        .await??;
+        // the holders are registered once; a registration that failed or was cut off is made again by the next asker
+        let mut registered = self.registered.lock().await;
+        if !registered.contains(&hex) {
+            for store in repo_stores(&self.state) {
+                c.register(&store).await?;
+            }
+            // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
+            for stem in db_stems(&self.state.join("history")) {
+                c.register(&super::history::holder_id(&stem)).await?;
+            }
+            registered.insert(hex);
         }
-        // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
-        for stem in db_stems(&self.state.join("history")) {
-            c.register(&super::history::holder_id(&stem)).await?;
-        }
-        open.insert(hex, c.clone());
         Ok(c)
     }
 
     /// The caches opened so far.
     pub async fn opened(&self) -> Vec<Arc<VectorCache>> {
-        self.open.lock().await.values().cloned().collect()
+        saman::lock(&self.open).values().cloned().collect()
     }
 
     /// Every cache opened ended: what is queued to each is written, its thread is joined and its writer lock goes (the hub's
