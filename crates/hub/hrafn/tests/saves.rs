@@ -266,7 +266,7 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
 }
 
 /// A path under `core.autocrlf`, a file over the size cap and a `.gitattributes` change are not fast saves: they wait
-/// for the pass, and the exact scan names what is out of date `moved` until it has them.
+/// for the pass, and the exact scan reads what is out of date in its newer bytes (`newer`) until the pass has them.
 #[test]
 fn converting_paths_big_files_and_attribute_changes_wait_for_the_pass() {
     saman::block_on_current(async {
@@ -278,7 +278,8 @@ fn converting_paths_big_files_and_attribute_changes_wait_for_the_pass() {
         assert_eq!(s.to_pass, ["c/needle.md"], "{s:?}");
         assert!(s.fast.is_empty(), "{s:?}");
         let a = r.scan(&q("zanzibar")).await;
-        assert!(a.moved.contains(&"c/needle.md".to_string()), "{a:?}");
+        assert!(a.newer.contains(&"c/needle.md".to_string()), "{a:?}");
+        assert!(a.hits.iter().any(|h| h.path == "c/needle.md"), "{a:?}");
 
         // a file over the cap
         let r = Repo::new(&files()).await;

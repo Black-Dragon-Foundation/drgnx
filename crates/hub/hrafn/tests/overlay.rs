@@ -59,6 +59,21 @@ struct Fixture {
 
 impl Fixture {
     async fn new(files: &[(&str, &str)], config: Config, allow: fn(&str) -> bool) -> Fixture {
+        Fixture::build(files, config, allow, false).await
+    }
+
+    /// [`Fixture::new`] with the tree registered before the base's first rows exist (a failed or locked base pass lets a
+    /// tree register against a partial base).
+    async fn new_early(files: &[(&str, &str)], config: Config, allow: fn(&str) -> bool) -> Fixture {
+        Fixture::build(files, config, allow, true).await
+    }
+
+    async fn build(
+        files: &[(&str, &str)],
+        config: Config,
+        allow: fn(&str) -> bool,
+        early: bool,
+    ) -> Fixture {
         // under the temp dir's real path: a root with a link in its path is refused
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let main = dir.path().join("main");
@@ -76,22 +91,31 @@ impl Fixture {
                 .await
                 .unwrap(),
         );
-        let gitdir = git_out(&t, &["rev-parse", "--git-dir"]);
-        let tree = store
-            .tree_open("wt-t", t.to_str().unwrap(), &gitdir, DoorKind::Cli)
-            .await
-            .unwrap();
-        let f = Fixture {
+        // the base is built before the tree is registered, as the hub does it (the gate runs the base's pass first): a
+        // tree registered earlier follows the base's first rows (a tombstone for each file it does not hold yet) until its
+        // seed ends, as a tree being seeded must
+        let mut f = Fixture {
             _dir: dir,
             main,
             t,
             store,
-            tree,
+            tree: TreeId(0),
             config,
             repo: Default::default(),
             allow,
         };
-        f.refresh_base().await;
+        if !early {
+            f.refresh_base().await;
+        }
+        let gitdir = git_out(&f.t, &["rev-parse", "--git-dir"]);
+        f.tree = f
+            .store
+            .tree_open("wt-t", f.t.to_str().unwrap(), &gitdir, DoorKind::Cli)
+            .await
+            .unwrap();
+        if early {
+            f.refresh_base().await;
+        }
         f
     }
 
@@ -1117,5 +1141,28 @@ fn a_seed_and_a_rediff_store_the_view_stamp() {
         overlay::rediff(&f.cx(Arc::new(GitCli))).await.unwrap();
         let r = row(&f).await;
         assert_eq!((r.head, r.index_stat), (moved.head, moved.index));
+    })
+}
+
+/// Pattern D. A tree registered before the base's first rows exist (a failed or locked base pass) follows the base as it
+/// is built: it is still `seeding` (so the view answers from the base), it holds a tombstone for each file it has not
+/// decided yet, and its seed ends at the invariant, with the tombstones of the files it has gone.
+#[test]
+fn a_tree_registered_before_the_base_has_its_rows_ends_its_seed_at_the_invariant() {
+    saman::block_on_current(async {
+        let f = Fixture::new_early(FILES, Config::default(), ALLOW_ALL).await;
+        write(&f.t, &[("b.txt", "beta-t\n")]);
+        remove(&f.t, "d.txt");
+        assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
+        let rows = f.rows().await;
+        assert_eq!(rows.len(), 4, "a tombstone for each base file: {rows:?}");
+        assert!(rows.values().all(Option::is_none), "{rows:?}");
+        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+        assert_eq!(f.state().await, TreeState::Live);
+        f.at_invariant().await.unwrap();
+        let rows = f.rows().await;
+        assert!(rows["b.txt"].is_some(), "the tree's own b.txt: {rows:?}");
+        assert_eq!(rows["d.txt"], None, "d.txt is gone from the tree: {rows:?}");
+        assert_eq!(rows.len(), 2, "{rows:?}");
     })
 }
