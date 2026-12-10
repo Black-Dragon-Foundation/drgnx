@@ -384,11 +384,12 @@ fn finished_once(w: &World) -> Result<(), String> {
 }
 
 fn run(
+    b: &saman::Blocking,
     p: &Partial<Ev>,
     make: impl FnMut() -> World,
     check: impl FnMut(&World, &[Ev]) -> Result<(), String>,
 ) -> u64 {
-    every_order(p, Bound::default(), make, check).orders
+    every_order(b, p, Bound::default(), make, check).orders
 }
 
 #[test]

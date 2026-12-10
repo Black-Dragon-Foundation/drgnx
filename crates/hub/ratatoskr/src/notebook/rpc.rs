@@ -38,23 +38,27 @@ fn err(message: impl ToString) -> Error {
 
 /// The folder the notebooks' private folder is made in: XDG_RUNTIME_DIR when it is an absolute path, else FALLBACK (the user's own
 /// folder in /tmp), which must itself be ours, private and not a link.
-pub(crate) fn runtime_dir(xdg: Option<PathBuf>, fallback: &Path) -> villa::Result<PathBuf> {
+pub(crate) fn runtime_dir(
+    b: &saman::Blocking,
+    xdg: Option<PathBuf>,
+    fallback: &Path,
+) -> villa::Result<PathBuf> {
     match xdg.filter(|p| p.is_absolute()) {
         Some(p) => Ok(p),
-        None => spec::private_folder(fallback),
+        None => spec::private_folder(b, fallback),
     }
 }
 
-fn make(front: &Front) -> villa::Result<Notebooks> {
+fn make(b: &saman::Blocking, front: &Front) -> villa::Result<Notebooks> {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let runtime = runtime_dir(
         std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from),
         Path::new(&format!("/tmp/drgnx-{uid}")),
     )?;
-    let folder = spec::private_folder(&runtime.join("drgnx-notebooks"))?;
+    let folder = spec::private_folder(b, &runtime.join("drgnx-notebooks"))?;
     // connection files of kernels that are gone: this hub has none running yet
-    spec::sweep(&folder, &[]);
+    spec::sweep(b, &folder, &[]);
     let home = std::env::var_os(stig::HOME_VAR)
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -265,39 +269,43 @@ mod tests {
     #[test]
     fn the_fallback_folder_must_be_the_users_own_private_one_and_a_runtime_folder_is_taken_as_it_is()
      {
-        let t = tempfile::tempdir().unwrap();
-        let fallback = t.path().join("drgnx-1000");
-        // made 0700 when missing
-        let made = runtime_dir(None, &fallback).unwrap();
-        assert_eq!(
-            eitri::fs::metadata(&made).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        // a loose one, or a link, is refused
-        eitri::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            runtime_dir(None, &fallback)
-                .unwrap_err()
-                .message()
-                .contains("0700")
-        );
-        let link = t.path().join("link");
-        eitri::fs::symlink(&made, &link).unwrap();
-        assert!(
-            runtime_dir(None, &link)
-                .unwrap_err()
-                .message()
-                .contains("link")
-        );
-        // a runtime folder is not looked at, a relative one is not used
-        assert_eq!(
-            runtime_dir(Some(PathBuf::from("/run/user/1000")), &fallback).unwrap(),
-            PathBuf::from("/run/user/1000")
-        );
-        assert!(
-            runtime_dir(Some(PathBuf::from("relative")), &link).is_err(),
-            "falls to the fallback, which is refused"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let fallback = t.path().join("drgnx-1000");
+            // made 0700 when missing
+            let made = runtime_dir(None, &fallback).unwrap();
+            assert_eq!(
+                eitri::fs::metadata(b, &made).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            // a loose one, or a link, is refused
+            eitri::fs::set_permissions(b, &fallback, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            assert!(
+                runtime_dir(None, &fallback)
+                    .unwrap_err()
+                    .message()
+                    .contains("0700")
+            );
+            let link = t.path().join("link");
+            eitri::fs::symlink(b, &made, &link).unwrap();
+            assert!(
+                runtime_dir(None, &link)
+                    .unwrap_err()
+                    .message()
+                    .contains("link")
+            );
+            // a runtime folder is not looked at, a relative one is not used
+            assert_eq!(
+                runtime_dir(Some(PathBuf::from("/run/user/1000")), &fallback).unwrap(),
+                PathBuf::from("/run/user/1000")
+            );
+            assert!(
+                runtime_dir(Some(PathBuf::from("relative")), &link).is_err(),
+                "falls to the fallback, which is refused"
+            );
+        })
+        .unwrap();
     }
 
     #[test]

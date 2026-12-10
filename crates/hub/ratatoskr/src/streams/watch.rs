@@ -70,8 +70,8 @@ impl Sender {
 impl Receiver {
     /// The next words, all that are queued, as one: the paths of them, or none when any of them said that words were
     /// lost (or the queue overflowed). None when the producer is gone and nothing is queued.
-    fn next(&self) -> Option<Vec<PathBuf>> {
-        let mut paths = saman::recv(&self.rx).ok()?;
+    fn next(&self, b: &saman::Blocking) -> Option<Vec<PathBuf>> {
+        let mut paths = saman::recv(b, &self.rx).ok()?;
         let mut lost = paths.is_empty();
         while let Ok(more) = self.rx.try_recv() {
             lost |= more.is_empty();
@@ -113,12 +113,12 @@ fn word_of(res: notify::Result<notify::Event>, worktrees: &Path) -> Option<Vec<P
 impl Service {
     /// Follows the journal folder of the project at `root` and the worktrees: an event on either asks for an intake or a
     /// check. Stops when the service ends.
-    pub fn follow(self: &Arc<Self>, root: &Path) -> villa::Result<()> {
+    pub fn follow(self: &Arc<Self>, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
         if self.is_stopped() {
             return Err(villa::Error::cancelled("the streams service has ended"));
         }
         let dir = self.journal_dir(root);
-        eitri::fs::create_dir_all(&dir)?;
+        eitri::fs::create_dir_all(b, &dir)?;
         {
             let mut w = saman::lock(&self.watcher);
             if w.is_none() {

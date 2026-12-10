@@ -171,8 +171,8 @@ mod tests {
         }
     }
 
-    fn run(p: &Partial<OriginEv>, want: Vec<Version>, at_least: u64) {
-        let r = every_order(p, Bound::default(), Harness::default, |h, _| {
+    fn run(b2: &saman::Blocking, p: &Partial<OriginEv>, want: Vec<Version>, at_least: u64) {
+        let r = every_order(b2, p, Bound::default(), Harness::default, |h, _| {
             let mut got = h.versions.clone();
             got.sort_by(|a, b| a.hash.cmp(&b.hash));
             if got != want {

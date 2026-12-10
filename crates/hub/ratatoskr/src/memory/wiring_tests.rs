@@ -28,11 +28,13 @@ fn user() -> Caller {
 /// A front whose org folder has one adopted memory (so the memory layer has a root).
 async fn world(dir: &Path) -> (Arc<Front>, PathBuf) {
     let hub = dir.join("hub");
-    eitri::fs::create_dir_all(&hub).unwrap();
+    eitri::fs::create_dir_all_async(&hub).await.unwrap();
     let f = Arc::new(front(&hub).await);
     let root = dir.join("org");
     let file = root.join("kb/memory/desktop-builder.md");
-    eitri::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all_async(file.parent().unwrap())
+        .await
+        .unwrap();
     eitri::fs::write_async(&file, FACT).await.unwrap();
     let r = stjorn::records::adopt::adopt(
         stjorn::host::Host::records(&*f).lane(),

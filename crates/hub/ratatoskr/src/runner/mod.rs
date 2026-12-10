@@ -441,7 +441,7 @@ pub(crate) mod graph_plan_tests {
             json!({"sonnet": {"command": ["claude-agent-acp"]}, "opus": {"command": ["claude-agent-acp"]}}),
         )
         .await;
-        eitri::fs::create_dir(dir.path().join("procedures")).unwrap();
+        eitri::fs::create_dir_async(dir.path().join("procedures")).await.unwrap();
         eitri::fs::write_async(
             dir.path().join("procedures/red-first.md"),
             "Write the failing test first.\n",

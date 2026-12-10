@@ -95,46 +95,50 @@ impl Core for Shell {
 /// the agreement, the split or the decision.
 #[test]
 fn every_order_replies_and_cap() {
-    let mut p = Partial::new();
-    let a = p.source(
-        "a",
-        vec![
-            E::Reply("a", "I renamed parse()", Some("keep the old parser")),
-            E::Reply("a", "still", Some("keep the old parser")),
-            E::Reply("a", "third", None),
-        ],
-    );
-    p.source(
-        "b",
-        vec![
-            E::Reply("b", "I need the new one", Some("use the new parser")),
-            E::Reply("b", "fine", Some("Keep the  old parser")),
-            E::Reply("b", "third", None),
-        ],
-    );
-    p.source("c", vec![E::Reply("c", "me too", None)]);
-    let user = p.source("user", vec![E::Decide]);
-    // the user decides on the card, which exists once the replies are done
-    p.before((a, 1), (user, 0));
-    let r = every_order(&p, Bound::default(), Shell::new, |s, order| {
-        let over = s.accepted.values().any(|n| *n > REPLIES_MAX);
-        let outsider = s.accepted.contains_key("c");
-        let card_ok = s.cards <= 1;
-        let told_ok = s.told == s.accepted.values().sum::<usize>() + if s.decided { 2 } else { 0 };
-        let agreed_right =
-            s.h.proposal
-                .as_deref()
-                .is_none_or(|p| clash::subject(p) == "keep the old parser");
-        if over || outsider || !card_ok || !told_ok || !agreed_right || s.refused < 2 {
-            return Err(format!(
-                "{order:?}: accepted {:?}, cards {}, told {}, refused {}, {:?}",
-                s.accepted, s.cards, s.told, s.refused, s.h
-            ));
-        }
-        Ok(())
-    });
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders > 100, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let a = p.source(
+            "a",
+            vec![
+                E::Reply("a", "I renamed parse()", Some("keep the old parser")),
+                E::Reply("a", "still", Some("keep the old parser")),
+                E::Reply("a", "third", None),
+            ],
+        );
+        p.source(
+            "b",
+            vec![
+                E::Reply("b", "I need the new one", Some("use the new parser")),
+                E::Reply("b", "fine", Some("Keep the  old parser")),
+                E::Reply("b", "third", None),
+            ],
+        );
+        p.source("c", vec![E::Reply("c", "me too", None)]);
+        let user = p.source("user", vec![E::Decide]);
+        // the user decides on the card, which exists once the replies are done
+        p.before((a, 1), (user, 0));
+        let r = every_order(b, &p, Bound::default(), Shell::new, |s, order| {
+            let over = s.accepted.values().any(|n| *n > REPLIES_MAX);
+            let outsider = s.accepted.contains_key("c");
+            let card_ok = s.cards <= 1;
+            let told_ok =
+                s.told == s.accepted.values().sum::<usize>() + if s.decided { 2 } else { 0 };
+            let agreed_right =
+                s.h.proposal
+                    .as_deref()
+                    .is_none_or(|p| clash::subject(p) == "keep the old parser");
+            if over || outsider || !card_ok || !told_ok || !agreed_right || s.refused < 2 {
+                return Err(format!(
+                    "{order:?}: accepted {:?}, cards {}, told {}, refused {}, {:?}",
+                    s.accepted, s.cards, s.told, s.refused, s.h
+                ));
+            }
+            Ok(())
+        });
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 // ---- quoting ----

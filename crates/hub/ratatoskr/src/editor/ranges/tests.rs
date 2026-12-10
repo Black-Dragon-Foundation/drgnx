@@ -121,52 +121,56 @@ impl Core for Shell {
 /// point: the ranges kept from the operations are always the ones the blame of the text gives.
 #[test]
 fn every_order_ops_and_rebuild_agree() {
-    let base = "one\ntwo\nthree\nfour\nfive\n";
-    let mut p = Partial::new();
-    p.source(
-        "user",
-        vec![
-            Ev::Type("user", 1, "u-"),
-            Ev::Replace("user", 3, "FOUR"),
-            Ev::Delete("user", 0),
-        ],
-    );
-    p.source(
-        "agent",
-        vec![
-            Ev::Replace("agent:a", 2, "THREE\nthree-and-a-half"),
-            Ev::Type("agent:a", 4, "\n"),
-            Ev::Delete("agent:a", 1),
-        ],
-    );
-    p.source("restart", vec![Ev::Rebuild, Ev::Rebuild]);
-    every_order(
-        &p,
-        Bound::default(),
-        || Shell {
-            model: Model::new(base),
-            ranges: AgentRanges::new(base),
-        },
-        |s, _| {
-            // the blame knows characters, not deletions: the marks of a deletion are the ranges' own
-            let kept = s.ranges.without_marks();
-            let again = AgentRanges::rebuild(&s.model.text(), &s.model.blame());
-            for a in ["user", "agent:a"] {
-                if kept.ranges(a) != again.ranges(a) {
-                    return Err(format!(
-                        "{a}: kept {:?}, from the blame {:?} (text {:?})",
-                        kept.ranges(a),
-                        again.ranges(a),
-                        s.model.text()
-                    ));
+    saman::entry(|b| {
+        let base = "one\ntwo\nthree\nfour\nfive\n";
+        let mut p = Partial::new();
+        p.source(
+            "user",
+            vec![
+                Ev::Type("user", 1, "u-"),
+                Ev::Replace("user", 3, "FOUR"),
+                Ev::Delete("user", 0),
+            ],
+        );
+        p.source(
+            "agent",
+            vec![
+                Ev::Replace("agent:a", 2, "THREE\nthree-and-a-half"),
+                Ev::Type("agent:a", 4, "\n"),
+                Ev::Delete("agent:a", 1),
+            ],
+        );
+        p.source("restart", vec![Ev::Rebuild, Ev::Rebuild]);
+        every_order(
+            b,
+            &p,
+            Bound::default(),
+            || Shell {
+                model: Model::new(base),
+                ranges: AgentRanges::new(base),
+            },
+            |s, _| {
+                // the blame knows characters, not deletions: the marks of a deletion are the ranges' own
+                let kept = s.ranges.without_marks();
+                let again = AgentRanges::rebuild(&s.model.text(), &s.model.blame());
+                for a in ["user", "agent:a"] {
+                    if kept.ranges(a) != again.ranges(a) {
+                        return Err(format!(
+                            "{a}: kept {:?}, from the blame {:?} (text {:?})",
+                            kept.ranges(a),
+                            again.ranges(a),
+                            s.model.text()
+                        ));
+                    }
                 }
-            }
-            if s.ranges.chars() != s.model.chars.len() {
-                return Err("the lengths differ".into());
-            }
-            Ok(())
-        },
-    );
+                if s.ranges.chars() != s.model.chars.len() {
+                    return Err("the lengths differ".into());
+                }
+                Ok(())
+            },
+        );
+    })
+    .unwrap();
 }
 
 /// [D] An agent wrote three lines; the user took the wheel and changed one of them and added two of their own: those

@@ -417,7 +417,7 @@ fn fork_keeps_the_source_running() {
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
         let cwd = fx.dir.path().join("fork");
-        eitri::fs::create_dir_all(&cwd).unwrap();
+        eitri::fs::create_dir_all_async(&cwd).await.unwrap();
         let (started, level) = fork_conversation(
             hub(&fx),
             &fx.front,

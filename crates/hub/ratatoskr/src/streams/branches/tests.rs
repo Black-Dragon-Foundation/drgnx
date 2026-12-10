@@ -32,8 +32,8 @@ fn cause(sid: &str, step: &str) -> Cause {
 async fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let (main, fork) = (dir.path().join("main"), dir.path().join("fork"));
-    eitri::fs::create_dir_all(&main).unwrap();
-    eitri::fs::create_dir_all(&fork).unwrap();
+    eitri::fs::create_dir_all_async(&main).await.unwrap();
+    eitri::fs::create_dir_all_async(&fork).await.unwrap();
     let at = dir.path().join("streams");
     let svc = Arc::new(
         crate::clock::blocking(move |b| {

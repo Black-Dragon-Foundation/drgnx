@@ -189,7 +189,11 @@ fn never_starts_the_provider() {
         );
         assert_eq!(vectors(&db).await, 0);
         // nothing was started in its place
-        assert!(eitri::socket::connect_tcp(("127.0.0.1", port)).is_err());
+        assert!(
+            eitri::socket::connect_tcp_async(("127.0.0.1", port))
+                .await
+                .is_err()
+        );
         tree.stop(&saman::Cancel::new()).await;
         drop(gate);
     })
@@ -200,7 +204,9 @@ fn a_denied_source_is_never_sent() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        eitri::fs::create_dir_all(home.join("org")).unwrap();
+        eitri::fs::create_dir_all_async(home.join("org"))
+            .await
+            .unwrap();
         // the canary is random bytes made here, never a real note
         let canary = runstav::proof::nonce().unwrap();
         let notes = home.join("org/notes.org");

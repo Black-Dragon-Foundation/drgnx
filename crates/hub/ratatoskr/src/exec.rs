@@ -815,7 +815,7 @@ pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error>
     }
     if let Some(bytes) = p.tail_bytes {
         return Ok(LogSlice {
-            lines: r.log_tail(p.id.as_str(), bytes),
+            lines: r.log_tail_async(p.id.as_str(), bytes).await,
             ..slice
         });
     }

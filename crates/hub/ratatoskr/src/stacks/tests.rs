@@ -59,7 +59,7 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
             "a secret in the dump: {text}"
         );
         assert_eq!(
-            eitri::fs::read_dir(dir.path()).unwrap().count(),
+            eitri::fs::read_dir(b, dir.path()).unwrap().count(),
             1,
             "the file is made whole (no temporary file left)"
         );
@@ -147,9 +147,9 @@ fn a_stuck_part_is_not_asked_again_while_its_thread_runs() {
     let s = started.clone();
     let released = std::sync::Mutex::new(released);
     static FLAG: AtomicBool = AtomicBool::new(false);
-    let stuck = Part::flagged("stuck-twice", &FLAG, move |_b| {
+    let stuck = Part::flagged("stuck-twice", &FLAG, move |b| {
         s.fetch_add(1, Ordering::SeqCst);
-        saman::delivered(saman::recv(&saman::lock(&released)), "test: the release");
+        saman::delivered(saman::recv(b, &saman::lock(&released)), "test: the release");
         "late".into()
     });
     let parts = [stuck];
@@ -199,16 +199,19 @@ fn the_signal_handlers_write_keeps_errno() {
 // accept path and the runtime are not asked)
 #[test]
 fn a_signal_makes_a_dump_on_a_thread_of_its_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let rt = saman::Executor::tuned(1, |_| {}).unwrap();
-    install(dir.path().to_path_buf(), rt.handle()).unwrap();
-    // SAFETY: kill(2) of this process with the signal the handler is installed for.
-    assert_eq!(unsafe { libc::kill(libc::getpid(), SIGNAL) }, 0);
-    // the dump's own thread writes it; nothing announces it
-    skuld::wait_until("the dump after the signal", 10, || {
-        eitri::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .find(|e| e.file_name().to_string_lossy().starts_with(PREFIX))
-    });
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = saman::Executor::tuned(1, |_| {}).unwrap();
+        install(dir.path().to_path_buf(), rt.handle()).unwrap();
+        // SAFETY: kill(2) of this process with the signal the handler is installed for.
+        assert_eq!(unsafe { libc::kill(libc::getpid(), SIGNAL) }, 0);
+        // the dump's own thread writes it; nothing announces it
+        skuld::wait_until("the dump after the signal", 10, || {
+            eitri::fs::read_dir(b, dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .find(|e| e.file_name().to_string_lossy().starts_with(PREFIX))
+        });
+    })
+    .unwrap();
 }

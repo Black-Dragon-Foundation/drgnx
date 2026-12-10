@@ -287,7 +287,11 @@ mod on {
     }
 
     /// [`link_dir`] with TMP as the temporary folder.
-    pub(super) fn link_dir_in(run: Option<PathBuf>, tmp: &Path) -> Result<PathBuf, Error> {
+    pub(super) fn link_dir_in(
+        b: &saman::Blocking,
+        run: Option<PathBuf>,
+        tmp: &Path,
+    ) -> Result<PathBuf, Error> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         if let Some(r) = run.filter(|r| r.as_os_str().len() <= 24) {
             return Ok(r);
@@ -307,7 +311,7 @@ mod on {
             .recursive(true)
             .create(&dir)
             .map_err(fail)?;
-        let m = eitri::fs::symlink_metadata(&dir).map_err(fail)?;
+        let m = eitri::fs::symlink_metadata(b, &dir).map_err(fail)?;
         if !m.is_dir() || m.uid() != rustix::process::getuid().as_raw() || m.mode() & 0o077 != 0 {
             return Err(error(
                 ErrorCode::Internal,

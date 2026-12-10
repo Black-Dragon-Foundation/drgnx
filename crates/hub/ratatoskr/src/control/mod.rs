@@ -183,8 +183,8 @@ impl Log {
     fn start() -> Log {
         let (tx, rx) = sync_channel::<(u8, String)>(256);
         let dropped = Arc::new(AtomicU64::new(0));
-        let spawned = saman::spawn_thread("hub-control-log", move |_b| {
-            while let Ok((level, line)) = saman::recv(&rx) {
+        let spawned = saman::spawn_thread("hub-control-log", move |b| {
+            while let Ok((level, line)) = saman::recv(b, &rx) {
                 match level {
                     0 => tracing::debug!("control: {line}"),
                     1 => tracing::info!("control: {line}"),
@@ -288,8 +288,8 @@ impl Control {
     }
 
     /// The control socket removed, at the hub's end.
-    pub fn remove_socket(&self) {
-        match eitri::fs::remove_file(&self.path) {
+    pub fn remove_socket(&self, b: &saman::Blocking) {
+        match eitri::fs::remove_file(b, &self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", self.path.display());
             }

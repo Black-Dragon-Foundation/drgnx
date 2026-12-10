@@ -16,13 +16,13 @@ fn now() -> u64 {
 }
 
 /// PATH's modification time set to SECS ago (a directory's too).
-fn age(path: &Path, secs: u64) {
+fn age(b: &saman::Blocking, path: &Path, secs: u64) {
     let t = SystemTime::UNIX_EPOCH + Duration::from_secs(now() - secs);
-    eitri::fs::open(path).unwrap().set_modified(t).unwrap();
+    eitri::fs::open(b, path).unwrap().set_modified(t).unwrap();
 }
 
 fn put(b: &saman::Blocking, path: &Path, bytes: usize) {
-    eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
     eitri::fs::write(b, path, vec![b'x'; bytes]).unwrap();
 }
 
@@ -51,12 +51,12 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Fx {
+    fn new(b: &saman::Blocking) -> Fx {
         let tmp = tempfile::tempdir().unwrap();
         let hub = tmp.path().join("state/hub");
         let backup = tmp.path().join("data/backup");
-        eitri::fs::create_dir_all(&hub).unwrap();
-        eitri::fs::create_dir_all(&backup).unwrap();
+        eitri::fs::create_dir_all(b, &hub).unwrap();
+        eitri::fs::create_dir_all(b, &backup).unwrap();
         Fx {
             _tmp: tmp,
             hub,
@@ -195,7 +195,7 @@ impl Rx {
     fn new(b: &saman::Blocking) -> Rx {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("org");
-        eitri::fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all(b, &repo).unwrap();
         sh(
             b,
             &repo,
@@ -203,7 +203,7 @@ impl Rx {
              && git config commit.gpgsign false && printf 'x\\n' > README && git add . && git commit -q -m init",
         );
         let root = repo.join("recordings/drgnx");
-        eitri::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all(b, &root).unwrap();
         let pins = tmp.path().join("state/hub/recording-pins");
         Rx {
             _tmp: tmp,
@@ -220,7 +220,7 @@ impl Rx {
             "{{\"format\":\"drgnx-recording\",\"version\":1,\"status\":\"{status}\",\
              \"provenance\":\"live\",\"started\":\"2026-11-01T10:00:00Z\"}}\n"
         );
-        eitri::fs::create_dir_all(&d).unwrap();
+        eitri::fs::create_dir_all(b, &d).unwrap();
         eitri::fs::write(b, d.join("manifest.json"), manifest).unwrap();
         put(b, &d.join("llm.jsonl"), 30_000);
         sh(
@@ -413,7 +413,7 @@ fn a_recording_id_never_leaves_the_root() {
         let outside = rx.repo.join("precious");
         put(b, &outside.join("keep.txt"), 100);
         let linked = rx.root.join("2026-10-02-link");
-        eitri::fs::symlink(&outside, &linked).unwrap();
+        eitri::fs::symlink(b, &outside, &linked).unwrap();
         let src = rx.source(None);
         assert!(
             src.items(b, now())

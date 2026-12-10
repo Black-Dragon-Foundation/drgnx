@@ -475,7 +475,7 @@ impl Terms {
     }
 
     /// Terminal ID ended: `term/exit` to its editor, its record and socket gone.
-    fn ended(&self, id: &str, data: Value) {
+    fn ended(&self, b: &saman::Blocking, id: &str, data: Value) {
         let t = {
             let mut st = lock(&self.inner.state);
             // anyone still waiting hears none: for its exit status, or for an answer it will never give (a wait on
@@ -487,9 +487,9 @@ impl Terms {
         let Some(t) = t else { return };
         self.send_event(t.owner, "term/exit", data);
         if let Some(dir) = self.dir() {
-            Record::remove(dir, id);
+            Record::remove(b, dir, id);
             annall::done(
-                eitri::fs::remove_file(&t.rec.socket),
+                eitri::fs::remove_file(b, &t.rec.socket),
                 "std::fs::remove_file",
             );
         }
@@ -556,9 +556,9 @@ impl Terms {
                     continue;
                 }
                 tracing::info!(id = %rec.id, "terminal gone while no hub ran: its record goes");
-                Record::remove(&at, &rec.id);
+                Record::remove(b, &at, &rec.id);
                 annall::done(
-                    eitri::fs::remove_file(&rec.socket),
+                    eitri::fs::remove_file(b, &rec.socket),
                     "a gone terminal's socket removed",
                 );
             }

@@ -50,7 +50,7 @@ impl Hub {
         let held = s.clone();
         tree.blocking(
             saman::tree::Spec::new("streams", saman::tree::Kind::Store),
-            move || held.stop(),
+            move |_b| held.stop(),
         );
         Ok(self.service.get_or_init(|| s).clone())
     }

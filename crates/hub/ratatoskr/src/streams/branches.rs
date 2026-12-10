@@ -211,7 +211,7 @@ pub(crate) struct Taken {
 
 /// The file `rel` under `root` as text; none where it is gone.
 fn on_disk(b2: &saman::Blocking, root: &Path, rel: &Path) -> villa::Result<Option<String>> {
-    let dir = eitri::fs::open(root)?;
+    let dir = eitri::fs::open(b2, root)?;
     match eitri::read_regular(b2, dir.as_fd(), rel, 64 << 20) {
         Ok(b) => String::from_utf8(b)
             .map(Some)

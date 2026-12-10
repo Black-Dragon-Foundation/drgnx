@@ -61,15 +61,15 @@ pub fn stage_repo(
     objects: &[PathBuf],
 ) -> villa::Result<PathBuf> {
     let repo = repo_of(root, source);
-    eitri::fs::create_dir_all(source)
+    eitri::fs::create_dir_all(b, source)
         .map_err(|e| villa::Error::io(format!("{}: {e}", source.display())))?;
-    eitri::fs::create_dir_all(&repo)
+    eitri::fs::create_dir_all(b, &repo)
         .map_err(|e| villa::Error::io(format!("{}: {e}", repo.display())))?;
     if !repo.join("HEAD").exists() {
         run_git(b, &repo, None, None, &["init", "--bare", "-q"])?;
     }
     let info = repo.join("objects").join("info");
-    eitri::fs::create_dir_all(&info).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::create_dir_all(b, &info).map_err(|e| villa::Error::io(e.to_string()))?;
     let mut text = String::new();
     for o in objects.iter().filter(|o| o.is_dir()) {
         text.push_str(&o.to_string_lossy());
@@ -95,7 +95,7 @@ pub fn materialise(
         let tree = match p.make {
             Make::Tree(t) => t,
             Make::Texts { base, texts } => {
-                annall::done(eitri::fs::remove_file(&index), "std::fs::remove_file");
+                annall::done(eitri::fs::remove_file(b2, &index), "std::fs::remove_file");
                 let modes = match &base {
                     Some(b) => {
                         git(&["read-tree", b])?;
@@ -124,7 +124,7 @@ pub fn materialise(
         }
         out.push(Candidate { tree, ..p.cand });
     }
-    annall::done(eitri::fs::remove_file(&index), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b2, &index), "std::fs::remove_file");
     Ok(out)
 }
 
@@ -776,7 +776,7 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
                         "crate::timeline::snapshot::drop_kept",
                     );
                 }
-                eitri::fs::remove_dir_all(work)
+                eitri::fs::remove_dir_all(b, work)
             })
             .await,
             "crate::clock::blocking",
@@ -844,7 +844,7 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
         };
         // the slots go; the stage's repository stays for narrowing
         annall::done(
-            crate::clock::blocking(move |_b| stage.drop_slots()).await,
+            crate::clock::blocking(move |b| stage.drop_slots(b)).await,
             "crate::clock::blocking",
         );
     });

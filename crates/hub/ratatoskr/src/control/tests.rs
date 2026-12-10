@@ -302,42 +302,45 @@ fn macos_hang_ends_with_75_at_the_hang_limit() {
 // stall, which makes one dump, and the beat is `Busy` with the label `request` while it runs
 #[test]
 fn a_store_thread_past_its_budget_makes_one_dump() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().to_owned();
-        let (store, h) = crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
-            .await
-            .unwrap()
-            .unwrap();
-        let beat = store.beat();
-        assert_eq!(beat.now().state, State::Idle, "idle until a request runs");
-        let (held, holding) = std::sync::mpsc::channel::<()>();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let job = saman::spawn("control-test", async move {
-            h.read(move |_| {
-                saman::delivered(held.send(()), "test: the request started");
-                saman::recv(&released).expect("the test releases the request");
-                Ok(())
-            })
-            .await
-        });
-        saman::spawn_blocking("control-test", move |_b| saman::recv(&holding).unwrap())
-            .await
-            .unwrap();
-        let now = beat.now();
-        assert_eq!(
-            (now.state, now.label, now.critical),
-            (State::Busy, "request", true)
-        );
-        let mut w = Watch::new(Duration::from_secs(30), false);
-        let acts = looks(&mut w, stund::real::instant(), 100, |_| vec![beat.now()]);
-        assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
-        release.send(()).unwrap();
-        job.await.unwrap().unwrap();
-        saman::spawn_blocking("control-test", move |_b| store.shutdown())
-            .await
-            .unwrap();
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let at = dir.path().to_owned();
+            let (store, h) = crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
+                .await
+                .unwrap()
+                .unwrap();
+            let beat = store.beat();
+            assert_eq!(beat.now().state, State::Idle, "idle until a request runs");
+            let (held, holding) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let job = saman::spawn("control-test", async move {
+                h.read(move |_| {
+                    saman::delivered(held.send(()), "test: the request started");
+                    saman::recv(b2, &released).expect("the test releases the request");
+                    Ok(())
+                })
+                .await
+            });
+            saman::spawn_blocking("control-test", move |b| saman::recv(b, &holding).unwrap())
+                .await
+                .unwrap();
+            let now = beat.now();
+            assert_eq!(
+                (now.state, now.label, now.critical),
+                (State::Busy, "request", true)
+            );
+            let mut w = Watch::new(Duration::from_secs(30), false);
+            let acts = looks(&mut w, stund::real::instant(), 100, |_| vec![beat.now()]);
+            assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
+            release.send(()).unwrap();
+            job.await.unwrap().unwrap();
+            saman::spawn_blocking("control-test", move |_b| store.shutdown())
+                .await
+                .unwrap();
+        })
     })
+    .unwrap();
 }
 
 // the datagrams of sd_notify: to a path, only with a socket named, and a watchdog meant for another pid is none
@@ -383,6 +386,7 @@ fn running(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, Arc<S
     let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
     // the socket's folder must be private
     eitri::fs::set_permissions(
+        b,
         dir.path(),
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
     )
@@ -402,6 +406,7 @@ fn the_control_thread_keeps_pinging_through_a_slow_commit() {
     saman::entry(|b| {
         let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
         eitri::fs::set_permissions(
+            b,
             dir.path(),
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )
@@ -466,7 +471,7 @@ fn a_stall_writes_the_stall_record_with_the_beats() {
 fn a_silent_client_does_not_hold_the_control_thread() {
     saman::entry(|b2| {
         let (_dir, ctl, _stop) = running(b2);
-        let silent = eitri::socket::connect_unix(&ctl).unwrap();
+        let silent = eitri::socket::connect_unix(b2, &ctl).unwrap();
         let pong = client::ask(b2, &ctl, "ping", Duration::from_secs(10)).unwrap();
         assert_eq!(pong["pong"], true, "{pong}");
         assert_eq!(pong["pid"], std::process::id());

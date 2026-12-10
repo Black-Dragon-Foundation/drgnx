@@ -54,12 +54,12 @@ async fn git_on(dir: &Path, args: &[&str]) {
 /// A repository NAME under DIR with one commit: its truename.
 fn repo(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
     let r = dir.join(name);
-    eitri::fs::create_dir_all(&r).unwrap();
+    eitri::fs::create_dir_all(b, &r).unwrap();
     git(b, &r, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, r.join("README"), name).unwrap();
     git(b, &r, &["add", "."]);
     git(b, &r, &["commit", "-q", "-m", "first"]);
-    eitri::fs::canonicalize(r).unwrap()
+    eitri::fs::canonicalize(b, r).unwrap()
 }
 
 struct World {
@@ -94,13 +94,13 @@ async fn world() -> World {
 fn world_in(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
-    eitri::fs::create_dir_all(&hub).unwrap();
+    eitri::fs::create_dir_all(b, &hub).unwrap();
     let f = Arc::new(front_in(b, &hub));
     f.tool_hub.bind(&f);
     // the debugger is made by its bind, as at the server's start
     f.debug.bind(&f);
     let config = dir.path().join("config");
-    eitri::fs::create_dir_all(&config).unwrap();
+    eitri::fs::create_dir_all(b, &config).unwrap();
     let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
     f.settings.open(config, runtime);
     let root = repo(b, dir.path(), "org");
@@ -302,7 +302,7 @@ fn bind_resolves_the_root_to_its_project_top_level() {
         let w = world().await;
         git_on(&w.root, &["worktree", "add", "-q", "../wt", "-b", "x"]).await;
         let sub = w.dir.path().join("wt").join("deep");
-        eitri::fs::create_dir_all(&sub).unwrap();
+        eitri::fs::create_dir_all_async(&sub).await.unwrap();
         let row = w.bind("claude", &sub, "worker").await;
         assert_eq!(row.root, w.root.to_string_lossy());
         assert_eq!((row.kind.as_str(), row.role), ("claude", Role::Worker));
@@ -326,7 +326,7 @@ fn bind_refuses_home_and_a_non_project() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let w = world().await;
         let plain = w.dir.path().join("plain");
-        eitri::fs::create_dir_all(&plain).unwrap();
+        eitri::fs::create_dir_all_async(&plain).await.unwrap();
         for (root, home) in [
             (w.root.clone(), Some(w.root.clone())),
             (PathBuf::from("/"), None),
@@ -338,7 +338,7 @@ fn bind_refuses_home_and_a_non_project() {
         }
         // a folder whose repository's top-level is the home folder is refused too
         let deep = w.root.join("deep");
-        eitri::fs::create_dir_all(&deep).unwrap();
+        eitri::fs::create_dir_all_async(&deep).await.unwrap();
         let r = bind_in(
             &w.f,
             &user(),
@@ -1551,7 +1551,7 @@ fn a_symlink_to_the_bridges_folder_is_accepted() {
             let w = world().await;
             w.bind("claude", &w.root, "worker").await;
             let link = w.dir.path().join("link");
-            eitri::fs::symlink(&w.root, &link).unwrap();
+            eitri::fs::symlink_async(&w.root, &link).await.unwrap();
             let peer = w.bridge_in(b, &w.root);
             let a = w.attach_as(&link, peer).await;
             assert_eq!(a.who.outside_role(), Some(Role::Worker));
@@ -2353,7 +2353,7 @@ fn a_full_bridge_gets_the_debug_tools_only_where_there_is_something_to_debug() {
                 assert!(!bare.iter().any(|b| b == n), "{n} with nothing to debug");
             }
             let vscode = w.root.join(".vscode");
-            eitri::fs::create_dir_all(&vscode).unwrap();
+            eitri::fs::create_dir_all_async(&vscode).await.unwrap();
             eitri::replace_file_async(&vscode.join("launch.json"), b"{\"configurations\": []}\n")
                 .await
                 .unwrap();

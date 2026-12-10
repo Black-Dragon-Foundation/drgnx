@@ -47,17 +47,17 @@ pub fn write(b: &saman::Blocking, env: &Env, result: &CheckResult) -> std::io::R
     use std::os::unix::fs::PermissionsExt;
     let path = result_path(env);
     if let Some(dir) = path.parent() {
-        eitri::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(b, dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     eitri::fs::write(b, &tmp, serde_json::to_vec(result)?)?;
-    eitri::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    eitri::fs::set_permissions(b, &tmp, std::fs::Permissions::from_mode(0o600))?;
     eitri::fs::rename(b, &tmp, &path)
 }
 
 /// The last result, when there is one and it reads.
-pub fn read(env: &Env) -> Option<CheckResult> {
-    serde_json::from_slice(&eitri::fs::read(result_path(env)).ok()?).ok()
+pub fn read(b: &saman::Blocking, env: &Env) -> Option<CheckResult> {
+    serde_json::from_slice(&eitri::fs::read(b, result_path(env)).ok()?).ok()
 }
 
 fn failed(browser: Option<Value>, why: String) -> CheckResult {
@@ -154,7 +154,7 @@ async fn attempt(
     let sid = format!("check-{}", &secret.hex()[..8]);
     let (made_env, made_sid) = (env.clone(), sid.clone());
     let dir = crate::clock::blocking(move |b| {
-        paths::make_session_dir(b, &made_env, &paths::socket_path(&made_env), &made_sid)
+        paths::make_session_dir(b, &made_env, &paths::socket_path(b, &made_env), &made_sid)
     })
     .await
     .map_err(|e| format!("the check's session directory: {e}"))?
@@ -167,11 +167,14 @@ async fn attempt(
             .ok()
             .flatten();
     annall::done(
-        crate::clock::blocking(move |_b| {
-            annall::done(eitri::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+        crate::clock::blocking(move |b| {
+            annall::done(
+                eitri::fs::remove_dir_all(b, &dir),
+                "std::fs::remove_dir_all",
+            );
             if let Some(scratch) = scratch {
                 annall::done(
-                    eitri::fs::remove_dir_all(scratch),
+                    eitri::fs::remove_dir_all(b, scratch),
                     "std::fs::remove_dir_all",
                 );
             }

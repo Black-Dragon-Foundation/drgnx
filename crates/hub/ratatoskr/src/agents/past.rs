@@ -25,7 +25,7 @@ pub use dromi::{Grant, checked_file};
 /// The hub's index and roots as the settings have them: `<state>/hub/history.db` and the home's CLIs that
 /// `agents.history-providers` lists; with `agents.history` off the index is deleted and the answer is
 /// false.
-fn ready(f: &Front) -> Result<bool, Error> {
+fn ready(b: &saman::Blocking, f: &Front) -> Result<bool, Error> {
     let dirs = f
         .dirs
         .get()
@@ -34,7 +34,7 @@ fn ready(f: &Front) -> Result<bool, Error> {
     let v = &cur.loaded.values;
     let db = dirs.hub.join(DB);
     if !v.agents_history {
-        f.core.past.off(&db);
+        f.core.past.off(b, &db);
         return Ok(false);
     }
     let roots = Roots::of(&dirs.home, |n| std::env::var(n).ok())

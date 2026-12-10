@@ -912,8 +912,8 @@ mod tests {
                 let db = dir.path().join("work.db");
                 norn::schema::make_file(b2, &db).unwrap();
                 let (config, work) = (dir.path().join("config"), dir.path().join("work"));
-                eitri::fs::create_dir_all(&config).unwrap();
-                eitri::fs::create_dir_all(&work).unwrap();
+                eitri::fs::create_dir_all_async(&config).await.unwrap();
+                eitri::fs::create_dir_all_async(&work).await.unwrap();
                 let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
                 let file = config.join("settings.toml");
                 eitri::fs::write_async(
@@ -923,7 +923,9 @@ mod tests {
             ),
         ).await
         .unwrap();
-                eitri::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+                eitri::fs::set_permissions_async(&file, std::fs::Permissions::from_mode(0o600))
+                    .await
+                    .unwrap();
                 let at = dir.path().to_path_buf();
                 let db2 = db.clone();
                 let (coord, opened) = crate::clock::blocking(move |b| {

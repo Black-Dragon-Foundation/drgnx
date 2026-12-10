@@ -655,9 +655,15 @@ impl Hub {
     /// The Search view ran SPEC in ROOT (`search/run`): a recent search once it stands for the typing pause. Nothing
     /// before the hub has its folders. The file is written on a thread of its own, never on the search's path (a
     /// write and its sync took a key's search past the next key).
-    pub fn offer_recent(&self, root: &std::path::Path, view: &str, spec: w::SearchSpec) {
+    pub fn offer_recent(
+        &self,
+        b2: &saman::Blocking,
+        root: &std::path::Path,
+        view: &str,
+        spec: w::SearchSpec,
+    ) {
         let Some(s) = self.saved.get() else { return };
-        if s.offer(root, view, spec, crate::clock::now()) {
+        if s.offer(b2, root, view, spec, crate::clock::now()) {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
             self.shots.spawn("search-recent", async move {
                 annall::done(
@@ -2239,7 +2245,7 @@ impl Hub {
     pub(crate) async fn list(&self) -> Result<w::ListAnswer, Error> {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
-        let ids = dirs.caches.stores();
+        let ids = dirs.caches.stores_async().await;
         let mut roots = Vec::new();
         for id in ids {
             if let Some(r) = self.root_info(&state, &id).await {
@@ -2314,7 +2320,7 @@ impl Hub {
                     .id()
                     .to_owned(),
             ],
-            None => dirs.caches.stores(),
+            None => dirs.caches.stores_async().await,
         };
         let user = match verb {
             "pause" => super::manage::UserState::Paused,
@@ -2521,9 +2527,9 @@ async fn symbol_at(
     let set = set.clone();
     let name = crate::clock::blocking(move |b| {
         let small =
-            eitri::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
+            eitri::fs::metadata(b, &path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
-            eitri::fs::read(&path).ok()?
+            eitri::fs::read(b, &path).ok()?
         } else {
             return None;
         };

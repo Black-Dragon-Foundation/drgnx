@@ -70,15 +70,15 @@ impl Trees for FakeTrees {
             saman::lock(&self.made).push(id.to_owned());
             let w = self.root().join(id).join("w");
             if self.base.is_some() {
-                eitri::fs::create_dir_all(&w).unwrap();
+                eitri::fs::create_dir_all_async(&w).await.unwrap();
             }
             Ok(w)
         })
     }
-    fn scratch(&self, _b: &saman::Blocking, id: &str) -> villa::Result<PathBuf> {
+    fn scratch(&self, b: &saman::Blocking, id: &str) -> villa::Result<PathBuf> {
         let tmp = self.root().join(id).join("tmp");
         if self.base.is_some() {
-            eitri::fs::create_dir_all(&tmp).unwrap();
+            eitri::fs::create_dir_all(b, &tmp).unwrap();
         }
         Ok(tmp)
     }
@@ -534,7 +534,9 @@ fn a_trace_reaches_its_stop_with_the_env_and_files_it_was_given() {
             .unwrap();
         assert_eq!(g.path, tree);
         assert_eq!(
-            eitri::fs::read(tree.join(".drgnx-origin/sitecustomize.py")).unwrap(),
+            eitri::fs::read_async(tree.join(".drgnx-origin/sitecustomize.py"))
+                .await
+                .unwrap(),
             b"import tracer\n"
         );
         let config = saman::lock(&sealer.configs)[0].clone();
@@ -590,7 +592,7 @@ fn a_plain_run_finds_the_watched_exception_and_runs_past_others() {
     saman::block_on_paused(async move {
         let dir = tempfile::tempdir().unwrap();
         let slot = dir.path().join("slots/b1/slot-1");
-        eitri::fs::create_dir_all(&slot).unwrap();
+        eitri::fs::create_dir_all_async(&slot).await.unwrap();
         let py = slot.join("stock.py").display().to_string();
         let mut body = stop_at(&py, 9, "exception");
         body.push(json!({"expect": "continue", "ok": {}}));
@@ -640,7 +642,7 @@ fn a_plain_run_returns_a_probes_values_and_its_exit() {
     saman::block_on_paused(async move {
         let dir = tempfile::tempdir().unwrap();
         let slot = dir.path().join("slots/b1/slot-2");
-        eitri::fs::create_dir_all(&slot).unwrap();
+        eitri::fs::create_dir_all_async(&slot).await.unwrap();
         let py = slot.join("stock.py").display().to_string();
         let out = |v: &str| json!({"event": "output", "body": {"output": format!("\u{1e}drgnx:watch:1:{v}\n")}});
         let s = plain(
@@ -684,7 +686,7 @@ fn a_plain_run_past_its_time_box_is_timed_out_not_an_error() {
     saman::block_on_paused(async move {
         let dir = tempfile::tempdir().unwrap();
         let slot = dir.path().join("slots/b1/slot-3");
-        eitri::fs::create_dir_all(&slot).unwrap();
+        eitri::fs::create_dir_all_async(&slot).await.unwrap();
         let py = slot.join("stock.py").display().to_string();
         let out = |v: &str| json!({"event": "output", "body": {"output": format!("\u{1e}drgnx:watch:1:{v}\n")}});
         // one value, then the program runs on and on
@@ -737,25 +739,28 @@ fn a_plain_run_past_its_time_box_is_timed_out_not_an_error() {
 
 #[test]
 fn a_plain_run_takes_only_a_tree_strictly_under_the_slots_root() {
-    let dir = tempfile::tempdir().unwrap();
-    let slots = dir.path().join("slots");
-    let nested = slots.join("b1/narrow/slot-4");
-    eitri::fs::create_dir_all(&nested).unwrap();
-    let outside = dir.path().join("elsewhere");
-    eitri::fs::create_dir_all(&outside).unwrap();
-    eitri::fs::symlink(&outside, slots.join("b1/out")).unwrap();
-    let ok = super::fork_wire::in_slots(&slots, &nested).unwrap();
-    assert_eq!(ok, eitri::fs::canonicalize(&nested).unwrap());
-    // the root itself, a link out of it, a path outside, a missing one: refused
-    for bad in [
-        slots.clone(),
-        slots.join("b1/out"),
-        outside,
-        slots.join("b1/../../elsewhere"),
-        slots.join("nope"),
-    ] {
-        assert!(super::fork_wire::in_slots(&slots, &bad).is_err(), "{bad:?}");
-    }
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let slots = dir.path().join("slots");
+        let nested = slots.join("b1/narrow/slot-4");
+        eitri::fs::create_dir_all(b, &nested).unwrap();
+        let outside = dir.path().join("elsewhere");
+        eitri::fs::create_dir_all(b, &outside).unwrap();
+        eitri::fs::symlink(b, &outside, slots.join("b1/out")).unwrap();
+        let ok = super::fork_wire::in_slots(&slots, &nested).unwrap();
+        assert_eq!(ok, eitri::fs::canonicalize(b, &nested).unwrap());
+        // the root itself, a link out of it, a path outside, a missing one: refused
+        for bad in [
+            slots.clone(),
+            slots.join("b1/out"),
+            outside,
+            slots.join("b1/../../elsewhere"),
+            slots.join("nope"),
+        ] {
+            assert!(super::fork_wire::in_slots(&slots, &bad).is_err(), "{bad:?}");
+        }
+    })
+    .unwrap();
 }
 
 /// D4's fix check: the fix's files go into a fresh tree of the run's launch snapshot, the run's configuration runs

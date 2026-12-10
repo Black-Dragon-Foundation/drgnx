@@ -614,7 +614,7 @@ mod browser_endpoint {
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_browser_endpoint` request (true), else leave it to the dispatcher.
-    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+    pub(super) fn serve(b: &saman::Blocking, out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
@@ -622,7 +622,7 @@ mod browser_endpoint {
             return false;
         }
         let socket = req.params["socket"].as_str().unwrap_or("");
-        let result = match crate::browser::broker::test_endpoint(std::path::Path::new(socket)) {
+        let result = match crate::browser::broker::test_endpoint(b, std::path::Path::new(socket)) {
             Ok(secret) => json!({"secret": secret}),
             Err(e) => json!({"error": e.message()}),
         };
@@ -769,7 +769,7 @@ mod nofile {
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_nofile` request (true), else leave it to the dispatcher.
-    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+    pub(super) fn serve(b: &saman::Blocking, out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
@@ -779,14 +779,14 @@ mod nofile {
         let result = if req.params["exhaust"].as_bool() == Some(true) {
             // every descriptor the limit allows is opened and kept: the hub has none left for a new client
             let mut taken = 0u64;
-            while let Ok(f) = eitri::fs::open("/dev/null") {
+            while let Ok(f) = eitri::fs::open(b, "/dev/null") {
                 std::mem::forget(f);
                 taken += 1;
             }
             json!({"exhausted": taken})
         } else {
             let spare = req.params["spare"].as_u64().unwrap_or(8);
-            let open = eitri::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count()) as u64;
+            let open = eitri::fs::read_dir(b, "/proc/self/fd").map_or(0, |d| d.count()) as u64;
             let now = getrlimit(Resource::Nofile);
             let limit = open + spare;
             match setrlimit(

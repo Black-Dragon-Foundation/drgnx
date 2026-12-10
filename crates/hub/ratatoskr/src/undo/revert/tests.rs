@@ -65,7 +65,7 @@ fn disk(b: &saman::Blocking, commit: bool) -> Disk {
     let d = tempfile::tempdir().unwrap();
     let f = crate::runner::graph_plan_tests::front_in(b, d.path());
     for s in ["home", "config", "hub"] {
-        eitri::fs::create_dir_all(d.path().join(s)).unwrap();
+        eitri::fs::create_dir_all(b, d.path().join(s)).unwrap();
     }
     annall::done(
         f.dirs.set(crate::graph::StoreDirs {
@@ -85,7 +85,7 @@ fn disk(b: &saman::Blocking, commit: bool) -> Disk {
         .unwrap();
     let root = d.path().join("hub").join("checkpoints");
     let wt = d.path().join("wt");
-    eitri::fs::create_dir_all(&wt).unwrap();
+    eitri::fs::create_dir_all(b, &wt).unwrap();
     sh(b, &wt, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, wt.join("a.txt"), FIVE).unwrap();
     sh(b, &wt, &["add", "-A"]);

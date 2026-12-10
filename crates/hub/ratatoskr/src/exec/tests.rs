@@ -36,7 +36,7 @@ fn a_projects_own_runner_settings_reach_its_jobs_only() {
         let f = crate::runner::graph_plan_tests::front(d.path()).await;
         for p in ["alpha", "beta"] {
             let at = d.path().join(p);
-            eitri::fs::create_dir(&at).unwrap();
+            eitri::fs::create_dir_async(&at).await.unwrap();
             let ok = crate::proc::Command::new("git")
                 .args(["init", "-q"])
                 .current_dir(&at)
@@ -85,7 +85,7 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
         let d = tempfile::tempdir().unwrap();
         let f = crate::runner::graph_plan_tests::front(d.path()).await;
         let at = d.path().join("alpha");
-        eitri::fs::create_dir(&at).unwrap();
+        eitri::fs::create_dir_async(&at).await.unwrap();
         let ok = crate::proc::Command::new("git")
             .args(["init", "-q"])
             .current_dir(&at)

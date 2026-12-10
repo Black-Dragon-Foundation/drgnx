@@ -129,49 +129,52 @@ impl skuld::Core for Harness {
 /// holds, a dirty view always has a flush armed, z costs nothing, and once 2 is gone it gets nothing.
 #[test]
 fn every_order_watch_unwatch_and_moves_send_only_to_the_watcher() {
-    let mut p = Partial::new();
-    p.source(
-        "conn1",
-        vec![
-            watch(1, "v", "/w/x.rs", 1),
-            ViewEv::Unwatch {
-                conn: 1,
-                view: "v".into(),
-            },
-        ],
-    );
-    let c2 = p.source(
-        "conn2",
-        vec![watch(2, "v", "/w/y.rs", 1), ViewEv::Gone { conn: 2 }],
-    );
-    // an idle of a change the view never had is stale
-    p.source(
-        "conn3",
-        vec![
-            watch(3, "u", "/t/x.rs", 1),
-            ViewEv::UserIdle {
-                conn: 3,
-                view: "u".into(),
-                generation: 5,
-            },
-        ],
-    );
-    let agent = p.source(
-        "agent",
-        vec![changed("repo:x.rs"), changed("/w/y.rs"), changed("/w/z.rs")],
-    );
-    p.source("clock", vec![ViewEv::Flush, ViewEv::Flush]);
-    p.before((agent, 1), (c2, 1));
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        if let Some(b) = &h.broken {
-            return Err(b.clone());
-        }
-        if h.v.files() != ["/t/x.rs"] {
-            return Err(format!("left open {:?}", h.v.files()));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 20, "{} orders", r.orders);
+    saman::entry(|b2| {
+        let mut p = Partial::new();
+        p.source(
+            "conn1",
+            vec![
+                watch(1, "v", "/w/x.rs", 1),
+                ViewEv::Unwatch {
+                    conn: 1,
+                    view: "v".into(),
+                },
+            ],
+        );
+        let c2 = p.source(
+            "conn2",
+            vec![watch(2, "v", "/w/y.rs", 1), ViewEv::Gone { conn: 2 }],
+        );
+        // an idle of a change the view never had is stale
+        p.source(
+            "conn3",
+            vec![
+                watch(3, "u", "/t/x.rs", 1),
+                ViewEv::UserIdle {
+                    conn: 3,
+                    view: "u".into(),
+                    generation: 5,
+                },
+            ],
+        );
+        let agent = p.source(
+            "agent",
+            vec![changed("repo:x.rs"), changed("/w/y.rs"), changed("/w/z.rs")],
+        );
+        p.source("clock", vec![ViewEv::Flush, ViewEv::Flush]);
+        p.before((agent, 1), (c2, 1));
+        let r = every_order(b2, &p, Bound::default(), Harness::default, |h, _| {
+            if let Some(b) = &h.broken {
+                return Err(b.clone());
+            }
+            if h.v.files() != ["/t/x.rs"] {
+                return Err(format!("left open {:?}", h.v.files()));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Pattern A. A view's editor sees a gap and watches again, while changes and flushes come in any order, and the
@@ -180,45 +183,48 @@ fn every_order_watch_unwatch_and_moves_send_only_to_the_watcher() {
 /// dirty with no flush armed.
 #[test]
 fn every_order_a_gap_gets_a_full_frame() {
-    let mut p = Partial::new();
-    p.source(
-        "editor",
-        vec![
-            watch(1, "v", "/w/x.rs", 1),
-            watch(1, "v", "/w/x.rs", 1),
-            watch(1, "v", "/w/x.rs", 2),
-        ],
-    );
-    let agent = p.source("agent", vec![changed("/w/x.rs"), changed("/w/x.rs")]);
-    p.source("clock", vec![ViewEv::Flush, ViewEv::Flush, ViewEv::Flush]);
-    p.source(
-        "elsewhere",
-        vec![
-            watch(2, "q", "/w/q.rs", 1),
-            ViewEv::UserIdle {
-                conn: 2,
-                view: "q".into(),
-                generation: 9,
-            },
-            ViewEv::Unwatch {
-                conn: 2,
-                view: "q".into(),
-            },
-            ViewEv::Unwatch {
-                conn: 2,
-                view: "q".into(),
-            },
-            ViewEv::Gone { conn: 2 },
-        ],
-    );
-    let _only_when_used_elsewhere = &agent;
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        if let Some(b) = &h.broken {
-            return Err(b.clone());
-        }
-        Ok(())
-    });
-    assert!(r.orders > 20, "{} orders", r.orders);
+    saman::entry(|b2| {
+        let mut p = Partial::new();
+        p.source(
+            "editor",
+            vec![
+                watch(1, "v", "/w/x.rs", 1),
+                watch(1, "v", "/w/x.rs", 1),
+                watch(1, "v", "/w/x.rs", 2),
+            ],
+        );
+        let agent = p.source("agent", vec![changed("/w/x.rs"), changed("/w/x.rs")]);
+        p.source("clock", vec![ViewEv::Flush, ViewEv::Flush, ViewEv::Flush]);
+        p.source(
+            "elsewhere",
+            vec![
+                watch(2, "q", "/w/q.rs", 1),
+                ViewEv::UserIdle {
+                    conn: 2,
+                    view: "q".into(),
+                    generation: 9,
+                },
+                ViewEv::Unwatch {
+                    conn: 2,
+                    view: "q".into(),
+                },
+                ViewEv::Unwatch {
+                    conn: 2,
+                    view: "q".into(),
+                },
+                ViewEv::Gone { conn: 2 },
+            ],
+        );
+        let _only_when_used_elsewhere = &agent;
+        let r = every_order(b2, &p, Bound::default(), Harness::default, |h, _| {
+            if let Some(b) = &h.broken {
+                return Err(b.clone());
+            }
+            Ok(())
+        });
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 fn range(session: &str, kind: GutterKind, start: u32, end: u32, help: &str) -> GutterRange {

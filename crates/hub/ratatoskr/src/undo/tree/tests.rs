@@ -64,15 +64,19 @@ async fn base_repo(wt: &Path) {
 }
 
 /// A temp folder with a checkpoint root `cp` and a worktree `wt`.
-fn trees() -> (tempfile::TempDir, PathBuf, PathBuf) {
+fn trees(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let d = tempfile::tempdir().unwrap();
     let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-    eitri::fs::create_dir_all(&wt).unwrap();
+    eitri::fs::create_dir_all(b, &wt).unwrap();
     (d, root, wt)
 }
 
-fn mode(p: &Path) -> u32 {
-    eitri::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777
+fn mode(b: &saman::Blocking, p: &Path) -> u32 {
+    eitri::fs::symlink_metadata(b, p)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777
 }
 
 /// WT made equal to the checkpoint TO, every path.
@@ -85,11 +89,11 @@ fn restore_keeps_the_executable_bit() {
     saman::entry(|b| {
         let (_d, root, wt) = trees();
         eitri::fs::write(b, wt.join("run.sh"), "v1").unwrap();
-        eitri::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+        eitri::fs::set_permissions(b, wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         let cp = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
         eitri::fs::write(b, wt.join("run.sh"), "v2").unwrap();
-        eitri::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o644))
+        eitri::fs::set_permissions(b, wt.join("run.sh"), std::fs::Permissions::from_mode(0o644))
             .unwrap();
         let r = restore(b, &root, &wt, &cp);
         assert_eq!(
@@ -106,7 +110,7 @@ fn restore_keeps_the_executable_bit() {
 fn restore_never_writes_protected_paths() {
     saman::entry(|b| {
         let (_d, root, wt) = trees();
-        eitri::fs::create_dir_all(wt.join(".claude")).unwrap();
+        eitri::fs::create_dir_all(b, wt.join(".claude")).unwrap();
         eitri::fs::write(b, wt.join(".claude/settings.json"), "{}").unwrap();
         eitri::fs::write(b, wt.join(".envrc"), "export A=1").unwrap();
         eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
@@ -195,14 +199,14 @@ fn restore_keeps_a_link_as_a_link() {
         let (d, root, wt) = trees();
         let outside = d.path().join("outside");
         eitri::fs::write(b, &outside, "keep").unwrap();
-        eitri::fs::symlink("target-a", wt.join("l")).unwrap();
+        eitri::fs::symlink(b, "target-a", wt.join("l")).unwrap();
         let cp = snapshot::take(b, &root, &wt, "s1", 1, &[]).unwrap();
         // the agent planted a link to a file outside its tree in its place
-        eitri::fs::remove_file(wt.join("l")).unwrap();
-        eitri::fs::symlink(&outside, wt.join("l")).unwrap();
+        eitri::fs::remove_file(b, wt.join("l")).unwrap();
+        eitri::fs::symlink(b, &outside, wt.join("l")).unwrap();
         let r = restore(b, &root, &wt, &cp);
         assert_eq!(
-            eitri::fs::read_link(wt.join("l")).unwrap(),
+            eitri::fs::read_link(b, wt.join("l")).unwrap(),
             Path::new("target-a")
         );
         assert_eq!(eitri::fs::read_to_string(b, &outside).unwrap(), "keep");
@@ -240,7 +244,7 @@ fn gitlink_is_skipped_and_listed() {
         ]);
         let cp = git(&["write-tree"]);
         let r = restore(b, &root, &wt, &cp);
-        assert!(eitri::fs::symlink_metadata(wt.join("sub")).is_err());
+        assert!(eitri::fs::symlink_metadata(b, wt.join("sub")).is_err());
         assert_eq!(r.skipped, [(PathBuf::from("sub"), "gitlink".to_string())]);
         assert!(r.written.is_empty());
     })
@@ -330,7 +334,7 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
         let head = sh(b, &wt, &["rev-parse", "HEAD"]);
         eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
         eitri::fs::write(b, wt.join("new.txt"), "n").unwrap();
-        eitri::fs::remove_file(wt.join("gone.txt")).unwrap();
+        eitri::fs::remove_file(b, wt.join("gone.txt")).unwrap();
         let cp = snapshot::take(b, &root, &wt, "s1", 2, &[]).unwrap();
         (head, cp)
     })
@@ -395,7 +399,7 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
 async fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
     let f = crate::runner::graph_plan_tests::front(d).await;
     for s in ["home", "config", "hub"] {
-        eitri::fs::create_dir_all(d.join(s)).unwrap();
+        eitri::fs::create_dir_all_async(d.join(s)).await.unwrap();
     }
     annall::done(
         f.dirs.set(crate::graph::StoreDirs {
@@ -412,7 +416,7 @@ async fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
 async fn listing(dir: &Path) -> Vec<(String, String)> {
     let dir = dir.to_owned();
     crate::clock::blocking(move |b| {
-        let mut v: Vec<(String, String)> = eitri::fs::read_dir(&dir)
+        let mut v: Vec<(String, String)> = eitri::fs::read_dir(b, &dir)
             .unwrap()
             .flatten()
             .filter(|e| e.file_name() != ".git")
@@ -436,7 +440,7 @@ fn fork_tree_equals_the_checkpoint() {
         let d = tempfile::tempdir().unwrap();
         let (f, root) = front_with_dirs(d.path()).await;
         let wt = d.path().join("wt");
-        eitri::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all_async(&wt).await.unwrap();
         let (head, _cp) = source(&f, &root, &wt, false).await;
         let t = Target {
             sid: "s1".into(),
@@ -495,7 +499,7 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
         let d = tempfile::tempdir().unwrap();
         let (f, root) = front_with_dirs(d.path()).await;
         let repo = d.path().join("repo");
-        eitri::fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all_async(&repo).await.unwrap();
         base_repo(&repo).await;
         let base = sh_on(&repo, &["rev-parse", "HEAD"]).await;
         let git = crate::runner::git::HubGit::new(
@@ -602,7 +606,7 @@ fn fork_tree_falls_back_to_the_worktree_base() {
         let d = tempfile::tempdir().unwrap();
         let (f, root) = front_with_dirs(d.path()).await;
         let wt = d.path().join("wt");
-        eitri::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all_async(&wt).await.unwrap();
         // the step's recorded head does not verify in the repository: the worktree's recorded base is the fork's
         let (head, _cp) = source(&f, &root, &wt, true).await;
         let t = Target {

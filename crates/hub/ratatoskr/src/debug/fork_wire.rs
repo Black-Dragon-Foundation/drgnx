@@ -255,15 +255,15 @@ pub async fn run_in(
 }
 
 /// TREE, links resolved, when it is strictly under SLOTS (also resolved).
-pub(super) fn in_slots(slots: &Path, tree: &Path) -> villa::Result<PathBuf> {
+pub(super) fn in_slots(b: &saman::Blocking, slots: &Path, tree: &Path) -> villa::Result<PathBuf> {
     let refuse = || {
         villa::Error::refused(format!(
             "{} is not a bisect slot of the hub's",
             tree.display()
         ))
     };
-    let slots = eitri::fs::canonicalize(slots).map_err(|_| refuse())?;
-    let t = eitri::fs::canonicalize(tree).map_err(|_| refuse())?;
+    let slots = eitri::fs::canonicalize(b, slots).map_err(|_| refuse())?;
+    let t = eitri::fs::canonicalize(b, tree).map_err(|_| refuse())?;
     if t != slots && t.starts_with(&slots) {
         Ok(t)
     } else {

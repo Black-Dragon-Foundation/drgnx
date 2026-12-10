@@ -112,7 +112,7 @@ async fn remove_tree(repo: Option<PathBuf>, path: &Path) {
                 p.as_os_str(),
             ]);
             if p.exists()
-                && let Err(e) = eitri::fs::remove_dir_all(&p)
+                && let Err(e) = eitri::fs::remove_dir_all(b, &p)
             {
                 tracing::warn!(path = %p.display(), "the fork's tree is not removed: {e}");
             }
@@ -327,7 +327,7 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
         .map_err(store)?;
     let (written, skipped) = blocking(move |b| {
         let dir =
-            eitri::fs::open(&root).map_err(|e| internal(format!("{}: {e}", root.display())))?;
+            eitri::fs::open(b, &root).map_err(|e| internal(format!("{}: {e}", root.display())))?;
         let (mut written, mut skipped) = (Vec::new(), Vec::new());
         for (rel, text) in taken.files {
             let mode = mode_of(b, dir.as_fd(), &rel).unwrap_or(0o644);
@@ -466,7 +466,8 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
         checkpoint.clone(),
     );
     let (written, mut skipped, finals) = blocking(move |b| {
-        let dir = eitri::fs::open(&w2).map_err(|e| internal(format!("{}: {e}", w2.display())))?;
+        let dir =
+            eitri::fs::open(b, &w2).map_err(|e| internal(format!("{}: {e}", w2.display())))?;
         // what the redo leaves at each path: the streams get it as the user's takes, so they hold the files as the redo
         // leaves them
         let modes: std::collections::HashMap<PathBuf, u32> =

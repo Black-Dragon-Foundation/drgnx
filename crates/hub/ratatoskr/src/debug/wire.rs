@@ -149,7 +149,7 @@ fn bad(path: &str, message: impl ToString) -> Error {
 fn read_launch(b: &saman::Blocking, root: &str) -> (Option<LaunchFile>, Option<DebugFileError>) {
     let path = Path::new(root).join(".vscode/launch.json");
     let shown = path.display().to_string();
-    let text = match eitri::fs::metadata(&path) {
+    let text = match eitri::fs::metadata(b, &path) {
         Err(_) => return (None, None),
         Ok(m) if m.len() > LAUNCH_MAX => {
             return (
@@ -225,7 +225,7 @@ pub(super) async fn task_steps(
     );
     crate::clock::blocking(move |b| {
         let subst =
-            |s: &str| match launch::substitute(&Value::String(s.to_owned()), &vars, &answers)? {
+            |s: &str| match launch::substitute(b, &Value::String(s.to_owned()), &vars, &answers)? {
                 Value::String(s) => Ok(s),
                 _ => Ok(s.to_owned()),
             };
@@ -287,12 +287,17 @@ fn adapter_env(front: &Front) -> adapters::Env {
 
 /// CONFIG's adapter when TABLE has it and it is not found in ENV (a `debugServer` configuration needs none here), with
 /// how drgnx installs it.
-fn missing_of(table: &Table, env: &adapters::Env, config: &Value) -> Option<DebugMissing> {
+fn missing_of(
+    b: &saman::Blocking,
+    table: &Table,
+    env: &adapters::Env,
+    config: &Value,
+) -> Option<DebugMissing> {
     if matches!(launch::debug_server(config), Ok(Some(_))) {
         return None;
     }
     let a = table.for_type(&text(config, "type")).ok()?;
-    if adapters::find(a, env).is_some() {
+    if adapters::find(b, a, env).is_some() {
         return None;
     }
     let plan = a
@@ -479,6 +484,7 @@ pub(super) fn tools_dir(front: &Front) -> PathBuf {
 }
 
 fn launcher(
+    b: &saman::Blocking,
     front: &Front,
     root: &str,
     file: Option<&str>,
@@ -490,7 +496,7 @@ fn launcher(
     }
     let env_os = front.shell_env.vars_os();
     let env = adapter_env(front);
-    let found = adapters::find(adapter, &env)
+    let found = adapters::find(b, adapter, &env)
         .ok_or_else(|| {
             format!(
                 "{} is not installed: install it with Debug: Install Adapter, or put it on PATH",

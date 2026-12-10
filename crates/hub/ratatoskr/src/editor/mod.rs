@@ -494,7 +494,7 @@ impl Buffers {
             if Some(&top) == user_top.as_ref() {
                 continue;
             }
-            let theirs = presence::true_name(&top.join(&rel).to_string_lossy());
+            let theirs = presence::true_name_async(&top.join(&rel).to_string_lossy()).await;
             let entry = front
                 .core
                 .presence
@@ -680,10 +680,10 @@ pub(crate) async fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lin
 }
 
 /// FILE's text, CRLF and all; none past [`crate::work::detail::EDIT_TEXT_MAX`] bytes, empty when it is not there.
-fn read_capped(file: &Path) -> Option<String> {
-    match eitri::fs::metadata(file) {
+fn read_capped(b2: &saman::Blocking, file: &Path) -> Option<String> {
+    match eitri::fs::metadata(b2, file) {
         Ok(m) if m.len() > crate::work::detail::EDIT_TEXT_MAX => None,
-        Ok(_) => eitri::fs::read(file)
+        Ok(_) => eitri::fs::read(b2, file)
             .ok()
             .map(|b| String::from_utf8_lossy(&b).into_owned()),
         Err(_) => Some(String::new()),
@@ -712,7 +712,7 @@ fn frame_of(
 /// `agents/buffer/watch`.
 pub async fn watch(f: &Front, c: &Caller, p: BufferWatch) -> Result<BufferFrame, Error> {
     let b = f.core.buffers.clone();
-    let file = presence::true_name(&p.file);
+    let file = presence::true_name_async(&p.file).await;
     // the keys wait for the file's project: found before the views' lock is taken
     let keys = keys(f, &file).await;
     let outs = lock(&b.views).step(ViewEv::Watch {

@@ -59,13 +59,14 @@ impl RealFiles {
 
     /// The cached readme of archive ARCHIVE's package NAME; none when there is none.  A name with a separator or a
     /// leading dot is never looked up.
-    fn readme(&self, archive: &str, name: &str) -> Option<String> {
+    fn readme(&self, b: &saman::Blocking, archive: &str, name: &str) -> Option<String> {
         let plain =
             |s: &str| !s.is_empty() && !s.starts_with('.') && !s.contains(['/', '\\', '\0']);
         if !plain(archive) || !plain(name) {
             return None;
         }
         let file = eitri::fs::open(
+            b,
             self.readmes
                 .join(archive)
                 .join(format!("{name}-readme.txt")),
@@ -78,8 +79,8 @@ impl RealFiles {
 }
 
 impl Files for RealFiles {
-    fn stat(&self, src: Src) -> Option<Sig> {
-        let m = eitri::fs::metadata(self.path(src)).ok()?;
+    fn stat(&self, b: &saman::Blocking, src: Src) -> Option<Sig> {
+        let m = eitri::fs::metadata(b, self.path(src)).ok()?;
         let mtime_ns = m
             .modified()
             .ok()
@@ -91,16 +92,16 @@ impl Files for RealFiles {
         })
     }
 
-    fn read(&self, src: Src) -> io::Result<Vec<u8>> {
+    fn read(&self, b: &saman::Blocking, src: Src) -> io::Result<Vec<u8>> {
         let path = self.path(src);
-        let size = eitri::fs::metadata(path)?.len();
+        let size = eitri::fs::metadata(b, path)?.len();
         if size > src.max() as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("larger than {} bytes", src.max()),
             ));
         }
-        eitri::fs::read(path)
+        eitri::fs::read(b, path)
     }
 }
 

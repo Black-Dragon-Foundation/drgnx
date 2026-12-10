@@ -282,7 +282,7 @@ pub(crate) async fn commit_with(
     let top = cwd.to_path_buf();
     annall::done(
         crate::clock::blocking(move |b| {
-            if let Ok(dir) = eitri::fs::open(top) {
+            if let Ok(dir) = eitri::fs::open(b, top) {
                 use std::os::fd::AsFd;
                 annall::done(
                     eitri::remove_beneath(b, dir.as_fd(), &Path::new(".git").join(COMMIT_INDEX)),
@@ -300,7 +300,7 @@ pub(crate) async fn commit_with(
 /// detached head, a linked worktree or a name that is not a plain branch name.  An agent writes the file: a hint.
 fn branch_of(b: &saman::Blocking, worktree: &Path) -> Option<String> {
     use std::os::fd::AsFd;
-    let dir = eitri::fs::open(worktree).ok()?;
+    let dir = eitri::fs::open(b, worktree).ok()?;
     let head = eitri::read_regular(b, dir.as_fd(), Path::new(".git/HEAD"), 4096).ok()?;
     let name = String::from_utf8(head)
         .ok()?

@@ -436,10 +436,10 @@ struct Approving(Shell);
 
 impl skuld::Core for Approving {
     type Event = WithOk;
-    fn step(&mut self, _b: &saman::Blocking, ev: WithOk) -> Vec<WithOk> {
+    fn step(&mut self, b: &saman::Blocking, ev: WithOk) -> Vec<WithOk> {
         match ev {
             WithOk::Ev(e) => {
-                skuld::Core::step(&mut self.0, e);
+                skuld::Core::step(&mut self.0, b, e);
             }
             WithOk::Approve(job) => {
                 if self.0.jobs.contains(job) {
@@ -455,117 +455,130 @@ impl skuld::Core for Approving {
 /// flight.  The shell keeps one edge: a check's answer follows its turn's end, a proposal's its check.
 #[test]
 fn every_order_a_turn_end_and_a_revise_give_one_prompt() {
-    let mut p = Partial::new();
-    p.source(
-        "agent",
-        vec![Ev::TurnEnded, Ev::Checked(true), Ev::Proposed("J1")],
-    );
-    p.source("user", vec![Ev::Revise]);
-    p.source("other", vec![Ev::Stop, Ev::End]);
-    let r = every_order(&p, Bound::default(), Shell::new, |s, order| {
-        if s.two_in_flight {
-            return Err(format!("two prompts in flight: {order:?}"));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "agent",
+            vec![Ev::TurnEnded, Ev::Checked(true), Ev::Proposed("J1")],
+        );
+        p.source("user", vec![Ev::Revise]);
+        p.source("other", vec![Ev::Stop, Ev::End]);
+        let r = every_order(b, &p, Bound::default(), Shell::new, |s, order| {
+            if s.two_in_flight {
+                return Err(format!("two prompts in flight: {order:?}"));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 /// A (every order): after a stop nothing is prompted or proposed, and no proposal stands.
 #[test]
 fn every_order_a_stop_leaves_no_prompt_and_no_job() {
-    let mut p = Partial::new();
-    p.source(
-        "agent",
-        vec![
-            Ev::TurnEnded,
-            Ev::Checked(true),
-            Ev::Proposed("J1"),
-            Ev::TurnEnded,
-            Ev::Checked(true),
-            Ev::Proposed("J2"),
-        ],
-    );
-    p.source("user", vec![Ev::Revise]);
-    p.source("other", vec![Ev::Stop, Ev::End]);
-    let r = every_order(&p, Bound::default(), Shell::new, |s, order| {
-        if !s.after_stop.is_empty() {
-            return Err(format!("after the stop: {:?} in {order:?}", s.after_stop));
-        }
-        if s.stopped && !s.jobs.is_empty() {
-            return Err(format!("{:?} still stand in {order:?}", s.jobs));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "agent",
+            vec![
+                Ev::TurnEnded,
+                Ev::Checked(true),
+                Ev::Proposed("J1"),
+                Ev::TurnEnded,
+                Ev::Checked(true),
+                Ev::Proposed("J2"),
+            ],
+        );
+        p.source("user", vec![Ev::Revise]);
+        p.source("other", vec![Ev::Stop, Ev::End]);
+        let r = every_order(b, &p, Bound::default(), Shell::new, |s, order| {
+            if !s.after_stop.is_empty() {
+                return Err(format!("after the stop: {:?} in {order:?}", s.after_stop));
+            }
+            if s.stopped && !s.jobs.is_empty() {
+                return Err(format!("{:?} still stand in {order:?}", s.jobs));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 /// A (every order): the user approves the first proposal while a revision comes, before or after it: one say never
 /// has two live jobs (a proposal standing beside the job that started).
 #[test]
 fn every_order_an_approved_job_and_a_revision_give_one_live_job() {
-    let mut p = Partial::new();
-    p.source(
-        "agent",
-        [
-            Ev::TurnEnded,
-            Ev::Checked(true),
-            Ev::Proposed("J1"),
-            Ev::TurnEnded,
-            Ev::Checked(true),
-            Ev::Proposed("J2"),
-        ]
-        .into_iter()
-        .map(WithOk::Ev)
-        .collect(),
-    );
-    p.source("user", vec![WithOk::Approve("J1"), WithOk::Ev(Ev::Revise)]);
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || Approving(Shell::new()),
-        |s, order| {
-            if s.0.jobs.len() > 1 {
-                return Err(format!("two live jobs {:?} in {order:?}", s.0.jobs));
-            }
-            Ok(())
-        },
-    );
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "agent",
+            [
+                Ev::TurnEnded,
+                Ev::Checked(true),
+                Ev::Proposed("J1"),
+                Ev::TurnEnded,
+                Ev::Checked(true),
+                Ev::Proposed("J2"),
+            ]
+            .into_iter()
+            .map(WithOk::Ev)
+            .collect(),
+        );
+        p.source("user", vec![WithOk::Approve("J1"), WithOk::Ev(Ev::Revise)]);
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || Approving(Shell::new()),
+            |s, order| {
+                if s.0.jobs.len() > 1 {
+                    return Err(format!("two live jobs {:?} in {order:?}", s.0.jobs));
+                }
+                Ok(())
+            },
+        );
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 /// A (every order): two ends, a stop and a failure after three bad blocks forget the session once, and nothing
 /// happens after it is forgotten.
 #[test]
 fn every_order_end_forgets_once() {
-    let mut p = Partial::new();
-    p.source(
-        "agent",
-        vec![
-            Ev::TurnEnded,
-            Ev::Checked(false),
-            Ev::TurnEnded,
-            Ev::Checked(false),
-            Ev::TurnEnded,
-            Ev::Checked(false),
-            Ev::Proposed("J1"),
-        ],
-    );
-    p.source("user", vec![Ev::Revise, Ev::End]);
-    p.source("other", vec![Ev::Stop, Ev::End]);
-    let r = every_order(&p, Bound::default(), Shell::new, |s, order| {
-        if s.forgets != 1 {
-            return Err(format!("forgotten {} times in {order:?}", s.forgets));
-        }
-        if !s.after_forget.is_empty() {
-            return Err(format!(
-                "after the forget: {:?} in {order:?}",
-                s.after_forget
-            ));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "agent",
+            vec![
+                Ev::TurnEnded,
+                Ev::Checked(false),
+                Ev::TurnEnded,
+                Ev::Checked(false),
+                Ev::TurnEnded,
+                Ev::Checked(false),
+                Ev::Proposed("J1"),
+            ],
+        );
+        p.source("user", vec![Ev::Revise, Ev::End]);
+        p.source("other", vec![Ev::Stop, Ev::End]);
+        let r = every_order(b, &p, Bound::default(), Shell::new, |s, order| {
+            if s.forgets != 1 {
+                return Err(format!("forgotten {} times in {order:?}", s.forgets));
+            }
+            if !s.after_forget.is_empty() {
+                return Err(format!(
+                    "after the forget: {:?} in {order:?}",
+                    s.after_forget
+                ));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 // ---- the OK, and the Autonomous rule -------------------------------------------------------------------------------

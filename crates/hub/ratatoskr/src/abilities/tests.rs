@@ -85,9 +85,9 @@ async fn rig(b2: &saman::Blocking, names: &[&str]) -> Rig {
 fn install(b: &saman::Blocking, root: &Path, name: &str) {
     let from = fixture(b, name);
     let to = root.join(name);
-    eitri::fs::create_dir_all(&to).unwrap();
+    eitri::fs::create_dir_all(b, &to).unwrap();
     for file in ["plugin.json", "plugin.wasm"] {
-        eitri::fs::copy(from.join(file), to.join(file)).unwrap();
+        eitri::fs::copy(b, from.join(file), to.join(file)).unwrap();
     }
 }
 

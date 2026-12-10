@@ -130,7 +130,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
     let true_hub_dir = hub_dir.clone();
     let hub_dir =
-        match crate::clock::blocking(move |_b| eitri::fs::canonicalize(true_hub_dir)).await {
+        match crate::clock::blocking(move |b| eitri::fs::canonicalize(b, true_hub_dir)).await {
             Ok(Ok(real)) => real,
             _ => hub_dir,
         };
@@ -156,7 +156,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // canary tasks end with its `stop`, in the stop's thread)
     if let Some(t) = stall {
         let watchdog = crate::stall::start(t, RUNTIME_WORKERS);
-        tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move || {
+        tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move |_b| {
             watchdog.stop()
         });
     }
@@ -582,7 +582,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                     };
                     // the runners' tasks, their links and the local runner's process end first; then the queue's threads
                     f.core.exec.stop_tasks().await;
-                    match saman::spawn_blocking("tree:queue", move |_b| f.core.exec.shutdown_queue())
+                    match saman::spawn_blocking("tree:queue", move |b| f.core.exec.shutdown_queue(b))
                         .await
                     {
                         Ok(_) => End::Stopped,
@@ -1343,7 +1343,7 @@ async fn open_store(
     // the open rule reads the store's file: made on a blocking thread
     let at = path.clone();
     let (writer, handle) = crate::clock::blocking(move |b| {
-        urdr::graph::Writer::spawn(&at, opts, norn::schema::open_rule(b, &at))
+        urdr::graph::Writer::spawn(b, &at, opts, norn::schema::open_rule(b, &at))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1595,7 +1595,7 @@ fn bind_agent(
     let dir = paths::make_session_dir(b, env, socket, &a.sid)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let path = dir.join(paths::SESSION_HUB_SOCKET);
-    match eitri::fs::remove_file(&path) {
+    match eitri::fs::remove_file(b, &path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -1606,7 +1606,7 @@ fn bind_agent(
     }
     let listener = UnixListener::bind(&path)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", path.display())))?;
-    eitri::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(b, &path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", path.display())))?;
     tracing::info!(sid = a.sid, "agent socket {}", path.display());
     let s = Socket::Agent {
@@ -1617,9 +1617,9 @@ fn bind_agent(
 }
 
 /// The session dirs this hub made, with what is in them (under the lock: they are ours).
-fn remove_all(dirs: &[PathBuf]) {
+fn remove_all(b: &saman::Blocking, dirs: &[PathBuf]) {
     for f in dirs {
-        match eitri::fs::remove_dir_all(f) {
+        match eitri::fs::remove_dir_all(b, f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", f.display());
             }
@@ -1645,7 +1645,7 @@ where
 
 /// Under the lock: the stale socket removed, the cap written, the socket bound and made 0600.
 fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
-    match eitri::fs::remove_file(socket) {
+    match eitri::fs::remove_file(b, socket) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -1659,7 +1659,7 @@ fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(U
         .map_err(|e| villa::Error::invalid(format!("cannot write {}: {e}", cap_path.display())))?;
     let listener = UnixListener::bind(socket)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
-    eitri::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(b, socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", socket.display())))?;
     Ok((listener, cap))
 }
@@ -1669,7 +1669,7 @@ fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Resu
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    annall::done(eitri::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
     let written = (|| {
         let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text)?;
@@ -1677,14 +1677,14 @@ fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Resu
         eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {
-        annall::done(eitri::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
     }
     written
 }
 
-fn remove(socket: &Path, cap: &Path) {
+fn remove(b: &saman::Blocking, socket: &Path, cap: &Path) {
     for f in [socket, cap] {
-        match eitri::fs::remove_file(f) {
+        match eitri::fs::remove_file(b, f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", f.display());
             }
@@ -1766,7 +1766,7 @@ mod tests {
             );
         } else {
             assert!(
-                eitri::fs::read_link(format!("/proc/{pid}/exe")).is_err(),
+                eitri::fs::read_link(b, format!("/proc/{pid}/exe")).is_err(),
                 "another process reads the hub's /proc/PID/exe"
             );
         }
@@ -1845,7 +1845,7 @@ mod tests {
             let done = Arc::new(AtomicBool::new(false));
             let d = done.clone();
             let tree = Tree::strict("test", Mode::InOrder);
-            tree.blocking(Spec::new("a test thread", Kind::Store), move || {
+            tree.blocking(Spec::new("a test thread", Kind::Store), move |_b| {
                 annall::done(saman::recv(&released), "server");
                 d.store(true, Ordering::SeqCst);
             });
