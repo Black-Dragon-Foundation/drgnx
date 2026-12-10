@@ -1332,13 +1332,18 @@ impl Sessions {
             .map_err(|e| internal(format!("cannot bind {}: {e}", path.display())))?;
         serve(listener, cancel);
         tracing::info!(sid, "the gateway on {}", path.display());
-        match saman::lock(&self.live).get_mut(sid) {
-            Some(l) => l.gateway = Some(path.clone()),
-            // the session ended meanwhile (its token is cancelled with it): its directory is gone
-            None => {
-                remove_socket(&path);
-                return Err(none());
+        let kept = match saman::lock(&self.live).get_mut(sid) {
+            Some(l) => {
+                l.gateway = Some(path.clone());
+                true
             }
+            None => false,
+        };
+        // the session ended meanwhile (its token is cancelled with it): its directory is gone, and the socket is removed
+        // outside the table's lock
+        if !kept {
+            remove_socket(&path);
+            return Err(none());
         }
         Ok(path)
     }
@@ -1477,21 +1482,21 @@ impl Sessions {
         self.unbind_all_with(remove_socket);
     }
 
-    /// [`Sessions::unbind_all`] with each socket removed by REMOVE (the tests look at the table during a removal).
+    /// [`Sessions::unbind_all`] with each socket removed by REMOVE (the tests look at the table during a removal). The
+    /// table is held for a look only: the stop runs on the main thread, which the stall watchdog does not see, and a
+    /// removal that waits on the disk must not hold a worker that reads the table (the prune, the status).
     fn unbind_all_with(&self, remove: impl Fn(&Path)) {
-        for live in saman::lock(&self.live).values() {
-            live.cancel.cancel();
-            remove(&live.path);
-            if let Some(g) = &live.gateway {
-                remove(g);
-            }
-            if let Some(s) = &live.search {
-                remove(s);
-            }
-            if let Some(s) = &live.plugins {
-                remove(s);
-            }
-        }
+        let socks: Vec<PathBuf> = saman::lock(&self.live)
+            .values()
+            .flat_map(|live| {
+                live.cancel.cancel();
+                std::iter::once(live.path.clone())
+                    .chain(live.gateway.clone())
+                    .chain(live.search.clone())
+                    .chain(live.plugins.clone())
+            })
+            .collect();
+        socks.iter().for_each(|s| remove(s));
     }
 
     /// An outside bridge's connection, after `mcp/attach`'s answer: the tools as WHO until it closes, or until the
