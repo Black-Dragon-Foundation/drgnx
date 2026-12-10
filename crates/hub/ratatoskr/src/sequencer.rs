@@ -79,7 +79,7 @@ pub(crate) struct Line {
     pub(crate) id: Option<Id>,
     /// `__test_barrier`: the sequencer serves it itself.
     pub(crate) barrier: bool,
-    /// `mcp/attach`: what follows it may be MCP, so nothing after it is read as lines until it is served.
+    /// `mcp/attach` or `mcp/search-attach`: what follows it may be MCP, so nothing after it is read as lines until it is served.
     pub(crate) attach: bool,
 }
 
@@ -95,7 +95,10 @@ impl Line {
             };
         };
         let method = o.get("method").and_then(Value::as_str).unwrap_or_default();
-        let (barrier, attach) = (method == "__test_barrier", method == "mcp/attach");
+        let (barrier, attach) = (
+            method == "__test_barrier",
+            matches!(method, "mcp/attach" | "mcp/search-attach"),
+        );
         let id = o
             .get("id")
             .cloned()

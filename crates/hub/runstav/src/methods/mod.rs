@@ -182,6 +182,7 @@ params! {
     McpSession(mcp::SessionParams),
     McpSessionClose(mcp::SessionCloseParams),
     McpAttach(mcp::AttachParams),
+    McpSearchAttach(mcp::SearchAttachParams),
     Spend(gateway::SpendParams),
     GatewayRegister(gateway::RegisterParams),
     GatewayUnregister(gateway::UnregisterParams),

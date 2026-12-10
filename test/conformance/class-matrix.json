@@ -216,6 +216,7 @@
   "machines/report": ["user"],
   "matrix/get": ["user"],
   "mcp/attach": ["service"],
+  "mcp/search-attach": ["user"],
   "mcp/session": ["user"],
   "mcp/session-close": ["user"],
   "messages/mark": ["user"],

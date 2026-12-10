@@ -1817,6 +1817,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `matrix/check` | user | `{action: "agents.start" \| "agents.model" \| "agents.control" \| "graph.change" \| "task.done" \| "spend" \| "spend.over" \| "code.read" \| "code.edit" \| "commit" \| "merge.integration" \| "push.ci" \| "push.main" \| "code.ci-config" \| "machines" \| "job.container" \| "job.keys" \| "network" \| "browser" \| "browser.web" \| "browser.private" \| "unsandboxed" \| "settings.change" \| "user.private" \| "chat.project-read" \| "plugin.abilities" \| "chat.project-edit" \| "huddles" \| "debug.read" \| "debug.probe" \| "debug.fork" \| "debug.live-eval" \| "debug.drive" \| "stream.accept" \| "accept-level.change", amount?: number, plan?: string, project?: string, who: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `{verdict: "allow" \| "ask" \| "never", why?: string}` | no |
 | `matrix/get` | user | `{plan?: string, project?: string, who?: {agent?: string, provider?: string, role?: "manager" \| "worker" \| "chat"}}` | `MatrixView` | no |
 | `mcp/attach` | service | `{kind: AgentKind, tier?: "core" \| "process" \| "full"}` | `{identity: string}` | no |
+| `mcp/search-attach` | user | `{root: AbsPath}` | `{root: string}` | no |
 | `mcp/session` | user | `{agent: AgentName, cwd?: AbsPath, job?: Id, owner: natnum, profile?: Id, sid?: SessionId, task?: TaskRef, tools?: {tracker: boolean}}` | `{sid: string, socket: string}` | no |
 | `mcp/session-close` | user | `{sid: SessionId}` | `boolean` | no |
 | `memory/read` | user | `{candidates?: boolean, op: "list"} \| {id: string, op: "show"} \| {op: "check", recall?: string} \| {first_message?: string, home: string, op: "brief", task?: string} \| {home: string, k?: natnum, op: "recall", query: string, task?: string, tier?: string} \| {grade?: string, home: string, k?: natnum, op: "research-recall", query: string, since?: number} \| {id: string, op: "why"}` | `{recall_at_5?: number, rows?: [any], text?: string}` | no |
@@ -2007,7 +2008,7 @@ method from every class).
 | Classes | Methods |
 |---|---|
 | user, agent, service | `hello`, `ping`, `status`, `coord/notify` (users too: SB-T12-4), `agents/list`, `spend` |
-| user | `browser/check`, `restart`, `shutdown`, `subscribe`, `events/since`, `env/set`, `config/settings`, `config/settings-confirm`, `config/style`, `config/changed`, `gateway/register`, `gateway/unregister`, `gateway/keys`, `gateway/set-budget`, `gateway/editor-token`, `gateway/keys-held`, `agents/{start,get,send,stop,kill,permission,do}`, `job/{propose,start-task,reassign,block,unblock,order,approve,stop,resume,card,reply,dismiss,status}`, the editor's writes `cards/settle`, `messages/{send,mark}`, `events/add`, `review/mark`, the seam's `coord/{job-create,job-set,task-status,leases,decide,agent,card-create,card-set,held,prune}`, and `mcp/{session,session-close}` |
+| user | `browser/check`, `restart`, `shutdown`, `subscribe`, `events/since`, `env/set`, `config/settings`, `config/settings-confirm`, `config/style`, `config/changed`, `gateway/register`, `gateway/unregister`, `gateway/keys`, `gateway/set-budget`, `gateway/editor-token`, `gateway/keys-held`, `agents/{start,get,send,stop,kill,permission,do}`, `job/{propose,start-task,reassign,block,unblock,order,approve,stop,resume,card,reply,dismiss,status}`, the editor's writes `cards/settle`, `messages/{send,mark}`, `events/add`, `review/mark`, the seam's `coord/{job-create,job-set,task-status,leases,decide,agent,card-create,card-set,held,prune}`, and `mcp/{session,session-close,search-attach}` |
 | service | `mcp/attach` (an outside agent's bridge: [Sessions and their sockets](#sessions-and-their-sockets)) |
 
 Everything that answers, approves, starts, stops, configures or reads a transcript is `user` only. What the other
@@ -4239,6 +4240,13 @@ stdio server that died (anthropics/claude-code#82746), so the bridge outlives th
   only when the bridge process works in that folder (`outside::folder_check`), so a `--cwd` other than the bridge's
   own folder gets no rights.
   A refused `hello` or `mcp/attach` ends the bridge with exit 1; a hub that is not there yet is dialled again.
+- **Search: `ratatoskr search mcp [ROOT]`.** The same relay (`kvedja::bridge::Search`) with a *user* connection: it reads
+  the cap, says `hello` with the client proof, checks the hub's proof back (a hub that fails it is sent nothing: exit
+  1) and sends `mcp/search-attach {root}`; the next byte is MCP, served by `Sessions::serve_search` with the search
+  tools pinned to ROOT (`HubBackend`, the same tools as a session's `search.sock`). The process decodes no answer of
+  the hub's, so a bridge started by an older build keeps working after `ratatoskr update` (an agent CLI starts its MCP
+  servers once). Test: `search/mcp-bridge-worktree-view`, `search/mcp-bridge-other-root`,
+  `bridge/search-survives-a-hub-restart`.
 - **When the hub goes away.** The bridge dials again after 0.1 s, doubling to 5 s between dials, and gives up after
   10 min without a connection (exit 1, "giving up" on stderr). On each reconnect it replays the agent's cached
   `initialize` under an id of its own (the answer is dropped: the agent has one) and `notifications/initialized`,

@@ -16,15 +16,15 @@
 //!   project's history, printed as the MCP `commits` tool prints it.
 //! - `search model import MODEL FROM`: `search/model-import`, MODEL's files from the folder FROM (the air-gapped
 //!   install).
-//! - `search mcp [ROOT]`: the MCP search tools on stdio, pinned to ROOT (the working folder by default); their questions
-//!   go to the hub. Outside agents run it (`docs/guide/agents.md`).
+//! - `search mcp [ROOT]`: the MCP search tools on stdio, pinned to ROOT (the working folder by default). It is a bridge
+//!   to the hub (`mcp/search-attach`): the hub runs the tools and this process decodes none of its answers, so it
+//!   keeps working after the hub is updated. Outside agents run it (`docs/guide/agents.md`).
 //!
 //! Exit 0 when the hub did what was asked, 1 when it answered with an error (its text on stderr), 2 for arguments that do
 //! not parse.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use runstav::methods::search as w;
@@ -33,8 +33,7 @@ use serde_json::json;
 
 use crate::client::Client;
 use crate::mcp::{
-    Backend, SearchCtx, render, render_commits, render_map, render_outline, render_symbols,
-    render_usages,
+    render, render_commits, render_map, render_outline, render_symbols, render_usages,
 };
 use crate::supervise::ENSURE_TIMEOUT;
 
@@ -604,75 +603,6 @@ fn absolute(cwd: &Path, p: &Path) -> String {
     cwd.join(p).to_string_lossy().into_owned()
 }
 
-/// The hub's answers over its socket, one blocking call at a time off the runtime's threads.
-struct ClientBackend {
-    env: Env,
-}
-
-impl Backend for ClientBackend {
-    fn query<'a>(
-        &'a self,
-        p: w::QueryParams,
-    ) -> mimir::BoxFuture<'a, Result<w::QueryAnswer, String>> {
-        Box::pin(async move {
-            let env = self.env.clone();
-            eykt::clock::blocking(move |b| {
-                let v = Client::user(b, &env, Duration::from_secs(5))
-                    .and_then(|mut c| c.call("search/query", json!(p), CALL))
-                    .map_err(|e| e.message().to_owned())?;
-                serde_json::from_value(v).map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        })
-    }
-
-    fn call<'a>(
-        &'a self,
-        method: &'static str,
-        params: serde_json::Value,
-    ) -> mimir::BoxFuture<'a, Result<serde_json::Value, String>> {
-        Box::pin(async move {
-            if !crate::mcp::mcp_may_call(method) {
-                return Err(crate::mcp::not_for_mcp(method));
-            }
-            let env = self.env.clone();
-            eykt::clock::blocking(move |b| {
-                Client::user(b, &env, Duration::from_secs(5))
-                    .and_then(|mut c| c.call(method, params, CALL))
-            })
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.message().to_owned())
-        })
-    }
-}
-
-/// The MCP `search` tool on stdio, pinned to ROOT.
-fn serve_mcp(env: &Env, root: PathBuf) -> i32 {
-    let rt = match saman::Executor::new(1) {
-        Ok(r) => r,
-        Err(e) => {
-            annall::err_line(&format!("ratatoskr search: no runtime: {e}"));
-            return 1;
-        }
-    };
-    let ctx = Arc::new(SearchCtx {
-        root,
-        backend: Arc::new(ClientBackend { env: env.clone() }),
-    });
-    let end = rt.block_on(mimir::serve(
-        ctx,
-        crate::mcp::tools(),
-        mimir::ServerInfo::default(),
-        tokio::io::stdin(),
-        tokio::io::stdout(),
-        mimir::Limits::default(),
-    ));
-    tracing::debug!(?end, "search mcp ended");
-    0
-}
-
 /// `search/why`'s text answer: `ignored by repo rule "vendor/**" (.drgnx/search.toml, ignore)`.
 pub fn render_why(a: &w::WhyAnswer) -> String {
     let (layer, source) = match a.layer {
@@ -842,7 +772,7 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
     let (method, params, json) = match &cmd {
         SearchCommand::Mcp { root } => {
             let root = root.as_ref().map_or(cwd.clone(), |r| cwd.join(r));
-            return serve_mcp(env, root);
+            return i32::from(crate::bridge::search_main(root));
         }
         SearchCommand::Eval(_) => unreachable!("handled above"),
         SearchCommand::List { json } => ("search/list", json!({}), *json),
@@ -1387,11 +1317,11 @@ mod tests {
         );
     }
 
-    /// Task 23b. No MCP tool pauses, resumes, stops or deletes, and the client backend does not call those methods
-    /// for one: an agent gets the index's list and status only. (The hub's own backend: `ratatoskr::search::mcp`.)
+    /// Task 23b. No MCP tool pauses, resumes, stops or deletes: an agent gets the index's list and status only. (The
+    /// hub's backend refuses the methods too: `ratatoskr::search::mcp`.)
     #[test]
     fn mcp_has_no_pause_stop_or_delete() {
-        use crate::mcp::{Backend, mcp_may_call, tools};
+        use crate::mcp::{mcp_may_call, tools};
         let all = tools();
         let names: Vec<&str> = all.iter().map(|t| t.name()).collect();
         for verb in ["pause", "resume", "stop", "delete"] {
@@ -1405,21 +1335,6 @@ mod tests {
             "search/usages",
         ] {
             assert!(mcp_may_call(ok), "{ok}");
-        }
-        let rt = saman::Executor::new(1).unwrap();
-        let client = ClientBackend {
-            env: Env::new(&[(stig::HOME_VAR, "/nonexistent")], 1),
-        };
-        for method in [
-            "search/pause",
-            "search/resume",
-            "search/stop",
-            "search/delete",
-        ] {
-            let e = rt
-                .block_on(client.call(method, json!({})))
-                .expect_err(method);
-            assert!(e.contains("not for an MCP tool"), "{method}: {e}");
         }
     }
 

@@ -36,6 +36,11 @@ What each CLI gets:
 - **Servers.** `drgnx-search` serves the project's folder (with `--user`, the folder the agent starts in). Each
   repository inside the project that the hub serves gets a `drgnx-code` server, named `drgnx-code-NAME` when there are
   several. `drgnx-work` is the hub's work tools (`ratatoskr mcp-bridge --outside`).
+- **After a hub update the servers keep working.** Your agent starts each MCP server once and never starts it again,
+  so a server of the old build runs after `ratatoskr update`. Both kinds are relays: `drgnx-work` and the search
+  servers (`ratatoskr search mcp [ROOT]`) hand every line to the hub, and the hub runs the tools. The relay decodes no
+  answer, so a hub of a newer build changes nothing for it. While the hub restarts, a call waits a few seconds, then
+  answers "drgnx hub restarting; retry". You do not run `/mcp` or restart the agent.
 - **The rules** are five texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait`,
   `drgnx-knowledge` and `drgnx-design`.
 - **The work loop's skills** are eight more: `drgnx-next`, `drgnx-brainstorm`, `drgnx-plan`, `drgnx-build`,
