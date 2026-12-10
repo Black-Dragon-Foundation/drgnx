@@ -51,7 +51,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = TraceEv;
-    fn step(&mut self, ev: TraceEv) -> Vec<TraceEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: TraceEv) -> Vec<TraceEv> {
         self.out.extend(self.core.apply(ev));
         Vec::new()
     }

@@ -102,7 +102,7 @@ impl Model {
 
 /// Draw what is due at NOW, apply and acknowledge it; returns the patches.
 fn draw(b: &saman::Blocking, w: &mut Worker, m: &mut Model, now: u64) -> Vec<Patch> {
-    w.step(now);
+    w.step(b, now);
     let ps = patches(w);
     for p in &ps {
         m.apply(p);
@@ -125,7 +125,7 @@ fn echo_frame_is_immediate_after_key() {
         // output 5 ms later without a key waits for the 16 ms frame
         w.output(b, b"b", 105);
         assert_eq!(w.next(105), Next::At(116));
-        w.step(116);
+        w.step(b, 116);
         let ps = patches(&mut w);
         assert_eq!(ps.len(), 1);
         w.handle(
@@ -238,7 +238,7 @@ fn backfill_chunks_under_40kb_newest_first() {
 fn one_patch_in_flight_until_ack() {
     saman::entry(|b| {
         let mut w = worker(b, 20, 4, 100);
-        w.step(0);
+        w.step(b, 0);
         let first = patches(&mut w);
         assert_eq!(first.len(), 1);
         w.output(b, b"more", 100);
@@ -247,7 +247,7 @@ fn one_patch_in_flight_until_ack() {
             Next::Idle,
             "nothing is drawn while a patch is in flight"
         );
-        w.step(100);
+        w.step(b, 100);
         assert!(patches(&mut w).is_empty());
         w.handle(
             b,
@@ -270,7 +270,7 @@ fn one_patch_in_flight_until_ack() {
         );
         assert_eq!(w.next(102), Next::Frame);
         let next = {
-            w.step(102);
+            w.step(b, 102);
             patches(&mut w)
         };
         assert_eq!(next.len(), 1);
@@ -286,7 +286,7 @@ fn sync_mode_holds_frame_until_reset_or_150ms() {
         draw(b, &mut w, &mut m, 0);
         w.output(b, b"\x1b[?2026hx", 1000);
         assert_eq!(w.next(1000), Next::At(1150));
-        w.step(1100);
+        w.step(b, 1100);
         assert!(patches(&mut w).is_empty(), "held");
         w.output(b, b"y\x1b[?2026l", 1100);
         assert_eq!(w.next(1100), Next::Frame, "the program let go");
@@ -294,7 +294,7 @@ fn sync_mode_holds_frame_until_reset_or_150ms() {
         assert_eq!(m.texts()[0], "xy");
         // held and never let go: drawn after 150 ms
         w.output(b, b"\x1b[?2026hz", 2000);
-        w.step(2149);
+        w.step(b, 2149);
         assert!(patches(&mut w).is_empty());
         assert_eq!(w.next(2150), Next::Frame);
     })
@@ -997,7 +997,7 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
         w.take_pty();
         let hub = hub_says(b.try_clone().unwrap(), Some("hello"));
         w.output(b2, b"\x1b]52;c;?\x07", 0);
-        saman::join(hub).unwrap();
+        saman::join(b2, hub).unwrap();
         let reply = String::from_utf8_lossy(&w.take_pty()).into_owned();
         assert!(reply.contains("aGVsbG8="), "{reply:?}");
         assert_eq!(
@@ -1011,7 +1011,7 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
         // denied: an empty clipboard
         let hub = hub_says(b, None);
         w.output(b2, b"\x1b]52;c;?\x07", 0);
-        saman::join(hub).unwrap();
+        saman::join(b2, hub).unwrap();
         let reply = String::from_utf8_lossy(&w.take_pty()).into_owned();
         assert!(!reply.contains("aGVsbG8="), "{reply:?}");
         // a hub that is gone denies at once
@@ -1041,7 +1041,7 @@ fn a_clipboard_read_waits_for_the_hub_and_its_end_denies() {
         let mut asker = Asker::new(a);
         assert_eq!(asker.ask(b2, true), None);
         assert!(
-            saman::join(hub)
+            saman::join(b2, hub)
                 .unwrap()
                 .contains("\"t\":\"clipboard-read\"")
         );
@@ -1162,7 +1162,7 @@ fn detached_keep_ends_a_worker_with_no_client() {
             0,
         );
         // attached: no end however long
-        w.step(10 * HOUR);
+        w.step(b, 10 * HOUR);
         assert_eq!(w.take_close(), None, "a client is attached");
         w.handle(b, In::Detach, 10 * HOUR);
         assert_eq!(
@@ -1170,7 +1170,7 @@ fn detached_keep_ends_a_worker_with_no_client() {
             Next::At(12 * HOUR),
             "wakes when its time runs out"
         );
-        w.step(12 * HOUR - 1);
+        w.step(b, 12 * HOUR - 1);
         assert_eq!(w.take_close(), None);
         // a client back in time keeps it
         w.handle(
@@ -1183,12 +1183,12 @@ fn detached_keep_ends_a_worker_with_no_client() {
             },
             12 * HOUR - 1,
         );
-        w.step(20 * HOUR);
+        w.step(b, 20 * HOUR);
         assert_eq!(w.take_close(), None);
         w.detach(20 * HOUR);
-        w.step(22 * HOUR);
+        w.step(b, 22 * HOUR);
         assert_eq!(w.take_close(), Some(1), "SIGHUP after two hours alone");
-        w.step(30 * HOUR);
+        w.step(b, 30 * HOUR);
         assert_eq!(w.take_close(), None, "once");
         // 0: never
         let mut w = worker(b, 20, 4, 100);
@@ -1201,7 +1201,7 @@ fn detached_keep_ends_a_worker_with_no_client() {
         );
         w.handle(b, In::Detach, 0);
         assert_eq!(w.next(1), Next::Idle);
-        w.step(1000 * HOUR);
+        w.step(b, 1000 * HOUR);
         assert_eq!(w.take_close(), None);
     })
     .unwrap();

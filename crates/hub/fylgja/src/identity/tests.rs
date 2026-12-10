@@ -40,7 +40,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         match ev {
             Ev::Take {
                 workspace,

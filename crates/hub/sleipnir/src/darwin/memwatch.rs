@@ -68,12 +68,12 @@ pub struct Scan {
 pub fn scan(b: &saman::Blocking, me: i32, sid: i32, born: u64, marker: &str) -> Scan {
     // SAFETY: getuid has no failure
     let uid = unsafe { libc::getuid() };
-    let procs: Vec<Proc> = os::pids()
+    let procs: Vec<Proc> = os::pids(b)
         .into_iter()
         .filter_map(|pid| os::proc_of(b, pid))
         .collect();
     let chosen = select(&procs, me, sid, uid, born, |pid| {
-        os::environ(pid).iter().any(|e| e == marker)
+        os::environ(b, pid).iter().any(|e| e == marker)
     });
     Scan {
         pids: chosen.iter().map(|p| p.pid).collect(),
@@ -118,13 +118,13 @@ pub fn marked(b: &saman::Blocking, me: i32) -> Vec<(i32, String)> {
     // SAFETY: getuid has no failure
     let uid = unsafe { libc::getuid() };
     let want = format!("{MARKER}=");
-    os::pids()
+    os::pids(b)
         .into_iter()
         .filter(|p| *p != me && *p > 1)
         .filter_map(|pid| os::proc_of(b, pid))
         .filter(|p| p.uid == uid)
         .filter_map(|p| {
-            let v = os::environ(p.pid)
+            let v = os::environ(b, p.pid)
                 .into_iter()
                 .find_map(|e| e.strip_prefix(&want).map(String::from))?;
             Some((p.pid, v))
@@ -228,11 +228,10 @@ mod os {
 #[cfg(target_os = "linux")]
 mod os {
     use super::Proc;
-    use std::fs;
     use std::os::unix::fs::MetadataExt;
 
-    pub fn pids() -> Vec<i32> {
-        eitri::fs::read_dir("/proc")
+    pub fn pids(b: &saman::Blocking) -> Vec<i32> {
+        eitri::fs::read_dir(b, "/proc")
             .map(|rd| {
                 rd.flatten()
                     .filter_map(|e| e.file_name().to_str()?.parse().ok())
@@ -266,14 +265,14 @@ mod os {
         Some(Proc {
             pid,
             sid: rest.get(3)?.parse().ok()?,
-            uid: eitri::fs::metadata(&dir).ok()?.uid(),
+            uid: eitri::fs::metadata(b, &dir).ok()?.uid(),
             start: rest.get(19)?.parse().ok()?,
             bytes: resident * page,
         })
     }
 
-    pub fn environ(pid: i32) -> Vec<String> {
-        eitri::fs::read(format!("/proc/{pid}/environ"))
+    pub fn environ(b2: &saman::Blocking, pid: i32) -> Vec<String> {
+        eitri::fs::read(b2, format!("/proc/{pid}/environ"))
             .map(|b| {
                 b.split(|c| *c == 0)
                     .filter(|s| !s.is_empty())

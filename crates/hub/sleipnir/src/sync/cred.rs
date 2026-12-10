@@ -10,7 +10,6 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -71,8 +70,8 @@ pub(crate) fn serve(
     helper: &Path,
 ) -> Result<Served> {
     let dir = root.join("run");
-    eitri::fs::create_dir_all(&dir)?;
-    eitri::fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    eitri::fs::create_dir_all(b2, &dir)?;
+    eitri::fs::set_permissions(b2, &dir, fs::Permissions::from_mode(0o700))?;
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     match cred {
@@ -86,9 +85,9 @@ pub(crate) fn serve(
                 quoted(helper)?,
                 quoted(&sock)?
             );
-            remove_if_there(&sock)?;
-            let l = eitri::socket::listen_unix(&sock)?;
-            eitri::fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
+            remove_if_there(b2, &sock)?;
+            let l = eitri::socket::listen_unix(b2, &sock)?;
+            eitri::fs::set_permissions(b2, &sock, fs::Permissions::from_mode(0o600))?;
             let stop = Arc::new(AtomicBool::new(false));
             let token = SecretString::from(token.expose_secret().to_owned());
             let st = stop.clone();
@@ -98,7 +97,8 @@ pub(crate) fn serve(
                 move || {
                     stop.store(true, Ordering::SeqCst);
                     // wakes the accept, which then sees the stop (a failed connect: the thread already ended)
-                    drop(eitri::socket::connect_unix(&at));
+                    // the ask runs where the end runs: a thread with a token, which this makes for itself
+                    drop(saman::entry(|b| eitri::socket::connect_unix(b, &at)));
                 },
                 move |_b| {
                     for s in l.incoming() {
@@ -125,7 +125,7 @@ pub(crate) fn serve(
                 "core.sshCommand=ssh -o IdentityAgent={} -o BatchMode=yes",
                 quoted(&sock)?
             );
-            remove_if_there(&sock)?;
+            remove_if_there(b2, &sock)?;
             // ssh-agent forks once its socket listens, and its parent prints the agent's pid and exits: that exit
             // is the handshake
             let sock_arg = sock.to_string_lossy().into_owned();
@@ -191,7 +191,7 @@ impl Served {
             End::Socket { sock, mut thread } => {
                 // a panicked serving thread has nothing more to give
                 thread.end(AGENT_LIMIT);
-                forget(&sock);
+                forget(b, &sock);
             }
             End::Agent { sock, pid } => {
                 let at = sock.to_string_lossy().into_owned();
@@ -208,7 +208,7 @@ impl Served {
                 if let Err(e) = killed {
                     tracing::warn!("sleipnir: the fetch's ssh-agent was not stopped: {e}");
                 }
-                forget(&sock);
+                forget(b, &sock);
             }
             End::Done => {}
         }
@@ -216,13 +216,14 @@ impl Served {
 }
 
 impl Drop for Served {
-    /// A drop without [`Served::end`] reports; the socket's thread is asked to end (its own drop), the socket is removed,
-    /// and an agent is left (it ends by its 600 s lifetime): a drop never waits and never runs a tool.
+    /// A drop without [`Served::end`] reports; the socket's thread is asked to end (its own drop), the socket is removed
+    /// only when the thread unwinds from a panic, and an agent is left (it ends by its 600 s lifetime): a drop never
+    /// waits and never runs a tool.
     fn drop(&mut self) {
         match &self.end {
             End::Socket { sock, .. } | End::Agent { sock, .. } => {
                 tracing::error!("sleipnir: a served credential was dropped without its end");
-                forget(sock);
+                saman::unwinding(|b| forget(b, sock));
             }
             End::Done => {}
         }
@@ -233,14 +234,14 @@ impl Drop for Served {
 const AGENT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Removes the socket of a fetch that is over; one already gone is as good.
-fn forget(sock: &Path) {
-    if let Err(e) = remove_if_there(sock) {
+fn forget(b: &saman::Blocking, sock: &Path) {
+    if let Err(e) = remove_if_there(b, sock) {
         tracing::warn!("sleipnir: {}: {e}", sock.display());
     }
 }
 
-fn remove_if_there(p: &Path) -> io::Result<()> {
-    match eitri::fs::remove_file(p) {
+fn remove_if_there(b: &saman::Blocking, p: &Path) -> io::Result<()> {
+    match eitri::fs::remove_file(b, p) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -248,13 +249,13 @@ fn remove_if_there(p: &Path) -> io::Result<()> {
 
 /// `sleipnir credential-helper SOCKET OP`: for `get`, the token from SOCKET as git's password; any other operation
 /// (`store`, `erase`) does nothing. Git's request on stdin is read whole first.
-pub fn helper(sock: &Path, op: &str) -> io::Result<()> {
+pub fn helper(b: &saman::Blocking, sock: &Path, op: &str) -> io::Result<()> {
     io::copy(&mut io::stdin().lock(), &mut io::sink())?;
     if op != "get" {
         return Ok(());
     }
     let mut token = Vec::new();
-    eitri::socket::connect_unix(sock)?.read_to_end(&mut token)?;
+    eitri::socket::connect_unix(b, sock)?.read_to_end(&mut token)?;
     let mut msg = b"username=x-access-token\npassword=".to_vec();
     msg.extend_from_slice(&token);
     msg.push(b'\n');

@@ -46,14 +46,14 @@ impl crate::CodeStore {
     ) -> Result<crate::CodeStore, crate::StoreError> {
         let path = crate::CodeStore::path_of(state, id);
         if let Some(dir) = path.parent() {
-            eitri::fs::create_dir_all(dir).map_err(crate::StoreError::Io)?;
+            eitri::fs::create_dir_all(b, dir).map_err(crate::StoreError::Io)?;
         }
         crate::CodeStore::open_with(b, &path, parsers)
     }
 
     /// The ids (file stems) of the projects' stores under STATE, sorted.
-    pub fn projects(state: &std::path::Path) -> Vec<String> {
-        let Ok(rd) = eitri::fs::read_dir(state.join(CODE_DIR)) else {
+    pub fn projects(b: &saman::Blocking, state: &std::path::Path) -> Vec<String> {
+        let Ok(rd) = eitri::fs::read_dir(b, state.join(CODE_DIR)) else {
             return Vec::new();
         };
         let mut out: Vec<String> = rd

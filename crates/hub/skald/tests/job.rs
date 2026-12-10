@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 
 use skald::job::{JobError, Options, Query, Unit, load, run, tree_hash, verify_lib};
 
-fn copy_dir(from: &Path, to: &Path) {
-    eitri::fs::create_dir_all(to).unwrap();
-    for e in eitri::fs::read_dir(from).unwrap() {
+fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
+    eitri::fs::create_dir_all(b, to).unwrap();
+    for e in eitri::fs::read_dir(b, from).unwrap() {
         let e = e.unwrap();
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
-            copy_dir(&src, &dst);
+            copy_dir(b, &src, &dst);
         } else {
-            eitri::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(b, &src, &dst).unwrap();
         }
     }
 }
@@ -64,6 +64,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 fn fixture_repo(b: &saman::Blocking, root: &Path) -> (PathBuf, String, String) {
     let repo = root.join("repo");
     copy_dir(
+        b,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/json-grammar"),
         &repo.join("src"),
     );
@@ -71,7 +72,7 @@ fn fixture_repo(b: &saman::Blocking, root: &Path) -> (PathBuf, String, String) {
     git(b, &repo, &["add", "."]);
     git(b, &repo, &["commit", "-q", "-m", "json"]);
     let commit = git(b, &repo, &["rev-parse", "HEAD"]);
-    let tree = tree_hash(&repo).unwrap();
+    let tree = tree_hash(b, &repo).unwrap();
     (repo, commit, tree)
 }
 
@@ -101,20 +102,21 @@ fn tags(text: &str) -> Vec<Query> {
 fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        eitri::fs::create_dir_all(d.path().join("a")).unwrap();
+        eitri::fs::create_dir_all(b, d.path().join("a")).unwrap();
         eitri::replace_file(b, &d.path().join("a/b.txt"), b"hi\n").unwrap();
         eitri::replace_file(b, &d.path().join("c.sh"), b"x\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         eitri::fs::set_permissions(
+            b,
             d.path().join("c.sh"),
             std::fs::Permissions::from_mode(0o755),
         )
         .unwrap();
         // a .git folder is not part of the tree
-        eitri::fs::create_dir_all(d.path().join(".git")).unwrap();
+        eitri::fs::create_dir_all(b, d.path().join(".git")).unwrap();
         eitri::replace_file(b, &d.path().join(".git/HEAD"), b"ref").unwrap();
         assert_eq!(
-            tree_hash(d.path()).unwrap(),
+            tree_hash(b, d.path()).unwrap(),
             "516c92587f97152e1089d58248b0bac1062d8b2203d1d64e2e51bb98d208facf"
         );
     })
@@ -123,9 +125,12 @@ fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
 
 #[test]
 fn a_symlink_in_the_tree_is_refused() {
-    let d = tempfile::tempdir().unwrap();
-    eitri::fs::symlink("/etc/passwd", d.path().join("x")).unwrap();
-    assert!(matches!(tree_hash(d.path()), Err(JobError::Tree(_))));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        eitri::fs::symlink(b, "/etc/passwd", d.path().join("x")).unwrap();
+        assert!(matches!(tree_hash(b, d.path()), Err(JobError::Tree(_))));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -154,10 +159,13 @@ fn a_fixture_grammar_builds_loads_and_stages() {
             ))
         );
         // the library hash is its file's, and the local load check passes on it and refuses any other
-        assert_eq!(s.lib_sha256, skald::job::file_sha256(&s.lib).unwrap());
-        assert_eq!(verify_lib(&s.lib, "json", &s.lib_sha256, 14).unwrap(), 14);
+        assert_eq!(s.lib_sha256, skald::job::file_sha256(b, &s.lib).unwrap());
+        assert_eq!(
+            verify_lib(b, &s.lib, "json", &s.lib_sha256, 14).unwrap(),
+            14
+        );
         assert!(matches!(
-            verify_lib(&s.lib, "json", &"0".repeat(64), 14),
+            verify_lib(b, &s.lib, "json", &"0".repeat(64), 14),
             Err(JobError::LibHash { .. })
         ));
         // it parses
@@ -274,7 +282,7 @@ fn checker(b: &saman::Blocking, root: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = root.join("checker.sh");
     eitri::replace_file(b, &p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
-    eitri::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(b, &p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
 }
 
@@ -366,10 +374,10 @@ fn the_child_check_function_gives_the_same_answers_in_process() {
 
 /// A sources folder holding the fixture grammar's checkout as `SOURCES/json/COMMIT/` (no `.git`, as a fetch step keeps
 /// it); the unit names a repository that does not exist, so a job that tried to fetch would fail.
-fn sources_for(root: &Path, repo: &Path, commit: &str) -> PathBuf {
+fn sources_for(b: &saman::Blocking, root: &Path, repo: &Path, commit: &str) -> PathBuf {
     let sources = root.join("sources");
     let at = sources.join("json").join(commit);
-    copy_dir(&repo.join("src"), &at.join("src"));
+    copy_dir(b, &repo.join("src"), &at.join("src"));
     sources
 }
 
@@ -381,7 +389,7 @@ fn sync_from_sources_needs_no_network() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit, tree) = fixture_repo(b, d.path());
-        let sources = sources_for(d.path(), &repo, &commit);
+        let sources = sources_for(b, d.path(), &repo, &commit);
         let mut o = opts(d.path(), 14);
         o.sources = Some(sources);
         let nowhere = d.path().join("no-such-repository");
@@ -400,7 +408,7 @@ fn a_source_whose_tree_differs_is_refused() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit, tree) = fixture_repo(b, d.path());
-        let sources = sources_for(d.path(), &repo, &commit);
+        let sources = sources_for(b, d.path(), &repo, &commit);
         let mut o = opts(d.path(), 14);
         o.sources = Some(sources.clone());
         let at = sources.join("json").join(&commit).join("src");

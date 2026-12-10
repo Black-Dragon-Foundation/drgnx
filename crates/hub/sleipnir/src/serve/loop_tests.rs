@@ -140,13 +140,14 @@ impl Hub {
     /// The first frame PICK takes within WITHIN; none when it did not come.
     fn next_within<T>(
         &self,
+        b: &saman::Blocking,
         within: Duration,
         mut pick: impl FnMut(&Frame) -> Option<T>,
     ) -> Option<T> {
         let begun = stund::real::instant();
         loop {
             let left = within.checked_sub(begun.elapsed())?;
-            match saman::recv_timeout(&self.from, left) {
+            match saman::recv_timeout(b, &self.from, left) {
                 Ok(f) => {
                     if let Some(t) = pick(&f) {
                         return Some(t);
@@ -158,8 +159,8 @@ impl Hub {
     }
 
     /// The first frame PICK takes; WHAT names it when it does not come.
-    fn next<T>(&self, what: &str, pick: impl FnMut(&Frame) -> Option<T>) -> T {
-        self.next_within(WAIT, pick)
+    fn next<T>(&self, b: &saman::Blocking, what: &str, pick: impl FnMut(&Frame) -> Option<T>) -> T {
+        self.next_within(b, WAIT, pick)
             .unwrap_or_else(|| panic!("no {what} within {} s", WAIT.as_secs()))
     }
 
@@ -171,9 +172,9 @@ impl Hub {
     }
 
     /// The link ends: `serve` exits.
-    fn close(mut self) {
+    fn close(mut self, b: &saman::Blocking) {
         self.to = None;
-        let rc = saman::recv_timeout(&self.ended, WAIT).expect("serve ended");
+        let rc = saman::recv_timeout(b, &self.ended, WAIT).expect("serve ended");
         assert_eq!(rc, 0);
     }
 }
@@ -211,9 +212,13 @@ fn offer(job: &str) -> Frame {
 }
 
 /// A fake machine in D whose calls named HELD wait at a gate.
-fn gated(d: &Path, held: &'static str) -> (Fake, Sender<()>, Receiver<&'static str>) {
+fn gated(
+    b: &saman::Blocking,
+    d: &Path,
+    held: &'static str,
+) -> (Fake, Sender<()>, Receiver<&'static str>) {
     let runtime = d.join("run");
-    eitri::fs::create_dir_all(&runtime).unwrap();
+    eitri::fs::create_dir_all(b, &runtime).unwrap();
     let (gate, open, said) = Gate::new(held);
     let fake = Fake {
         gate: Some(gate),
@@ -223,9 +228,9 @@ fn gated(d: &Path, held: &'static str) -> (Fake, Sender<()>, Receiver<&'static s
 }
 
 /// Waits until the gate hears the call NAME.
-fn heard(said: &Receiver<&'static str>, name: &str) {
+fn heard(b: &saman::Blocking, said: &Receiver<&'static str>, name: &str) {
     let begun = stund::real::instant();
-    while let Ok(n) = saman::recv_timeout(&said, WAIT.saturating_sub(begun.elapsed())) {
+    while let Ok(n) = saman::recv_timeout(b, &said, WAIT.saturating_sub(begun.elapsed())) {
         if n == name {
             return;
         }
@@ -237,145 +242,160 @@ fn heard(said: &Receiver<&'static str>, name: &str) {
 /// call is held, a `ping` gets its `pong` within 200 ms of real time; the `hello-ok` follows when the call ends.
 #[test]
 fn a_pong_answers_while_a_blocking_call_is_held() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, open, said) = gated(d.path(), "contract");
-    let hub = start(d.path(), fake);
-    hub.hello();
-    heard(&said, "contract");
-    hub.send(&ping(7));
-    assert!(
-        hub.next_within(Duration::from_millis(200), pong(7))
-            .is_some(),
-        "no pong within 200 ms while the contract call is held"
-    );
-    drop(open);
-    hub.next("the hello-ok", |f| {
-        matches!(f, Frame::HelloOk { .. }).then_some(())
-    });
-    hub.close();
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, open, said) = gated(b, d.path(), "contract");
+        let hub = start(d.path(), fake);
+        hub.hello();
+        heard(b, &said, "contract");
+        hub.send(&ping(7));
+        assert!(
+            hub.next_within(b, Duration::from_millis(200), pong(7))
+                .is_some(),
+            "no pong within 200 ms while the contract call is held"
+        );
+        drop(open);
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.close(b);
+    })
+    .unwrap();
 }
 
 /// [D] (serve frame loop design, item 5) The pong names the oldest call in flight: the held contract call, with an age
 /// at least the time it has been held.
 #[test]
 fn a_pong_names_the_oldest_slow_call() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, open, said) = gated(d.path(), "contract");
-    let hub = start(d.path(), fake);
-    hub.hello();
-    heard(&said, "contract");
-    let held_since = stund::real::instant();
-    // a second call lines up behind it: the pong still names the oldest
-    hub.send(&Frame::Probe);
-    hub.send(&ping(8));
-    let held_ms = u64::try_from(held_since.elapsed().as_millis()).unwrap();
-    let slow = hub.next("the pong", pong(8)).expect("a slow call named");
-    assert_eq!(slow.label, "hello", "{slow:?}");
-    assert_eq!(slow.attempt, None, "{slow:?}");
-    assert!(slow.age_ms >= held_ms, "{slow:?}, held {held_ms} ms");
-    drop(open);
-    hub.next("the hello-ok", |f| {
-        matches!(f, Frame::HelloOk { .. }).then_some(())
-    });
-    hub.send(&ping(9));
-    hub.next("the pong after", pong(9));
-    hub.close();
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, open, said) = gated(b, d.path(), "contract");
+        let hub = start(d.path(), fake);
+        hub.hello();
+        heard(b, &said, "contract");
+        let held_since = stund::real::instant();
+        // a second call lines up behind it: the pong still names the oldest
+        hub.send(&Frame::Probe);
+        hub.send(&ping(8));
+        let held_ms = u64::try_from(held_since.elapsed().as_millis()).unwrap();
+        let slow = hub.next(b, "the pong", pong(8)).expect("a slow call named");
+        assert_eq!(slow.label, "hello", "{slow:?}");
+        assert_eq!(slow.attempt, None, "{slow:?}");
+        assert!(slow.age_ms >= held_ms, "{slow:?}, held {held_ms} ms");
+        drop(open);
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.send(&ping(9));
+        hub.next(b, "the pong after", pong(9));
+        hub.close(b);
+    })
+    .unwrap();
 }
 
 /// [D] (serve frame loop design, item 3) A `cancel` that comes while its attempt's launch is held waits its turn: the
 /// loop goes on (a ping is answered), the kill comes after the launch, in order.
 #[test]
 fn a_frame_for_a_busy_attempt_waits_its_turn() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, open, said) = gated(d.path(), "launch");
-    let calls = fake.calls.clone();
-    let hub = start(d.path(), fake);
-    hub.hello();
-    hub.next("the hello-ok", |f| {
-        matches!(f, Frame::HelloOk { .. }).then_some(())
-    });
-    hub.send(&offer("j1"));
-    hub.next("the admit", |f| {
-        matches!(f, Frame::Admit { .. }).then_some(())
-    });
-    hub.send(&Frame::Start {
-        r: r("j1"),
-        image: Some("img".into()),
-        env: vec![],
-        net_hosts: vec![],
-        net: vec![],
-        pins: vec![],
-        parser: String::new(),
-    });
-    heard(&said, "launch");
-    hub.send(&Frame::Cancel { r: r("j1") });
-    hub.send(&ping(3));
-    hub.next("the pong while the launch is held", pong(3));
-    assert!(
-        saman::lock(&calls).killed.is_empty(),
-        "the cancel ran before the launch ended"
-    );
-    drop(open);
-    hub.next("started", |f| {
-        matches!(f, Frame::Started { .. }).then_some(())
-    });
-    heard(&said, "kill");
-    assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
-    hub.close();
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, open, said) = gated(b, d.path(), "launch");
+        let calls = fake.calls.clone();
+        let hub = start(d.path(), fake);
+        hub.hello();
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.send(&offer("j1"));
+        hub.next(b, "the admit", |f| {
+            matches!(f, Frame::Admit { .. }).then_some(())
+        });
+        hub.send(&Frame::Start {
+            r: r("j1"),
+            image: Some("img".into()),
+            env: vec![],
+            net_hosts: vec![],
+            net: vec![],
+            pins: vec![],
+            parser: String::new(),
+        });
+        heard(b, &said, "launch");
+        hub.send(&Frame::Cancel { r: r("j1") });
+        hub.send(&ping(3));
+        hub.next(b, "the pong while the launch is held", pong(3));
+        assert!(
+            saman::lock(&calls).killed.is_empty(),
+            "the cancel ran before the launch ended"
+        );
+        drop(open);
+        hub.next(b, "started", |f| {
+            matches!(f, Frame::Started { .. }).then_some(())
+        });
+        heard(b, &said, "kill");
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        hub.close(b);
+    })
+    .unwrap();
 }
 
 /// [D] (serve frame loop design, item 5; Batch 2b) The loop held past its budget (1 s) in one step, here the making of
 /// its first cleanup pass at its start: the owner's watchdog says so, naming the step, while the loop is still held.
 #[test]
 fn the_watchdog_says_when_the_loop_stands_still() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, open, said) = gated(d.path(), "cleanup-pass");
-    let (say_tx, lines) = mpsc::channel::<String>();
-    let hub = start_said(
-        d.path(),
-        fake,
-        Box::new(move |line| {
-            saman::delivered(say_tx.send(line.to_string()), "a line");
-        }),
-    );
-    heard(&said, "cleanup-pass");
-    let line = saman::recv_timeout(&lines, WAIT)
-        .expect("the watchdog said nothing while the loop was held");
-    assert!(line.contains("stood still in a start"), "{line}");
-    drop(open);
-    hub.hello();
-    hub.next("the hello-ok", |f| {
-        matches!(f, Frame::HelloOk { .. }).then_some(())
-    });
-    hub.close();
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, open, said) = gated(b, d.path(), "cleanup-pass");
+        let (say_tx, lines) = mpsc::channel::<String>();
+        let hub = start_said(
+            d.path(),
+            fake,
+            Box::new(move |line| {
+                saman::delivered(say_tx.send(line.to_string()), "a line");
+            }),
+        );
+        heard(b, &said, "cleanup-pass");
+        let line = saman::recv_timeout(b, &lines, WAIT)
+            .expect("the watchdog said nothing while the loop was held");
+        assert!(line.contains("stood still in a start"), "{line}");
+        drop(open);
+        hub.hello();
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.close(b);
+    })
+    .unwrap();
 }
 
 /// [D] (serve frame loop design, item 2) With the admission class full (one offer held in the admission, sixteen
 /// waiting for it), the next offer is refused at once, saying so; the loop never waits for the class.
 #[test]
 fn a_full_class_refuses_an_offer_and_never_waits() {
-    let d = tempfile::tempdir().unwrap();
-    let (fake, open, said) = gated(d.path(), "reservations");
-    let hub = start(d.path(), fake);
-    hub.hello();
-    hub.next("the hello-ok", |f| {
-        matches!(f, Frame::HelloOk { .. }).then_some(())
-    });
-    hub.send(&offer("j0"));
-    heard(&said, "reservations");
-    for n in 1..=17 {
-        hub.send(&offer(&format!("j{n}")));
-    }
-    hub.send(&ping(4));
-    let why = hub
-        .next_within(WAIT, |f| match f {
-            Frame::Refuse { why, .. } if why.contains("full") => Some(why.clone()),
-            _ => None,
-        })
-        .expect("no refusal for a full class while the admission is held");
-    assert!(why.contains("serve-admit"), "{why}");
-    drop(open);
-    hub.close();
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, open, said) = gated(b, d.path(), "reservations");
+        let hub = start(d.path(), fake);
+        hub.hello();
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.send(&offer("j0"));
+        heard(b, &said, "reservations");
+        for n in 1..=17 {
+            hub.send(&offer(&format!("j{n}")));
+        }
+        hub.send(&ping(4));
+        let why = hub
+            .next_within(b, WAIT, |f| match f {
+                Frame::Refuse { why, .. } if why.contains("full") => Some(why.clone()),
+                _ => None,
+            })
+            .expect("no refusal for a full class while the admission is held");
+        assert!(why.contains("serve-admit"), "{why}");
+        drop(open);
+        hub.close(b);
+    })
+    .unwrap();
 }
 
 /// [D] (artifact placement spec §5.4: a stopped copy ends; W3 row try 3, 2026-12-09: a consumer's stop left its copy
@@ -383,33 +403,36 @@ fn a_full_class_refuses_an_offer_and_never_waits() {
 /// that says the import was cancelled: the hub ends a stopped copy on the target's `imported` alone.
 #[test]
 fn a_cancelled_import_answers_imported_so_the_hub_ends_the_copy() {
-    let d = tempfile::tempdir().unwrap();
-    let hub = start(d.path(), Fake::new(d.path().join("run")));
-    hub.hello();
-    hub.next("the hello-ok", |f| {
-        matches!(f, Frame::HelloOk { .. }).then_some(())
-    });
-    hub.send(&Frame::ImportBegin {
-        copy: "cp1".into(),
-        project: "p".into(),
-        key: "a".repeat(64),
-        variant: forseti::artifact::Variant::Author,
-        kind: "image".into(),
-        total: 4096,
-        digest: "sha256:d".into(),
-    });
-    hub.next("the import-part", |f| {
-        matches!(f, Frame::ImportPart { copy, .. } if copy == "cp1").then_some(())
-    });
-    hub.send(&Frame::CopyCancel { copy: "cp1".into() });
-    let error = hub.next("the imported of a cancelled import", |f| match f {
-        Frame::Imported {
-            copy,
-            digest,
-            error,
-        } if copy == "cp1" => Some((digest.clone(), error.clone())),
-        _ => None,
-    });
-    assert!(error.0.is_none() && error.1.is_some(), "{error:?}");
-    hub.close();
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let hub = start(d.path(), Fake::new(d.path().join("run")));
+        hub.hello();
+        hub.next(b, "the hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        hub.send(&Frame::ImportBegin {
+            copy: "cp1".into(),
+            project: "p".into(),
+            key: "a".repeat(64),
+            variant: forseti::artifact::Variant::Author,
+            kind: "image".into(),
+            total: 4096,
+            digest: "sha256:d".into(),
+        });
+        hub.next(b, "the import-part", |f| {
+            matches!(f, Frame::ImportPart { copy, .. } if copy == "cp1").then_some(())
+        });
+        hub.send(&Frame::CopyCancel { copy: "cp1".into() });
+        let error = hub.next(b, "the imported of a cancelled import", |f| match f {
+            Frame::Imported {
+                copy,
+                digest,
+                error,
+            } if copy == "cp1" => Some((digest.clone(), error.clone())),
+            _ => None,
+        });
+        assert!(error.0.is_none() && error.1.is_some(), "{error:?}");
+        hub.close(b);
+    })
+    .unwrap();
 }

@@ -299,7 +299,7 @@ impl World {
 impl Core for World {
     type Event = Ev;
 
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let (Ev::Shell(e) | Ev::Other(e)) = ev;
         match e {
             RevertEvent::Crash => {

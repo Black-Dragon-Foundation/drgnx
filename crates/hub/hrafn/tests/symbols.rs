@@ -560,7 +560,9 @@ mod listed {
         saman::block_on_current(async {
             let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
             git(dir.path(), &["init", "-q"]);
-            eitri::fs::create_dir(dir.path().join("src")).unwrap();
+            eitri::fs::create_dir_async(dir.path().join("src"))
+                .await
+                .unwrap();
             for (p, c) in [
                 ("src/x.rs", "fn shown_fn() {}\n"),
                 ("src/secret_key.rs", "fn hidden_fn() {}\n"),
@@ -587,7 +589,7 @@ mod listed {
                 .await
                 .unwrap();
             let root = dir.path().to_path_buf();
-            let read = hrafn::read_with(move |_, p| eitri::fs::read(root.join(p)));
+            let read = hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p)));
             refresh(&s, &l, &read, &[]).await.unwrap();
             assert_eq!(
                 names(&s, View::Base, &f("shown_fn", Match::Exact))

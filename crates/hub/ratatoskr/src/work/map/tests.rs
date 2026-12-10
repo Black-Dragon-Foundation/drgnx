@@ -106,7 +106,7 @@ where
     Ev<S>: skuld::Events,
 {
     type Event = Ev<S>;
-    fn step(&mut self, ev: Ev<S>) -> Vec<Ev<S>> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev<S>) -> Vec<Ev<S>> {
         let what = format!("{:?} at {}", ev.0, self.now);
         match &ev.0 {
             CoIn::Now(t) => self.now = *t,

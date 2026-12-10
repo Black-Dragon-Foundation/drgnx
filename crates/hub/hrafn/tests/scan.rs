@@ -101,7 +101,8 @@ fn a_clean_row_is_not_hashed_and_a_racy_one_is_until_it_is_restamped() {
         assert_eq!(clean, racy, "the same answer, hashed or not");
         // the same size and the same mtime, rewritten in place: the change time moved, so the bytes are hashed, and
         // they are not the row's
-        let before = eitri::fs::metadata(r.root.join("c/needle.md"))
+        let before = eitri::fs::metadata_async(r.root.join("c/needle.md"))
+            .await
             .unwrap()
             .modified()
             .unwrap();

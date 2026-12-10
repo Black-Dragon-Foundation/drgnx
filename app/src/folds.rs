@@ -58,6 +58,7 @@ pub fn model(buf: &Buffer, tab_width: u32) -> villa::Result<Model> {
 
 /// Runs ACT with the cursor at char AT: changes VIEW's folds, then tells MODEL the hidden ranges.
 pub fn apply(
+    b: &saman::Blocking,
     act: FoldAction,
     buf: &Buffer,
     view: &mut View,
@@ -68,14 +69,14 @@ pub fn apply(
         FoldAction::None => view.folds.clear(),
         FoldAction::All => {
             view.folds.clear();
-            let mut blocks: Vec<Fold> = model.folds(0, u64::MAX).copied().collect();
+            let mut blocks: Vec<Fold> = model.folds(b, 0, u64::MAX).copied().collect();
             blocks.sort_by_key(|g| (g.beg, std::cmp::Reverse(g.end)));
             for f in blocks {
                 fold_block(buf, view, &f);
             }
         }
         FoldAction::Toggle => {
-            if let Some(f) = model.fold_at(at as u64) {
+            if let Some(f) = model.fold_at(b, at as u64) {
                 let head = head_end(buf, &f);
                 let folded = view.folds.ranges(buf)?.contains(&(head, f.end as usize));
                 if folded {
@@ -83,7 +84,7 @@ pub fn apply(
                     view.folds.remove_within(buf, head, f.end as usize)?;
                 } else {
                     let mut inside: Vec<Fold> = model
-                        .folds(f.beg, f.end)
+                        .folds(b, f.beg, f.end)
                         .filter(|g| g.beg >= f.beg && g.end <= f.end)
                         .copied()
                         .collect();

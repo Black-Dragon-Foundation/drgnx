@@ -499,7 +499,7 @@ mod tests {
     impl skuld::Core for Shell {
         type Event = Ev2;
 
-        fn step(&mut self, ev: Ev2) -> Vec<Ev2> {
+        fn step(&mut self, _b: &saman::Blocking, ev: Ev2) -> Vec<Ev2> {
             match ev {
                 Ev2::Move(m) => {
                     self.moves.push((self.now, m.clone()));

@@ -11,6 +11,7 @@ const DEADLINE: Duration = Duration::from_secs(120);
 /// PROGRAM with ARGS in DIR (a child of a thread of its own: some tests call this inside a runtime), with the
 /// environment a fixture needs plus ENV.
 pub fn run(
+    b2: &saman::Blocking,
     program: &str,
     dir: Option<&Path>,
     args: &[&str],
@@ -36,6 +37,7 @@ pub fn run(
         new_session: false,
     };
     saman::join(
+        b2,
         saman::spawn_thread("hrafn-fixture", move |b| {
             draugr::run_with_input(b, spec, input, DEADLINE)
         })
@@ -46,7 +48,13 @@ pub fn run(
 }
 
 /// `git -C DIR ARGS` as a test author (no signing), with ENV added and INPUT on stdin.
-pub fn out_with(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Vec<u8>) -> draugr::Output {
+pub fn out_with(
+    b: &saman::Blocking,
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    input: Vec<u8>,
+) -> draugr::Output {
     let dir_text = dir.to_string_lossy();
     let mut all = vec![
         "-C",
@@ -59,7 +67,7 @@ pub fn out_with(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Vec<u8>)
         "commit.gpgsign=false",
     ];
     all.extend_from_slice(args);
-    run("git", None, &all, env, input)
+    run(b, "git", None, &all, env, input)
 }
 
 /// `git -C DIR ARGS`.

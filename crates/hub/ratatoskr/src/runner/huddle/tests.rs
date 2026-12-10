@@ -52,7 +52,7 @@ impl Shell {
 
 impl Core for Shell {
     type Event = E;
-    fn step(&mut self, ev: E) -> Vec<E> {
+    fn step(&mut self, _b: &saman::Blocking, ev: E) -> Vec<E> {
         let (who, ev) = match ev {
             E::Reply(from, text, proposal) => (
                 Some(from),

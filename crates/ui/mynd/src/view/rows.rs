@@ -64,7 +64,13 @@ struct Back {
 
 impl Emit<'_> {
     /// View block B's items at R (device px) inside CLIP, and what it drew (kept for hits, the meaning and tests).
-    pub(crate) fn view(&mut self, b: BlockId, r: Rect, clip: Rect) -> villa::Result<()> {
+    pub(crate) fn view(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        r: Rect,
+        clip: Rect,
+    ) -> villa::Result<()> {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
             return Ok(());
@@ -85,34 +91,41 @@ impl Emit<'_> {
             }
         };
         let drawn = match src {
-            Source::View(v) => self.view_rows(name, v.key(), r, clip, vin, float)?,
-            Source::Excerpts(x) => self.excerpt_rows(name, x.key(), r, clip)?,
+            Source::View(v) => self.view_rows(b2, name, v.key(), r, clip, vin, float)?,
+            Source::Excerpts(x) => self.excerpt_rows(b2, name, x.key(), r, clip)?,
         };
         self.text.drawn.insert(b, drawn);
         Ok(())
     }
 
     /// The line height of the code font, device px.
-    fn code_lh(&self) -> i32 {
+    fn code_lh(&self, b: &saman::Blocking) -> i32 {
         self.fonts
-            .metrics(Role::Code, self.scale)
+            .metrics(b, Role::Code, self.scale)
             .line_height
             .0
             .max(1)
     }
 
     /// Row text TEXT as item ID in its row ROW_R (device px), clipped to CLIP.
-    fn row_text(&mut self, id: u64, text: &str, row_r: Rect, clip: Rect) -> villa::Result<()> {
+    fn row_text(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        text: &str,
+        row_r: Rect,
+        clip: Rect,
+    ) -> villa::Result<()> {
         if text.is_empty() {
             return Ok(());
         }
         let run = self
             .cache
-            .get(self.fonts, Role::Code, text, None, self.scale);
+            .get(b, self.fonts, Role::Code, text, None, self.scale);
         for g in &run.glyphs {
             stafr::rasterise(self.fonts, g.key, self.atlases)?;
         }
-        let m = self.fonts.metrics(Role::Code, self.scale);
+        let m = self.fonts.metrics(b, Role::Code, self.scale);
         let mut run = (*run).clone();
         run.x = row_r.x;
         run.baseline = row_r.y + (row_r.h + m.ascent.0 - m.descent.0) / 2;
@@ -144,6 +157,7 @@ impl Emit<'_> {
     /// A view of the pane with key PANE: its rows, its backgrounds, and its overlay into float FLOAT.
     fn view_rows(
         &mut self,
+        b: &saman::Blocking,
         name: BlockName,
         pane: tafl::Key,
         r: Rect,
@@ -153,8 +167,11 @@ impl Emit<'_> {
     ) -> villa::Result<Drawn> {
         let s = self.scale;
         let eff = s.effective();
-        let lh = self.code_lh();
-        let cell_px = self.cache.get(self.fonts, Role::Code, "0", None, s).width() as f32;
+        let lh = self.code_lh(b);
+        let cell_px = self
+            .cache
+            .get(b, self.fonts, Role::Code, "0", None, s)
+            .width() as f32;
         let cfg = DisplayCfg {
             tab_width: TAB,
             width: Lp(r.w as f32 / eff),
@@ -185,7 +202,7 @@ impl Emit<'_> {
             height: Lp(r.h as f32 / eff),
             scale: s,
         };
-        let vis = layout_visible(map, buf, &win, self.fonts, self.cache, &NoHighlights)?;
+        let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, &NoHighlights)?;
         let top = map.row_of_line(view.scroll.top_line);
         let y_of = |row: u64| r.y + (row as i64 - top as i64) as i32 * lh;
         let shown = |row: u64| {
@@ -344,13 +361,13 @@ impl Emit<'_> {
             self.push_content(q);
         }
         for (row, text, row_r) in &texts {
-            self.row_text(row_id(name, *row, 1), text, *row_r, r.intersect(&clip))?;
+            self.row_text(b, row_id(name, *row, 1), text, *row_r, r.intersect(&clip))?;
             drawn.rows.push((*row, text.clone(), self_lp(*row_r, eff)));
         }
         for p in overlay {
             self.push_float(float, p);
         }
-        self.tags(name, r, &anchors, &tag_of, float, &mut drawn)?;
+        self.tags(b, name, r, &anchors, &tag_of, float, &mut drawn)?;
         Ok(drawn)
     }
 
@@ -358,6 +375,7 @@ impl Emit<'_> {
     /// first row, above it on the others, past a neighbour's tag).
     fn tags(
         &mut self,
+        b: &saman::Blocking,
         name: BlockName,
         r: Rect,
         anchors: &[decor::Anchor],
@@ -367,13 +385,13 @@ impl Emit<'_> {
     ) -> villa::Result<()> {
         let s = self.scale;
         let pad = Lp(4.0).to_px(s).0;
-        let m = self.fonts.metrics(Role::Caption, s);
+        let m = self.fonts.metrics(b, Role::Caption, s);
         let h = m.line_height.0 + pad;
         let mut sizes: HashMap<u64, (i32, i32, u64)> = HashMap::new();
         for (k, (n, _)) in tag_of {
             let w = self
                 .cache
-                .get(self.fonts, Role::Caption, n, None, s)
+                .get(b, self.fonts, Role::Caption, n, None, s)
                 .width()
                 + 2 * pad;
             sizes.insert(*k, (w, h, 0));
@@ -396,7 +414,7 @@ impl Emit<'_> {
                     fill: self.theme.colour(*colour).to_argb(),
                 },
             );
-            let run = self.cache.get(self.fonts, Role::Caption, n, None, s);
+            let run = self.cache.get(b, self.fonts, Role::Caption, n, None, s);
             for g in &run.glyphs {
                 stafr::rasterise(self.fonts, g.key, self.atlases)?;
             }
@@ -422,6 +440,7 @@ impl Emit<'_> {
     /// layer of its own.
     pub(crate) fn minimap(
         &mut self,
+        b2: &saman::Blocking,
         b: BlockId,
         v: tafl::Obj<super::ViewModel>,
         r: Rect,
@@ -435,7 +454,7 @@ impl Emit<'_> {
         let s = self.scale;
         let strip = Lp(crate::spatial::MINIMAP_W).to_px(s).0.min(r.w);
         let row = Lp(crate::spatial::MINIMAP_ROW).to_px(s).0.max(1);
-        let lh = self.code_lh();
+        let lh = self.code_lh(b2);
         let x0 = r.x + r.w - strip;
         let mut bars: Vec<Prim> = Vec::new();
         {
@@ -494,12 +513,13 @@ impl Emit<'_> {
     /// An excerpt set's rows: each excerpt's lines in order, each from its own document.
     fn excerpt_rows(
         &mut self,
+        b: &saman::Blocking,
         name: BlockName,
         set: tafl::Key,
         r: Rect,
         clip: Rect,
     ) -> villa::Result<Drawn> {
-        let lh = self.code_lh();
+        let lh = self.code_lh(b);
         let eff = self.scale.effective();
         let lines = {
             let Some(n) = self.text.sets.get(&set).map(|s| s.n) else {
@@ -516,6 +536,7 @@ impl Emit<'_> {
             }
             let row_r = Rect::new(Px(r.x), Px(y), Px(r.w), Px(lh));
             self.row_text(
+                b,
                 row_id(name, row as u64, 1),
                 &text,
                 row_r,

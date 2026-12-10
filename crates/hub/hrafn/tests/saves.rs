@@ -19,7 +19,7 @@ use std::path::Path;
 
 pub(crate) fn put(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 
@@ -147,7 +147,9 @@ fn a_new_tracked_file_and_a_deleted_one_are_saves_too() {
         let r = Repo::new(&files()).await;
         put_async(&r.root, "n/new.txt", b"a freshword arrives\n").await;
         git(&r.root, &["add", "n/new.txt"]);
-        eitri::fs::remove_file(r.root.join("a/one.txt")).unwrap();
+        eitri::fs::remove_file_async(r.root.join("a/one.txt"))
+            .await
+            .unwrap();
         let s = save(&r, &[("n/new.txt", 1), ("a/one.txt", 2)]).await;
         assert_eq!(s.fast, ["a/one.txt", "n/new.txt"], "{s:?}");
         let snap = r.snap().await;
@@ -191,25 +193,28 @@ async fn saved_row(store: &CodeStore, blob: &str, seq: u64) {
 /// guard is the file row's `seq`, which a pass keeps).
 #[test]
 fn two_saves_applied_out_of_order_keep_the_newer() {
-    saman::block_on_current(async {
-        let r = Repo::new(&files()).await;
-        let (newer, older) = ("a".repeat(40), "b".repeat(40));
-        saved_row(&r.store, &newer, 5).await;
-        saved_row(&r.store, &older, 3).await;
-        assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, newer);
-        // a pass writes the disk's content over the row, and the row's sequence is still 5
-        r.index().await;
-        let disk = blob_of(&r.root, "c/needle.md");
-        assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, disk);
-        saved_row(&r.store, &older, 4).await;
-        assert_eq!(
-            r.snap().await.get("c/needle.md").unwrap().blob,
-            disk,
-            "a save no newer than the row's is refused, the dirty row served or not"
-        );
-        saved_row(&r.store, &older, 6).await;
-        assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, older);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(&files()).await;
+            let (newer, older) = ("a".repeat(40), "b".repeat(40));
+            saved_row(&r.store, &newer, 5).await;
+            saved_row(&r.store, &older, 3).await;
+            assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, newer);
+            // a pass writes the disk's content over the row, and the row's sequence is still 5
+            r.index(b).await;
+            let disk = blob_of(&r.root, "c/needle.md");
+            assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, disk);
+            saved_row(&r.store, &older, 4).await;
+            assert_eq!(
+                r.snap().await.get("c/needle.md").unwrap().blob,
+                disk,
+                "a save no newer than the row's is refused, the dirty row served or not"
+            );
+            saved_row(&r.store, &older, 6).await;
+            assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, older);
+        });
+    })
+    .unwrap();
 }
 
 /// A delete is a save too: an older save of the path that arrives after it does not bring the row back.
@@ -240,38 +245,43 @@ fn an_older_save_after_a_delete_is_refused() {
 /// A pass that listed before a save does not overwrite it: the row's sequence is above the pass's mark.
 #[test]
 fn a_pass_listed_before_a_save_does_not_overwrite_it() {
-    saman::block_on_current(async {
-        let r = Repo::new(&files()).await;
-        let listed = r.listed().await;
-        let old = eitri::fs::read(r.root.join("c/needle.md")).unwrap();
-        put_async(&r.root, "c/needle.md", b"saved after the listing\n").await;
-        let s = save(&r, &[("c/needle.md", 7)]).await;
-        assert_eq!(s.fast, ["c/needle.md"]);
-        let saved_blob = blob_of(&r.root, "c/needle.md");
-        // the pass read the old bytes before the save (its listing's digest holds), and lists no sequence above 0
-        let pass = Pass {
-            cause: Cause::Edit,
-            head: None,
-            at: 0,
-            mark: 0,
-        };
-        let root = r.root.clone();
-        let read_all = hrafn::read_with(move |_, p| {
-            if p == "c/needle.md" {
-                Ok(old.clone())
-            } else {
-                eitri::fs::read(root.join(p))
-            }
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(&files()).await;
+            let listed = r.listed().await;
+            let old = eitri::fs::read_async(r.root.join("c/needle.md"))
+                .await
+                .unwrap();
+            put_async(&r.root, "c/needle.md", b"saved after the listing\n").await;
+            let s = save(&r, &[("c/needle.md", 7)]).await;
+            assert_eq!(s.fast, ["c/needle.md"]);
+            let saved_blob = blob_of(&r.root, "c/needle.md");
+            // the pass read the old bytes before the save (its listing's digest holds), and lists no sequence above 0
+            let pass = Pass {
+                cause: Cause::Edit,
+                head: None,
+                at: 0,
+                mark: 0,
+            };
+            let root = r.root.clone();
+            let read_all = hrafn::read_with(move |_, p| {
+                if p == "c/needle.md" {
+                    Ok(old.clone())
+                } else {
+                    eitri::fs::read(b, root.join(p))
+                }
+            });
+            hrafn::state::apply(&r.store, Ok(listed), &read_all, &[], &pass)
+                .await
+                .unwrap();
+            assert_eq!(
+                r.snap().await.get("c/needle.md").unwrap().blob,
+                saved_blob,
+                "the save stands"
+            );
         });
-        hrafn::state::apply(&r.store, Ok(listed), &read_all, &[], &pass)
-            .await
-            .unwrap();
-        assert_eq!(
-            r.snap().await.get("c/needle.md").unwrap().blob,
-            saved_blob,
-            "the save stands"
-        );
-    });
+    })
+    .unwrap();
 }
 
 /// A path under `core.autocrlf`, a file over the size cap and a `.gitattributes` change are not fast saves: they wait
@@ -312,18 +322,21 @@ fn converting_paths_big_files_and_attribute_changes_wait_for_the_pass() {
 /// A saved file owes its parse until the pass writes its chunks, symbols and references.
 #[test]
 fn a_saved_file_owes_its_parse_until_the_pass() {
-    saman::block_on_current(async {
-        let r = Repo::new(&files()).await;
-        put_async(&r.root, "c/needle.md", b"# heading\n\nsome new text\n").await;
-        save(&r, &[("c/needle.md", 1)]).await;
-        let e = r.snap().await.get("c/needle.md").unwrap().clone();
-        assert!(e.owed, "{e:?}");
-        assert_eq!(r.store.owed_paths().await.unwrap(), ["c/needle.md"]);
-        r.index().await;
-        let e = r.snap().await.get("c/needle.md").unwrap().clone();
-        assert!(!e.owed, "{e:?}");
-        assert!(r.store.owed_paths().await.unwrap().is_empty());
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(&files()).await;
+            put_async(&r.root, "c/needle.md", b"# heading\n\nsome new text\n").await;
+            save(&r, &[("c/needle.md", 1)]).await;
+            let e = r.snap().await.get("c/needle.md").unwrap().clone();
+            assert!(e.owed, "{e:?}");
+            assert_eq!(r.store.owed_paths().await.unwrap(), ["c/needle.md"]);
+            r.index(b).await;
+            let e = r.snap().await.get("c/needle.md").unwrap().clone();
+            assert!(!e.owed, "{e:?}");
+            assert!(r.store.owed_paths().await.unwrap().is_empty());
+        });
+    })
+    .unwrap();
 }
 
 /// At most [`BURST`] saves of a drain are single-file commands: the rest go to the pass.
@@ -355,40 +368,43 @@ fn a_burst_over_the_cap_goes_to_the_pass() {
 /// A pass writes its files in batches bounded by bytes as well as by count, so one transaction stays short.
 #[test]
 fn a_pass_writes_in_batches_bounded_by_bytes() {
-    saman::block_on_current(async {
-        let owned: Vec<(String, Vec<u8>)> = (0..12)
-            .map(|i| {
-                let text: String = (0..20_000)
-                    .map(|n| format!("word{i}x{n} filler\n"))
-                    .collect();
-                (format!("big/f{i}.txt"), text.into_bytes())
-            })
-            .collect();
-        assert!(owned.iter().all(|(_, b)| b.len() > 300_000));
-        let refs: Vec<(&str, &[u8])> = owned
-            .iter()
-            .map(|(p, b)| (p.as_str(), b.as_slice()))
-            .collect();
-        let r = Repo::new(&refs).await;
-        hrafn::reset(&r.store).await.unwrap();
-        let root = r.root.clone();
-        let out = hrafn::refresh(
-            &r.store,
-            &r.listed().await,
-            &hrafn::read_with(move |_, p| eitri::fs::read(root.join(p))),
-            &[],
-        )
-        .await
-        .unwrap();
-        assert_eq!(hrafn::index::BATCH_BYTES, 1 << 20);
-        let bytes: usize = owned.iter().map(|(_, b)| b.len()).sum();
-        let least = (bytes / hrafn::index::BATCH_BYTES) as u32;
-        assert!(
-            out.batches >= least,
-            "{} batches for {bytes} bytes (at least {least})",
-            out.batches
-        );
-    });
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let owned: Vec<(String, Vec<u8>)> = (0..12)
+                .map(|i| {
+                    let text: String = (0..20_000)
+                        .map(|n| format!("word{i}x{n} filler\n"))
+                        .collect();
+                    (format!("big/f{i}.txt"), text.into_bytes())
+                })
+                .collect();
+            assert!(owned.iter().all(|(_, b)| b.len() > 300_000));
+            let refs: Vec<(&str, &[u8])> = owned
+                .iter()
+                .map(|(p, b)| (p.as_str(), b.as_slice()))
+                .collect();
+            let r = Repo::new(&refs).await;
+            hrafn::reset(&r.store).await.unwrap();
+            let root = r.root.clone();
+            let out = hrafn::refresh(
+                &r.store,
+                &r.listed().await,
+                &hrafn::read_with(move |_, p| eitri::fs::read(b2, root.join(p))),
+                &[],
+            )
+            .await
+            .unwrap();
+            assert_eq!(hrafn::index::BATCH_BYTES, 1 << 20);
+            let bytes: usize = owned.iter().map(|(_, b)| b.len()).sum();
+            let least = (bytes / hrafn::index::BATCH_BYTES) as u32;
+            assert!(
+                out.batches >= least,
+                "{} batches for {bytes} bytes (at least {least})",
+                out.batches
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// A small deterministic generator (the property must replay).
@@ -432,97 +448,100 @@ fn naive(model: &BTreeMap<String, String>, word: &str) -> Vec<(String, u32)> {
 /// disk holds: with the index and without it alike, nothing `moved`.
 #[test]
 fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
-    saman::block_on_current(async {
-        let mut rng = Lcg(7);
-        let mut model: BTreeMap<String, String> = BTreeMap::new();
-        let initial: Vec<(String, Vec<u8>)> = (0..8)
-            .map(|i| {
-                let t = text(&mut rng);
-                model.insert(format!("d/f{i}.txt"), t.clone());
-                (format!("d/f{i}.txt"), t.into_bytes())
-            })
-            .collect();
-        let refs: Vec<(&str, &[u8])> = initial
-            .iter()
-            .map(|(p, b)| (p.as_str(), b.as_slice()))
-            .collect();
-        let mut r = Repo::new(&refs).await;
-        r.store.set_fold_min(2);
-        let mut seq = 0u64;
-        let mut next_new = 0;
-        for stepno in 0..40 {
-            let what = match rng.next(8) {
-                0..=2 => {
-                    let i = rng.next(8);
-                    let p = format!("d/f{i}.txt");
-                    if model.contains_key(&p) {
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let mut rng = Lcg(7);
+            let mut model: BTreeMap<String, String> = BTreeMap::new();
+            let initial: Vec<(String, Vec<u8>)> = (0..8)
+                .map(|i| {
+                    let t = text(&mut rng);
+                    model.insert(format!("d/f{i}.txt"), t.clone());
+                    (format!("d/f{i}.txt"), t.into_bytes())
+                })
+                .collect();
+            let refs: Vec<(&str, &[u8])> = initial
+                .iter()
+                .map(|(p, b)| (p.as_str(), b.as_slice()))
+                .collect();
+            let mut r = Repo::new(&refs).await;
+            r.store.set_fold_min(2);
+            let mut seq = 0u64;
+            let mut next_new = 0;
+            for stepno in 0..40 {
+                let what = match rng.next(8) {
+                    0..=2 => {
+                        let i = rng.next(8);
+                        let p = format!("d/f{i}.txt");
+                        if model.contains_key(&p) {
+                            let t = text(&mut rng);
+                            put_async(&r.root, &p, t.as_bytes()).await;
+                            model.insert(p.clone(), t);
+                            seq += 1;
+                            let s = save(&r, &[(&p, seq)]).await;
+                            assert_eq!(s.fast, [p.as_str()], "step {stepno}: {s:?}");
+                        }
+                        "modify"
+                    }
+                    3 => {
+                        let i = rng.next(8);
+                        let p = format!("d/f{i}.txt");
+                        if model.remove(&p).is_some() {
+                            eitri::fs::remove_file_async(r.root.join(&p)).await.unwrap();
+                            seq += 1;
+                            let s = save(&r, &[(&p, seq)]).await;
+                            assert_eq!(s.fast, [p.as_str()], "step {stepno}: {s:?}");
+                        }
+                        "delete"
+                    }
+                    4 => {
+                        let p = format!("n/new{next_new}.txt");
+                        next_new += 1;
                         let t = text(&mut rng);
                         put_async(&r.root, &p, t.as_bytes()).await;
+                        git(&r.root, &["add", &p]);
                         model.insert(p.clone(), t);
                         seq += 1;
                         let s = save(&r, &[(&p, seq)]).await;
                         assert_eq!(s.fast, [p.as_str()], "step {stepno}: {s:?}");
+                        "new"
                     }
-                    "modify"
-                }
-                3 => {
-                    let i = rng.next(8);
-                    let p = format!("d/f{i}.txt");
-                    if model.remove(&p).is_some() {
-                        eitri::fs::remove_file(r.root.join(&p)).unwrap();
-                        seq += 1;
-                        let s = save(&r, &[(&p, seq)]).await;
-                        assert_eq!(s.fast, [p.as_str()], "step {stepno}: {s:?}");
+                    5 => {
+                        r.index(b2).await;
+                        "pass"
                     }
-                    "delete"
-                }
-                4 => {
-                    let p = format!("n/new{next_new}.txt");
-                    next_new += 1;
-                    let t = text(&mut rng);
-                    put_async(&r.root, &p, t.as_bytes()).await;
-                    git(&r.root, &["add", &p]);
-                    model.insert(p.clone(), t);
-                    seq += 1;
-                    let s = save(&r, &[(&p, seq)]).await;
-                    assert_eq!(s.fast, [p.as_str()], "step {stepno}: {s:?}");
-                    "new"
-                }
-                5 => {
-                    r.index().await;
-                    "pass"
-                }
-                6 => {
-                    for _ in 0..30 {
-                        if step(&r.store).await.unwrap() == MergeStep::Idle {
-                            break;
+                    6 => {
+                        for _ in 0..30 {
+                            if step(&r.store).await.unwrap() == MergeStep::Idle {
+                                break;
+                            }
                         }
+                        if let Some(f) = r.store.fold_begin(View::Base).await.unwrap() {
+                            r.store.fold_swap(f).await.unwrap();
+                        }
+                        "merge and fold"
                     }
-                    if let Some(f) = r.store.fold_begin(View::Base).await.unwrap() {
-                        r.store.fold_swap(f).await.unwrap();
+                    _ => {
+                        let path = r.store.path().to_path_buf();
+                        let fresh = crate::open_store_on(&path).await.unwrap();
+                        drop(std::mem::replace(&mut r.store, fresh));
+                        "restart"
                     }
-                    "merge and fold"
+                };
+                for w in ["alpha", "beta1", "omega", "sigma19", "here"] {
+                    let a = both(&r, &q(w)).await;
+                    assert!(a.moved.is_empty(), "step {stepno} ({what}): {a:?}");
+                    let got: Vec<(String, u32)> =
+                        a.hits.iter().map(|h| (h.path.clone(), h.line)).collect();
+                    let mut want = naive(&model, w);
+                    want.sort();
+                    let mut got = got;
+                    got.sort();
+                    got.dedup();
+                    want.dedup();
+                    assert_eq!(got, want, "step {stepno} ({what}): {w}");
                 }
-                _ => {
-                    let path = r.store.path().to_path_buf();
-                    let fresh = crate::open_store_on(&path).await.unwrap();
-                    drop(std::mem::replace(&mut r.store, fresh));
-                    "restart"
-                }
-            };
-            for w in ["alpha", "beta1", "omega", "sigma19", "here"] {
-                let a = both(&r, &q(w)).await;
-                assert!(a.moved.is_empty(), "step {stepno} ({what}): {a:?}");
-                let got: Vec<(String, u32)> =
-                    a.hits.iter().map(|h| (h.path.clone(), h.line)).collect();
-                let mut want = naive(&model, w);
-                want.sort();
-                let mut got = got;
-                got.sort();
-                got.dedup();
-                want.dedup();
-                assert_eq!(got, want, "step {stepno} ({what}): {w}");
             }
-        }
-    });
+        });
+    })
+    .unwrap();
 }

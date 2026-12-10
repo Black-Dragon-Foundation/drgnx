@@ -410,15 +410,18 @@ impl Parsers {
 /// The set the tests' lock and grammars folder name (`DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS`: how a test run points
 /// at libraries built beforehand, `test/packs/hub-grammars.sh`), text-only when they are not set. Tests only.
 #[cfg(test)]
-pub(crate) fn set_from_env() -> ParserSet {
+pub(crate) fn set_from_env(b: &saman::Blocking) -> ParserSet {
     let (Some(lock), Some(grammars)) = (
         std::env::var_os("DRGNX_PACK_LOCK"),
         std::env::var_os("DRGNX_PACK_GRAMMARS"),
     ) else {
         return ParserSet::text_only();
     };
-    let grammars =
-        Grammars::load_lock(std::path::Path::new(&lock), std::path::Path::new(&grammars))
-            .unwrap_or_default();
+    let grammars = Grammars::load_lock(
+        b,
+        std::path::Path::new(&lock),
+        std::path::Path::new(&grammars),
+    )
+    .unwrap_or_default();
     ParserSet::of_grammars(grammars)
 }

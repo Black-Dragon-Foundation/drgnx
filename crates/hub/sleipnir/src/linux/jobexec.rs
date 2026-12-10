@@ -18,7 +18,6 @@ use super::slices;
 use forseti::classify::{ExitEvidence, infra};
 use forseti::{Expect, Grant, Verdict};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -137,8 +136,8 @@ impl JobExec {
     }
 
     /// Reads DIR's spec.
-    pub fn read(dir: &Path) -> io::Result<JobExec> {
-        serde_json::from_slice(&eitri::fs::read(dir.join(SPEC))?).map_err(io::Error::other)
+    pub fn read(b: &saman::Blocking, dir: &Path) -> io::Result<JobExec> {
+        serde_json::from_slice(&eitri::fs::read(b, dir.join(SPEC))?).map_err(io::Error::other)
     }
 }
 
@@ -207,13 +206,13 @@ fn job_slice_dir(b: &saman::Blocking, slice: &str) -> Result<PathBuf, String> {
     Ok(parent)
 }
 
-fn file_len(p: &Path) -> u64 {
-    eitri::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+fn file_len(b: &saman::Blocking, p: &Path) -> u64 {
+    eitri::fs::metadata(b, p).map(|m| m.len()).unwrap_or(0)
 }
 
-fn read_log(p: &Path) -> Vec<u8> {
+fn read_log(b: &saman::Blocking, p: &Path) -> Vec<u8> {
     let mut out = vec![];
-    if let Ok(f) = eitri::fs::open(p) {
+    if let Ok(f) = eitri::fs::open(b, p) {
         // a log that stops being readable part way is parsed as far as it got
         if let Err(e) = f.take(LOG_CAP).read_to_end(&mut out) {
             tracing::debug!(error = %e, "the job's log ended early");
@@ -304,7 +303,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let offsets: Vec<(PathBuf, u64)> = spec
         .state_logs
         .iter()
-        .map(|p| (p.clone(), file_len(p)))
+        .map(|p| (p.clone(), file_len(b, p)))
         .collect();
     if let Err(e) = write_atomic(
         b,
@@ -488,7 +487,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     seen.oom |= killed(&after);
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
     let mut result = judge_run(b, dir, spec, &seen, &before, &after, t0.elapsed());
-    result.peaks = end_peaks(peaks);
+    result.peaks = end_peaks(b, peaks);
     // the stats command ran in the job's container after the job's own command; they never change the verdict
     result.cache = spec
         .cache_stats
@@ -575,12 +574,12 @@ fn start_peaks(_slice: Option<&Path>, _pattern: Option<&str>) -> Option<PeakWatc
 }
 
 #[cfg(target_os = "linux")]
-fn end_peaks(w: Option<PeakWatch>) -> Vec<super::result::Peak> {
-    w.map(super::peaks::Watch::end).unwrap_or_default()
+fn end_peaks(b: &saman::Blocking, w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+    w.map(|w| w.end(b)).unwrap_or_default()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn end_peaks(_w: Option<PeakWatch>) -> Vec<super::result::Peak> {
+fn end_peaks(_b: &saman::Blocking, _w: Option<PeakWatch>) -> Vec<super::result::Peak> {
     vec![]
 }
 
@@ -642,7 +641,10 @@ fn judge_run(
     if let Some(why) = &missing {
         note_in_log(b, &spec.log, why);
     }
-    let parsed = parse::parse(&spec.parser, &text.unwrap_or_else(|| read_log(&spec.log)));
+    let parsed = parse::parse(
+        &spec.parser,
+        &text.unwrap_or_else(|| read_log(b, &spec.log)),
+    );
     let reason = read_kill_reason(b, dir);
     // a key that never came is the runner's failure, known from the helper's record, never from the exit code alone
     let key_missed = dir.join(KEY_TIMEOUT).exists();
@@ -692,7 +694,7 @@ fn judge_run(
         .map(|r| RowResult::of(r, spec.attempt, &spec.machine))
         .collect();
     let step = (!matches!(verdict, Verdict::Pass | Verdict::Cached(_)))
-        .then(|| step_end(&read_log(&spec.log), seen.exit_code, seen.signal));
+        .then(|| step_end(&read_log(b, &spec.log), seen.exit_code, seen.signal));
     ResultJson {
         verdict,
         step,
@@ -888,7 +890,7 @@ mod tests {
         s.expect.min_ran = Some(1);
         let r = judge_run(b, d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
         assert_eq!(r.verdict, Verdict::Red, "rows asked, no report");
-        eitri::fs::create_dir_all(host.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, host.parent().unwrap()).unwrap();
         eitri::replace_file(b, std::path::Path::new(&host), AsRef::<[u8]>::as_ref(&r#"<testsuites><testsuite name="t" tests="1"><testcase classname="a" name="b"/></testsuite></testsuites>"#))
         .unwrap();
         let r = judge_run(b, d.path(), &s, &ok, &st, &st, Duration::from_secs(1));
@@ -1002,7 +1004,7 @@ mod tests {
                 Verdict::Evicted
             );
             // a setup refusal is infra: setup, never red
-            eitri::fs::remove_file(d.path().join(KILL_REASON)).unwrap();
+            eitri::fs::remove_file(b, d.path().join(KILL_REASON)).unwrap();
             let setup = Seen {
                 setup: Some("memory.swap.max is max".into()),
                 ..Default::default()
@@ -1023,7 +1025,7 @@ mod tests {
             );
             // the spec round-trips through its file
             s.write(b, d.path()).unwrap();
-            assert_eq!(JobExec::read(d.path()).unwrap(), s);
+            assert_eq!(JobExec::read(b, d.path()).unwrap(), s);
         })
         .unwrap();
     }

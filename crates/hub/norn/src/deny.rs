@@ -138,7 +138,11 @@ pub struct DenyList {
 /// `projects/` (under `$CLAUDE_CONFIG_DIR`, else `HOME/.claude`), Codex's `sessions/` and `archived_sessions/` (under
 /// `$CODEX_HOME`, else `HOME/.codex`) and Gemini's `tmp/` (under `$GEMINI_CLI_HOME/.gemini`, else `HOME/.gemini`).
 /// Only the user reads them, through the hub's past sessions; no indexer and no record reaches them.
-pub fn cli_session_dirs(home: &Path, var: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+pub fn cli_session_dirs(
+    b: &saman::Blocking,
+    home: &Path,
+    var: impl Fn(&str) -> Option<String>,
+) -> Vec<PathBuf> {
     let dir = |v: &str| var(v).filter(|s| !s.is_empty()).map(PathBuf::from);
     let claude = dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
     let codex = dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
@@ -152,7 +156,7 @@ pub fn cli_session_dirs(home: &Path, var: impl Fn(&str) -> Option<String>) -> Ve
         gemini.join("tmp"),
     ]
     .into_iter()
-    .map(|p| resolve(&p).unwrap_or(p))
+    .map(|p| resolve(b, &p).unwrap_or(p))
     .collect()
 }
 
@@ -166,26 +170,26 @@ impl DenyList {
     /// - The deny file: unreadable or malformed means the built-ins only; group/other-writable still applies its
     ///   entries; a bad entry is ignored. Each of these warns and also drops every opt-in (fail closed: what the user
     ///   meant to keep out is not known).
-    pub fn load(home: &Path, config_dir: &Path) -> DenyList {
+    pub fn load(b: &saman::Blocking, home: &Path, config_dir: &Path) -> DenyList {
         let literal = home.join("org");
-        let org = resolve(&literal).unwrap_or(literal);
+        let org = resolve(b, &literal).unwrap_or(literal);
         let mut list = DenyList {
             board: org.join("board.org"),
             notes: org.join("notes.org"),
             org,
             opt_ins: Vec::new(),
             user: Vec::new(),
-            sessions: cli_session_dirs(home, |v| std::env::var(v).ok()),
+            sessions: cli_session_dirs(b, home, |v| std::env::var(v).ok()),
             warnings: Vec::new(),
         };
-        if list.load_user_entries(home, config_dir) {
+        if list.load_user_entries(b, home, config_dir) {
             if config_dir.join(ALLOW_FILE).exists() {
                 list.warnings.push(format!(
                     "{ALLOW_FILE}: not applied while {DENY_FILE} has problems; no file is opened"
                 ));
             }
         } else {
-            list.load_opt_ins(home, config_dir);
+            list.load_opt_ins(b, home, config_dir);
         }
         list
     }
@@ -193,11 +197,11 @@ impl DenyList {
     /// PATH's verdict, resolved first (`..`, `//`, links); the hard tier before the opt-ins. PATH is denied when its
     /// resolved form is, and also when the name it was given by is (a link in `~/org` to a file elsewhere). A relative
     /// path is denied.
-    pub fn check(&self, path: &Path) -> Verdict {
+    pub fn check(&self, b: &saman::Blocking, path: &Path) -> Verdict {
         if !path.is_absolute() {
             return denied("not an absolute path", Tier::Hard);
         }
-        let Some(real) = resolve(path) else {
+        let Some(real) = resolve(b, path) else {
             return denied("the path cannot be resolved", Tier::Hard);
         };
         let resolved = self.verdict(&real);
@@ -211,10 +215,16 @@ impl DenyList {
 
     /// A record's verdict: denied when any path it carries ([`paths_of`]) is, the hard tier first; otherwise
     /// `Allowed`. A door that has only a source string denies the record when [`Source::parse`] answers `None`.
-    pub fn check_record(&self, source: &Source, id: &str, data: &Value) -> Verdict {
+    pub fn check_record(
+        &self,
+        b: &saman::Blocking,
+        source: &Source,
+        id: &str,
+        data: &Value,
+    ) -> Verdict {
         let mut worst = Verdict::Allowed;
         for path in paths_of(source, id, data) {
-            match self.check(&path) {
+            match self.check(b, &path) {
                 v @ Verdict::Denied {
                     tier: Tier::Hard, ..
                 } => return v,
@@ -226,8 +236,8 @@ impl DenyList {
     }
 
     /// A project root's verdict: a root inside the denied root (or a user entry) is refused, even an opted-in file.
-    pub fn check_root(&self, root: &Path) -> RootVerdict {
-        match self.check(root) {
+    pub fn check_root(&self, b: &saman::Blocking, root: &Path) -> RootVerdict {
+        match self.check(b, root) {
             Verdict::Denied { why, .. } => return RootVerdict::Denied { why },
             Verdict::Board | Verdict::OptedIn => {
                 return RootVerdict::Denied {
@@ -236,7 +246,7 @@ impl DenyList {
             }
             Verdict::Allowed => {}
         }
-        let real = resolve(root).unwrap_or_else(|| root.to_path_buf());
+        let real = resolve(b, root).unwrap_or_else(|| root.to_path_buf());
         let inside = |p: &Path| fold(p).starts_with(&*fold(&real));
         let mut denied = Vec::new();
         if inside(&self.org) {
@@ -259,7 +269,7 @@ impl DenyList {
                         (entry.path.parent(), entry.path.file_name())
                         && inside(dir)
                     {
-                        denied.extend(glob_matches(dir, &pattern.to_string_lossy()));
+                        denied.extend(glob_matches(b, dir, &pattern.to_string_lossy()));
                     }
                 }
             }
@@ -333,8 +343,8 @@ impl DenyList {
     }
 
     /// Reads DENY_FILE; true when it has a problem (opt-ins are then dropped).
-    fn load_user_entries(&mut self, home: &Path, config_dir: &Path) -> bool {
-        let (json, loose) = match read_json(&config_dir.join(DENY_FILE)) {
+    fn load_user_entries(&mut self, b: &saman::Blocking, home: &Path, config_dir: &Path) -> bool {
+        let (json, loose) = match read_json(b, &config_dir.join(DENY_FILE)) {
             Config::Missing => return false,
             Config::Bad(why) => {
                 self.warnings.push(format!(
@@ -361,7 +371,7 @@ impl DenyList {
             }
         };
         for value in entries {
-            match user_entry(home, value) {
+            match user_entry(b, home, value) {
                 Ok((entry, warning)) => {
                     if let Some(warning) = warning {
                         self.warnings.push(format!("{DENY_FILE}: {warning}"));
@@ -381,8 +391,8 @@ impl DenyList {
     }
 
     /// Reads ALLOW_FILE (after the user entries, so a hard-tier opt-in is seen as one).
-    fn load_opt_ins(&mut self, home: &Path, config_dir: &Path) {
-        let json = match read_json(&config_dir.join(ALLOW_FILE)) {
+    fn load_opt_ins(&mut self, b: &saman::Blocking, home: &Path, config_dir: &Path) {
+        let json = match read_json(b, &config_dir.join(ALLOW_FILE)) {
             Config::Missing => return,
             Config::Bad(why) => {
                 self.warnings
@@ -409,7 +419,7 @@ impl DenyList {
                     .push(format!("{ALLOW_FILE}: {value} is not a path: ignored"));
                 continue;
             };
-            match self.opt_in(home, raw) {
+            match self.opt_in(b, home, raw) {
                 Ok(path) => {
                     if !self.opt_ins.contains(&path) {
                         self.opt_ins.push(path);
@@ -423,7 +433,7 @@ impl DenyList {
     }
 
     /// One opt-in entry, canonical, or why it is ignored.
-    fn opt_in(&mut self, home: &Path, raw: &str) -> Result<PathBuf, String> {
+    fn opt_in(&mut self, b: &saman::Blocking, home: &Path, raw: &str) -> Result<PathBuf, String> {
         if raw.contains(['*', '?', '[']) {
             return Err("a glob opens nothing (name one file)".into());
         }
@@ -431,8 +441,8 @@ impl DenyList {
         if !path.is_absolute() {
             return Err("not an absolute or ~ path".into());
         }
-        let real = resolve(&path).ok_or("cannot be resolved")?;
-        match eitri::fs::metadata(&real) {
+        let real = resolve(b, &path).ok_or("cannot be resolved")?;
+        match eitri::fs::metadata(b, &real) {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => return Err("not a regular file (a folder opens nothing)".into()),
             Err(_) => return Err("no such file".into()),
@@ -482,23 +492,41 @@ pub fn paths_of(source: &Source, id: &str, data: &Value) -> Vec<PathBuf> {
 
 /// Door 2 for `graph/import`: whether an imported record (its source string, id and data) may come in. An unknown
 /// source form may not.
-pub fn may_import(deny: &DenyList, source: Option<&str>, id: &str, data: &Value) -> bool {
-    record_passes(deny, source, id, data)
+pub fn may_import(
+    b: &saman::Blocking,
+    deny: &DenyList,
+    source: Option<&str>,
+    id: &str,
+    data: &Value,
+) -> bool {
+    record_passes(b, deny, source, id, data)
 }
 
 /// Door 5 for `graph/export`: whether a stored entity may leave the store. It is checked again at each export,
 /// because the list may have grown since the entity came in (a new entry in the user's deny file).
-pub fn may_export(deny: &DenyList, source: Option<&str>, id: &str, data: &Value) -> bool {
-    record_passes(deny, source, id, data)
+pub fn may_export(
+    b: &saman::Blocking,
+    deny: &DenyList,
+    source: Option<&str>,
+    id: &str,
+    data: &Value,
+) -> bool {
+    record_passes(b, deny, source, id, data)
 }
 
 /// A record passes when its source parses (no source: `Recorded`) and no path it carries is denied.
-fn record_passes(deny: &DenyList, source: Option<&str>, id: &str, data: &Value) -> bool {
+fn record_passes(
+    b: &saman::Blocking,
+    deny: &DenyList,
+    source: Option<&str>,
+    id: &str,
+    data: &Value,
+) -> bool {
     let source = match source {
         None => Some(Source::Recorded),
         Some(s) => Source::parse(s),
     };
-    source.is_some_and(|s| !matches!(deny.check_record(&s, id, data), Verdict::Denied { .. }))
+    source.is_some_and(|s| !matches!(deny.check_record(b, &s, id, data), Verdict::Denied { .. }))
 }
 
 /// The id kinds whose id is `KIND:PATH`, and those whose id is `KIND:PATH#SUFFIX`.
@@ -575,15 +603,15 @@ fn fold(path: &Path) -> Cow<'_, Path> {
 
 /// PATH with every link resolved (`std::fs::canonicalize`). For a path that does not exist, the nearest existing
 /// parent is canonicalized and the rest appended, a dangling link followed to its target. `None` for a link loop.
-fn resolve(path: &Path) -> Option<PathBuf> {
-    resolve_at(path, 0)
+fn resolve(b: &saman::Blocking, path: &Path) -> Option<PathBuf> {
+    resolve_at(b, path, 0)
 }
 
-fn resolve_at(path: &Path, links: u32) -> Option<PathBuf> {
+fn resolve_at(b: &saman::Blocking, path: &Path, links: u32) -> Option<PathBuf> {
     if links > MAX_LINKS {
         return None;
     }
-    if let Ok(real) = eitri::fs::canonicalize(path) {
+    if let Ok(real) = eitri::fs::canonicalize(b, path) {
         return Some(real);
     }
     let mut cur = PathBuf::new();
@@ -597,10 +625,10 @@ fn resolve_at(path: &Path, links: u32) -> Option<PathBuf> {
             }
             Component::Normal(name) => {
                 let next = cur.join(name);
-                cur = match eitri::fs::canonicalize(&next) {
+                cur = match eitri::fs::canonicalize(b, &next) {
                     Ok(real) => real,
-                    Err(_) => match eitri::fs::read_link(&next) {
-                        Ok(target) => resolve_at(&cur.join(target), links + 1)?,
+                    Err(_) => match eitri::fs::read_link(b, &next) {
+                        Ok(target) => resolve_at(b, &cur.join(target), links + 1)?,
                         Err(_) => next,
                     },
                 };
@@ -635,7 +663,11 @@ fn expand(home: &Path, raw: &str) -> PathBuf {
 }
 
 /// One entry of DENY_FILE, with a warning for an entry kept as it stands (fail closed).
-fn user_entry(home: &Path, value: &Value) -> Result<(UserEntry, Option<String>), String> {
+fn user_entry(
+    b: &saman::Blocking,
+    home: &Path,
+    value: &Value,
+) -> Result<(UserEntry, Option<String>), String> {
     let kind = match value.get("kind").and_then(Value::as_str) {
         Some("file") => EntryKind::File,
         Some("folder") => EntryKind::Folder,
@@ -659,18 +691,18 @@ fn user_entry(home: &Path, value: &Value) -> Result<(UserEntry, Option<String>),
         if dir.to_string_lossy().contains(['*', '?']) {
             return Err(format!("{raw}: wildcards only in the last part"));
         }
-        let dir = resolve(dir).ok_or_else(|| format!("{raw}: the folder cannot be resolved"))?;
+        let dir = resolve(b, dir).ok_or_else(|| format!("{raw}: the folder cannot be resolved"))?;
         let path = dir.join(pattern);
         return Ok((UserEntry { kind, path }, None));
     }
     if raw.contains(['*', '?']) {
         return Err(format!("{raw}: a wildcard outside a glob entry"));
     }
-    let Some(real) = resolve(&path) else {
+    let Some(real) = resolve(b, &path) else {
         let warning = format!("{raw}: cannot be resolved; kept as written");
         return Ok((UserEntry { kind, path }, Some(warning)));
     };
-    let warning = match (kind, eitri::fs::metadata(&real)) {
+    let warning = match (kind, eitri::fs::metadata(b, &real)) {
         (EntryKind::File, Ok(meta)) if meta.is_dir() => {
             Some(format!("{raw}: a folder, listed as a file"))
         }
@@ -681,9 +713,9 @@ fn user_entry(home: &Path, value: &Value) -> Result<(UserEntry, Option<String>),
 }
 
 /// The names in DIR that PATTERN matches now (DIR itself when it cannot be read).
-fn glob_matches(dir: &Path, pattern: &str) -> Vec<PathBuf> {
+fn glob_matches(b: &saman::Blocking, dir: &Path, pattern: &str) -> Vec<PathBuf> {
     let pattern = fold(Path::new(pattern)).to_string_lossy().into_owned();
-    match eitri::fs::read_dir(dir) {
+    match eitri::fs::read_dir(b, dir) {
         Ok(entries) => entries
             .filter_map(Result::ok)
             .filter(|e| wildcard(&pattern, &fold(Path::new(&e.file_name())).to_string_lossy()))
@@ -729,15 +761,15 @@ enum Config {
     },
 }
 
-fn read_json(path: &Path) -> Config {
+fn read_json(b: &saman::Blocking, path: &Path) -> Config {
     // Checked before opening, so a FIFO in its place never blocks the hub.
-    match eitri::fs::metadata(path) {
+    match eitri::fs::metadata(b, path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Config::Missing,
         Err(e) => return Config::Bad(format!("cannot be read ({e})")),
         Ok(meta) if !meta.is_file() => return Config::Bad("not a regular file".into()),
         Ok(_) => {}
     }
-    let file = match eitri::fs::open(path) {
+    let file = match eitri::fs::open(b, path) {
         Ok(file) => file,
         Err(e) => return Config::Bad(format!("cannot be read ({e})")),
     };

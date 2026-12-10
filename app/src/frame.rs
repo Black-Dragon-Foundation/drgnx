@@ -359,8 +359,8 @@ impl App {
 
     /// Open PATH, a folder or a file (a file opens its project). It reads the file system only: it never waits for the
     /// hub. The root is the newest recent project, and every window shows the new project.
-    pub fn open_path(&mut self, path: &Path) -> villa::Result<Changed> {
-        let project = Project::open(path)?;
+    pub fn open_path(&mut self, b2: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
+        let project = Project::open(b2, path)?;
         // the list's file is read and written on the work pool: a failure is one notice
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
         self.io
@@ -385,13 +385,13 @@ impl App {
     ) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
         match Open::parse(&v)? {
-            Open::Path(p) => self.open_path(&p),
+            Open::Path(p) => self.open_path(b, &p),
             Open::Recent(i) => {
                 let list = self.recent.list(b)?;
                 let root = list.get(i).ok_or_else(|| {
                     villa::Error::not_found(format!("There is no recent project at {i}."))
                 })?;
-                self.open_path(root)
+                self.open_path(b, root)
             }
         }
     }
@@ -762,7 +762,7 @@ impl App {
     /// `None`: nothing to draw. The frame is the window's documents' own ([`Documents::frame`], the one `drgnx scene`
     /// draws too): the content layer, one floating layer per notice card, each with its scene and exact damage when it
     /// changed. A change that draws the same scene is no frame, unless a configure waits for its ack.
-    pub fn commit(&mut self) -> Option<Frame> {
+    pub fn commit(&mut self, b: &saman::Blocking) -> Option<Frame> {
         // a chrome build's problem since the last frame is a notice, which shows in this one
         self.docs.report_problems();
         // a notice posted since the last frame (from any thread) shows in this one
@@ -775,17 +775,17 @@ impl App {
             .filter(|(_, w)| w.dirty && w.configured && !w.suspended && !w.in_flight)
             .map(|(&id, _)| id)
             .collect();
-        ready.into_iter().find_map(|id| self.draw(id))
+        ready.into_iter().find_map(|id| self.draw(b, id))
     }
 
     /// Window ID's frame, when its scene changed (or a configure waits for its ack).
-    fn draw(&mut self, id: u64) -> Option<Frame> {
+    fn draw(&mut self, b: &saman::Blocking, id: u64) -> Option<Frame> {
         let scale = self.displays.scale(id).unwrap_or_default();
         let w = self.windows.get_mut(&id)?;
         w.dirty = false;
         let size = w.size_px(scale.output);
         let acked = w.ack.is_some();
-        let commits = match self.frame_layers(id, size, scale, None) {
+        let commits = match self.frame_layers(b, id, size, scale, None) {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("window {id} could not be drawn: {e}");
@@ -817,6 +817,7 @@ impl App {
     /// then the documents'. The finished saves land after it, once per frame, with the app's one list of notices.
     fn frame_layers(
         &mut self,
+        b: &saman::Blocking,
         id: u64,
         size: (i32, i32),
         scale: Scale,
@@ -841,6 +842,7 @@ impl App {
         let docs = docs.documents();
         let commits = glitnir::atlas::with_shared(|atlases| {
             docs.frame(
+                b,
                 WindowFrame {
                     engine,
                     window: id,
@@ -859,14 +861,19 @@ impl App {
 
     /// Window ID's layer commits in THEME, whatever the app's theme is, at the window's size and scale: what `drgnx scene`
     /// draws (it is the live window's frame function).
-    pub fn scene_frame(&mut self, id: u64, theme: &mot::Theme) -> villa::Result<Vec<LayerCommit>> {
+    pub fn scene_frame(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        theme: &mot::Theme,
+    ) -> villa::Result<Vec<LayerCommit>> {
         let scale = self.displays.scale(id).unwrap_or_default();
         let size = self
             .windows
             .get(&id)
             .ok_or_else(|| villa::Error::not_found("There is no such window."))?
             .size_px(scale.output);
-        self.frame_layers(id, size, scale, Some(theme))
+        self.frame_layers(b, id, size, scale, Some(theme))
     }
 
     /// Window `id`'s frame could not be shown (no buffer free): it is drawn again at the next chance, all of it (the

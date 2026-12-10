@@ -48,6 +48,7 @@ impl Documents {
     /// when nothing changed).
     pub fn frame(
         &mut self,
+        b2: &saman::Blocking,
         w: WindowFrame,
         roots: &[InstanceId],
     ) -> villa::Result<Vec<LayerCommit>> {
@@ -81,7 +82,7 @@ impl Documents {
         for pass in 0..MAX_PASSES {
             self.sync(e);
             let mut p = Pass::new(&self.tree, &mut self.lay, e, fonts, cache, &scale);
-            p.run(&mine);
+            p.run(b2, &mine);
             let windows = std::mem::take(&mut p.windows);
             if windows.is_empty() || pass + 1 == MAX_PASSES {
                 break;
@@ -153,7 +154,7 @@ impl Documents {
             } else {
                 full.bounds(&px)
             };
-            emit.place(r.block, r.rect.x.0, r.rect.y.0, px)?;
+            emit.place(b2, r.block, r.rect.x.0, r.rect.y.0, px)?;
         }
         let (base, floats) = (emit.out, emit.floats);
         let commits = self.lay.layers.commits(window, base, floats, full);

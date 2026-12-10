@@ -188,7 +188,7 @@ fn run_unchecked(
                 // (killed by `watch`) are gone
                 if let Some(done) = copier {
                     // a timeout is the stray process holding the pipe, which the group's kill ends; nothing to add
-                    if saman::recv_timeout(&done, DRAIN).is_err() {
+                    if saman::recv_timeout(b, &done, DRAIN).is_err() {
                         tracing::debug!("the job's log copy did not end within the drain wait");
                     }
                 }
@@ -263,7 +263,7 @@ fn watch(
     if let Err(e) = eitri::replace_file(
         b,
         std::path::Path::new(&dir.join(disk::DISK_START)),
-        AsRef::<[u8]>::as_ref(&disk::size(dir).to_string()),
+        AsRef::<[u8]>::as_ref(&disk::size(b, dir).to_string()),
     ) {
         annall::eline!("sleipnir job-exec: the disk start record: {e}");
     }
@@ -358,7 +358,7 @@ fn watch(
 
 fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
     let mut log = vec![];
-    if let Ok(f) = eitri::fs::open(&spec.log) {
+    if let Ok(f) = eitri::fs::open(b, &spec.log) {
         // what could be read is what the parser gets; a log that ends early is no reason to lose the verdict
         if let Err(e) = f.take(crate::linux::jobexec::LOG_CAP).read_to_end(&mut log) {
             tracing::debug!(error = %e, "reading the job's log");
@@ -700,7 +700,7 @@ mod tests {
                 "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#))
         .unwrap();
         let dir = root.path().join("jobs").join("m1.1");
-        eitri::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         let s = spec(
             &dir,
             &[

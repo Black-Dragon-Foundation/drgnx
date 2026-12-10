@@ -85,7 +85,7 @@ struct Shell {
 impl Core for Shell {
     type Event = Ev;
 
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let op = match ev {
             Ev::Type(author, n, text) => {
                 let (start, _) = self.model.line(n);

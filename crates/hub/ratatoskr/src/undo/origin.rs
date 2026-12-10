@@ -165,7 +165,7 @@ mod tests {
 
     impl skuld::Core for Harness {
         type Event = OriginEv;
-        fn step(&mut self, ev: OriginEv) -> Vec<OriginEv> {
+        fn step(&mut self, _b: &saman::Blocking, ev: OriginEv) -> Vec<OriginEv> {
             self.versions.extend(self.core.step(ev));
             Vec::new()
         }

@@ -21,22 +21,24 @@ use vefr::{Buffer, Edit, Stamp, WriterKey};
 const LIMIT: u64 = 50 * 1024 * 1024;
 
 /// Each test is an async body run to its end on a current-thread runtime (`saman::block_on_current`): a task the body
-/// spawns does not run until the body awaits.
+/// spawns does not run until the body awaits. The test thread's token is the body's `$tok`: the runtime runs on the
+/// thread that holds it.
 macro_rules! tests {
-    ($(async fn $name:ident() $body:block)*) => {
+    ($(async fn $name:ident($tok:ident) $body:block)*) => {
         $(
             #[test]
             fn $name() {
-                saman::block_on_current(async $body)
+                saman::entry(|$tok| saman::block_on_current(async $body))
+                    .expect("the test thread takes the token")
             }
         )*
     };
 }
 
-fn grammars() -> Grammars {
+fn grammars(b: &saman::Blocking) -> Grammars {
     let lock = std::env::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
     let dir = std::env::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
-    Grammars::load_lock(Path::new(&lock), Path::new(&dir)).expect("the pack job's grammars")
+    Grammars::load_lock(b, Path::new(&lock), Path::new(&dir)).expect("the pack job's grammars")
 }
 
 fn fonts() -> Fonts {
@@ -113,27 +115,30 @@ fn captures_map_to_theme_tokens_by_prefix() {
 
 #[test]
 fn every_builtin_pack_has_highlights_that_compile() {
-    let g = grammars();
-    let all = builtin_queries();
-    assert_eq!(all.len(), 27, "every built-in pack");
-    let mut compiled = 0;
-    for (pack, text) in &all {
-        assert!(!text.trim().is_empty(), "{pack}: empty highlights.scm");
-        let why = skald::highlights::check(text);
-        assert!(why.is_empty(), "{pack}: {why:?}");
-        if let Ok(loaded) = g.get(grammar_of(pack)) {
-            tree_sitter::Query::new(loaded.language(), text)
-                .unwrap_or_else(|e| panic!("{pack}: the query does not compile: {e}"));
-            compiled += 1;
+    saman::entry(|b| {
+        let g = grammars(b);
+        let all = builtin_queries();
+        assert_eq!(all.len(), 27, "every built-in pack");
+        let mut compiled = 0;
+        for (pack, text) in &all {
+            assert!(!text.trim().is_empty(), "{pack}: empty highlights.scm");
+            let why = skald::highlights::check(text);
+            assert!(why.is_empty(), "{pack}: {why:?}");
+            if let Ok(loaded) = g.get(grammar_of(pack)) {
+                tree_sitter::Query::new(loaded.language(), text)
+                    .unwrap_or_else(|e| panic!("{pack}: the query does not compile: {e}"));
+                compiled += 1;
+            }
         }
-    }
-    assert!(compiled >= 10, "only {compiled} packs met their grammar");
+        assert!(compiled >= 10, "only {compiled} packs met their grammar");
+    })
+    .unwrap();
 }
 
 tests! {
-async fn the_first_paint_never_waits_for_the_parse() {
+async fn the_first_paint_never_waits_for_the_parse(tok) {
     let b = Buffer::from_bytes(SRC.as_bytes());
-    let g = grammars();
+    let g = grammars(tok);
     let mut h = Highlighter::start(&b, "rust", &g, &pool(), LIMIT);
     assert!(!h.ready(&b), "no tree before the pool ran");
     assert!(h.off().is_none());
@@ -146,14 +151,14 @@ async fn the_first_paint_never_waits_for_the_parse() {
         height: Lp(840.0),
         scale: &scale,
     };
-    let vis = layout_visible(&m, &b, &win, &f, &mut cache, &h).expect("layout");
+    let vis = layout_visible(tok, &m, &b, &win, &f, &mut cache, &h).expect("layout");
     assert_eq!(vis.lines.len(), 3, "the text is laid out at once");
     assert!(
         vis.lines.iter().all(|(l, _)| l.spans.is_empty()),
         "the first paint is plain text"
     );
     settle(&mut h, &b, "the first parse").await;
-    let vis = layout_visible(&m, &b, &win, &f, &mut cache, &h).expect("layout");
+    let vis = layout_visible(tok, &m, &b, &win, &f, &mut cache, &h).expect("layout");
     assert!(
         vis.lines[0].0.spans.iter().any(|(_, t)| *t == Token::Kw),
         "a later layout has the keyword: {:?}",
@@ -161,7 +166,7 @@ async fn the_first_paint_never_waits_for_the_parse() {
     );
 }
 
-async fn a_missing_grammar_shows_text_and_says_why_once_per_session() {
+async fn a_missing_grammar_shows_text_and_says_why_once_per_session(_tok) {
     let b = Buffer::from_bytes(SRC.as_bytes());
     let none = Grammars::load(Vec::new());
     let h = Highlighter::start(&b, "rust", &none, &pool(), LIMIT);
@@ -179,9 +184,9 @@ async fn a_missing_grammar_shows_text_and_says_why_once_per_session() {
     assert!(!told.say(&why), "not again in this session");
 }
 
-async fn above_highlight_above_the_file_is_text_with_a_reason() {
+async fn above_highlight_above_the_file_is_text_with_a_reason(tok) {
     let b = Buffer::from_bytes(&[b'x'; 100]);
-    let h = Highlighter::start(&b, "rust", &grammars(), &pool(), 10);
+    let h = Highlighter::start(&b, "rust", &grammars(tok), &pool(), 10);
     assert_eq!(
         h.off(),
         Some(&HighlightOff::AboveLimit {
@@ -192,9 +197,9 @@ async fn above_highlight_above_the_file_is_text_with_a_reason() {
     assert_eq!(h.stats().parses, 0, "no parse was started");
 }
 
-async fn a_theme_switch_recolours_without_a_reparse() {
+async fn a_theme_switch_recolours_without_a_reparse(tok) {
     let b = Buffer::from_bytes(SRC.as_bytes());
-    let mut h = Highlighter::start(&b, "rust", &grammars(), &pool(), LIMIT);
+    let mut h = Highlighter::start(&b, "rust", &grammars(tok), &pool(), LIMIT);
     settle(&mut h, &b, "the first parse").await;
     let first = h.spans(0..b.len_chars());
     assert!(!first.is_empty(), "the parse gave spans");
@@ -203,9 +208,9 @@ async fn a_theme_switch_recolours_without_a_reparse() {
     assert_eq!(h.stats().parses, 1, "asking again parses nothing");
 }
 
-async fn a_reload_reparses_incrementally() {
+async fn a_reload_reparses_incrementally(tok) {
     let mut b = Buffer::from_bytes(SRC.as_bytes());
-    let mut h = Highlighter::start(&b, "rust", &grammars(), &pool(), LIMIT);
+    let mut h = Highlighter::start(&b, "rust", &grammars(tok), &pool(), LIMIT);
     settle(&mut h, &b, "the first parse").await;
     assert_eq!(h.stats().incremental, 0);
     edit(&mut b, 0, SRC.len(), "fn two() {}\n");
@@ -215,9 +220,9 @@ async fn a_reload_reparses_incrementally() {
     assert!(has(&h, &b, Token::Kw));
 }
 
-async fn a_parse_of_an_old_version_is_dropped() {
+async fn a_parse_of_an_old_version_is_dropped(tok) {
     let mut b = Buffer::from_bytes(SRC.as_bytes());
-    let mut h = Highlighter::start(&b, "rust", &grammars(), &pool(), LIMIT);
+    let mut h = Highlighter::start(&b, "rust", &grammars(tok), &pool(), LIMIT);
     // the document moves before any parse was installed
     edit(&mut b, 0, 0, "// moved\n");
     h.sync(&b);
@@ -228,11 +233,11 @@ async fn a_parse_of_an_old_version_is_dropped() {
     assert_eq!(h.stats().parses, 1, "only the new version was installed");
 }
 
-async fn the_installed_grammars_highlight_a_real_file() {
+async fn the_installed_grammars_highlight_a_real_file(tok) {
     let buf = Buffer::from_bytes(BIG_RUST_FILE);
     let b = &buf;
     assert!(b.lines() >= 2000, "{} lines", b.lines());
-    let g = grammars();
+    let g = grammars(tok);
     let mut h = Highlighter::start(b, "rust", &g, &pool(), LIMIT);
     let mut v = View::new(DocId(1));
     v.scroll.top_line = 100;
@@ -243,11 +248,11 @@ async fn the_installed_grammars_highlight_a_real_file() {
         height: Lp(840.0),
         scale: &scale,
     };
-    let first = layout_visible(&m, b, &win, &f, &mut cache, &h).expect("layout");
+    let first = layout_visible(tok, &m, b, &win, &f, &mut cache, &h).expect("layout");
     assert!(!first.lines.is_empty());
     assert!(first.lines.iter().all(|(l, _)| l.spans.is_empty()), "plain at first");
     settle(&mut h, b, "the parse of the real file").await;
-    let later = layout_visible(&m, b, &win, &f, &mut cache, &h).expect("layout");
+    let later = layout_visible(tok, &m, b, &win, &f, &mut cache, &h).expect("layout");
     let kw = later
         .lines
         .iter()

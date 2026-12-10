@@ -242,18 +242,20 @@ fn send<T: Serialize>(w: &mut (impl Write + ?Sized), v: &T) -> io::Result<()> {
 /// builds the queries, says [`Reply::Ready`] on W and answers requests until R ends. Returns the process's exit code
 /// (0: the hub closed the stream; 2: the library, the init or a frame was refused; the reason is on stderr).
 pub fn serve(
+    b: &saman::Blocking,
     lib: &Path,
     grammar: &str,
     sha256: &str,
     r: &mut impl Read,
     w: &mut impl Write,
 ) -> i32 {
-    serve_with(lib, grammar, sha256, r, w, &|| {})
+    serve_with(b, lib, grammar, sha256, r, w, &|| {})
 }
 
 /// [`serve`], with BETWEEN called after the library's hash is checked and before it is loaded (a test replaces the file
 /// there: what was hashed must be what is loaded).
 pub fn serve_with(
+    b: &saman::Blocking,
     lib: &Path,
     grammar: &str,
     sha256: &str,
@@ -261,7 +263,7 @@ pub fn serve_with(
     w: &mut impl Write,
     between: &dyn Fn(),
 ) -> i32 {
-    match serve_inner(lib, grammar, sha256, r, w, between) {
+    match serve_inner(b, lib, grammar, sha256, r, w, between) {
         Ok(()) => 0,
         Err(e) => {
             drop(annall::cli_err(&format!("hrafn-parse: {e}")));
@@ -271,6 +273,7 @@ pub fn serve_with(
 }
 
 fn serve_inner(
+    b2: &saman::Blocking,
     lib: &Path,
     grammar: &str,
     sha256: &str,
@@ -279,7 +282,7 @@ fn serve_inner(
     between: &dyn Fn(),
 ) -> Result<(), String> {
     // opened once: what is hashed is what is loaded, whatever happens to the path in between
-    let mut file = eitri::fs::open(lib).map_err(|e| format!("{}: {e}", lib.display()))?;
+    let mut file = eitri::fs::open(b2, lib).map_err(|e| format!("{}: {e}", lib.display()))?;
     let got = {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
@@ -593,11 +596,11 @@ impl Live {
     }
 
     /// BODY as a frame to the worker, written within WITHIN.
-    fn send(&self, body: Vec<u8>, within: Duration) -> Result<(), String> {
+    fn send(&self, b: &saman::Blocking, body: Vec<u8>, within: Duration) -> Result<(), String> {
         self.to_worker
             .send(body)
             .map_err(|_| "the worker's input is closed".to_owned())?;
-        match saman::recv_timeout(&self.written, within) {
+        match saman::recv_timeout(b, &self.written, within) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(format!("the worker did not take its input: {e}")),
             Err(_) => Err(format!(
@@ -1029,10 +1032,10 @@ impl Worker {
             stderr: started.stderr,
         };
         let init = serde_json::to_vec(&self.init).map_err(|e| WorkerError::File(e.to_string()))?;
-        if let Err(e) = live.send(init, self.start_deadline) {
+        if let Err(e) = live.send(b2, init, self.start_deadline) {
             return Err(self.abandon(live, FailWhy::Input(e)));
         }
-        match saman::recv_timeout(&live.replies, self.start_deadline) {
+        match saman::recv_timeout(b2, &live.replies, self.start_deadline) {
             Ok(Ok(b)) => match serde_json::from_slice::<Reply>(&b) {
                 Ok(Reply::Ready { .. }) => match self.transition(Event::Ready(live)) {
                     Step::Moved => Ok(()),
@@ -1078,10 +1081,10 @@ impl Worker {
         if live.unsolicited() {
             return Err(self.fail_with(FailWhy::Unasked));
         }
-        if let Err(e) = live.send(body, request_deadline) {
+        if let Err(e) = live.send(b2, body, request_deadline) {
             return Err(self.fail_with(FailWhy::Input(e)));
         }
-        let got = match saman::recv_timeout(&self.live().replies, request_deadline) {
+        let got = match saman::recv_timeout(b2, &self.live().replies, request_deadline) {
             Ok(Ok(b)) => match serde_json::from_slice::<Reply>(&b) {
                 Ok(r) => r,
                 Err(e) => return Err(self.fail_with(FailWhy::Unreadable(e.to_string()))),
@@ -1995,6 +1998,7 @@ mod tests {
     /// Runs F on a thread, with that thread's own token, and fails the test, instead of hanging it, when F has not
     /// returned within SECS.
     fn within<T: Send + 'static>(
+        b2: &saman::Blocking,
         secs: u64,
         f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
     ) -> T {
@@ -2003,7 +2007,7 @@ mod tests {
             saman::delivered(tx.send(f(b)), "within");
         })
         .expect("a thread for the call");
-        saman::recv_timeout(&rx, Duration::from_secs(secs))
+        saman::recv_timeout(b2, &rx, Duration::from_secs(secs))
             .expect("the hub blocked: it waited on the worker past any deadline")
     }
 
@@ -2070,14 +2074,14 @@ mod tests {
     }
 
     /// A worker that never reads its stdin: it is the init (bigger than a pipe's buffer) or a request that blocks the write.
-    fn deaf(big_init: bool) -> (Worker, Arc<AtomicUsize>, mpsc::Sender<()>) {
+    fn deaf(b: &saman::Blocking, big_init: bool) -> (Worker, Arc<AtomicUsize>, mpsc::Sender<()>) {
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let done_rx = Mutex::new(done_rx);
         let (mut w, _, kills) = worker_with(move |r, wr| {
             if big_init {
                 // never reads: the init write fills the pipe and blocks
                 // the test ends it by dropping the sender; the answer is never read
-                saman::recv(&saman::lock(&done_rx)).unwrap_or_default();
+                saman::recv(b, &saman::lock(&done_rx)).unwrap_or_default();
                 return;
             }
             if !ready(r, wr) {
@@ -2085,7 +2089,7 @@ mod tests {
             }
             // ready, then deaf: a request larger than the pipe's buffer blocks the write
             // the test ends it by dropping the sender; the answer is never read
-            saman::recv(&saman::lock(&done_rx)).unwrap_or_default();
+            saman::recv(b, &saman::lock(&done_rx)).unwrap_or_default();
         });
         if big_init {
             w.set_init_for_test(Init {
@@ -2098,25 +2102,31 @@ mod tests {
 
     #[test]
     fn an_init_written_to_a_worker_that_never_reads_is_cut_at_the_start_deadline() {
-        saman::entry(|_| {
-            let (mut w, kills, done) = deaf(true);
-            let e = within(10, move |b| w.chunk(b, "a.x", false, "text", 100)).unwrap_err();
-            assert!(matches!(e, WorkerError::File(_)), "{e:?}");
-            assert_eq!(kills.load(Ordering::SeqCst), 1);
-            drop(done);
+        saman::entry(|b2| {
+            saman::entry(|_| {
+                let (mut w, kills, done) = deaf(b2, true);
+                let e = within(b2, 10, move |b| w.chunk(b, "a.x", false, "text", 100)).unwrap_err();
+                assert!(matches!(e, WorkerError::File(_)), "{e:?}");
+                assert_eq!(kills.load(Ordering::SeqCst), 1);
+                drop(done);
+            })
+            .unwrap();
         })
         .unwrap();
     }
 
     #[test]
     fn a_request_written_to_a_worker_that_stops_reading_is_cut_at_the_request_deadline() {
-        saman::entry(|_| {
-            let (mut w, kills, done) = deaf(false);
-            let text = "y".repeat(1 << 20);
-            let e = within(10, move |b| w.chunk(b, "a.x", false, &text, 100)).unwrap_err();
-            assert!(matches!(e, WorkerError::File(_)), "{e:?}");
-            assert_eq!(kills.load(Ordering::SeqCst), 1);
-            drop(done);
+        saman::entry(|b2| {
+            saman::entry(|_| {
+                let (mut w, kills, done) = deaf(b2, false);
+                let text = "y".repeat(1 << 20);
+                let e = within(b2, 10, move |b| w.chunk(b, "a.x", false, &text, 100)).unwrap_err();
+                assert!(matches!(e, WorkerError::File(_)), "{e:?}");
+                assert_eq!(kills.load(Ordering::SeqCst), 1);
+                drop(done);
+            })
+            .unwrap();
         })
         .unwrap();
     }

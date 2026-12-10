@@ -349,7 +349,7 @@ impl Shell {
 
 impl skuld::Core for Shell {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let ev = match ev {
             Ev::TurnEnded => {
                 self.flight = self.flight.saturating_sub(1);
@@ -436,7 +436,7 @@ struct Approving(Shell);
 
 impl skuld::Core for Approving {
     type Event = WithOk;
-    fn step(&mut self, ev: WithOk) -> Vec<WithOk> {
+    fn step(&mut self, _b: &saman::Blocking, ev: WithOk) -> Vec<WithOk> {
         match ev {
             WithOk::Ev(e) => {
                 skuld::Core::step(&mut self.0, e);

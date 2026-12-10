@@ -185,7 +185,7 @@ impl Platform for DarwinPlatform {
     }
 
     /// Under the runner root (a Mac has no `$XDG_RUNTIME_DIR`).
-    fn reservations(&self) -> Reservations {
+    fn reservations(&self, _b: &saman::Blocking) -> Reservations {
         Reservations::at(&self.root.join("run"))
     }
 
@@ -419,7 +419,13 @@ impl Platform for DarwinPlatform {
         Err(villa::Error::unavailable("a Mac runner has no CPU weights"))
     }
 
-    fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
+    fn hand_key(
+        &self,
+        _b: &saman::Blocking,
+        _dir: &Path,
+        _name: &str,
+        _value: &[u8],
+    ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "a Mac runner never gets keys",
@@ -430,6 +436,7 @@ impl Platform for DarwinPlatform {
     /// launchd's group cleanup); no units or containers on a Mac. Attempt folders and bundles are the disk engine's.
     fn cleanup_pass(
         &self,
+        _b2: &saman::Blocking,
         root: &Path,
         owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {

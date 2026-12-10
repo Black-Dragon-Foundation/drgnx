@@ -31,7 +31,7 @@ struct Shell {
 
 impl Core for Shell {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b2: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let Ev::Check {
             a,
             b,

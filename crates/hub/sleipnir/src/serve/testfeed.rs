@@ -8,7 +8,6 @@ use super::now_ms;
 use crate::linux::jobexec;
 use crate::linux::testrun::{Reader, TestProgress};
 use crate::proto::{Frame, JobRef};
-use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
@@ -42,8 +41,8 @@ impl TestFeed {
     }
 
     /// Reads the log's first UPTO bytes: the hub that reattaches at an offset still gets the whole progress.
-    pub(super) fn prime(&mut self, log: &Path, upto: u64, now_ms: u64) {
-        let Ok(mut f) = eitri::fs::open(log) else {
+    pub(super) fn prime(&mut self, b: &saman::Blocking, log: &Path, upto: u64, now_ms: u64) {
+        let Ok(mut f) = eitri::fs::open(b, log) else {
             return;
         };
         let mut left = upto;
@@ -101,7 +100,13 @@ pub(super) struct Attempt {
 impl Attempt {
     /// The test feed, taken out for one pump; made at the first one, from the stage's `progress`. An attempt the hub
     /// reattaches at OFFSET (a new hub, a new link) has the log's start read again.
-    pub(super) fn take(&mut self, dir: &Path, meta: &Meta, offset: u64) -> Option<TestFeed> {
+    pub(super) fn take(
+        &mut self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        offset: u64,
+    ) -> Option<TestFeed> {
         if !self.made {
             self.made = true;
             self.feed = meta
@@ -111,7 +116,7 @@ impl Attempt {
                 .as_deref()
                 .and_then(TestFeed::new);
             if let (Some(f), true) = (self.feed.as_mut(), offset > 0) {
-                f.prime(&dir.join(LOG), offset, now_ms());
+                f.prime(b, &dir.join(LOG), offset, now_ms());
             }
         }
         self.feed.take()
@@ -121,6 +126,7 @@ impl Attempt {
     /// says a time the hub was not told. FINISHED: the attempt's log is all sent and it has its result.
     pub(super) fn frames(
         &mut self,
+        b2: &saman::Blocking,
         mut feed: Option<TestFeed>,
         dir: &Path,
         r: &JobRef,
@@ -134,7 +140,7 @@ impl Attempt {
             });
         }
         self.feed = feed;
-        let at = eitri::fs::read(dir.join(jobexec::ACTIVE))
+        let at = eitri::fs::read(b2, dir.join(jobexec::ACTIVE))
             .ok()
             .and_then(|b| String::from_utf8_lossy(&b).trim().parse::<u128>().ok())
             .unwrap_or(0);

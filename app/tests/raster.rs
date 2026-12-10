@@ -44,7 +44,13 @@ struct Gated {
 }
 
 impl Compose for Gated {
-    fn compose(&mut self, _: &mut Backings, f: &Frame, size: (i32, i32)) -> Composed {
+    fn compose(
+        &mut self,
+        _b2: &saman::Blocking,
+        _: &mut Backings,
+        f: &Frame,
+        size: (i32, i32),
+    ) -> Composed {
         let damage: Vec<Rect> = f.layers.iter().flat_map(|l| l.damage.clone()).collect();
         saman::lock(&self.took).push_back((f.scale_gen, damage.clone()));
         // after the test's end nobody listens
@@ -235,7 +241,13 @@ struct Due {
 }
 
 impl Compose for Due {
-    fn compose(&mut self, _: &mut Backings, f: &Frame, size: (i32, i32)) -> Composed {
+    fn compose(
+        &mut self,
+        _b: &saman::Blocking,
+        _: &mut Backings,
+        f: &Frame,
+        size: (i32, i32),
+    ) -> Composed {
         Composed {
             window: f.window,
             scale_gen: f.scale_gen,
@@ -244,10 +256,10 @@ impl Compose for Due {
             damage: Vec::new(),
         }
     }
-    fn due(&mut self) -> Option<Duration> {
+    fn due(&mut self, _b: &saman::Blocking) -> Option<Duration> {
         (self.left > 0).then_some(Duration::from_millis(1))
     }
-    fn tick(&mut self) {
+    fn tick(&mut self, _b: &saman::Blocking) {
         self.left -= 1;
         // after the test's end nobody listens
         self.ticks.write_all(&[self.left]).unwrap_or_default();

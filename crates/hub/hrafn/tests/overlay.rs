@@ -27,7 +27,7 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
 fn write(b: &saman::Blocking, root: &Path, files: &[(&str, &str)]) {
     for (p, c) in files {
         let f = root.join(p);
-        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
 }
@@ -62,8 +62,8 @@ async fn stamp_of(root: &Path) -> hrafn::stamp::Stamp {
         .unwrap()
 }
 
-fn remove(root: &Path, p: &str) {
-    eitri::fs::remove_file(root.join(p)).unwrap();
+fn remove(b: &saman::Blocking, root: &Path, p: &str) {
+    eitri::fs::remove_file(b, root.join(p)).unwrap();
 }
 
 fn commit(root: &Path, msg: &str) -> String {
@@ -99,6 +99,7 @@ impl Fixture {
     }
 
     async fn build(
+        b: &saman::Blocking,
         files: &[(&str, &str)],
         config: Config,
         allow: fn(&str) -> bool,
@@ -107,7 +108,7 @@ impl Fixture {
         // under the temp dir's real path: a root with a link in its path is refused
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let main = dir.path().join("main");
-        eitri::fs::create_dir(&main).unwrap();
+        eitri::fs::create_dir_async(&main).await.unwrap();
         git_out(&main, &["init", "-q", "-b", "main"]);
         write_async(&main, files).await;
         commit(&main, "one");
@@ -135,7 +136,7 @@ impl Fixture {
             allow,
         };
         if !early {
-            f.refresh_base().await;
+            f.refresh_base(b).await;
         }
         let gitdir = git_out(&f.t, &["rev-parse", "--git-dir"]);
         f.tree = f
@@ -144,7 +145,7 @@ impl Fixture {
             .await
             .unwrap();
         if early {
-            f.refresh_base().await;
+            f.refresh_base(b).await;
         }
         f
     }
@@ -158,13 +159,13 @@ impl Fixture {
     }
 
     /// Tier 1 over main's working tree, and the commit it was built from.
-    async fn refresh_base(&self) {
+    async fn refresh_base(&self, b: &saman::Blocking) {
         let listed = self.listed(&self.main).await;
         let main = self.main.clone();
         refresh(
             &self.store,
             &listed,
-            &hrafn::read_with(move |_, p| eitri::fs::read(main.join(p))),
+            &hrafn::read_with(move |_, p| eitri::fs::read(b, main.join(p))),
             &[],
         )
         .await
@@ -317,21 +318,22 @@ fn overlay_matches_blob_diff_in_every_order() {
 
     impl Core for Probe {
         type Event = Ev;
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
+        fn step(&mut self, b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             let f = &self.f;
-            self.rt.block_on(async {
+            // the pool's tasks run beside this future, which this thread drives and which holds the step's token
+            self.rt.drive(async {
                 let cx = f.cx(Arc::new(GitCli));
                 match ev {
                     Ev::BaseEdit => {
                         write_async(&f.main, &[("b.txt", "beta-main\n")]).await;
-                        remove(&f.main, "d.txt");
-                        f.refresh_base().await;
+                        remove(b, &f.main, "d.txt");
+                        f.refresh_base(b).await;
                         vec![]
                     }
                     Ev::BaseCommit => {
                         write_async(&f.main, &[("c.txt", "gamma-main\n")]).await;
                         commit(&f.main, "base");
-                        f.refresh_base().await;
+                        f.refresh_base(b).await;
                         vec![]
                     }
                     Ev::TreeEdit => {
@@ -434,26 +436,29 @@ fn the_size_of_the_index_is_the_base_trees() {
 /// content (one `file` insert, no read of T's file), and the old content's chunks stay as they were.
 #[test]
 fn transition_inserts_row_without_reading() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        assert!(f.rows().await.is_empty(), "T equals the base");
-        let old = git_out(&f.main, &["rev-parse", "HEAD:b.txt"]);
-        let ids_before = chunk_ids(&f.store, "b.txt", &old).await;
-        assert!(!ids_before.is_empty());
-        // T's copy can't be read: a transition must not try
-        eitri::rename_file_async(&f.t.join("b.txt"), &f.t.join("b.moved"))
-            .await
-            .unwrap();
-        write_async(&f.main, &[("b.txt", "beta-main\n")]).await;
-        f.refresh_base().await;
-        assert_eq!(
-            f.rows().await,
-            BTreeMap::from([("b.txt".to_string(), Some(old.clone()))])
-        );
-        assert_eq!(chunk_ids(&f.store, "b.txt", &old).await, ids_before);
-        f.content_complete().await.unwrap();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture().await;
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            assert!(f.rows().await.is_empty(), "T equals the base");
+            let old = git_out(&f.main, &["rev-parse", "HEAD:b.txt"]);
+            let ids_before = chunk_ids(&f.store, "b.txt", &old).await;
+            assert!(!ids_before.is_empty());
+            // T's copy can't be read: a transition must not try
+            eitri::rename_file_async(&f.t.join("b.txt"), &f.t.join("b.moved"))
+                .await
+                .unwrap();
+            write_async(&f.main, &[("b.txt", "beta-main\n")]).await;
+            f.refresh_base(b).await;
+            assert_eq!(
+                f.rows().await,
+                BTreeMap::from([("b.txt".to_string(), Some(old.clone()))])
+            );
+            assert_eq!(chunk_ids(&f.store, "b.txt", &old).await, ids_before);
+            f.content_complete().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 async fn chunk_ids(s: &CodeStore, path: &str, blob: &str) -> Vec<i64> {
@@ -496,15 +501,18 @@ fn content_admission_per_view() {
 /// Pattern D. p deleted in main's working tree (still in the commit the base was built from, and in T): T gets a row.
 #[test]
 fn main_working_tree_deletion_overlaid() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        remove(&f.main, "c.txt");
-        f.refresh_base().await;
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        let rows = f.rows().await;
-        assert!(matches!(rows.get("c.txt"), Some(Some(_))), "{rows:?}");
-        f.at_invariant().await.unwrap();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture().await;
+            remove(b, &f.main, "c.txt");
+            f.refresh_base(b).await;
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            let rows = f.rows().await;
+            assert!(matches!(rows.get("c.txt"), Some(Some(_))), "{rows:?}");
+            f.at_invariant().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. T edits p, then `git checkout -- p` (HEAD stays): after the re-diff, no row.
@@ -584,51 +592,55 @@ fn uncertain_blob_writes_the_row() {
 /// the time it resumes): on open the tree is `seeding`; the seed runs again and ends at the invariant.
 #[test]
 fn crash_mid_seed_reseeds() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        write_async(&f.t, &[("b.txt", "beta-t\n"), ("c.txt", "gamma-t\n")]).await;
-        // the first batch's rows as a seed wrote them: b.txt right, c.txt from an older edit
-        overlay::recheck(
-            &f.cx(Arc::new(GitCli)),
-            &["b.txt".to_string(), "c.txt".to_string()],
-        )
-        .await
-        .unwrap();
-        assert_eq!(f.rows().await.len(), 2);
-        write_async(&f.t, &[("c.txt", "gamma-t2\n")]).await;
-        // a restart: the registry and the rows persist
-        let Fixture {
-            _dir,
-            main,
-            t,
-            store,
-            tree,
-            config,
-            repo,
-            allow,
-        } = f;
-        let path = _dir.path().join("code.db");
-        let store = Arc::into_inner(store).expect("the fixture holds the store's one handle");
-        saman::join(
-            saman::spawn_thread("hrafn-test-shutdown", move |_b| store.shutdown()).unwrap(),
-        )
-        .unwrap();
-        let store = Arc::new(crate::open_store_on(&path).await.unwrap());
-        let f = Fixture {
-            _dir,
-            main,
-            t,
-            store,
-            tree,
-            config,
-            repo,
-            allow,
-        };
-        assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        assert_eq!(f.state().await, TreeState::Live);
-        f.at_invariant().await.unwrap();
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let f = fixture().await;
+            write_async(&f.t, &[("b.txt", "beta-t\n"), ("c.txt", "gamma-t\n")]).await;
+            // the first batch's rows as a seed wrote them: b.txt right, c.txt from an older edit
+            overlay::recheck(
+                &f.cx(Arc::new(GitCli)),
+                &["b.txt".to_string(), "c.txt".to_string()],
+            )
+            .await
+            .unwrap();
+            assert_eq!(f.rows().await.len(), 2);
+            write_async(&f.t, &[("c.txt", "gamma-t2\n")]).await;
+            // a restart: the registry and the rows persist
+            let Fixture {
+                _dir,
+                main,
+                t,
+                store,
+                tree,
+                config,
+                repo,
+                allow,
+            } = f;
+            let path = _dir.path().join("code.db");
+            let store = Arc::into_inner(store).expect("the fixture holds the store's one handle");
+            saman::join(
+                b2,
+                saman::spawn_thread("hrafn-test-shutdown", move |_b| store.shutdown()).unwrap(),
+            )
+            .unwrap();
+            let store = Arc::new(crate::open_store_on(&path).await.unwrap());
+            let f = Fixture {
+                _dir,
+                main,
+                t,
+                store,
+                tree,
+                config,
+                repo,
+                allow,
+            };
+            assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            assert_eq!(f.state().await, TreeState::Live);
+            f.at_invariant().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A deny-listed file and a `Config`-excluded file that differ in T get no row in any view; a plain file
@@ -684,69 +696,81 @@ fn excluded_file_absent_in_every_view() {
 /// file T turned into a link is a tombstone; a new link is no row; a committed link is no row.
 #[test]
 fn links_are_never_admitted_by_either_door() {
-    saman::block_on_current(async {
-        for (name, door) in [
-            ("cli", Arc::new(GitCli) as Arc<dyn TreeGit + Send + Sync>),
-            ("gix", Arc::new(GixDoor)),
-        ] {
-            let f = fixture().await;
-            eitri::fs::symlink("a.txt", f.main.join("l1")).unwrap();
-            commit(&f.main, "a link");
-            f.refresh_base().await;
-            git_out(&f.t, &["merge", "-q", "--ff-only", "main"]);
-            remove(&f.t, "b.txt");
-            eitri::fs::symlink("a.txt", f.t.join("b.txt")).unwrap();
-            eitri::fs::symlink("c.txt", f.t.join("l2")).unwrap();
-            write_async(&f.t, &[("d.txt", "delta-t\n")]).await;
-            overlay::seed(&f.cx(door)).await.unwrap();
-            let rows = f.rows().await;
-            assert_eq!(rows.get("b.txt"), Some(&None), "{name}: {rows:?}");
-            assert!(!rows.contains_key("l1"), "{name}: {rows:?}");
-            assert!(!rows.contains_key("l2"), "{name}: {rows:?}");
-            assert!(rows.contains_key("d.txt"), "{name}: {rows:?}");
-            f.at_invariant().await.unwrap();
-        }
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            for (name, door) in [
+                ("cli", Arc::new(GitCli) as Arc<dyn TreeGit + Send + Sync>),
+                ("gix", Arc::new(GixDoor)),
+            ] {
+                let f = fixture().await;
+                eitri::fs::symlink_async("a.txt", f.main.join("l1"))
+                    .await
+                    .unwrap();
+                commit(&f.main, "a link");
+                f.refresh_base(b).await;
+                git_out(&f.t, &["merge", "-q", "--ff-only", "main"]);
+                remove(b, &f.t, "b.txt");
+                eitri::fs::symlink_async("a.txt", f.t.join("b.txt"))
+                    .await
+                    .unwrap();
+                eitri::fs::symlink_async("c.txt", f.t.join("l2"))
+                    .await
+                    .unwrap();
+                write_async(&f.t, &[("d.txt", "delta-t\n")]).await;
+                overlay::seed(&f.cx(door)).await.unwrap();
+                let rows = f.rows().await;
+                assert_eq!(rows.get("b.txt"), Some(&None), "{name}: {rows:?}");
+                assert!(!rows.contains_key("l1"), "{name}: {rows:?}");
+                assert!(!rows.contains_key("l2"), "{name}: {rows:?}");
+                assert!(rows.contains_key("d.txt"), "{name}: {rows:?}");
+                f.at_invariant().await.unwrap();
+            }
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. The base moves p to content a tree already stores: tier 1 neither reads p nor chunks it again (the
 /// tree's chunk ids stay), and the tree's row, now equal to the base, goes.
 #[test]
 fn base_refresh_reuses_tree_content() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        write_async(&f.t, &[("b.txt", "beta-shared\n")]).await;
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        let rows = f.rows().await;
-        let Some(Some(blob)) = rows.get("b.txt").cloned() else {
-            panic!("T's row of b.txt: {rows:?}");
-        };
-        let ids = chunk_ids(&f.store, "b.txt", &blob).await;
-        assert!(!ids.is_empty());
-        write_async(&f.main, &[("b.txt", "beta-shared\n")]).await;
-        let listed = f.listed(&f.main).await;
-        let main = f.main.clone();
-        let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let heard = std::sync::Arc::clone(&reads);
-        refresh(
-            &f.store,
-            &listed,
-            &hrafn::read_with(move |_, p| {
-                saman::lock(&heard).push(p.to_string());
-                eitri::fs::read(main.join(p))
-            }),
-            &[],
-        )
-        .await
-        .unwrap();
-        assert!(
-            !saman::lock(&reads).contains(&"b.txt".to_string()),
-            "{:?}",
-            saman::lock(&reads)
-        );
-        assert_eq!(chunk_ids(&f.store, "b.txt", &blob).await, ids);
-        assert!(f.rows().await.is_empty(), "{:?}", f.rows().await);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture().await;
+            write_async(&f.t, &[("b.txt", "beta-shared\n")]).await;
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            let rows = f.rows().await;
+            let Some(Some(blob)) = rows.get("b.txt").cloned() else {
+                panic!("T's row of b.txt: {rows:?}");
+            };
+            let ids = chunk_ids(&f.store, "b.txt", &blob).await;
+            assert!(!ids.is_empty());
+            write_async(&f.main, &[("b.txt", "beta-shared\n")]).await;
+            let listed = f.listed(&f.main).await;
+            let main = f.main.clone();
+            let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let heard = std::sync::Arc::clone(&reads);
+            refresh(
+                &f.store,
+                &listed,
+                &hrafn::read_with(move |_, p| {
+                    saman::lock(&heard).push(p.to_string());
+                    eitri::fs::read(b, main.join(p))
+                }),
+                &[],
+            )
+            .await
+            .unwrap();
+            assert!(
+                !saman::lock(&reads).contains(&"b.txt".to_string()),
+                "{:?}",
+                saman::lock(&reads)
+            );
+            assert_eq!(chunk_ids(&f.store, "b.txt", &blob).await, ids);
+            assert!(f.rows().await.is_empty(), "{:?}", f.rows().await);
+        })
     })
+    .unwrap();
 }
 
 /// A door that rewrites PATH (once) at its first question about conversions or its first hash: the file changes after
@@ -870,9 +894,9 @@ impl Renaming {
     fn rename(&self, b: &saman::Blocking) {
         if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
             // the rename's effect: the target has the bytes, the temporary name is gone
-            let bytes = eitri::fs::read(&self.from).unwrap();
+            let bytes = eitri::fs::read(b, &self.from).unwrap();
             eitri::replace_file(b, &self.to, &bytes).unwrap();
-            eitri::fs::remove_file(&self.from).unwrap();
+            eitri::fs::remove_file(b, &self.from).unwrap();
         }
     }
 }
@@ -1034,7 +1058,7 @@ impl Mover {
             refresh(
                 &self.store,
                 &listed,
-                &hrafn::read_with(move |_, p| eitri::fs::read(main.join(p))),
+                &hrafn::read_with(move |_, p| eitri::fs::read(b, main.join(p))),
                 &[],
             )
             .await
@@ -1078,7 +1102,7 @@ fn a_base_save_between_the_seeds_read_and_write_leaves_the_tree_its_own_bytes() 
 /// A tree whose row of b.txt is stale: T differed from the base once, and equals it again.
 async fn stale_row_fixture() -> Fixture {
     let f = fixture().await;
-    let base_bytes = eitri::fs::read(f.main.join("b.txt")).unwrap();
+    let base_bytes = eitri::fs::read_async(f.main.join("b.txt")).await.unwrap();
     write_async(&f.t, &[("b.txt", "beta-of-the-tree\n")]).await;
     overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
     assert!(f.rows().await.contains_key("b.txt"));
@@ -1117,7 +1141,8 @@ fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
     saman::block_on_current(async {
         let f = stale_row_fixture().await;
         let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let first = String::from_utf8(eitri::fs::read(f.t.join("b.txt")).unwrap()).unwrap();
+        let first =
+            String::from_utf8(eitri::fs::read_async(f.t.join("b.txt")).await.unwrap()).unwrap();
         // in round R the base moves from what the diff read (the content of round R - 1) to the content of round R, and the
         // tree's file keeps the content the diff read: each round finds the path equal and finds it moved at the write
         let content = move |r: usize| match r {
@@ -1181,20 +1206,23 @@ fn a_seed_and_a_rediff_store_the_view_stamp() {
 /// decided yet, and its seed ends at the invariant, with the tombstones of the files it has gone.
 #[test]
 fn a_tree_registered_before_the_base_has_its_rows_ends_its_seed_at_the_invariant() {
-    saman::block_on_current(async {
-        let f = Fixture::new_early(FILES, Config::default(), ALLOW_ALL).await;
-        write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
-        remove(&f.t, "d.txt");
-        assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
-        let rows = f.rows().await;
-        assert_eq!(rows.len(), 4, "a tombstone for each base file: {rows:?}");
-        assert!(rows.values().all(Option::is_none), "{rows:?}");
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        assert_eq!(f.state().await, TreeState::Live);
-        f.at_invariant().await.unwrap();
-        let rows = f.rows().await;
-        assert!(rows["b.txt"].is_some(), "the tree's own b.txt: {rows:?}");
-        assert_eq!(rows["d.txt"], None, "d.txt is gone from the tree: {rows:?}");
-        assert_eq!(rows.len(), 2, "{rows:?}");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = Fixture::new_early(FILES, Config::default(), ALLOW_ALL).await;
+            write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
+            remove(b, &f.t, "d.txt");
+            assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
+            let rows = f.rows().await;
+            assert_eq!(rows.len(), 4, "a tombstone for each base file: {rows:?}");
+            assert!(rows.values().all(Option::is_none), "{rows:?}");
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            assert_eq!(f.state().await, TreeState::Live);
+            f.at_invariant().await.unwrap();
+            let rows = f.rows().await;
+            assert!(rows["b.txt"].is_some(), "the tree's own b.txt: {rows:?}");
+            assert_eq!(rows["d.txt"], None, "d.txt is gone from the tree: {rows:?}");
+            assert_eq!(rows.len(), 2, "{rows:?}");
+        })
     })
+    .unwrap();
 }

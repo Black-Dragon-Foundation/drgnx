@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
@@ -65,7 +64,7 @@ pub(crate) fn capture_with(
     extra: &[PathBuf],
     global_configs: &[PathBuf],
 ) -> Result<Inputs> {
-    let git = Git::for_worktree(repo)?;
+    let git = Git::for_worktree(b2, repo)?;
     let commit = line(&run(
         b2,
         "read HEAD",
@@ -103,7 +102,7 @@ pub(crate) fn capture_with(
         if &f[0][1..] == b"160000" || f[1] == b"160000" {
             return Err(refused(path, "a submodule (its commit can't be sent)"));
         }
-        manifest.insert(path.to_vec(), worktree_entry(repo, path)?);
+        manifest.insert(path.to_vec(), worktree_entry(b2, repo, path)?);
     }
 
     let mut ls = vec![
@@ -125,7 +124,7 @@ pub(crate) fn capture_with(
                 "a nested repository (its files can't be named)",
             ));
         }
-        manifest.insert(path.to_vec(), worktree_entry(repo, path)?);
+        manifest.insert(path.to_vec(), worktree_entry(b2, repo, path)?);
     }
 
     let mut extras = BTreeMap::new();
@@ -133,12 +132,12 @@ pub(crate) fn capture_with(
     for p in extra {
         let rel = p.as_os_str().as_bytes();
         check_path(rel).map_err(|why| refused(rel, why))?;
-        match eitri::fs::symlink_metadata(repo.join(p)) {
+        match eitri::fs::symlink_metadata(b2, repo.join(p)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(p.clone()),
             Err(e) => return Err(e.into()),
-            Ok(m) if m.is_dir() => walk(repo, rel, &mut extras)?,
+            Ok(m) if m.is_dir() => walk(b2, repo, rel, &mut extras)?,
             Ok(_) => {
-                extras.insert(rel.to_vec(), worktree_entry(repo, rel)?);
+                extras.insert(rel.to_vec(), worktree_entry(b2, repo, rel)?);
             }
         }
     }
@@ -184,9 +183,9 @@ pub fn input_key(inputs: &Inputs) -> String {
 }
 
 /// The entry for `rel` as the worktree has it now: gone (or a directory where a file was) is a deletion.
-fn worktree_entry(repo: &Path, rel: &[u8]) -> Result<Entry> {
+fn worktree_entry(b: &saman::Blocking, repo: &Path, rel: &[u8]) -> Result<Entry> {
     let full = repo.join(OsStr::from_bytes(rel));
-    let meta = match eitri::fs::symlink_metadata(&full) {
+    let meta = match eitri::fs::symlink_metadata(b, &full) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(Entry::Deleted { path: rel.to_vec() });
         }
@@ -197,7 +196,7 @@ fn worktree_entry(repo: &Path, rel: &[u8]) -> Result<Entry> {
         return Ok(Entry::Deleted { path: rel.to_vec() });
     }
     let (mode, (sha256, size)) = if ft.is_symlink() {
-        let target = eitri::fs::read_link(&full)?;
+        let target = eitri::fs::read_link(b, &full)?;
         (MODE_LINK, hash(target.as_os_str().as_bytes())?)
     } else if ft.is_file() {
         let mode = if meta.permissions().mode() & 0o100 != 0 {
@@ -205,7 +204,7 @@ fn worktree_entry(repo: &Path, rel: &[u8]) -> Result<Entry> {
         } else {
             MODE_FILE
         };
-        (mode, hash(eitri::fs::open(&full)?)?)
+        (mode, hash(eitri::fs::open(b, &full)?)?)
     } else {
         return Err(refused(rel, "neither a file nor a link"));
     };
@@ -218,16 +217,21 @@ fn worktree_entry(repo: &Path, rel: &[u8]) -> Result<Entry> {
 }
 
 /// Every file and link under the directory `rel`, never following a link.
-fn walk(repo: &Path, rel: &[u8], out: &mut BTreeMap<Vec<u8>, Entry>) -> Result<()> {
-    for e in eitri::fs::read_dir(repo.join(OsStr::from_bytes(rel)))? {
+fn walk(
+    b: &saman::Blocking,
+    repo: &Path,
+    rel: &[u8],
+    out: &mut BTreeMap<Vec<u8>, Entry>,
+) -> Result<()> {
+    for e in eitri::fs::read_dir(b, repo.join(OsStr::from_bytes(rel)))? {
         let e = e?;
         let mut child = rel.to_vec();
         child.push(b'/');
         child.extend_from_slice(e.file_name().as_bytes());
         if e.file_type()?.is_dir() {
-            walk(repo, &child, out)?;
+            walk(b, repo, &child, out)?;
         } else {
-            let entry = worktree_entry(repo, &child)?;
+            let entry = worktree_entry(b, repo, &child)?;
             out.insert(child, entry);
         }
     }
@@ -382,7 +386,7 @@ mod tests {
             user_git(b, &repo, &["add", "s"]);
             write(b, &repo, b"u/untracked", b"untracked\n");
             write(b, &repo, b"debug.log", b"ignored\n");
-            eitri::fs::remove_file(repo.join("b")).unwrap();
+            eitri::fs::remove_file(b, repo.join("b")).unwrap();
             user_git(b, &repo, &["rm", "-q", "c"]);
             // touched, not changed: not in the overlay
             eitri::replace_file(b, std::path::Path::new(&repo.join("same")), b"same\n").unwrap();
@@ -430,7 +434,7 @@ mod tests {
             assert_ne!(one, input_key(&capture(b, &repo, &[]).unwrap()));
             use std::os::unix::fs::PermissionsExt;
             eitri::replace_file(b, std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
-            eitri::fs::set_permissions(repo.join("new"), fs::Permissions::from_mode(0o755))
+            eitri::fs::set_permissions(b, repo.join("new"), fs::Permissions::from_mode(0o755))
                 .unwrap();
             assert_ne!(
                 one,
@@ -466,7 +470,7 @@ mod tests {
                 write(b, &repo, name, format!("odd {n}\n").as_bytes());
             }
             write(b, &repo, b"tab\there", b"t changed\n");
-            eitri::fs::remove_file(testutil::path(&repo, b"old \xc3\xa9\n")).unwrap();
+            eitri::fs::remove_file(b, testutil::path(&repo, b"old \xc3\xa9\n")).unwrap();
             let i = capture(b, &repo, &[]).unwrap();
             let mut want: Vec<(&[u8], bool)> = odd.iter().map(|n| (*n, false)).collect();
             want.extend([(&b"old \xc3\xa9\n"[..], true), (b"tab\there", false)]);
@@ -478,18 +482,18 @@ mod tests {
             slot::update(b, &p, &repo.join(".git"), &commit, &Overlay::of(&i, &blobs)).unwrap();
             for (n, name) in odd.iter().enumerate() {
                 assert_eq!(
-                    eitri::fs::read(testutil::path(&p.slot, name)).unwrap(),
+                    eitri::fs::read(b, testutil::path(&p.slot, name)).unwrap(),
                     format!("odd {n}\n").as_bytes()
                 );
             }
             assert_eq!(
-                eitri::fs::read(testutil::path(&p.slot, b"tab\there")).unwrap(),
+                eitri::fs::read(b, testutil::path(&p.slot, b"tab\there")).unwrap(),
                 b"t changed\n"
             );
             assert!(!testutil::path(&p.slot, b"old \xc3\xa9\n").exists());
             assert_eq!(
-                testutil::tree(&p.slot),
-                testutil::tree(&repo)
+                testutil::tree(b, &p.slot),
+                testutil::tree(b, &repo)
                     .into_iter()
                     .filter(|(k, _)| !k.starts_with(b".git"))
                     .collect()
@@ -504,7 +508,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
-            eitri::fs::create_dir(repo.join("vendored")).unwrap();
+            eitri::fs::create_dir(b, repo.join("vendored")).unwrap();
             user_git(b, &repo.join("vendored"), &["init", "-q"]);
             write(b, &repo, b"vendored/x", b"x\n");
             match capture(b, &repo, &[]).unwrap_err() {

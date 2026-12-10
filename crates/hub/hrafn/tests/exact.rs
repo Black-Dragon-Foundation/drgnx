@@ -24,7 +24,7 @@ async fn write(root: &Path, rel: &str, bytes: &[u8]) {
     let (p, bytes) = (root.join(rel), bytes.to_vec());
     saman::blocking::FS
         .run("exact-test-write", move |b| {
-            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             eitri::replace_file(b, &p, &bytes).unwrap();
         })
         .await
@@ -41,10 +41,10 @@ pub(crate) struct Repo {
 }
 
 impl Repo {
-    pub(crate) async fn new(files: &[(&str, &[u8])]) -> Repo {
+    pub(crate) async fn new(b2: &saman::Blocking, files: &[(&str, &[u8])]) -> Repo {
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root = dir.path().join("r");
-        eitri::fs::create_dir(&root).unwrap();
+        eitri::fs::create_dir_async(&root).await.unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         for (p, b) in files {
             write(&root, p, b).await;
@@ -59,7 +59,7 @@ impl Repo {
             root,
             store,
         };
-        r.index().await;
+        r.index(b2).await;
         r
     }
 
@@ -71,12 +71,12 @@ impl Repo {
             .unwrap()
     }
 
-    pub(crate) async fn index(&self) {
+    pub(crate) async fn index(&self, b: &saman::Blocking) {
         let root = self.root.clone();
         refresh(
             &self.store,
             &self.listed().await,
-            &hrafn::read_with(move |_, p| eitri::fs::read(root.join(p))),
+            &hrafn::read_with(move |_, p| eitri::fs::read(b, root.join(p))),
             &[],
         )
         .await
@@ -372,55 +372,60 @@ fn a_limit_makes_the_answer_incomplete() {
 /// snapshot where a file moved, or is gone, names it as a conflict, once.
 #[test]
 fn edit_set_and_its_conflicts() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[
-            ("a.rs", b"let foo_1 = foo_2;\n"),
-            ("b.rs", b"foo_3\n"),
-            ("c.rs", b"foo_4\n"),
-        ])
-        .await;
-        let q = regex(r"foo_(\d)");
-        let a = r.scan(&q).await;
-        let set = edit_set(&q, &a, "bar_$1").unwrap();
-        assert_eq!(set.epoch, a.epoch);
-        let edits: Vec<(&str, std::ops::Range<usize>, &str)> = set
-            .edits
-            .iter()
-            .map(|e| (e.path.as_str(), e.range.clone(), e.new_text.as_str()))
-            .collect();
-        assert_eq!(
-            edits,
-            [
-                ("a.rs", 4..9, "bar_1"),
-                ("a.rs", 12..17, "bar_2"),
-                ("b.rs", 0..5, "bar_3"),
-                ("c.rs", 0..5, "bar_4"),
-            ]
-        );
-        let old_a = r.snap().await.get("a.rs").unwrap().blob.clone();
-        assert!(
-            set.edits
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(&[
+                ("a.rs", b"let foo_1 = foo_2;\n"),
+                ("b.rs", b"foo_3\n"),
+                ("c.rs", b"foo_4\n"),
+            ])
+            .await;
+            let q = regex(r"foo_(\d)");
+            let a = r.scan(&q).await;
+            let set = edit_set(&q, &a, "bar_$1").unwrap();
+            assert_eq!(set.epoch, a.epoch);
+            let edits: Vec<(&str, std::ops::Range<usize>, &str)> = set
+                .edits
                 .iter()
-                .all(|e| e.path != "a.rs" || e.blob == old_a)
-        );
-        assert!(check(&set, &*r.snap().await).is_empty(), "nothing moved");
-        write(&r.root, "a.rs", b"let foo_1 = 2;\n").await;
-        eitri::fs::remove_file(r.root.join("c.rs")).unwrap();
-        r.index().await;
-        let newer = r.snap().await;
-        let now_a = newer.get("a.rs").unwrap().blob.clone();
-        assert_eq!(
-            check(&set, &newer),
-            [
-                Conflict::Changed {
-                    path: "a.rs".into(),
-                    was: old_a,
-                    now: now_a
-                },
-                Conflict::Gone {
-                    path: "c.rs".into()
-                },
-            ]
-        );
-    });
+                .map(|e| (e.path.as_str(), e.range.clone(), e.new_text.as_str()))
+                .collect();
+            assert_eq!(
+                edits,
+                [
+                    ("a.rs", 4..9, "bar_1"),
+                    ("a.rs", 12..17, "bar_2"),
+                    ("b.rs", 0..5, "bar_3"),
+                    ("c.rs", 0..5, "bar_4"),
+                ]
+            );
+            let old_a = r.snap().await.get("a.rs").unwrap().blob.clone();
+            assert!(
+                set.edits
+                    .iter()
+                    .all(|e| e.path != "a.rs" || e.blob == old_a)
+            );
+            assert!(check(&set, &*r.snap().await).is_empty(), "nothing moved");
+            write(&r.root, "a.rs", b"let foo_1 = 2;\n").await;
+            eitri::fs::remove_file_async(r.root.join("c.rs"))
+                .await
+                .unwrap();
+            r.index(b).await;
+            let newer = r.snap().await;
+            let now_a = newer.get("a.rs").unwrap().blob.clone();
+            assert_eq!(
+                check(&set, &newer),
+                [
+                    Conflict::Changed {
+                        path: "a.rs".into(),
+                        was: old_a,
+                        now: now_a
+                    },
+                    Conflict::Gone {
+                        path: "c.rs".into()
+                    },
+                ]
+            );
+        });
+    })
+    .unwrap();
 }

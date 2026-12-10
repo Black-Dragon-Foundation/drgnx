@@ -298,7 +298,9 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
         let t = stund::real::instant();
         let mut bytes = 0usize;
         for p in &paths {
-            bytes += eitri::fs::read(r.root.join(p)).map_or(0, |b| b.len());
+            bytes += eitri::fs::read_async(r.root.join(p))
+                .await
+                .map_or(0, |b| b.len());
         }
         say(&format!(
             "profile: {} candidate files read ({bytes} bytes): {:?}",
@@ -317,7 +319,7 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
     }
 }
 
-async fn row(b: &Budget) {
+async fn row(b2: &saman::Blocking, b: &Budget) {
     let built = stund::real::instant();
     let owned: Vec<(String, Vec<u8>)> = (0..b.files)
         .map(|f| (format!("src/d{}/m{f}.rs", f % 200), text(f).into_bytes()))
@@ -439,7 +441,7 @@ async fn row(b: &Budget) {
         crate::gitfx::git(&r.root, &["add", "-f", &rel]);
         let query = q(&format!("marker_{k}_zq"), false, 10);
         let began = stund::real::instant();
-        r.index().await;
+        r.index(b2).await;
         let (_, hits) = with_index(&r, &query).await;
         edits.push(began.elapsed());
         assert_eq!(hits, 1, "the edit {k} is found at once");

@@ -1052,7 +1052,7 @@ mod tests {
 
     impl skuld::Core for Shell {
         type Event = Ev;
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
+        fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             match ev {
                 Ev::Publish(n) => self.files.put(Src::Catalog, &catalog_of(n)),
                 Ev::Call => {

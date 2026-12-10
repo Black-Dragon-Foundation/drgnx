@@ -134,7 +134,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = PresenceEv;
-    fn step(&mut self, ev: PresenceEv) -> Vec<PresenceEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: PresenceEv) -> Vec<PresenceEv> {
         let before: Vec<_> = FILES.iter().map(|f| seen_live(&self.p, f)).collect();
         let shown = format!("{ev:?}");
         let outs = self.p.apply(ev);

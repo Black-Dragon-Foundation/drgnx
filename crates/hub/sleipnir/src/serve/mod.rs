@@ -595,14 +595,14 @@ impl<W: Write + 'static> Serve<W> {
     ) -> villa::Result<Serve<W>> {
         // git run in a cache or job folder climbs to a repository above the runner folder (the 2026-11-12 reset of the
         // org folder): the folder is in no git work tree
-        if let Some(tree) = crate::sync::git::git_above(&cfg.root) {
+        if let Some(tree) = crate::sync::git::git_above(b, &cfg.root) {
             return Err(villa::Error::refused(format!(
                 "the runner folder {} is inside the git work tree {}: a git run in a cache would climb into it; choose a folder outside every repository",
                 cfg.root.display(),
                 tree.display()
             )));
         }
-        eitri::fs::create_dir_all(attempts::jobs(&cfg.root))
+        eitri::fs::create_dir_all(b, attempts::jobs(&cfg.root))
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         let scheduler = cfg.scheduler();
         let mut limits = cfg.limits(platform.limits(b, cfg.profile))?;
@@ -1528,8 +1528,8 @@ impl<W: Write + 'static> Serve<W> {
             Some(key.clone()),
             {
                 let r = r.clone();
-                move |_b: &saman::Blocking| {
-                    attempts::read_meta(&dir)
+                move |b: &saman::Blocking| {
+                    attempts::read_meta(b, &dir)
                         .ok()
                         .filter(|m| m.hub_id == hub_id && m.r == r)
                         .map(|m| (dir, m))
@@ -1589,7 +1589,7 @@ impl<W: Write + 'static> Serve<W> {
             Some(key),
             move |b| {
                 note_mark(b, &dir, CANCELLED);
-                ctx.unreserve(&meta.r);
+                ctx.unreserve(b, &meta.r);
                 ctx.write_result(b, &dir, &meta, Verdict::Cancelled);
             },
             move |s, _b, done| {
@@ -1616,7 +1616,7 @@ impl<W: Write + 'static> Serve<W> {
             Some(key.clone()),
             {
                 let r = r.clone();
-                move |b: &saman::Blocking| match attempts::read_meta(&dir) {
+                move |b: &saman::Blocking| match attempts::read_meta(b, &dir) {
                     Ok(meta) if meta.hub_id == hub_id && meta.r == r => {
                         note_mark(b, &dir, COLLECTED);
                         true
@@ -1682,10 +1682,10 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "keys",
             Some(key.clone()),
-            move |_b| {
+            move |b| {
                 keys.into_iter()
                     .filter(|k| {
-                        match platform.hand_key(&dir, &k.name, k.value.expose().as_bytes()) {
+                        match platform.hand_key(b, &dir, &k.name, k.value.expose().as_bytes()) {
                             Ok(()) => false,
                             Err(e)
                                 if matches!(
@@ -1733,7 +1733,7 @@ impl<W: Write + 'static> Serve<W> {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
         };
-        let pass = self.platform.cleanup_pass(&self.cfg.root, &owner);
+        let pass = self.platform.cleanup_pass(b, &self.cfg.root, &owner);
         match self.events.clone() {
             Some(tx) => {
                 let started = saman::spawn_thread("serve-cleanup", move |b| {

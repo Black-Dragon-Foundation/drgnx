@@ -592,7 +592,7 @@ skuld::events!(StopEv {
 impl Core for Shell {
     type Event = StopEv;
 
-    fn step(&mut self, ev: StopEv) -> Vec<StopEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: StopEv) -> Vec<StopEv> {
         match ev {
             StopEv::Send(t) => self.send(t),
             StopEv::Stop => {
@@ -671,7 +671,7 @@ struct QueueShell(Shell);
 impl Core for QueueShell {
     type Event = QueueEv;
 
-    fn step(&mut self, ev: QueueEv) -> Vec<QueueEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: QueueEv) -> Vec<QueueEv> {
         let s = &mut self.0;
         match ev {
             QueueEv::Send(t) => s.send(t),
@@ -762,7 +762,7 @@ struct KillShell {
 impl Core for KillShell {
     type Event = KillEv;
 
-    fn step(&mut self, ev: KillEv) -> Vec<KillEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: KillEv) -> Vec<KillEv> {
         let s = &mut self.s;
         match ev {
             KillEv::Send(t) => s.send(t),
@@ -856,7 +856,7 @@ struct SendShell(Shell);
 impl Core for SendShell {
     type Event = SendEv;
 
-    fn step(&mut self, ev: SendEv) -> Vec<SendEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: SendEv) -> Vec<SendEv> {
         let s = &mut self.0;
         match ev {
             SendEv::Send(t) => s.send(t),
@@ -952,7 +952,7 @@ struct DieShell {
 impl Core for DieShell {
     type Event = DieEv;
 
-    fn step(&mut self, ev: DieEv) -> Vec<DieEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: DieEv) -> Vec<DieEv> {
         if self.dead {
             return Vec::new();
         }
@@ -1037,7 +1037,7 @@ const NOTICE: &str = "notice";
 impl Core for ExitShell {
     type Event = ExitEv;
 
-    fn step(&mut self, ev: ExitEv) -> Vec<ExitEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: ExitEv) -> Vec<ExitEv> {
         let s = &mut self.s;
         match ev {
             ExitEv::Send(t) => s.send(t),
@@ -1150,7 +1150,7 @@ struct GapStopShell(Shell);
 impl Core for GapStopShell {
     type Event = GapStopEv;
 
-    fn step(&mut self, ev: GapStopEv) -> Vec<GapStopEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: GapStopEv) -> Vec<GapStopEv> {
         let s = &mut self.0;
         match ev {
             GapStopEv::Send(t) => s.send(t),
@@ -1297,7 +1297,7 @@ const MESSAGE_KEY: &str = "message:1";
 impl Core for DeliverShell {
     type Event = DeliverEv;
 
-    fn step(&mut self, ev: DeliverEv) -> Vec<DeliverEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: DeliverEv) -> Vec<DeliverEv> {
         match ev {
             DeliverEv::Send(t) => self.s.send(t),
             DeliverEv::Offer => {
@@ -1418,7 +1418,7 @@ struct PermShell(Shell);
 impl Core for PermShell {
     type Event = PermEv;
 
-    fn step(&mut self, ev: PermEv) -> Vec<PermEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: PermEv) -> Vec<PermEv> {
         let s = &mut self.0;
         match ev {
             PermEv::Send => s.send("u1"),
@@ -1547,7 +1547,7 @@ impl CardShell {
 impl Core for CardShell {
     type Event = CardEv;
 
-    fn step(&mut self, ev: CardEv) -> Vec<CardEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: CardEv) -> Vec<CardEv> {
         match ev {
             CardEv::Send => self.s.send("u1"),
             CardEv::Stop => {
@@ -1681,7 +1681,7 @@ struct EndShell(Shell);
 impl Core for EndShell {
     type Event = EndEv;
 
-    fn step(&mut self, ev: EndEv) -> Vec<EndEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: EndEv) -> Vec<EndEv> {
         let s = &mut self.0;
         match ev {
             EndEv::Send(t) => s.send(t),
@@ -2118,7 +2118,7 @@ impl<E> Order<E> {
 impl<E: AsSwap> Core for Order<E> {
     type Event = E;
 
-    fn step(&mut self, ev: E) -> Vec<E> {
+    fn step(&mut self, _b: &saman::Blocking, ev: E) -> Vec<E> {
         self.0.apply(ev.swap());
         Vec::new()
     }

@@ -79,9 +79,9 @@ impl Hub {
         skuld::wait_until(what, 5, || (self.running() == want).then_some(()));
     }
 
-    fn close(mut self) {
+    fn close(mut self, b: &saman::Blocking) {
         self.send(In::Close { signal: Some(9) });
-        saman::join(self.loop_.take().unwrap())
+        saman::join(b, self.loop_.take().unwrap())
             .expect("the worker's loop")
             .expect("the worker's loop ended well");
     }
@@ -98,7 +98,7 @@ fn running_from_osc133() {
     h.becomes(true, "a command's output started (C)");
     h.send(In::Text { text: "\r".into() });
     h.becomes(false, "the command ended (D)");
-    h.close();
+    h.close(b);
 }).unwrap();
 }
 
@@ -109,7 +109,7 @@ fn running_from_child_without_integration() {
         h.becomes(false, "the shell waits on its own builtin: no child");
         h.send(In::Text { text: "\r".into() });
         h.becomes(true, "the shell's child (sleep) runs");
-        h.close();
+        h.close(b);
     })
     .unwrap();
 }
@@ -169,9 +169,9 @@ fn the_socket_is_private_and_another_uid_is_dropped() {
         // (macOS's per-user temp directory is 0700 all the way up)
         let tmp = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         let socket = tmp.path().join("t.sock");
-        let l = glugg::run::listen(&socket).unwrap();
+        let l = glugg::run::listen(b2, &socket).unwrap();
         let mode =
-            |p: &std::path::Path| eitri::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            |p: &std::path::Path| eitri::fs::metadata(b2, p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&socket), 0o600);
         let pty = Pty::spawn(
             b2,
@@ -187,7 +187,7 @@ fn the_socket_is_private_and_another_uid_is_dropped() {
             run(b, w, pty, None, Some(l))
         })
         .unwrap();
-        let me = eitri::socket::connect_unix(&socket).unwrap();
+        let me = eitri::socket::connect_unix(b2, &socket).unwrap();
         let mut r = BufReader::new(me.try_clone().unwrap());
         let mut line = String::new();
         r.read_line(&mut line).unwrap();
@@ -197,8 +197,10 @@ fn the_socket_is_private_and_another_uid_is_dropped() {
         );
         if rustix::process::geteuid().is_root() {
             // the socket opened up, so only the worker's own check stands in the way
-            eitri::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-            eitri::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+            eitri::fs::set_permissions(b2, tmp.path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            eitri::fs::set_permissions(b2, &socket, std::fs::Permissions::from_mode(0o666))
+                .unwrap();
             assert_eq!(
                 connect_as_nobody(&socket),
                 0,
@@ -215,7 +217,7 @@ fn the_socket_is_private_and_another_uid_is_dropped() {
         let mut msg = serde_json::to_vec(&In::Close { signal: Some(9) }).unwrap();
         msg.push(b'\n');
         w.write_all(&msg).unwrap();
-        saman::join(t)
+        saman::join(b2, t)
             .expect("the worker's loop")
             .expect("the worker's loop ended well");
     })

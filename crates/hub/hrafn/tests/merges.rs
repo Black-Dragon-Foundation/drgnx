@@ -17,7 +17,7 @@ fn files() -> Vec<(&'static str, &'static [u8])> {
 }
 
 /// Nine more passes, a file each: with the first, ten level-0 segments (a pass no longer merges).
-async fn nine_passes(r: &Repo) {
+async fn nine_passes(b: &saman::Blocking, r: &Repo) {
     for i in 0..9 {
         put_async(
             &r.root,
@@ -27,7 +27,7 @@ async fn nine_passes(r: &Repo) {
         .await;
         git(&r.root, &["add", "-A", "-f"]);
         git(&r.root, &["commit", "-q", "-m", "more"]);
-        r.index().await;
+        r.index(b).await;
     }
 }
 
@@ -130,7 +130,9 @@ fn a_revert_during_a_chunked_merge_is_found_after_it() {
     saman::block_on_current(async {
         let r = Repo::new(&files()).await;
         nine_passes(&r).await;
-        let original = eitri::fs::read(r.root.join("m/g0.txt")).unwrap();
+        let original = eitri::fs::read_async(r.root.join("m/g0.txt"))
+            .await
+            .unwrap();
         put_async(&r.root, "m/g0.txt", b"merge file 0 changedzero\n").await;
         assert_eq!(save(&r, &[("m/g0.txt", 1)]).await.fast, ["m/g0.txt"]);
         begun(&r).await;

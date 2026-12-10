@@ -51,7 +51,7 @@ async fn store(b: &saman::Blocking, root: &Path) -> (tempfile::TempDir, CodeStor
 
 fn write(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
-    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, text.as_bytes()).unwrap();
 }
 

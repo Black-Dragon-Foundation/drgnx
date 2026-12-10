@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 
@@ -106,9 +106,9 @@ fn lists_links_without_following() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         write(b, d.path(), "d/f.rs", b"x\n");
-        eitri::fs::symlink(d.path().join("d"), d.path().join("ld")).unwrap();
-        eitri::fs::symlink(d.path().join("d/f.rs"), d.path().join("lf")).unwrap();
-        eitri::fs::symlink("/", d.path().join("root")).unwrap();
+        eitri::fs::symlink(b, d.path().join("d"), d.path().join("ld")).unwrap();
+        eitri::fs::symlink(b, d.path().join("d/f.rs"), d.path().join("lf")).unwrap();
+        eitri::fs::symlink(b, "/", d.path().join("root")).unwrap();
         assert_eq!(
             names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
             ["d/f.rs", "ld", "lf", "root"]
@@ -221,7 +221,7 @@ fn a_gitignore_that_is_a_link_is_not_read() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         write(b, d.path(), "rules.txt", b"linked.rs\n");
-        eitri::fs::symlink("rules.txt", d.path().join(".gitignore")).unwrap();
+        eitri::fs::symlink(b, "rules.txt", d.path().join(".gitignore")).unwrap();
         write(b, d.path(), "linked.rs", b"x\n");
         write(b, d.path(), "a.rs", b"x\n");
         assert_eq!(

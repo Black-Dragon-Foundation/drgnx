@@ -43,10 +43,10 @@ impl Receiver {
     pub fn open(b: &saman::Blocking, root: &Path, repo: &str, want: BundleRef) -> Result<Receiver> {
         check_id(repo)?;
         let dir = root.join("bundles");
-        eitri::fs::create_dir_all(&dir)?;
+        eitri::fs::create_dir_all(b, &dir)?;
         let name = format!("{repo}.{}.part", hex(&want.sha256));
         let prefix = format!("{repo}.");
-        for e in eitri::fs::read_dir(&dir)? {
+        for e in eitri::fs::read_dir(b, &dir)? {
             let e = e?;
             let f = e.file_name();
             let f = f.to_string_lossy();
@@ -56,7 +56,7 @@ impl Receiver {
                 && f.ends_with(".part")
                 && f.len() == prefix.len() + 64 + 5
             {
-                match eitri::fs::remove_file(e.path()) {
+                match eitri::fs::remove_file(b, e.path()) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
                     _ => {}
                 }
@@ -107,7 +107,7 @@ impl Receiver {
         }
         self.file.sync_all()?;
         let mut h = Sha256::new();
-        let mut f = eitri::fs::open(&self.path)?;
+        let mut f = eitri::fs::open(b, &self.path)?;
         let mut buf = vec![0; CHUNK];
         loop {
             let n = f.read(&mut buf)?;
@@ -121,7 +121,7 @@ impl Receiver {
         } else {
             Mirror::ensure(b, &self.root, &self.repo).and_then(|m| m.fetch_bundle(b, &self.path))
         };
-        match eitri::fs::remove_file(&self.path) {
+        match eitri::fs::remove_file(b, &self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
@@ -153,7 +153,7 @@ mod tests {
             &repo,
             &["bundle", "create", file.to_str().unwrap(), "main"],
         );
-        (eitri::fs::read(&file).unwrap(), commit)
+        (eitri::fs::read(b, &file).unwrap(), commit)
     }
 
     fn want(b: &[u8]) -> BundleRef {
@@ -191,7 +191,9 @@ mod tests {
             let m = Mirror::ensure(b2, &root, "r").unwrap();
             assert!(m.has_commit(b2, &commit).unwrap());
             assert_eq!(
-                eitri::fs::read_dir(root.join("bundles")).unwrap().count(),
+                eitri::fs::read_dir(b2, root.join("bundles"))
+                    .unwrap()
+                    .count(),
                 0,
                 "a fetched bundle's file is removed"
             );
@@ -206,7 +208,9 @@ mod tests {
             };
             assert_eq!(Receiver::open(b2, &root, "r", other).unwrap().offset(), 0);
             assert_eq!(
-                eitri::fs::read_dir(root.join("bundles")).unwrap().count(),
+                eitri::fs::read_dir(b2, root.join("bundles"))
+                    .unwrap()
+                    .count(),
                 1
             );
         })

@@ -13,7 +13,6 @@
 use crate::proto::{AttemptInfo, AttemptState, JobRef};
 use forseti::{Expected, Grant, JobSpec, Priority};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -64,8 +63,8 @@ pub fn dir(root: &Path, id: &str, attempt: u32) -> PathBuf {
     jobs(root).join(format!("{id}.{attempt}"))
 }
 
-pub fn read_meta(dir: &Path) -> io::Result<Meta> {
-    serde_json::from_slice(&eitri::fs::read(dir.join(META))?).map_err(io::Error::other)
+pub fn read_meta(b: &saman::Blocking, dir: &Path) -> io::Result<Meta> {
+    serde_json::from_slice(&eitri::fs::read(b, dir.join(META))?).map_err(io::Error::other)
 }
 
 /// Writes META by rename, so a reader sees the old record or the new one.
@@ -124,18 +123,19 @@ pub fn state(dir: &Path, meta: &Meta, active: &dyn Fn(&str) -> bool, held: bool)
 }
 
 /// Every attempt folder under ROOT with a readable record, of any hub.
-pub fn scan(root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
-    scan_held(root, active, &|_| false)
+pub fn scan(b: &saman::Blocking, root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
+    scan_held(b, root, active, &|_| false)
 }
 
 /// [`scan`] by the `serve` that holds the attempts HELD says (its own memory of what it admitted): one of those with
 /// no unit yet is running ([`state`]).
 pub fn scan_held(
+    b2: &saman::Blocking,
     root: &Path,
     active: &dyn Fn(&str) -> bool,
     held: &dyn Fn(&JobRef) -> bool,
 ) -> Vec<Found> {
-    let Ok(rd) = eitri::fs::read_dir(jobs(root)) else {
+    let Ok(rd) = eitri::fs::read_dir(b2, jobs(root)) else {
         return vec![];
     };
     let now = stund::wall();
@@ -143,8 +143,8 @@ pub fn scan_held(
         .flatten()
         .filter_map(|e| {
             let dir = e.path();
-            let meta = read_meta(&dir).ok()?;
-            let age_s = eitri::fs::metadata(dir.join(META))
+            let meta = read_meta(b2, &dir).ok()?;
+            let age_s = eitri::fs::metadata(b2, dir.join(META))
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| now.duration_since(t).ok())
@@ -152,7 +152,7 @@ pub fn scan_held(
                 .unwrap_or(0);
             Some(Found {
                 state: state(&dir, &meta, active, held(&meta.r)),
-                log_len: eitri::fs::metadata(dir.join(LOG))
+                log_len: eitri::fs::metadata(b2, dir.join(LOG))
                     .map(|m| m.len())
                     .unwrap_or(0),
                 collected: dir.join(COLLECTED).exists(),

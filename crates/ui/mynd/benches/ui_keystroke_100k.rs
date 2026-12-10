@@ -63,12 +63,12 @@ fn run(tk: &saman::Blocking) -> ExitCode {
     .expect("the cursor");
     let lh = f64::from(
         w.fonts
-            .metrics(stafr::Role::Code, &common::scale(2.0))
+            .metrics(tk, stafr::Role::Code, &common::scale(2.0))
             .line_height
             .0,
     );
     let mut backing = Backing::new(3840, 2160);
-    for c in common::frame(&mut docs, &mut e, &mut w, 2.0, &roots) {
+    for c in common::frame(tk, &mut docs, &mut e, &mut w, 2.0, &roots) {
         if c.kind == LayerKind::Content {
             backing.compose(c.scene.as_deref(), BG);
         }
@@ -91,7 +91,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
                 },
             )
             .expect("the keystroke");
-            common::frame(&mut docs, &mut e, &mut w, 2.0, &roots)
+            common::frame(tk, &mut docs, &mut e, &mut w, 2.0, &roots)
         });
         let mut drew = 0.0;
         for c in commits.iter().filter(|c| c.kind == LayerKind::Content) {

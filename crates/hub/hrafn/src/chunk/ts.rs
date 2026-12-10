@@ -297,9 +297,12 @@ mod tests {
 
     #[test]
     fn every_pack_queries_compile_against_its_grammar() {
-        let set = super::super::parsers::set_from_env();
-        for (pack, r) in set.check_queries() {
-            assert!(r.is_ok(), "{pack}: {r:?}");
-        }
+        saman::entry(|b| {
+            let set = super::super::parsers::set_from_env(b);
+            for (pack, r) in set.check_queries() {
+                assert!(r.is_ok(), "{pack}: {r:?}");
+            }
+        })
+        .unwrap();
     }
 }

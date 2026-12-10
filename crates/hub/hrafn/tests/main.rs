@@ -51,11 +51,12 @@ mod view_query;
 
 /// A new parser set of the grammars of the tests' lock (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`: the libraries
 /// `test/packs/hub-grammars.sh` built).
-pub(crate) fn new_set() -> hrafn::chunk::ParserSet {
+pub(crate) fn new_set(b: &saman::Blocking) -> hrafn::chunk::ParserSet {
     let lock = std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK");
     let grammars = std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS");
     hrafn::chunk::ParserSet::of_grammars(
         skald::registry::Grammars::load_lock(
+            b,
             std::path::Path::new(&lock),
             std::path::Path::new(&grammars),
         )
@@ -78,7 +79,7 @@ pub(crate) fn open_store(
     hrafn::CodeStore::open_with(
         b,
         path,
-        std::sync::Arc::new(hrafn::chunk::Parsers::new(new_set())),
+        std::sync::Arc::new(hrafn::chunk::Parsers::new(new_set(b))),
     )
 }
 
@@ -161,31 +162,34 @@ const APART: &[&str] = &["chunk_missing", "door_no_git", "fetched_pack", "lang_s
 /// line above, or (process of its own) a `[[test]]` in Cargo.toml and a name in `APART`.
 #[test]
 fn every_test_file_is_a_module_here_or_a_declared_binary() {
-    let main = include_str!("main.rs");
-    let manifest = include_str!("../Cargo.toml");
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut unlisted = Vec::new();
-    for entry in eitri::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
+    saman::entry(|b| {
+        let main = include_str!("main.rs");
+        let manifest = include_str!("../Cargo.toml");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let mut unlisted = Vec::new();
+        for entry in eitri::fs::read_dir(b, dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            if name == "main" {
+                continue;
+            }
+            let listed = if APART.contains(&name.as_str()) {
+                manifest.contains(&format!("name = \"{name}\""))
+            } else {
+                main.lines().any(|l| l.trim() == format!("mod {name};"))
+            };
+            if !listed {
+                unlisted.push(format!("tests/{name}.rs"));
+            }
         }
-        let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
-        if name == "main" {
-            continue;
-        }
-        let listed = if APART.contains(&name.as_str()) {
-            manifest.contains(&format!("name = \"{name}\""))
-        } else {
-            main.lines().any(|l| l.trim() == format!("mod {name};"))
-        };
-        if !listed {
-            unlisted.push(format!("tests/{name}.rs"));
-        }
-    }
-    unlisted.sort();
-    assert!(
-        unlisted.is_empty(),
-        "no `mod` line in tests/main.rs (or no [[test]] for an APART file): {unlisted:?}"
-    );
+        unlisted.sort();
+        assert!(
+            unlisted.is_empty(),
+            "no `mod` line in tests/main.rs (or no [[test]] for an APART file): {unlisted:?}"
+        );
+    })
+    .unwrap();
 }

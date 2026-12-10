@@ -115,7 +115,7 @@ mod tests {
 
     impl skuld::Core for Fold {
         type Event = Ev;
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
+        fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             match ev {
                 Ev::Line(r) => self.line = Some(r),
                 Ev::Tip(i, r) => self.tips[i].1 = Some(r),

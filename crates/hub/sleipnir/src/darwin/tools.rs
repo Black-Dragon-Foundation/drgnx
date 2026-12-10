@@ -57,8 +57,8 @@ pub fn features(files: &[String]) -> Vec<String> {
 }
 
 /// The record files under ROOT, by name (none when there is no folder).
-pub fn installed(root: &Path) -> Vec<String> {
-    eitri::fs::read_dir(env_dir(root))
+pub fn installed(b: &saman::Blocking, root: &Path) -> Vec<String> {
+    eitri::fs::read_dir(b, env_dir(root))
         .map(|d| {
             d.filter_map(|e| e.ok())
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -228,7 +228,7 @@ pub fn install(
             let failed = (|| -> Result<(), String> {
                 parse_pin(pin).ok_or_else(|| format!("{pin:?} is not NAME@VERSION"))?;
                 for d in [&dir, &tools.join("home")] {
-                    eitri::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                    eitri::fs::create_dir_all(b, d).map_err(|e| format!("{}: {e}", d.display()))?;
                 }
                 run(&["install", pin])?;
                 let out = run(&["env", "--json", pin])?;
@@ -366,7 +366,7 @@ mod tests {
     fn records_by_feature() {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
-            eitri::fs::create_dir_all(env_dir(root.path())).unwrap();
+            eitri::fs::create_dir_all(b, env_dir(root.path())).unwrap();
             let rec = Record {
                 path: vec!["/x/bin".into()],
                 env: vec![],
@@ -381,7 +381,7 @@ mod tests {
             assert_eq!(records_for(b, root.path(), &f).unwrap(), [rec]);
             let why = records_for(b, root.path(), &["tool:node@22".into()]).unwrap_err();
             assert!(why.message().contains("no node@22"), "{why}");
-            assert_eq!(installed(root.path()), ["rust@1.95.json"]);
+            assert_eq!(installed(b, root.path()), ["rust@1.95.json"]);
         })
         .unwrap();
     }
@@ -602,7 +602,7 @@ mod tests {
              esac\n",
         )
         .unwrap();
-        eitri::fs::create_dir_all(root.as_path().join("tools")).unwrap();
+        eitri::fs::create_dir_all(b2, root.as_path().join("tools")).unwrap();
         let out = saman::entry(|b| {
             install(
                 b,
@@ -632,7 +632,7 @@ mod tests {
             out[2].failed.as_deref().unwrap().contains("NAME@VERSION"),
             "{out:?}"
         );
-        assert_eq!(features(&installed(root.as_path())), ["tool:rust@1.95"]);
+        assert_eq!(features(&installed(b2, root.as_path())), ["tool:rust@1.95"]);
         let rec = records_for(b2, root.as_path(), &["tool:rust@1.95".into()])
             .unwrap()
             .remove(0);

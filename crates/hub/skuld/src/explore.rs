@@ -69,6 +69,7 @@ pub struct Report {
 /// on a vacuous run: a cycle in the edges, no events, a kind in `KINDS` no order produced, or re-entry deeper than
 /// `bound.reentry_depth`.
 pub fn every_order<C: Core>(
+    b: &saman::Blocking,
     p: &Partial<C::Event>,
     bound: Bound,
     mut make: impl FnMut() -> C,
@@ -99,7 +100,7 @@ pub fn every_order<C: Core>(
     let mut pos = vec![0; g.sources()];
     let mut order = Vec::with_capacity(g.total());
     walk(&g, &mut pos, &mut order, budget, &mut |order| {
-        run.run(order, None)
+        run.run(b, order, None)
     });
     assert_eq!(
         run.ran, of,
@@ -113,6 +114,7 @@ pub fn every_order<C: Core>(
 /// `TestRng` seeded from the number: the same seed gives the same order. Re-entry is bounded at the default depth,
 /// and the panics are [`every_order`]'s.
 pub fn random_orders<C: Core>(
+    b: &saman::Blocking,
     p: &Partial<C::Event>,
     seeds: Range<u64>,
     mut make: impl FnMut() -> C,
@@ -140,7 +142,7 @@ pub fn random_orders<C: Core>(
         bytes[..8].copy_from_slice(&seed.to_le_bytes());
         let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &bytes);
         let order = draw(&g, &mut weights, &mut rng).unwrap_or_else(|e| panic!("skuld: {e}"));
-        run.run(&order, Some(seed));
+        run.run(b, &order, Some(seed));
     }
     run.report()
 }
@@ -232,7 +234,7 @@ struct Runner<'a, C: Core> {
 }
 
 impl<C: Core> Runner<'_, C> {
-    fn run(&mut self, order: &[At], seed: Option<u64>) {
+    fn run(&mut self, b: &saman::Blocking, order: &[At], seed: Option<u64>) {
         self.ran += 1;
         let events: Vec<C::Event> = order
             .iter()
@@ -261,7 +263,7 @@ impl<C: Core> Runner<'_, C> {
                 }
                 self.seen.insert(ev.kind());
                 fed.push(ev.clone());
-                let raised = core.step(ev);
+                let raised = core.step(b, ev);
                 stack.extend(raised.into_iter().rev().map(|e| (e, depth + 1)));
             }
         }

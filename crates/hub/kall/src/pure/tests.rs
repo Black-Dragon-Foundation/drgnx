@@ -65,7 +65,7 @@ impl Conn {
 impl Core for Conn {
     type Event = Ev;
 
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         match ev {
             Ev::LineRead(i) => {
                 let effects = self.core.step(ConnEvent::LineRead);
@@ -227,7 +227,7 @@ struct OverConn {
 impl Core for OverConn {
     type Event = Over;
 
-    fn step(&mut self, ev: Over) -> Vec<Over> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Over) -> Vec<Over> {
         let effects = match ev {
             Over::Push => self.core.step(ConnEvent::Push { len: HALF }),
             Over::Written if self.core.writing() && !self.lines.is_empty() => {

@@ -178,9 +178,9 @@ fn renamed(b: &saman::Blocking, name: &str, new: &str, root: &Path) -> Installed
             &format!("\"name\": \"{new}\""),
         );
     let dir = root.join(new);
-    eitri::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     eitri::replace_file(b, &dir.join("plugin.json"), manifest.as_bytes()).unwrap();
-    eitri::fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
+    eitri::fs::copy(b, from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
     find(b, root, new)
 }
 
@@ -221,7 +221,7 @@ fn text_plugin(
     );
     let wasm = wat::parse_str(&text).unwrap();
     let dir = root.join(name);
-    eitri::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     let manifest = json!({"name": name, "version": "0.1.0", "abilities": [
         {"name": "echo", "description": "Answers {}.", "input_schema": {"type": "object"}}]});
     eitri::replace_file(b, &dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();
@@ -659,6 +659,7 @@ fn a_hash_mismatch_never_instantiates() {
         ));
         // the code swapped on disk after the scan, approved hash in hand
         eitri::fs::copy(
+            b,
             fixture(b, "trap-hook").join("plugin.wasm"),
             i.dir.join("plugin.wasm"),
         )

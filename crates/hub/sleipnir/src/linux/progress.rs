@@ -14,7 +14,6 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::probe::CgroupStat;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -256,7 +255,7 @@ pub fn read(
 ) -> Reading {
     let log_bytes = logs
         .iter()
-        .map(|p| eitri::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .map(|p| eitri::fs::metadata(b, p).map(|m| m.len()).unwrap_or(0))
         .sum();
     // no cgroups to read without the probe (Android): every slice is one that can't be read
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -354,7 +353,7 @@ pub fn stuck_report(
         t.push_str(&format!("-- {c}\n{top}"));
     }
     t.push_str("\n== log (last 60 lines)\n");
-    let text = eitri::fs::read(log).unwrap_or_default();
+    let text = eitri::fs::read(b2, log).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     let lines: Vec<&str> = text.lines().collect();
     for l in &lines[lines.len().saturating_sub(60)..] {
@@ -389,7 +388,7 @@ fn walk(b: &saman::Blocking, dir: &Path, procs: &mut Vec<u32>, containers: &mut 
     ) {
         procs.extend(t.lines().filter_map(|l| l.trim().parse::<u32>().ok()));
     }
-    let Ok(entries) = eitri::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     let mut subs: Vec<PathBuf> = entries
@@ -660,7 +659,7 @@ mod tests {
 
             let d = tempfile::tempdir().unwrap();
             let slice = d.path().join("slice");
-            eitri::fs::create_dir_all(&slice).unwrap();
+            eitri::fs::create_dir_all(b2, &slice).unwrap();
             for (f, s) in [
                 ("memory.current", "1048576\n"),
                 ("memory.max", "2097152\n"),
@@ -725,7 +724,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let slice = d.path().join("slice");
             let svc = slice.join("job.service");
-            eitri::fs::create_dir_all(&svc).unwrap();
+            eitri::fs::create_dir_all(b, &svc).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&svc.join("cgroup.procs")),

@@ -170,7 +170,7 @@ skuld::events!(Ev {
 #[cfg(test)]
 impl skuld::Core for FileQueue {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         FileQueue::step(self, ev)
     }
 }

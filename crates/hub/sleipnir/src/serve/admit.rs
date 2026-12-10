@@ -107,7 +107,7 @@ pub fn admit(
         ours,
         now,
     } = *here;
-    let rs = probe.reservations();
+    let rs = probe.reservations(b2);
     rs.with_admit_lock(b2, || {
         let mut m = probe
             .machine(b, now, limits)
@@ -224,7 +224,7 @@ pub fn grow(
         ours,
         now,
     } = *here;
-    let rs = probe.reservations();
+    let rs = probe.reservations(b2);
     rs.with_admit_lock(b2, || {
         let mut m = probe
             .machine(b, now, limits)
@@ -236,7 +236,7 @@ pub fn grow(
             return Ok(None);
         };
         let mut held = rs
-            .read(scheduler, &g.reservation)
+            .read(b2, scheduler, &g.reservation)
             .map_err(|e| Refused::because(format!("the job's reservation: {e}")))?;
         apply(&r).map_err(|e| Refused::because(e.to_string()))?;
         held.reserve_mib += r.delta_mib();
@@ -313,8 +313,8 @@ mod tests {
     /// entry is the real one, so the reservation it writes counts as alive.
     fn probe(b: &saman::Blocking, d: &Path) -> Probe {
         let proc_root = d.join("proc");
-        eitri::fs::create_dir_all(proc_root.join("pressure")).unwrap();
-        eitri::fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
+        eitri::fs::create_dir_all(b, proc_root.join("pressure")).unwrap();
+        eitri::fs::create_dir_all(b, proc_root.join("sys/kernel/random")).unwrap();
         eitri::replace_file(
             b,
             std::path::Path::new(&proc_root.join("meminfo")),
@@ -333,7 +333,7 @@ mod tests {
         .unwrap();
         let me = std::process::id();
         // this process's own stat line, as the proc root has it (eitri reads through no link)
-        eitri::fs::create_dir_all(proc_root.join(me.to_string())).unwrap();
+        eitri::fs::create_dir_all(b, proc_root.join(me.to_string())).unwrap();
         eitri::replace_file(
             b,
             std::path::Path::new(&proc_root.join(me.to_string()).join("stat")),
@@ -347,8 +347,8 @@ mod tests {
             ),
         )
         .unwrap();
-        eitri::fs::create_dir_all(d.join("sys")).unwrap();
-        eitri::fs::create_dir_all(d.join("run")).unwrap();
+        eitri::fs::create_dir_all(b, d.join("sys")).unwrap();
+        eitri::fs::create_dir_all(b, d.join("run")).unwrap();
         Probe {
             name: "runner".into(),
             proc_root,
@@ -452,7 +452,7 @@ mod tests {
                 );
                 assert!(rx.try_recv().is_err(), "admitted inside another's lock");
                 assert!(
-                    rs.read_others("nobody").is_empty(),
+                    rs.read_others(b, "nobody").is_empty(),
                     "a reservation inside another's lock"
                 );
             })
@@ -461,7 +461,7 @@ mod tests {
                 .unwrap()
                 .grant;
             assert!(grant.reserve_mib >= 4096, "{grant:?}");
-            let on_file = rs.read_others("nobody");
+            let on_file = rs.read_others(b, "nobody");
             assert_eq!(on_file.len(), 1, "{on_file:?}");
             let r = &on_file[0];
             assert_eq!(
@@ -572,7 +572,7 @@ mod tests {
                 reservation: reservation_job("a1", 1),
                 head: None,
             };
-            let held = || rs.read_others("nobody")[0].reserve_mib;
+            let held = || rs.read_others(b, "nobody")[0].reserve_mib;
             let (platform, lim) = (lp(&p), limits());
             let at = here(b, &platform, &lim, "drgnx-hubA", &ours, now);
             let grown = grow(b, &at, &g, |_| Ok(())).unwrap();
@@ -759,7 +759,7 @@ mod tests {
         let ws = Limits::for_profile(Profile::Workstation, 16384, 8);
         // (a workstation reads its user's apps' pressure too)
         let apps = d.path().join("manager/app.slice");
-        eitri::fs::create_dir_all(&apps).unwrap();
+        eitri::fs::create_dir_all(b, &apps).unwrap();
         eitri::replace_file(b, std::path::Path::new(&apps.join("memory.pressure")), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
         .unwrap();
         let mut wp = p;

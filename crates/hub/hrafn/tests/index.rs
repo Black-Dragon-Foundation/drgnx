@@ -83,7 +83,9 @@ impl std::ops::Deref for Fx {
 
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
-    eitri::fs::create_dir_all(dir.path().join("code")).unwrap();
+    eitri::fs::create_dir_all_async(dir.path().join("code"))
+        .await
+        .unwrap();
     let s = crate::open_store_on(&dir.path().join("code/a.db"))
         .await
         .unwrap();
@@ -833,36 +835,39 @@ mod fresh {
             .unwrap()
     }
 
-    async fn index(s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
+    async fn index(b: &saman::Blocking, s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
         let dir = dir.to_path_buf();
-        let read = hrafn::read_with(move |_, p| eitri::fs::read(dir.join(p)));
+        let read = hrafn::read_with(move |_, p| eitri::fs::read(b, dir.join(p)));
         refresh(s, l, &read, &[&s.c]).await.unwrap()
     }
 
     /// Pattern D.
     #[test]
     fn uncommitted_edit_counts() {
-        saman::block_on_current(async {
-            let d = repo_async(&[("a.el", A)]).await;
-            let s = store().await;
-            let first = listed(d.path(), &Config::default()).await;
-            index(&s, d.path(), &first).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = repo_async(&[("a.el", A)]).await;
+                let s = store().await;
+                let first = listed(d.path(), &Config::default()).await;
+                index(b, &s, d.path(), &first).await;
 
-            eitri::replace_file_async(
-                &d.path().join("a.el"),
-                format!("{A}(defun a-three () 3)\n").as_bytes(),
-            )
-            .await
-            .unwrap();
-            let edited = listed(d.path(), &Config::default()).await;
-            assert_ne!(
-                edited[0].blob, first[0].blob,
-                "the working tree's content counts"
-            );
-            let r = index(&s, d.path(), &edited).await;
-            assert_eq!(r.files_changed, 1);
-            assert!(r.keys_missing > 0);
+                eitri::replace_file_async(
+                    &d.path().join("a.el"),
+                    format!("{A}(defun a-three () 3)\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+                let edited = listed(d.path(), &Config::default()).await;
+                assert_ne!(
+                    edited[0].blob, first[0].blob,
+                    "the working tree's content counts"
+                );
+                let r = index(b, &s, d.path(), &edited).await;
+                assert_eq!(r.files_changed, 1);
+                assert!(r.keys_missing > 0);
+            })
         })
+        .unwrap();
     }
 
     /// Sixty Lisp files: half with a `name.el --- Title` first line, half with only the file name and the cookie.
@@ -884,7 +889,7 @@ mod fresh {
 
     /// A repository of [`sixty`] files, indexed with every key embedded, then 50 of them moved by `git mv` (half into
     /// another directory under their name, half renamed too) and indexed again. The new paths.
-    async fn moved() -> (tempfile::TempDir, Fx, Vec<String>) {
+    async fn moved(b: &saman::Blocking) -> (tempfile::TempDir, Fx, Vec<String>) {
         let files = sixty();
         let refs: Vec<(&str, &str)> = files
             .iter()
@@ -895,7 +900,9 @@ mod fresh {
             git(dir.path(), &["init", "-q"]);
             for (p, c) in &refs {
                 let f = dir.path().join(p);
-                eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                eitri::fs::create_dir_all_async(f.parent().unwrap())
+                    .await
+                    .unwrap();
                 eitri::replace_file_async(&f, c.as_bytes()).await.unwrap();
             }
             git(dir.path(), &["add", "-A"]);
@@ -903,10 +910,12 @@ mod fresh {
             dir
         };
         let s = store().await;
-        index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
+        index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
         assert!(embed_all(&s).await >= 60);
         assert!(missing(&s, &s.c, 1000).await.unwrap().is_empty());
-        eitri::fs::create_dir_all(d.path().join("moved")).unwrap();
+        eitri::fs::create_dir_all_async(d.path().join("moved"))
+            .await
+            .unwrap();
         let mut new = Vec::new();
         for i in 0..50 {
             let to = if i % 2 == 0 {
@@ -918,7 +927,7 @@ mod fresh {
             new.push(to);
         }
         git(d.path(), &["commit", "-q", "-m", "move"]);
-        let r = index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
+        let r = index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
         assert!(r.files_changed >= 50, "{r:?}");
         (d, s, new)
     }
@@ -956,54 +965,62 @@ mod fresh {
     /// Pattern D.
     #[test]
     fn excluded_only_commit_is_not_stale() {
-        saman::block_on_current(async {
-            let d = repo_async(&[("a.el", A), ("notes.txt", "one\n")]).await;
-            let config = Config {
-                user: hrafn::rules::RuleSet {
-                    ignore: vec!["*.txt".into()],
-                    ..Default::default()
-                },
-                ..Config::default()
-            };
-            let s = store().await;
-            index(&s, d.path(), &listed(d.path(), &config).await).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = repo_async(&[("a.el", A), ("notes.txt", "one\n")]).await;
+                let config = Config {
+                    user: hrafn::rules::RuleSet {
+                        ignore: vec!["*.txt".into()],
+                        ..Default::default()
+                    },
+                    ..Config::default()
+                };
+                let s = store().await;
+                index(b, &s, d.path(), &listed(d.path(), &config).await).await;
 
-            eitri::replace_file_async(&d.path().join("notes.txt"), b"two\n")
-                .await
-                .unwrap();
-            git(d.path(), &["commit", "-q", "-am", "notes only"]);
-            let now = listed(d.path(), &config).await;
-            assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
-            assert_eq!(index(&s, d.path(), &now).await.files_changed, 0);
+                eitri::replace_file_async(&d.path().join("notes.txt"), b"two\n")
+                    .await
+                    .unwrap();
+                git(d.path(), &["commit", "-q", "-am", "notes only"]);
+                let now = listed(d.path(), &config).await;
+                assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
+                assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 0);
+            })
         })
+        .unwrap();
     }
 
     /// Pattern D. Without watches, the query's own diff of blobs finds the edit.
     #[test]
     fn no_watches_falls_back_to_the_hash_diff() {
-        saman::block_on_current(async {
-            let d = repo_async(&[("a.el", A), ("b.el", B)]).await;
-            let s = store().await;
-            index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
-            assert!(
-                diff(&s, &listed(d.path(), &Config::default()).await, 1000)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = repo_async(&[("a.el", A), ("b.el", B)]).await;
+                let s = store().await;
+                index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
+                assert!(
+                    diff(&s, &listed(d.path(), &Config::default()).await, 1000)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
 
-            eitri::replace_file_async(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n")
-                .await
-                .unwrap();
-            eitri::fs::remove_file(d.path().join("a.el")).unwrap();
-            let now = listed(d.path(), &Config::default()).await;
-            let changes = diff(&s, &now, 1000).await.unwrap();
-            assert_eq!(changes.changed, ["b.el"]);
-            assert_eq!(changes.gone, ["a.el"]);
-            // the diff is bounded: past its limit it says so, and the caller refreshes everything
-            let capped = diff(&s, &now, 1).await.unwrap();
-            assert!(capped.capped);
-            assert_eq!(index(&s, d.path(), &now).await.files_changed, 2);
+                eitri::replace_file_async(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n")
+                    .await
+                    .unwrap();
+                eitri::fs::remove_file_async(d.path().join("a.el"))
+                    .await
+                    .unwrap();
+                let now = listed(d.path(), &Config::default()).await;
+                let changes = diff(&s, &now, 1000).await.unwrap();
+                assert_eq!(changes.changed, ["b.el"]);
+                assert_eq!(changes.gone, ["a.el"]);
+                // the diff is bounded: past its limit it says so, and the caller refreshes everything
+                let capped = diff(&s, &now, 1).await.unwrap();
+                assert!(capped.capped);
+                assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 2);
+            })
         })
+        .unwrap();
     }
 }

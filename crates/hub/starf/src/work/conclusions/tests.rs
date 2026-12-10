@@ -60,7 +60,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = StampEv;
-    fn step(&mut self, ev: StampEv) -> Vec<StampEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: StampEv) -> Vec<StampEv> {
         let out = self.core.step(ev);
         self.stamps.extend(out);
         Vec::new()

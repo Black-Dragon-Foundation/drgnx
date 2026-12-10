@@ -60,8 +60,8 @@ impl HistoryReport {
 }
 
 /// The set at PATH.
-pub fn read_history(path: &Path) -> io::Result<Vec<HistoryQuestion>> {
-    let f = std::io::BufReader::new(eitri::fs::open(path)?);
+pub fn read_history(b: &saman::Blocking, path: &Path) -> io::Result<Vec<HistoryQuestion>> {
+    let f = std::io::BufReader::new(eitri::fs::open(b, path)?);
     f.lines()
         .filter(|l| l.as_ref().map_or(true, |l| !l.trim().is_empty()))
         .map(|l| serde_json::from_str(&l?).map_err(io::Error::other))

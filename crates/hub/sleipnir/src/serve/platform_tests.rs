@@ -153,7 +153,7 @@ fn start_on<W: Write>(
 ) -> villa::Result<(Serve<W>, Shared<Calls>)> {
     let calls = Shared::<Calls>::default();
     let runtime = d.join("run");
-    eitri::fs::create_dir_all(&runtime).unwrap();
+    eitri::fs::create_dir_all(b, &runtime).unwrap();
     let fake = Fake {
         calls: calls.clone(),
         up,
@@ -252,7 +252,7 @@ fn a_pong_is_queued_while_the_pipe_is_full() {
         let ping = |at| Frame::Ping { at, ms: at * 1000 };
         // the writer takes the first pong and waits on the link
         assert!(s.handle(b, ping(1)) == Next::Go);
-        saman::recv(&entered).unwrap();
+        saman::recv(b, &entered).unwrap();
         // two more fill the queue: the loop answers them and goes on
         assert!(s.handle(b, ping(2)) == Next::Go, "a pong is queued");
         assert!(s.handle(b, ping(3)) == Next::Go, "a pong is queued");
@@ -263,7 +263,7 @@ fn a_pong_is_queued_while_the_pipe_is_full() {
         );
         drop(open);
         drop(s);
-        saman::join(writer).unwrap();
+        saman::join(b, writer).unwrap();
         let bytes = std::mem::take(&mut *saman::lock(&written));
         let mut r = FrameReader::new(&bytes[..]);
         let mut pongs = vec![];
@@ -283,7 +283,7 @@ fn a_pong_is_queued_while_the_pipe_is_full() {
 fn a_runner_root_inside_a_git_tree_is_refused() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        eitri::fs::create_dir_all(d.path().join(".git")).unwrap();
+        eitri::fs::create_dir_all(b, d.path().join(".git")).unwrap();
         let up = Up::default();
         let Err(e) = try_serve_up(
             b,
@@ -751,8 +751,11 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
         );
         drop(s);
         // the fake's job-exec wrote its result at launch; a running attempt has none yet
-        eitri::fs::remove_file(attempts::dir(&d.path().join("root"), "j1", 1).join(RESULT))
-            .unwrap();
+        eitri::fs::remove_file(
+            b,
+            attempts::dir(&d.path().join("root"), "j1", 1).join(RESULT),
+        )
+        .unwrap();
         // a new `serve` (the link came back): the attempt is only in its folder, its unit up
         let (mut s2, out2, calls2, _) = serve_up(
             b,
@@ -871,14 +874,14 @@ fn the_cleanup_pass_runs_off_the_protocol_loop() {
         s.cleanup(b);
         s.cleanup(b);
         let threads = saman::lock(&calls).cleanup_threads.clone();
-        assert!(matches!(saman::recv(&rx).unwrap(), Event::Cleaned));
+        assert!(matches!(saman::recv(b, &rx).unwrap(), Event::Cleaned));
         assert_eq!(
             *saman::lock(&threads),
             vec!["serve-cleanup".to_string()],
             "one pass, on its own thread"
         );
         s.cleaned(b);
-        assert!(matches!(saman::recv(&rx).unwrap(), Event::Cleaned));
+        assert!(matches!(saman::recv(b, &rx).unwrap(), Event::Cleaned));
         s.cleaned(b);
         assert_eq!(
             saman::lock(&threads).len(),
@@ -989,9 +992,11 @@ fn a_skipped_plan_passes_without_running() {
             },
         );
         assert!(saman::lock(&calls).launched.is_empty());
-        let result =
-            crate::linux::result::ResultJson::read(&attempts::dir(&d.path().join("root"), "j1", 1))
-                .unwrap();
+        let result = crate::linux::result::ResultJson::read(
+            b,
+            &attempts::dir(&d.path().join("root"), "j1", 1),
+        )
+        .unwrap();
         assert_eq!(result.verdict, Verdict::Pass);
     })
     .unwrap();
@@ -1387,7 +1392,7 @@ fn serve_start_resumes_what_was_paused() {
         );
         // still running: no result yet, its unit up; the ladder had paused it, then this serve was killed
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        eitri::fs::remove_file(dir.join(crate::linux::result::RESULT)).unwrap();
+        eitri::fs::remove_file(b, dir.join(crate::linux::result::RESULT)).unwrap();
         crate::linux::jobexec::disturbed(b, &dir, "paused").unwrap();
         s.paused = vec!["j9".into()];
         drop(s);
@@ -1417,7 +1422,7 @@ fn serve_start_resumes_what_was_paused() {
 /// Item REL of KIND, last used at LAST_USED (epoch seconds), made under the runner folder of D and registered.
 fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64) {
     let root = d.join("root");
-    eitri::fs::create_dir_all(root.join(rel)).unwrap();
+    eitri::fs::create_dir_all(b, root.join(rel)).unwrap();
     eitri::replace_file(b, std::path::Path::new(&root.join(rel).join("f")), b"bytes").unwrap();
     let item = DiskItem {
         id: rel.into(),
@@ -1599,7 +1604,7 @@ fn image_artifact(b: &saman::Blocking, d: &Path) -> (String, String) {
     let image_id = format!("36ed{}", "1".repeat(60));
     let mut reg = Register::open(b, &root).unwrap();
     let part = Store::at(&root)
-        .begin("p", Variant::Gate, "image", &k)
+        .begin(b, "p", Variant::Gate, "image", &k)
         .unwrap()
         .part()
         .unwrap();
@@ -2010,7 +2015,7 @@ fn btrfs_unallocated_is_read_from_sysfs() {
         );
         let t = tempfile::tempdir().unwrap();
         let fsd = t.path().join("0f1e-uuid");
-        eitri::fs::create_dir_all(fsd.join("devices/dm-0")).unwrap();
+        eitri::fs::create_dir_all(b, fsd.join("devices/dm-0")).unwrap();
         eitri::replace_file(
             b,
             std::path::Path::new(&fsd.join("devices/dm-0/size")),
@@ -2018,7 +2023,7 @@ fn btrfs_unallocated_is_read_from_sysfs() {
         )
         .unwrap();
         for (class, n) in [("data", 500_000), ("metadata", 20_000), ("system", 4000)] {
-            eitri::fs::create_dir_all(fsd.join("allocation").join(class)).unwrap();
+            eitri::fs::create_dir_all(b, fsd.join("allocation").join(class)).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&fsd.join("allocation").join(class).join("disk_total")),
@@ -2088,7 +2093,7 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
             trim: forseti::TrimDecl::default(),
         }];
         let decl = spec.derived.outputs[0].clone();
-        let mut pool = Pool::open(&root, 1, 80 * GB).unwrap();
+        let mut pool = Pool::open(b, &root, 1, 80 * GB).unwrap();
         let held = pool
             .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "other", &[])
             .unwrap();
@@ -2137,7 +2142,7 @@ fn a_guard_pass_removes_a_legacy_slot_target() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, _, _, _) = serve(b, d.path());
         let root = d.path().join("root");
-        eitri::fs::create_dir_all(root.join("slots-target/abc-0")).unwrap();
+        eitri::fs::create_dir_all(b, root.join("slots-target/abc-0")).unwrap();
         eitri::replace_file(
             b,
             std::path::Path::new(&root.join("slots-target/abc-0/f")),

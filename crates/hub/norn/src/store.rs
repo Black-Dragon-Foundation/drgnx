@@ -86,8 +86,10 @@ impl From<WriteError> for CoordError {
     }
 }
 
-fn file_id(path: &Path) -> Option<(u64, u64)> {
-    eitri::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+fn file_id(b: &saman::Blocking, path: &Path) -> Option<(u64, u64)> {
+    eitri::fs::metadata(b, path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
 }
 
 /// The read connection.
@@ -100,7 +102,7 @@ struct Open {
 }
 
 fn open(b: &saman::Blocking, path: &Path) -> Open {
-    let id = file_id(path);
+    let id = file_id(b, path);
     let ro = StoreSpec {
         path: path.to_path_buf(),
         mode: Mode::ReadOnly,
@@ -145,6 +147,7 @@ impl CoordDb {
         let mut guard = urdr::graph::guard::Guard::default();
         crate::grants::register(&mut guard);
         let (writer, handle) = Writer::spawn(
+            b,
             &path,
             WriterOpts {
                 guard: Arc::new(guard),
@@ -181,12 +184,12 @@ impl CoordDb {
     /// changed (dev, inode).  Blocking for the length of an open: call it from a blocking context (the graph writer's
     /// own tick first).
     pub fn tick(&self, b: &saman::Blocking) {
-        self.tick_with(|path| open(b, path));
+        self.tick_with(b, |path| open(b, path));
     }
 
     /// [`tick`](Self::tick) with OPEN as the open of the read connection (a test holds it).
-    fn tick_with(&self, open: impl FnOnce(&Path) -> Open) {
-        let now = file_id(&self.path);
+    fn tick_with(&self, b: &saman::Blocking, open: impl FnOnce(&Path) -> Open) {
+        let now = file_id(b, &self.path);
         {
             let st = saman::lock(&self.state);
             if st.id.is_some() && st.id == now {

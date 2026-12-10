@@ -12,7 +12,6 @@
 //! Refs land under `refs/origin/` (the origin's branches and tags) and `refs/hub/` (what the hub sent).
 
 use std::ffi::OsStr;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::cred::{self, OriginCred};
@@ -134,8 +133,8 @@ impl Mirror {
             git_dir: root.join("git").join(repo_id),
             helper: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sleipnir")),
         };
-        if eitri::fs::symlink_metadata(m.git_dir.join("HEAD")).is_err() {
-            eitri::fs::create_dir_all(&m.git_dir)?;
+        if eitri::fs::symlink_metadata(b, m.git_dir.join("HEAD")).is_err() {
+            eitri::fs::create_dir_all(b, &m.git_dir)?;
             run(
                 b,
                 "make the mirror",
@@ -282,8 +281,8 @@ pub fn git_receive(b: &saman::Blocking, root: &Path, repo: &str) -> Result<draug
         .and_then(OsStr::to_str)
         .ok_or_else(|| refused(repo.as_bytes(), "not a mirror"))?;
     if trimmed.contains('/') {
-        let mirrors = eitri::fs::canonicalize(root.join("git")).ok();
-        let parent = p.parent().and_then(|d| eitri::fs::canonicalize(d).ok());
+        let mirrors = eitri::fs::canonicalize(b, root.join("git")).ok();
+        let parent = p.parent().and_then(|d| eitri::fs::canonicalize(b, d).ok());
         if mirrors.is_none() || parent != mirrors {
             return Err(refused(
                 repo.as_bytes(),

@@ -593,7 +593,7 @@ struct Run<K> {
 
 impl<K: Kinds> Core for Run<K> {
     type Event = Step<K>;
-    fn step(&mut self, ev: Step<K>) -> Vec<Step<K>> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Step<K>) -> Vec<Step<K>> {
         self.w.apply(&ev.0);
         Vec::new()
     }

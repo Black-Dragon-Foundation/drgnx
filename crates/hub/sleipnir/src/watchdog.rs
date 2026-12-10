@@ -24,7 +24,6 @@
 //! `--metadata-url URL` (`ratatoskr-mock cloud`'s `/__metadata/<instance>`).
 
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -216,7 +215,12 @@ fn whole(raw: &[u8]) -> bool {
 }
 
 /// One plain-HTTP request to the metadata server (it is on the machine's own link: no TLS, a 2 s limit).
-fn http(method: &str, url: &str, headers: &[(&str, &str)]) -> io::Result<(u16, String)> {
+fn http(
+    b: &saman::Blocking,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> io::Result<(u16, String)> {
     use std::net::ToSocketAddrs;
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{what}: {url}"));
     let rest = url
@@ -233,7 +237,7 @@ fn http(method: &str, url: &str, headers: &[(&str, &str)]) -> io::Result<(u16, S
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| bad("no address"))?;
-    let mut s = eitri::socket::connect_tcp_timeout(&sock, to)?;
+    let mut s = eitri::socket::connect_tcp_timeout(b, &sock, to)?;
     s.set_read_timeout(Some(to))?;
     s.set_write_timeout(Some(to))?;
     let mut req = format!(
@@ -366,9 +370,9 @@ fn put(b: &saman::Blocking, dir: &Path, name: &str, text: &str) -> io::Result<()
 }
 
 /// The attempts under ROOT the hub hasn't collected: running, or a result waiting for the hub.
-pub fn jobs(root: &Path) -> usize {
+pub fn jobs(b: &saman::Blocking, root: &Path) -> usize {
     use crate::serve::attempts::{COLLECTED, META, jobs};
-    eitri::fs::read_dir(jobs(root)).map_or(0, |rd| {
+    eitri::fs::read_dir(b, jobs(root)).map_or(0, |rd| {
         rd.flatten()
             .filter(|e| {
                 let d = e.path();
@@ -379,11 +383,12 @@ pub fn jobs(root: &Path) -> usize {
 }
 
 /// The provider's notice now: when the machine goes.
-fn notice(args: &Args, now: u64) -> Option<u64> {
+fn notice(b: &saman::Blocking, args: &Args, now: u64) -> Option<u64> {
     let base = &args.metadata;
     match args.provider {
         Provider::Aws => {
             let (status, token) = http(
+                b,
                 "PUT",
                 &format!("{base}/latest/api/token"),
                 &[("X-aws-ec2-metadata-token-ttl-seconds", "300")],
@@ -393,6 +398,7 @@ fn notice(args: &Args, now: u64) -> Option<u64> {
                 return None;
             }
             let (status, body) = http(
+                b,
                 "GET",
                 &format!("{base}/latest/meta-data/spot/instance-action"),
                 &[("X-aws-ec2-metadata-token", token.trim())],
@@ -402,6 +408,7 @@ fn notice(args: &Args, now: u64) -> Option<u64> {
         }
         Provider::Gcp => {
             let (status, body) = http(
+                b,
                 "GET",
                 &format!("{base}/computeMetadata/v1/instance/preempted"),
                 &[("Metadata-Flavor", "Google")],
@@ -443,7 +450,7 @@ fn booted(b: &saman::Blocking, args: &Args, now: u64) -> u64 {
 
 /// Runs the watchdog with ARGS until it is stopped (it never exits on its own once it has started).
 pub fn run(b: &saman::Blocking, args: Args) -> i32 {
-    if let Err(e) = eitri::fs::create_dir_all(&args.dir) {
+    if let Err(e) = eitri::fs::create_dir_all(b, &args.dir) {
         annall::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
         return 1;
     }
@@ -459,7 +466,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
     );
     loop {
         now = clock(b, &args, now);
-        if !noticed && let Some(at) = notice(&args, now) {
+        if !noticed && let Some(at) = notice(b, &args, now) {
             match put(b, &args.dir, PREEMPTING, &at.to_string()) {
                 Ok(()) => {
                     noticed = true;
@@ -472,7 +479,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
         }
         let hb =
             read_small(b, &args.root.join(HEARTBEAT)).and_then(|s| serde_json::from_str(&s).ok());
-        match w.step(now, jobs(&args.root), hb) {
+        match w.step(now, jobs(b, &args.root), hb) {
             Some(Act::Poweroff(why)) if !off => {
                 if let Err(e) = put(b, &args.dir, POWEROFF, why.as_str()) {
                     annall::eline!("sleipnir watchdog: writing the power-off mark: {e}");
@@ -500,7 +507,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
             }
             None if idle.is_some() => {
                 // a mark already gone is as good as removed
-                if let Err(e) = eitri::fs::remove_file(args.dir.join(IDLE))
+                if let Err(e) = eitri::fs::remove_file(b, args.dir.join(IDLE))
                     && e.kind() != io::ErrorKind::NotFound
                 {
                     annall::eline!("sleipnir watchdog: removing the idle mark: {e}");

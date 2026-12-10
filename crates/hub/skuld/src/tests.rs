@@ -28,7 +28,7 @@ struct Rec<E>(Vec<E>);
 
 impl<E: Events> Core for Rec<E> {
     type Event = E;
-    fn step(&mut self, ev: E) -> Vec<E> {
+    fn step(&mut self, _b: &saman::Blocking, ev: E) -> Vec<E> {
         self.0.push(ev);
         Vec::new()
     }
@@ -328,7 +328,7 @@ struct Raises(Vec<Life>);
 
 impl Core for Raises {
     type Event = Life;
-    fn step(&mut self, ev: Life) -> Vec<Life> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Life) -> Vec<Life> {
         let out = if ev == Life::Close {
             vec![Life::Closed]
         } else {
@@ -359,7 +359,7 @@ struct Nested(Vec<Tree>);
 
 impl Core for Nested {
     type Event = Tree;
-    fn step(&mut self, ev: Tree) -> Vec<Tree> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Tree) -> Vec<Tree> {
         let out = match ev {
             Tree::Root => vec![Tree::Left, Tree::Right],
             Tree::Left => vec![Tree::LeftChild],
@@ -436,78 +436,81 @@ struct Forever;
 
 impl Core for Forever {
     type Event = Two;
-    fn step(&mut self, ev: Two) -> Vec<Two> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Two) -> Vec<Two> {
         vec![ev]
     }
 }
 
 #[test]
 fn vacuous_runs_fail() {
-    // Contradictory edges.
-    let mut p = two(2, 2);
-    p.before((0, 1), (1, 0)).before((1, 0), (0, 1));
-    let msg = panic_text(|| {
-        every_order(&p, Bound::default(), rec::<Two>, |_, _| Ok(()));
-    });
-    assert!(msg.contains("the edges form a cycle"), "{msg}");
-    assert!(
-        count(&p, u64::MAX)
-            .expect_err("a cycle")
-            .message()
-            .contains("the edges form a cycle")
-    );
-    // An edge against its own source's order is a cycle too.
-    let mut p = two(3, 0);
-    p.before((0, 2), (0, 0));
-    assert!(
-        count(&p, u64::MAX)
-            .expect_err("a cycle")
-            .message()
-            .contains("the edges form a cycle")
-    );
-
-    // No events at all, or no seeds.
-    let msg = panic_text(|| {
-        every_order(
-            &Partial::<Two>::new(),
-            Bound::default(),
-            rec::<Two>,
-            |_, _| Ok(()),
+    saman::entry(|b| {
+        // Contradictory edges.
+        let mut p = two(2, 2);
+        p.before((0, 1), (1, 0)).before((1, 0), (0, 1));
+        let msg = panic_text(|| {
+            every_order(&p, Bound::default(), rec::<Two>, |_, _| Ok(()));
+        });
+        assert!(msg.contains("the edges form a cycle"), "{msg}");
+        assert!(
+            count(&p, u64::MAX)
+                .expect_err("a cycle")
+                .message()
+                .contains("the edges form a cycle")
         );
-    });
-    assert!(msg.contains("no order to run"), "{msg}");
-    let msg = panic_text(|| {
-        every_order(&two(0, 0), Bound::default(), rec::<Two>, |_, _| Ok(()));
-    });
-    assert!(msg.contains("no order to run"), "{msg}");
-    let msg = panic_text(|| {
-        random_orders(&two(2, 2), 5..5, rec::<Two>, |_, _| Ok(()));
-    });
-    assert!(msg.contains("no order to run"), "{msg}");
+        // An edge against its own source's order is a cycle too.
+        let mut p = two(3, 0);
+        p.before((0, 2), (0, 0));
+        assert!(
+            count(&p, u64::MAX)
+                .expect_err("a cycle")
+                .message()
+                .contains("the edges form a cycle")
+        );
 
-    // A declared kind no order produced, exhaustive or random.
-    let mut p = Partial::new();
-    p.source("socket", vec![Conn::Data, Conn::Data]);
-    let msg = panic_text(|| {
-        every_order(&p, Bound::default(), rec::<Conn>, |_, _| Ok(()));
-    });
-    assert!(msg.contains("Eof") && !msg.contains("Data"), "{msg}");
-    let msg = panic_text(|| {
-        random_orders(&p, 0..3, rec::<Conn>, |_, _| Ok(()));
-    });
-    assert!(msg.contains("Eof"), "{msg}");
+        // No events at all, or no seeds.
+        let msg = panic_text(|| {
+            every_order(
+                &Partial::<Two>::new(),
+                Bound::default(),
+                rec::<Two>,
+                |_, _| Ok(()),
+            );
+        });
+        assert!(msg.contains("no order to run"), "{msg}");
+        let msg = panic_text(|| {
+            every_order(&two(0, 0), Bound::default(), rec::<Two>, |_, _| Ok(()));
+        });
+        assert!(msg.contains("no order to run"), "{msg}");
+        let msg = panic_text(|| {
+            random_orders(b, &two(2, 2), 5..5, rec::<Two>, |_, _| Ok(()));
+        });
+        assert!(msg.contains("no order to run"), "{msg}");
 
-    // Re-entry that never ends.
-    let msg = panic_text(|| {
-        every_order(&two(1, 1), Bound::default(), || Forever, |_, _| Ok(()));
-    });
-    assert!(msg.contains("re-entry deeper than 64"), "{msg}");
+        // A declared kind no order produced, exhaustive or random.
+        let mut p = Partial::new();
+        p.source("socket", vec![Conn::Data, Conn::Data]);
+        let msg = panic_text(|| {
+            every_order(&p, Bound::default(), rec::<Conn>, |_, _| Ok(()));
+        });
+        assert!(msg.contains("Eof") && !msg.contains("Data"), "{msg}");
+        let msg = panic_text(|| {
+            random_orders(b, &p, 0..3, rec::<Conn>, |_, _| Ok(()));
+        });
+        assert!(msg.contains("Eof"), "{msg}");
 
-    // An edge that names a missing event.
-    let msg = panic_text(|| {
-        two(2, 2).before((0, 2), (1, 0));
-    });
-    assert!(msg.contains("source 0 (a) has 2 events"), "{msg}");
+        // Re-entry that never ends.
+        let msg = panic_text(|| {
+            every_order(&two(1, 1), Bound::default(), || Forever, |_, _| Ok(()));
+        });
+        assert!(msg.contains("re-entry deeper than 64"), "{msg}");
+
+        // An edge that names a missing event.
+        let msg = panic_text(|| {
+            two(2, 2).before((0, 2), (1, 0));
+        });
+        assert!(msg.contains("source 0 (a) has 2 events"), "{msg}");
+    })
+    .unwrap();
 }
 
 /// A hand-written `Events` whose `kind` names a variant `KINDS` does not declare.
@@ -529,16 +532,19 @@ impl Events for Lax {
 
 #[test]
 fn a_fed_kind_must_be_declared() {
-    let mut p = Partial::new();
-    p.source("a", vec![Lax::Declared, Lax::Stray]);
-    let msg = panic_text(|| {
-        every_order(&p, Bound::default(), rec::<Lax>, |_, _| Ok(()));
-    });
-    assert!(msg.contains("\"Stray\" is not declared"), "{msg}");
-    let msg = panic_text(|| {
-        random_orders(&p, 0..3, rec::<Lax>, |_, _| Ok(()));
-    });
-    assert!(msg.contains("\"Stray\" is not declared"), "{msg}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("a", vec![Lax::Declared, Lax::Stray]);
+        let msg = panic_text(|| {
+            every_order(&p, Bound::default(), rec::<Lax>, |_, _| Ok(()));
+        });
+        assert!(msg.contains("\"Stray\" is not declared"), "{msg}");
+        let msg = panic_text(|| {
+            random_orders(b, &p, 0..3, rec::<Lax>, |_, _| Ok(()));
+        });
+        assert!(msg.contains("\"Stray\" is not declared"), "{msg}");
+    })
+    .unwrap();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -550,41 +556,48 @@ crate::events!(Ab { A, B });
 
 #[test]
 fn a_found_order_is_printed_whole() {
-    let mut p = Partial::new();
-    p.source("a", vec![Ab::A]);
-    p.source("b", vec![Ab::B]);
-    let msg = panic_text(|| {
-        every_order(&p, Bound::default(), rec::<Ab>, |_, order| {
-            if order == [Ab::B, Ab::A] {
-                Err("B overtook A".to_string())
-            } else {
-                Ok(())
-            }
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("a", vec![Ab::A]);
+        p.source("b", vec![Ab::B]);
+        let msg = panic_text(|| {
+            every_order(&p, Bound::default(), rec::<Ab>, |_, order| {
+                if order == [Ab::B, Ab::A] {
+                    Err("B overtook A".to_string())
+                } else {
+                    Ok(())
+                }
+            });
         });
-    });
-    assert!(
-        msg.contains("order 2 of 2 (exhaustive): [B, A], fed: [B, A]: B overtook A"),
-        "{msg}"
-    );
+        assert!(
+            msg.contains("order 2 of 2 (exhaustive): [B, A], fed: [B, A]: B overtook A"),
+            "{msg}"
+        );
 
-    let msg = panic_text(|| {
-        random_orders(&p, 0..64, rec::<Ab>, |_, order| {
-            if order == [Ab::B, Ab::A] {
-                Err("B overtook A".to_string())
-            } else {
-                Ok(())
-            }
+        let msg = panic_text(|| {
+            random_orders(b, &p, 0..64, rec::<Ab>, |_, order| {
+                if order == [Ab::B, Ab::A] {
+                    Err("B overtook A".to_string())
+                } else {
+                    Ok(())
+                }
+            });
         });
-    });
-    assert!(
-        msg.contains("(random, seed ") && msg.contains("[B, A], fed: [B, A]: B overtook A"),
-        "{msg}"
-    );
+        assert!(
+            msg.contains("(random, seed ") && msg.contains("[B, A], fed: [B, A]: B overtook A"),
+            "{msg}"
+        );
+    })
+    .unwrap();
 }
 
-fn draw(p: &Partial<Two>, seeds: std::ops::Range<u64>) -> (Vec<Vec<Two>>, crate::Report) {
+fn draw(
+    b: &saman::Blocking,
+    p: &Partial<Two>,
+    seeds: std::ops::Range<u64>,
+) -> (Vec<Vec<Two>>, crate::Report) {
     let mut seen = Vec::new();
-    let r = random_orders(p, seeds, rec::<Two>, |core, order| {
+    let r = random_orders(b, p, seeds, rec::<Two>, |core, order| {
         if core.0 != order {
             return Err(format!("fed {:?}", core.0));
         }
@@ -596,35 +609,41 @@ fn draw(p: &Partial<Two>, seeds: std::ops::Range<u64>) -> (Vec<Vec<Two>>, crate:
 
 #[test]
 fn random_orders_repeat_per_seed() {
-    let mut p = two(8, 8);
-    p.before((1, 2), (0, 5));
-    let (first, r) = draw(&p, 1..20);
-    let (second, _) = draw(&p, 1..20);
-    assert_eq!(r.orders, 19);
-    assert_eq!(r.mode, Mode::Random);
-    assert_eq!(first.len(), 19);
-    assert_eq!(first, second);
-    assert!(
-        first.iter().collect::<BTreeSet<_>>().len() > 1,
-        "seeds differ"
-    );
-    for o in &first {
-        assert!(keeps(&sources_of_two(o), &[((1, 2), (0, 5))]), "{o:?}");
-        let a: Vec<_> = o.iter().filter(|e| matches!(e, Two::A(_))).collect();
-        assert!(a.windows(2).all(|w| w[0] < w[1]), "{o:?}");
-    }
+    saman::entry(|b| {
+        let mut p = two(8, 8);
+        p.before((1, 2), (0, 5));
+        let (first, r) = draw(b, &p, 1..20);
+        let (second, _) = draw(b, &p, 1..20);
+        assert_eq!(r.orders, 19);
+        assert_eq!(r.mode, Mode::Random);
+        assert_eq!(first.len(), 19);
+        assert_eq!(first, second);
+        assert!(
+            first.iter().collect::<BTreeSet<_>>().len() > 1,
+            "seeds differ"
+        );
+        for o in &first {
+            assert!(keeps(&sources_of_two(o), &[((1, 2), (0, 5))]), "{o:?}");
+            let a: Vec<_> = o.iter().filter(|e| matches!(e, Two::A(_))).collect();
+            assert!(a.windows(2).all(|w| w[0] < w[1]), "{o:?}");
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn random_orders_are_uniform() {
-    // A0 A1 A2 and B0: four orders, B at each place.  Choosing a source at random would put B first half the time;
-    // a uniform draw puts it at each place a quarter of the time.  4,000 seeds: 1,000 ± 150 each.
-    let (seen, _) = draw(&two(3, 1), 0..4_000);
-    let mut at = [0; 4];
-    for o in &seen {
-        at[position(o, &Two::B(0))] += 1;
-    }
-    assert!(at.iter().all(|&n| (850..=1_150).contains(&n)), "{at:?}");
+    saman::entry(|b| {
+        // A0 A1 A2 and B0: four orders, B at each place.  Choosing a source at random would put B first half the time;
+        // a uniform draw puts it at each place a quarter of the time.  4,000 seeds: 1,000 ± 150 each.
+        let (seen, _) = draw(b, &two(3, 1), 0..4_000);
+        let mut at = [0; 4];
+        for o in &seen {
+            at[position(o, &Two::B(0))] += 1;
+        }
+        assert!(at.iter().all(|&n| (850..=1_150).contains(&n)), "{at:?}");
+    })
+    .unwrap();
 }
 
 #[test]

@@ -149,7 +149,7 @@ skuld::events!(OpenEv {
 #[cfg(test)]
 impl skuld::Core for Probe {
     type Event = OpenEv;
-    fn step(&mut self, ev: OpenEv) -> Vec<OpenEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: OpenEv) -> Vec<OpenEv> {
         if let OpenEv::Write { file } = &ev {
             let open = self.set.is_open(file);
             self.routes.push((file.clone(), self.set.route(file), open));

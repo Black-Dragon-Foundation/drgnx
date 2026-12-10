@@ -12,7 +12,6 @@ use crate::linux::podman::{
 use crate::linux::probe::Probe;
 use crate::linux::{run, slices};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -152,7 +151,7 @@ fn link_hint(b: &saman::Blocking) -> Option<u64> {
         (w.get(1) == Some(&"00000000")).then(|| w[0].to_string())
     })?;
     // `/sys/class/net/<if>` is a link into the device tree: the read goes to where it points
-    let file = eitri::fs::canonicalize(format!("/sys/class/net/{iface}/speed")).ok()?;
+    let file = eitri::fs::canonicalize(b, format!("/sys/class/net/{iface}/speed")).ok()?;
     let speed: i64 = eitri::read_string(b, std::path::Path::new(&file), eitri::SMALL_FILE)
         .ok()?
         .trim()
@@ -166,7 +165,7 @@ pub fn run(b: &saman::Blocking, root: &Path, image: &str) -> villa::Result<(Benc
     let dir = root.join("bench");
     let (src, target) = (dir.join("src"), dir.join("target"));
     for d in [&src, &target] {
-        eitri::fs::create_dir_all(d)
+        eitri::fs::create_dir_all(b, d)
             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())).with_source(e))?;
     }
     slices::ensure_tree(b, crate::serve::SLICE_ROOT, forseti::Profile::Dedicated)?;

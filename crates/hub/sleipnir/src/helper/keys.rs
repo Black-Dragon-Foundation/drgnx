@@ -231,9 +231,9 @@ impl KeyStore {
 pub fn bind(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<UnixListener> {
     let tmp = dir.join(format!(".{name}.tmp"));
     // a socket left by an earlier helper of this attempt; none is the usual case
-    drop(eitri::fs::remove_file(&tmp));
-    let l = eitri::socket::listen_unix(&tmp)?;
-    eitri::fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    drop(eitri::fs::remove_file(b, &tmp));
+    let l = eitri::socket::listen_unix(b, &tmp)?;
+    eitri::fs::set_permissions(b, &tmp, fs::Permissions::from_mode(0o600))?;
     eitri::rename_socket(
         b,
         std::path::Path::new(&tmp),
@@ -375,14 +375,14 @@ pub fn answer(
 }
 
 /// `serve`'s side: hands NAME's VALUE to the helper listening on SOCK.
-pub fn hand(sock: &Path, name: &str, value: &[u8]) -> io::Result<()> {
+pub fn hand(b: &saman::Blocking, sock: &Path, name: &str, value: &[u8]) -> io::Result<()> {
     if !plain_name(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a key name",
         ));
     }
-    let mut s = eitri::socket::connect_unix(sock)?;
+    let mut s = eitri::socket::connect_unix(b, sock)?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     s.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut msg = format!("key {name} {}\n", value.len()).into_bytes();

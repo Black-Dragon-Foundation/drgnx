@@ -93,7 +93,12 @@ fn names(t: &greidi::Tree, node: NodeId, depth: usize, out: &mut Vec<String>) {
 }
 
 /// What instance I of DOCS projects after a frame: its block tree, its layout's sizes, and its accessible tree.
-fn project(docs: &mut Documents, e: &mut Engine, i: InstanceId) -> (Vec<String>, Vec<String>) {
+fn project(
+    b2: &saman::Blocking,
+    docs: &mut Documents,
+    e: &mut Engine,
+    i: InstanceId,
+) -> (Vec<String>, Vec<String>) {
     let fonts = stafr::Fonts::open(&stafr::FontSettings::default()).expect("the fonts");
     let mut cache = stafr::LineCache::new(4096);
     let mut atlases = glitnir::atlas::Atlases::default();
@@ -102,6 +107,7 @@ fn project(docs: &mut Documents, e: &mut Engine, i: InstanceId) -> (Vec<String>,
         .find(|t| t.name() == "dark")
         .expect("the theme");
     docs.frame(
+        b2,
         WindowFrame {
             engine: e,
             window: 1,
@@ -164,7 +170,7 @@ fn both(b: &saman::Blocking, name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<
         let i = docs
             .open(&mut e, name, a, place())
             .expect("open the Rust sample");
-        project(&mut docs, &mut e, i)
+        project(b, &mut docs, &mut e, i)
     };
     let luau = {
         let (sb, mut e) = engine();
@@ -179,7 +185,7 @@ fn both(b: &saman::Blocking, name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<
         let i = docs
             .open(&mut e, name, a, place())
             .expect("open the Luau sample");
-        project(&mut docs, &mut e, i)
+        project(b, &mut docs, &mut e, i)
     };
     [rust, luau]
 }

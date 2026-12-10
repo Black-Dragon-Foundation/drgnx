@@ -197,7 +197,7 @@ pub trait Platform: Send + Sync {
     /// longer than its bound: not known, so no refusal), and the features it gives jobs.
     fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>);
     /// The reservations between schedulers on this machine.
-    fn reservations(&self) -> Reservations;
+    fn reservations(&self, b: &saman::Blocking) -> Reservations;
     /// The start time of process PID, as the reservations compare it.
     fn start_time(&self, b: &saman::Blocking, pid: u32) -> io::Result<u64>;
     /// Job ID's memory in use, MiB, where it can be read.
@@ -247,13 +247,15 @@ pub trait Platform: Send + Sync {
     }
     /// Hands key NAME's VALUE to the job helper of the attempt in DIR. `NotFound` or `ConnectionRefused`: the helper
     /// isn't listening yet (the key waits); any other error ends the key.
-    fn hand_key(&self, dir: &Path, name: &str, value: &[u8]) -> io::Result<()>;
+    fn hand_key(&self, b: &saman::Blocking, dir: &Path, name: &str, value: &[u8])
+    -> io::Result<()>;
     /// The pass that removes what this hub's attempts left under ROOT and on the machine (only OWNER's prefixed,
     /// labelled items), to run on a thread of its own: its `podman ps`, `systemctl` lists and removals may take
     /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them. The pass gets the token of
     /// the thread it runs on.
     fn cleanup_pass(
         &self,
+        b: &saman::Blocking,
         root: &Path,
         owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send>;
@@ -347,6 +349,7 @@ pub trait Platform: Send + Sync {
     /// none on a platform that has no such files (no series there, and no error).
     fn telemetry_source(
         &self,
+        _b: &saman::Blocking,
     ) -> Option<(
         crate::serve::telemetry::Roots,
         Option<Box<dyn crate::serve::telemetry::GpuReader>>,

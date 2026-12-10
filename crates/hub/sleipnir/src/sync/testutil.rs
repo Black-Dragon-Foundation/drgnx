@@ -40,14 +40,14 @@ pub fn path(root: &Path, rel: &[u8]) -> PathBuf {
 
 pub fn write(b: &saman::Blocking, root: &Path, rel: &[u8], bytes: &[u8]) {
     let p = path(root, rel);
-    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&bytes)).unwrap();
 }
 
 /// A repository at `dir/repo` with `files` committed; returns its path and the commit.
 pub fn repo(b: &saman::Blocking, dir: &Path, files: &[(&[u8], &[u8])]) -> (PathBuf, String) {
     let repo = dir.join("repo");
-    eitri::fs::create_dir_all(&repo).unwrap();
+    eitri::fs::create_dir_all(b, &repo).unwrap();
     user_git(b, &repo, &["init", "-q"]);
     for (rel, bytes) in files {
         write(b, &repo, rel, bytes);
@@ -78,22 +78,22 @@ pub struct DirBlobs {
 
 impl DirBlobs {
     pub fn of(b: &saman::Blocking, dir: &Path, repo: &Path, inputs: &Inputs) -> DirBlobs {
-        eitri::fs::create_dir_all(dir).unwrap();
+        eitri::fs::create_dir_all(b, dir).unwrap();
         for e in inputs.manifest.iter().chain(&inputs.extras) {
             if let Entry::File {
                 path: rel, sha256, ..
             } = e
             {
                 let src = path(repo, rel);
-                let meta = eitri::fs::symlink_metadata(&src).unwrap();
+                let meta = eitri::fs::symlink_metadata(b, &src).unwrap();
                 let bytes = if meta.file_type().is_symlink() {
-                    eitri::fs::read_link(&src)
+                    eitri::fs::read_link(b, &src)
                         .unwrap()
                         .as_os_str()
                         .as_bytes()
                         .to_vec()
                 } else {
-                    eitri::fs::read(&src).unwrap()
+                    eitri::fs::read(b, &src).unwrap()
                 };
                 eitri::replace_file(
                     b,
@@ -116,9 +116,9 @@ impl Blobs for DirBlobs {
 }
 
 /// Every name under `root` (raw bytes, relative) with its kind and contents, never following a link.
-pub fn tree(root: &Path) -> BTreeMap<Vec<u8>, String> {
-    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<Vec<u8>, String>) {
-        for e in eitri::fs::read_dir(dir).unwrap() {
+pub fn tree(b2: &saman::Blocking, root: &Path) -> BTreeMap<Vec<u8>, String> {
+    fn walk(b: &saman::Blocking, root: &Path, dir: &Path, out: &mut BTreeMap<Vec<u8>, String>) {
+        for e in eitri::fs::read_dir(b, dir).unwrap() {
             let e = e.unwrap();
             let p = e.path();
             let rel = p
@@ -131,30 +131,30 @@ pub fn tree(root: &Path) -> BTreeMap<Vec<u8>, String> {
             if ft.is_symlink() {
                 out.insert(
                     rel,
-                    format!("link {}", eitri::fs::read_link(&p).unwrap().display()),
+                    format!("link {}", eitri::fs::read_link(b, &p).unwrap().display()),
                 );
             } else if ft.is_dir() {
                 out.insert(rel, "dir".into());
-                walk(root, &p, out);
+                walk(b, root, &p, out);
             } else {
                 out.insert(
                     rel,
                     format!(
                         "file {}",
-                        String::from_utf8_lossy(&eitri::fs::read(&p).unwrap())
+                        String::from_utf8_lossy(&eitri::fs::read(b, &p).unwrap())
                     ),
                 );
             }
         }
     }
     let mut out = BTreeMap::new();
-    walk(root, root, &mut out);
+    walk(b2, root, root, &mut out);
     out
 }
 
 /// A script at `at` that appends `name` to `marker` when anything runs it.
 pub fn marker_script(b: &saman::Blocking, at: &Path, marker: &Path, name: &str) {
-    eitri::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, at.parent().unwrap()).unwrap();
     hlaup::write(
         b,
         at,

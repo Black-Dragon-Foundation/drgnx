@@ -272,7 +272,7 @@ mod tests {
     impl Core for Shell {
         type Event = Ev;
 
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
+        fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             match ev {
                 Ev::Send(t) => self.feed(TurnEvent::Send {
                     item: Queued {
@@ -556,7 +556,7 @@ mod tests {
     impl Core for Hist {
         type Event = Bv;
 
-        fn step(&mut self, ev: Bv) -> Vec<Bv> {
+        fn step(&mut self, _b2: &saman::Blocking, ev: Bv) -> Vec<Bv> {
             let held_before = self.s.held_sent;
             let ev = match ev {
                 Bv::Send(t) => Ev::Send(t),

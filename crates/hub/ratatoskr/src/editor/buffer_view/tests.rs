@@ -57,7 +57,7 @@ impl Harness {
 
 impl skuld::Core for Harness {
     type Event = ViewEv;
-    fn step(&mut self, ev: ViewEv) -> Vec<ViewEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: ViewEv) -> Vec<ViewEv> {
         match &ev {
             ViewEv::Watch { conn, view, .. } => {
                 self.open.insert((*conn, view.clone()));

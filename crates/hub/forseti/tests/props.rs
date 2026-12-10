@@ -374,7 +374,7 @@ skuld::events!(Ev { Admit, Finish });
 
 impl skuld::Core for Two {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let mem = |name: &str| match name {
             "a" | "b" => (
                 Range {

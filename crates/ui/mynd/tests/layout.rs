@@ -27,177 +27,189 @@ fn slot() -> Rc<Cell<Option<BlockId>>> {
 
 #[test]
 fn drop_order_by_pixels() {
-    // the status-bar sample: a fixed 200 lp segment and three of 350 lp, dropped 1, 2, 3 when the bar is too narrow
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let ids = Rc::new(Cell::new([None::<BlockId>; 4]));
-    let mut docs = Documents::new();
-    let out = ids.clone();
-    docs.register("bar", move |ui, _| {
-        let mut got = [None; 4];
-        ui.row(|ui| {
-            got[0] = Some(ui.label("main").width(Lp(200.0)).id());
-            for (k, rank) in [(1, 1), (2, 2), (3, 3)] {
-                got[k] = Some(ui.label("seg").width(Lp(350.0)).drop_order(rank).id());
-            }
+    saman::entry(|b2| {
+        // the status-bar sample: a fixed 200 lp segment and three of 350 lp, dropped 1, 2, 3 when the bar is too narrow
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 4]));
+        let mut docs = Documents::new();
+        let out = ids.clone();
+        docs.register("bar", move |ui, _| {
+            let mut got = [None; 4];
+            ui.row(|ui| {
+                got[0] = Some(ui.label("main").width(Lp(200.0)).id());
+                for (k, rank) in [(1, 1), (2, 2), (3, 3)] {
+                    got[k] = Some(ui.label("seg").width(Lp(350.0)).drop_order(rank).id());
+                }
+            });
+            out.set(got);
+            Ok(())
         });
-        out.set(got);
-        Ok(())
-    });
-    for (width, hidden) in [(1300.0, 0), (1200.0, 1), (800.0, 2), (500.0, 3)] {
-        let i = docs
-            .open(&mut e, "bar", Args::new(), at(width, 24.0))
-            .expect("open");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-        let got = ids.get();
-        let shown: Vec<bool> = got
-            .iter()
-            .map(|b| b.and_then(|b| docs.placed(b)).is_some())
-            .collect();
-        let expect: Vec<bool> = (0..4).map(|k| k == 0 || k > hidden).collect();
-        assert_eq!(shown, expect, "at {width} lp");
-        docs.close(&mut e, i);
-    }
+        for (width, hidden) in [(1300.0, 0), (1200.0, 1), (800.0, 2), (500.0, 3)] {
+            let i = docs
+                .open(&mut e, "bar", Args::new(), at(width, 24.0))
+                .expect("open");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let got = ids.get();
+            let shown: Vec<bool> = got
+                .iter()
+                .map(|b| b.and_then(|b| docs.placed(b)).is_some())
+                .collect();
+            let expect: Vec<bool> = (0..4).map(|k| k == 0 || k > hidden).collect();
+            assert_eq!(shown, expect, "at {width} lp");
+            docs.close(&mut e, i);
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn widths_flow_down_heights_flow_up() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let ids = Rc::new(Cell::new([None::<BlockId>; 2]));
-    let mut docs = Documents::new();
-    let out = ids.clone();
-    docs.register("tracks", move |ui, _| {
-        let row = ui
-            .row(|ui| {
-                ui.label("fixed").width(Lp(100.0));
-                let col = ui
-                    .column(|ui| {
-                        ui.label("a").height(Lp(20.0));
-                        ui.label("b").height(Lp(20.0));
-                    })
-                    .width(Size::Fill(1.0))
-                    .id();
-                out.set([None, Some(col)]);
-            })
-            .width(Lp(300.0))
-            .id();
-        let [_, col] = out.get();
-        out.set([Some(row), col]);
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "tracks", Args::new(), at(800.0, 600.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let [row, col] = ids.get();
-    let (row, col) = (row.expect("row"), col.expect("column"));
-    let c = docs.placed(col).map(|p| p.rect);
-    assert_eq!(c.map(|r| (r.x, r.w)), Some((Lp(100.0), Lp(200.0))));
-    assert_eq!(c.map(|r| r.h), Some(Lp(40.0)), "the column's height");
-    assert_eq!(
-        docs.placed(row).map(|p| p.rect.h),
-        Some(Lp(40.0)),
-        "the row's height"
-    );
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 2]));
+        let mut docs = Documents::new();
+        let out = ids.clone();
+        docs.register("tracks", move |ui, _| {
+            let row = ui
+                .row(|ui| {
+                    ui.label("fixed").width(Lp(100.0));
+                    let col = ui
+                        .column(|ui| {
+                            ui.label("a").height(Lp(20.0));
+                            ui.label("b").height(Lp(20.0));
+                        })
+                        .width(Size::Fill(1.0))
+                        .id();
+                    out.set([None, Some(col)]);
+                })
+                .width(Lp(300.0))
+                .id();
+            let [_, col] = out.get();
+            out.set([Some(row), col]);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "tracks", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let [row, col] = ids.get();
+        let (row, col) = (row.expect("row"), col.expect("column"));
+        let c = docs.placed(col).map(|p| p.rect);
+        assert_eq!(c.map(|r| (r.x, r.w)), Some((Lp(100.0), Lp(200.0))));
+        assert_eq!(c.map(|r| r.h), Some(Lp(40.0)), "the column's height");
+        assert_eq!(
+            docs.placed(row).map(|p| p.rect.h),
+            Some(Lp(40.0)),
+            "the row's height"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_change_inside_a_fixed_pane_lays_out_nothing_outside() {
-    let (_sb, mut e) = engine();
-    let s = slab(&mut e);
-    let n = e.state(s, 0u32);
-    let mut w = win("dark");
-    let ids = Rc::new(Cell::new([None::<BlockId>; 3]));
-    let mut docs = Documents::new();
-    let out = ids.clone();
-    docs.register("panes", move |ui, _| {
-        let mut got = [None; 3];
-        ui.row(|ui| {
-            got[0] = Some(
-                ui.card(mynd::Level::Raised, |ui| {
-                    got[1] = Some(ui.text(move |r| format!("n = {}", n.get(r))).id());
-                })
-                .width(Lp(200.0))
-                .height(Lp(100.0))
-                .id(),
-            );
-            got[2] = Some(
-                ui.card(mynd::Level::Raised, |ui| {
-                    ui.label("still");
-                })
-                .width(Lp(200.0))
-                .height(Lp(100.0))
-                .id(),
-            );
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let s = slab(&mut e);
+        let n = e.state(s, 0u32);
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 3]));
+        let mut docs = Documents::new();
+        let out = ids.clone();
+        docs.register("panes", move |ui, _| {
+            let mut got = [None; 3];
+            ui.row(|ui| {
+                got[0] = Some(
+                    ui.card(mynd::Level::Raised, |ui| {
+                        got[1] = Some(ui.text(move |r| format!("n = {}", n.get(r))).id());
+                    })
+                    .width(Lp(200.0))
+                    .height(Lp(100.0))
+                    .id(),
+                );
+                got[2] = Some(
+                    ui.card(mynd::Level::Raised, |ui| {
+                        ui.label("still");
+                    })
+                    .width(Lp(200.0))
+                    .height(Lp(100.0))
+                    .id(),
+                );
+            });
+            out.set(got);
+            Ok(())
         });
-        out.set(got);
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "panes", Args::new(), at(800.0, 600.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let [_, text, other] = ids.get().map(|b| b.expect("a block"));
-    let (t0, o0) = (docs.layouts_of(text), docs.layouts_of(other));
-    assert!(t0 > 0, "the text was never laid out");
-    e.write(Origin::User, |wr| n.set(wr, 7));
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert!(
-        docs.layouts_of(text) > t0,
-        "the changed text was not laid out"
-    );
-    assert_eq!(
-        docs.layouts_of(other),
-        o0,
-        "a pane outside the change was laid out"
-    );
+        let i = docs
+            .open(&mut e, "panes", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let [_, text, other] = ids.get().map(|b| b.expect("a block"));
+        let (t0, o0) = (docs.layouts_of(text), docs.layouts_of(other));
+        assert!(t0 > 0, "the text was never laid out");
+        e.write(Origin::User, |wr| n.set(wr, 7));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(
+            docs.layouts_of(text) > t0,
+            "the changed text was not laid out"
+        );
+        assert_eq!(
+            docs.layouts_of(other),
+            o0,
+            "a pane outside the change was laid out"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn px_rounds_half_up_and_sums_from_rounded_parts() {
-    // through kvardi: each edge rounds half away from zero, a part's width is the difference of its edges
-    let r = LpRect::new(Lp(0.5), Lp(1.5), Lp(1.0), Lp(1.0)).to_px(&Scale::default());
-    assert_eq!((r.x, r.y, r.w, r.h), (1, 2, 1, 1));
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let ids = Rc::new(Cell::new([None::<BlockId>; 4]));
-    let mut docs = Documents::new();
-    let out = ids.clone();
-    docs.register("parts", move |ui, _| {
-        let mut got = [None; 4];
-        got[0] = Some(
-            ui.row(|ui| {
-                for g in got.iter_mut().skip(1) {
-                    *g = Some(ui.label("x").width(Lp(10.5)).id());
-                }
+    saman::entry(|b2| {
+        // through kvardi: each edge rounds half away from zero, a part's width is the difference of its edges
+        let r = LpRect::new(Lp(0.5), Lp(1.5), Lp(1.0), Lp(1.0)).to_px(&Scale::default());
+        assert_eq!((r.x, r.y, r.w, r.h), (1, 2, 1, 1));
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 4]));
+        let mut docs = Documents::new();
+        let out = ids.clone();
+        docs.register("parts", move |ui, _| {
+            let mut got = [None; 4];
+            got[0] = Some(
+                ui.row(|ui| {
+                    for g in got.iter_mut().skip(1) {
+                        *g = Some(ui.label("x").width(Lp(10.5)).id());
+                    }
+                })
+                .width(Size::Fit)
+                .id(),
+            );
+            out.set(got);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "parts", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.5, &[i]);
+        let s = common::scale(1.5);
+        let px: Vec<glitnir::geom::Rect> = ids
+            .get()
+            .map(|b| {
+                docs.placed(b.expect("a block"))
+                    .expect("placed")
+                    .rect
+                    .to_px(&s)
             })
-            .width(Size::Fit)
-            .id(),
-        );
-        out.set(got);
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "parts", Args::new(), at(400.0, 100.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.5, &[i]);
-    let s = common::scale(1.5);
-    let px: Vec<glitnir::geom::Rect> = ids
-        .get()
-        .map(|b| {
-            docs.placed(b.expect("a block"))
-                .expect("placed")
-                .rect
-                .to_px(&s)
-        })
-        .to_vec();
-    // 10.5 lp at 1.5 is 15.75 px: the edges are 0, 16, 32 (31.5 rounds up), 47
-    assert_eq!(px[1].x, 0);
-    assert_eq!(px[2].x, 16);
-    assert_eq!(px[3].x, 32);
-    assert_eq!(px[1].w + px[2].w + px[3].w, px[0].w);
-    assert_eq!(Px(px[0].w), Lp(31.5).to_px(&s));
+            .to_vec();
+        // 10.5 lp at 1.5 is 15.75 px: the edges are 0, 16, 32 (31.5 rounds up), 47
+        assert_eq!(px[1].x, 0);
+        assert_eq!(px[2].x, 16);
+        assert_eq!(px[3].x, 32);
+        assert_eq!(px[1].w + px[2].w + px[3].w, px[0].w);
+        assert_eq!(Px(px[0].w), Lp(31.5).to_px(&s));
+    })
+    .unwrap();
 }
 
 /// A list of N files in a 400 by 600 pane; the list block's id goes into the slot.
@@ -230,117 +242,126 @@ fn list_doc(docs: &mut Documents, tall: Option<tafl::State<bool>>) -> Rc<Cell<Op
 
 #[test]
 fn inserts_above_the_anchor_keep_it_still() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let (l, objs) = files(&mut e, 1000);
-    let mut docs = Documents::new();
-    let list = list_doc(&mut docs, None);
-    let i = docs
-        .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
-        .expect("open");
-    let b = list.get().expect("the list");
-    let k = objs[500].key();
-    docs.scroll_to(
-        b,
-        Anchor {
-            key: k,
-            offset: Lp(100.0),
-        },
-    );
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let y0 = docs
-        .item_block(b, k)
-        .and_then(|x| docs.placed(x))
-        .map(|p| p.rect.y);
-    assert!(y0.is_some(), "the anchor's row was not placed");
-    e.write(Origin::Model, |wr| {
-        let items = (0..100)
-            .map(|n| {
-                wr.insert(File {
-                    name: Arc::from(format!("new-{n}.rs")),
-                    dir: Arc::from("src"),
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 1000);
+        let mut docs = Documents::new();
+        let list = list_doc(&mut docs, None);
+        let i = docs
+            .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        let b = list.get().expect("the list");
+        let k = objs[500].key();
+        docs.scroll_to(
+            b,
+            Anchor {
+                key: k,
+                offset: Lp(100.0),
+            },
+        );
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let y0 = docs
+            .item_block(b, k)
+            .and_then(|x| docs.placed(x))
+            .map(|p| p.rect.y);
+        assert!(y0.is_some(), "the anchor's row was not placed");
+        e.write(Origin::Model, |wr| {
+            let items = (0..100)
+                .map(|n| {
+                    wr.insert(File {
+                        name: Arc::from(format!("new-{n}.rs")),
+                        dir: Arc::from("src"),
+                    })
+                    .model_ref()
                 })
-                .model_ref()
-            })
-            .collect();
-        l.splice(wr, Splice::Insert { after: None, items });
-    });
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let y1 = docs
-        .item_block(b, k)
-        .and_then(|x| docs.placed(x))
-        .map(|p| p.rect.y);
-    assert_eq!(y1, y0, "100 inserts above moved the anchor's row");
-    assert_eq!(docs.anchor(b).map(|a| a.key), Some(k));
+                .collect();
+            l.splice(wr, Splice::Insert { after: None, items });
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let y1 = docs
+            .item_block(b, k)
+            .and_then(|x| docs.placed(x))
+            .map(|p| p.rect.y);
+        assert_eq!(y1, y0, "100 inserts above moved the anchor's row");
+        assert_eq!(docs.anchor(b).map(|a| a.key), Some(k));
+    })
+    .unwrap();
 }
 
 #[test]
 fn remeasure_keeps_the_anchor_fixed() {
-    let (_sb, mut e) = engine();
-    let s = slab(&mut e);
-    let tall = e.state(s, false);
-    let mut w = win("dark");
-    let (l, objs) = files(&mut e, 1000);
-    let mut docs = Documents::new();
-    let list = list_doc(&mut docs, Some(tall));
-    let i = docs
-        .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
-        .expect("open");
-    let b = list.get().expect("the list");
-    let k = objs[500].key();
-    docs.scroll_to(
-        b,
-        Anchor {
-            key: k,
-            offset: Lp(100.0),
-        },
-    );
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let place = |docs: &Documents, k| {
-        docs.item_block(b, k)
-            .and_then(|x| docs.placed(x))
-            .map(|p| p.rect)
-    };
-    let (a0, above0) = (place(&docs, k), place(&docs, objs[499].key()));
-    assert!(a0.is_some() && above0.is_some(), "the rows were not placed");
-    e.write(Origin::User, |wr| tall.set(wr, true));
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let (a1, above1) = (place(&docs, k), place(&docs, objs[499].key()));
-    assert_eq!(
-        a1.map(|r| r.y),
-        a0.map(|r| r.y),
-        "re-measuring moved the anchor's row"
-    );
-    assert!(
-        above1.map(|r| r.h) > above0.map(|r| r.h),
-        "the row above did not grow: {above0:?} {above1:?}"
-    );
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let s = slab(&mut e);
+        let tall = e.state(s, false);
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 1000);
+        let mut docs = Documents::new();
+        let list = list_doc(&mut docs, Some(tall));
+        let i = docs
+            .open(&mut e, "list", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        let b = list.get().expect("the list");
+        let k = objs[500].key();
+        docs.scroll_to(
+            b,
+            Anchor {
+                key: k,
+                offset: Lp(100.0),
+            },
+        );
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let place = |docs: &Documents, k| {
+            docs.item_block(b, k)
+                .and_then(|x| docs.placed(x))
+                .map(|p| p.rect)
+        };
+        let (a0, above0) = (place(&docs, k), place(&docs, objs[499].key()));
+        assert!(a0.is_some() && above0.is_some(), "the rows were not placed");
+        e.write(Origin::User, |wr| tall.set(wr, true));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (a1, above1) = (place(&docs, k), place(&docs, objs[499].key()));
+        assert_eq!(
+            a1.map(|r| r.y),
+            a0.map(|r| r.y),
+            "re-measuring moved the anchor's row"
+        );
+        assert!(
+            above1.map(|r| r.h) > above0.map(|r| r.h),
+            "the row above did not grow: {above0:?} {above1:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_measure_cache_keys_on_version_width_and_scale() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    docs.register("para", |ui, _| {
-        ui.label("A paragraph of text to measure.");
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "para", Args::new(), at(400.0, 100.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let m0 = docs.counters().measures;
-    assert!(m0 > 0, "nothing was measured");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert_eq!(
-        docs.counters().measures,
-        m0,
-        "the same text, width and scale measured again"
-    );
-    frame(&mut docs, &mut e, &mut w, 2.0, &[i]);
-    assert!(
-        docs.counters().measures > m0,
-        "a new scale was not measured"
-    );
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("para", |ui, _| {
+            ui.label("A paragraph of text to measure.");
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "para", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let m0 = docs.counters().measures;
+        assert!(m0 > 0, "nothing was measured");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(
+            docs.counters().measures,
+            m0,
+            "the same text, width and scale measured again"
+        );
+        frame(b, &mut docs, &mut e, &mut w, 2.0, &[i]);
+        assert!(
+            docs.counters().measures > m0,
+            "a new scale was not measured"
+        );
+    })
+    .unwrap();
 }

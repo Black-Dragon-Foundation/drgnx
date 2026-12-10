@@ -14,7 +14,7 @@ fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     git(dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);
-        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
     git(dir.path(), &["add", "-A"]);
@@ -120,7 +120,7 @@ fn nested_repo_left_out() {
     saman::entry(|b| {
         let d = repo(b, &[("a.el", "a\n")]);
         let inner = d.path().join("vendor/inner");
-        eitri::fs::create_dir_all(&inner).unwrap();
+        eitri::fs::create_dir_all(b, &inner).unwrap();
         git(&inner, &["init", "-q"]);
         eitri::replace_file(b, &inner.join("b.el"), b"b\n").unwrap();
         let l = run(b, d.path(), &Config::default()).unwrap();
@@ -276,9 +276,16 @@ fn off_lists_nothing() {
 fn fifo_and_symlink_never_listed() {
     saman::entry(|b| {
         let d = repo(b, &[("a.el", "a\n"), ("target.el", "t\n")]);
-        eitri::fs::symlink("target.el", d.path().join("link.el")).unwrap();
+        eitri::fs::symlink(b, "target.el", d.path().join("link.el")).unwrap();
         let pipe = d.path().join("pipe.el");
-        let st = crate::gitfx::run("mkfifo", None, &[&pipe.to_string_lossy()], &[], Vec::new());
+        let st = crate::gitfx::run(
+            b,
+            "mkfifo",
+            None,
+            &[&pipe.to_string_lossy()],
+            &[],
+            Vec::new(),
+        );
         assert!(st.status.success());
         let l = run(b, d.path(), &Config::default()).unwrap();
         assert_eq!(paths(&l), ["a.el", "target.el"]);
@@ -423,7 +430,7 @@ fn a_second_listing_hashes_only_what_changed() {
         backdate(b, &file("d.el"));
         assert_eq!(list_again().1, ["d.el"]);
         assert!(list_again().1.is_empty());
-        eitri::fs::remove_file(file("a.el")).unwrap();
+        eitri::fs::remove_file(b, file("a.el")).unwrap();
         let (l, hashed) = list_again();
         assert_eq!(
             (paths(&l), hashed.len()),

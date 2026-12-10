@@ -164,14 +164,14 @@ fn a_slow_follower_on_a_ring_of_two_ends_with_the_right_text() {
         let i = docs
             .open(&mut e, "slow", mynd::Args::new(), common::at(400.0, 100.0))
             .expect("open");
-        common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        common::frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let store = docs.store();
         for n in 0..10 {
             store
                 .edit(b2, doc, EXT, ins(n, &n.to_string()))
                 .expect("the extension's edit");
         }
-        common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        common::frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let seen = version_of(&mut e, v);
         assert_eq!(
             seen, 10,
@@ -211,7 +211,7 @@ fn an_extension_edit_while_a_save_runs_is_replayed_once_after_a_restart() {
         );
         let now = text_of(&store, doc);
         assert_eq!(now, "b a hello\n");
-        store.sync_journals().expect("the journals on disk");
+        store.sync_journals(b).expect("the journals on disk");
         let back = Document::restore(b, &sb.home().join("journal"), doc, Some(&path))
             .expect("the restart");
         assert_eq!(
@@ -327,7 +327,9 @@ proptest! {
         prop_assert_eq!(all.len(), a.len() + b.len(), "two edits shared a version");
         prop_assert_eq!(store.version(), (a.len() + b.len()) as u64);
         let now = text_of(&store, doc);
-        store.sync_journals().expect("the journals on disk");
+        saman::entry(|tok| store.sync_journals(tok))
+            .expect("the test thread takes the token")
+            .expect("the journals on disk");
         let journal = sb.home().join("journal");
         let back = saman::entry(|tok| Document::restore(tok, &journal, doc, Some(&path)))
             .expect("the test thread takes the token")

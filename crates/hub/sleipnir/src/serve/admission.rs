@@ -13,7 +13,6 @@ use crate::linux::result::RESULT;
 use crate::proto::{Frame, JobRef};
 use crate::sync::slot::SlotFamily;
 use forseti::{JobId, RunningJob};
-use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -90,7 +89,7 @@ impl Ctx {
             }
         }
         let dir = attempts::dir(&self.cfg.root, &o.r.job, o.r.attempt);
-        if let Ok(meta) = attempts::read_meta(&dir) {
+        if let Ok(meta) = attempts::read_meta(b, &dir) {
             // the same offer again (a lost answer): the same answer; anything else in that folder stays
             if meta.hub_id == self.cfg.hub_id && meta.r == o.r {
                 return OfferOut::Answer(Frame::Admit {
@@ -186,10 +185,10 @@ impl Ctx {
         };
         let made = ["src", platform::OUTPUTS_DIR]
             .iter()
-            .try_for_each(|d| eitri::fs::create_dir_all(dir.join(d)))
+            .try_for_each(|d| eitri::fs::create_dir_all(b, dir.join(d)))
             .and_then(|()| attempts::write_meta(b, &dir, &meta));
         if let Err(e) = made {
-            self.unreserve(&o.r);
+            self.unreserve(b, &o.r);
             return refuse(o.r, format!("the attempt's folder: {e}"), None);
         }
         self.register_job(b, &dir, &meta.spec);

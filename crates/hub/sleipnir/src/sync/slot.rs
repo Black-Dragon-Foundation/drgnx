@@ -16,7 +16,6 @@
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use forseti::JobTrust;
@@ -138,8 +137,8 @@ pub(crate) fn trust_word(t: JobTrust) -> &'static str {
 }
 
 /// The ids of the slot families under the runner folder `root`, sorted, each once (what `ready` lists as present).
-pub fn present(root: &Path) -> Vec<String> {
-    let mut ids: Vec<String> = eitri::fs::read_dir(root.join("slots"))
+pub fn present(b: &saman::Blocking, root: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = eitri::fs::read_dir(b, root.join("slots"))
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -222,7 +221,7 @@ pub struct Lease {
 /// The instances KEY's family has under ROOT, by number.
 pub fn instances(b: &saman::Blocking, root: &Path, key: &SlotFamily) -> Vec<SlotInstance> {
     let family = key.id();
-    let mut out: Vec<SlotInstance> = eitri::fs::read_dir(root.join("slots-git"))
+    let mut out: Vec<SlotInstance> = eitri::fs::read_dir(b, root.join("slots-git"))
         .map(|rd| {
             rd.flatten()
                 .filter_map(|e| {
@@ -239,7 +238,7 @@ pub fn instances(b: &saman::Blocking, root: &Path, key: &SlotFamily) -> Vec<Slot
                     )
                     .ok()
                     .map(PathBuf::from),
-                    last_used: eitri::fs::metadata(dir.join("used"))
+                    last_used: eitri::fs::metadata(b, dir.join("used"))
                         .and_then(|m| m.modified())
                         .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -368,14 +367,14 @@ pub fn update(
         git_dir: p.git_dir.clone(),
         work_tree: Some(p.slot.clone()),
     };
-    if eitri::fs::symlink_metadata(p.git_dir.join("HEAD")).is_err() {
+    if eitri::fs::symlink_metadata(b2, p.git_dir.join("HEAD")).is_err() {
         // a slot without its git dir is a stray: start it again from nothing
-        match eitri::fs::remove_dir_all(&p.slot) {
+        match eitri::fs::remove_dir_all(b2, &p.slot) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
-        eitri::fs::create_dir_all(&p.git_dir)?;
-        eitri::fs::create_dir_all(&p.slot)?;
+        eitri::fs::create_dir_all(b2, &p.git_dir)?;
+        eitri::fs::create_dir_all(b2, &p.slot)?;
         run(
             b2,
             "make the slot's git dir",
@@ -383,9 +382,9 @@ pub fn update(
             None,
         )?;
     }
-    eitri::fs::create_dir_all(&p.slot)?;
-    remove_dot_git(&p.slot)?;
-    eitri::fs::create_dir_all(p.git_dir.join("objects/info"))?;
+    eitri::fs::create_dir_all(b2, &p.slot)?;
+    remove_dot_git(b2, &p.slot)?;
+    eitri::fs::create_dir_all(b2, p.git_dir.join("objects/info"))?;
     let mut alternates = mirror.join("objects").into_os_string().into_vec();
     alternates.push(b'\n');
     eitri::replace_file(
@@ -393,7 +392,7 @@ pub fn update(
         std::path::Path::new(&p.git_dir.join("objects/info/alternates")),
         AsRef::<[u8]>::as_ref(&alternates),
     )?;
-    eitri::fs::create_dir_all(p.git_dir.join("info"))?;
+    eitri::fs::create_dir_all(b2, p.git_dir.join("info"))?;
     eitri::replace_file(
         b2,
         std::path::Path::new(&p.git_dir.join("info/attributes")),
@@ -403,7 +402,7 @@ pub fn update(
 
     // the wanted index: the commit, then the overlay's deletions and files, in a temporary index
     let next = p.git_dir.join("sleipnir-next.index");
-    remove_if_there(&next)?;
+    remove_if_there(b2, &next)?;
     let with_next = |args: &[&str]| {
         let mut c = git.cmd(args);
         super::git::set_env(&mut c, "GIT_INDEX_FILE", &next);
@@ -486,7 +485,7 @@ pub fn update(
         with_next(&["write-tree"]),
         None,
     )?);
-    remove_if_there(&next)?;
+    remove_if_there(b2, &next)?;
 
     // stat changes alone (a touch, a relabel) are not changes: refresh them, so only content is rewritten
     let refresh = spawn(b2, git.cmd(["update-index", "-q", "--refresh"]), None)?;
@@ -509,18 +508,18 @@ pub fn update(
 }
 
 /// Deletes every `.git` (a directory, a file or a link, in any case) under `dir`, never following a link.
-fn remove_dot_git(dir: &Path) -> io::Result<()> {
-    for e in eitri::fs::read_dir(dir)? {
+fn remove_dot_git(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+    for e in eitri::fs::read_dir(b, dir)? {
         let e = e?;
         let ft = e.file_type()?;
         if e.file_name().as_bytes().eq_ignore_ascii_case(b".git") {
             if ft.is_dir() {
-                eitri::fs::remove_dir_all(e.path())?;
+                eitri::fs::remove_dir_all(b, e.path())?;
             } else {
-                eitri::fs::remove_file(e.path())?;
+                eitri::fs::remove_file(b, e.path())?;
             }
         } else if ft.is_dir() {
-            remove_dot_git(&e.path())?;
+            remove_dot_git(b, &e.path())?;
         }
     }
     Ok(())
@@ -555,7 +554,7 @@ pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, St
 /// A private copy of the slot at `dest` (which must not exist) for a job that writes the tree. Files keep their
 /// mode and mtime (the slot's target dir stays warm for the copy); links are copied as links, never followed.
 pub fn private_copy(b: &saman::Blocking, p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
-    eitri::fs::create_dir(dest)?;
+    eitri::fs::create_dir(b, dest)?;
     let mut plain = false;
     copy_tree(b, &p.slot, dest, &mut plain)?;
     Ok(if plain {
@@ -566,17 +565,17 @@ pub fn private_copy(b: &saman::Blocking, p: &SlotPaths, dest: &Path) -> Result<C
 }
 
 fn copy_tree(b: &saman::Blocking, src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
-    for e in eitri::fs::read_dir(src)? {
+    for e in eitri::fs::read_dir(b, src)? {
         let e = e?;
         let ft = e.file_type()?;
         let (from, to) = (e.path(), dst.join(e.file_name()));
         if ft.is_dir() {
-            eitri::fs::create_dir(&to)?;
+            eitri::fs::create_dir(b, &to)?;
             copy_tree(b, &from, &to, plain)?;
         } else if ft.is_symlink() {
-            eitri::fs::symlink(eitri::fs::read_link(&from)?, &to)?;
+            eitri::fs::symlink(b, eitri::fs::read_link(b, &from)?, &to)?;
         } else if ft.is_file() {
-            let mut r = eitri::fs::open(&from)?;
+            let mut r = eitri::fs::open(b, &from)?;
             let meta = r.metadata()?;
             // a Mac clones by name (APFS `fclonefileat` makes the file), elsewhere into an open file (FICLONE)
             let w = if clone_new(&r, &to) {
@@ -686,7 +685,7 @@ impl Locks {
     }
 
     fn lock(&self, b: &saman::Blocking, name: &str, op: FlockOperation) -> Result<Option<Held>> {
-        eitri::fs::create_dir_all(&self.git_dir)?;
+        eitri::fs::create_dir_all(b, &self.git_dir)?;
         let file = eitri::open_lock(b, std::path::Path::new(&self.git_dir.join(name)), 0o666)?;
         match rustix::fs::flock(&file, op) {
             Ok(()) => Ok(Some(Held { _file: file })),
@@ -739,7 +738,7 @@ pub fn hold(
             None => readers = true,
             Some(_update) => {
                 if !holds(b, &p.git_dir, inputs) {
-                    remove_if_there(&p.git_dir.join(INPUTS))?;
+                    remove_if_there(b, &p.git_dir.join(INPUTS))?;
                     move_to()?;
                     eitri::replace_file(
                         b,
@@ -777,7 +776,7 @@ pub fn write_job_hold(
 /// error when the slot no longer holds the job's inputs (moved between `serve`'s checkout and this start: that `serve`
 /// is gone) or can't be locked: the job must not run.
 pub fn hold_for_job(b2: &saman::Blocking, dir: &Path) -> villa::Result<Option<Held>> {
-    let body = match eitri::fs::read(dir.join(JOB_HOLD)) {
+    let body = match eitri::fs::read(b2, dir.join(JOB_HOLD)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(villa::Error::io(format!("{JOB_HOLD}: {e}")).with_source(e)),
         Ok(b) => b,
@@ -859,37 +858,37 @@ pub fn git_ro(
         return Err(refused(commit.as_bytes(), "not an object id"));
     }
     // never over an existing folder
-    eitri::fs::create_dir(dest)?;
-    eitri::fs::create_dir_all(dest.join("objects/info"))?;
-    eitri::fs::create_dir_all(dest.join("refs/tags"))?;
-    eitri::fs::create_dir_all(dest.join("info"))?;
+    eitri::fs::create_dir(b2, dest)?;
+    eitri::fs::create_dir_all(b2, dest.join("objects/info"))?;
+    eitri::fs::create_dir_all(b2, dest.join("refs/tags"))?;
+    eitri::fs::create_dir_all(b2, dest.join("info"))?;
     let mut files: Vec<(PathBuf, Vec<u8>)> = vec![
         (dest.join("HEAD"), format!("{commit}\n").into_bytes()),
         (
             dest.join("index"),
-            eitri::fs::read(p.git_dir.join("index"))?,
+            eitri::fs::read(b2, p.git_dir.join("index"))?,
         ),
         (
             dest.join("config"),
-            eitri::fs::read(p.git_dir.join("config")).unwrap_or_default(),
+            eitri::fs::read(b2, p.git_dir.join("config")).unwrap_or_default(),
         ),
         (dest.join("info/attributes"), ATTRIBUTES.as_bytes().to_vec()),
     ];
     let mut alternates = mirror_git.join("objects").into_os_string().into_vec();
     alternates.push(b'\n');
     files.push((dest.join("objects/info/alternates"), alternates));
-    if let Ok(packed) = eitri::fs::read(mirror_git.join("packed-refs")) {
+    if let Ok(packed) = eitri::fs::read(b2, mirror_git.join("packed-refs")) {
         files.push((dest.join("packed-refs"), packed));
     }
     // the mirror's loose tags
-    if let Ok(rd) = eitri::fs::read_dir(mirror_git.join("refs/tags")) {
+    if let Ok(rd) = eitri::fs::read_dir(b2, mirror_git.join("refs/tags")) {
         for e in rd
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         {
             files.push((
                 dest.join("refs/tags").join(e.file_name()),
-                eitri::fs::read(e.path())?,
+                eitri::fs::read(b2, e.path())?,
             ));
         }
     }
@@ -899,7 +898,7 @@ pub fn git_ro(
             std::path::Path::new(&path),
             AsRef::<[u8]>::as_ref(&body),
         )?;
-        eitri::fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+        eitri::fs::set_permissions(b2, &path, fs::Permissions::from_mode(0o444))?;
     }
     Ok(())
 }
@@ -909,8 +908,8 @@ fn touch(b: &saman::Blocking, path: &Path) -> io::Result<()> {
     f.set_modified(stund::wall())
 }
 
-fn remove_if_there(path: &Path) -> io::Result<()> {
-    match eitri::fs::remove_file(path) {
+fn remove_if_there(b: &saman::Blocking, path: &Path) -> io::Result<()> {
+    match eitri::fs::remove_file(b, path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -951,8 +950,11 @@ mod tests {
         .unwrap();
     }
 
-    fn mtime(p: &Path) -> SystemTime {
-        eitri::fs::symlink_metadata(p).unwrap().modified().unwrap()
+    fn mtime(b: &saman::Blocking, p: &Path) -> SystemTime {
+        eitri::fs::symlink_metadata(b, p)
+            .unwrap()
+            .modified()
+            .unwrap()
     }
 
     fn backdate(b: &saman::Blocking, p: &Path, to: SystemTime) {
@@ -987,29 +989,29 @@ mod tests {
             write(b, &repo, b"c", b"c committed again\n");
             user_git(b, &repo, &["commit", "-qm", "two", "c"]);
             write(b, &repo, b"y", b"new in the overlay\n");
-            eitri::fs::remove_file(repo.join("a")).unwrap();
+            eitri::fs::remove_file(b, repo.join("a")).unwrap();
             sync(b, t.path(), &repo, &p);
 
             for f in ["b", "d", "x"] {
                 assert_eq!(
-                    mtime(&p.slot.join(f)),
+                    mtime(b, &p.slot.join(f)),
                     old,
                     "{f} is unchanged and keeps its mtime"
                 );
             }
             for f in ["c", "y"] {
                 assert!(
-                    mtime(&p.slot.join(f)) > old + Duration::from_secs(3600),
+                    mtime(b, &p.slot.join(f)) > old + Duration::from_secs(3600),
                     "{f} changed and has a new mtime"
                 );
             }
             assert!(!p.slot.join("a").exists(), "a deletion is removed");
             assert_eq!(
-                eitri::fs::read(p.slot.join("b")).unwrap(),
+                eitri::fs::read(b, p.slot.join("b")).unwrap(),
                 b"b in the overlay\n"
             );
             assert_eq!(
-                eitri::fs::read(p.slot.join("c")).unwrap(),
+                eitri::fs::read(b, p.slot.join("c")).unwrap(),
                 b"c committed again\n"
             );
         })
@@ -1068,28 +1070,32 @@ mod tests {
                 t.path(),
                 &[(b"a", b"a\n"), (b"sub/run.sh", b"#!/bin/sh\n")],
             );
-            eitri::fs::set_permissions(repo.join("sub/run.sh"), fs::Permissions::from_mode(0o755))
-                .unwrap();
-            eitri::fs::symlink("a", repo.join("ln")).unwrap();
+            eitri::fs::set_permissions(
+                b,
+                repo.join("sub/run.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            eitri::fs::symlink(b, "a", repo.join("ln")).unwrap();
             testutil::commit_all(b, &repo, "two");
             write(b, &repo, b"overlay", b"o\n");
             let p = paths(&t.path().join("runner"), &key("w"), 0);
             sync(b, t.path(), &repo, &p);
 
             let dest = t.path().join("job/tree");
-            eitri::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
             let kind = private_copy(b, &p, &dest).unwrap();
             assert!(matches!(kind, CopyKind::Reflink | CopyKind::Plain));
-            assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
+            assert_eq!(testutil::tree(b, &dest), testutil::tree(b, &p.slot));
             for f in ["a", "sub/run.sh", "overlay"] {
                 assert_eq!(
-                    mtime(&dest.join(f)),
-                    mtime(&p.slot.join(f)),
+                    mtime(b, &dest.join(f)),
+                    mtime(b, &p.slot.join(f)),
                     "{f} keeps its mtime, so builds stay warm"
                 );
             }
             assert_eq!(
-                eitri::fs::metadata(dest.join("sub/run.sh"))
+                eitri::fs::metadata(b, dest.join("sub/run.sh"))
                     .unwrap()
                     .permissions()
                     .mode()
@@ -1097,7 +1103,7 @@ mod tests {
                 0o755
             );
             assert!(
-                eitri::fs::symlink_metadata(dest.join("ln"))
+                eitri::fs::symlink_metadata(b, dest.join("ln"))
                     .unwrap()
                     .file_type()
                     .is_symlink()
@@ -1110,7 +1116,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                eitri::fs::read(p.slot.join("a")).unwrap(),
+                eitri::fs::read(b, p.slot.join("a")).unwrap(),
                 b"a\n",
                 "a write into the copy never reaches the slot"
             );
@@ -1146,16 +1152,19 @@ mod tests {
             eitri::read_string(b, std::path::Path::new(&marker), eitri::SMALL_FILE)
         );
         assert!(
-            eitri::fs::symlink_metadata(p.slot.join(".git")).is_err(),
+            eitri::fs::symlink_metadata(b, p.slot.join(".git")).is_err(),
             "the planted .git is gone"
         );
-        assert_eq!(eitri::fs::read(p.slot.join("a")).unwrap(), b"a two\n");
-        assert_eq!(eitri::fs::read(p.slot.join("c")).unwrap(), b"c\n");
+        assert_eq!(eitri::fs::read(b, p.slot.join("a")).unwrap(), b"a two\n");
+        assert_eq!(eitri::fs::read(b, p.slot.join("c")).unwrap(), b"c\n");
         assert_eq!(
-            eitri::fs::read(p.slot.join("dir/file")).unwrap(),
+            eitri::fs::read(b, p.slot.join("dir/file")).unwrap(),
             b"f in the overlay\n"
         );
-        assert_eq!(eitri::fs::read(p.slot.join("dir/new")).unwrap(), b"new\n");
+        assert_eq!(
+            eitri::fs::read(b, p.slot.join("dir/new")).unwrap(),
+            b"new\n"
+        );
         p
     }
 
@@ -1226,7 +1235,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let evil = t.path().join("evil");
-            eitri::fs::create_dir(&evil).unwrap();
+            eitri::fs::create_dir(b, &evil).unwrap();
             user_git(b, &evil, &["init", "-q"]);
             let evil_git = evil.join(".git");
             let mut before = None;
@@ -1247,16 +1256,16 @@ mod tests {
                     format!("gitdir: {}\n", evil_git.display()).as_bytes(),
                 )
                 .unwrap();
-                eitri::fs::create_dir(p.slot.join("sub")).unwrap();
-                eitri::fs::symlink(&evil_git, p.slot.join("sub/.git")).unwrap();
-                before = Some(testutil::tree(&evil));
+                eitri::fs::create_dir(b, p.slot.join("sub")).unwrap();
+                eitri::fs::symlink(b, &evil_git, p.slot.join("sub/.git")).unwrap();
+                before = Some(testutil::tree(b, &evil));
             });
             assert!(
-                eitri::fs::symlink_metadata(p.slot.join("sub/.git")).is_err(),
+                eitri::fs::symlink_metadata(b, p.slot.join("sub/.git")).is_err(),
                 "a .git link is removed"
             );
             assert_eq!(
-                Some(testutil::tree(&evil)),
+                Some(testutil::tree(b, &evil)),
                 before,
                 "the named git dir is never followed or written"
             );
@@ -1270,32 +1279,32 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let outside = t.path().join("outside");
-            eitri::fs::create_dir(&outside).unwrap();
+            eitri::fs::create_dir(b, &outside).unwrap();
             let sentinel = t.path().join("sentinel");
             eitri::replace_file(b, std::path::Path::new(&sentinel), b"keep\n").unwrap();
             let p = plant_then_sync(b, t.path(), |p, _| {
-                eitri::fs::remove_dir_all(p.slot.join("dir")).unwrap();
-                eitri::fs::symlink(&outside, p.slot.join("dir")).unwrap();
-                eitri::fs::remove_file(p.slot.join("a")).unwrap();
-                eitri::fs::symlink(&sentinel, p.slot.join("a")).unwrap();
+                eitri::fs::remove_dir_all(b, p.slot.join("dir")).unwrap();
+                eitri::fs::symlink(b, &outside, p.slot.join("dir")).unwrap();
+                eitri::fs::remove_file(b, p.slot.join("a")).unwrap();
+                eitri::fs::symlink(b, &sentinel, p.slot.join("a")).unwrap();
             });
             assert_eq!(
-                eitri::fs::read_dir(&outside).unwrap().count(),
+                eitri::fs::read_dir(b, &outside).unwrap().count(),
                 0,
                 "nothing was written through the planted dir link"
             );
             assert_eq!(
-                eitri::fs::read(&sentinel).unwrap(),
+                eitri::fs::read(b, &sentinel).unwrap(),
                 b"keep\n",
                 "nothing was written through the planted file link"
             );
             assert!(
-                eitri::fs::symlink_metadata(p.slot.join("dir"))
+                eitri::fs::symlink_metadata(b, p.slot.join("dir"))
                     .unwrap()
                     .is_dir()
             );
             assert!(
-                eitri::fs::symlink_metadata(p.slot.join("a"))
+                eitri::fs::symlink_metadata(b, p.slot.join("a"))
                     .unwrap()
                     .is_file()
             );
@@ -1311,7 +1320,7 @@ mod tests {
             let (repo, commit) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
             let p = paths(&t.path().join("runner"), &key("w"), 0);
             sync(b, t.path(), &repo, &p);
-            let before = testutil::tree(&p.slot);
+            let before = testutil::tree(b, &p.slot);
             let blobs = DirBlobs {
                 dir: t.path().join("blobs"),
             };
@@ -1362,7 +1371,7 @@ mod tests {
                     "{bad}"
                 );
             }
-            assert_eq!(testutil::tree(&p.slot), before);
+            assert_eq!(testutil::tree(b, &p.slot), before);
         })
         .unwrap();
     }
@@ -1440,21 +1449,21 @@ mod tests {
     fn present_lists_the_slot_folders() {
         saman::entry(|b2| {
             let d = tempfile::tempdir().unwrap();
-            assert!(present(d.path()).is_empty());
+            assert!(present(b2, d.path()).is_empty());
             let (a, a1, b) = (
                 paths(d.path(), &key("w"), 0),
                 paths(d.path(), &key("w"), 1),
                 paths(d.path(), &key("w2"), 0),
             );
             for p in [&b, &a1, &a] {
-                eitri::fs::create_dir_all(&p.slot).unwrap();
+                eitri::fs::create_dir_all(b2, &p.slot).unwrap();
             }
-            eitri::fs::create_dir_all(d.path().join("slots/not-an-instance")).unwrap();
+            eitri::fs::create_dir_all(b2, d.path().join("slots/not-an-instance")).unwrap();
             eitri::replace_file(b2, std::path::Path::new(&d.path().join("slots/stray")), b"")
                 .unwrap();
             let mut want = vec![key("w").id(), key("w2").id()];
             want.sort();
-            assert_eq!(present(d.path()), want);
+            assert_eq!(present(b2, d.path()), want);
         })
         .unwrap();
     }
@@ -1543,7 +1552,7 @@ mod tests {
                 "no third instance was made"
             );
             assert_eq!(
-                eitri::fs::read_dir(t.path().join("slots-git"))
+                eitri::fs::read_dir(b2, t.path().join("slots-git"))
                     .unwrap()
                     .count(),
                 2,
@@ -1702,7 +1711,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (mirror, p, tip) = mirror_and_slot(b, t.path());
             let dest = t.path().join("job/git");
-            eitri::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
             git_ro(b, &dest, &p, &mirror, &tip).unwrap();
             let ro = super::super::git::Git {
                 git_dir: dest.clone(),
@@ -1726,7 +1735,7 @@ mod tests {
                 String::from_utf8_lossy(&status)
             );
             assert!(
-                eitri::fs::symlink_metadata(p.slot.join(".git")).is_err(),
+                eitri::fs::symlink_metadata(b, p.slot.join(".git")).is_err(),
                 "the slot keeps no .git"
             );
         })
@@ -1741,14 +1750,18 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (mirror, p, tip) = mirror_and_slot(b, t.path());
             let dest = t.path().join("job/git");
-            eitri::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
             git_ro(b, &dest, &p, &mirror, &tip).unwrap();
             let mut seen = 0;
             let mut stack = vec![dest.clone()];
             while let Some(d) = stack.pop() {
-                let meta = eitri::fs::symlink_metadata(&d).unwrap();
+                let meta = eitri::fs::symlink_metadata(b, &d).unwrap();
                 if meta.is_dir() {
-                    stack.extend(eitri::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()));
+                    stack.extend(
+                        eitri::fs::read_dir(b, &d)
+                            .unwrap()
+                            .map(|e| e.unwrap().path()),
+                    );
                 } else {
                     let mode = meta.permissions().mode();
                     assert_eq!(mode & 0o222, 0, "{} is writable ({mode:o})", d.display());

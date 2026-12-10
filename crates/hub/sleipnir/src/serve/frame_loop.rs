@@ -19,8 +19,8 @@ pub fn start_log(
     use std::os::unix::fs::PermissionsExt;
     let dir = root.join("log");
     let io = |e: std::io::Error| villa::Error::io(format!("{}: {e}", dir.display()));
-    eitri::fs::create_dir_all(&dir).map_err(io)?;
-    eitri::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+    eitri::fs::create_dir_all(b, &dir).map_err(io)?;
+    eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
     let guard = annall::daily::init_named(b, &dir, "serve").map_err(io)?;
     annall::daily::route_lines();
     Ok(guard)
@@ -74,7 +74,7 @@ pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
     let rc = run_with(b, cfg, input, out, make, say);
     // the loop and its end of the queue are gone: the writer writes what is queued, then ends
     annall::done(
-        saman::join(writer).map_err(|_| "it panicked"),
+        saman::join(b, writer).map_err(|_| "it panicked"),
         "the link's writer",
     );
     rc
@@ -126,7 +126,7 @@ fn run_with<R: Read + Send + 'static>(
     s.cleanup(b2);
     loop {
         beat.idle();
-        let got = saman::recv_timeout(&rx, TICK);
+        let got = saman::recv_timeout(b2, &rx, TICK);
         beat.busy(match &got {
             Ok(Event::Frame(_)) => 0,
             Ok(_) => 1,
@@ -181,7 +181,7 @@ mod tests {
             annall::eline!("sleipnir serve: a line for the log");
             drop(guard);
             let log = d.path().join("log");
-            let text: String = eitri::fs::read_dir(&log)
+            let text: String = eitri::fs::read_dir(b, &log)
                 .unwrap()
                 .flatten()
                 .filter(|e| e.file_name().to_string_lossy().starts_with("serve-"))

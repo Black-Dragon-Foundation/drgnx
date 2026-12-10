@@ -29,8 +29,8 @@ pub struct Project {
 impl Project {
     /// The project of PATH: a folder is its own root; a file's root is the nearest folder above it with a `.git`, else the
     /// file's folder. Both are canonical (no link in them).
-    pub fn open(path: &Path) -> villa::Result<Project> {
-        let canon = eitri::fs::canonicalize(path).map_err(|e| {
+    pub fn open(b: &saman::Blocking, path: &Path) -> villa::Result<Project> {
+        let canon = eitri::fs::canonicalize(b, path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 villa::Error::not_found(format!("There is no file or folder {}.", path.display()))
             } else {
@@ -112,7 +112,7 @@ impl Recent {
         let Some(file) = &self.file else {
             return Ok(());
         };
-        let root = eitri::fs::canonicalize(root).map_err(villa::Error::from)?;
+        let root = eitri::fs::canonicalize(b, root).map_err(villa::Error::from)?;
         let _one = saman::lock(&self.write);
         let mut rows = read(b, file)?;
         rows.retain(|r| *r != root);
@@ -308,7 +308,7 @@ fn write(b: &saman::Blocking, file: &Path, rows: &[PathBuf]) -> villa::Result<()
     }
     let text = doc.to_string();
     if let Some(dir) = file.parent() {
-        eitri::fs::create_dir_all(dir).map_err(villa::Error::from)?;
+        eitri::fs::create_dir_all(b, dir).map_err(villa::Error::from)?;
     }
     // the copy first: if the list's own write is cut short, the copy is whole
     for to in [good(file), file.to_path_buf()] {

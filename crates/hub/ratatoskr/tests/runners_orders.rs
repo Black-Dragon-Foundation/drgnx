@@ -233,7 +233,7 @@ impl Shell {
 
 impl Core for Shell {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         self.feed(ev)
     }
 }
@@ -242,7 +242,7 @@ struct ShellC(Shell);
 
 impl Core for ShellC {
     type Event = EvC;
-    fn step(&mut self, ev: EvC) -> Vec<EvC> {
+    fn step(&mut self, _b: &saman::Blocking, ev: EvC) -> Vec<EvC> {
         match ev {
             EvC::E(e) => self.0.feed(e).into_iter().map(EvC::E).collect(),
             EvC::Cancel => {
@@ -406,7 +406,7 @@ impl RowShell {
 
 impl Core for RowShell {
     type Event = RowEv;
-    fn step(&mut self, ev: RowEv) -> Vec<RowEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: RowEv) -> Vec<RowEv> {
         let row = |runner: &str, x: JobRef, name: &str, verdict: &str| {
             (runner.to_string(), x, name.to_string(), verdict.to_string())
         };

@@ -225,31 +225,38 @@ mod tests {
 
     #[test]
     fn every_pack_folds_scm_compiles_against_its_grammar() {
-        let set = super::super::parsers::set_from_env();
-        for (pack, r) in set.check_queries() {
-            assert!(r.is_ok(), "{pack}: {r:?}");
-        }
+        saman::entry(|b| {
+            let set = super::super::parsers::set_from_env(b);
+            for (pack, r) in set.check_queries() {
+                assert!(r.is_ok(), "{pack}: {r:?}");
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_tags_scm_folds_its_definitions() {
-        let set = super::super::parsers::set_from_env();
-        let language = set.language(Kind::Rust).expect("the Rust grammar").clone();
-        let q =
-            FoldQuery::from_tags(&language, super::super::refs::tags_source(Kind::Rust)).unwrap();
-        let text = "struct A {\n    x: i32,\n}\n\nfn f() {\n    g();\n}\n";
-        let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&language).unwrap();
-        let tree = parser.parse(text, None).unwrap();
-        // a definition.class and a definition.function; the call (a reference) is no range
-        let f = |first, last, kind| Fold { first, last, kind };
-        assert_eq!(q.ranges(&tree, text), vec![f(0, 2, 2), f(4, 6, 1)]);
+        saman::entry(|b| {
+            let set = super::super::parsers::set_from_env(b);
+            let language = set.language(Kind::Rust).expect("the Rust grammar").clone();
+            let q = FoldQuery::from_tags(&language, super::super::refs::tags_source(Kind::Rust))
+                .unwrap();
+            let text = "struct A {\n    x: i32,\n}\n\nfn f() {\n    g();\n}\n";
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(&language).unwrap();
+            let tree = parser.parse(text, None).unwrap();
+            // a definition.class and a definition.function; the call (a reference) is no range
+            let f = |first, last, kind| Fold { first, last, kind };
+            assert_eq!(q.ranges(&tree, text), vec![f(0, 2, 2), f(4, 6, 1)]);
+        })
+        .unwrap();
     }
 
     /// What Nidhogg's runner would read otherwise (a capture it ignores, a predicate it fails) is refused here.
     #[test]
     fn a_fold_query_keeps_to_its_captures_and_predicates() {
-        let set = super::super::parsers::set_from_env();
+        saman::entry(|b| {
+        let set = super::super::parsers::set_from_env(b);
         let rust = set.language(Kind::Rust).expect("the Rust grammar").clone();
         let ok = r#"((function_item name: (identifier) @_n) @fold.test (#match? @_n "^test") (#not-eq? @_n "x"))
                     ((function_item name: (identifier) @_n) @fold (#any-of? @_n "a" "b") (#not-match? @_n "c"))"#;
@@ -266,6 +273,7 @@ mod tests {
                 .unwrap_or_default();
             assert!(e.contains(why), "{bad}: {e}");
         }
+    }).unwrap();
     }
 
     #[test]

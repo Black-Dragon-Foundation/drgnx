@@ -14,7 +14,7 @@ use std::path::Path;
 
 fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 
@@ -460,62 +460,68 @@ fn a_blob_the_index_does_not_hold_is_always_read() {
 /// answers do not change.
 #[test]
 fn segments_merge_and_the_answers_stay() {
-    saman::block_on_current(async {
-        let r = repo().await;
-        for i in 0..9 {
-            write_async(
-                &r.root,
-                &format!("m/g{i}.txt"),
-                format!("merge file {i} unique{i}\n").as_bytes(),
-            )
-            .await;
-            commit(&r.root, "more");
-            r.index().await;
-        }
-        // a pass merges nothing: the owner's `maintain` after the commits does, a step at a time
-        hrafn::maintain(&r.store).await.unwrap();
-        let (segments, blobs) = r.store.ngram_stats().await.unwrap();
-        assert!(segments < 9, "{segments} segments after 9 passes");
-        assert!(blobs >= 9, "{blobs} blobs");
-        for i in [0, 4, 8] {
-            let query = q(&format!("unique{i}"));
-            let (snap, narrow) = r
-                .store
-                .snapshot_narrowed(View::Base, need(&query))
-                .await
-                .unwrap();
-            let with = crate::scan_on(&snap, &r.root, |_| true, &query, narrow.as_ref())
-                .await
-                .unwrap();
-            // the one blob, through the merged segments, and the fixture's `wild` blob every folded need admits
-            let n = narrow.as_ref().map(hrafn::ngram::Candidates::len);
-            assert!(
-                matches!(n, Some(1 | 2)),
-                "unique{i} is one blob (and the wild one), not the tree: {n:?}"
-            );
-            assert_eq!(with.hits.len(), 1, "unique{i}: {with:?}");
-        }
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = repo().await;
+            for i in 0..9 {
+                write_async(
+                    &r.root,
+                    &format!("m/g{i}.txt"),
+                    format!("merge file {i} unique{i}\n").as_bytes(),
+                )
+                .await;
+                commit(&r.root, "more");
+                r.index(b).await;
+            }
+            // a pass merges nothing: the owner's `maintain` after the commits does, a step at a time
+            hrafn::maintain(&r.store).await.unwrap();
+            let (segments, blobs) = r.store.ngram_stats().await.unwrap();
+            assert!(segments < 9, "{segments} segments after 9 passes");
+            assert!(blobs >= 9, "{blobs} blobs");
+            for i in [0, 4, 8] {
+                let query = q(&format!("unique{i}"));
+                let (snap, narrow) = r
+                    .store
+                    .snapshot_narrowed(View::Base, need(&query))
+                    .await
+                    .unwrap();
+                let with = crate::scan_on(&snap, &r.root, |_| true, &query, narrow.as_ref())
+                    .await
+                    .unwrap();
+                // the one blob, through the merged segments, and the fixture's `wild` blob every folded need admits
+                let n = narrow.as_ref().map(hrafn::ngram::Candidates::len);
+                assert!(
+                    matches!(n, Some(1 | 2)),
+                    "unique{i} is one blob (and the wild one), not the tree: {n:?}"
+                );
+                assert_eq!(with.hits.len(), 1, "unique{i}: {with:?}");
+            }
+        });
+    })
+    .unwrap();
 }
 
 /// A reset drops the index with the rows it was built from, and the next pass builds it again.
 #[test]
 fn a_reset_clears_the_index_and_the_next_pass_builds_it() {
-    saman::block_on_current(async {
-        let r = repo().await;
-        assert!(r.store.ngram_stats().await.unwrap().1 > 0);
-        let rare = need(&q("search.install"));
-        let (_, before) = r
-            .store
-            .snapshot_narrowed(View::Base, rare.clone())
-            .await
-            .unwrap();
-        assert!(before.is_some(), "the index narrows before the reset");
-        hrafn::reset(&r.store).await.unwrap();
-        assert_eq!(r.store.ngram_stats().await.unwrap(), (0, 0));
-        r.index().await;
-        assert!(r.store.ngram_stats().await.unwrap().1 > 0);
-        let (_, after) = r.store.snapshot_narrowed(View::Base, rare).await.unwrap();
-        assert!(after.is_some(), "the rebuilt index narrows again");
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = repo().await;
+            assert!(r.store.ngram_stats().await.unwrap().1 > 0);
+            let rare = need(&q("search.install"));
+            let (_, before) = r
+                .store
+                .snapshot_narrowed(View::Base, rare.clone())
+                .await
+                .unwrap();
+            assert!(before.is_some(), "the index narrows before the reset");
+            hrafn::reset(&r.store).await.unwrap();
+            assert_eq!(r.store.ngram_stats().await.unwrap(), (0, 0));
+            r.index(b).await;
+            assert!(r.store.ngram_stats().await.unwrap().1 > 0);
+            let (_, after) = r.store.snapshot_narrowed(View::Base, rare).await.unwrap();
+            assert!(after.is_some(), "the rebuilt index narrows again");
+        });
+    })
+    .unwrap();
 }

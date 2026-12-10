@@ -123,7 +123,7 @@ pub fn run(b: &saman::Blocking, a: &Args) -> i32 {
 
 fn serve(b: &saman::Blocking, a: &Args) -> Result<(), String> {
     harden().map_err(|e| format!("not dumpable: {e}"))?;
-    let spec = JobExec::read(&a.dir).map_err(|e| format!("job.json: {e}"))?;
+    let spec = JobExec::read(b, &a.dir).map_err(|e| format!("job.json: {e}"))?;
     let h = spec.helper.unwrap_or_default();
     let store = Arc::new(keys::KeyStore::new(h.keys.clone()));
     let hub = keys::bind(b, &a.dir, keys::HELPER_SOCK)
@@ -193,6 +193,6 @@ fn serve(b: &saman::Blocking, a: &Args) -> Result<(), String> {
     }
     store.clear();
     // the socket file goes with the helper; a leftover is removed with the attempt's folder
-    drop(eitri::fs::remove_file(a.dir.join(keys::HELPER_SOCK)));
+    drop(eitri::fs::remove_file(b, a.dir.join(keys::HELPER_SOCK)));
     Ok(())
 }

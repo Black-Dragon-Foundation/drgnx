@@ -189,7 +189,7 @@ impl Store {
         if by_day.is_empty() {
             return Ok(());
         }
-        eitri::fs::create_dir_all(&self.dir)?;
+        eitri::fs::create_dir_all(b2, &self.dir)?;
         for (day, bytes) in by_day {
             let mut f = eitri::open_append(
                 b2,
@@ -206,7 +206,7 @@ impl Store {
         let mut out = Vec::new();
         let last = day_of(to.saturating_sub(1).max(from));
         // the files that are there, not every day of the span (a span may be as long as u64)
-        let mut days: Vec<u64> = eitri::fs::read_dir(&self.dir)
+        let mut days: Vec<u64> = eitri::fs::read_dir(b2, &self.dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -250,7 +250,7 @@ impl Store {
                 "the telemetry folder is outside the runner folder",
             ));
         };
-        let mut names: Vec<(String, u64)> = eitri::fs::read_dir(&self.dir)
+        let mut names: Vec<(String, u64)> = eitri::fs::read_dir(b, &self.dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -469,7 +469,7 @@ mod tests {
                 ],
             )
             .unwrap();
-            let mut names: Vec<String> = eitri::fs::read_dir(t.path().join("telemetry"))
+            let mut names: Vec<String> = eitri::fs::read_dir(b, t.path().join("telemetry"))
                 .unwrap()
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
                 .collect();

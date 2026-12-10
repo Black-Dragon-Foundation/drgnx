@@ -46,7 +46,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let live = !matches!(ev.0, Event::View(_));
         let what = format!("{:?}", ev.0);
         let effects = self.core.step(ev.0);

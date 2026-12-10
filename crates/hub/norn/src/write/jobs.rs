@@ -393,7 +393,7 @@ mod tests {
 
     impl skuld::Core for Race {
         type Event = Ev;
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
+        fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             match ev {
                 Ev::WithdrawRead => self.withdraw_saw = self.status() == "proposed",
                 Ev::WithdrawWrite if self.withdraw_saw => {
@@ -461,7 +461,7 @@ mod tests {
 
     impl skuld::Core for Pauses {
         type Event = PauseEv;
-        fn step(&mut self, ev: PauseEv) -> Vec<PauseEv> {
+        fn step(&mut self, _b: &saman::Blocking, ev: PauseEv) -> Vec<PauseEv> {
             match ev {
                 PauseEv::Stop => {
                     skuld::Core::step(&mut self.0, StopEv::Stop);
@@ -502,7 +502,7 @@ mod tests {
 
     impl skuld::Core for Stops {
         type Event = StopEv;
-        fn step(&mut self, ev: StopEv) -> Vec<StopEv> {
+        fn step(&mut self, _b: &saman::Blocking, ev: StopEv) -> Vec<StopEv> {
             match ev {
                 StopEv::Stop => {
                     self.r

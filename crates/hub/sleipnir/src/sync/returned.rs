@@ -10,7 +10,6 @@
 //!   which the patch's `index` lines carry and the hub compares with what the job was submitted with.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -99,14 +98,19 @@ enum Found {
 
 /// Every non-folder under ROOT by its path relative to ROOT (`/`-separated), the top `.git` left out; a name that is
 /// not UTF-8 is listed as such, never read.
-fn walk(root: &Path) -> io::Result<BTreeMap<String, Found>> {
-    fn go(root: &Path, rel: &str, out: &mut BTreeMap<String, Found>) -> io::Result<()> {
+fn walk(b2: &saman::Blocking, root: &Path) -> io::Result<BTreeMap<String, Found>> {
+    fn go(
+        b: &saman::Blocking,
+        root: &Path,
+        rel: &str,
+        out: &mut BTreeMap<String, Found>,
+    ) -> io::Result<()> {
         let dir = if rel.is_empty() {
             root.to_path_buf()
         } else {
             root.join(rel)
         };
-        for e in eitri::fs::read_dir(dir)? {
+        for e in eitri::fs::read_dir(b, dir)? {
             let e = e?;
             let Some(name) = e.file_name().to_str().map(str::to_owned) else {
                 out.insert(
@@ -125,7 +129,7 @@ fn walk(root: &Path) -> io::Result<BTreeMap<String, Found>> {
             };
             let ft = e.file_type()?;
             if ft.is_dir() {
-                go(root, &path, out)?;
+                go(b, root, &path, out)?;
             } else if ft.is_file() {
                 let mode = e.metadata()?.permissions().mode();
                 out.insert(
@@ -146,7 +150,7 @@ fn walk(root: &Path) -> io::Result<BTreeMap<String, Found>> {
     }
     let mut out = BTreeMap::new();
     if root.is_dir() {
-        go(root, "", &mut out)?;
+        go(b2, root, "", &mut out)?;
     }
     Ok(out)
 }
@@ -168,8 +172,13 @@ fn text(bytes: &[u8]) -> Option<&str> {
 
 /// The changes of COPY against SLOT in the files the WRITES globs name (created, changed, deleted, a mode changed),
 /// as one patch, in path order.
-pub fn changes(slot: &Path, copy: &Path, writes: &[String]) -> io::Result<Changes> {
-    let (before, after) = (walk(slot)?, walk(copy)?);
+pub fn changes(
+    b2: &saman::Blocking,
+    slot: &Path,
+    copy: &Path,
+    writes: &[String],
+) -> io::Result<Changes> {
+    let (before, after) = (walk(b2, slot)?, walk(b2, copy)?);
     let mut paths: Vec<&String> = before.keys().chain(after.keys()).collect();
     paths.sort();
     paths.dedup();
@@ -190,7 +199,7 @@ pub fn changes(slot: &Path, copy: &Path, writes: &[String]) -> io::Result<Change
         }
         let read = |root: &Path, f: Option<&Found>| -> io::Result<Option<(Vec<u8>, u32)>> {
             match f {
-                Some(Found::File(m)) => Ok(Some((eitri::fs::read(root.join(path))?, *m))),
+                Some(Found::File(m)) => Ok(Some((eitri::fs::read(b2, root.join(path))?, *m))),
                 _ => Ok(None),
             }
         };
@@ -255,10 +264,10 @@ pub fn changes(slot: &Path, copy: &Path, writes: &[String]) -> io::Result<Change
 
 /// The files of COPY the OUTPUTS globs name, and everything under `reports/`, as a ustar archive (folders first,
 /// paths in order); a link, a non-regular file or a name too long for ustar is left out and listed.
-pub fn outputs(copy: &Path, outputs: &[String]) -> io::Result<Outputs> {
+pub fn outputs(b: &saman::Blocking, copy: &Path, outputs: &[String]) -> io::Result<Outputs> {
     let mut out = Outputs::default();
     let mut dirs: Vec<String> = Vec::new();
-    for (path, found) in walk(copy)? {
+    for (path, found) in walk(b, copy)? {
         if !(outputs.iter().any(|g| glob_ok(g, &path)) || glob_ok("reports/", &path)) {
             continue;
         }
@@ -267,7 +276,7 @@ pub fn outputs(copy: &Path, outputs: &[String]) -> io::Result<Outputs> {
             out.left.push((path, why.to_owned()));
             continue;
         };
-        let bytes = eitri::fs::read(copy.join(&path))?;
+        let bytes = eitri::fs::read(b, copy.join(&path))?;
         let mut parents: Vec<String> = Vec::new();
         let mut at = path.as_str();
         while let Some((dir, _)) = at.rsplit_once('/') {
@@ -342,9 +351,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         for (p, text, mode) in files {
             let f = d.path().join(p);
-            eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
             eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&text)).unwrap();
-            eitri::fs::set_permissions(&f, fs::Permissions::from_mode(*mode)).unwrap();
+            eitri::fs::set_permissions(b, &f, fs::Permissions::from_mode(*mode)).unwrap();
         }
         d
     }
@@ -375,7 +384,7 @@ mod tests {
             ("src/run.sh", "echo\n", 0o755),
             ("README", "changed outside the writes\n", 0o644),
         ]);
-        let c = changes(slot.path(), copy.path(), &["src/".into()]).unwrap();
+        let c = changes(b, slot.path(), copy.path(), &["src/".into()]).unwrap();
         assert!(c.left.is_empty(), "{:?}", c.left);
         let p = String::from_utf8(c.patch).unwrap();
         let want = format!(
@@ -405,8 +414,8 @@ mod tests {
                 b,
                 &[("w/bin", "a\0c", 0o644), ("w/tab\tname", "x\n", 0o644)],
             );
-            eitri::fs::symlink("/etc/passwd", copy.path().join("w/link")).unwrap();
-            let c = changes(slot.path(), copy.path(), &["w/".into()]).unwrap();
+            eitri::fs::symlink(b, "/etc/passwd", copy.path().join("w/link")).unwrap();
+            let c = changes(b, slot.path(), copy.path(), &["w/".into()]).unwrap();
             assert!(c.patch.is_empty(), "{}", String::from_utf8_lossy(&c.patch));
             assert_eq!(
                 c.left,
@@ -429,7 +438,7 @@ mod tests {
         saman::entry(|b| {
             let slot = tree(b, &[]);
             let copy = tree(b, &[(".git/hooks/post-checkout", "evil\n", 0o755)]);
-            let c = changes(slot.path(), copy.path(), &["**".into()]).unwrap();
+            let c = changes(b, slot.path(), copy.path(), &["**".into()]).unwrap();
             assert!(c.patch.is_empty() && c.left.is_empty());
         })
         .unwrap();
@@ -447,8 +456,8 @@ mod tests {
                     ("src/x.rs", "fn main() {}\n", 0o644),
                 ],
             );
-            eitri::fs::symlink("/etc/passwd", copy.path().join("dist/leak")).unwrap();
-            let o = outputs(copy.path(), &["dist/".into()]).unwrap();
+            eitri::fs::symlink(b2, "/etc/passwd", copy.path().join("dist/leak")).unwrap();
+            let o = outputs(b2, copy.path(), &["dist/".into()]).unwrap();
             assert_eq!(
                 o.left,
                 vec![("dist/leak".to_string(), "a link".to_string())]

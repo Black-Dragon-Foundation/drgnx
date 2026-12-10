@@ -8,7 +8,6 @@
 //! - **Commit.** [`finish`] commits the part when the job passed and drops it when it did not, so a failed build leaves
 //!   nothing the store answers.
 
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use forseti::Keep;
@@ -59,7 +58,7 @@ fn plain(p: &str) -> bool {
 /// Copies the files of BUILD/`keep.from` whose path (relative to `from`, `/`-separated) matches one of `keep.paths`
 /// into OUT, keeping their folders and modes; returns how many. A link is never followed or copied. A `from` or a
 /// pattern outside the build folder is refused.
-pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
+pub fn keep(b: &saman::Blocking, build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
     if !(k.from == "." || plain(&k.from))
         || k.paths.is_empty()
         || k.paths
@@ -79,7 +78,7 @@ pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
     let mut n = 0;
     let mut stack: Vec<PathBuf> = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
-        let Ok(rd) = eitri::fs::read_dir(from.join(&rel)) else {
+        let Ok(rd) = eitri::fs::read_dir(b, from.join(&rel)) else {
             continue;
         };
         for e in rd.flatten() {
@@ -92,10 +91,10 @@ pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
                 if k.paths.iter().any(|g| forseti::artifact::glob_match(g, &s)) {
                     let to = out.join(&r);
                     if let Some(d) = to.parent() {
-                        eitri::fs::create_dir_all(d)
+                        eitri::fs::create_dir_all(b, d)
                             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
                     }
-                    eitri::fs::copy(e.path(), &to)
+                    eitri::fs::copy(b, e.path(), &to)
                         .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
                     n += 1;
                 }
@@ -117,10 +116,14 @@ pub fn finish(
     now: u64,
 ) -> villa::Result<Option<PathBuf>> {
     if !passed {
+        part.abandon(b);
         return Ok(None);
     }
-    if let Some(k) = kept {
-        keep(build, k, part.path())?;
+    if let Some(k) = kept
+        && let Err(e) = keep(b, build, k, part.path())
+    {
+        part.abandon(b);
+        return Err(e);
     }
     part.commit(b, reg, now).map(Some)
 }
@@ -186,18 +189,18 @@ mod tests {
             );
             // and the build commits nothing
             let root = t.path().join("runner");
-            eitri::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(b, &root).unwrap();
             let store = Store::at(&root);
             let mut reg = Register::open(b, &root).unwrap();
             let k = ArtifactKey("e".repeat(64));
             let part = store
-                .begin("p", Variant::Gate, "command", &k)
+                .begin(b, "p", Variant::Gate, "command", &k)
                 .unwrap()
                 .part()
                 .unwrap();
             let got = finish(b, part, false, t.path(), None, &mut reg, 1).unwrap();
             assert_eq!(got, None);
-            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
             assert!(reg.items().is_empty());
         })
         .unwrap();
@@ -241,21 +244,21 @@ mod tests {
                 "other/y",
             ] {
                 let p = build.join(f);
-                eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
                 eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&f))
                     .unwrap();
             }
             let out = t.path().join("out");
-            eitri::fs::create_dir(&out).unwrap();
+            eitri::fs::create_dir(b, &out).unwrap();
             let k = Keep {
                 from: "inst".into(),
                 paths: vec!["bin/tool".into(), "lib/**".into()],
             };
-            assert_eq!(keep(&build, &k, &out).unwrap(), 2);
+            assert_eq!(keep(b, &build, &k, &out).unwrap(), 2);
             let mut got: Vec<String> = vec![];
             let mut stack = vec![out.clone()];
             while let Some(d) = stack.pop() {
-                for e in eitri::fs::read_dir(&d).unwrap().flatten() {
+                for e in eitri::fs::read_dir(b, &d).unwrap().flatten() {
                     if e.file_type().unwrap().is_dir() {
                         stack.push(e.path());
                     } else {
@@ -284,7 +287,7 @@ mod tests {
                     paths: vec![],
                 },
             ] {
-                assert!(keep(&build, &bad, &out).is_err(), "{bad:?}");
+                assert!(keep(b, &build, &bad, &out).is_err(), "{bad:?}");
             }
         })
         .unwrap();
@@ -297,7 +300,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("runner");
             let build = t.path().join("build");
-            eitri::fs::create_dir_all(build.join("bin")).unwrap();
+            eitri::fs::create_dir_all(b, build.join("bin")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&build.join("bin/hub")),
@@ -310,12 +313,12 @@ mod tests {
                 "y".as_bytes(),
             )
             .unwrap();
-            eitri::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(b, &root).unwrap();
             let store = Store::at(&root);
             let mut reg = Register::open(b, &root).unwrap();
             let k = ArtifactKey("f".repeat(64));
             let part = store
-                .begin("p", Variant::Gate, "command", &k)
+                .begin(b, "p", Variant::Gate, "command", &k)
                 .unwrap()
                 .part()
                 .unwrap();
@@ -327,7 +330,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(done.join("bin/hub").exists() && !done.join("scratch").exists());
-            assert_eq!(store.path("p", Variant::Gate, "command", &k), Some(done));
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), Some(done));
         })
         .unwrap();
     }

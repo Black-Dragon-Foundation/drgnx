@@ -101,7 +101,7 @@ fn settle_until(b: &saman::Blocking, w: &mut Worker, m: &mut Model, now: u64, un
     let mut t = now;
     let mut quiet = 0;
     while quiet < 2 {
-        w.step(t);
+        w.step(b, t);
         let mut drew = false;
         for o in w.take_out() {
             if let Out::Patch { patch } = o {
@@ -144,8 +144,8 @@ fn b64(b: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(b)
 }
 
-fn canvas(file: &str) -> Pixels {
-    decode_png(&eitri::fs::read(file).expect("canvas file"), 1 << 30).expect("a PNG")
+fn canvas(b: &saman::Blocking, file: &str) -> Pixels {
+    decode_png(&eitri::fs::read(b, file).expect("canvas file"), 1 << 30).expect("a PNG")
 }
 
 #[test]
@@ -173,10 +173,10 @@ fn a_kitty_png_is_drawn_as_row_slices_of_a_private_canvas() {
         assert_eq!(v0[5].as_str(), Some("[image 20×40]"));
         // the slice covers the image's two cells
         assert_eq!((s[0].1, s[0].2), (0, 2));
-        let mode = |p: &Path| eitri::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &Path| eitri::fs::metadata(b, p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(Path::new(&file)), 0o600);
         assert_eq!(mode(&dir.path().join("t.img")), 0o700);
-        let c = canvas(&file);
+        let c = canvas(b, &file);
         assert_eq!((c.w, c.h), (20, 40));
         assert_eq!(&c.rgba[..4], &[255, 0, 0, 255]);
         // the text after the image continues on its last row, past it
@@ -196,7 +196,7 @@ fn a_sixel_is_drawn_and_the_output_after_it_follows_in_order() {
         settle(b, &mut w, &mut m, 0);
         let s = m.slices();
         assert_eq!(s.len(), 1, "{s:?}");
-        let c = canvas(s[0].3[0].as_str().unwrap());
+        let c = canvas(b, s[0].3[0].as_str().unwrap());
         assert_eq!((c.w, c.h), (10, 20));
         assert_eq!(&c.rgba[..4], &[0, 0, 255, 255]);
         // the image sits after "ab"; the text after it on the row below, at the column the image started in
@@ -225,7 +225,7 @@ fn decrqss_still_answers_and_a_save_file_is_refused() {
         assert_eq!(m.texts()[0], "x");
         assert!(
             !dir.path().join("t.img").exists()
-                || eitri::fs::read_dir(dir.path().join("t.img"))
+                || eitri::fs::read_dir(b, dir.path().join("t.img"))
                     .unwrap()
                     .next()
                     .is_none()
@@ -251,7 +251,7 @@ fn an_iterm2_image_is_sized_in_cells() {
         settle(b2, &mut w, &mut m, 0);
         let s = m.slices();
         assert_eq!(s.len(), 1, "{s:?}");
-        let c = canvas(s[0].3[0].as_str().unwrap());
+        let c = canvas(b2, s[0].3[0].as_str().unwrap());
         // 3 cells wide (30 px) keeping the ratio: 15 px tall, in one 20 px cell row
         assert_eq!((c.w, c.h), (30, 20));
         assert_eq!(&c.rgba[..4], &[0, 255, 0, 255]);

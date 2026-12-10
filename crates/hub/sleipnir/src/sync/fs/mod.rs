@@ -199,7 +199,7 @@ fn device(b: &saman::Blocking, m: &Mount, roots: &Roots, r: &mut FsReading) {
     ) else {
         return;
     };
-    let name = block_name(&m.source);
+    let name = block_name(b, &m.source);
     let line = stats
         .lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>())
@@ -218,7 +218,7 @@ fn device(b: &saman::Blocking, m: &Mount, roots: &Roots, r: &mut FsReading) {
     if let Some(ctl) = f[2].strip_prefix("nvme").map(|rest| {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         format!("nvme{digits}")
-    }) && let Ok(dir) = eitri::fs::read_dir(roots.sys.join("class/nvme").join(&ctl))
+    }) && let Ok(dir) = eitri::fs::read_dir(b, roots.sys.join("class/nvme").join(&ctl))
     {
         let mut hwmons: Vec<PathBuf> = dir
             .filter_map(|e| e.ok())
@@ -245,12 +245,12 @@ fn device(b: &saman::Blocking, m: &Mount, roots: &Roots, r: &mut FsReading) {
 }
 
 /// The kernel's name of a mount's source device (`/dev/mapper/luks-1` is `dm-0`, `/dev/sda1` is `sda1`).
-pub(crate) fn block_name(source: &str) -> Option<String> {
+pub(crate) fn block_name(b: &saman::Blocking, source: &str) -> Option<String> {
     let p = Path::new(source);
     if !source.starts_with("/dev/") {
         return None;
     }
-    let real = eitri::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real = eitri::fs::canonicalize(b, p).unwrap_or_else(|_| p.to_path_buf());
     real.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
@@ -358,7 +358,7 @@ pub(crate) mod fixture {
     /// Writes TEXT at REL under DIR, making the folders.
     pub fn put(b: &saman::Blocking, dir: &Path, rel: &str, text: &str) {
         let p = dir.join(rel);
-        eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
         eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text)).unwrap();
     }
 
