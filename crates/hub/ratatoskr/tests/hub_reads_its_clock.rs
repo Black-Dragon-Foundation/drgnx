@@ -201,8 +201,8 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     ),
     (
         "conn.rs",
-        2,
-        "test hooks: the tasks that block the workers, and the wait for a test group's child; they answer no client",
+        1,
+        "test hook: the wait for a test group's child; it answers no client (the tasks that block the workers are named, `eykt::stall::spawn`)",
     ),
 ];
 
