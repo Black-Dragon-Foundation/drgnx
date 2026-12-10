@@ -229,6 +229,42 @@ mod tests {
 
     static R: Schema = Schema::once("r.db", || "create table t(x);".into());
 
+    /// `pragma synchronous` of CONN: 1 NORMAL, 2 FULL.
+    fn sync_of(conn: &Connection) -> i64 {
+        conn.query_row("pragma synchronous", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// `synchronous` is a setting of the connection, not of the file: a store that starts on a file already made (the
+    /// usual start) runs at the level its owner asked for, as one that made or migrated the file does. A derived store's
+    /// `NORMAL` is no fsync at each commit; a source store's `FULL` stays.
+    #[test]
+    fn a_kept_file_gets_the_owners_sync_level_at_every_open() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, full) in [("derived.db", false), ("source.db", true)] {
+                let file = dir.path().join(name);
+                let spec = || StoreSpec {
+                    path: file.clone(),
+                    mode: Mode::ReadWrite {
+                        file_mode: 0o600,
+                        synchronous_full: full,
+                    },
+                    schema: Some(&R),
+                };
+                let want = if full { 2 } else { 1 };
+                let made = open_store(b, &spec()).unwrap();
+                assert_eq!(sync_of(&made), want, "{name}: the file just made");
+                drop(made);
+                for round in 0..2 {
+                    let kept = open_store(b, &spec()).unwrap();
+                    assert_eq!(sync_of(&kept), want, "{name}: kept file, open {round}");
+                }
+            }
+        })
+        .unwrap();
+    }
+
     /// A store opened right after the last connection to it closed (the close checkpoints and removes the WAL): the open
     /// never sees a lock. The order is the test's: `shutdown` returns when the store thread has closed its connection, so
     /// no step waits on SQLite's busy timeout (a fixed real-time wait, which a loaded machine overruns; the open of a

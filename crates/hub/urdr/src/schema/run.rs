@@ -81,7 +81,9 @@ pub(super) fn open_with(
                 Err(e) => return Err(e),
             },
             Decision::Keep => {
+                // `synchronous` is a setting of the connection, not of the file: a kept file gets the owner's too
                 let conn = rw_conn(path, cfg.busy)?;
+                settle(&conn, cfg)?;
                 (Some(conn), Opened::Current)
             }
             Decision::Refuse { found, why } => (None, Opened::Refused { found, why }),
