@@ -195,6 +195,19 @@ fn held_worker_lines(bound: Duration) -> Vec<String> {
             .any(|l| l.contains("own work:") || l.contains("stalled:"))
             .then_some(())
     });
+    // the first line is not the end of the look: a judgement that kept the hold as a stall comes two looks after it, so
+    // the watchdog goes on watching until the free canary has ticked three more times (each tick is two looks or more)
+    let progress = || {
+        dog.beats()
+            .iter()
+            .map(|b| b.now().progress)
+            .max()
+            .unwrap_or(0)
+    };
+    let from = progress();
+    skuld::wait_until("more looks of the watchdog", 30, || {
+        (progress() >= from + 3).then_some(())
+    });
     release.store(true, Ordering::Release);
     worker.unpark();
     dog.stop();

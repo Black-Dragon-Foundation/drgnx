@@ -256,7 +256,6 @@ fn start_to(
                     );
                 }
                 verdict = None;
-                late_looks = 0;
             } else if verdict.is_none() {
                 excused = false;
             }
