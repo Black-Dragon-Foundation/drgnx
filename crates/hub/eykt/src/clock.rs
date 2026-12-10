@@ -281,14 +281,19 @@ pub async fn sleep(d: Duration) {
     stund::real::sleep(d).await
 }
 
-/// F, or [`Elapsed`] once D has passed on the hub's clock.
+/// F, or [`Elapsed`] once D has passed on the hub's clock.  F is kept once, on the heap: an async fn would keep its
+/// argument and then each clock's copy of it (three copies of `browser/check`'s 24 KB future overflowed the stack a
+/// request is served on).
 #[inline]
-pub async fn timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed> {
-    #[cfg(feature = "test-hooks")]
-    if let Some(v) = virt::current() {
-        return virt::timeout(&v, d, f).await;
+pub fn timeout<F: Future>(d: Duration, f: F) -> impl Future<Output = Result<F::Output, Elapsed>> {
+    let f = Box::pin(f);
+    async move {
+        #[cfg(feature = "test-hooks")]
+        if let Some(v) = virt::current() {
+            return virt::timeout(&v, d, f).await;
+        }
+        stund::real::timeout(d, f).await.map_err(|_| Elapsed)
     }
-    stund::real::timeout(d, f).await.map_err(|_| Elapsed)
 }
 
 /// Ticks every PERIOD on the hub's clock, the first at once; a late tick moves the next ones (tokio's
@@ -575,10 +580,15 @@ pub async fn settle_barrier(ok: &[String]) -> Settled {
 }
 
 /// F, or [`Elapsed`] once D of real time has passed, whatever clock the hub runs on: only for a limit on a wait a
-/// standing virtual clock would never end (the hub's end: the sequencer's, the connections', the store threads').
+/// standing virtual clock would never end (the hub's end: the sequencer's, the connections', the store threads').  F is
+/// kept once, on the heap (see [`timeout`]).
 #[inline]
-pub async fn real_timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed> {
-    stund::real::timeout(d, f).await.map_err(|_| Elapsed)
+pub fn real_timeout<F: Future>(
+    d: Duration,
+    f: F,
+) -> impl Future<Output = Result<F::Output, Elapsed>> {
+    let t = stund::real::timeout(d, f);
+    async move { t.await.map_err(|_| Elapsed) }
 }
 
 /// The virtual clock's time since it was installed, in ms; 0 on the real clock (test-hooks).
@@ -1219,13 +1229,17 @@ mod virt {
         })
     }
 
-    pub(super) async fn real<F: Future>(
+    /// F inside a real wait; F is kept once, on the heap (see [`super::timeout`]).
+    pub(super) fn real<F: Future>(
         f: F,
         long: bool,
         at: &'static Location<'static>,
-    ) -> F::Output {
-        let _inside = enter(long, at);
-        f.await
+    ) -> impl Future<Output = F::Output> {
+        let f = Box::pin(f);
+        async move {
+            let _inside = enter(long, at);
+            f.await
+        }
     }
 
     impl Virtual {

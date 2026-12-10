@@ -71,9 +71,10 @@ impl Drop for ThreadClock {
 }
 
 /// F with P as its clock: only the timers F itself waits on (not the tasks it spawns: wrap those in `scope` too) read
-/// P, so a test's clock reaches no other test of the process.
-pub async fn scope<F: Future>(p: Arc<dyn Provider>, f: F) -> F::Output {
-    LOCAL.scope(p, f).await
+/// P, so a test's clock reaches no other test of the process.  F is kept once, in place (an async fn would keep its
+/// argument and the scope's copy of it).
+pub fn scope<F: Future>(p: Arc<dyn Provider>, f: F) -> impl Future<Output = F::Output> {
+    LOCAL.scope(p, f)
 }
 
 /// Install P as the clock (replacing any); every timer through this crate reads it from now on.
@@ -305,12 +306,14 @@ pub mod real {
     }
 
     /// F, or [`super::Elapsed`] once D has passed on tokio's clock (the system's, or the paused one inside a test that
-    /// paused tokio's time), whatever clock is installed: for a limit on something outside the process.
-    pub async fn timeout<F: std::future::Future>(
+    /// paused tokio's time), whatever clock is installed: for a limit on something outside the process.  F is kept
+    /// once, on the heap (see [`super::timeout`]).
+    pub fn timeout<F: std::future::Future>(
         d: Duration,
         f: F,
-    ) -> Result<F::Output, super::Elapsed> {
-        tokio::time::timeout(d, f).await.map_err(|_| super::Elapsed)
+    ) -> impl std::future::Future<Output = Result<F::Output, super::Elapsed>> {
+        let f = Box::pin(f);
+        async move { tokio::time::timeout(d, f).await.map_err(|_| super::Elapsed) }
     }
 
     /// Ticks every PERIOD of tokio's clock, the first at once; a late tick moves the next ones.
@@ -358,23 +361,27 @@ impl std::fmt::Display for Elapsed {
 
 impl std::error::Error for Elapsed {}
 
-/// F, or [`Elapsed`] once D has passed on the installed clock, else tokio's.
-pub async fn timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed> {
-    match current() {
-        None => tokio::time::timeout(d, f).await.map_err(|_| Elapsed),
-        Some(p) => {
-            let mut f = std::pin::pin!(f);
-            let mut s = p.sleep(d);
-            std::future::poll_fn(|cx| {
-                if let std::task::Poll::Ready(v) = f.as_mut().poll(cx) {
-                    return std::task::Poll::Ready(Ok(v));
-                }
-                match s.as_mut().poll(cx) {
-                    std::task::Poll::Ready(()) => std::task::Poll::Ready(Err(Elapsed)),
-                    std::task::Poll::Pending => std::task::Poll::Pending,
-                }
-            })
-            .await
+/// F, or [`Elapsed`] once D has passed on the installed clock, else tokio's.  F is kept once, on the heap: an async
+/// fn would keep its argument and then each branch's copy of it, and a debug build gives every copy room again in each
+/// caller's frame (a 24 KB future under the hub's timeout once overflowed the stack a request is served on).
+pub fn timeout<F: Future>(d: Duration, f: F) -> impl Future<Output = Result<F::Output, Elapsed>> {
+    let mut f = Box::pin(f);
+    async move {
+        match current() {
+            None => tokio::time::timeout(d, f).await.map_err(|_| Elapsed),
+            Some(p) => {
+                let mut s = p.sleep(d);
+                std::future::poll_fn(|cx| {
+                    if let std::task::Poll::Ready(v) = f.as_mut().poll(cx) {
+                        return std::task::Poll::Ready(Ok(v));
+                    }
+                    match s.as_mut().poll(cx) {
+                        std::task::Poll::Ready(()) => std::task::Poll::Ready(Err(Elapsed)),
+                        std::task::Poll::Pending => std::task::Poll::Pending,
+                    }
+                })
+                .await
+            }
         }
     }
 }
