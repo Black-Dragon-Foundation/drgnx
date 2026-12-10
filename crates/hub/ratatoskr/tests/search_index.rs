@@ -278,7 +278,7 @@ fn gpu_worker_exits_over_its_rss_cap() {
 )]
 fn rss_exit_is_not_a_crash_loop() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
             let dev = format!("gpu:{}", adapter());
             let e = WorkerEmbedder::new(spec(
@@ -336,7 +336,7 @@ fn worker_crash_is_reported_and_retried_once() {
     // the workers crash on purpose: no core dump for the kernel to write (a piped `core_pattern` takes seconds each)
     draugr::limit_cores().unwrap();
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
             let marker = cache.path().join("crashed");
             let once = WorkerEmbedder::new(spec(
@@ -387,7 +387,7 @@ fn the_embed_worker_runs_under_the_supervisor() {
     // the workers crash on purpose: no core dump for the kernel to write (a piped `core_pattern` takes seconds each)
     draugr::limit_cores().unwrap();
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
             let always = WorkerEmbedder::new(spec(
                 cache.path(),
@@ -426,7 +426,7 @@ fn the_embed_worker_runs_under_the_supervisor() {
 fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
     use saman::supervise::{ChildState, DownReason, INTENSITY};
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
             let mut s = spec(cache.path(), ac.path(), &["--device", "cpu"]);
             s.idle_ms = Some(300);
@@ -550,7 +550,7 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
         })
         .unwrap()
     })
-    .block_on(f)
+    .drive(f)
 }
 
 async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> Status {
@@ -570,7 +570,7 @@ async fn status_until(p: &Project, what: &str, f: impl Fn(&Status) -> bool) -> S
 #[test]
 fn tier1_without_embedder() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let f = fixture(b, &lisp_files(3));
             let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
                 .await
@@ -605,7 +605,7 @@ fn tier1_without_embedder() {
 #[test]
 fn worktree_maps_to_the_main_store() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let f = fixture(b, &lisp_files(1));
             let wt = f.home.path().join("src/proj-topic");
             git(
@@ -640,7 +640,7 @@ fn worktree_maps_to_the_main_store() {
 #[test]
 fn worktree_without_its_main_checkout_is_its_own_root() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let f = fixture(b, &lisp_files(2));
             let wt = f.home.path().join("src/proj-alone");
             git(
@@ -679,7 +679,7 @@ fn worktree_without_its_main_checkout_is_its_own_root() {
 /// (HOME itself) indexes around it, and a canary there never reaches what tier 2 would embed.
 #[test]
 fn denied_root_refused_and_canary_never_embedded() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
         let home = tempfile::tempdir().unwrap();
         let canary = format!(
             "canary-{:016x}",
@@ -923,7 +923,7 @@ fn a_wake_with_nothing_missing_stays_idle() {
 #[test]
 fn query_on_battery_uses_the_cpu() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
             let embedder = WorkerEmbedder::new(spec(cache.path(), bat.path(), &[]));
             let v = embedder
@@ -1017,7 +1017,7 @@ fn edit(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
 #[test]
 fn view_for_names_the_tree() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, trees) = with_trees(b, 1).await;
             let v = p.view_for(&f.root, false).await.unwrap();
             assert_eq!(v.view, hrafn::View::Base);
@@ -1037,7 +1037,7 @@ fn view_for_names_the_tree() {
 #[test]
 fn f7_an_unwatched_tree_is_checked_at_every_query() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             edit(b, &trees[0], "core/f1.el", "first-edit");
@@ -1062,7 +1062,7 @@ fn f7_an_unwatched_tree_is_checked_at_every_query() {
 #[test]
 fn a_worktree_named_through_a_link_is_seeded() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, trees) = with_trees(b, 1).await;
             let link = f.home.path().join("link");
             std::os::unix::fs::symlink(f.home.path().join("src"), &link).unwrap();
@@ -1083,7 +1083,7 @@ fn a_worktree_named_through_a_link_is_seeded() {
 #[test]
 fn lagged_feed_rediffs() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_rows(&p, &key).await.is_empty());
@@ -1175,7 +1175,7 @@ async fn row_paths(p: &Project, key: &str) -> Vec<String> {
 #[test]
 fn a_commit_no_event_told_of_is_in_the_next_answer() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
@@ -1197,7 +1197,7 @@ fn a_commit_no_event_told_of_is_in_the_next_answer() {
 #[test]
 fn files_in_new_directories_are_in_the_next_answer() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
@@ -1233,7 +1233,7 @@ fn edit_new(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
 #[test]
 fn a_dropped_edit_event_is_in_the_next_answer() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
@@ -1251,7 +1251,7 @@ fn a_dropped_edit_event_is_in_the_next_answer() {
 #[test]
 fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, _trees) = with_trees(b, 0).await;
             let _tx = quiet_watch(b, &p);
             edit(b, &f.root, "core/f0.el", "new-base-fn");
@@ -1271,7 +1271,7 @@ fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
 #[test]
 fn a_stale_trees_first_answer_has_the_edit() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             drop(p);
@@ -1292,7 +1292,7 @@ fn a_stale_trees_first_answer_has_the_edit() {
 #[test]
 fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let q = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
@@ -1330,7 +1330,7 @@ fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
 #[test]
 fn an_evicted_tree_never_answers_as_exact_from_base_data() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 2).await;
             p.set_resident_cap(1);
             edit(b, &trees[0], "core/f0.el", "first-tree-fn");
@@ -1396,7 +1396,7 @@ fn differing(base: &Path, tree: &Path) -> Vec<String> {
 fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
     for seed in 1..=6u64 {
         saman::entry(|b| {
-            saman::Executor::new(2).unwrap().block_on(async move {
+            saman::Executor::new(2).unwrap().drive(async move {
                 let (f, mut p, trees) = with_trees(b, 2).await;
                 // held so that the double's channel stays open
                 let mut _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
@@ -1512,7 +1512,7 @@ impl hrafn::Watch for OneTree {
 #[test]
 fn watch_budget_unwatches_lru_tree() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 2).await;
             let w = Arc::new(hrafn::ProjectWatch::new(|| {
                 Ok(Arc::new(OneTree {
@@ -1555,7 +1555,7 @@ fn watch_budget_unwatches_lru_tree() {
 #[test]
 fn query_check_is_stat_bound_and_coalesced() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
@@ -1596,7 +1596,7 @@ fn query_check_is_stat_bound_and_coalesced() {
 #[test]
 fn resident_cap_evicts_lru() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             use ratatoskr::search::project::RESIDENT_CAP;
             let (_f, p, trees) = with_trees(b, RESIDENT_CAP + 1).await;
             let mut keys = Vec::new();
@@ -1631,7 +1631,7 @@ fn resident_cap_evicts_lru() {
 #[test]
 fn removed_worktree_drops_its_overlay() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, trees) = with_trees(b, 2).await;
             edit(b, &trees[0], "core/f0.el", "gone-fn");
             edit(b, &trees[1], "core/f0.el", "locked-fn");
@@ -1670,7 +1670,7 @@ fn removed_worktree_drops_its_overlay() {
 #[test]
 fn restart_rechecks_stale_tree() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, trees) = with_trees(b, 1).await;
             edit(b, &trees[0], "core/f0.el", "before-down-fn");
             let key = seeded(&p, &trees[0]).await;
@@ -1721,7 +1721,7 @@ async fn base_names(p: &Project) -> Vec<String> {
 #[test]
 fn editing_search_toml_takes_effect_at_the_next_refresh() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let f = fixture(b, &lisp_files(3));
             let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
                 .await
@@ -1757,7 +1757,7 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
 #[test]
 fn base_setting_builds_from_that_checkout() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let f = fixture(b, &lisp_files(3));
             let next = f.home.path().join("src/proj-next");
             git(
@@ -1830,7 +1830,7 @@ async fn symbol_count(p: &Project, name: &'static str) -> i64 {
 #[test]
 fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let f = fixture(
                 b,
                 &[(

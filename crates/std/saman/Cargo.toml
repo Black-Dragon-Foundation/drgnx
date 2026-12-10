@@ -17,6 +17,8 @@ stund.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+# `Executor::drive`: a test body polled on its own thread, which no runtime takes
+pollster.workspace = true
 # the UI thread's wait on a descriptor (`ui::wait_readable`)
 rustix = { workspace = true, features = ["event"] }
 

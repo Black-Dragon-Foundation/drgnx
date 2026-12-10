@@ -195,7 +195,7 @@ fn append(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
 #[test]
 #[ignore = "timing: edit to fresh vector, the query with dirty chunks, the engine's cold start (a GPU and the engine)"]
 fn edit_to_vector_and_engine_start() {
-    saman::entry(|b| saman::Executor::new(4).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(4).unwrap().drive(async move {
         let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let root = home.path().join("src/hrafn");
         std::fs::create_dir_all(&root).unwrap();

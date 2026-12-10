@@ -48,6 +48,23 @@ mod tests {
         assert_eq!(entry(|_| 7).unwrap(), 7);
     }
 
+    // a test body under `entry`, driven on the pool: what it spawns runs on the pool, and a sync step that starts a
+    // runtime of its own (as `draugr::run` does) runs, which `Executor::block_on` would refuse
+    #[test]
+    fn a_driven_body_runs_the_pools_tasks_and_a_sync_step_with_its_own_runtime() {
+        let got = entry(|_b| {
+            let pool = crate::Executor::new(2).unwrap();
+            pool.drive(async {
+                let task = crate::spawn("driven", async { 3 });
+                tokio::task::yield_now().await;
+                let step = crate::Executor::new(1).unwrap().block_on(async { 4 });
+                task.await.unwrap() + step
+            })
+        })
+        .unwrap();
+        assert_eq!(got, 7);
+    }
+
     #[test]
     fn a_blocking_token_cannot_be_made_on_a_runtime_worker() {
         let e = crate::block_on_current(async { entry(|_| ()) }).unwrap_err();

@@ -215,7 +215,7 @@ fn agent_class_reaches_no_search_method() {
 #[test]
 fn mcp_search_answers_with_lag_line() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let proj = project(b, &root, "proj");
@@ -274,7 +274,7 @@ fn mcp_search_answers_with_lag_line() {
 /// the tool takes no root of its own.
 #[test]
 fn mcp_search_is_pinned_to_the_jobs_root() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
     let root = Root::new(b);
     settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
     let mine = project(b, &root, "mine");
@@ -349,7 +349,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
 #[test]
 fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let proj = project(b, &root, "proj");
@@ -390,7 +390,7 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
 #[test]
 fn agents_mcp_without_search_leaves_it_out() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let root = Root::new(b);
             let proj = project(b, &root, "proj");
             let (hub, mut c) = ready(b, &root, 1);
@@ -873,7 +873,7 @@ macro_rules! tool {
 #[test]
 fn an_mcp_query_with_a_worktree_answers_from_its_view() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let (proj, wt) = project_with_tree(b, &root);
@@ -938,7 +938,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
 /// cannot ask about another project.
 #[test]
 fn an_mcp_worktree_outside_the_repository_is_refused() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
         let root = Root::new(b);
         settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, wt) = project_with_tree(b, &root);
@@ -991,7 +991,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
 #[test]
 fn an_mcp_query_without_a_worktree_answers_as_before() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let (proj, wt) = project_with_tree(b, &root);
@@ -1149,7 +1149,7 @@ fn usages_page_by_an_epoch_cursor() {
 #[test]
 fn an_ignored_file_on_the_deny_list_never_answers() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let dir = root.dir.path().join("h/proj");
@@ -1214,7 +1214,7 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
 #[test]
 fn the_mcp_search_tool_takes_a_mode() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let proj = project(b, &root, "proj");

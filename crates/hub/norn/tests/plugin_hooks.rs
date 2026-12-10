@@ -67,7 +67,7 @@ fn step(point: Point, detail: serde_json::Value) -> HookInput {
 #[test]
 fn a_spinning_plugin_hook_fails_timed_out_within_the_points_budget() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async {
+        saman::Executor::new(2).unwrap().drive(async {
             let host = Host::new(Limits::default()).unwrap();
             let plugins = [load(b, &host, "slow-hook")];
             let hooks = PluginHooks {
@@ -103,7 +103,7 @@ fn a_spinning_plugin_hook_fails_timed_out_within_the_points_budget() {
 #[test]
 fn a_plugin_change_is_refused_where_the_site_takes_none_and_refreshed_where_it_does() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async {
+        saman::Executor::new(2).unwrap().drive(async {
             let host = Host::new(Limits::default()).unwrap();
             let plugins = [load(b, &host, "rewrite-commit-msg")];
             let refreshed = AtomicUsize::new(0);
@@ -140,7 +140,7 @@ fn a_plugin_change_is_refused_where_the_site_takes_none_and_refreshed_where_it_d
 #[test]
 #[ignore = "timing: the per-call cost of a before-tool point (run with --ignored --nocapture)"]
 fn timing_before_tool_cost_per_call() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async {
     use norn::hooks::{combine, parse_rules, subscribed};
     const N: usize = 2000;
     let host = Host::new(Limits::default()).unwrap();

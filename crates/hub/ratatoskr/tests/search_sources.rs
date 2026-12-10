@@ -254,7 +254,7 @@ fn cache_hit_sends_nothing() {
 #[test]
 fn lookup_before_embed() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let dir = tempfile::tempdir().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(
@@ -531,7 +531,7 @@ fn all_down_reads_no_store_rows() {
 #[test]
 fn untrusted_remote_never_receives_text() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             for (base, trusted) in [
                 ("http://localhost:8080", true),
                 ("http://127.0.0.1:1", true),
@@ -626,7 +626,7 @@ async fn slot(p: &Project, id: &Identity, sources: &[&Arc<Fake>]) -> Slot {
 #[test]
 fn builtin_never_runs_while_main_has_work() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_h, _s, p) = project(b, 20).await;
             let (main_id, own_id) = (ident("main"), ident("builtin"));
             let main = Fake::embedder("main", &main_id);
@@ -678,7 +678,7 @@ fn builtin_never_runs_while_main_has_work() {
 #[test]
 fn builtin_fills_while_main_is_down() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_h, _s, p) = project(b, 6).await;
             let (main_id, own_id) = (ident("main"), ident("builtin"));
             let main = Fake::embedder("main", &main_id).down();
@@ -718,7 +718,7 @@ fn builtin_fills_while_main_is_down() {
 #[test]
 fn open_files_first() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_h, _s, p) = project(b, 20).await;
             let id = ident("main");
             let main = Fake::embedder("main", &id);
@@ -740,7 +740,7 @@ fn open_files_first() {
 #[test]
 fn windows_read_ahead_embed_each_key_once() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_h, _s, p) = project(b, 40).await;
             let id = ident("main");
             let main = Fake::embedder("main", &id);
@@ -779,7 +779,7 @@ fn windows_read_ahead_embed_each_key_once() {
 #[test]
 fn battery_holds_local_not_remote() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let (_h, _s, p) = project(b, 10).await;
             let (main_id, own_id) = (ident("main"), ident("builtin"));
             let main = Fake::embedder("main", &main_id);

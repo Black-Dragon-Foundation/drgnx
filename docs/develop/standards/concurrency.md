@@ -73,6 +73,11 @@ async task has none:
   `outputs::TrimPass`). Where no such context exists, group the arguments that belong together into one named struct
   whose name says what the group is (`streams::views::HunkAt`, `queue::place::Offer`). A tuple is not a context; use
   a named struct. Never raise the limit or add an `allow`.
+- A test body that mixes awaits and token steps (form 5) is `saman::entry(|b| saman::Executor::new(n).unwrap().drive(async
+  move { … }))`. `drive` enters the pool's handle (spawn, timers and sockets work) and polls the body on the test's own
+  thread, which the pool does not take. Never `block_on` there: it makes the thread the runtime's, and a token step that
+  starts a runtime of its own (`draugr::run`, so every `Command::status` and `output`) then panics. A token step never
+  runs inside a task that the body spawns.
 - A read of `/proc` never waits on a disk and needs no token (`eitri::read_under_string(Path::new("/proc"), …)`).
 - `cargo xtask fix blocking` rewrites the call sites (docs/develop/standards/README.md, "The fixer").
 

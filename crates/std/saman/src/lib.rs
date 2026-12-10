@@ -3,6 +3,9 @@
 //! - [`lock`]: a mutex's guard, also after a holder panicked (the poison is cleared; the first recovery is logged).
 //! - [`Executor`]: the one tokio runtime of the work pool. [`Executor::spawn`] names each task and gives a [`Task`],
 //!   which cancels the task when dropped; [`Task::detach`] lets it run on and must say why.
+//!   [`Executor::drive`] runs a test body that mixes awaits and token steps (form 5:
+//!   `entry(|b| Executor::new(n).unwrap().drive(async { .. }))`): never `block_on` there, since a token step may start
+//!   a runtime of its own.
 //! - [`Handle`]: spawns on one pool from another runtime's thread.
 //! - [`Cancel`]: a cancellation token; [`Cancel::child`] is cancelled with its parent.
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
@@ -165,6 +168,16 @@ impl Executor {
     /// Run FUT to its end on this thread: for a command-line tool or a test, never on the UI thread.
     pub fn block_on<F: Future>(&self, fut: F) -> F::Output {
         self.rt.block_on(fut)
+    }
+
+    /// Run FUT to its end on this thread, the pool's handle entered (its tasks, timers and sockets work in FUT) but the
+    /// thread not made a thread of the pool: a test body under [`entry`] whose sync steps take the token. Such a step
+    /// may block this thread or start a runtime of its own (`draugr::run`), which [`Executor::block_on`] forbids, since
+    /// that one makes the thread the runtime's. The pool's own threads run what FUT spawns; a sync step never runs
+    /// inside a spawned task. Never from a runtime's thread nor the UI thread.
+    pub fn drive<F: Future>(&self, fut: F) -> F::Output {
+        let _pool = self.rt.enter();
+        pollster::block_on(fut)
     }
 
     /// A [`Handle`] to this pool, for code that spawns on it from another runtime's thread.

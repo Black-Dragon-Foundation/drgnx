@@ -62,7 +62,7 @@ fn path_var(name: &str, default: PathBuf) -> PathBuf {
 #[ignore = "eval: the history questions' recall at 5 (a GPU and the engine; the module's doc)"]
 fn history_questions_recall_at_5() {
     saman::entry(|b| {
-        saman::Executor::new(4).unwrap().block_on(async move {
+        saman::Executor::new(4).unwrap().drive(async move {
             let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
             let repo = path_var("DRGNX_TEST_REPO", manifest.join("../../.."));
             let set_path = path_var(

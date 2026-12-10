@@ -263,7 +263,7 @@ async fn query_row(b: &saman::Blocking, chunks: usize, budget: Duration) {
 #[ignore = "timing: search/query p95 at 50,000 chunks"]
 fn query_p95_at_50k_chunks() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             query_row(b, 50_000, QUERY_P95).await;
         })
     })
@@ -274,7 +274,7 @@ fn query_p95_at_50k_chunks() {
 #[ignore = "timing: search/query p95 at 100,000 chunks"]
 fn query_p95_at_100k_chunks() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             query_row(b, 100_000, QUERY_P95_100K).await;
         })
     })
@@ -311,7 +311,7 @@ where
 #[ignore = "timing: repo map, usages, symbols and outline at 50,000 chunks"]
 fn agent_tools_at_50k_chunks() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             use hrafn::map::{MapAsk, repo_map, usages};
             use hrafn::symbols::{Find, Match, find, outline};
             let dir = tempfile::tempdir().unwrap();
@@ -456,7 +456,7 @@ fn line_text(f: usize, line: usize) -> String {
 #[test]
 #[ignore = "timing: search/query p95 in a worktree's view, report only"]
 fn worktree_search_p95() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
     let (store, cache) = synthetic(b, dir.path(), 50_000, false).await;
@@ -611,7 +611,7 @@ fn lang_of(path: &str) -> (Lang, Class) {
 #[ignore = "timing: tier 1 of a drgnx checkout, and one saved file"]
 fn tier1_of_a_checkout_and_one_saved_file() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             let files = checkout_files();
             let texts: HashMap<String, Vec<u8>> = files
                 .iter()
@@ -735,7 +735,7 @@ fn tier1_of_a_checkout_and_one_saved_file() {
 #[ignore = "timing: the steps of search/usages in a project of 50,000 chunks"]
 fn usages_steps_at_50k_chunks() {
     saman::entry(|b| {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::Executor::new(2).unwrap().drive(async move {
             use ratatoskr::search::project::{Project, ProjectSpec};
             let files = 25_000;
             let dir = tempfile::tempdir().unwrap();
