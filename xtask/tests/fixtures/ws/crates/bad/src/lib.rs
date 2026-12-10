@@ -6,6 +6,7 @@ mod colour;
 mod command;
 mod dequant;
 mod home;
+mod join_in_drop;
 mod keys;
 mod luau;
 mod open;

@@ -415,6 +415,20 @@ struct Scanner<'a> {
     token_fns: Vec<bool>,
 }
 
+/// The waits of a `Drop` body (`join-in-drop`): a thread's `.join()` with no argument, and a `blocking_send`.
+struct WaitsInDrop(Vec<(Span, &'static str)>);
+
+impl<'ast> Visit<'ast> for WaitsInDrop {
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if m.method == "join" && m.args.is_empty() {
+            self.0.push((m.method.span(), ".join()"));
+        } else if m.method == "blocking_send" {
+            self.0.push((m.method.span(), ".blocking_send(..)"));
+        }
+        visit::visit_expr_method_call(self, m);
+    }
+}
+
 /// The calls that start a runtime on the calling thread and run a future to its end there (`no-runtime-under-token`).
 const RUNTIME_STARTS: &[&str] = &["block_on", "block_on_current", "block_on_paused"];
 
@@ -1015,6 +1029,28 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 "no-hand-luau-binding",
                 "a hand-written `UserData` impl: Luau bindings are generated from the WIT (mal-gen), in sattr".into(),
             );
+        }
+        if let Some((_, path, _)) = &i.trait_
+            && path.segments.last().is_some_and(|s| s.ident == "Drop")
+            && let Some(id) = self.rule("join-in-drop")
+        {
+            let mut found = WaitsInDrop(Vec::new());
+            for item in &i.items {
+                if let syn::ImplItem::Fn(f) = item {
+                    found.visit_block(&f.block);
+                }
+            }
+            for (span, what) in found.0 {
+                self.hit(
+                    span,
+                    &id,
+                    "join-in-drop",
+                    format!(
+                        "`{what}` in a `Drop`: a drop never waits for a thread. The owner is a `saman::owner::ThreadEnd`, \
+                         ended by an explicit `end` of its holder; its drop only reports"
+                    ),
+                );
+            }
         }
         visit::visit_item_impl(self, i);
     }

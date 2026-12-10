@@ -758,6 +758,29 @@ fn a_runtime_under_a_token_is_refused() {
 }
 
 #[test]
+fn a_join_in_a_drop_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        // `.join()` and `blocking_send` in an `impl Drop`; not `Path::join("b")`, not the owner's own
+        let hits = lines(
+            &out,
+            "crates/bad/src/join_in_drop.rs",
+            "[concurrency/join-in-drop]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["5", "11"], "{out}");
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("crates/villa/") && l.contains("join-in-drop")),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn hand_written_luau_binding_fails() {
     saman::entry(|b| {
         let ws = fixture(b);
