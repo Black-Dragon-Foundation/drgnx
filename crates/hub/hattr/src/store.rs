@@ -54,7 +54,7 @@ fn editor_values(stack: &skipan::Settings) -> Vec<(String, Value)> {
 
 impl Current {
     /// `status.settings`.
-    pub fn status(&self) -> SettingsStatus {
+    pub fn status(&self, b: &saman::Blocking) -> SettingsStatus {
         let l = &self.loaded;
         SettingsStatus {
             file: match l.file {
@@ -63,7 +63,7 @@ impl Current {
             },
             problems: l.problems.len() as u64,
             presets: l.providers.len() as u64,
-            profiles: l.values.profile_names().len() as u64,
+            profiles: l.values.profile_names(b).len() as u64,
         }
     }
 
@@ -144,7 +144,11 @@ fn refused_notice(p: &Pending, why: &str) -> Value {
 }
 
 /// The checks `config/settings` makes of a whole set before anything changes.
-fn check_set(project: Option<&str>, list: &[Override]) -> Result<(), runstav::wire::Error> {
+fn check_set(
+    b: &saman::Blocking,
+    project: Option<&str>,
+    list: &[Override],
+) -> Result<(), runstav::wire::Error> {
     if project == Some("global") {
         return Err(runstav::wire::Error {
             code: runstav::wire::ErrorCode::InvalidParams,
@@ -152,7 +156,7 @@ fn check_set(project: Option<&str>, list: &[Override]) -> Result<(), runstav::wi
             path: Some("project".into()),
         });
     }
-    if let Err((i, why)) = overrides::validate(list, project.is_some()) {
+    if let Err((i, why)) = overrides::validate(b, list, project.is_some()) {
         return Err(runstav::wire::Error {
             code: runstav::wire::ErrorCode::InvalidParams,
             message: why.message,
@@ -233,11 +237,11 @@ impl Default for Settings {
 
 impl Settings {
     /// The shipped defaults only, until [`Settings::open`] and [`Settings::refresh`].
-    pub fn new() -> Settings {
-        let d = defaults();
+    pub fn new(b: &saman::Blocking) -> Settings {
+        let d = defaults(b);
         let values = d.values.clone();
         let (providers, _) = providers::table(&d.presets, &values.ai_providers);
-        let stack = Arc::new(load::build_stack(&Kv::default()));
+        let stack = Arc::new(load::build_stack(b, &Kv::default()));
         let initial = Arc::new(Current {
             loaded: Loaded {
                 file: FileState::Absent,
@@ -340,12 +344,12 @@ impl Settings {
     }
 
     /// The agent profile NAME: the user's, else the shipped one.
-    pub fn find_profile(&self, name: &str) -> Option<super::AgentProfile> {
+    pub fn find_profile(&self, b: &saman::Blocking, name: &str) -> Option<super::AgentProfile> {
         let cur = self.current();
         let v = &cur.loaded.values;
         v.agents_profiles
             .iter()
-            .chain(&defaults().profiles)
+            .chain(&defaults(b).profiles)
             .find(|p| p.name == name)
             .cloned()
     }
@@ -354,14 +358,18 @@ impl Settings {
     /// `claude-openrouter` (and `codex-openrouter`, a gateway Codex's, which needs a step that speaks the Responses
     /// API) without a model follows the `agent` role; `kimi-moonshot` and `dsh-deepseek` (Kimi Code's
     /// and DeepSeek Harness's own agents) go to Moonshot and DeepSeek.
-    pub fn gateway_chain(&self, p: &super::AgentProfile) -> Vec<(String, Option<String>)> {
+    pub fn gateway_chain(
+        &self,
+        b: &saman::Blocking,
+        p: &super::AgentProfile,
+    ) -> Vec<(String, Option<String>)> {
         let kind = p.ai.as_deref().unwrap_or_default();
         let one = |id: &str, m: Option<String>| vec![(id.to_string(), m)];
         match kind {
             "claude-openrouter" | "codex-openrouter" if p.model.is_none() => {
                 let cur = self.current();
                 let roles = &cur.loaded.values.ai_roles;
-                let defaults = &defaults().roles;
+                let defaults = &defaults(b).roles;
                 roles
                     .iter()
                     .chain(defaults.iter())
@@ -428,7 +436,7 @@ impl Settings {
             .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
         *saman::lock(&self.reload_problems) = problems;
         *saman::lock(&self.stamps) = self.file_stamps();
-        self.recompute();
+        self.recompute(b);
         let notices = self
             .current()
             .loaded
@@ -512,7 +520,7 @@ impl Settings {
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
             }
             let header = format!("# root = {}\n", json!(main.to_string_lossy()));
-            eitri::replace_file(&local, header.as_bytes())
+            eitri::replace_file(b, &local, header.as_bytes())
                 .map_err(|e| villa::Error::refused(format!("{}: {e}", local.display())))?;
         }
         self.stack
@@ -527,8 +535,8 @@ impl Settings {
     }
 
     /// KEY in the project-local file of the project with ID, read from the file itself (the project need not be served).
-    fn local_value_of(&self, id: &str, key: &str) -> Option<Value> {
-        let text = eitri::read_string(&self.local_file(id)?, load::MAX_BYTES).ok()?;
+    fn local_value_of(&self, b: &saman::Blocking, id: &str, key: &str) -> Option<Value> {
+        let text = eitri::read_string(b, &self.local_file(id)?, load::MAX_BYTES).ok()?;
         super::at(&skipan::parse_toml(&text).ok()?, key).cloned()
     }
 
@@ -540,7 +548,7 @@ impl Settings {
         root: &Path,
         key: &str,
     ) -> Option<Value> {
-        self.local_value_of(&self.known(b, root).ok()??.id, key)
+        self.local_value_of(b, &self.known(b, root).ok()??.id, key)
     }
 
     /// Set KEY at the `project-local` level of the project of ROOT, serving that level first when no worktree of the
@@ -577,7 +585,7 @@ impl Settings {
 
     /// The folders whose project-local file turns `records.adopt` off, by the `# root = "…"` line the file starts with.
     /// Blocking: reads the files.
-    pub fn forgotten_roots(&self) -> Vec<PathBuf> {
+    pub fn forgotten_roots(&self, b: &saman::Blocking) -> Vec<PathBuf> {
         let Some((dir, _)) = self.store.get() else {
             return Vec::new();
         };
@@ -586,7 +594,8 @@ impl Settings {
         };
         let mut out = Vec::new();
         for e in entries.flatten() {
-            let Ok(text) = eitri::read_string(&e.path().join(load::FILE), load::MAX_BYTES) else {
+            let Ok(text) = eitri::read_string(b, &e.path().join(load::FILE), load::MAX_BYTES)
+            else {
                 continue;
             };
             let off = skipan::parse_toml(&text)
@@ -612,12 +621,12 @@ impl Settings {
         let who = self.known(b, root).ok().flatten();
         if let Some(who) = &who
             && saman::lock(&self.served).contains_key(&who.id)
-            && !self.values_for(Some(&who.id)).records_adopt
+            && !self.values_for(b, Some(&who.id)).records_adopt
         {
             return true;
         }
         let main = who.map_or_else(|| root.to_path_buf(), |w| w.root);
-        self.forgotten_roots()
+        self.forgotten_roots(b)
             .iter()
             .any(|f| root.starts_with(f) || main.starts_with(f))
     }
@@ -658,7 +667,7 @@ impl Settings {
         let mut layers = Vec::new();
         let mut push = |level: &'static str, path: Option<PathBuf>| {
             let Some(path) = path else { return };
-            let Ok(text) = eitri::read_string(&path, load::MAX_BYTES) else {
+            let Ok(text) = eitri::read_string(b, &path, load::MAX_BYTES) else {
                 return;
             };
             let Ok(doc) = skipan::parse_toml(&text) else {
@@ -719,7 +728,7 @@ impl Settings {
         // a runtime setting decodes by its own decoder here; an editor setting (the shipped `[[setting]]` tables) is
         // checked by the definition the stack holds, when the value is set below
         if super::RUNTIME.iter().any(|s| s.name == key) {
-            overrides::from_json(key, &value, &mut super::RuntimeValues::default()).map_err(
+            overrides::from_json(b, key, &value, &mut super::RuntimeValues::default()).map_err(
                 |r| {
                     villa::Error::invalid(if r.path.is_empty() {
                         format!("{key}: {}", r.message)
@@ -819,7 +828,7 @@ impl Settings {
             {
                 let me = self.clone();
                 let local = saman::blocking::FS
-                    .run("settings-local", move |_b| me.local_value_of(&id, KEY))
+                    .run("settings-local", move |b| me.local_value_of(b, &id, KEY))
                     .await;
                 if let Ok(Some(Value::Bool(on))) = local {
                     return on;
@@ -830,8 +839,8 @@ impl Settings {
     }
 
     /// The user's own value of "only the user closes tasks" (no project): a read of the settings in memory.
-    pub fn only_user_closes_default(&self) -> bool {
-        self.values_for(None).work_only_user_closes
+    pub fn only_user_closes_default(&self, b: &saman::Blocking) -> bool {
+        self.values_for(b, None).work_only_user_closes
     }
 
     /// Set whether only the user closes tasks: at the `user` level, or in the project-local file of FOLDER's project.
@@ -862,10 +871,10 @@ impl Settings {
         self.read_once.load(Ordering::Relaxed) && *saman::lock(&self.stamps) != self.file_stamps()
     }
 
-    fn recompute(&self) {
+    fn recompute(&self, b: &saman::Blocking) {
         let problems = saman::lock(&self.reload_problems).clone();
         let user = self.store.get().map(|(dir, _)| dir.join(load::FILE));
-        let loaded = load::assemble(&self.stack, user.as_deref(), problems);
+        let loaded = load::assemble(b, &self.stack, user.as_deref(), problems);
         let editor = editor_values(&self.stack);
         // the compare, the replace and the publish are one step: another recompute waits for it
         let order = saman::lock(&self.order);
@@ -905,21 +914,26 @@ impl Settings {
     }
 
     /// The runtime values in effect for PROJECT (none: no project): the project's files and overrides over the user's.
-    pub fn values_for(&self, project: Option<&str>) -> RuntimeValues {
+    pub fn values_for(&self, b: &saman::Blocking, project: Option<&str>) -> RuntimeValues {
         let key = self.project_key(project);
-        load::values_in(&self.stack.snapshot(), &scope(key.as_deref()))
+        load::values_in(b, &self.stack.snapshot(), &scope(key.as_deref()))
     }
 
     /// NAME's value in effect for PROJECT (none: global), as JSON of its runtime type, and whether PROJECT has ever
     /// sent its values (phase 6's card asks).  The project's override, else the global one, else the files, else the
     /// shipped default.  None for a name that is not a runtime setting.
-    pub fn effective(&self, name: &str, project: Option<&str>) -> Option<(Value, bool)> {
+    pub fn effective(
+        &self,
+        b: &saman::Blocking,
+        name: &str,
+        project: Option<&str>,
+    ) -> Option<(Value, bool)> {
         let key = self.project_key(project);
         let project = key.as_deref();
         let seen = project.is_none_or(|p| saman::lock(&self.overrides).scope(Some(p)).is_some());
         let raw = self.stack.snapshot().value_in(name, &scope(project)).ok()?;
         let mut values = RuntimeValues::default();
-        overrides::from_json(name, &raw, &mut values).ok()?;
+        overrides::from_json(b, name, &raw, &mut values).ok()?;
         Some((overrides::to_json(name, &values)?, seen))
     }
 
@@ -937,12 +951,12 @@ impl Settings {
 
     /// NAME's global value in effect and every project's own value for it (a project that never sent one adds
     /// nothing): what a runner set up for all projects at once needs (a Mac's toolchains).
-    pub fn values_everywhere(&self, name: &str) -> Vec<Value> {
+    pub fn values_everywhere(&self, b: &saman::Blocking, name: &str) -> Vec<Value> {
         let projects: Vec<String> = {
             let overrides = saman::lock(&self.overrides);
             overrides.projects().map(String::from).collect()
         };
-        self.effective(name, None)
+        self.effective(b, name, None)
             .map(|(v, _)| v)
             .into_iter()
             .chain(projects.iter().filter_map(|p| self.project_value(name, p)))

@@ -112,10 +112,10 @@ pub fn names_in(dir: &Path) -> Vec<String> {
 
 /// The style NAME with the user's folder DIR: the user's file of that name, else the shipped style.  An unknown name is
 /// refused with the names that exist.
-pub fn resolve_in(dir: &Path, name: &str) -> villa::Result<Style> {
+pub fn resolve_in(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Style> {
     let file = dir.join(format!("{name}.md"));
     if valid_name(name) && file.is_file() {
-        let text = eitri::read_string(&file, (MAX_BYTES * 2) as u64)?;
+        let text = eitri::read_string(b, &file, (MAX_BYTES * 2) as u64)?;
         return parse(name, &text);
     }
     match BUILTIN.iter().find(|(n, _)| *n == name) {
@@ -128,19 +128,19 @@ pub fn resolve_in(dir: &Path, name: &str) -> villa::Result<Style> {
 }
 
 /// [`resolve_in`] with the user's folder of this profile ([`user_dir`]).
-pub fn resolve(name: &str) -> villa::Result<Style> {
-    resolve_in(&user_dir(), name)
+pub fn resolve(b: &saman::Blocking, name: &str) -> villa::Result<Style> {
+    resolve_in(b, &user_dir(), name)
 }
 
 /// The style of the setting value NAME: none for the empty name (no style), else [`resolve_in`].
-pub fn of_setting_in(dir: &Path, name: &str) -> villa::Result<Option<Style>> {
+pub fn of_setting_in(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Option<Style>> {
     if name.is_empty() {
         return Ok(None);
     }
-    resolve_in(dir, name).map(Some)
+    resolve_in(b, dir, name).map(Some)
 }
 
 /// [`of_setting_in`] with [`user_dir`].
-pub fn of_setting(name: &str) -> villa::Result<Option<Style>> {
-    of_setting_in(&user_dir(), name)
+pub fn of_setting(b: &saman::Blocking, name: &str) -> villa::Result<Option<Style>> {
+    of_setting_in(b, &user_dir(), name)
 }

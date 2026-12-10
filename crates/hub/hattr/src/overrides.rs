@@ -58,7 +58,12 @@ fn de<T: DeserializeOwned>(v: &Value) -> Result<T, Refused> {
 }
 
 /// The value V of the runtime setting NAME decoded into VALUES (which changes only when it decodes).
-pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<(), Refused> {
+pub fn from_json(
+    b: &saman::Blocking,
+    name: &str,
+    v: &Value,
+    values: &mut RuntimeValues,
+) -> Result<(), Refused> {
     match name {
         "agents.profiles" => {
             let Alist(pairs) = de::<Alist<AgentProfile>>(v)?;
@@ -308,7 +313,7 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "agents.hook-stop-decisions" => values.agents_hook_stop_decisions = de(v)?,
         "ai.writing-style" => {
             let s: String = de(v)?;
-            super::check_style(&s).map_err(|m| refused("", m.message()))?;
+            super::check_style(b, &s).map_err(|m| refused("", m.message()))?;
             values.ai_writing_style = s;
         }
         "agents.browser-program" => {
@@ -517,9 +522,9 @@ fn enc<T: Serialize>(v: &T) -> Value {
 }
 
 /// LIST's values put over VALUES, in order; one that does not decode is skipped (the sender was told when it sent).
-pub fn apply(values: &mut RuntimeValues, list: &[Override]) {
+pub fn apply(b: &saman::Blocking, values: &mut RuntimeValues, list: &[Override]) {
     for o in list {
-        if let Err(e) = from_json(&o.name, &o.value, values) {
+        if let Err(e) = from_json(b, &o.name, &o.value, values) {
             tracing::warn!("the override of {} does not apply: {}", o.name, e.message);
         }
     }
@@ -558,7 +563,11 @@ pub const PER_PROJECT: &[&str] = &[
 
 /// The first override of LIST that cannot be one: its index and why (a name not in [`RUNTIME_NAMES`], one not in
 /// [`PER_PROJECT`] in a project's set (PROJECT true), a value that does not fit the type).
-pub fn validate(list: &[Override], project: bool) -> Result<(), (usize, Refused)> {
+pub fn validate(
+    b: &saman::Blocking,
+    list: &[Override],
+    project: bool,
+) -> Result<(), (usize, Refused)> {
     for (i, o) in list.iter().enumerate() {
         if !RUNTIME_NAMES.contains(&o.name.as_str()) {
             return Err((
@@ -575,7 +584,7 @@ pub fn validate(list: &[Override], project: bool) -> Result<(), (usize, Refused)
                 ),
             ));
         }
-        from_json(&o.name, &o.value, &mut RuntimeValues::default()).map_err(|mut e| {
+        from_json(b, &o.name, &o.value, &mut RuntimeValues::default()).map_err(|mut e| {
             e.path = if e.path.is_empty() {
                 "value".into()
             } else if e.path.starts_with('[') {
@@ -764,12 +773,12 @@ mod tests {
         }
     }
 
-    fn default(s: &Settings, project: Option<&str>) -> (Value, bool) {
-        s.effective("agents.default", project).unwrap()
+    fn default(b: &saman::Blocking, s: &Settings, project: Option<&str>) -> (Value, bool) {
+        s.effective(b, "agents.default", project).unwrap()
     }
 
-    fn roles(s: &Settings, project: Option<&str>) -> (Value, bool) {
-        s.effective("ai.roles", project).unwrap()
+    fn roles(b: &saman::Blocking, s: &Settings, project: Option<&str>) -> (Value, bool) {
+        s.effective(b, "ai.roles", project).unwrap()
     }
 
     /// A `ai.roles` value: one role whose chain is PROVIDER's own model.
@@ -1117,12 +1126,15 @@ mod tests {
 
     #[test]
     fn every_runtime_setting_round_trips() {
-        let d = &crate::defaults().values;
-        for name in RUNTIME_NAMES {
-            let v = to_json(name, d).unwrap();
-            let mut back = RuntimeValues::default();
-            from_json(name, &v, &mut back).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            assert_eq!(to_json(name, &back).unwrap(), v, "{name}");
-        }
+        saman::entry(|b| {
+            let d = &crate::defaults(b).values;
+            for name in RUNTIME_NAMES {
+                let v = to_json(name, d).unwrap();
+                let mut back = RuntimeValues::default();
+                from_json(b, name, &v, &mut back).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(to_json(name, &back).unwrap(), v, "{name}");
+            }
+        })
+        .unwrap();
     }
 }

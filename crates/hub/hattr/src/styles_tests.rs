@@ -23,7 +23,7 @@ fn file(name: &str, text: &str) -> String {
 fn the_shipped_ste100_style_is_prose_only_and_small() {
     saman::entry(|b| {
         let empty = folder(b, &[]);
-        let s = styles::resolve_in(empty.path(), "ste100").unwrap();
+        let s = styles::resolve_in(b, empty.path(), "ste100").unwrap();
         assert_eq!(s.name, "ste100");
         assert!(s.description.contains("ASD-STE100"), "{}", s.description);
         let head: String = s.text.lines().take(6).collect::<Vec<_>>().join("\n");
@@ -40,7 +40,7 @@ fn the_shipped_ste100_style_is_prose_only_and_small() {
 fn an_unknown_style_is_refused_with_the_names_that_exist() {
     saman::entry(|b| {
         let dir = folder(b, &[("mine.md", &file("mine", "Write short."))]);
-        let why = styles::resolve_in(dir.path(), "nope").unwrap_err();
+        let why = styles::resolve_in(b, dir.path(), "nope").unwrap_err();
         let why = why.message();
         assert!(why.contains("\"nope\""), "{why}");
         assert!(why.contains("mine, ste100"), "{why}");
@@ -73,7 +73,7 @@ fn the_names_are_the_shipped_and_the_users_each_once() {
 fn a_users_file_replaces_the_shipped_style_of_its_name() {
     saman::entry(|b| {
         let dir = folder(b, &[("ste100.md", &file("ste100", "My own words."))]);
-        let s = styles::resolve_in(dir.path(), "ste100").unwrap();
+        let s = styles::resolve_in(b, dir.path(), "ste100").unwrap();
         assert_eq!(s.text, "My own words.");
     })
     .unwrap();
@@ -128,25 +128,28 @@ fn a_style_name_is_a_plain_word() {
 // the names that exist; the value reads back as it was set
 #[test]
 fn the_setting_takes_a_name_that_exists() {
-    let root = tempfile::tempdir().unwrap();
-    stig::init_for_test(root.path());
-    let mut v = defaults().values.clone();
-    assert_eq!(v.ai_writing_style, "");
-    assert_eq!(overrides::to_json("ai.writing-style", &v), Some(json!("")));
-    overrides::from_json("ai.writing-style", &json!("ste100"), &mut v).unwrap();
-    assert_eq!(v.ai_writing_style, "ste100");
-    assert_eq!(
-        overrides::to_json("ai.writing-style", &v),
-        Some(json!("ste100"))
-    );
-    let before = v.clone();
-    let why = overrides::from_json("ai.writing-style", &json!("nope"), &mut v).unwrap_err();
-    assert!(why.message.contains("ste100"), "{why:?}");
-    assert_eq!(v, before, "a refused value changes nothing");
-    overrides::from_json("ai.writing-style", &json!(""), &mut v).unwrap();
-    assert_eq!(v.ai_writing_style, "");
-    assert!(overrides::from_json("ai.writing-style", &json!(3), &mut v).is_err());
-    stig::reset_for_test();
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        stig::init_for_test(root.path());
+        let mut v = defaults(b).values.clone();
+        assert_eq!(v.ai_writing_style, "");
+        assert_eq!(overrides::to_json("ai.writing-style", &v), Some(json!("")));
+        overrides::from_json(b, "ai.writing-style", &json!("ste100"), &mut v).unwrap();
+        assert_eq!(v.ai_writing_style, "ste100");
+        assert_eq!(
+            overrides::to_json("ai.writing-style", &v),
+            Some(json!("ste100"))
+        );
+        let before = v.clone();
+        let why = overrides::from_json(b, "ai.writing-style", &json!("nope"), &mut v).unwrap_err();
+        assert!(why.message.contains("ste100"), "{why:?}");
+        assert_eq!(v, before, "a refused value changes nothing");
+        overrides::from_json(b, "ai.writing-style", &json!(""), &mut v).unwrap();
+        assert_eq!(v.ai_writing_style, "");
+        assert!(overrides::from_json(b, "ai.writing-style", &json!(3), &mut v).is_err());
+        stig::reset_for_test();
+    })
+    .unwrap();
 }
 
 // [D] pure: the setting accepts a style the user added as a file in the config folder's `styles` folder
@@ -158,13 +161,13 @@ fn the_setting_takes_a_style_the_user_added() {
         let dir = styles::user_dir();
         std::fs::create_dir_all(&dir).unwrap();
         eitri::fs::write(b, dir.join("mine.md"), file("mine", "Be brief.")).unwrap();
-        let mut v = defaults().values.clone();
-        overrides::from_json("ai.writing-style", &json!("mine"), &mut v).unwrap();
+        let mut v = defaults(b).values.clone();
+        overrides::from_json(b, "ai.writing-style", &json!("mine"), &mut v).unwrap();
         assert_eq!(
-            styles::of_setting("mine").unwrap().map(|s| s.text),
+            styles::of_setting(b, "mine").unwrap().map(|s| s.text),
             Some("Be brief.".to_string())
         );
-        assert_eq!(styles::of_setting("").unwrap(), None);
+        assert_eq!(styles::of_setting(b, "").unwrap(), None);
         stig::reset_for_test();
     })
     .unwrap();

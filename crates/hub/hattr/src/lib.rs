@@ -761,8 +761,8 @@ pub(crate) fn check_browser_program(p: &Option<String>) -> villa::Result<()> {
 
 /// The writing style setting: empty (none), or the name of a style that exists (the shipped ones, and the files of the
 /// user's `styles` folder); another name is refused with the names that exist.
-pub(crate) fn check_style(name: &str) -> villa::Result<()> {
-    styles::of_setting(name).map(drop)
+pub(crate) fn check_style(b: &saman::Blocking, name: &str) -> villa::Result<()> {
+    styles::of_setting(b, name).map(drop)
 }
 
 /// The local ports setting: each 1 to 65535 (a u16 already holds the upper bound).
@@ -875,9 +875,9 @@ pub(crate) fn check_matrix(v: &Value) -> villa::Result<()> {
 
 impl RuntimeValues {
     /// The profile names an agent may start on: the user's, then the built-in ones, each name once.
-    pub fn profile_names(&self) -> Vec<&str> {
+    pub fn profile_names(&self, b: &saman::Blocking) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
-        for p in self.agents_profiles.iter().chain(&defaults().profiles) {
+        for p in self.agents_profiles.iter().chain(&defaults(b).profiles) {
             if !names.contains(&p.name.as_str()) {
                 names.push(&p.name);
             }
@@ -911,9 +911,9 @@ pub struct Defaults {
 }
 
 /// The shipped defaults.
-pub fn defaults() -> &'static Defaults {
+pub fn defaults(b: &saman::Blocking) -> &'static Defaults {
     static D: OnceLock<Defaults> = OnceLock::new();
-    D.get_or_init(|| parse_defaults(DEFAULTS))
+    D.get_or_init(|| parse_defaults(b, DEFAULTS))
 }
 
 /// The value at the dotted KEY (`agents.profiles`) of a TOML document read as JSON.
@@ -922,7 +922,7 @@ fn at<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 /// TEXT (a `defaults.toml`) as [`Defaults`]; what does not read is a problem, and its part stays empty.
-pub fn parse_defaults(text: &str) -> Defaults {
+pub fn parse_defaults(b: &saman::Blocking, text: &str) -> Defaults {
     let mut d = Defaults::default();
     let root = match skipan::parse_toml(text) {
         Ok(r) => r,
@@ -979,7 +979,7 @@ pub fn parse_defaults(text: &str) -> Defaults {
     );
     for s in RUNTIME {
         let v = at(&root, s.name).cloned().unwrap_or(Value::Null);
-        if let Err(e) = overrides::from_json(s.name, &v, &mut d.values) {
+        if let Err(e) = overrides::from_json(b, s.name, &v, &mut d.values) {
             d.problems
                 .push(format!("defaults.toml: {}: {}", s.name, e.message));
         }

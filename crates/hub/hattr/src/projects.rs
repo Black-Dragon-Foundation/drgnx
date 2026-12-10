@@ -51,7 +51,7 @@ fn hub(b: &saman::Blocking) -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
     let (_decisions, kept) = vitni::decisions_db::open(b, dir.path()).unwrap();
-    let s = Settings::new();
+    let s = Settings::new(b);
     let work = norn::store::CoordDb::spawn(b, dir.path().join(norn::schema::FILE));
     s.bind_projects(norn::project::Door::new(work.clone()));
     s.open(dir.path().to_path_buf(), db);
@@ -87,9 +87,9 @@ fn two_worktrees_of_one_repository_share_the_project_local_file() {
             .unwrap();
         // the choice holds in both worktrees (asked by root, or by id)
         for key in [main.to_str().unwrap(), wt.to_str().unwrap(), &id_main] {
-            assert!(h.s.values_for(Some(key)).search_off, "{key}");
+            assert!(h.s.values_for(b, Some(key)).search_off, "{key}");
         }
-        assert!(!h.s.values_for(None).search_off);
+        assert!(!h.s.values_for(b, None).search_off);
         // the file is in the config folder, made with the root comment, and holds the key
         let local = h
             .dir
@@ -97,7 +97,7 @@ fn two_worktrees_of_one_repository_share_the_project_local_file() {
             .join("projects")
             .join(&id_main)
             .join("settings.toml");
-        let text = eitri::read_string(&local, 1 << 20).unwrap();
+        let text = eitri::read_string(b, &local, 1 << 20).unwrap();
         let main_real = std::fs::canonicalize(&main).unwrap();
         assert!(
             text.contains(&format!("# root = \"{}\"", main_real.display())),
@@ -167,12 +167,12 @@ fn a_moved_checkout_and_a_second_clone_keep_the_same_project_local_file() {
             ],
         );
         assert_eq!(h.s.serve(b, &two).unwrap().0, id);
-        assert!(h.s.values_for(Some(&id)).search_off);
+        assert!(h.s.values_for(b, Some(&id)).search_off);
         // the first one moves: it is still the project, and its settings and file are where they were
         let moved = work.path().join("moved");
-        eitri::rename_dir(&one, &moved).unwrap();
+        eitri::rename_dir(b, &one, &moved).unwrap();
         assert_eq!(h.s.serve(b, &moved).unwrap().0, id);
-        assert!(h.s.values_for(Some(&id)).search_off);
+        assert!(h.s.values_for(b, Some(&id)).search_off);
         assert_eq!(
             h.s.project_local_value(b, &moved, "search.off"),
             Some(serde_json::json!(true))
@@ -199,10 +199,10 @@ fn editing_a_project_file_changes_only_that_project() {
         let heard = h.s.stack().watch();
         project_file(b2, &a, "search.off = true\n");
         saman::block_on_current(h.s.refresh());
-        assert!(h.s.values_for(Some(&id_a)).search_off);
-        assert!(h.s.values_for(Some(a.to_str().unwrap())).search_off);
-        assert!(!h.s.values_for(Some(b.to_str().unwrap())).search_off);
-        assert!(!h.s.values_for(None).search_off);
+        assert!(h.s.values_for(b2, Some(&id_a)).search_off);
+        assert!(h.s.values_for(b2, Some(a.to_str().unwrap())).search_off);
+        assert!(!h.s.values_for(b2, Some(b.to_str().unwrap())).search_off);
+        assert!(!h.s.values_for(b2, None).search_off);
         // the watchers heard of the key
         let keys: Vec<String> = heard.try_iter().map(|c| c.key).collect();
         assert!(keys.iter().any(|k| k == "search.off"), "{keys:?}");
@@ -219,7 +219,7 @@ fn a_bad_project_entry_is_a_notice_naming_the_file() {
         std::fs::create_dir_all(&a).unwrap();
         project_file(b, &a, "search.off = \"yes\"\n");
         let (id, notices) = h.s.serve(b, &a).unwrap();
-        assert!(!h.s.values_for(Some(&id)).search_off);
+        assert!(!h.s.values_for(b, Some(&id)).search_off);
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert!(
             notices[0]["text"]
@@ -269,7 +269,7 @@ fn a_repository_file_cannot_set_a_trust_key() {
             "agents.default = \"evil\"\nrunners.job-keys = [\"x\"]\nsearch.off = true\n",
         );
         let (id, notices) = h.s.serve(b, &a).unwrap();
-        let v = h.s.values_for(Some(&id));
+        let v = h.s.values_for(b, Some(&id));
         // the user's value holds, the allowed key applies, one notice per skipped key names the line
         assert_eq!(v.agents_default.as_deref(), Some("mine"));
         assert!(v.runners_job_keys.is_empty());
@@ -292,7 +292,7 @@ fn a_repository_file_cannot_set_a_trust_key() {
         // the user's own project-local file is not restricted
         h.s.set_project_local(b, &id, "runners.job-keys", serde_json::json!(["mine"]))
             .unwrap();
-        assert_eq!(h.s.values_for(Some(&id)).runners_job_keys, ["mine"]);
+        assert_eq!(h.s.values_for(b, Some(&id)).runners_job_keys, ["mine"]);
     })
     .unwrap();
 }
@@ -308,7 +308,7 @@ fn a_path_outside_the_project_is_skipped() {
         let (id, notices) = h.s.serve(b, &a).unwrap();
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert_ne!(
-            h.s.values_for(Some(&id)).search_base.as_deref(),
+            h.s.values_for(b, Some(&id)).search_base.as_deref(),
             Some("/etc")
         );
     })
@@ -331,8 +331,8 @@ fn ask(
     saman::block_on_current(s.ask_overrides(project, list)).unwrap()
 }
 
-fn default_profile(s: &Settings) -> Option<String> {
-    s.values_for(None).agents_default
+fn default_profile(b: &saman::Blocking, s: &Settings) -> Option<String> {
+    s.values_for(b, None).agents_default
 }
 
 #[test]
@@ -349,11 +349,11 @@ fn an_override_of_a_trust_key_is_asked_and_the_value_stays() {
         );
         assert_eq!(p.new, serde_json::json!("x"));
         assert_eq!(p.project, None);
-        assert_eq!(default_profile(&h.s), None);
+        assert_eq!(default_profile(b, &h.s), None);
         // a yes applies it, with the override provenance
         let done = saman::block_on_current(h.s.confirm(&p.id, true)).unwrap();
         assert!(done.applied && done.notices.is_empty());
-        assert_eq!(default_profile(&h.s).as_deref(), Some("x"));
+        assert_eq!(default_profile(b, &h.s).as_deref(), Some("x"));
         let prov =
             h.s.stack()
                 .provenance("agents.default")
@@ -376,7 +376,7 @@ fn a_no_a_timeout_and_a_lost_id_refuse_with_one_notice() {
         let done = saman::block_on_current(h.s.confirm(&p[0].id, false)).unwrap();
         assert!(!done.applied);
         assert_eq!(done.notices.len(), 1, "{:?}", done.notices);
-        assert_eq!(default_profile(&h.s), None);
+        assert_eq!(default_profile(b, &h.s), None);
         // the answer is spent
         assert!(saman::block_on_current(h.s.confirm(&p[0].id, true)).is_err());
         // nobody answers in time (the clock is the caller's)
@@ -387,7 +387,7 @@ fn a_no_a_timeout_and_a_lost_id_refuse_with_one_notice() {
             h.s.expire(before + crate::PENDING_WAIT + std::time::Duration::from_secs(1));
         assert_eq!(late.len(), 1, "{late:?}");
         assert!(saman::block_on_current(h.s.confirm(&p[0].id, true)).is_err());
-        assert_eq!(default_profile(&h.s), None);
+        assert_eq!(default_profile(b, &h.s), None);
         assert!(h.s.pending().is_empty());
     })
     .unwrap();
@@ -407,8 +407,8 @@ fn an_agents_override_is_asked_too_and_a_plain_key_applies_at_once() {
         );
         assert_eq!(out.applied, 1);
         assert_eq!(out.pending[0].origin, "agent:s1");
-        assert!(h.s.values_for(None).search_off);
-        assert_eq!(default_profile(&h.s), None);
+        assert!(h.s.values_for(b, None).search_off);
+        assert_eq!(default_profile(b, &h.s), None);
     })
     .unwrap();
 }
@@ -427,12 +427,12 @@ fn a_held_value_is_not_kept_and_an_applied_one_is() {
         );
         // a new Settings over the same runtime.db, as after a restart
         let (_store, db) = vitni::runtime_db::open(b, h.dir.path()).unwrap();
-        let s2 = Settings::new();
+        let s2 = Settings::new(b);
         s2.open(h.dir.path().to_path_buf(), db);
         s2.keep_overrides(h.kept.clone());
         saman::block_on_current(s2.refresh());
-        assert!(s2.values_for(None).search_off);
-        assert_eq!(default_profile(&s2), None);
+        assert!(s2.values_for(b, None).search_off);
+        assert_eq!(default_profile(b, &s2), None);
         assert!(s2.pending().is_empty());
     })
     .unwrap();
@@ -448,13 +448,13 @@ fn a_project_override_beats_the_project_local_file() {
         let (id, _) = h.s.serve(b, &a).unwrap();
         h.s.set_project_local(b, &id, "search.off", true.into())
             .unwrap();
-        assert!(h.s.values_for(Some(&id)).search_off);
+        assert!(h.s.values_for(b, Some(&id)).search_off);
         ask(
             &h.s,
             Some(&id),
             vec![o("search.off", false.into(), "editor")],
         );
-        assert!(!h.s.values_for(Some(&id)).search_off);
+        assert!(!h.s.values_for(b, Some(&id)).search_off);
         assert_eq!(
             h.s.stack()
                 .snapshot()
