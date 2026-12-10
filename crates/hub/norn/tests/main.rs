@@ -48,14 +48,18 @@ fn every_test_file_is_a_module_here_or_a_declared_binary() {
 }
 
 /// TEXT as the file at PATH, written through eitri (the files standard); the test's failure otherwise.
-pub(crate) fn put_file(path: impl AsRef<std::path::Path>, text: impl AsRef<[u8]>) {
-    eitri::replace_file(path.as_ref(), text.as_ref()).unwrap();
+pub(crate) fn put_file(
+    b: &saman::Blocking,
+    path: impl AsRef<std::path::Path>,
+    text: impl AsRef<[u8]>,
+) {
+    eitri::replace_file(b, path.as_ref(), text.as_ref()).unwrap();
 }
 
 /// The text of the file at PATH, read through eitri (a regular file, no link in the path); the test's failure
 /// otherwise.
-pub(crate) fn read_file(path: impl AsRef<std::path::Path>) -> String {
-    eitri::read_string(path.as_ref(), 16 << 20).unwrap()
+pub(crate) fn read_file(b: &saman::Blocking, path: impl AsRef<std::path::Path>) -> String {
+    eitri::read_string(b, path.as_ref(), 16 << 20).unwrap()
 }
 
 /// The repository's `test/fixtures`, its checkout's own links resolved first (eitri refuses a link in any component).
@@ -68,16 +72,16 @@ pub(crate) fn fixtures() -> std::path::PathBuf {
 /// A `work.db` at FILE made whole (`test/fixtures/work-db.sql`), then SETUP run on it. A setup writes rows as schema 6
 /// kept them (`insert into node ...`, `jtask`, `decision`, `edge`, `meta`): the views of those names take the inserts
 /// through the triggers of `work-db-seed.sql`, dropped again before the hub opens the file.
-pub(crate) fn seeded_work_db(file: &std::path::Path, setup: &[&str]) {
+pub(crate) fn seeded_work_db(b: &saman::Blocking, file: &std::path::Path, setup: &[&str]) {
     let conn = urdr::Connection::open(file).unwrap();
-    conn.execute_batch(&read_file(fixtures().join("work-db.sql")))
+    conn.execute_batch(&read_file(b, fixtures().join("work-db.sql")))
         .unwrap();
-    conn.execute_batch(&read_file(fixtures().join("work-db-seed.sql")))
+    conn.execute_batch(&read_file(b, fixtures().join("work-db-seed.sql")))
         .unwrap();
     for sql in setup {
         conn.execute_batch(sql).unwrap();
     }
-    conn.execute_batch(&read_file(fixtures().join("work-db-unseed.sql")))
+    conn.execute_batch(&read_file(b, fixtures().join("work-db-unseed.sql")))
         .unwrap();
 }
 

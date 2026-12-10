@@ -399,7 +399,7 @@ fn over(
     );
     // each worker takes runs of RUN consecutive files from one cursor, and finishes the run it took: the runs taken are a
     // prefix of the files, so once more than the limit of hits is found the first `limit` of them are the answer's
-    let work = || -> Vec<(usize, Filed)> {
+    let work = |b: &saman::Blocking| -> Vec<(usize, Filed)> {
         let mut mine = Vec::new();
         loop {
             let from = next.fetch_add(RUN, Ordering::SeqCst);
@@ -407,7 +407,7 @@ fn over(
                 break;
             }
             for (i, item) in items.iter().enumerate().skip(from).take(RUN) {
-                let f = read_one(&root_fd, item, search, room);
+                let f = read_one(b, &root_fd, item, search, room);
                 if let Done::Searched(Ok(h)) = &f.done
                     && found.fetch_add(h.len(), Ordering::SeqCst) + h.len() > q.limit
                 {
@@ -424,15 +424,19 @@ fn over(
         .min(items.len().div_ceil(RUN))
         .max(1);
     let mut done: Vec<(usize, Filed)> = if workers == 1 {
-        work()
+        work(b)
     } else {
         let shared = &work;
         std::thread::scope(|s| {
-            let handles: Vec<_> = (0..workers).map(|_| s.spawn(shared)).collect();
+            // each scoped thread is a plain thread that no runtime owns: it takes its own token
+            let handles: Vec<_> = (0..workers)
+                .map(|_| s.spawn(move || saman::entry(shared)))
+                .collect();
             handles
                 .into_iter()
                 .flat_map(|h| match h.join() {
-                    Ok(v) => v,
+                    Ok(Ok(v)) => v,
+                    Ok(Err(e)) => panic!("a scan thread got no blocking token: {e}"),
                     Err(p) => std::panic::resume_unwind(p),
                 })
                 .collect()
@@ -560,13 +564,14 @@ fn search_bytes(
 /// (before and after the read) is the status its row was written with (git's racy-clean rule: the row's status is kept
 /// only when the file's time was clear of the write's); else they are hashed.
 fn read_one(
+    b2: &saman::Blocking,
     root_fd: &eitri::Pinned,
     item: &Item<'_>,
     search: &SearchFile<'_>,
     room: usize,
 ) -> Filed {
     let Ok((bytes, before, after)) =
-        eitri::read_regular_meta(root_fd.fd.as_fd(), Path::new(item.path), u64::MAX)
+        eitri::read_regular_meta(b2, root_fd.fd.as_fd(), Path::new(item.path), u64::MAX)
     else {
         return Filed {
             done: Done::Unreadable,

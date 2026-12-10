@@ -67,15 +67,18 @@ mod tests {
     /// [D] a runner folder on NFS reads as network, which holds `io_heavy` jobs (`health().network`).
     #[test]
     fn io_heavy_never_places_on_a_network_fs() {
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let mounts = super::super::parse_mountinfo(MOUNTINFO);
-        let mut m = Machine::new();
-        m.statv = vec![("/mnt/nas".into(), statv(2000, 900))];
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/mnt/nas/runner"), &mounts, ctx).unwrap();
-            assert!(r.network && r.adapter);
-            assert!(r.health().network);
-        });
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let mounts = super::super::parse_mountinfo(MOUNTINFO);
+            let mut m = Machine::new();
+            m.statv = vec![("/mnt/nas".into(), statv(2000, 900))];
+            m.ctx(&roots, |ctx| {
+                let r = super::super::read(b, Path::new("/mnt/nas/runner"), &mounts, ctx).unwrap();
+                assert!(r.network && r.adapter);
+                assert!(r.health().network);
+            });
+        })
+        .unwrap();
     }
 }

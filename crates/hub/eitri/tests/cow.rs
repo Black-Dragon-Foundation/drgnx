@@ -27,30 +27,39 @@ fn oracle(file: &Path) -> Option<bool> {
 
 #[test]
 fn a_nocow_file_is_made_empty_with_the_flag_where_the_file_system_has_it() {
-    let dir = dir();
-    let file = dir.path().join("code.db");
-    assert!(create_new_nocow(&file, 0o600).unwrap());
-    assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
-    // btrfs: the flag is set; any other file system: no flag, no error
-    assert_eq!(oracle(&file), oracle(&file).map(|_| true), "the flag");
-    assert_eq!(nocow_of(&file).unwrap(), oracle(&file));
+    saman::entry(|b| {
+        let dir = dir();
+        let file = dir.path().join("code.db");
+        assert!(create_new_nocow(b, &file, 0o600).unwrap());
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
+        // btrfs: the flag is set; any other file system: no flag, no error
+        assert_eq!(oracle(&file), oracle(&file).map(|_| true), "the flag");
+        assert_eq!(nocow_of(b, &file).unwrap(), oracle(&file));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_file_made_the_plain_way_has_copy_on_write() {
-    let dir = dir();
-    let file = dir.path().join("work.db");
-    assert!(create_new(&file, 0o600).unwrap());
-    assert_eq!(oracle(&file), oracle(&file).map(|_| false), "no flag");
-    assert_eq!(nocow_of(&file).unwrap(), oracle(&file));
+    saman::entry(|b| {
+        let dir = dir();
+        let file = dir.path().join("work.db");
+        assert!(create_new(b, &file, 0o600).unwrap());
+        assert_eq!(oracle(&file), oracle(&file).map(|_| false), "no flag");
+        assert_eq!(nocow_of(b, &file).unwrap(), oracle(&file));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_name_that_is_taken_keeps_its_data_and_its_state() {
-    let dir = dir();
-    let file = dir.path().join("code.db");
-    eitri::replace_file(&file, b"mine").unwrap();
-    assert!(!create_new_nocow(&file, 0o600).unwrap());
-    assert_eq!(eitri::read_string(&file, 64).unwrap(), "mine");
-    assert_eq!(oracle(&file), oracle(&file).map(|_| false), "still no flag");
+    saman::entry(|b| {
+        let dir = dir();
+        let file = dir.path().join("code.db");
+        eitri::replace_file(b, &file, b"mine").unwrap();
+        assert!(!create_new_nocow(b, &file, 0o600).unwrap());
+        assert_eq!(eitri::read_string(b, &file, 64).unwrap(), "mine");
+        assert_eq!(oracle(&file), oracle(&file).map(|_| false), "still no flag");
+    })
+    .unwrap();
 }

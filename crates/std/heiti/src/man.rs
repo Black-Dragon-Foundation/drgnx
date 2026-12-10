@@ -273,12 +273,12 @@ pub fn pages(t: &Table) -> Vec<(String, String)> {
 }
 
 /// Write the pages of T into OUT (made if it is missing); the paths written.
-pub fn man(t: &Table, out: &Path) -> villa::Result<Vec<PathBuf>> {
+pub fn man(b: &saman::Blocking, t: &Table, out: &Path) -> villa::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(out)?;
     let mut written = Vec::new();
     for (name, text) in pages(t) {
         let path = out.join(name);
-        eitri::replace_file(&path, text.as_bytes())?;
+        eitri::replace_file(b, &path, text.as_bytes())?;
         written.push(path);
     }
     Ok(written)

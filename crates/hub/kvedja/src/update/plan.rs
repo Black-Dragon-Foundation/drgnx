@@ -165,7 +165,7 @@ pub fn files_of(env: &Env, s: &Schema) -> Vec<PathBuf> {
 }
 
 /// The free bytes of the file system that holds DIR (0 when it cannot be read).
-pub fn free_bytes(dir: &Path) -> u64 {
+pub fn free_bytes(_b: &saman::Blocking, dir: &Path) -> u64 {
     let mut at = dir;
     // a folder that is not made yet is as free as its nearest parent
     while !at.exists() {
@@ -178,9 +178,9 @@ pub fn free_bytes(dir: &Path) -> u64 {
 }
 
 /// [`plan_with`] over every registered schema and the real free space.
-pub fn plan_all(env: &Env, extra_bytes: u64) -> villa::Result<StorePlan> {
+pub fn plan_all(b: &saman::Blocking, env: &Env, extra_bytes: u64) -> villa::Result<StorePlan> {
     let all: Vec<&Schema> = urdr::schema::all().collect();
-    plan_with(env, &all, &free_bytes, extra_bytes)
+    plan_with(env, &all, &|at| free_bytes(b, at), extra_bytes)
 }
 
 /// The plan for SCHEMAS under ENV. FREE says the free bytes under a folder; EXTRA_BYTES is what else the update needs on
@@ -299,8 +299,8 @@ pub fn warning_of(r: &Row) -> String {
 }
 
 /// `store plan`: print the plan; exit 0, or 5 when the backups do not fit.
-pub fn run_plan(env: &Env, json: bool) -> i32 {
-    match plan_all(env, 0) {
+pub fn run_plan(b: &saman::Blocking, env: &Env, json: bool) -> i32 {
+    match plan_all(b, env, 0) {
         Ok(plan) => {
             if json {
                 annall::out_line(&serde_json::to_string(&plan).unwrap_or_default());

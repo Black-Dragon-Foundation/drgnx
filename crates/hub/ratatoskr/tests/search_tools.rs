@@ -80,7 +80,7 @@ fn settings(b: &saman::Blocking, root: &Root, body: &str) {
 }
 
 fn ready(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
-    let mut hub = Hub::start(root, 1);
+    let mut hub = Hub::start(b, root, 1);
     let socket = root.socket();
     hub.wait_ready(b, &socket);
     let mut c = Client::open(&socket);
@@ -1122,6 +1122,7 @@ fn stdio_serves_the_same_tools() {
                 .arg(&proj)
                 .envs(root.vars())
                 .spawn(
+                    b,
                     ratatoskr::proc::Io::Pipe,
                     ratatoskr::proc::Io::Pipe,
                     ratatoskr::proc::Io::Inherit,

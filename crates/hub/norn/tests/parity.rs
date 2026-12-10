@@ -364,7 +364,7 @@ async fn run(b: &saman::Blocking, input: &Value) -> Replayed {
         .iter()
         .map(|s| s.as_str().unwrap())
         .collect();
-    crate::seeded_work_db(&file, &setup);
+    crate::seeded_work_db(b, &file, &setup);
     let db = CoordDb::spawn(b, &file);
     let count_txs = |db: &CoordDb| {
         let db = db.clone();

@@ -94,7 +94,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
             "usage: ratatoskr-mock acp --replay DIR --as KIND [--speed N] [--misses FILE] [--roots JSON] [--strict]",
         )
     };
-    let manifest = rec::read_manifest(&dir).unwrap_or_else(|e| crate::die(&e.to_string()));
+    let manifest = rec::read_manifest(b, &dir).unwrap_or_else(|e| crate::die(&e.to_string()));
     let conns = load(b, &dir, &manifest).unwrap_or_else(|e| crate::die(&e));
     if conns.is_empty() {
         crate::die(&format!(
@@ -164,8 +164,8 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     loop {
         r.act(b);
         match rx.recv() {
-            Ok(Some(m)) => r.receive(&m),
-            Ok(None) | Err(_) => r.finish(),
+            Ok(Some(m)) => r.receive(b, &m),
+            Ok(None) | Err(_) => r.finish(b),
         }
     }
 }
@@ -355,7 +355,7 @@ impl Replay {
 
     /// A message from the hub: matched against every connection this process may still be; a session request
     /// claims the lowest that matched.
-    fn receive(&mut self, m: &Value) {
+    fn receive(&mut self, b: &saman::Blocking, m: &Value) {
         let method = m["method"].as_str().map(str::to_owned);
         let opener = method.as_deref().is_some_and(|x| OPENERS.contains(&x));
         if opener {
@@ -384,6 +384,7 @@ impl Replay {
             let what = method.as_deref().unwrap_or("an answer");
             match nearest {
                 Some((n, Some(expected), path)) => self.miss(
+                    b,
                     m,
                     Some(n),
                     Some(&expected),
@@ -391,6 +392,7 @@ impl Replay {
                     &format!("{what} differs from the recorded line at {path}"),
                 ),
                 Some((n, None, _)) => self.miss(
+                    b,
                     m,
                     Some(n),
                     None,
@@ -398,6 +400,7 @@ impl Replay {
                     &format!("{what} was never sent live (nothing more is expected)"),
                 ),
                 None => self.miss(
+                    b,
                     m,
                     None,
                     None,
@@ -418,12 +421,12 @@ impl Replay {
         }
         self.conns = kept.into_iter().map(|(c, _)| c).collect();
         if opener && !self.claimed {
-            self.claim(m);
+            self.claim(b, m);
         }
     }
 
     /// Take the lowest connection still possible whose claim file this process can make.
-    fn claim(&mut self, m: &Value) {
+    fn claim(&mut self, b: &saman::Blocking, m: &Value) {
         annall::done(
             std::fs::create_dir_all(&self.claims),
             "make the claims folder",
@@ -431,7 +434,7 @@ impl Replay {
         let pick = self.conns.iter().position(|c| {
             std::path::absolute(self.claims.join(c.n.to_string()))
                 .ok()
-                .and_then(|p| eitri::create_new(&p, 0o644).ok())
+                .and_then(|p| eitri::create_new(b, &p, 0o644).ok())
                 .unwrap_or(false)
         });
         match pick {
@@ -441,6 +444,7 @@ impl Replay {
                 self.claimed = true;
             }
             None => self.miss(
+                b,
                 m,
                 None,
                 None,
@@ -519,10 +523,10 @@ impl Replay {
                 let tool = line.msg["tool"].as_str().unwrap_or_default();
                 let args = self.to_live(&line.msg["args"]).to_string();
                 // the recorded call's text is not compared: only that the server was called
-                drop(super::mcp_call(self.mcp.as_ref(), tool, &args));
+                drop(super::mcp_call(b, self.mcp.as_ref(), tool, &args));
             }
             "effect" => self.effect(b, line),
-            "llm" => self.resend(line),
+            "llm" => self.resend(b, line),
             "exit" => {
                 if let Some(s) = line.msg["stderr"].as_str() {
                     annall::err_line(s.trim_end_matches('\n'));
@@ -589,7 +593,7 @@ impl Replay {
         let b = bundle.to_string_lossy().into_owned();
         let unbundled = !bundle.exists() || git(&["bundle", "unbundle", b.as_str()]);
         if !(unbundled && git(&["update-ref", "HEAD", head]) && git(&["read-tree", "HEAD"])) {
-            self.miss(
+            self.miss(b2,
                 &json!({}),
                 Some(self.conns[0].n),
                 Some(&line.msg),
@@ -603,9 +607,10 @@ impl Replay {
     }
 
     /// The agent's recorded model call, re-sent to its own gateway (which forwards it to the LLM replayer).
-    fn resend(&self, line: &Line) {
+    fn resend(&self, b: &saman::Blocking, line: &Line) {
         let Ok(base) = std::env::var("ANTHROPIC_BASE_URL") else {
             self.miss(
+                b,
                 &json!({}),
                 Some(self.conns[0].n),
                 Some(&line.msg),
@@ -663,6 +668,7 @@ impl Replay {
     /// A line in the misses file, the request (if M is one) answered -32099, and the end (exit 3).
     fn miss(
         &self,
+        b: &saman::Blocking,
         m: &Value,
         n: Option<u64>,
         expected: Option<&Value>,
@@ -674,7 +680,7 @@ impl Replay {
         if let Some(parent) = self.misses.parent() {
             annall::done(std::fs::create_dir_all(parent), "make the misses folder");
         }
-        match crate::append_to(&self.misses.to_string_lossy()) {
+        match crate::append_to(b, &self.misses.to_string_lossy()) {
             Ok(mut f) => {
                 annall::done(f.write_all(format!("{line}\n").as_bytes()), "a miss line");
             }
@@ -693,7 +699,7 @@ impl Replay {
     }
 
     /// Stdin closed: with `--strict`, recorded lines never used are a miss; else the recorded clean exit.
-    fn finish(&mut self) -> ! {
+    fn finish(&mut self, b: &saman::Blocking) -> ! {
         if self.strict && self.claimed {
             let c = &self.conns[0];
             let left: Vec<u64> = c
@@ -703,7 +709,7 @@ impl Replay {
                 .map(|l| l.seq)
                 .collect();
             if let Some(first) = left.first() {
-                self.miss(
+                self.miss(b,
                     &json!({}),
                     Some(c.n),
                     None,

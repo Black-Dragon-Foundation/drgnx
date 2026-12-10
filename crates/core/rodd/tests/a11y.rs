@@ -7,14 +7,14 @@
 
 use serde_json::Value;
 
-fn expected() -> Vec<Value> {
+fn expected(b: &saman::Blocking) -> Vec<Value> {
     // this crate is `crates/core/rodd`: the repository's root is three folders up
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(3)
         .expect("the repository root");
     let path = root.join("test/fixtures/kit/expected.json");
-    serde_json::from_str(&eitri::read_string(&path, 64 << 20).expect("expected.json"))
+    serde_json::from_str(&eitri::read_string(b, &path, 64 << 20).expect("expected.json"))
         .expect("JSON")
 }
 
@@ -58,18 +58,21 @@ fn unlabelled(row: &Value) -> Vec<(String, String)> {
 
 #[test]
 fn every_glyph_has_a_label() {
-    let mut bad = Vec::new();
-    for e in expected() {
-        let name = e["name"].as_str().unwrap_or("").to_owned();
-        let mut rows = vec![e.clone()];
-        rows.extend(e["more"].as_array().cloned().unwrap_or_default());
-        for r in &rows {
-            for (what, text) in unlabelled(r) {
-                bad.push(format!("{name}: {what} {text:?}"));
+    saman::entry(|b| {
+        let mut bad = Vec::new();
+        for e in expected(b) {
+            let name = e["name"].as_str().unwrap_or("").to_owned();
+            let mut rows = vec![e.clone()];
+            rows.extend(e["more"].as_array().cloned().unwrap_or_default());
+            for r in &rows {
+                for (what, text) in unlabelled(r) {
+                    bad.push(format!("{name}: {what} {text:?}"));
+                }
             }
         }
-    }
-    assert!(bad.is_empty(), "glyphs with no label:\n{}", bad.join("\n"));
+        assert!(bad.is_empty(), "glyphs with no label:\n{}", bad.join("\n"));
+    })
+    .unwrap();
 }
 
 /// A character's least width in a graphical row, logical px: a narrow glyph of the UI font at its smallest size.
@@ -77,44 +80,47 @@ const CHAR_PX: f64 = 8.0;
 
 #[test]
 fn hit_areas_are_24px() {
-    let mut bad = Vec::new();
-    for e in expected() {
-        let name = e["name"].as_str().unwrap_or("").to_owned();
-        let env = name.split('/').next().unwrap_or("");
-        let scale = match env {
-            "tty" | "tty-ascii" => continue,
-            "roomy" => 1.0,
-            s => s.parse::<f64>().expect("an env's scale"),
-        };
-        let text: Vec<char> = e["text"].as_str().unwrap_or("").chars().collect();
-        let spaces: Vec<(usize, f64)> = e["spaces"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|s| (s[0].as_u64().unwrap() as usize, s[1].as_f64().unwrap()))
-            .collect();
-        for p in e["props"].as_array().cloned().unwrap_or_default() {
-            if p[2] != "drgnx-action" {
-                continue;
-            }
-            let (a, z) = (
-                p[0].as_u64().unwrap() as usize,
-                p[1].as_u64().unwrap() as usize,
-            );
-            let w: f64 = (a..z)
-                .map(|i| {
-                    spaces
-                        .iter()
-                        .find(|s| s.0 == i)
-                        .map_or(CHAR_PX * scale, |s| s.1)
-                })
-                .sum();
-            if w < 24.0 * scale {
-                let seg: String = text[a.min(text.len())..z.min(text.len())].iter().collect();
-                bad.push(format!("{name}: {seg:?} {w} px"));
+    saman::entry(|b| {
+        let mut bad = Vec::new();
+        for e in expected(b) {
+            let name = e["name"].as_str().unwrap_or("").to_owned();
+            let env = name.split('/').next().unwrap_or("");
+            let scale = match env {
+                "tty" | "tty-ascii" => continue,
+                "roomy" => 1.0,
+                s => s.parse::<f64>().expect("an env's scale"),
+            };
+            let text: Vec<char> = e["text"].as_str().unwrap_or("").chars().collect();
+            let spaces: Vec<(usize, f64)> = e["spaces"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (s[0].as_u64().unwrap() as usize, s[1].as_f64().unwrap()))
+                .collect();
+            for p in e["props"].as_array().cloned().unwrap_or_default() {
+                if p[2] != "drgnx-action" {
+                    continue;
+                }
+                let (a, z) = (
+                    p[0].as_u64().unwrap() as usize,
+                    p[1].as_u64().unwrap() as usize,
+                );
+                let w: f64 = (a..z)
+                    .map(|i| {
+                        spaces
+                            .iter()
+                            .find(|s| s.0 == i)
+                            .map_or(CHAR_PX * scale, |s| s.1)
+                    })
+                    .sum();
+                if w < 24.0 * scale {
+                    let seg: String = text[a.min(text.len())..z.min(text.len())].iter().collect();
+                    bad.push(format!("{name}: {seg:?} {w} px"));
+                }
             }
         }
-    }
-    assert!(bad.is_empty(), "targets under 24 px:\n{}", bad.join("\n"));
+        assert!(bad.is_empty(), "targets under 24 px:\n{}", bad.join("\n"));
+    })
+    .unwrap();
 }

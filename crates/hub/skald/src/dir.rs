@@ -46,7 +46,13 @@ fn inside(root: &Path, file: &Path) -> bool {
 }
 
 /// Reads REL under DIR for the field AT: a problem when it is missing, or a symlink out of DIR.
-fn file(dir: &Path, rel: &str, at: &str, problems: &mut Vec<Problem>) -> Option<String> {
+fn file(
+    b: &saman::Blocking,
+    dir: &Path,
+    rel: &str,
+    at: &str,
+    problems: &mut Vec<Problem>,
+) -> Option<String> {
     let path: PathBuf = dir.join(rel);
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         problems.push(p(
@@ -68,7 +74,7 @@ fn file(dir: &Path, rel: &str, at: &str, problems: &mut Vec<Problem>) -> Option<
         problems.push(p(ProblemKind::Schema, at, format!("{rel} is over 4 MiB")));
         return None;
     }
-    match eitri::read_string(&path, 4 << 20) {
+    match eitri::read_string(b, &path, 4 << 20) {
         Ok(t) => Some(t),
         Err(e) => {
             problems.push(p(ProblemKind::Missing, at, format!("{rel}: {e}")));
@@ -77,7 +83,7 @@ fn file(dir: &Path, rel: &str, at: &str, problems: &mut Vec<Problem>) -> Option<
     }
 }
 
-pub fn check_dir(dir: &Path, source: Source, claims: &Claims) -> Report {
+pub fn check_dir(b: &saman::Blocking, dir: &Path, source: Source, claims: &Claims) -> Report {
     let mut problems = Vec::new();
     let manifest = match file_bytes(dir) {
         Err(e) => {
@@ -117,14 +123,14 @@ pub fn check_dir(dir: &Path, source: Source, claims: &Claims) -> Report {
             if let Some(rel) = rel
                 && !problems.iter().any(|q| q.path == at)
             {
-                file(dir, rel, at, &mut problems);
+                file(b, dir, rel, at, &mut problems);
             }
         }
         let generic = m.mode.as_ref().is_some_and(|m| m.generic);
         let hl = "queries/highlights.scm";
         let present = std::fs::symlink_metadata(dir.join(hl)).is_ok();
         if (generic || present)
-            && let Some(text) = file(dir, hl, hl, &mut problems)
+            && let Some(text) = file(b, dir, hl, hl, &mut problems)
         {
             for why in highlights::check(&text) {
                 problems.push(p(ProblemKind::Highlights, hl, why));

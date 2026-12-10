@@ -33,7 +33,8 @@ impl Checkout {
     ) -> villa::Result<w::GitBlamed> {
         use crate::git_actions::blob;
         let blamed =
-            match blob::blame_porcelain(&self.git_dir, &self.root, rel, text.map(str::as_bytes)) {
+            match blob::blame_porcelain(b, &self.git_dir, &self.root, rel, text.map(str::as_bytes))
+            {
                 Ok(out) => parse_blame(&out).ok_or_else(|| {
                     villa::Error::invalid("git blame gave output it could not read")
                 })?,
@@ -69,9 +70,15 @@ impl Checkout {
 
     /// Stage the hunk of TEXT (REL's open buffer) that starts at line NEW_START: the index gets its text with that hunk
     /// applied to what the index holds; the work tree is not touched. False when there is no such hunk against the index.
-    pub fn stage_hunk(&self, rel: &str, text: &str, new_start: i64) -> villa::Result<bool> {
+    pub fn stage_hunk(
+        &self,
+        b2: &saman::Blocking,
+        rel: &str,
+        text: &str,
+        new_start: i64,
+    ) -> villa::Result<bool> {
         use crate::git_actions::blob;
-        let (mode, index) = match blob::index_entry(&self.git_dir, &self.root, rel) {
+        let (mode, index) = match blob::index_entry(b2, &self.git_dir, &self.root, rel) {
             Some((m, b)) => (m, String::from_utf8_lossy(&b).into_owned()),
             None => ("100644".to_owned(), String::new()),
         };
@@ -105,7 +112,7 @@ impl Checkout {
                 .iter()
                 .copied(),
         );
-        blob::stage_bytes(&self.git_dir, &self.root, rel, &mode, out.as_bytes())
+        blob::stage_bytes(b2, &self.git_dir, &self.root, rel, &mode, out.as_bytes())
             .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
         Ok(true)
     }
@@ -275,15 +282,15 @@ mod tests {
             // stage hunk: only the append goes in the index, then the first hunk on top; the work tree is not touched
             let (dir, co) = repo(b2, "a\nb\nc\nd\n");
             let now = "a\nB\nc\nd\ne\n";
-            assert!(co.stage_hunk("a.txt", now, 5).unwrap());
+            assert!(co.stage_hunk(b2, "a.txt", now, 5).unwrap());
             assert_eq!(git(b2, dir.path(), &["show", ":a.txt"]), "a\nb\nc\nd\ne");
-            assert!(co.stage_hunk("a.txt", now, 2).unwrap());
+            assert!(co.stage_hunk(b2, "a.txt", now, 2).unwrap());
             assert_eq!(git(b2, dir.path(), &["show", ":a.txt"]), "a\nB\nc\nd\ne");
             assert_eq!(
                 eitri::fs::read_to_string(b2, dir.path().join("a.txt")).unwrap(),
                 "a\nb\nc\nd\n"
             );
-            assert!(!co.stage_hunk("a.txt", now, 3).unwrap());
+            assert!(!co.stage_hunk(b2, "a.txt", now, 3).unwrap());
         })
         .unwrap();
     }

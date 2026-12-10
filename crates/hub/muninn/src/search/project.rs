@@ -810,13 +810,13 @@ impl Project {
 
     /// The project's watcher watches the branch BRANCH by its ref (`WatchEvent::Ref` on each move, whatever tree is on
     /// it).  Nothing without a watcher.
-    pub fn watch_ref(&self, branch: &str) {
+    pub fn watch_ref(&self, b: &saman::Blocking, branch: &str) {
         let w = {
             let h = saman::lock(&self.inner.watcher);
             h.clone()
         };
         if let Some(w) = w {
-            w.watch_ref(branch);
+            w.watch_ref(b, branch);
         }
     }
 

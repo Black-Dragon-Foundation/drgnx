@@ -265,9 +265,9 @@ struct Live {
     manager: bool,
     /// Its `gateway.sock`, once a registration asked for it.
     gateway: Option<PathBuf>,
-    /// Held while its `gateway.sock` is bound and served (never with the table's lock): one bind for a session, and no
-    /// other session's call, the publisher or a read of the table waits for it.
-    gateway_once: Arc<Mutex<()>>,
+    /// Set once its `gateway.sock` is bound and served (never under the table's lock): one bind for a session; a second
+    /// ask waits for the first, and no other session's call, the publisher or a read of the table waits for it.
+    gateway_once: Arc<tokio::sync::OnceCell<()>>,
     /// Its `search.sock`, when the row has one.
     search: Option<PathBuf>,
     /// Its `plugins.sock`, when the row has one and its columns are known.
@@ -492,22 +492,22 @@ fn now() -> f64 {
 }
 
 /// PID's start time while it runs (a zombie has ended), else `None`.
-pub fn owner_start(pid: i32) -> Option<u64> {
+pub fn owner_start(b: &saman::Blocking, pid: i32) -> Option<u64> {
     if pid <= 0 || !draugr::alive(pid) || peer::zombie(pid) {
         return None;
     }
-    draugr::start_time(pid).ok()
+    draugr::start_time(b, pid).ok()
 }
 
 /// Whether ROW's owner still runs: its pid, with the start time the row recorded (a reused pid is another process).
-pub fn owner_alive(row: &Row) -> bool {
+pub fn owner_alive(b: &saman::Blocking, row: &Row) -> bool {
     i32::try_from(row.owner)
         .ok()
-        .and_then(owner_start)
+        .and_then(|pid| owner_start(b, pid))
         .is_some_and(|start| start == row.owner_start)
 }
 
-pub use stofn::socket::bind_socket;
+pub use stofn::socket::{bind_socket, bind_socket_async};
 
 /// A session's directory gone with what is in it, unless its agent `hub.sock` is still there (13b's: the stop
 /// removes it).
@@ -903,10 +903,13 @@ impl Sessions {
         self.open_with(p, bind_socket).await
     }
 
-    /// [`Sessions::open`] with the socket bound by BIND (the tests look between the row and the bind).
+    /// [`Sessions::open`] with the socket bound by BIND, on a blocking thread (the tests look between the row and the
+    /// bind).
     pub async fn open_with<B>(&self, p: SessionParams, bind: B) -> Result<SessionAnswer, Error>
     where
-        B: FnOnce(&Path) -> io::Result<UnixListener>,
+        B: FnOnce(&saman::Blocking, &Path) -> io::Result<std::os::unix::net::UnixListener>
+            + Send
+            + 'static,
     {
         let store = self.store()?;
         let agent = p.agent.as_str().to_owned();
@@ -923,7 +926,10 @@ impl Sessions {
             .filter(|o| *o > 0)
             .ok_or_else(|| invalid("owner", "not a process id"))?;
         let mut stages = Stages::new(Some(store.db.clone()));
-        let owner_start = owner_start(owner)
+        let owner_start = saman::blocking::FS
+            .run("owner-start", move |b| owner_start(b, owner))
+            .await
+            .map_err(|e| internal(format!("the owner's start time: {e}")))?
             .ok_or_else(|| invalid("owner", format!("process {owner} is not running")))?;
         stages.mark("owner");
         let _one = self.serial.lock().await;
@@ -941,7 +947,10 @@ impl Sessions {
                 format!("session {sid} has its mcp.sock already"),
             ));
         }
-        let dir = paths::make_session_dir(&store.env, &store.socket, &sid)
+        let (env, socket, made) = (store.env.clone(), store.socket.clone(), sid.clone());
+        let dir = crate::clock::blocking(move |b| paths::make_session_dir(b, &env, &socket, &made))
+            .await
+            .map_err(|e| internal(format!("session {sid}'s directory: {e}")))?
             .map_err(|e| internal(format!("session {sid}'s directory: {e}")))?;
         stages.mark("directory");
         let search = self.wants_search(p.cwd.as_ref().map(|c| c.as_str()));
@@ -965,7 +974,12 @@ impl Sessions {
             .map_err(|e| internal(format!("cannot record session {sid} in runtime.db: {e}")))?;
         stages.mark("runtime.db");
         let path = dir.join(paths::SESSION_MCP_SOCKET);
-        let listener = match bind(&path) {
+        let at = path.clone();
+        let bound = match crate::clock::blocking(move |b| bind(b, &at)).await {
+            Ok(r) => r.and_then(UnixListener::from_std),
+            Err(e) => Err(io::Error::other(e)),
+        };
+        let listener = match bound {
             Ok(l) => l,
             Err(e) => {
                 delete(&store.db, &sid).await;
@@ -979,7 +993,8 @@ impl Sessions {
         let debug = self.debug_wanted(row.cwd.as_deref()).await;
         let list = self.list_for(&row, debug).await;
         stages.mark("tools");
-        self.listen(row, dir, path.clone(), listener, list, debug);
+        self.listen(row, dir, path.clone(), listener, list, debug)
+            .await;
         stages.mark("listen");
         Ok(SessionAnswer {
             sid,
@@ -1112,7 +1127,7 @@ impl Sessions {
     }
 
     /// Serve ROW's socket PATH (in DIR) from LISTENER, with the tools LIST.
-    fn listen(
+    async fn listen(
         &self,
         row: Row,
         dir: PathBuf,
@@ -1137,8 +1152,8 @@ impl Sessions {
                 Some(tools_rx),
             ),
         );
-        let search = self.listen_search(&row, &dir, &cancel);
-        let plugins = self.listen_plugins(&row, &dir, &cancel);
+        let search = self.listen_search(&row, &dir, &cancel).await;
+        let plugins = self.listen_plugins(&row, &dir, &cancel).await;
         tracing::info!(
             sid = row.sid,
             agent = row.agent,
@@ -1169,12 +1184,17 @@ impl Sessions {
 
     /// ROW's `plugins.sock` in DIR, when the row has one and its columns are known: the abilities of the plugins that
     /// run for it, each connection offered the set as it is then.
-    fn listen_plugins(&self, row: &Row, dir: &Path, cancel: &CancellationToken) -> Option<PathBuf> {
+    async fn listen_plugins(
+        &self,
+        row: &Row,
+        dir: &Path,
+        cancel: &CancellationToken,
+    ) -> Option<PathBuf> {
         row.plugins.as_ref()?;
         let front = self.front.get()?.upgrade()?;
         let who = saman::lock(&self.whos).get(&row.sid)?.clone();
         let path = dir.join(paths::SESSION_PLUGINS_SOCKET);
-        let listener = match bind_socket(&path) {
+        let listener = match bind_socket_async(&path).await {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!(sid = row.sid, "cannot bind {}: {e}", path.display());
@@ -1217,13 +1237,18 @@ impl Sessions {
     }
 
     /// ROW's `search.sock` in DIR, when the row has one: the `search` tool pinned to the row's working folder.
-    fn listen_search(&self, row: &Row, dir: &Path, cancel: &CancellationToken) -> Option<PathBuf> {
+    async fn listen_search(
+        &self,
+        row: &Row,
+        dir: &Path,
+        cancel: &CancellationToken,
+    ) -> Option<PathBuf> {
         let (true, Some(cwd)) = (row.search, row.cwd.as_deref()) else {
             return None;
         };
         let front = self.front.get()?.clone();
         let path = dir.join(paths::SESSION_SEARCH_SOCKET);
-        let listener = match bind_socket(&path) {
+        let listener = match bind_socket_async(&path).await {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!(sid = row.sid, "cannot bind {}: {e}", path.display());
@@ -1293,10 +1318,10 @@ impl Sessions {
 
     /// Session SID's `gateway.sock`: bound (0600) and handed to SERVE with a token that ends with the session, the
     /// first time; its path every time.  No such session is `invalid-params` (path `sid`).
-    pub fn gateway_socket(
+    pub async fn gateway_socket(
         &self,
         sid: &str,
-        serve: impl FnOnce(UnixListener, CancellationToken),
+        serve: impl FnOnce(UnixListener, CancellationToken) + Send,
     ) -> Result<PathBuf, Error> {
         let none = || {
             invalid(
@@ -1317,35 +1342,36 @@ impl Sessions {
                 l.cancel.child_token(),
             )
         };
-        let _one = saman::lock(&once);
-        // a call that waited for the first one finds its socket
-        if let Some(path) = saman::lock(&self.live)
-            .get(sid)
-            .ok_or_else(none)?
-            .gateway
-            .clone()
-        {
-            return Ok(path);
-        }
-        let path = dir.join(paths::SESSION_GATEWAY_SOCKET);
-        let listener = bind_socket(&path)
-            .map_err(|e| internal(format!("cannot bind {}: {e}", path.display())))?;
-        serve(listener, cancel);
-        tracing::info!(sid, "the gateway on {}", path.display());
-        let kept = match saman::lock(&self.live).get_mut(sid) {
-            Some(l) => {
-                l.gateway = Some(path.clone());
-                true
+        // one bind for the session: a call that comes while the first binds waits for it, then finds its socket
+        once.get_or_try_init(|| async {
+            let path = dir.join(paths::SESSION_GATEWAY_SOCKET);
+            let listener = bind_socket_async(&path)
+                .await
+                .map_err(|e| internal(format!("cannot bind {}: {e}", path.display())))?;
+            serve(listener, cancel);
+            tracing::info!(sid, "the gateway on {}", path.display());
+            let kept = match saman::lock(&self.live).get_mut(sid) {
+                Some(l) => {
+                    l.gateway = Some(path.clone());
+                    true
+                }
+                None => false,
+            };
+            if !kept {
+                // the session ended meanwhile (its token is cancelled with it): its directory is gone
+                annall::done(
+                    crate::clock::blocking(move |_b| remove_socket(&path)).await,
+                    "crate::clock::blocking",
+                );
+                return Err(none());
             }
-            None => false,
-        };
-        // the session ended meanwhile (its token is cancelled with it): its directory is gone, and the socket is removed
-        // outside the table's lock
-        if !kept {
-            remove_socket(&path);
-            return Err(none());
-        }
-        Ok(path)
+            Ok(())
+        })
+        .await?;
+        saman::lock(&self.live)
+            .get(sid)
+            .and_then(|l| l.gateway.clone())
+            .ok_or_else(none)
     }
 
     /// `mcp/session-close`: false when there is no such session.
@@ -1400,9 +1426,9 @@ impl Sessions {
             .iter()
             .map(|(sid, l)| (sid.clone(), l.row.clone()))
             .collect();
-        let gone: Vec<String> = crate::clock::blocking(move |_b| {
+        let gone: Vec<String> = crate::clock::blocking(move |b| {
             rows.into_iter()
-                .filter(|(_, row)| !owner_alive(row))
+                .filter(|(_, row)| !owner_alive(b, row))
                 .map(|(sid, _)| sid)
                 .collect()
         })
@@ -1444,8 +1470,18 @@ impl Sessions {
             }
         };
         let _one = self.serial.lock().await;
-        for row in all {
-            if !owner_alive(&row) {
+        // the owners are looked up in /proc off the hub's workers; a lookup that failed to run keeps the row
+        let looked = all.clone();
+        let alive = crate::clock::blocking(move |b| {
+            looked
+                .iter()
+                .map(|row| owner_alive(b, row))
+                .collect::<Vec<bool>>()
+        })
+        .await
+        .unwrap_or_default();
+        for (i, row) in all.into_iter().enumerate() {
+            if !alive.get(i).copied().unwrap_or(true) {
                 if let Ok(dir) = paths::session_dir(&store.env, &store.socket, &row.sid) {
                     remove_dir(&dir);
                 }
@@ -1457,16 +1493,24 @@ impl Sessions {
                 );
                 continue;
             }
-            let bound =
-                paths::make_session_dir(&store.env, &store.socket, &row.sid).and_then(|dir| {
+            let (env, socket, made) = (store.env.clone(), store.socket.clone(), row.sid.clone());
+            let made_dir =
+                crate::clock::blocking(move |b| paths::make_session_dir(b, &env, &socket, &made))
+                    .await
+                    .map_err(std::io::Error::other)
+                    .and_then(|made| made);
+            let bound = match made_dir {
+                Ok(dir) => {
                     let path = dir.join(paths::SESSION_MCP_SOCKET);
-                    bind_socket(&path).map(|l| (dir, path, l))
-                });
+                    bind_socket_async(&path).await.map(|l| (dir, path, l))
+                }
+                Err(e) => Err(e),
+            };
             match bound {
                 Ok((dir, path, listener)) => {
                     let debug = self.debug_wanted(row.cwd.as_deref()).await;
                     let list = self.list_for(&row, debug).await;
-                    self.listen(row, dir, path, listener, list, debug)
+                    self.listen(row, dir, path, listener, list, debug).await
                 }
                 Err(e) => {
                     tracing::warn!(sid = row.sid, "cannot bind a session's mcp.sock again: {e}");
@@ -1721,13 +1765,13 @@ mod tests {
                 .mcp
                 .open_with(
                     params(json!({"agent": "s-0000000a", "job": "j1", "cwd": "/w", "owner": me()})),
-                    move |path| {
+                    move |b, path| {
                         let n = count(
                             &file,
                             "select count(*) from msession where agent = 's-0000000a'",
                         );
                         *saman::lock(&seen) = Some(n);
-                        bind_socket(path)
+                        bind_socket(b, path)
                     },
                 )
                 .await
@@ -1757,7 +1801,7 @@ mod tests {
             let e = h
                 .front
                 .mcp
-                .open_with(params(json!({"agent": "s-b", "owner": me()})), |_| {
+                .open_with(params(json!({"agent": "s-b", "owner": me()})), |_b, _| {
                     Err(io::Error::other("no"))
                 })
                 .await
@@ -1838,110 +1882,117 @@ mod tests {
 
     #[test]
     fn a_reused_owner_pid_is_gone() {
-        let row = |owner, owner_start| Row {
-            sid: "s".into(),
-            agent: "a".into(),
-            job: None,
-            task: None,
-            cwd: None,
-            owner,
-            owner_start,
-            at: 0.0,
-            profile: None,
-            tracker: None,
-            search: false,
-            plugins: None,
-        };
-        let start = draugr::start_time(me() as i32).unwrap();
-        assert!(owner_alive(&row(me(), start)));
-        assert!(
-            !owner_alive(&row(me(), start + 1)),
-            "the same pid with another start time is another process"
-        );
-        assert!(!owner_alive(&row(0, start)));
-        // a process that ended: a zombie until it is reaped, then nothing; gone either way
-        let mut child = crate::proc::Command::new("sleep")
-            .arg("60")
-            .spawn(
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-            )
-            .unwrap();
-        let pid = child.id();
-        let start = draugr::start_time(pid as i32).unwrap();
-        assert!(owner_alive(&row(pid, start)));
-        child.kill().unwrap();
-        // Wait for the child to have ended without reaping it (WNOWAIT): from then on it is a zombie.
-        // SAFETY: waitid(2) on our own child, with a zeroed `siginfo_t` for it to fill in.
-        let waited = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
-        assert!(peer::zombie(pid as i32), "ended, not reaped");
-        assert!(!owner_alive(&row(pid, start)), "a zombie is gone");
-        child.wait().unwrap();
-        assert!(!owner_alive(&row(pid, start)));
+        saman::entry(|b| {
+            let row = |owner, owner_start| Row {
+                sid: "s".into(),
+                agent: "a".into(),
+                job: None,
+                task: None,
+                cwd: None,
+                owner,
+                owner_start,
+                at: 0.0,
+                profile: None,
+                tracker: None,
+                search: false,
+                plugins: None,
+            };
+            let start = draugr::start_time(b, me() as i32).unwrap();
+            assert!(owner_alive(b, &row(me(), start)));
+            assert!(
+                !owner_alive(b, &row(me(), start + 1)),
+                "the same pid with another start time is another process"
+            );
+            assert!(!owner_alive(b, &row(0, start)));
+            // a process that ended: a zombie until it is reaped, then nothing; gone either way
+            let mut child = crate::proc::Command::new("sleep")
+                .arg("60")
+                .spawn(
+                    b,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap();
+            let pid = child.id();
+            let start = draugr::start_time(b, pid as i32).unwrap();
+            assert!(owner_alive(b, &row(pid, start)));
+            child.kill().unwrap();
+            // Wait for the child to have ended without reaping it (WNOWAIT): from then on it is a zombie.
+            // SAFETY: waitid(2) on our own child, with a zeroed `siginfo_t` for it to fill in.
+            let waited = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
+            assert!(peer::zombie(pid as i32), "ended, not reaped");
+            assert!(!owner_alive(b, &row(pid, start)), "a zombie is gone");
+            child.wait().unwrap();
+            assert!(!owner_alive(b, &row(pid, start)));
+        })
+        .unwrap();
     }
 
     #[test]
     fn mcp_sock_goes_beside_an_existing_hub_sock() {
-        saman::block_on_current(async move {
-            let h = hub_on().await;
-            let dir = paths::make_session_dir(&h.env, &h.socket, "s1").unwrap();
-            let _agent =
-                std::os::unix::net::UnixListener::bind(dir.join(paths::SESSION_HUB_SOCKET))
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub_on().await;
+                let dir = paths::make_session_dir(b2, &h.env, &h.socket, "s1").unwrap();
+                let _agent =
+                    std::os::unix::net::UnixListener::bind(dir.join(paths::SESSION_HUB_SOCKET))
+                        .unwrap();
+                let a = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "sid": "s1", "owner": me()})))
+                    .await
                     .unwrap();
-            let a = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "sid": "s1", "owner": me()})))
-                .await
-                .unwrap();
-            assert_eq!(
-                (a.sid.as_str(), PathBuf::from(&a.socket)),
-                ("s1", dir.join(paths::SESSION_MCP_SOCKET))
-            );
-            // one socket per session
-            let e = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "sid": "s1", "owner": me()})))
-                .await
-                .unwrap_err();
-            assert_eq!(e.path.as_deref(), Some("sid"));
-            assert!(h.front.mcp.close("s1").await.unwrap());
-            assert!(!dir.join(paths::SESSION_MCP_SOCKET).exists());
-            assert!(
-                dir.join(paths::SESSION_HUB_SOCKET).exists(),
-                "the agent socket's directory stays"
-            );
-            assert!(!h.front.mcp.close("s1").await.unwrap());
-            // a session of its own: its directory goes with it
-            let b = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-2", "owner": me()})))
-                .await
-                .unwrap();
-            let bdir = PathBuf::from(&b.socket).parent().unwrap().to_path_buf();
-            assert!(h.front.mcp.close(&b.sid).await.unwrap());
-            assert!(!bdir.exists());
-            assert_eq!(
-                count(
-                    &h.dir.path().join("runtime.db"),
-                    "select count(*) from msession"
-                ),
-                0
-            );
-            h.front.end_now().await;
+                assert_eq!(
+                    (a.sid.as_str(), PathBuf::from(&a.socket)),
+                    ("s1", dir.join(paths::SESSION_MCP_SOCKET))
+                );
+                // one socket per session
+                let e = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "sid": "s1", "owner": me()})))
+                    .await
+                    .unwrap_err();
+                assert_eq!(e.path.as_deref(), Some("sid"));
+                assert!(h.front.mcp.close("s1").await.unwrap());
+                assert!(!dir.join(paths::SESSION_MCP_SOCKET).exists());
+                assert!(
+                    dir.join(paths::SESSION_HUB_SOCKET).exists(),
+                    "the agent socket's directory stays"
+                );
+                assert!(!h.front.mcp.close("s1").await.unwrap());
+                // a session of its own: its directory goes with it
+                let b = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-2", "owner": me()})))
+                    .await
+                    .unwrap();
+                let bdir = PathBuf::from(&b.socket).parent().unwrap().to_path_buf();
+                assert!(h.front.mcp.close(&b.sid).await.unwrap());
+                assert!(!bdir.exists());
+                assert_eq!(
+                    count(
+                        &h.dir.path().join("runtime.db"),
+                        "select count(*) from msession"
+                    ),
+                    0
+                );
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     // [D] LINE-P3-P9-INTERPLAY-1: a project chat's mark goes with its session, as the before-tool mark does
@@ -2052,16 +2103,13 @@ mod tests {
             let first = {
                 let (h, rt, sid) = (h.clone(), rt.clone(), a.sid.clone());
                 saman::spawn_thread("gateway-test-first", move |_b| {
-                    let _in = rt.enter();
-                    h.front
-                        .mcp
-                        .gateway_socket(&sid, move |_, _| {
-                            saman::delivered(in_serve_tx.send(()), "test: in serve");
-                            release
-                                .recv_timeout(Duration::from_secs(30))
-                                .unwrap_or_default();
-                        })
-                        .ok()
+                    rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
+                        saman::delivered(in_serve_tx.send(()), "test: in serve");
+                        release
+                            .recv_timeout(Duration::from_secs(30))
+                            .unwrap_or_default();
+                    }))
+                    .ok()
                 })
                 .unwrap()
             };
@@ -2072,13 +2120,10 @@ mod tests {
             let second = {
                 let (h, rt, sid, n) = (h.clone(), rt.clone(), a.sid.clone(), served_again.clone());
                 saman::spawn_thread("gateway-test-second", move |_b| {
-                    let _in = rt.enter();
-                    h.front
-                        .mcp
-                        .gateway_socket(&sid, move |_, _| {
-                            n.fetch_add(1, Ordering::AcqRel);
-                        })
-                        .ok()
+                    rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
+                        n.fetch_add(1, Ordering::AcqRel);
+                    }))
+                    .ok()
                 })
                 .unwrap()
             };
@@ -2129,69 +2174,72 @@ mod tests {
 
     #[test]
     fn a_restart_binds_live_owners_again_and_drops_the_rest() {
-        saman::block_on_current(async move {
-            let h = hub_on().await;
-            let a = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "owner": me()})))
-                .await
-                .unwrap();
-            // a session whose owner was another process with this pid
-            let gone = Row {
-                sid: "0123456789ab".into(),
-                agent: "s-2".into(),
-                job: None,
-                task: None,
-                cwd: None,
-                owner: me(),
-                owner_start: draugr::start_time(me() as i32).unwrap() + 1,
-                at: 1.0,
-                profile: None,
-                tracker: None,
-                search: false,
-                plugins: None,
-            };
-            insert(&h.db, &gone).await.unwrap();
-            let gone_dir = paths::make_session_dir(&h.env, &h.socket, &gone.sid).unwrap();
-            // the stop
-            h.front.mcp.unbind_all();
-            assert!(!Path::new(&a.socket).exists());
-            // the next start
-            let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());
-            let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
-                .await
-                .unwrap();
-            next.mcp
-                .open_store(h.env.clone(), h.socket.clone(), h.db.clone());
-            next.mcp.restore().await;
-            assert_eq!(next.mcp.status().sessions, 1);
-            assert!(Path::new(&a.socket).exists(), "bound again at its path");
-            assert!(!gone_dir.exists());
-            let sids: Vec<String> = rows(&h.db)
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|r| r.sid)
-                .collect();
-            assert_eq!(sids, std::slice::from_ref(&a.sid));
-            // the socket answers MCP at once (no challenge)
-            let c = tokio::net::UnixStream::connect(&a.socket).await.unwrap();
-            let (r, mut w) = c.into_split();
-            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-            w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
-                .await
-                .unwrap();
-            let mut line = String::new();
-            tokio::io::BufReader::new(r)
-                .read_line(&mut line)
-                .await
-                .unwrap();
-            let v: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(v, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
-            h.front.end_now().await;
-            next.end_now().await;
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub_on().await;
+                let a = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "owner": me()})))
+                    .await
+                    .unwrap();
+                // a session whose owner was another process with this pid
+                let gone = Row {
+                    sid: "0123456789ab".into(),
+                    agent: "s-2".into(),
+                    job: None,
+                    task: None,
+                    cwd: None,
+                    owner: me(),
+                    owner_start: draugr::start_time(b2, me() as i32).unwrap() + 1,
+                    at: 1.0,
+                    profile: None,
+                    tracker: None,
+                    search: false,
+                    plugins: None,
+                };
+                insert(&h.db, &gone).await.unwrap();
+                let gone_dir = paths::make_session_dir(b2, &h.env, &h.socket, &gone.sid).unwrap();
+                // the stop
+                h.front.mcp.unbind_all();
+                assert!(!Path::new(&a.socket).exists());
+                // the next start
+                let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());
+                let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
+                    .await
+                    .unwrap();
+                next.mcp
+                    .open_store(h.env.clone(), h.socket.clone(), h.db.clone());
+                next.mcp.restore().await;
+                assert_eq!(next.mcp.status().sessions, 1);
+                assert!(Path::new(&a.socket).exists(), "bound again at its path");
+                assert!(!gone_dir.exists());
+                let sids: Vec<String> = rows(&h.db)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| r.sid)
+                    .collect();
+                assert_eq!(sids, std::slice::from_ref(&a.sid));
+                // the socket answers MCP at once (no challenge)
+                let c = tokio::net::UnixStream::connect(&a.socket).await.unwrap();
+                let (r, mut w) = c.into_split();
+                use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+                w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+                    .await
+                    .unwrap();
+                let mut line = String::new();
+                tokio::io::BufReader::new(r)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(v, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+                h.front.end_now().await;
+                next.end_now().await;
+            })
         })
+        .unwrap();
     }
 }
 

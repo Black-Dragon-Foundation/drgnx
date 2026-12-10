@@ -100,12 +100,18 @@ pub fn never_returned(rel: &Path) -> Option<&'static str> {
 
 /// Writes BYTES to REL beneath the job's folder JOB_DIR (mode 0644, folders on the way 0755), never through a link;
 /// the path written, or why not.
-pub fn write(job_dir: BorrowedFd<'_>, rel: &[u8], bytes: &[u8]) -> Result<PathBuf, Refusal> {
-    write_mode(job_dir, rel, bytes, 0o644)
+pub fn write(
+    b: &saman::Blocking,
+    job_dir: BorrowedFd<'_>,
+    rel: &[u8],
+    bytes: &[u8],
+) -> Result<PathBuf, Refusal> {
+    write_mode(b, job_dir, rel, bytes, 0o644)
 }
 
 /// [`write`] with the file's MODE.
 fn write_mode(
+    b: &saman::Blocking,
     job_dir: BorrowedFd<'_>,
     rel: &[u8],
     bytes: &[u8],
@@ -124,27 +130,27 @@ fn write_mode(
     let mut at = PathBuf::new();
     for c in path.parent().into_iter().flat_map(Path::components) {
         let next = at.join(c);
-        match eitri::open_beneath(job_dir, &next, Kind::Dir) {
+        match eitri::open_beneath(b, job_dir, &next, Kind::Dir) {
             Ok(_) => {}
             Err(FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 let mode = Mode::from_raw_mode(0o755);
                 let made = if at.as_os_str().is_empty() {
                     rustix::fs::mkdirat(job_dir, c.as_os_str(), mode)
                 } else {
-                    let parent = eitri::open_beneath(job_dir, &at, Kind::Dir).map_err(fail)?;
+                    let parent = eitri::open_beneath(b, job_dir, &at, Kind::Dir).map_err(fail)?;
                     rustix::fs::mkdirat(&parent.fd, c.as_os_str(), mode)
                 };
                 match made {
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(e) => return Err(fail(e.into())),
                 }
-                eitri::open_beneath(job_dir, &next, Kind::Dir).map_err(fail)?;
+                eitri::open_beneath(b, job_dir, &next, Kind::Dir).map_err(fail)?;
             }
             Err(e) => return Err(fail(e)),
         }
         at = next;
     }
-    eitri::write_regular(job_dir, &path, bytes, mode).map_err(fail)?;
+    eitri::write_regular(b, job_dir, &path, bytes, mode).map_err(fail)?;
     Ok(path)
 }
 
@@ -634,7 +640,7 @@ pub fn take_back(
         }
     }
     if let Ok(tar) = std::fs::read(returned_file(dir, "outputs", "")) {
-        match unpack(&dir.join("outputs"), &tar) {
+        match unpack(b, &dir.join("outputs"), &tar) {
             Ok(0) => {}
             Ok(n) => lines.push(format!(
                 "its outputs: {n} file{} in {}",
@@ -672,7 +678,7 @@ pub fn take_back(
 }
 
 /// The returned archive TAR, checked by [`archive_ok`] and its files written beneath OUT (made afresh); how many.
-fn unpack(out: &Path, tar: &[u8]) -> Result<usize, Refusal> {
+fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal> {
     let found = entries(tar)?;
     let fail = |e: std::io::Error| Refusal(format!("{}: {e}", out.display()));
     match std::fs::remove_dir_all(out) {
@@ -681,17 +687,22 @@ fn unpack(out: &Path, tar: &[u8]) -> Result<usize, Refusal> {
         Err(e) => return Err(fail(e)),
     }
     std::fs::create_dir(out).map_err(fail)?;
-    let fd = open_dir(out).map_err(fail)?;
+    let fd = open_dir(b, out).map_err(fail)?;
     let mut n = 0;
     for (e, at) in found.iter().filter(|(e, _)| !e.dir) {
-        write(fd.as_fd(), e.path.as_os_str().as_bytes(), &tar[at.clone()])?;
+        write(
+            b,
+            fd.as_fd(),
+            e.path.as_os_str().as_bytes(),
+            &tar[at.clone()],
+        )?;
         n += 1;
     }
     Ok(n)
 }
 
 /// The folder PATH, opened (a link refused).
-fn open_dir(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+fn open_dir(_b: &saman::Blocking, path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::OFlags;
     Ok(rustix::fs::open(
         path,
@@ -717,7 +728,7 @@ fn apply(
         .worktree
         .as_deref()
         .ok_or_else(|| kept("the job has no worktree here".into()))?;
-    let root = open_dir(tree).map_err(|e| kept(format!("{}: {e}", tree.display())))?;
+    let root = open_dir(b2, tree).map_err(|e| kept(format!("{}: {e}", tree.display())))?;
     // the tree as it is now must be what the runner changed: each file's blob id, read with no link followed
     let mut now: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut held: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -806,7 +817,7 @@ fn apply(
     }
     for (rel, b, mode) in &writes {
         let done = match b {
-            Some(b) => write_mode(root.as_fd(), rel.as_bytes(), b, *mode).map(|_| ()),
+            Some(b) => write_mode(b2, root.as_fd(), rel.as_bytes(), b, *mode).map(|_| ()),
             None => eitri::remove_beneath(b2, root.as_fd(), Path::new(rel))
                 .map_err(|e| Refusal(format!("{rel}: {e}"))),
         };
@@ -977,15 +988,15 @@ mod tests {
             symlink(outside.path(), d.path().join("reports")).unwrap();
             symlink(&sentinel, d.path().join("out.txt")).unwrap();
 
-            let r = write(fd.as_fd(), b"reports/junit.xml", b"<testsuite/>");
+            let r = write(b, fd.as_fd(), b"reports/junit.xml", b"<testsuite/>");
             assert!(r.is_err(), "{r:?}");
             assert!(!outside.path().join("junit.xml").exists());
-            let r = write(fd.as_fd(), b"reports/new/deeper.txt", b"x");
+            let r = write(b, fd.as_fd(), b"reports/new/deeper.txt", b"x");
             assert!(r.is_err(), "{r:?}");
             assert!(!outside.path().join("new").exists());
 
             assert_eq!(
-                write(fd.as_fd(), b"out.txt", b"returned").unwrap(),
+                write(b, fd.as_fd(), b"out.txt", b"returned").unwrap(),
                 PathBuf::from("out.txt")
             );
             assert!(
@@ -996,11 +1007,11 @@ mod tests {
             assert_eq!(eitri::fs::read_to_string(b, &sentinel).unwrap(), "keep");
             // a nested path gets its folders, beneath the job's folder only
             assert_eq!(
-                write(fd.as_fd(), b"a/b/c.txt", b"c").unwrap(),
+                write(b, fd.as_fd(), b"a/b/c.txt", b"c").unwrap(),
                 PathBuf::from("a/b/c.txt")
             );
             assert_eq!(fs::read(d.path().join("a/b/c.txt")).unwrap(), b"c");
-            assert!(write(fd.as_fd(), b"../escape.txt", b"x").is_err());
+            assert!(write(b, fd.as_fd(), b"../escape.txt", b"x").is_err());
             assert!(!d.path().parent().unwrap().join("escape.txt").exists());
         })
         .unwrap();
@@ -1255,34 +1266,37 @@ mod tests {
     /// declared: not written, and an archive holding one is refused.
     #[test]
     fn target_is_never_returned() {
-        for p in [
-            "target/debug/drgnx",
-            "runtime/target/release/x",
-            "build/CMakeFiles/x.o",
-            "CMakeCache.txt",
-            "out/build.ninja",
-            "image/oci-layout",
-            "dist/image.oci",
-            "vm/disk.qcow2",
-        ] {
-            assert!(never_returned(Path::new(p)).is_some(), "{p}");
-        }
-        for p in [
-            "reports/junit.xml",
-            "targets.txt",
-            "docs/target-audience.md",
-        ] {
-            assert_eq!(never_returned(Path::new(p)), None, "{p}");
-        }
-        let (d, fd) = job_dir();
-        assert!(write(fd.as_fd(), b"target/debug/drgnx", b"elf").is_err());
-        assert!(!d.path().join("target").exists());
-        let r = archive_ok(&tar(&[
-            file("reports/ok.txt", b"ok"),
-            file("runtime/target/debug/x", b"elf"),
-        ]));
-        assert!(r.is_err(), "{r:?}");
-        assert!(archive_ok(&tar(&[file("oci-layout", b"{}")])).is_err());
+        saman::entry(|b| {
+            for p in [
+                "target/debug/drgnx",
+                "runtime/target/release/x",
+                "build/CMakeFiles/x.o",
+                "CMakeCache.txt",
+                "out/build.ninja",
+                "image/oci-layout",
+                "dist/image.oci",
+                "vm/disk.qcow2",
+            ] {
+                assert!(never_returned(Path::new(p)).is_some(), "{p}");
+            }
+            for p in [
+                "reports/junit.xml",
+                "targets.txt",
+                "docs/target-audience.md",
+            ] {
+                assert_eq!(never_returned(Path::new(p)), None, "{p}");
+            }
+            let (d, fd) = job_dir();
+            assert!(write(b, fd.as_fd(), b"target/debug/drgnx", b"elf").is_err());
+            assert!(!d.path().join("target").exists());
+            let r = archive_ok(&tar(&[
+                file("reports/ok.txt", b"ok"),
+                file("runtime/target/debug/x", b"elf"),
+            ]));
+            assert!(r.is_err(), "{r:?}");
+            assert!(archive_ok(&tar(&[file("oci-layout", b"{}")])).is_err());
+        })
+        .unwrap();
     }
 
     /// A job folder, the user's tree (README and src/a.rs) and the runner's copy changed as CHANGE did, its returned

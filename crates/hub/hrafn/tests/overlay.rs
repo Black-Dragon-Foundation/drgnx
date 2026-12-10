@@ -24,12 +24,42 @@ fn git_out(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-fn write(root: &Path, files: &[(&str, &str)]) {
+fn write(b: &saman::Blocking, root: &Path, files: &[(&str, &str)]) {
     for (p, c) in files {
         let f = root.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        eitri::replace_file(&f, c.as_bytes()).unwrap();
+        eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
+}
+
+/// [`write`] from async code: on saman's `FS` class, never on the test's runtime.
+async fn write_async(root: &Path, files: &[(&str, &str)]) {
+    let root = root.to_path_buf();
+    let files: Vec<(String, String)> = files
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.to_string()))
+        .collect();
+    saman::blocking::FS
+        .run("overlay-test-write", move |b| {
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, c)| (p.as_str(), c.as_str()))
+                .collect();
+            write(b, &root, &files)
+        })
+        .await
+        .unwrap();
+}
+
+/// The view stamp of ROOT, read on saman's `FS` class.
+async fn stamp_of(root: &Path) -> hrafn::stamp::Stamp {
+    let root = root.to_path_buf();
+    saman::blocking::FS
+        .run("overlay-test-stamp", move |b| {
+            hrafn::stamp::of_root(b, &root)
+        })
+        .await
+        .unwrap()
 }
 
 fn remove(root: &Path, p: &str) {
@@ -79,7 +109,7 @@ impl Fixture {
         let main = dir.path().join("main");
         std::fs::create_dir(&main).unwrap();
         git_out(&main, &["init", "-q", "-b", "main"]);
-        write(&main, files);
+        write_async(&main, files).await;
         commit(&main, "one");
         let t = dir.path().join("t");
         git_out(
@@ -293,23 +323,23 @@ fn overlay_matches_blob_diff_in_every_order() {
                 let cx = f.cx(Arc::new(GitCli));
                 match ev {
                     Ev::BaseEdit => {
-                        write(&f.main, &[("b.txt", "beta-main\n")]);
+                        write_async(&f.main, &[("b.txt", "beta-main\n")]).await;
                         remove(&f.main, "d.txt");
                         f.refresh_base().await;
                         vec![]
                     }
                     Ev::BaseCommit => {
-                        write(&f.main, &[("c.txt", "gamma-main\n")]);
+                        write_async(&f.main, &[("c.txt", "gamma-main\n")]).await;
                         commit(&f.main, "base");
                         f.refresh_base().await;
                         vec![]
                     }
                     Ev::TreeEdit => {
-                        write(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")]);
+                        write_async(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")]).await;
                         vec![Ev::Hint(vec!["b.txt".into(), "d.txt".into()])]
                     }
                     Ev::TreeCommit => {
-                        write(&f.t, &[("c.txt", "gamma-main\n")]);
+                        write_async(&f.t, &[("c.txt", "gamma-main\n")]).await;
                         commit(&f.t, "tree");
                         vec![Ev::Rediff]
                     }
@@ -342,9 +372,9 @@ fn overlay_matches_blob_diff_in_every_order() {
             let f = rt.block_on(async {
                 let f = fixture().await;
                 // T's own committed change and an untracked file, there before any event
-                write(&f.t, &[("a.txt", "alpha-t\n")]);
+                write_async(&f.t, &[("a.txt", "alpha-t\n")]).await;
                 commit(&f.t, "t");
-                write(&f.t, &[("u.txt", "untracked\n")]);
+                write_async(&f.t, &[("u.txt", "untracked\n")]).await;
                 f
             });
             Probe { rt, f }
@@ -385,7 +415,7 @@ fn the_size_of_the_index_is_the_base_trees() {
         assert_eq!(files, 4);
         assert!(chunks >= 4);
         assert_eq!(raw, chunks, "the base alone");
-        write(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")]);
+        write_async(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")]).await;
         let cx = f.cx(Arc::new(GitCli));
         overlay::seed(&cx).await.unwrap();
         overlay::recheck(&cx, &["b.txt".to_string(), "d.txt".to_string()])
@@ -412,8 +442,10 @@ fn transition_inserts_row_without_reading() {
         let ids_before = chunk_ids(&f.store, "b.txt", &old).await;
         assert!(!ids_before.is_empty());
         // T's copy can't be read: a transition must not try
-        eitri::rename_file(&f.t.join("b.txt"), &f.t.join("b.moved")).unwrap();
-        write(&f.main, &[("b.txt", "beta-main\n")]);
+        eitri::rename_file_async(&f.t.join("b.txt"), &f.t.join("b.moved"))
+            .await
+            .unwrap();
+        write_async(&f.main, &[("b.txt", "beta-main\n")]).await;
         f.refresh_base().await;
         assert_eq!(
             f.rows().await,
@@ -450,7 +482,7 @@ fn content_admission_per_view() {
             ALLOW_ALL,
         )
         .await;
-        write(&f.t, &[("p.txt", &big), ("q.txt", "small q\n")]);
+        write_async(&f.t, &[("p.txt", &big), ("q.txt", "small q\n")]).await;
         overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
         let rows = f.rows().await;
         let raw = git_out(&f.t, &["hash-object", "--no-filters", "p.txt"]);
@@ -480,7 +512,7 @@ fn main_working_tree_deletion_overlaid() {
 fn clean_again_without_head_move() {
     saman::block_on_current(async {
         let f = fixture().await;
-        write(&f.t, &[("b.txt", "beta-t\n")]);
+        write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
         overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
         assert!(f.rows().await.contains_key("b.txt"));
         git_out(&f.t, &["checkout", "--", "b.txt"]);
@@ -495,10 +527,10 @@ fn clean_again_without_head_move() {
 fn equal_content_drops_the_row() {
     saman::block_on_current(async {
         let f = fixture().await;
-        write(&f.t, &[("b.txt", "beta-t\n")]);
+        write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
         overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
         assert!(f.rows().await.contains_key("b.txt"));
-        write(&f.t, &[("b.txt", "beta\n")]);
+        write_async(&f.t, &[("b.txt", "beta\n")]).await;
         overlay::recheck(&f.cx(Arc::new(GitCli)), &["b.txt".to_string()])
             .await
             .unwrap();
@@ -525,11 +557,11 @@ fn uncertain_blob_writes_the_row() {
         let then =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         for p in ["a.txt", "b.txt"] {
-            let file = eitri::open_lock(&f.t.join(p), 0o600).unwrap();
+            let file = eitri::open_lock_async(&f.t.join(p), 0o600).await.unwrap();
             file.set_modified(then).unwrap();
         }
         git_out(&f.t, &["update-index", "-q", "--refresh"]);
-        write(&f.t, &[("a.txt", "alpha-t\n")]);
+        write_async(&f.t, &[("a.txt", "alpha-t\n")]).await;
         overlay::seed(&f.cx(Arc::new(GixDoor))).await.unwrap();
         let rows = f.rows().await;
         assert!(rows.contains_key("a.txt"), "{rows:?}");
@@ -538,8 +570,8 @@ fn uncertain_blob_writes_the_row() {
         let raw = git_out(&f.t, &["hash-object", "--no-filters", "a.txt"]);
         assert_eq!(rows["a.txt"].as_deref(), Some(raw.as_str()));
         // b.txt edited back to the base's content, read through the gix door: uncertain, so a row
-        write(&f.t, &[("b.txt", "beta-t\n")]);
-        write(&f.t, &[("b.txt", "beta\n")]);
+        write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
+        write_async(&f.t, &[("b.txt", "beta\n")]).await;
         overlay::recheck(&f.cx(Arc::new(GixDoor)), &["b.txt".to_string()])
             .await
             .unwrap();
@@ -554,7 +586,7 @@ fn uncertain_blob_writes_the_row() {
 fn crash_mid_seed_reseeds() {
     saman::block_on_current(async {
         let f = fixture().await;
-        write(&f.t, &[("b.txt", "beta-t\n"), ("c.txt", "gamma-t\n")]);
+        write_async(&f.t, &[("b.txt", "beta-t\n"), ("c.txt", "gamma-t\n")]).await;
         // the first batch's rows as a seed wrote them: b.txt right, c.txt from an older edit
         overlay::recheck(
             &f.cx(Arc::new(GitCli)),
@@ -563,7 +595,7 @@ fn crash_mid_seed_reseeds() {
         .await
         .unwrap();
         assert_eq!(f.rows().await.len(), 2);
-        write(&f.t, &[("c.txt", "gamma-t2\n")]);
+        write_async(&f.t, &[("c.txt", "gamma-t2\n")]).await;
         // a restart: the registry and the rows persist
         let Fixture {
             _dir,
@@ -620,7 +652,7 @@ fn excluded_file_absent_in_every_view() {
             |p| p != "deny.txt",
         )
         .await;
-        write(
+        write_async(
             &f.t,
             &[
                 ("ok.txt", "ok-t\n"),
@@ -628,7 +660,8 @@ fn excluded_file_absent_in_every_view() {
                 ("skip/x.txt", "skip-t\n"),
                 ("skip/new.txt", "new\n"),
             ],
-        );
+        )
+        .await;
         overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
         let rows = f.rows().await;
         assert_eq!(rows.keys().collect::<Vec<_>>(), ["ok.txt"], "{rows:?}");
@@ -664,7 +697,7 @@ fn links_are_never_admitted_by_either_door() {
             remove(&f.t, "b.txt");
             std::os::unix::fs::symlink("a.txt", f.t.join("b.txt")).unwrap();
             std::os::unix::fs::symlink("c.txt", f.t.join("l2")).unwrap();
-            write(&f.t, &[("d.txt", "delta-t\n")]);
+            write_async(&f.t, &[("d.txt", "delta-t\n")]).await;
             overlay::seed(&f.cx(door)).await.unwrap();
             let rows = f.rows().await;
             assert_eq!(rows.get("b.txt"), Some(&None), "{name}: {rows:?}");
@@ -682,7 +715,7 @@ fn links_are_never_admitted_by_either_door() {
 fn base_refresh_reuses_tree_content() {
     saman::block_on_current(async {
         let f = fixture().await;
-        write(&f.t, &[("b.txt", "beta-shared\n")]);
+        write_async(&f.t, &[("b.txt", "beta-shared\n")]).await;
         overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
         let rows = f.rows().await;
         let Some(Some(blob)) = rows.get("b.txt").cloned() else {
@@ -690,7 +723,7 @@ fn base_refresh_reuses_tree_content() {
         };
         let ids = chunk_ids(&f.store, "b.txt", &blob).await;
         assert!(!ids.is_empty());
-        write(&f.main, &[("b.txt", "beta-shared\n")]);
+        write_async(&f.main, &[("b.txt", "beta-shared\n")]).await;
         let listed = f.listed(&f.main).await;
         let main = f.main.clone();
         let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -727,9 +760,9 @@ struct Racing {
 }
 
 impl Racing {
-    fn race(&self) {
+    fn race(&self, b: &saman::Blocking) {
         if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            eitri::replace_file(&self.file, self.text.as_bytes()).unwrap();
+            eitri::replace_file(b, &self.file, self.text.as_bytes()).unwrap();
         }
     }
 }
@@ -767,7 +800,7 @@ impl TreeGit for Racing {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<hrafn::Blob>> {
-        self.race();
+        self.race(b);
         self.inner.blobs(b, root, paths)
     }
     fn filtered(
@@ -776,7 +809,7 @@ impl TreeGit for Racing {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<String>> {
-        self.race();
+        self.race(b);
         self.inner.filtered(b, root, paths)
     }
     fn as_git(&self) -> &dyn hrafn::Git {
@@ -790,7 +823,7 @@ impl TreeGit for Racing {
 fn row_blob_matches_the_bytes_chunked() {
     saman::block_on_current(async {
         let f = fixture().await;
-        write(&f.t, &[("b.txt", "beta-before\n")]);
+        write_async(&f.t, &[("b.txt", "beta-before\n")]).await;
         let before = git_out(&f.t, &["hash-object", "b.txt"]);
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let door = Racing {
@@ -834,11 +867,11 @@ struct Renaming {
 }
 
 impl Renaming {
-    fn rename(&self) {
+    fn rename(&self, b: &saman::Blocking) {
         if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
             // the rename's effect: the target has the bytes, the temporary name is gone
             let bytes = std::fs::read(&self.from).unwrap();
-            eitri::replace_file(&self.to, &bytes).unwrap();
+            eitri::replace_file(b, &self.to, &bytes).unwrap();
             std::fs::remove_file(&self.from).unwrap();
         }
     }
@@ -877,7 +910,7 @@ impl TreeGit for Renaming {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<hrafn::Blob>> {
-        self.rename();
+        self.rename(b);
         self.inner.blobs(b, root, paths)
     }
     fn filtered(
@@ -886,7 +919,7 @@ impl TreeGit for Renaming {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<String>> {
-        self.rename();
+        self.rename(b);
         self.inner.filtered(b, root, paths)
     }
     fn as_git(&self) -> &dyn hrafn::Git {
@@ -901,7 +934,7 @@ impl TreeGit for Renaming {
 fn a_vanished_temporary_name_is_a_gone_path_not_a_failed_batch() {
     saman::block_on_current(async {
         let f = fixture().await;
-        write(&f.t, &[("x.tmp.1", "gamma-new\n")]);
+        write_async(&f.t, &[("x.tmp.1", "gamma-new\n")]).await;
         let door = Renaming {
             inner: Arc::new(GitCli),
             from: f.t.join("x.tmp.1"),
@@ -993,7 +1026,7 @@ struct Mover {
 
 impl Mover {
     fn write_and_refresh(&self, b: &saman::Blocking, files: &[(&str, &str)]) {
-        write(&self.main, files);
+        write(b, &self.main, files);
         let listed = list(b, &self.main, &GitCli, &self.config, &self.allow).unwrap();
         let main = self.main.clone();
         let head = git_out(&self.main, &["rev-parse", "HEAD"]);
@@ -1046,10 +1079,12 @@ fn a_base_save_between_the_seeds_read_and_write_leaves_the_tree_its_own_bytes() 
 async fn stale_row_fixture() -> Fixture {
     let f = fixture().await;
     let base_bytes = std::fs::read(f.main.join("b.txt")).unwrap();
-    write(&f.t, &[("b.txt", "beta-of-the-tree\n")]);
+    write_async(&f.t, &[("b.txt", "beta-of-the-tree\n")]).await;
     overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
     assert!(f.rows().await.contains_key("b.txt"));
-    eitri::replace_file(&f.t.join("b.txt"), &base_bytes).unwrap();
+    eitri::replace_file_async(&f.t.join("b.txt"), &base_bytes)
+        .await
+        .unwrap();
     f
 }
 
@@ -1096,7 +1131,7 @@ fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
                 let r = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 // a seed with no bound would never end: the test fails at the first round past it
                 assert!(r <= overlay::BASE_ROUNDS, "round {r} is past the bound");
-                eitri::replace_file(&tree_file, content(r - 1).as_bytes()).unwrap();
+                eitri::replace_file(b, &tree_file, content(r - 1).as_bytes()).unwrap();
                 mover.write_and_refresh(b, &[("b.txt", content(r).as_str())]);
             }),
             once: false,
@@ -1120,20 +1155,20 @@ fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
 fn a_seed_and_a_rediff_store_the_view_stamp() {
     saman::block_on_current(async {
         let f = fixture().await;
-        write(&f.t, &[("b.txt", "beta-one\n")]);
+        write_async(&f.t, &[("b.txt", "beta-one\n")]).await;
         overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
         async fn row(f: &Fixture) -> hrafn::TreeRow {
             let all = f.store.trees().await.unwrap();
             all.into_iter().find(|r| r.id == f.tree).unwrap()
         }
-        let stamp = hrafn::stamp::of_root(&f.t);
+        let stamp = stamp_of(&f.t).await;
         let r = row(&f).await;
         assert_eq!(r.head, stamp.head, "the commit");
         assert!(stamp.index.is_some(), "a checkout has an index file");
         assert_eq!(r.index_stat, stamp.index, "the index's status");
-        write(&f.t, &[("c.txt", "gamma\n")]);
+        write_async(&f.t, &[("c.txt", "gamma\n")]).await;
         commit(&f.t, "two");
-        let moved = hrafn::stamp::of_root(&f.t);
+        let moved = stamp_of(&f.t).await;
         assert_ne!(moved, stamp, "a commit moves the stamp");
         overlay::rediff(&f.cx(Arc::new(GitCli))).await.unwrap();
         let r = row(&f).await;
@@ -1148,7 +1183,7 @@ fn a_seed_and_a_rediff_store_the_view_stamp() {
 fn a_tree_registered_before_the_base_has_its_rows_ends_its_seed_at_the_invariant() {
     saman::block_on_current(async {
         let f = Fixture::new_early(FILES, Config::default(), ALLOW_ALL).await;
-        write(&f.t, &[("b.txt", "beta-t\n")]);
+        write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
         remove(&f.t, "d.txt");
         assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
         let rows = f.rows().await;

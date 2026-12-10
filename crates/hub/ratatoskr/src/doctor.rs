@@ -287,9 +287,9 @@ pub fn report(
             }
         }
     }
-    store_files(env, &mut v, now_secs());
+    store_files(b, env, &mut v, now_secs());
     v["container_net"] = json!(container_net_verdict(
-        sleipnir::linux::confined::refusal(),
+        sleipnir::linux::confined::refusal(b),
         crate::exec::unit::find_on_path("podman").map(|podman| {
             sleipnir::linux::podman::check_limits(
                 b,
@@ -473,12 +473,12 @@ use stund::parse_rfc3339;
 /// `null` where the file system has no such flag. NOCOW is set when a derived store's file is made, so a file made before
 /// that stays copy-on-write (`false`) until the store is made again (`ratatoskr store reset`). Source and live stores keep
 /// copy-on-write and are not listed.
-fn derived_nocow(env: &Env) -> Vec<Value> {
+fn derived_nocow(b: &saman::Blocking, env: &Env) -> Vec<Value> {
     let mut out = Vec::new();
     for s in urdr::schema::all().filter(|s| s.class == urdr::schema::Class::Derived) {
         for path in crate::update::plan::files_of(env, s) {
             // a file that is not made yet has no flag to tell
-            let Ok(flag) = eitri::nocow_of(&path) else {
+            let Ok(flag) = eitri::nocow_of(b, &path) else {
                 continue;
             };
             out.push(json!({"file": s.file, "path": path.display().to_string(), "nocow": flag}));
@@ -491,7 +491,7 @@ fn derived_nocow(env: &Env) -> Vec<Value> {
 /// personal-notes opt-in file (norn's deny-list as it loads now).  The section appears when the hub told its `store` or `work.db` exists.
 /// The FTS and integrity checks run on each nightly copy before it is kept (`backup_ok`); the live file is never
 /// opened here (one writer, and `integrity-check` is a write).
-fn store_files(env: &Env, v: &mut Value, now: u64) {
+fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     let data = paths::data_dir(env);
     let work = data.join(urdr::graph::WORK_DB);
     if v.get("store").is_none() && !work.exists() {
@@ -501,7 +501,7 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
         v["store"] = json!({});
     }
     let mut warnings: Vec<String> = Vec::new();
-    v["store"]["nocow"] = json!(derived_nocow(env));
+    v["store"]["nocow"] = json!(derived_nocow(b2, env));
     // the WAL
     if v["store"].get("wal_bytes").is_none() {
         let mut wal = work.as_os_str().to_owned();
@@ -694,9 +694,9 @@ fn store_lines(store: &Value) -> String {
 }
 
 /// `status`: the hub's `status` (with `"running": true`), or `{"running": false}` and exit 1 when none answers.
-pub fn status(env: &Env, json_out: bool) -> i32 {
+pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     let socket = paths::socket_path(env);
-    if let Some(why) = client::refused(&socket) {
+    if let Some(why) = client::refused(b, &socket) {
         if json_out {
             annall::out_line(&(json!({"running": false, "error": why})).to_string());
         }
@@ -705,7 +705,7 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
     }
     // the control socket first (it answers while the hub's runtime is blocked): a hub it says is stalled is told at once,
     // with the beats, instead of after the main socket's timeout
-    if let Some(c) = crate::control::client::try_ask(&socket, "status", Duration::from_secs(1))
+    if let Some(c) = crate::control::client::try_ask(b, &socket, "status", Duration::from_secs(1))
         && c["stalled"] == json!(true)
     {
         let late = stalled_beats(&c);
@@ -722,7 +722,7 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
         }
         return 1;
     }
-    let asked = Client::user(env, ASK).and_then(|mut c| c.call("status", json!({}), ASK));
+    let asked = Client::user(b, env, ASK).and_then(|mut c| c.call("status", json!({}), ASK));
     match asked {
         Ok(mut v) => {
             if json_out {
@@ -733,7 +733,7 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
             }
             0
         }
-        Err(e) => match client::ping(&socket, Duration::from_secs(1)) {
+        Err(e) => match client::ping(b, &socket, Duration::from_secs(1)) {
             // a hub answers but would not tell: say so rather than "not running"
             Some(pid) => {
                 if json_out {
@@ -851,7 +851,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     let check = bounded(DOCTOR_CHECK, || {
         sandbox::check_blocking(Tier::Full, None, DOCTOR_CHECK)
     });
-    let running = Client::user(env, left())
+    let running = Client::user(b, env, left())
         .and_then(|mut c| c.call("status", json!({}), left()))
         .ok()
         .map(|s| Running {
@@ -866,7 +866,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             pressure: s.get("pressure").cloned(),
         })
         .or_else(|| {
-            client::ping(&socket, left().max(DOCTOR_PING)).map(|pid| Running {
+            client::ping(b, &socket, left().max(DOCTOR_PING)).map(|pid| Running {
                 pid,
                 commit: None,
                 gateway: None,
@@ -1097,14 +1097,14 @@ fn keys_refused_line(gateway: &Value) -> String {
 }
 
 /// `restart`: ask the running hub to restart (it answers, then exits 75 or re-executes itself).
-pub fn restart(env: &Env) -> i32 {
+pub fn restart(b: &saman::Blocking, env: &Env) -> i32 {
     // the control socket first: it answers while the hub's runtime is blocked, and ends the hub even then
     let socket = paths::socket_path(env);
-    if crate::control::client::try_ask(&socket, "restart", Duration::from_secs(2)).is_some() {
+    if crate::control::client::try_ask(b, &socket, "restart", Duration::from_secs(2)).is_some() {
         annall::out_line("restarting");
         return 0;
     }
-    match Client::user(env, ASK).and_then(|mut c| c.call("restart", json!({}), ASK)) {
+    match Client::user(b, env, ASK).and_then(|mut c| c.call("restart", json!({}), ASK)) {
         Ok(_) => {
             annall::out_line("restarting");
             0
@@ -1278,8 +1278,8 @@ mod tests {
             std::fs::create_dir_all(&config).unwrap();
             let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
             let toml = "[work]\nonly-user-closes = true\n";
-            eitri::replace_file(&config.join("settings.el"), el.as_bytes()).unwrap();
-            eitri::replace_file(&config.join("settings.toml"), toml.as_bytes()).unwrap();
+            eitri::replace_file(b, &config.join("settings.el"), el.as_bytes()).unwrap();
+            eitri::replace_file(b, &config.join("settings.toml"), toml.as_bytes()).unwrap();
             let listing = || {
                 let mut names: Vec<String> = std::fs::read_dir(&config)
                     .unwrap()
@@ -1291,7 +1291,7 @@ mod tests {
             let before = listing();
             assert_eq!(doctor(b, &env, true), 0);
             assert_eq!(listing(), before);
-            let read = |name: &str| eitri::read_string(&config.join(name), 1 << 20).unwrap();
+            let read = |name: &str| eitri::read_string(b, &config.join(name), 1 << 20).unwrap();
             assert_eq!(read("settings.el"), el);
             assert_eq!(read("settings.toml"), toml);
         })
@@ -1320,7 +1320,7 @@ mod tests {
             std::fs::create_dir_all(home.join("org")).unwrap();
             std::fs::create_dir_all(&config).unwrap();
             eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
-            let wal = eitri::create_exclusive(&data.join("work.db-wal"), 0o666)
+            let wal = eitri::create_exclusive(b, &data.join("work.db-wal"), 0o666)
                 .map_err(std::io::Error::from)
                 .unwrap();
             wal.set_len(WAL_WARN + (1 << 20)).unwrap();
@@ -1340,7 +1340,7 @@ mod tests {
             );
             let mut v = json!({});
             let long_after = now_secs() + 3 * 86_400;
-            store_files(&env, &mut v, long_after);
+            store_files(b, &env, &mut v, long_after);
             let s = &v["store"];
             let w = s["warnings"].to_string();
             assert!(w.contains("close idle editors"), "{w}");
@@ -1355,7 +1355,7 @@ mod tests {
             // no work.db and no hub: no section
             let mut none = json!({});
             let empty = Env::new(&[("DRGNX_DATA_DIR", &path(&dir.path().join("none")))], 1000);
-            store_files(&empty, &mut none, 0);
+            store_files(b, &empty, &mut none, 0);
             assert!(none.get("store").is_none());
         })
         .unwrap();
@@ -1394,12 +1394,12 @@ mod tests {
             let (conn, opened) =
                 urdr::schema::open(b, &hrafn::schema::SCHEMA_CHAIN, &made, &install).unwrap();
             let _kept = conn.unwrap_or_else(|| panic!("{opened:?}"));
-            eitri::create_new(&older, 0o600).unwrap();
+            eitri::create_new(b, &older, 0o600).unwrap();
             let probe = data.join("probe");
-            eitri::create_new(&probe, 0o600).unwrap();
-            let on_btrfs = eitri::nocow_of(&probe).unwrap().is_some();
+            eitri::create_new(b, &probe, 0o600).unwrap();
+            let on_btrfs = eitri::nocow_of(b, &probe).unwrap().is_some();
             let mut v = json!({});
-            store_files(&env, &mut v, 0);
+            store_files(b, &env, &mut v, 0);
             let listed = v["store"]["nocow"].as_array().unwrap();
             let flag_of = |p: &Path| {
                 listed
@@ -1825,7 +1825,7 @@ mod tests {
             let (_c, opened) = open_with(b, &DERIVED, &derived, &install, Cfg::default()).unwrap();
             assert_eq!(opened.word(), "rebuilt", "{opened:?}");
             let work = dir.path().join("work.db");
-            norn::schema::make_file(&work).unwrap();
+            norn::schema::make_file(b, &work).unwrap();
             urdr::Connection::open(&work)
                 .unwrap()
                 .execute("update kv set value = '99' where key = 'schema'", [])

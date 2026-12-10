@@ -108,6 +108,7 @@ pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
 /// Ends a command artifact's build: PASSED (the job's verdict) with the build folder BUILD, and `keep` KEEP if the entry
 /// has one, commits PART into REG at NOW and returns its folder; a job that did not pass drops the part and returns none.
 pub fn finish(
+    b: &saman::Blocking,
     part: PartDir,
     passed: bool,
     build: &Path,
@@ -121,7 +122,7 @@ pub fn finish(
     if let Some(k) = kept {
         keep(build, k, part.path())?;
     }
-    part.commit(reg, now).map(Some)
+    part.commit(b, reg, now).map(Some)
 }
 
 #[cfg(test)]
@@ -187,14 +188,14 @@ mod tests {
             let root = t.path().join("runner");
             fs::create_dir_all(&root).unwrap();
             let store = Store::at(&root);
-            let mut reg = Register::open(&root).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
             let k = ArtifactKey("e".repeat(64));
             let part = store
                 .begin("p", Variant::Gate, "command", &k)
                 .unwrap()
                 .part()
                 .unwrap();
-            let got = finish(part, false, t.path(), None, &mut reg, 1).unwrap();
+            let got = finish(b, part, false, t.path(), None, &mut reg, 1).unwrap();
             assert_eq!(got, None);
             assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
             assert!(reg.items().is_empty());
@@ -230,87 +231,104 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn keep_copies_only_the_named_paths() {
-        let t = tempfile::tempdir().unwrap();
-        let build = t.path().join("build");
-        for f in [
-            "inst/bin/tool",
-            "inst/bin/notes.txt",
-            "inst/lib/x.so",
-            "other/y",
-        ] {
-            let p = build.join(f);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&f)).unwrap();
-        }
-        let out = t.path().join("out");
-        fs::create_dir(&out).unwrap();
-        let k = Keep {
-            from: "inst".into(),
-            paths: vec!["bin/tool".into(), "lib/**".into()],
-        };
-        assert_eq!(keep(&build, &k, &out).unwrap(), 2);
-        let mut got: Vec<String> = vec![];
-        let mut stack = vec![out.clone()];
-        while let Some(d) = stack.pop() {
-            for e in fs::read_dir(&d).unwrap().flatten() {
-                if e.file_type().unwrap().is_dir() {
-                    stack.push(e.path());
-                } else {
-                    got.push(e.path().strip_prefix(&out).unwrap().display().to_string());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let build = t.path().join("build");
+            for f in [
+                "inst/bin/tool",
+                "inst/bin/notes.txt",
+                "inst/lib/x.so",
+                "other/y",
+            ] {
+                let p = build.join(f);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&f))
+                    .unwrap();
+            }
+            let out = t.path().join("out");
+            fs::create_dir(&out).unwrap();
+            let k = Keep {
+                from: "inst".into(),
+                paths: vec!["bin/tool".into(), "lib/**".into()],
+            };
+            assert_eq!(keep(&build, &k, &out).unwrap(), 2);
+            let mut got: Vec<String> = vec![];
+            let mut stack = vec![out.clone()];
+            while let Some(d) = stack.pop() {
+                for e in fs::read_dir(&d).unwrap().flatten() {
+                    if e.file_type().unwrap().is_dir() {
+                        stack.push(e.path());
+                    } else {
+                        got.push(e.path().strip_prefix(&out).unwrap().display().to_string());
+                    }
                 }
             }
-        }
-        got.sort();
-        assert_eq!(got, ["bin/tool", "lib/x.so"]);
-        // a keep that leaves the build folder is refused
-        for bad in [
-            Keep {
-                from: "../x".into(),
-                paths: vec!["*".into()],
-            },
-            Keep {
-                from: "/etc".into(),
-                paths: vec!["*".into()],
-            },
-            Keep {
-                from: "inst".into(),
-                paths: vec!["../*".into()],
-            },
-            Keep {
-                from: "inst".into(),
-                paths: vec![],
-            },
-        ] {
-            assert!(keep(&build, &bad, &out).is_err(), "{bad:?}");
-        }
+            got.sort();
+            assert_eq!(got, ["bin/tool", "lib/x.so"]);
+            // a keep that leaves the build folder is refused
+            for bad in [
+                Keep {
+                    from: "../x".into(),
+                    paths: vec!["*".into()],
+                },
+                Keep {
+                    from: "/etc".into(),
+                    paths: vec!["*".into()],
+                },
+                Keep {
+                    from: "inst".into(),
+                    paths: vec!["../*".into()],
+                },
+                Keep {
+                    from: "inst".into(),
+                    paths: vec![],
+                },
+            ] {
+                assert!(keep(&build, &bad, &out).is_err(), "{bad:?}");
+            }
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_passed_build_commits_what_keep_chose() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("runner");
-        let build = t.path().join("build");
-        fs::create_dir_all(build.join("bin")).unwrap();
-        eitri::replace_file(std::path::Path::new(&build.join("bin/hub")), "x".as_bytes()).unwrap();
-        eitri::replace_file(std::path::Path::new(&build.join("scratch")), "y".as_bytes()).unwrap();
-        fs::create_dir_all(&root).unwrap();
-        let store = Store::at(&root);
-        let mut reg = Register::open(&root).unwrap();
-        let k = ArtifactKey("f".repeat(64));
-        let part = store
-            .begin("p", Variant::Gate, "command", &k)
-            .unwrap()
-            .part()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            let build = t.path().join("build");
+            fs::create_dir_all(build.join("bin")).unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&build.join("bin/hub")),
+                "x".as_bytes(),
+            )
             .unwrap();
-        let kept = Keep {
-            from: ".".into(),
-            paths: vec!["bin/*".into()],
-        };
-        let done = finish(part, true, &build, Some(&kept), &mut reg, 9)
-            .unwrap()
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&build.join("scratch")),
+                "y".as_bytes(),
+            )
             .unwrap();
-        assert!(done.join("bin/hub").exists() && !done.join("scratch").exists());
-        assert_eq!(store.path("p", Variant::Gate, "command", &k), Some(done));
+            fs::create_dir_all(&root).unwrap();
+            let store = Store::at(&root);
+            let mut reg = Register::open(b, &root).unwrap();
+            let k = ArtifactKey("f".repeat(64));
+            let part = store
+                .begin("p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let kept = Keep {
+                from: ".".into(),
+                paths: vec!["bin/*".into()],
+            };
+            let done = finish(b, part, true, &build, Some(&kept), &mut reg, 9)
+                .unwrap()
+                .unwrap();
+            assert!(done.join("bin/hub").exists() && !done.join("scratch").exists());
+            assert_eq!(store.path("p", Variant::Gate, "command", &k), Some(done));
+        })
+        .unwrap();
     }
 }

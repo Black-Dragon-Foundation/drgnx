@@ -686,11 +686,11 @@ fn revert_in(
         return Ok(Outcome::InBuffer(n(at)));
     }
     let after = st.text(b, s, rel)?.unwrap_or_default();
-    let mode = eitri::open_beneath(dir.as_fd(), rel, eitri::Kind::File)
+    let mode = eitri::open_beneath(b, dir.as_fd(), rel, eitri::Kind::File)
         .ok()
         .and_then(|o| rustix::fs::fstat(&o.fd).ok())
         .map_or(0o644, |m| perm_bits(m.st_mode));
-    eitri::write_regular(dir.as_fd(), rel, &after, mode)
+    eitri::write_regular(b, dir.as_fd(), rel, &after, mode)
         .map_err(|e| villa::Error::io(format!("{}: {e}", rel.display())))?;
     Ok(Outcome::Applied(n(at)))
 }
@@ -986,8 +986,10 @@ pub async fn stage_hunk(f: &Front, c: &Caller, p: w::StageHunkParams) -> Result<
         return Ok(w::Staged { staged: false });
     };
     let staged = blocked(
-        crate::clock::blocking(move |b| checkout(b, &root).stage_hunk(&p.path, &text, p.new_start))
-            .await,
+        crate::clock::blocking(move |b| {
+            checkout(b, &root).stage_hunk(b, &p.path, &text, p.new_start)
+        })
+        .await,
     )?;
     Ok(w::Staged { staged })
 }
@@ -1007,9 +1009,17 @@ pub async fn hunks_head(
             marks: Vec::new(),
         });
     };
-    let old = crate::git_actions::blob::text_at(&root.join(".git"), &root, "HEAD", &p.path)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
+    let (git, file) = (root.join(".git"), p.path.clone());
+    let old = blocked(
+        crate::clock::blocking(move |b| {
+            Ok(
+                crate::git_actions::blob::text_at(b, &git, &root, "HEAD", &file)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default(),
+            )
+        })
+        .await,
+    )?;
     let hunks = head_hunks(&old, &now);
     let marks = crate::editor::marks::hunk_marks(&now, &hunks);
     Ok(w::HeadHunks {

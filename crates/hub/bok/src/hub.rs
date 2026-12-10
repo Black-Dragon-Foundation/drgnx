@@ -200,10 +200,11 @@ fn new_id() -> String {
 
 /// The notebook file at PATH as text: a regular file (opened without waiting, so a FIFO is refused, and looked at after it is open), read
 /// at most [`MAX_NOTEBOOK_BYTES`].
-pub(crate) fn read_notebook(path: &Path) -> villa::Result<String> {
+pub(crate) fn read_notebook(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
     use std::io::Read;
     let shown = path.display();
-    let f = eitri::open_following(path).map_err(|e| villa::Error::io(format!("{shown}: {e}")))?;
+    let f =
+        eitri::open_following(b, path).map_err(|e| villa::Error::io(format!("{shown}: {e}")))?;
     let meta = f
         .metadata()
         .map_err(|e| villa::Error::invalid(format!("{shown}: {e}")))?;
@@ -349,7 +350,7 @@ impl Notebooks {
             Some(t) => t,
             None => {
                 let p = path.to_path_buf();
-                crate::clock::blocking(move |_b| read_notebook(&p))
+                crate::clock::blocking(move |b| read_notebook(b, &p))
                     .await
                     .map_err(|e| villa::Error::invalid(e.to_string()))?
                     .map_err(|e| villa::Error::invalid(e.to_string()))?
@@ -437,7 +438,15 @@ impl Notebooks {
         if let Some(c) = cells {
             book.sync(c);
         }
-        book.save()
+        // rendered under the lock, written on the FS class with the lock still held: two saves keep their order
+        let (path, text) = book.rendered();
+        saman::blocking::FS
+            .run("bok-save", move |b| {
+                crate::book::write_text(b, &path, &text)
+            })
+            .await??;
+        drop(book);
+        Ok(())
     }
 
     /// The tail of one cell, from what the hub holds.

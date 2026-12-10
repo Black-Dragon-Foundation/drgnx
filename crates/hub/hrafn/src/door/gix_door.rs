@@ -181,7 +181,7 @@ fn raw_hash(
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty());
             if let Some(dir) = parent {
-                eitri::open_beneath(root.fd.as_fd(), dir, eitri::Kind::Dir)
+                eitri::open_beneath(b2, root.fd.as_fd(), dir, eitri::Kind::Dir)
                     .map_err(|e| io::Error::other(format!("{rel}: {e}")))?;
             }
             let meta = std::fs::symlink_metadata(root_path.join(rel))?;

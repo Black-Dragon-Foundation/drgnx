@@ -53,20 +53,20 @@ fn runner_git(b: &saman::Blocking, home: &Path, cwd: &Path, args: &[&str]) {
     assert!(st.success(), "git {args:?}");
 }
 
-fn script(path: &Path, body: &str) {
-    hlaup::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+fn script(b: &saman::Blocking, path: &Path, body: &str) {
+    hlaup::write(b, path, format!("#!/bin/sh\n{body}\n")).unwrap();
 }
 
 /// A repository with one commit, a branch `b`, a post-checkout hook and an fsmonitor hook, each appending to
 /// `canary`.
-fn planted_repo(home: &Path, name: &str, canary: &Path) -> PathBuf {
+fn planted_repo(b: &saman::Blocking, home: &Path, name: &str, canary: &Path) -> PathBuf {
     let repo = home.join(name);
     plain_git(
         home,
         home,
         &["-c", "init.defaultBranch=main", "init", "-q", name],
     );
-    eitri::replace_file(&repo.join("a"), b"a\n").unwrap();
+    eitri::replace_file(b, &repo.join("a"), b"a\n").unwrap();
     plain_git(home, &repo, &["add", "a"]);
     plain_git(
         home,
@@ -84,11 +84,12 @@ fn planted_repo(home: &Path, name: &str, canary: &Path) -> PathBuf {
     plain_git(home, &repo, &["branch", "b"]);
     let c = canary.display();
     script(
+        b,
         &repo.join(".git/hooks/post-checkout"),
         &format!("echo hook >> '{c}'"),
     );
     let fsmon = home.join(format!("{name}-fsmonitor"));
-    script(&fsmon, &format!("echo fsmonitor >> '{c}'; exit 1"));
+    script(b, &fsmon, &format!("echo fsmonitor >> '{c}'; exit 1"));
     plain_git(
         home,
         &repo,
@@ -103,32 +104,32 @@ fn a_planted_fsmonitor_and_hook_never_run() {
         let (_dir, home) = root();
         // The control: plain git runs both.
         let canary = home.join("canary-control");
-        let repo = planted_repo(&home, "control", &canary);
+        let repo = planted_repo(b, &home, "control", &canary);
         plain_git(&home, &repo, &["status"]);
         plain_git(&home, &repo, &["checkout", "-q", "b"]);
-        let ran = eitri::read_string(&canary, 1 << 20).unwrap_or_default();
+        let ran = eitri::read_string(b, &canary, 1 << 20).unwrap_or_default();
         assert!(
             ran.contains("fsmonitor") && ran.contains("hook"),
             "control: {ran:?}"
         );
 
         let canary = home.join("canary");
-        let repo = planted_repo(&home, "repo", &canary);
+        let repo = planted_repo(b, &home, "repo", &canary);
         runner_git(b, &home, &repo, &["status"]);
         runner_git(b, &home, &repo, &["checkout", "-q", "b"]);
         assert!(
             !canary.exists(),
             "{:?}",
-            eitri::read_string(&canary, 1 << 20).unwrap_or_default()
+            eitri::read_string(b, &canary, 1 << 20).unwrap_or_default()
         );
     })
     .unwrap();
 }
 
 /// A bare-looking git dir: just a directory with a `config` file.
-fn git_dir(path: &Path) {
+fn git_dir(b: &saman::Blocking, path: &Path) {
     fs::create_dir_all(path).unwrap();
-    eitri::replace_file(&path.join("config"), b"[core]\n").unwrap();
+    eitri::replace_file(b, &path.join("config"), b"[core]\n").unwrap();
 }
 
 fn refused_in_ledger(r: Result<(), GitRefusal>) -> PathBuf {
@@ -143,7 +144,7 @@ fn a_gitdir_file_into_a_ledger_folder_is_refused() {
     saman::entry(|b| {
         let (_dir, t) = root();
         let ledger = t.join("ledger");
-        git_dir(&ledger.join("gd"));
+        git_dir(b, &ledger.join("gd"));
         let in_ledger = |p: &Path| p == ledger;
         for line in [
             format!("gitdir: {}\n", ledger.join("gd").display()),
@@ -152,7 +153,7 @@ fn a_gitdir_file_into_a_ledger_folder_is_refused() {
         ] {
             let repo = t.join("repo");
             fs::create_dir_all(&repo).unwrap();
-            eitri::replace_file(&repo.join(".git"), line.as_bytes()).unwrap();
+            eitri::replace_file(b, &repo.join(".git"), line.as_bytes()).unwrap();
             // The control: with no ledger folder, the same repository passes.
             check_trusted_repo(b, &repo, &|_| false).unwrap_or_else(|e| panic!("{line}: {e}"));
             assert_eq!(
@@ -163,7 +164,7 @@ fn a_gitdir_file_into_a_ledger_folder_is_refused() {
         }
         // A `.git` directory inside a ledger folder.
         let repo = ledger.join("own");
-        git_dir(&repo.join(".git"));
+        git_dir(b, &repo.join(".git"));
         check_trusted_repo(b, &repo, &|_| false).unwrap();
         assert_eq!(
             refused_in_ledger(check_trusted_repo(b, &repo, &in_ledger)),
@@ -178,17 +179,18 @@ fn a_commondir_in_a_ledger_folder_is_refused() {
     saman::entry(|b| {
         let (_dir, t) = root();
         let ledger = t.join("ledger");
-        git_dir(&ledger.join("common"));
+        git_dir(b, &ledger.join("common"));
         let gd = t.join("outside/gd");
-        git_dir(&gd);
+        git_dir(b, &gd);
         for line in [
             format!("{}\n", ledger.join("common").display()),
             "../../ledger/common\n".to_string(),
         ] {
-            eitri::replace_file(&gd.join("commondir"), line.as_bytes()).unwrap();
+            eitri::replace_file(b, &gd.join("commondir"), line.as_bytes()).unwrap();
             let repo = t.join("repo");
             fs::create_dir_all(&repo).unwrap();
             eitri::replace_file(
+                b,
                 &repo.join(".git"),
                 format!("gitdir: {}\n", gd.display()).as_bytes(),
             )
@@ -209,7 +211,7 @@ fn a_real_worktree_passes_and_its_main_repository_in_a_ledger_is_refused() {
     saman::entry(|b| {
         let (_dir, home) = root();
         let canary = home.join("canary");
-        let main = planted_repo(&home, "main", &canary);
+        let main = planted_repo(b, &home, "main", &canary);
         plain_git(&home, &main, &["worktree", "add", "-q", "../wt", "b"]);
         let wt = home.join("wt");
         // The worktree's own folder in the ledger: its git dir is in the main repository, which passes.
@@ -228,7 +230,7 @@ fn links_in_the_git_metadata_are_refused() {
     saman::entry(|b| {
         let (_dir, t) = root();
         let ledger = t.join("ledger");
-        git_dir(&ledger);
+        git_dir(b, &ledger);
         // `config` a link (it could point into a ledger folder).
         let gd = t.join("gd");
         fs::create_dir_all(&gd).unwrap();
@@ -236,6 +238,7 @@ fn links_in_the_git_metadata_are_refused() {
         let repo = t.join("repo");
         fs::create_dir_all(&repo).unwrap();
         eitri::replace_file(
+            b,
             &repo.join(".git"),
             format!("gitdir: {}\n", gd.display()).as_bytes(),
         )
@@ -253,7 +256,7 @@ fn links_in_the_git_metadata_are_refused() {
         );
         // A worktree's `config.worktree` a link.
         fs::remove_file(gd.join("config")).unwrap();
-        eitri::replace_file(&gd.join("config"), b"[core]\n").unwrap();
+        eitri::replace_file(b, &gd.join("config"), b"[core]\n").unwrap();
         check_trusted_repo(b, &repo, &|_| false).unwrap();
         fs::create_dir_all(gd.join("worktrees/w")).unwrap();
         symlink(
@@ -281,7 +284,7 @@ fn links_in_the_git_metadata_are_refused() {
             })
         ));
         fs::remove_file(gd.join("worktrees")).unwrap();
-        eitri::replace_file(&ledger.join("commondir"), b"../gd\n").unwrap();
+        eitri::replace_file(b, &ledger.join("commondir"), b"../gd\n").unwrap();
         symlink(ledger.join("commondir"), gd.join("commondir")).unwrap();
         assert!(matches!(
             check_trusted_repo(b, &repo, &|_| false),
@@ -311,7 +314,7 @@ fn a_tramp_looking_gitdir_is_just_a_missing_path() {
         let (_dir, t) = root();
         let repo = t.join("repo");
         fs::create_dir_all(&repo).unwrap();
-        eitri::replace_file(&repo.join(".git"), b"gitdir: /ssh:canary:/x\n").unwrap();
+        eitri::replace_file(b, &repo.join(".git"), b"gitdir: /ssh:canary:/x\n").unwrap();
         match check_trusted_repo(b, &repo, &|_| false) {
             Err(GitRefusal::Fs {
                 path,
@@ -324,7 +327,7 @@ fn a_tramp_looking_gitdir_is_just_a_missing_path() {
         }
         // A `.git` file without a `gitdir:` line, and an empty one.
         for text in ["", "gitdir:\n", "worktree: /x\n"] {
-            eitri::replace_file(&repo.join(".git"), text.as_bytes()).unwrap();
+            eitri::replace_file(b, &repo.join(".git"), text.as_bytes()).unwrap();
             assert!(
                 matches!(
                     check_trusted_repo(b, &repo, &|_| false),

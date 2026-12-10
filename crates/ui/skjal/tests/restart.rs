@@ -15,9 +15,9 @@ use vefr::Edit;
 const ME: WriterId = WriterId([1; 16]);
 const YOU: WriterId = WriterId([2; 16]);
 
-fn file(sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
+fn file(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
     let p = sb.home().join(name);
-    let mut f = eitri::create_exclusive(&p, 0o600).expect("a file in the sandbox");
+    let mut f = eitri::create_exclusive(b, &p, 0o600).expect("a file in the sandbox");
     f.write_all(text.as_bytes()).expect("write");
     p
 }
@@ -50,8 +50,8 @@ impl StreamPort for Hub {
 }
 
 /// Every event of the document's journal, as the hub's reader sees it.
-fn journal_events(root: &std::path::Path, doc: DocId) -> Vec<Event> {
-    Journal::read_from(root, doc, JournalPos::default())
+fn journal_events(b: &saman::Blocking, root: &std::path::Path, doc: DocId) -> Vec<Event> {
+    Journal::read_from(b, root, doc, JournalPos::default())
         .expect("the journal reads")
         .0
 }
@@ -74,13 +74,14 @@ fn unsaved_and_untitled_text_survive_a_restart() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
+        let path = file(b, &sb, "a.txt", "hello");
         let (file_id, untitled_id) = {
-            let mut d = Document::open_file(&path, false)
+            let mut d = Document::open_file(b, &path, false)
                 .expect("open")
                 .with_journal_root(root.clone());
-            d.edit(ME, ins(5, " world")).expect("unsaved typing");
+            d.edit(b, ME, ins(5, " world")).expect("unsaved typing");
             d.edit(
+                b,
                 ME,
                 Edit {
                     at: 0,
@@ -91,8 +92,8 @@ fn unsaved_and_untitled_text_survive_a_restart() {
             .expect("a replacement");
             d.sync_journal().expect("sync");
             let mut u = Document::untitled(DocId(900)).with_journal_root(root.clone());
-            u.edit(ME, ins(0, "notes")).expect("untitled typing");
-            u.edit(YOU, ins(5, "!")).expect("another writer");
+            u.edit(b, ME, ins(0, "notes")).expect("untitled typing");
+            u.edit(b, YOU, ins(5, "!")).expect("another writer");
             u.sync_journal().expect("sync");
             (d.id, u.id)
         };
@@ -105,7 +106,7 @@ fn unsaved_and_untitled_text_survive_a_restart() {
         assert_eq!(text(&u), "notes!", "the untitled text came back");
         assert_eq!(u.binding, None, "it is still untitled");
         // typing goes on from where it was: a new event follows the old ones
-        d.edit(ME, ins(0, ">")).expect("edit after the restart");
+        d.edit(b, ME, ins(0, ">")).expect("edit after the restart");
         d.sync_journal().expect("sync");
         let again = Document::restore(b, &root, file_id, Some(&path)).expect("replays again");
         assert_eq!(text(&again), ">Jello world");
@@ -120,23 +121,23 @@ fn save_writes_the_file_and_the_save_point_together() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
-        let mut d = Document::open_file(&path, false)
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
-        d.edit(ME, ins(5, " world")).expect("typing");
+        d.edit(b, ME, ins(5, " world")).expect("typing");
         assert_eq!(
             eitri::fs::read_to_string(b, &path).expect("reads"),
             "hello",
             "typing does not touch the file"
         );
-        d.save().expect("saves");
+        d.save(b).expect("saves");
         assert_eq!(
             eitri::fs::read_to_string(b, &path).expect("reads"),
             "hello world",
             "the save wrote the file"
         );
-        d.edit(ME, ins(11, "!")).expect("typing after the save");
+        d.edit(b, ME, ins(11, "!")).expect("typing after the save");
         d.sync_journal().expect("sync");
         // each edit counts once: the first is in the file, the second comes from the journal
         let back = Document::restore(b, &root, d.id, Some(&path)).expect("replays");
@@ -152,23 +153,23 @@ fn an_edit_during_a_save_job_is_replayed_once() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let root = sb.home().join("journals");
-    let path = file(&sb, "a.txt", "hello");
+    let path = file(b, &sb, "a.txt", "hello");
     assert_send::<skjal::SaveJob>();
-    let mut d = Document::open_file(&path, false)
+    let mut d = Document::open_file(b, &path, false)
         .expect("open")
         .with_journal_root(root.clone());
-    d.edit(ME, ins(5, " world")).expect("before the job");
+    d.edit(b, ME, ins(5, " world")).expect("before the job");
     let job = d.save_job().expect("the job takes the text now");
     // typing goes on while the job runs: it is not in the file
-    d.edit(ME, ins(11, "!")).expect("during the job");
-    let receipt = job.run().expect("the file is written");
+    d.edit(b, ME, ins(11, "!")).expect("during the job");
+    let receipt = job.run(b).expect("the file is written");
     assert_eq!(
         eitri::fs::read_to_string(b, &path).expect("reads"),
         "hello world",
         "the file has the text the job took, not the later edit"
     );
     d.saved(receipt).expect("the save point");
-    d.edit(ME, ins(12, "?")).expect("after the save point");
+    d.edit(b, ME, ins(12, "?")).expect("after the save point");
     d.sync_journal().expect("sync");
     let back = Document::restore(b, &root, d.id, Some(&path)).expect("replays");
     assert_eq!(
@@ -181,32 +182,38 @@ fn an_edit_during_a_save_job_is_replayed_once() {
 
 #[test]
 fn a_receipt_of_another_document_is_refused() {
-    let sb = raun::Sandbox::new();
-    let a = file(&sb, "a.txt", "a");
-    let b = file(&sb, "b.txt", "b");
-    let mut da = Document::open_file(&a, false).expect("open");
-    let db = Document::open_file(&b, false).expect("open");
-    let receipt = db.save_job().expect("job").run().expect("runs");
-    assert_eq!(
-        da.saved(receipt).expect_err("not its receipt").kind(),
-        villa::Kind::Invalid
-    );
+    saman::entry(|b2| {
+        let sb = raun::Sandbox::new();
+        let a = file(b2, &sb, "a.txt", "a");
+        let b = file(b2, &sb, "b.txt", "b");
+        let mut da = Document::open_file(b2, &a, false).expect("open");
+        let db = Document::open_file(b2, &b, false).expect("open");
+        let receipt = db.save_job().expect("job").run(b2).expect("runs");
+        assert_eq!(
+            da.saved(receipt).expect_err("not its receipt").kind(),
+            villa::Kind::Invalid
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn save_refuses_a_document_it_cannot_write() {
-    let sb = raun::Sandbox::new();
-    let path = file(&sb, "a.txt", "hello");
-    let mut ro = Document::open_file(&path, true).expect("open");
-    assert_eq!(
-        ro.save().expect_err("read-only").kind(),
-        villa::Kind::Refused
-    );
-    let mut untitled = Document::untitled(DocId(5));
-    assert_eq!(
-        untitled.save().expect_err("no file").kind(),
-        villa::Kind::Invalid
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut ro = Document::open_file(b, &path, true).expect("open");
+        assert_eq!(
+            ro.save(b).expect_err("read-only").kind(),
+            villa::Kind::Refused
+        );
+        let mut untitled = Document::untitled(DocId(5));
+        assert_eq!(
+            untitled.save(b).expect_err("no file").kind(),
+            villa::Kind::Invalid
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -214,14 +221,14 @@ fn a_save_cuts_the_journal_so_a_restart_applies_only_the_later_edits() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
+        let path = file(b, &sb, "a.txt", "hello");
         let id = {
-            let mut d = Document::open_file(&path, false)
+            let mut d = Document::open_file(b, &path, false)
                 .expect("open")
                 .with_journal_root(root.clone());
-            d.edit(ME, ins(5, " world")).expect("before the save");
-            d.save().expect("saves");
-            d.edit(ME, ins(11, "!")).expect("after the save");
+            d.edit(b, ME, ins(5, " world")).expect("before the save");
+            d.save(b).expect("saves");
+            d.edit(b, ME, ins(11, "!")).expect("after the save");
             d.sync_journal().expect("sync");
             d.id
         };
@@ -234,7 +241,7 @@ fn a_save_cuts_the_journal_so_a_restart_applies_only_the_later_edits() {
         // a second save, with no edit since: the restart still gives the same text
         let again = {
             let mut d = d;
-            d.save().expect("saves");
+            d.save(b).expect("saves");
             d.sync_journal().expect("sync");
             Document::restore(b, &root, id, Some(&path)).expect("replays")
         };
@@ -276,10 +283,10 @@ proptest::proptest! {
         saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "p.txt", "seed");
+        let path = file(b, &sb, "p.txt", "seed");
         let id = skra::doc_id_of(&path);
         let mut model = String::from("seed");
-        let mut d = Document::open_file(&path, false)
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
         for s in steps {
@@ -287,9 +294,9 @@ proptest::proptest! {
                 Step::Type(at, ins_text) => {
                     let at = at % (model.len() + 1);
                     model.insert_str(at, &ins_text);
-                    d.edit(ME, ins(at, &ins_text)).expect("edit");
+                    d.edit(b, ME, ins(at, &ins_text)).expect("edit");
                 }
-                Step::Save => d.save().expect("saves"),
+                Step::Save => d.save(b).expect("saves"),
                 Step::Restart => {
                     d.sync_journal().expect("sync");
                     d = Document::restore(b, &root, id, Some(&path)).expect("replays");
@@ -301,7 +308,7 @@ proptest::proptest! {
         let last = Document::restore(b, &root, id, Some(&path)).expect("replays");
         proptest::prop_assert_eq!(text(&last), model);
         // a restart never numbers an event twice (the hub drops a number it already has)
-        let ids: Vec<EventId> = journal_events(&root, id).iter().map(|e| e.id).collect();
+        let ids: Vec<EventId> = journal_events(b, &root, id).iter().map(|e| e.id).collect();
         assert_unique(&ids)
         })
         .expect("the test thread takes the token")?;
@@ -313,19 +320,20 @@ fn an_edit_after_a_restart_never_reuses_an_event_number() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
+        let path = file(b, &sb, "a.txt", "hello");
         let id = {
-            let mut d = Document::open_file(&path, false)
+            let mut d = Document::open_file(b, &path, false)
                 .expect("open")
                 .with_journal_root(root.clone());
-            d.edit(ME, ins(5, " world")).expect("typing");
-            d.save().expect("saves");
+            d.edit(b, ME, ins(5, " world")).expect("typing");
+            d.save(b).expect("saves");
             d.id
         };
         let mut d = Document::restore(b, &root, id, Some(&path)).expect("replays");
-        d.edit(ME, ins(0, ">")).expect("typing after the restart");
+        d.edit(b, ME, ins(0, ">"))
+            .expect("typing after the restart");
         d.sync_journal().expect("sync");
-        let ids: Vec<EventId> = journal_events(&root, id).iter().map(|e| e.id).collect();
+        let ids: Vec<EventId> = journal_events(b, &root, id).iter().map(|e| e.id).collect();
         assert_eq!(ids.len(), 2);
         assert_ne!(
             ids[0], ids[1],
@@ -340,8 +348,8 @@ fn remote_events_are_journaled_so_a_restart_gives_the_same_text() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "ab");
-        let mut d = Document::open_file(&path, false)
+        let path = file(b, &sb, "a.txt", "ab");
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
         let remote = Event {
@@ -358,8 +366,8 @@ fn remote_events_are_journaled_so_a_restart_gives_the_same_text() {
                 text: "XYZ".into(),
             },
         };
-        d.apply_remote(&[remote]).expect("the bus event applies");
-        d.edit(ME, ins(5, "!")).expect("a local edit after it");
+        d.apply_remote(b, &[remote]).expect("the bus event applies");
+        d.edit(b, ME, ins(5, "!")).expect("a local edit after it");
         d.sync_journal().expect("sync");
         assert_eq!(text(&d), "XYZab!");
         let back = Document::restore(b, &root, d.id, Some(&path));
@@ -373,9 +381,14 @@ fn remote_events_are_journaled_so_a_restart_gives_the_same_text() {
 }
 
 /// The records of the journal segment `n` of document `doc`, as they are on disk.
-fn segment_records(root: &std::path::Path, doc: DocId, n: u32) -> Vec<skra::Record> {
+fn segment_records(
+    b: &saman::Blocking,
+    root: &std::path::Path,
+    doc: DocId,
+    n: u32,
+) -> Vec<skra::Record> {
     let dir = root.join(format!("{:016x}", doc.0));
-    skra::Segment::reader(&dir, &format!("{n:04}.seg"), 0)
+    skra::Segment::reader(b, &dir, &format!("{n:04}.seg"), 0)
         .map(|r| r.expect("a whole record").1)
         .collect()
 }
@@ -389,18 +402,20 @@ fn a_held_save_job_has_done_no_journal_write_and_the_owner_still_answers_edits()
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
-        let mut d = Document::open_file(&path, false)
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
-        d.edit(ME, ins(5, " world")).expect("typing");
+        d.edit(b, ME, ins(5, " world")).expect("typing");
         let job = d.save_job().expect("the owner takes the job");
         d.sync_journal().expect("sync");
         assert!(
-            !segment_records(&root, d.id, 0).iter().any(is_save_record),
+            !segment_records(b, &root, d.id, 0)
+                .iter()
+                .any(is_save_record),
             "taking the job hashes nothing and writes no save record: that is the worker's"
         );
-        d.edit(ME, ins(11, "!"))
+        d.edit(b, ME, ins(11, "!"))
             .expect("the owner answers an edit while the job is held");
         assert_eq!(text(&d), "hello world!");
         assert_eq!(
@@ -408,11 +423,11 @@ fn a_held_save_job_has_done_no_journal_write_and_the_owner_still_answers_edits()
             "hello",
             "the file is not written until the job runs"
         );
-        let receipt = job.run().expect("the worker runs it");
+        let receipt = job.run(b).expect("the worker runs it");
         d.saved(receipt)
             .expect("the receipt lands, and writes nothing");
         d.sync_journal().expect("sync");
-        let saves: Vec<skra::Record> = segment_records(&root, d.id, 0)
+        let saves: Vec<skra::Record> = segment_records(b, &root, d.id, 0)
             .into_iter()
             .filter(is_save_record)
             .collect();
@@ -432,17 +447,17 @@ fn a_save_point_the_job_wrote_survives_a_receipt_that_never_landed() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
-        let mut d = Document::open_file(&path, false)
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
-        d.edit(ME, ins(5, " world")).expect("typing");
+        d.edit(b, ME, ins(5, " world")).expect("typing");
         d.sync_journal().expect("sync");
         let id = d.id;
         let receipt = d
             .save_job()
             .expect("the job")
-            .run()
+            .run(b)
             .expect("the file is written");
         // the process dies here: no `saved` call
         drop((receipt, d));
@@ -465,11 +480,11 @@ fn a_crash_before_the_file_write_replays_everything() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
-        let mut d = Document::open_file(&path, false)
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
-        d.edit(ME, ins(5, " world")).expect("typing");
+        d.edit(b, ME, ins(5, " world")).expect("typing");
         d.sync_journal().expect("sync");
         let id = d.id;
         let job = d.save_job().expect("the job");
@@ -487,20 +502,28 @@ fn a_crash_before_the_file_write_replays_everything() {
 
 #[test]
 fn a_journal_that_cannot_open_leaves_the_text_and_the_numbers_as_they_were() {
-    let sb = raun::Sandbox::new();
-    let path = file(&sb, "a.txt", "hello");
-    let not_a_folder = file(&sb, "journals", "a file where the journal folder should be");
-    let mut d = Document::open_file(&path, false)
-        .expect("open")
-        .with_journal_root(not_a_folder);
-    d.edit(ME, ins(5, "!"))
-        .expect_err("the journal cannot be opened");
-    assert_eq!(
-        text(&d),
-        "hello",
-        "an edit the journal refused is not in the text"
-    );
-    assert!(d.writers().is_empty(), "and it used no event number");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let not_a_folder = file(
+            b,
+            &sb,
+            "journals",
+            "a file where the journal folder should be",
+        );
+        let mut d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(not_a_folder);
+        d.edit(b, ME, ins(5, "!"))
+            .expect_err("the journal cannot be opened");
+        assert_eq!(
+            text(&d),
+            "hello",
+            "an edit the journal refused is not in the text"
+        );
+        assert!(d.writers().is_empty(), "and it used no event number");
+    })
+    .unwrap();
 }
 
 fn segment_exists(root: &std::path::Path, doc: DocId, n: u32) -> bool {
@@ -514,17 +537,17 @@ fn a_save_retires_the_segments_the_hub_has_taken() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
-        let mut d = Document::open_file(&path, false)
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
         let hub = Hub(Some(JournalPos {
             segment: 99,
             offset: 0,
         }));
-        d.edit(ME, ins(5, " world")).expect("typing");
+        d.edit(b, ME, ins(5, " world")).expect("typing");
         d.save_on(b, &hub).expect("the first save");
-        d.edit(ME, ins(11, "!")).expect("typing");
+        d.edit(b, ME, ins(11, "!")).expect("typing");
         d.save_on(b, &hub).expect("the second save");
         d.sync_journal().expect("sync");
         assert!(
@@ -546,14 +569,14 @@ fn a_save_whose_hub_does_not_answer_retires_nothing_and_still_saves() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "hello");
-        let mut d = Document::open_file(&path, false)
+        let path = file(b, &sb, "a.txt", "hello");
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
         let silent = Hub(None);
-        d.edit(ME, ins(5, " world")).expect("typing");
+        d.edit(b, ME, ins(5, " world")).expect("typing");
         d.save_on(b, &silent).expect("the first save");
-        d.edit(ME, ins(11, "!")).expect("typing");
+        d.edit(b, ME, ins(11, "!")).expect("typing");
         d.save_on(b, &silent).expect("the second save");
         d.sync_journal().expect("sync");
         assert!(
@@ -573,7 +596,7 @@ fn a_document_with_no_journal_restores_as_it_was_opened() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "a.txt", "plain");
+        let path = file(b, &sb, "a.txt", "plain");
         let d = Document::restore(b, &root, skra::doc_id_of(&path), Some(&path)).expect("opens");
         assert_eq!(text(&d), "plain");
         let u = Document::restore(b, &root, DocId(901), None).expect("opens");
@@ -609,66 +632,72 @@ fn docs_with(d: Document) -> (Docs, DocId) {
 
 #[test]
 fn the_restore_file_is_toml_and_round_trips() {
-    let sb = raun::Sandbox::new();
-    let path = file(&sb, "a.txt", "one\ntwo\nthree\nfour\n");
-    let (docs, id) = docs_with(Document::open_file(&path, false).expect("open"));
-    let buf = docs.get(id).expect("open").buffer();
-    let mut v = View::new(id);
-    v.cursors.set(
-        ME,
-        buf,
-        &[Sel { anchor: 4, head: 7 }, Sel { anchor: 0, head: 0 }],
-    );
-    v.cursors.set(YOU, buf, &[Sel { anchor: 9, head: 9 }]);
-    v.scroll.top_line = 2;
-    v.scroll.left_col = 3;
-    v.folds.fold(buf, 8, 13);
-    v.wrap = Wrap::Soft;
-    v.follow = Some(YOU);
-    let plain = View::new(id);
+    saman::entry(|b2| {
+        let sb = raun::Sandbox::new();
+        let path = file(b2, &sb, "a.txt", "one\ntwo\nthree\nfour\n");
+        let (docs, id) = docs_with(Document::open_file(b2, &path, false).expect("open"));
+        let buf = docs.get(id).expect("open").buffer();
+        let mut v = View::new(id);
+        v.cursors.set(
+            ME,
+            buf,
+            &[Sel { anchor: 4, head: 7 }, Sel { anchor: 0, head: 0 }],
+        );
+        v.cursors.set(YOU, buf, &[Sel { anchor: 9, head: 9 }]);
+        v.scroll.top_line = 2;
+        v.scroll.left_col = 3;
+        v.folds.fold(buf, 8, 13);
+        v.wrap = Wrap::Soft;
+        v.follow = Some(YOU);
+        let plain = View::new(id);
 
-    let out = restore::save("main", &[v.clone(), plain], &docs).expect("saves");
-    let table: toml::Table = out.parse().expect("the text is TOML");
-    assert_eq!(table["preset"].as_str(), Some("main"));
-    assert_eq!(table["view"].as_array().map(Vec::len), Some(2));
+        let out = restore::save("main", &[v.clone(), plain], &docs).expect("saves");
+        let table: toml::Table = out.parse().expect("the text is TOML");
+        assert_eq!(table["preset"].as_str(), Some("main"));
+        assert_eq!(table["view"].as_array().map(Vec::len), Some(2));
 
-    let back = restore::load(&out, &docs).expect("loads");
-    assert_eq!(back.len(), 2);
-    let b = docs.get(id).expect("open").buffer();
-    assert_eq!(back[0].doc, id);
-    assert_eq!(
-        back[0].cursors.get(ME, b).expect("mine"),
-        vec![Sel { anchor: 4, head: 7 }, Sel { anchor: 0, head: 0 }]
-    );
-    assert_eq!(
-        back[0].cursors.get(YOU, b).expect("yours"),
-        vec![Sel { anchor: 9, head: 9 }]
-    );
-    assert_eq!(back[0].scroll, v.scroll);
-    assert_eq!(back[0].folds.ranges(b).expect("folds"), vec![(8, 13)]);
-    assert_eq!(back[0].wrap, Wrap::Soft);
-    assert_eq!(back[0].follow, Some(YOU));
-    assert_eq!(back[1].scroll, skjal::Scroll::default());
-    assert!(back[1].cursors.writers().is_empty());
+        let back = restore::load(&out, &docs).expect("loads");
+        assert_eq!(back.len(), 2);
+        let b = docs.get(id).expect("open").buffer();
+        assert_eq!(back[0].doc, id);
+        assert_eq!(
+            back[0].cursors.get(ME, b).expect("mine"),
+            vec![Sel { anchor: 4, head: 7 }, Sel { anchor: 0, head: 0 }]
+        );
+        assert_eq!(
+            back[0].cursors.get(YOU, b).expect("yours"),
+            vec![Sel { anchor: 9, head: 9 }]
+        );
+        assert_eq!(back[0].scroll, v.scroll);
+        assert_eq!(back[0].folds.ranges(b).expect("folds"), vec![(8, 13)]);
+        assert_eq!(back[0].wrap, Wrap::Soft);
+        assert_eq!(back[0].follow, Some(YOU));
+        assert_eq!(back[1].scroll, skjal::Scroll::default());
+        assert!(back[1].cursors.writers().is_empty());
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_untitled_document_is_saved_by_its_id_and_a_missing_one_is_refused() {
-    let mut u = Document::untitled(DocId(77));
-    u.edit(ME, ins(0, "abc")).expect("typing");
-    let (docs, id) = docs_with(u);
-    let mut v = View::new(id);
-    v.cursors.set(
-        ME,
-        docs.get(id).expect("open").buffer(),
-        &[Sel { anchor: 2, head: 2 }],
-    );
-    let out = restore::save("main", &[v], &docs).expect("saves");
-    let back = restore::load(&out, &docs).expect("loads");
-    assert_eq!(back[0].doc, DocId(77));
-    let empty = Docs::new();
-    let e = restore::load(&out, &empty).expect_err("the document is not open");
-    assert_eq!(e.kind(), villa::Kind::NotFound);
+    saman::entry(|b| {
+        let mut u = Document::untitled(DocId(77));
+        u.edit(b, ME, ins(0, "abc")).expect("typing");
+        let (docs, id) = docs_with(u);
+        let mut v = View::new(id);
+        v.cursors.set(
+            ME,
+            docs.get(id).expect("open").buffer(),
+            &[Sel { anchor: 2, head: 2 }],
+        );
+        let out = restore::save("main", &[v], &docs).expect("saves");
+        let back = restore::load(&out, &docs).expect("loads");
+        assert_eq!(back[0].doc, DocId(77));
+        let empty = Docs::new();
+        let e = restore::load(&out, &empty).expect_err("the document is not open");
+        assert_eq!(e.kind(), villa::Kind::NotFound);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -676,8 +705,8 @@ fn views_come_back_per_window_preset() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let state = sb.home().join("state");
-        let path = file(&sb, "a.txt", "one\ntwo\nthree\n");
-        let (docs, id) = docs_with(Document::open_file(&path, false).expect("open"));
+        let path = file(b, &sb, "a.txt", "one\ntwo\nthree\n");
+        let (docs, id) = docs_with(Document::open_file(b, &path, false).expect("open"));
         let mut left = View::new(id);
         left.scroll.top_line = 5;
         let mut right = View::new(id);

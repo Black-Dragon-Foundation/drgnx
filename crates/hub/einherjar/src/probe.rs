@@ -66,7 +66,10 @@ pub async fn probe(
     let wait = Duration::from_secs(p.wait_s.unwrap_or(WAIT_S));
     let sid = format!("probe{}", &new_sid()?[1..9]);
     let env = runstav::paths::Env::process();
-    let cwd = crate::launch::scratch_dir(&env, &sid)
+    let (made_in, made_for) = (env.clone(), sid.clone());
+    let cwd = crate::clock::blocking(move |b| crate::launch::scratch_dir(b, &made_in, &made_for))
+        .await
+        .map_err(|e| internal(format!("scratch directory: {e}")))?
         .map_err(|r| internal(format!("scratch directory: {}", r.message)))?;
     let result = run(front, &profile, &sid, &cwd, wait).await;
     // the sandboxed launch made its session dir (and, on macOS, its profile file in it)

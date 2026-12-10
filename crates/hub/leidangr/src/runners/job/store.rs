@@ -317,7 +317,7 @@ impl Store {
     /// WAL with `synchronous = FULL`: what the writer acknowledged is on the disk. The epoch is one more, written at once.
     /// Refused while another writer of the file lives (its lease, [`super::writer::Lease`]): one writer per file.
     pub fn open_writer(b: &saman::Blocking, path: &Path) -> villa::Result<Store> {
-        let lease = super::writer::Lease::take(path)?;
+        let lease = super::writer::Lease::take(b, path)?;
         let Opened { c, found } = open_connection(b, path)?;
         let (mem, epoch) = Self::start_from(&c)?;
         let writer = Writer::start(c, lease)?;

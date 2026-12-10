@@ -490,16 +490,22 @@ mod run {
                 };
             }
         };
-        if let Some(fifo) = &a.pause_before_spawn
-            && let Err(e) = pause(fifo)
-        {
-            return Outcome {
-                refused: Some(setup(format!(
-                    "--pause-before-spawn {}: {e}",
-                    fifo.display()
-                ))),
-                ..Outcome::default()
-            };
+        if let Some(fifo) = a.pause_before_spawn.clone() {
+            // the wait on the fifo is a file read: on the FS class, never this task's thread
+            let waited = fifo.clone();
+            if let Err(e) = saman::blocking::FS
+                .run("dromi-pause", move |b| pause(b, &waited))
+                .await
+                .unwrap_or_else(|e| Err(io::Error::other(e.to_string())))
+            {
+                return Outcome {
+                    refused: Some(setup(format!(
+                        "--pause-before-spawn {}: {e}",
+                        fifo.display()
+                    ))),
+                    ..Outcome::default()
+                };
+            }
         }
         let Prepared {
             invocation,
@@ -584,7 +590,7 @@ mod run {
     ) -> Result<(Prepared, Option<std::os::unix::net::UnixStream>), Refusal> {
         let helper = helper().map_err(|e| setup(format!("the helper's own path: {e}")))?;
         // MAC: the macOS facts [`mac_context`] read (none elsewhere)
-        let sandbox = Sandbox::detect(a.tier, helper, a.bwrap.clone())?.with_mac(mac);
+        let sandbox = Sandbox::detect(b, a.tier, helper, a.bwrap.clone())?.with_mac(mac);
         let text = eitri::fs::read_to_string(b, &a.spec).map_err(|e| Refusal {
             rule: Rule::Malformed,
             path: Some(a.spec.clone()),
@@ -626,7 +632,7 @@ mod run {
     }
 
     /// Say `opened` on `fifo`, then wait for one line back.
-    fn pause(fifo: &Path) -> io::Result<()> {
+    fn pause(_b: &saman::Blocking, fifo: &Path) -> io::Result<()> {
         // a FIFO is not a regular file: eitri refuses it
         std::fs::File::from(rustix::fs::open(
             fifo,
@@ -1202,7 +1208,7 @@ fn login_grants(
     scratch: &Path,
     target: gleipnir::Target,
 ) -> Result<LoginGrants, Refusal> {
-    let mut g = login_grants_base(dir, shape, scratch, target)?;
+    let mut g = login_grants_base(b, dir, shape, scratch, target)?;
     if let Some(r) = &shape.resume {
         resume_grant(b, r, dir, shape, scratch, target, &mut g).map_err(|e| Refusal {
             rule: Rule::Setup,
@@ -1240,7 +1246,7 @@ fn resume_grant(
             "the session's CLI folder is not the one the past session is in",
         ));
     }
-    let file = checked_file(&root, &r.file)?;
+    let file = checked_file(b, &root, &r.file)?;
     let name = file
         .file_name()
         .ok_or_else(|| villa::Error::invalid("no file name"))?
@@ -1295,7 +1301,7 @@ fn resume_grant(
     let bwrap = target == gleipnir::Target::LinuxBwrap;
     let made = |p: &Path| -> villa::Result<()> {
         if let Some(parent) = p.parent() {
-            paths::private_dir(parent)
+            paths::private_dir(b, parent)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", parent.display())))?;
         }
         Ok(())
@@ -1309,7 +1315,7 @@ fn resume_grant(
             }
             let to = own.join(&rel);
             made(&to).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            copy_private(&file, &to)?;
+            copy_private(b, &file, &to)?;
             if r.provider == minni::Provider::Claude
                 && let Some(stem) = file.file_stem()
             {
@@ -1320,7 +1326,7 @@ fn resume_grant(
                         if e.file_type().is_ok_and(|t| t.is_file()) {
                             made(&into.join(e.file_name()))
                                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-                            copy_private(&e.path(), &into.join(e.file_name()))?;
+                            copy_private(b, &e.path(), &into.join(e.file_name()))?;
                         }
                     }
                 }
@@ -1350,14 +1356,14 @@ fn resume_grant(
 }
 
 /// FROM copied to TO (made with mode 0600, never through a link).
-fn copy_private(from: &Path, to: &Path) -> villa::Result<()> {
+fn copy_private(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
     use std::io::Read as _;
-    let mut src =
-        eitri::open_read(from).map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
+    let mut src = eitri::open_read(b, from)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
     let mut bytes = Vec::new();
     src.read_to_end(&mut bytes)
         .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
-    eitri::replace_file_mode(to, &bytes, 0o600)
+    eitri::replace_file_mode(b, to, &bytes, 0o600)
         .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
 }
 
@@ -1394,6 +1400,7 @@ fn user_login_bind(
 
 /// [`login_grants`] before a resumed session's file.
 fn login_grants_base(
+    b: &saman::Blocking,
     dir: &Path,
     shape: &SessionShape,
     scratch: &Path,
@@ -1417,7 +1424,7 @@ fn login_grants_base(
             });
         }
         let root = scratch.join("home");
-        paths::private_dir(&root).map_err(|e| Refusal {
+        paths::private_dir(b, &root).map_err(|e| Refusal {
             rule: Rule::Setup,
             path: Some(root.clone()),
             message: format!("{}: {e}", root.display()),
@@ -1458,7 +1465,7 @@ fn login_grants_base(
             }
             LoginUse::Own if target == gleipnir::Target::LinuxBwrap => {
                 let own = scratch.join("login").join(name);
-                paths::private_dir(&own).map_err(|e| Refusal {
+                paths::private_dir(b, &own).map_err(|e| Refusal {
                     rule: Rule::Setup,
                     path: Some(own.clone()),
                     message: format!("{}: {e}", own.display()),
@@ -1497,7 +1504,7 @@ fn login_grants_base(
         return Ok(g);
     }
     let own = scratch.join("claude-project");
-    paths::private_dir(&own).map_err(|e| Refusal {
+    paths::private_dir(b, &own).map_err(|e| Refusal {
         rule: Rule::Setup,
         path: Some(own.clone()),
         message: format!("{}: {e}", own.display()),
@@ -1571,7 +1578,7 @@ fn lock_files(
     };
     let write = |path: &Path, bytes: &[u8]| -> Result<(), Refusal> {
         if let Some(parent) = path.parent() {
-            paths::private_dir(parent)
+            paths::private_dir(b, parent)
                 .map_err(|e| setup(parent, format!("{}: {e}", parent.display())))?;
         }
         let tmp = path.with_extension("tmp");
@@ -1641,6 +1648,7 @@ pub struct On<'a> {
 /// its secret, set by the hub alone (the lock's and an editor's are dropped); no `WAYLAND_DISPLAY`, `DISPLAY`,
 /// `XDG_RUNTIME_DIR` nor `/run/user` path; and `Spec.browser` (`--headless-shell` or `--full`, `--max-message N`).
 pub fn session_spec(
+    b3: &saman::Blocking,
     on: On<'_>,
     env: &Env,
     ctx: &Context,
@@ -1665,10 +1673,10 @@ pub fn session_spec(
         .first()
         .ok_or_else(|| malformed("the profile has no command".into()))?;
     // made here: a new session's id has no MCP session or agent socket yet, and `run`'s source must exist
-    let run = paths::make_session_dir(env, &paths::socket_path(env), &shape.sid)
+    let run = paths::make_session_dir(b3, env, &paths::socket_path(env), &shape.sid)
         .map_err(|e| malformed(format!("session dir: {e}")))?;
     let tmp = scratch.join("tmp");
-    paths::private_dir(&tmp).map_err(|e| malformed(format!("{}: {e}", tmp.display())))?;
+    paths::private_dir(b3, &tmp).map_err(|e| malformed(format!("{}: {e}", tmp.display())))?;
     let mut write = shape.write.clone();
     let mut read = shape.read.clone();
     // What the CLI uses of its own login dir, for it alone (`login_grants`); never the dir itself, never the home.

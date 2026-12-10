@@ -249,13 +249,14 @@ impl Documents {
     /// Edit ED by BY in the document of view V, through the one writer ([`crate::DocStore::edit`]); the edit's version.
     pub fn edit(
         &mut self,
+        b: &saman::Blocking,
         e: &mut Engine,
         v: Obj<ViewModel>,
         by: WriterId,
         ed: Edit,
     ) -> villa::Result<u64> {
         let doc = self.view_doc(v)?;
-        self.write_text(e, doc, by, vec![ed], None)
+        self.write_text(b, e, doc, by, vec![ed], None)
     }
 
     /// The document store: a handle to the one owner of the documents, for another thread (an extension's).
@@ -348,6 +349,7 @@ impl Documents {
     /// bus, so every view over DOC has the new version before this returns. The edit's version.
     pub(crate) fn write_text(
         &mut self,
+        b: &saman::Blocking,
         e: &mut Engine,
         doc: DocId,
         by: WriterId,
@@ -359,7 +361,7 @@ impl Documents {
             Some((v, sels)) => Some((self.pane(v)?.n, sels)),
             None => None,
         };
-        let written = self.text.store.write(doc, by, eds, carets);
+        let written = self.text.store.write(b, doc, by, eds, carets);
         self.follow(e);
         if let (Some(v), Ok(_)) = (moved, &written) {
             e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));

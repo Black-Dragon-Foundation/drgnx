@@ -616,8 +616,8 @@ impl Backend for ClientBackend {
     ) -> mimir::BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             let env = self.env.clone();
-            eykt::clock::blocking(move |_b| {
-                let v = Client::user(&env, Duration::from_secs(5))
+            eykt::clock::blocking(move |b| {
+                let v = Client::user(b, &env, Duration::from_secs(5))
                     .and_then(|mut c| c.call("search/query", json!(p), CALL))
                     .map_err(|e| e.message().to_owned())?;
                 serde_json::from_value(v).map_err(|e| e.to_string())
@@ -637,8 +637,8 @@ impl Backend for ClientBackend {
                 return Err(crate::mcp::not_for_mcp(method));
             }
             let env = self.env.clone();
-            eykt::clock::blocking(move |_b| {
-                Client::user(&env, Duration::from_secs(5))
+            eykt::clock::blocking(move |b| {
+                Client::user(b, &env, Duration::from_secs(5))
                     .and_then(|mut c| c.call(method, params, CALL))
             })
             .await
@@ -1057,7 +1057,7 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
             ("search/commits", p, *json)
         }
     };
-    let answer = Client::user(env, Duration::from_secs(5))
+    let answer = Client::user(b2, env, Duration::from_secs(5))
         .and_then(|mut c| c.call(method, params.clone(), CALL));
     match answer {
         Ok(a) if json => {

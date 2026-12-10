@@ -75,8 +75,8 @@ impl KeySource for KeyServer {
             request.to_string(),
         );
         Box::pin(async move {
-            let a = saman::spawn_blocking("job-helper-key-answer", move |_b| {
-                keys::answer(&store, &dir, wait, &req)
+            let a = saman::spawn_blocking("job-helper-key-answer", move |b| {
+                keys::answer(b, &store, &dir, wait, &req)
             })
             .await
             .unwrap_or_else(|_| keys::Answer::Text(b"no the helper failed\n".to_vec()));
@@ -91,6 +91,17 @@ pub struct Relay {
     runtime: saman::Executor,
     watch: saman::Task<()>,
     job_ended: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// [`crate::linux::jobexec::kill_reason`] from the relay's watch: the write on saman's `FS` class, never on a worker.
+async fn kill_reason_async(dir: std::path::PathBuf, reason: String) -> Result<(), String> {
+    saman::blocking::FS
+        .run("job-helper-kill-reason", move |b| {
+            crate::linux::jobexec::kill_reason(b, &dir, &reason)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// How the relay's end goes: the job's container, then the sidecar (podman records the job's dependency on it).
@@ -202,12 +213,12 @@ impl Relay {
                         // the sidecar's stderr before it is stopped; the reason is there before the job is ended
                         let stderr = sidecar.stderr();
                         let first = format!("infra: proxy: {}", owner::end_reason(&end, None, &stderr));
-                        if let Err(e) = crate::linux::jobexec::kill_reason(&dir, &first) {
+                        if let Err(e) = kill_reason_async(dir.to_path_buf(), first).await {
                             annall::eline!("sleipnir job-helper: the kill reason: {e}");
                         }
                         let code = take_down(container.as_deref(), sidecar, &name).await;
                         let full = format!("infra: proxy: {}", owner::end_reason(&end, code, &stderr));
-                        if let Err(e) = crate::linux::jobexec::kill_reason(&dir, &full) {
+                        if let Err(e) = kill_reason_async(dir.to_path_buf(), full.clone()).await {
                             annall::eline!("sleipnir job-helper: the kill reason: {e}");
                         }
                         annall::eline!("sleipnir job-helper: {full}");

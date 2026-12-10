@@ -606,7 +606,7 @@ fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Re
     let rows = rows?;
     let dir =
         out.unwrap_or_else(|| PathBuf::from("crates/hub/hrafn/eval").join(project_name(root)));
-    eval::write_sets(&dir, &rows).map_err(|e| villa::Error::io(e.to_string()))?;
+    eval::write_sets(b, &dir, &rows).map_err(|e| villa::Error::io(e.to_string()))?;
     let mut per: std::collections::BTreeMap<&str, usize> = Default::default();
     for r in &rows {
         *per.entry(r.stratum.as_str()).or_default() += 1;

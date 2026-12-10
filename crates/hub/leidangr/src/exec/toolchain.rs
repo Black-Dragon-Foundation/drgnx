@@ -102,12 +102,12 @@ mod tests {
             let rustc = d.path().join("rustc");
             let cargo = d.path().join("cargo");
             let script = |v: &str| format!("#!/bin/sh\necho '{v}'\necho second line\n");
-            hlaup::write(&rustc, script("rustc 1.95.0")).unwrap();
-            hlaup::write(&cargo, script("cargo 1.95.0")).unwrap();
+            hlaup::write(b, &rustc, script("rustc 1.95.0")).unwrap();
+            hlaup::write(b, &cargo, script("cargo 1.95.0")).unwrap();
             let tools = [rustc.as_path(), cargo.as_path()];
             let before = stamp_of(b, &tools);
             assert_eq!(before, "rustc 1.95.0\ncargo 1.95.0");
-            hlaup::write(&rustc, script("rustc 1.96.0")).unwrap();
+            hlaup::write(b, &rustc, script("rustc 1.96.0")).unwrap();
             let after = stamp_of(b, &tools);
             assert_eq!(after, "rustc 1.96.0\ncargo 1.95.0");
             assert_ne!(before, after);

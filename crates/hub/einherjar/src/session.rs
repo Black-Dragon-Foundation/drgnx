@@ -808,10 +808,10 @@ impl Session {
         let mut st = lock(&self.state);
         let fresh = st.take_flush();
         let (store, sid) = (store.clone(), self.id.clone());
-        self.disk.push(
-            format!("session {sid}: transcript not written"),
-            move |_b| store.append(&sid, &fresh),
-        );
+        self.disk
+            .push(format!("session {sid}: transcript not written"), move |b| {
+                store.append(b, &sid, &fresh)
+            });
     }
 
     /// The row written, as the core keeps it now ([`SessionCell::sealed`]); returns once it has landed (write-ahead: what

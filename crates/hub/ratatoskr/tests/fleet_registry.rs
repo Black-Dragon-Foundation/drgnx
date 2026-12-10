@@ -76,7 +76,7 @@ struct Hub {
 
 /// A registry over the real transport, a queue and records in memory; its bundle folder holds the shared `sleipnir`
 /// (a `test-hooks` build) for this machine's architecture. HUB_BOOT is the boot id the hub says is its machine's.
-fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
+fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let dir = tempfile::tempdir().unwrap();
@@ -87,7 +87,7 @@ fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
     let (queue, events) = Queue::for_test(QueueCfg {
         hub_id: "hub".into(),
         exec_root: dir.path().to_path_buf(),
-        local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
         store: dir.path().join("runtime.db"),
     });
     let run = dir.path().join("run");
@@ -145,7 +145,7 @@ mod registry {
             saman::block_on_current(async move {
                 let img = image(b, "r1");
                 let root = format!("{}/reg-add", home(b));
-                let mut h = hub("not-this-machine", vec![img.clone()]);
+                let mut h = hub(b, "not-this-machine", vec![img.clone()]);
                 let added = h.reg.add(add_params("rone", &root)).await.expect("add");
                 assert_eq!(added.name, "rone");
                 assert_eq!(added.arch, std::env::consts::ARCH);
@@ -215,7 +215,7 @@ mod registry {
                 ),
             );
             let root = format!("{}/reg-refuse", home(b));
-            let h = hub("not-this-machine", vec![]);
+            let h = hub(b, "not-this-machine", vec![]);
             let refused = h.reg.add(add_params("rone", &root)).await;
             sh(b, "r1",&format!("rm -f {conf}"));
             let Err(RegError::Refused(text)) = refused else {
@@ -238,7 +238,7 @@ mod registry {
             saman::block_on_current(async move {
                 let boot = sh(b, "r1", "cat /proc/sys/kernel/random/boot_id");
                 let root = format!("{}/reg-own", home(b));
-                let h = hub(&boot, vec![]);
+                let h = hub(b, &boot, vec![]);
                 let refused = h.reg.add(add_params("rone", &root)).await;
                 let Err(RegError::Refused(text)) = refused else {
                     panic!("expected a refusal, got {refused:?}");
@@ -262,7 +262,7 @@ mod registry {
         saman::entry(|b| saman::block_on_current(async move {
             let img = image(b, "r1");
             let root = format!("{}/reg-remove", home(b));
-            let h = hub("not-this-machine", vec![]);
+            let h = hub(b, "not-this-machine", vec![]);
             h.reg.add(add_params("rone", &root)).await.expect("add");
             // something of ours (our prefix, our label, our unit) is running, and something that isn't
             sh(

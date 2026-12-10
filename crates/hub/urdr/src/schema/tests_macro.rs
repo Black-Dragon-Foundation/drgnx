@@ -9,7 +9,9 @@ macro_rules! schema_tests {
     ($s:path) => {
         #[test]
         fn the_committed_dump_is_what_the_code_makes() {
-            $crate::schema::testing::dump_matches(&$s, env!("CARGO_MANIFEST_DIR"));
+            $crate::schema::testing::with_token(|b| {
+                $crate::schema::testing::dump_matches(b, &$s, env!("CARGO_MANIFEST_DIR"))
+            });
         }
 
         #[test]

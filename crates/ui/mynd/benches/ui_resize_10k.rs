@@ -17,13 +17,18 @@ const PROSE: usize = 2_000;
 const H: f32 = 1080.0;
 
 fn main() -> ExitCode {
+    // the bench's own thread, which no runtime owns: it takes the blocking token
+    saman::entry(run).expect("main takes the blocking token")
+}
+
+fn run(tk: &saman::Blocking) -> ExitCode {
     let (sb, mut e) = common::engine();
     let mut w = common::win("dark");
     let mut docs = Documents::new();
     let mut open = |name: &str, text: String| {
         let p = sb.home().join(name);
-        eitri::replace_file(&p, text.as_bytes()).expect("write the file");
-        docs.open_text(Document::open_file(&p, false).expect("open the file"))
+        eitri::replace_file(tk, &p, text.as_bytes()).expect("write the file");
+        docs.open_text(Document::open_file(tk, &p, false).expect("open the file"))
     };
     let code = open(
         "code.rs",
@@ -91,5 +96,5 @@ fn main() -> ExitCode {
     b.bar("ui_work_p99_ms", common::p99(&mut ui), 4.0);
     b.bar("frames_whose_top_line_moved", f64::from(moved), 0.0);
     b.metric("views", views.len() as f64);
-    b.finish()
+    b.finish(tk)
 }

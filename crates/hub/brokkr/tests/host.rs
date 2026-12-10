@@ -106,7 +106,7 @@ fn host() -> Arc<Host> {
 
 /// The fixture `name` as `scan` reads it.
 fn installed(b: &saman::Blocking, name: &str) -> Installed {
-    let root = fixture(name).parent().unwrap().to_path_buf();
+    let root = fixture(b, name).parent().unwrap().to_path_buf();
     find(b, &root, name)
 }
 
@@ -170,8 +170,8 @@ async fn text_loaded(
 
 /// The fixture `name` installed again under `root` as `new`: a second plugin with the same code.
 fn renamed(b: &saman::Blocking, name: &str, new: &str, root: &Path) -> Installed {
-    let from = fixture(name);
-    let manifest = eitri::read_string(&from.join("plugin.json"), MANIFEST_CAP)
+    let from = fixture(b, name);
+    let manifest = eitri::read_string(b, &from.join("plugin.json"), MANIFEST_CAP)
         .unwrap()
         .replace(
             &format!("\"name\": \"{name}\""),
@@ -179,7 +179,7 @@ fn renamed(b: &saman::Blocking, name: &str, new: &str, root: &Path) -> Installed
         );
     let dir = root.join(new);
     fs::create_dir_all(&dir).unwrap();
-    eitri::replace_file(&dir.join("plugin.json"), manifest.as_bytes()).unwrap();
+    eitri::replace_file(b, &dir.join("plugin.json"), manifest.as_bytes()).unwrap();
     fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
     find(b, root, new)
 }
@@ -224,8 +224,8 @@ fn text_plugin(
     fs::create_dir_all(&dir).unwrap();
     let manifest = json!({"name": name, "version": "0.1.0", "abilities": [
         {"name": "echo", "description": "Answers {}.", "input_schema": {"type": "object"}}]});
-    eitri::replace_file(&dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();
-    eitri::replace_file(&dir.join("plugin.wasm"), &wasm).unwrap();
+    eitri::replace_file(b, &dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();
+    eitri::replace_file(b, &dir.join("plugin.wasm"), &wasm).unwrap();
     find(b, root, name)
 }
 
@@ -659,7 +659,7 @@ fn a_hash_mismatch_never_instantiates() {
         ));
         // the code swapped on disk after the scan, approved hash in hand
         fs::copy(
-            fixture("trap-hook").join("plugin.wasm"),
+            fixture(b, "trap-hook").join("plugin.wasm"),
             i.dir.join("plugin.wasm"),
         )
         .unwrap();
@@ -670,13 +670,13 @@ fn a_hash_mismatch_never_instantiates() {
         );
         // the manifest swapped: one more host
         let j = renamed(b, "http-ability", "http-copy", tmp.path());
-        let wider = eitri::read_string(&j.dir.join("plugin.json"), MANIFEST_CAP)
+        let wider = eitri::read_string(b, &j.dir.join("plugin.json"), MANIFEST_CAP)
             .unwrap()
             .replace(
                 "\"api.example.com\"",
                 "\"api.example.com\", \"evil.example.org\"",
             );
-        eitri::replace_file(&j.dir.join("plugin.json"), wider.as_bytes()).unwrap();
+        eitri::replace_file(b, &j.dir.join("plugin.json"), wider.as_bytes()).unwrap();
         assert!(matches!(
             host.load(b, &j, j.hash),
             Err(HostError::NotApproved(_))

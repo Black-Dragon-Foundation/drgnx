@@ -137,12 +137,12 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
 /// The hub's lock, taken for the whole of a change to store files: the hub is the files' one writer, so a hub that runs
 /// refuses the change (`ratatoskr stop` first), and no hub starts while the change runs. The lock lets go when the
 /// returned value drops.
-fn hold_hub_lock(env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
+fn hold_hub_lock(b: &saman::Blocking, env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
     let lock = paths::lock_path(&paths::socket_path(env));
     if let Some(dir) = lock.parent() {
-        paths::private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        paths::private_dir(b, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    match crate::lock::acquire(&lock, &crate::lock::System) {
+    match crate::lock::acquire(b, &lock, &crate::lock::System) {
         Ok(held) => Ok(held),
         Err(crate::lock::LockError::Io(e)) => Err(format!("cannot tell whether a hub runs: {e}")),
         Err(_) => Err(format!("a hub runs: `ratatoskr stop` first, then {what}")),
@@ -153,7 +153,7 @@ fn hold_hub_lock(env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
 pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
     let (name, yes) = match command {
         StoreCommand::Reset { name, yes } | StoreCommand::Restore { name, yes, .. } => (name, *yes),
-        StoreCommand::Plan { json } => return crate::update::plan::run_plan(env, *json),
+        StoreCommand::Plan { json } => return crate::update::plan::run_plan(b, env, *json),
         StoreCommand::Apply {
             accept_loss,
             json,
@@ -164,12 +164,12 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
             let (_taken, _passed) = match held_lock_fd {
                 Some(fd) => {
                     let lock = paths::lock_path(&paths::socket_path(env));
-                    match crate::lock::inherited(&lock, *fd) {
+                    match crate::lock::inherited(b, &lock, *fd) {
                         Ok(f) => (None, Some(f)),
                         Err(why) => return failed(&format!("the passed lock: {why}")),
                     }
                 }
-                None => match hold_hub_lock(env, "apply the stores") {
+                None => match hold_hub_lock(b, env, "apply the stores") {
                     Ok(l) => (Some(l), None),
                     Err(why) => return failed(&why),
                 },
@@ -181,7 +181,7 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
         Ok(found) => found,
         Err(why) => return failed(&why),
     };
-    let _hub = match hold_hub_lock(env, &format!("change {name}")) {
+    let _hub = match hold_hub_lock(b, env, &format!("change {name}")) {
         Ok(l) => l,
         Err(why) => return failed(&why),
     };
@@ -267,11 +267,11 @@ mod tests {
         )
     }
 
-    fn work_db_at_19(env: &Env) -> PathBuf {
+    fn work_db_at_19(b: &saman::Blocking, env: &Env) -> PathBuf {
         let data = runstav::paths::data_dir(env);
         std::fs::create_dir_all(&data).unwrap();
         let file = data.join("work.db");
-        norn::schema::make_file(&file).unwrap();
+        norn::schema::make_file(b, &file).unwrap();
         let c = urdr::Connection::open(&file).unwrap();
         c.execute_batch(
             "update kv set value = '19' where key = 'schema'; insert into event (at, kind) values (1.0, 'old');",
@@ -343,7 +343,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let file = work_db_at_19(&env);
+            let file = work_db_at_19(b, &env);
             let code = run_with(
                 b,
                 &env,
@@ -386,7 +386,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let file = work_db_at_19(&env);
+            let file = work_db_at_19(b, &env);
             let before = std::fs::read(&file).unwrap();
             let code = run_with(
                 b,
@@ -409,7 +409,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let file = work_db_at_19(&env);
+            let file = work_db_at_19(b, &env);
             let copy = d.path().join("copy.db");
             std::fs::copy(&file, &copy).unwrap();
             let socket = runstav::paths::socket_path(&env);
@@ -420,7 +420,7 @@ mod tests {
             )
             .unwrap();
             let _hub =
-                crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+                crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
                     .expect("the lock of a running hub");
             let before = std::fs::read(&file).unwrap();
             let code = run_with(
@@ -449,7 +449,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let file = work_db_at_19(&env);
+            let file = work_db_at_19(b, &env);
             let socket = runstav::paths::socket_path(&env);
             std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
             std::fs::set_permissions(
@@ -458,7 +458,7 @@ mod tests {
             )
             .unwrap();
             let hub =
-                crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+                crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
                     .expect("the lock of a running hub");
             let before = std::fs::read(&file).unwrap();
             let code = run_with(
@@ -492,7 +492,7 @@ mod tests {
                 ),
                 0
             );
-            crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+            crate::lock::acquire(b, &runstav::paths::lock_path(&socket), &crate::lock::System)
                 .expect("the lock is free after the command");
         })
         .unwrap();
@@ -528,11 +528,11 @@ mod tests {
             use std::os::fd::IntoRawFd;
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let file = work_db_at_19(&env);
+            let file = work_db_at_19(b, &env);
             let path = lock_dir(&env);
             // the update's lock, held by the parent; the child gets a copy of the descriptor
             let update =
-                crate::lock::acquire(&path, &crate::lock::System).expect("the update's lock");
+                crate::lock::acquire(b, &path, &crate::lock::System).expect("the update's lock");
             let fd = update.share().unwrap().into_raw_fd();
             assert_eq!(
                 apply_with_fd(b, &env, fd),
@@ -548,14 +548,14 @@ mod tests {
             assert_ne!(schema, "19", "the file went forward");
             assert!(
                 matches!(
-                    crate::lock::holder(&path, &crate::lock::System).unwrap(),
+                    crate::lock::holder(b, &path, &crate::lock::System).unwrap(),
                     crate::lock::Holder::Ratatoskr { .. }
                 ),
                 "the command let the update's lock stay"
             );
             drop(update);
             assert_eq!(
-                crate::lock::holder(&path, &crate::lock::System).unwrap(),
+                crate::lock::holder(b, &path, &crate::lock::System).unwrap(),
                 crate::lock::Holder::Nobody
             );
         })
@@ -568,11 +568,11 @@ mod tests {
             use std::os::fd::IntoRawFd;
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let file = work_db_at_19(&env);
+            let file = work_db_at_19(b, &env);
             let path = lock_dir(&env);
             let before = std::fs::read(&file).unwrap();
             // a hub holds the lock; the descriptor is another file (nobody holds that one's lock: only the file check refuses)
-            let hub = crate::lock::acquire(&path, &crate::lock::System).unwrap();
+            let hub = crate::lock::acquire(b, &path, &crate::lock::System).unwrap();
             let other = std::fs::File::open(&file).unwrap().into_raw_fd();
             assert_eq!(apply_with_fd(b, &env, other), 1, "not the lock file");
             // the lock file, open, while a hub holds it through another open file
@@ -594,7 +594,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let env = data_env(d.path());
-            let file = work_db_at_19(&env);
+            let file = work_db_at_19(b, &env);
             let copy = d.path().join("copy.db");
             std::fs::copy(&file, &copy).unwrap();
             {

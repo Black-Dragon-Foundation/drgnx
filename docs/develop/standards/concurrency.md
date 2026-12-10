@@ -97,6 +97,12 @@ async task has none:
   runs inside a task that the body spawns.
 - A read of `/proc` never waits on a disk and needs no token (`eitri::read_under_string(Path::new("/proc"), …)`).
 - `cargo xtask fix blocking` rewrites the call sites (docs/develop/standards/README.md, "The fixer").
+- A token that no blocking step uses is taken away (the rule `unblock`, run as `cargo xtask fix blocking,unblock`): a
+  function that takes `&saman::Blocking` and never uses it loses the parameter, and its callers lose the argument, up
+  the call graph to a fixed point. A token named `_b` stays: the name says that the function waits (a trait method
+  or a callback shape that others fix). The scanner rule `blocking-without-token` (state.md) is the other direction:
+  a hub function that calls a blocking primitive has a token in scope. The owner crates of the primitives (`eitri` for
+  files, `draugr` for processes, in their non-`pub` functions) are exempt.
 
 **Owner threads.** State that a thread must own (a store connection, a queue) gets one owner thread and a mailbox,
 `saman::owner::Mailbox` (the pattern of urdr's writer):

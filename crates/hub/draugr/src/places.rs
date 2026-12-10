@@ -66,13 +66,17 @@ pub fn probe(b: &saman::Blocking) -> Vec<(Place, Option<String>)> {
 
 /// The program NAME in one of the system's bin folders (`stig::places`), and only there: never through `PATH`. It is a
 /// regular file owned by root, not writable by group or others, in folders owned by root (`eitri::trusted_program`).
-pub fn trusted_program(name: &str) -> villa::Result<PathBuf> {
-    let places = Places::resolve(&[], system(), &Env::process());
-    trusted_program_in(places.get(Place::SystemBin), name)
+pub fn trusted_program(b: &saman::Blocking, name: &str) -> villa::Result<PathBuf> {
+    let places = Places::resolve(&[], system(b), &Env::process());
+    trusted_program_in(b, places.get(Place::SystemBin), name)
 }
 
 /// [`trusted_program`] over DIRS instead of the system's folders.
-pub fn trusted_program_in(dirs: &[PathBuf], name: &str) -> villa::Result<PathBuf> {
+pub fn trusted_program_in(
+    b: &saman::Blocking,
+    dirs: &[PathBuf],
+    name: &str,
+) -> villa::Result<PathBuf> {
     let one_word = Path::new(name).file_name().is_some_and(|n| n == name);
     if name.is_empty() || !one_word {
         return Err(villa::Error::invalid(format!(
@@ -85,7 +89,7 @@ pub fn trusted_program_in(dirs: &[PathBuf], name: &str) -> villa::Result<PathBuf
         let Ok(real) = std::fs::canonicalize(&found) else {
             continue;
         };
-        if eitri::trusted_program(&[real.as_path()]).is_ok() {
+        if eitri::trusted_program(b, &[real.as_path()]).is_ok() {
             return Ok(found);
         }
     }

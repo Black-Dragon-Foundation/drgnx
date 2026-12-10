@@ -78,7 +78,7 @@ impl Ctx {
                 .iter()
                 .map(|(j, k)| (j.as_str(), k.as_str()))
                 .collect();
-            if let Some(holder) = slot::wait_for(&holders, &o.input_key, self.slot_limit()) {
+            if let Some(holder) = slot::wait_for(&holders, &o.input_key, self.slot_limit(b)) {
                 let reason = forseti::WaitReason::State {
                     dir: self.cfg.root.join("slots").join(&family),
                     holder: JobId(holder.to_string()),
@@ -101,7 +101,7 @@ impl Ctx {
             let why = "this runner already holds that job's attempt from another placement";
             return refuse(o.r, why, None);
         }
-        if let Some(output) = self.outputs_busy(&o.spec) {
+        if let Some(output) = self.outputs_busy(b, &o.spec) {
             let why =
                 format!("every build folder of its `{output}` output is held by running jobs");
             return refuse(o.r, why, Some(forseti::WaitReason::OutputBusy { output }));
@@ -113,20 +113,21 @@ impl Ctx {
         if o.check_disk
             && self
                 .platform
-                .df(&self.cfg.root)
-                .is_ok_and(|d| d.avail < self.disk_policy_for(d.total).clean_below)
+                .df(b, &self.cfg.root)
+                .is_ok_and(|d| d.avail < self.disk_policy_for(b, d.total).clean_below)
         {
             return OfferOut::Low(Box::new(o));
         }
         let metas: Vec<Meta> = o.started.iter().map(|(m, _)| m.clone()).collect();
-        let ours: Vec<RunningJob> = work::running_of(&metas, |id| self.platform.current_mib(id));
+        let ours: Vec<RunningJob> = work::running_of(&metas, |id| self.platform.current_mib(b, id));
         let disk_unused_gib = o
             .started
             .iter()
             .filter(|(_, dir)| !dir.join(RESULT).exists())
             .map(|(m, dir)| {
-                u64::from(m.spec.disk_gib)
-                    .saturating_sub(super::disk::gib(crate::sync::register::blocks_bytes(dir)))
+                u64::from(m.spec.disk_gib).saturating_sub(super::disk::gib(
+                    crate::sync::register::blocks_bytes(b, dir),
+                ))
             })
             .sum();
         let offer = admit::Offer {
@@ -155,7 +156,7 @@ impl Ctx {
             ours: &ours,
             now: now_s(),
         };
-        let admitted = admit::admit(&here, o.last_start, &offer);
+        let admitted = admit::admit(b, &here, o.last_start, &offer);
         let admitted = match admitted {
             Err(no) => {
                 return OfferOut::Waited {
@@ -186,12 +187,12 @@ impl Ctx {
         let made = ["src", platform::OUTPUTS_DIR]
             .iter()
             .try_for_each(|d| fs::create_dir_all(dir.join(d)))
-            .and_then(|()| attempts::write_meta(&dir, &meta));
+            .and_then(|()| attempts::write_meta(b, &dir, &meta));
         if let Err(e) = made {
             self.unreserve(&o.r);
             return refuse(o.r, format!("the attempt's folder: {e}"), None);
         }
-        self.register_job(&dir, &meta.spec);
+        self.register_job(b, &dir, &meta.spec);
         OfferOut::Admitted {
             dir,
             meta: Box::new(meta),
@@ -292,7 +293,7 @@ impl<W: Write + 'static> Serve<W> {
                     ours: &ours,
                     now: now_s(),
                 };
-                let grown = admit::grow(&here, &g, |r| p.resize(b, r));
+                let grown = admit::grow(b, &here, &g, |r| p.resize(b, r));
                 match grown {
                     Ok(Some(r)) => {
                         annall::eline!(
@@ -302,7 +303,7 @@ impl<W: Write + 'static> Serve<W> {
                         );
                         meta.grant.mem_cap_mib = r.to_mib;
                         meta.grant.reserve_mib += r.delta_mib();
-                        if let Err(e) = attempts::write_meta(&dir, &meta) {
+                        if let Err(e) = attempts::write_meta(b, &dir, &meta) {
                             annall::eline!("sleipnir serve: {id}'s grown grant: {e}");
                         }
                         Some((r.to_mib, r.delta_mib()))

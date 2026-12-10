@@ -142,7 +142,7 @@ fn records_org_scale(b: &saman::Blocking, args: &[String]) -> villa::Result<Exit
         metrics,
     };
     report
-        .write_json(&out)
+        .write_json(b, &out)
         .map_err(|e| villa::Error::io(e.to_string()))?;
     out_line(&format!("{}: {:?}", report.name, report.metrics));
     Ok(ExitCode::SUCCESS)
@@ -186,7 +186,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         Target::Spawn(cmd) => {
             let spawned = Command::new(&cmd[0])
                 .args(&cmd[1..])
-                .spawn(Io::Null, Io::Null, Io::Null)
+                .spawn(b, Io::Null, Io::Null, Io::Null)
                 .map_err(|e| villa::Error::io(format!("cannot start `{}`: {e}", cmd[0])))?;
             let pid = spawned.id();
             child = Some(spawned);
@@ -215,7 +215,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         ]),
     };
     report
-        .write_json(&args.out)
+        .write_json(b, &args.out)
         .map_err(|e| villa::Error::io(e.to_string()))?;
     out_line(&format!("{}: {:?}", report.name, report.metrics));
     for (comm, n) in w.per_thread.iter().filter(|(_, n)| *n > 0) {
@@ -225,7 +225,8 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let Some(base_path) = args.base else {
         return Ok(ExitCode::SUCCESS);
     };
-    let base = Report::read_json(&base_path).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let base =
+        Report::read_json(b, &base_path).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let regressions = report.compare(&base, TOLERANCE);
     for r in &regressions {
         err_line(&format!("regression: {r}"));

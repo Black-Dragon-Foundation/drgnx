@@ -1036,7 +1036,7 @@ pub fn install(
         let pinned =
             eitri::open_path(b, &stage, Kind::Dir).map_err(|e| villa::Error::io(e.to_string()))?;
         for (file, bytes) in [("plugin.json", &manifest_bytes), ("plugin.wasm", &wasm)] {
-            eitri::write_regular(pinned.fd.as_fd(), Path::new(file), bytes, 0o600)
+            eitri::write_regular(b, pinned.fd.as_fd(), Path::new(file), bytes, 0o600)
                 .map_err(|e| villa::Error::io(format!("{file}: {e}")))?;
         }
         if dest.symlink_metadata().is_ok() {

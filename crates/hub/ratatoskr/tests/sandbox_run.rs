@@ -299,7 +299,7 @@ fn pause_before_spawn_waits_for_a_line() {
             .arg(format!("touch {}", marker.display()))
             .env_clear()
             .env(stig::HOME_VAR, fx.p("home"))
-            .spawn(Io::Null, Io::Null, Io::Inherit)
+            .spawn(b, Io::Null, Io::Null, Io::Inherit)
             .unwrap();
         // the open of a pipe waits for the child's writer: a plain read, not eitri's (which refuses what is no regular file)
         let said = {

@@ -118,9 +118,19 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
         f.settings().clone(),
     );
     // the integration branches are watched by their refs: a merge made in a worktree the hub does not watch lands too
-    for b in f.settings().values_for(None).work_integration_branches {
-        project.watch_ref(&b);
-    }
+    let (watched, branches) = (
+        project.clone(),
+        f.settings().values_for(None).work_integration_branches,
+    );
+    annall::done(
+        crate::clock::blocking(move |b| {
+            for branch in &branches {
+                watched.watch_ref(b, branch);
+            }
+        })
+        .await,
+        "the integration branches' ref watches",
+    );
     // the files that change reach the project's overlays (once per project): one thread owns the blocking read of the tap
     let (tx, rx) = tokio::sync::broadcast::channel(1024);
     // the feed's task and the tap's thread are the project's own: its close ends them (the tap's channel closes then)

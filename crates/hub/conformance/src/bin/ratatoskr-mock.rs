@@ -97,14 +97,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("llm") => llm(b, &args[1..]),
-        Some("proxy") => proxy(&args[1..]),
+        Some("proxy") => proxy(b, &args[1..]),
         Some("acp") => mock_acp::run(b, &args[1..]),
         Some("cloud") => mock_cloud::run(b, &args[1..]),
-        Some("hf") => hf(&args[1..]),
+        Some("hf") => hf(b, &args[1..]),
         Some("embed") => embed(b, &args[1..]),
         Some("http-serve") => http_serve(&args[1..]),
-        Some("cdp-drive") => cdp_drive(&args[1..]),
-        Some("dbus-proxy") => dbus_proxy(&args[1..]),
+        Some("cdp-drive") => cdp_drive(b, &args[1..]),
+        Some("dbus-proxy") => dbus_proxy(b, &args[1..]),
         _ => die(
             "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|gemini [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",
         ),
@@ -120,15 +120,16 @@ fn flag<'a>(args: &'a [String], name: &str, n: usize) -> Option<&'a [String]> {
 }
 
 /// The log at PATH, opened for appending (made when absent); the path may be relative to the working directory.
-pub(crate) fn append_to(path: &str) -> std::io::Result<File> {
+pub(crate) fn append_to(b: &saman::Blocking, path: &str) -> std::io::Result<File> {
     let abs = std::path::absolute(path)?;
-    eitri::open_append(&abs, Some(0o644)).map_err(|e| std::io::Error::other(e.to_string()))
+    eitri::open_append(b, &abs, Some(0o644)).map_err(|e| std::io::Error::other(e.to_string()))
 }
 
-fn open_log(args: &[String]) -> Option<Mutex<File>> {
+fn open_log(b: &saman::Blocking, args: &[String]) -> Option<Mutex<File>> {
     flag(args, "--log", 1).map(|p| {
         Mutex::new(
-            append_to(&p[0]).unwrap_or_else(|e| die(&format!("cannot open the log {}: {e}", p[0]))),
+            append_to(b, &p[0])
+                .unwrap_or_else(|e| die(&format!("cannot open the log {}: {e}", p[0]))),
         )
     })
 }
@@ -158,9 +159,9 @@ fn parent_gone(b: &saman::Blocking, pid: i32) -> bool {
 
 /// `xdg-dbus-proxy`'s stand-in (the module doc): bind PATH, log the arguments, say ready on `--fd`, end when that pipe's
 /// read end closes.
-fn dbus_proxy(args: &[String]) {
+fn dbus_proxy(b: &saman::Blocking, args: &[String]) {
     use std::os::fd::FromRawFd;
-    let log = open_log(args);
+    let log = open_log(b, args);
     let mut rest: Vec<&String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -549,7 +550,7 @@ struct Replay {
 
 fn load_replay(b: &saman::Blocking, dir: &std::path::Path) -> Result<Vec<Recorded>, String> {
     use runstav::recording as rec;
-    let manifest = rec::read_manifest(dir).map_err(|e| e.to_string())?;
+    let manifest = rec::read_manifest(b, dir).map_err(|e| e.to_string())?;
     let live = rec::Roots::from_json(&manifest["roots"]);
     let text = match eitri::fs::read_to_string(b, dir.join("llm.jsonl")) {
         Ok(t) => t,
@@ -627,7 +628,7 @@ fn llm_replay(b: &saman::Blocking, args: &[String], dir: &str) {
     announce("MOCK-LLM-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let replay = replay.clone();
-        go(move |_| replay_serve(sock, &replay));
+        go(move |b| replay_serve(b, sock, &replay));
     }
 }
 
@@ -638,7 +639,7 @@ fn provider_path(target: &str) -> Option<(&str, &str)> {
     Some((&rest[..at], &rest[at..]))
 }
 
-fn replay_serve(mut sock: TcpStream, replay: &Replay) {
+fn replay_serve(b: &saman::Blocking, mut sock: TcpStream, replay: &Replay) {
     use runstav::recording as rec;
     let Some(req) = read_request(&mut sock) else {
         return;
@@ -655,7 +656,7 @@ fn replay_serve(mut sock: TcpStream, replay: &Replay) {
         i
     };
     match found {
-        Some(i) => replay_answer(&mut sock, replay, &replay.exchanges[i]),
+        Some(i) => replay_answer(b, &mut sock, replay, &replay.exchanges[i]),
         None => {
             let keyed = rec::normalized_keyed(provider, path, &body, &replay.here);
             let route = format!("{provider} {path}");
@@ -684,6 +685,7 @@ fn replay_serve(mut sock: TcpStream, replay: &Replay) {
                 replay.run
             );
             replay_miss(
+                b,
                 replay,
                 &json!({
                     "request": {"provider": provider, "path": path, "body": rec::Scrub::default().text(&body)},
@@ -706,7 +708,7 @@ fn replay_serve(mut sock: TcpStream, replay: &Replay) {
 }
 
 /// A line in the replay's misses file.
-fn replay_miss(replay: &Replay, line: &Value) {
+fn replay_miss(b: &saman::Blocking, replay: &Replay, line: &Value) {
     let Some(path) = &replay.misses else {
         annall::err_line(&format!("ratatoskr-mock: replay miss: {}", line["why"]));
         return;
@@ -714,7 +716,7 @@ fn replay_miss(replay: &Replay, line: &Value) {
     if let Some(parent) = path.parent() {
         annall::done(std::fs::create_dir_all(parent), "make the misses folder");
     }
-    match append_to(&path.to_string_lossy()) {
+    match append_to(b, &path.to_string_lossy()) {
         Ok(mut f) => {
             annall::done(f.write_all(format!("{line}\n").as_bytes()), "a miss line");
         }
@@ -727,7 +729,7 @@ fn replay_miss(replay: &Replay, line: &Value) {
 
 /// The recorded answer: its head, its chunks at the recorded gaps times `--speed` (chunked, so a drop shows), then its
 /// end.  No head recorded: the connection is dropped.
-fn replay_answer(sock: &mut TcpStream, replay: &Replay, x: &Recorded) {
+fn replay_answer(b: &saman::Blocking, sock: &mut TcpStream, replay: &Replay, x: &Recorded) {
     if x.status == 0 {
         annall::done(sock.shutdown(Shutdown::Both), "drop a replayed connection");
         return;
@@ -783,6 +785,7 @@ fn replay_answer(sock: &mut TcpStream, replay: &Replay, x: &Recorded) {
             // live, the client left here: it must leave again
             if !hung_up_within(fd, 30_000) {
                 replay_miss(
+                    b,
                     replay,
                     &json!({
                         "nearest": x.id, "differs_at": "", "why": format!(
@@ -813,7 +816,7 @@ fn llm(b: &saman::Blocking, args: &[String]) {
     watch_parent(args);
     let shared = Arc::new(Shared {
         script: Mutex::new(script),
-        log: open_log(args),
+        log: open_log(b, args),
         print_closed: args.iter().any(|a| a == "--print-closed"),
     });
     let listener =
@@ -904,8 +907,8 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
     annall::done(up.join(), "join the tunnel's other half");
 }
 
-fn proxy(args: &[String]) {
-    let log = Arc::new(open_log(args));
+fn proxy(b: &saman::Blocking, args: &[String]) {
+    let log = Arc::new(open_log(b, args));
     let listener =
         TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
     announce("MOCK-PROXY-PORT", &listener);
@@ -1182,7 +1185,7 @@ fn embed(b: &saman::Blocking, args: &[String]) {
     });
     watch_parent(args);
     let model_file = Arc::new(flag(args, "--model-file", 1).map(|f| f[0].clone()));
-    let log = Arc::new(open_log(args));
+    let log = Arc::new(open_log(b, args));
     let listener =
         TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
     announce("MOCK-EMBED-PORT", &listener);
@@ -1208,7 +1211,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     let ctx: u64 = value(&["-c", "--ctx-size"]).map_or(4096, |c| c.parse().unwrap_or(4096));
     let perturb = args.iter().any(|a| a == "--perturb");
     let crash_once = Arc::new(value(&["--crash-once"]));
-    let log = Arc::new(open_log(args));
+    let log = Arc::new(open_log(b, args));
     if args.iter().any(|a| a == "--list-devices") {
         log_line(&log, &json!({"list": true}));
         annall::out_line("Available devices:");
@@ -1429,7 +1432,7 @@ fn llama_serve(mut sock: TcpStream, l: &Llama<'_>) {
     annall::done(sock.shutdown(Shutdown::Write), "end an embedding answer");
 }
 
-fn hf(args: &[String]) {
+fn hf(b2: &saman::Blocking, args: &[String]) {
     let dir = flag(args, "--dir", 1).unwrap_or_else(|| die("hf needs --dir"));
     let listen =
         || TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| die(&format!("cannot listen: {e}")));
@@ -1440,7 +1443,7 @@ fn hf(args: &[String]) {
     });
     let host = Arc::new(Host {
         dir: dir[0].clone().into(),
-        log: open_log(args),
+        log: open_log(b2, args),
         cdn_port: cdn.local_addr().map(|a| a.port()).unwrap_or(0),
         location: flag(args, "--location", 1).map(|l| l[0].clone()),
         bad: flag(args, "--bad", 1).map(|b| b[0].clone()),
@@ -1592,7 +1595,7 @@ fn page_title(text: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-fn cdp_drive(urls: &[String]) {
+fn cdp_drive(b: &saman::Blocking, urls: &[String]) {
     if urls.is_empty() {
         die("usage: cdp-drive URL...");
     }
@@ -1603,6 +1606,7 @@ fn cdp_drive(urls: &[String]) {
         .arg("--output-dir")
         .arg(&snaps)
         .spawn(
+            b,
             stofn::proc::Io::Pipe,
             stofn::proc::Io::Pipe,
             stofn::proc::Io::Inherit,

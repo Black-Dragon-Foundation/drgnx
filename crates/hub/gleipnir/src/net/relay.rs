@@ -665,9 +665,13 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))] // only the /proc liveness probe below uses it
-    fn state_of(pid: u32) -> Option<char> {
-        let s =
-            eitri::read_string(std::path::Path::new(&format!("/proc/{pid}/stat")), 1 << 16).ok()?;
+    fn state_of(b: &saman::Blocking, pid: u32) -> Option<char> {
+        let s = eitri::read_string(
+            b,
+            std::path::Path::new(&format!("/proc/{pid}/stat")),
+            1 << 16,
+        )
+        .ok()?;
         s.rsplit(')').next()?.trim().chars().next()
     }
 
@@ -724,7 +728,11 @@ echo $!; read x"#
             assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
             std::os::fd::OwnedFd::from_raw_fd(fd as i32)
         };
-        let alive = |pid: u32| matches!(state_of(pid), Some(c) if c != 'Z' && c != 'X');
+        let alive = |pid: u32| {
+            let state =
+                saman::entry(|b| state_of(b, pid)).expect("the test thread takes the token");
+            matches!(state, Some(c) if c != 'Z' && c != 'X')
+        };
         assert!(alive(pid), "relay up while the parent lives");
         // The one wait that is a window, not an event: nothing must happen. The relay looks at its parent once a
         // second (`parent_gone`), so a window of a poll and a half covers a check that would wrongly end it.

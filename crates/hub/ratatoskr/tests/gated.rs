@@ -43,7 +43,7 @@ fn barrier_marks_every_connection_after_what_was_sent() {
     saman::entry(|b2| {
         let root = Root::new(b2);
         let socket = root.socket();
-        let mut hub = Hub::start_with(&root, 1, &["--test-sequencer"]);
+        let mut hub = Hub::start_with(b2, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b2, &socket);
         let seq = Arc::new(AtomicU64::new(0));
         let (mut a, mut b) = (Client::gated(&socket, &seq), Client::gated(&socket, &seq));
@@ -86,7 +86,7 @@ fn subscribe_and_keys_answers_come_in_seq_order() {
         // first key, every run.  Each run names its own providers (the held set only grows).
         let root = Root::new(b2);
         let socket = root.socket();
-        let mut hub = Hub::start_with(&root, 1, &["--test-sequencer"]);
+        let mut hub = Hub::start_with(b2, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b2, &socket);
         let seq = Arc::new(AtomicU64::new(0));
         for run in 0..100 {
@@ -160,7 +160,7 @@ fn a_bare_hub_parks_every_timer_it_wakes() {
         // busy task holds the advance for 5 s of real time).
         let root = Root::new(b);
         let socket = root.socket();
-        let mut hub = Hub::start_with(&root, 1, &["--test-clock"]);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-clock"]);
         hub.wait_ready(b, &socket);
         let mut c = Client::open(&socket);
         c.hello(&socket);

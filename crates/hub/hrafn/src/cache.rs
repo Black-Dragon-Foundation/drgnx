@@ -284,7 +284,7 @@ impl VectorCache {
             .mode(0o700)
             .create(dir)?;
         let path = Self::file_of(dir, fp_hex);
-        let lock = writer_lock(&path)?;
+        let lock = writer_lock(b, &path)?;
         if path.exists() {
             check_fingerprint(&path, fp_hex)?;
         }
@@ -759,10 +759,10 @@ impl VectorCache {
 
 /// The lock of PATH's one writer, `<path>.writer`, taken (it then holds this process's PID); a second writer is
 /// refused, saying whose PID holds it.
-fn writer_lock(path: &Path) -> Result<File, StoreError> {
+fn writer_lock(b: &saman::Blocking, path: &Path) -> Result<File, StoreError> {
     let mut name = path.as_os_str().to_owned();
     name.push(".writer");
-    let mut f = eitri::open_lock(&PathBuf::from(name), 0o600)
+    let mut f = eitri::open_lock(b, &PathBuf::from(name), 0o600)
         .map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
     match f.try_lock() {
         Ok(()) => {

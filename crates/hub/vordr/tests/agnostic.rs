@@ -127,7 +127,7 @@ fn product_lines(src: &str) -> Vec<(usize, String)> {
 }
 
 /// Every line of product code that names a tool, outside the named plugins: `file:line: text`.
-fn hits() -> Vec<String> {
+fn hits(b: &saman::Blocking) -> Vec<String> {
     let root = crates_hub();
     let mut hits = vec![];
     for tree in TREES {
@@ -142,7 +142,7 @@ fn hits() -> Vec<String> {
             if PLUGINS.iter().any(|(p, _)| *p == rel) {
                 continue;
             }
-            let text = eitri::read_string(&f, 16 << 20).unwrap_or_default();
+            let text = eitri::read_string(b, &f, 16 << 20).unwrap_or_default();
             for (no, code) in product_lines(&text) {
                 let is_build_var =
                     code.contains("CARGO_MANIFEST_DIR") || code.contains("CARGO_PKG");
@@ -157,12 +157,15 @@ fn hits() -> Vec<String> {
 
 #[test]
 fn no_project_literal_in_product_code() {
-    let hits = hits();
-    assert!(
-        hits.is_empty(),
-        "product code names a tool (put it in a preset, or a named plugin file):\n{}",
-        hits.join("\n")
-    );
+    saman::entry(|b| {
+        let hits = hits(b);
+        assert!(
+            hits.is_empty(),
+            "product code names a tool (put it in a preset, or a named plugin file):\n{}",
+            hits.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 #[test]

@@ -1579,39 +1579,43 @@ mod tests {
     /// its rows), which no container mounts.
     #[test]
     fn no_source_makes_or_mounts_a_key_socket() {
-        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
-            for e in std::fs::read_dir(d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    out.push(p);
+        saman::entry(|b| {
+            fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+                for e in std::fs::read_dir(d).unwrap().flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        walk(&p, out);
+                    } else if p.extension().is_some_and(|x| x == "rs") {
+                        out.push(p);
+                    }
                 }
             }
-        }
-        let needles = [concat!("sock", "create"), concat!("key", ".sock")];
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let mut files = vec![];
-        for c in ["sleipnir", "ratatoskr", "ferja", "gleipnir"] {
-            walk(&crates.join(c).join("src"), &mut files);
-            walk(&crates.join(c).join("tests"), &mut files);
-        }
-        assert!(files.len() > 20, "the sources: {}", files.len());
-        let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];
-        let mut hits = vec![];
-        for f in files {
-            let text = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE).unwrap();
-            let local = local_key_server.iter().any(|s| f.ends_with(s));
-            for (i, l) in text.lines().enumerate() {
-                if needles
-                    .iter()
-                    .any(|n| l.contains(n) && !(local && *n == needles[1]))
-                {
-                    hits.push(format!("{}:{}: {}", f.display(), i + 1, l.trim()));
+            let needles = [concat!("sock", "create"), concat!("key", ".sock")];
+            let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            let mut files = vec![];
+            for c in ["sleipnir", "ratatoskr", "ferja", "gleipnir"] {
+                walk(&crates.join(c).join("src"), &mut files);
+                walk(&crates.join(c).join("tests"), &mut files);
+            }
+            assert!(files.len() > 20, "the sources: {}", files.len());
+            let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];
+            let mut hits = vec![];
+            for f in files {
+                let text =
+                    eitri::read_string(b, std::path::Path::new(&f), eitri::SMALL_FILE).unwrap();
+                let local = local_key_server.iter().any(|s| f.ends_with(s));
+                for (i, l) in text.lines().enumerate() {
+                    if needles
+                        .iter()
+                        .any(|n| l.contains(n) && !(local && *n == needles[1]))
+                    {
+                        hits.push(format!("{}:{}: {}", f.display(), i + 1, l.trim()));
+                    }
                 }
             }
-        }
-        assert!(hits.is_empty(), "{hits:#?}");
+            assert!(hits.is_empty(), "{hits:#?}");
+        })
+        .unwrap();
     }
 
     /// A keyed job of the hub's own runs as a runner's does: its copy of `drgnx-key` mounted read-only as the
@@ -2572,7 +2576,7 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let p = d.path().join("podman");
-            hlaup::write(&p, "#!/bin/sh\necho 'no session' >&2; exit 125\n").unwrap();
+            hlaup::write(b, &p, "#!/bin/sh\necho 'no session' >&2; exit 125\n").unwrap();
             let e = check_limits(b, &p, &[], Duration::from_secs(10)).unwrap_err();
             assert!(
                 e.message().contains("no session") && e.message().contains("refused"),

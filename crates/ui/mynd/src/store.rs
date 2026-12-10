@@ -150,8 +150,14 @@ impl DocStore {
     }
 
     /// The one writer: edit ED by BY in document DOC; the edit's version.
-    pub fn edit(&self, doc: DocId, by: WriterId, ed: Edit) -> villa::Result<u64> {
-        self.write(doc, by, vec![ed], None)
+    pub fn edit(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        by: WriterId,
+        ed: Edit,
+    ) -> villa::Result<u64> {
+        self.write(b, doc, by, vec![ed], None)
     }
 
     /// The one writer's body: the edits EDS by BY in document DOC, in order (each at the text the one before left);
@@ -160,6 +166,7 @@ impl DocStore {
     /// fails stops the rest; the ones before it stand, and are published.
     pub(crate) fn write(
         &self,
+        b: &saman::Blocking,
         doc: DocId,
         by: WriterId,
         eds: Vec<Edit>,
@@ -171,7 +178,7 @@ impl DocStore {
         let mut done = 0usize;
         let mut failed = None;
         for ed in eds {
-            if let Err(err) = d.edit(by, ed) {
+            if let Err(err) = d.edit(b, by, ed) {
                 failed = Some(err);
                 break;
             }
@@ -284,13 +291,14 @@ impl Surface for DocStore {
 
     fn edit(
         &mut self,
+        b: &saman::Blocking,
         doc: u64,
         by: WriterId,
         at: usize,
         del: usize,
         ins: String,
     ) -> villa::Result<()> {
-        DocStore::edit(self, DocId(doc), by, Edit { at, del, ins }).map(|_| ())
+        DocStore::edit(self, b, DocId(doc), by, Edit { at, del, ins }).map(|_| ())
     }
 
     fn cursors(&self, view: u64) -> villa::Result<Vec<(usize, usize)>> {

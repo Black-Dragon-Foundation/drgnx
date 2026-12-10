@@ -157,9 +157,12 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
         }
         (None, Some(dir)) => {
             let dir = PathBuf::from(dir);
-            rec::read_manifest(&dir)?;
+            let d = dir.clone();
+            crate::clock::blocking(move |b| rec::read_manifest(b, &d))
+                .await
+                .map_err(|e| villa::Error::invalid(format!("the manifest was not read: {e}")))??;
             let (d, e) = (dir.clone(), env.clone());
-            let (port, mock, scratch, child) = crate::clock::blocking(move |_b| replayer(&d, &e))
+            let (port, mock, scratch, child) = crate::clock::blocking(move |b| replayer(b, &d, &e))
                 .await
                 .map_err(|e| villa::Error::invalid(format!("the replayer did not start: {e}")))?
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -338,7 +341,11 @@ pub fn replay_dirs() -> Option<ReplayDirs> {
 
 /// Start `ratatoskr-mock llm --replay DIR` and read its port; with it, the mock and the replay's scratch directory
 /// (its connection claims cleared: they are this replay's).
-fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf, std::process::Child), String> {
+fn replayer(
+    b: &saman::Blocking,
+    dir: &Path,
+    env: &Env,
+) -> Result<(u16, PathBuf, PathBuf, std::process::Child), String> {
     let mock = var(env, "RATATOSKR_MOCK")
         .map(PathBuf::from)
         .or_else(|| {
@@ -373,6 +380,7 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf, std::proces
         .arg("--parent")
         .arg(std::process::id().to_string())
         .spawn(
+            b,
             crate::proc::Io::Null,
             crate::proc::Io::Pipe,
             crate::proc::Io::Inherit,

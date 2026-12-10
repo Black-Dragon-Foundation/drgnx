@@ -169,11 +169,19 @@ struct Link {
 }
 
 impl Link {
-    fn open(runner: &str, root: &str, bundle: &str, hub: &str, prefix: &str) -> Link {
+    fn open(
+        b2: &saman::Blocking,
+        runner: &str,
+        root: &str,
+        bundle: &str,
+        hub: &str,
+        prefix: &str,
+    ) -> Link {
         let serve = format!(
             "{root}/bin/{bundle}/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
         );
         let mut child = support::start(
+            b2,
             &ssh(runner, &[&serve]),
             true,
             draugr::Redirect::Pipe,
@@ -393,14 +401,14 @@ mod serve {
             let (r1, prefix) = ("r1", "fsrc");
             let root = root(b2, r1, "fs-reconnect", &[BUNDLE]);
             let img = image(b2, r1);
-            let mut a = Link::open(r1, &root, BUNDLE, "hubrc", prefix);
+            let mut a = Link::open(b2, r1, &root, BUNDLE, "hubrc", prefix);
             let (_, attempts, _) = a.hello();
             assert!(attempts.is_empty(), "{attempts:?}");
             let r = jr("j1", 1);
             a.run(&r, &img, PARKED);
             a.log_until("j1", "started\n");
             drop(a);
-            let mut b = Link::open(r1, &root, BUNDLE, "hubrc", prefix);
+            let mut b = Link::open(b2, r1, &root, BUNDLE, "hubrc", prefix);
             let (_, attempts, _) = b.hello();
             assert_eq!(attempts.len(), 1, "{attempts:?}");
             assert_eq!(
@@ -438,7 +446,7 @@ mod serve {
         let enabled = "systemctl --user list-unit-files --state=enabled --no-legend --plain";
         let before = sh(b2, r1, enabled);
         sh(b2, r1, "touch /tmp/fs-eof-marker");
-        let mut a = Link::open(r1, &root, BUNDLE, "hubeof", prefix);
+        let mut a = Link::open(b2, r1, &root, BUNDLE, "hubeof", prefix);
         a.hello();
         let r = jr("e1", 2);
         a.run(&r, &img, "echo hi");
@@ -446,7 +454,7 @@ mod serve {
         assert_eq!(verdict(&result), "Pass", "{result}");
         a.send(&Frame::Done { r });
         a.bye();
-        let mut b = Link::open(r1, &root, BUNDLE, "hubeof", prefix);
+        let mut b = Link::open(b2, r1, &root, BUNDLE, "hubeof", prefix);
         b.hello();
         b.close();
         assert_eq!(sh(b2, r1, enabled), before, "a unit was enabled");
@@ -495,7 +503,7 @@ mod serve {
         let img = image(b2, r1);
         let exists = |what: &str| sh_status(b2, r1, what).0;
         let ctr = |name: &str| format!("podman container exists {prefix}-{name}");
-        let mut a = Link::open(r1, &root, BUNDLE, "hubA", prefix);
+        let mut a = Link::open(b2, r1, &root, BUNDLE, "hubA", prefix);
         a.hello();
         let (a1, a2) = (jr("a1", 3), jr("a2", 4));
         a.offer(&a1, PARKED);
@@ -521,7 +529,7 @@ mod serve {
             "A's running job holds no reservation"
         );
 
-        let mut b = Link::open(r1, &root, BUNDLE, "hubB", prefix);
+        let mut b = Link::open(b2, r1, &root, BUNDLE, "hubB", prefix);
         let (_, attempts, _) = b.hello();
         assert!(attempts.is_empty(), "B lists A's attempts: {attempts:?}");
         let b1 = jr("b1", 5);
@@ -583,14 +591,14 @@ mod serve {
             // the hub copied the new bundle after the old one
             sh(b, r1, &format!("touch -d '1 hour ago' {root}/bin/old"));
             let img = image(b, r1);
-            let mut old = Link::open(r1, &root, "old", "hubup", prefix);
+            let mut old = Link::open(b, r1, &root, "old", "hubup", prefix);
             let (_, _, bundle) = old.hello();
             assert_eq!(bundle, "old");
             let r = jr("u1", 6);
             old.run(&r, &img, PARKED);
             old.log_until("u1", "started\n");
             drop(old);
-            let mut new = Link::open(r1, &root, BUNDLE, "hubup", prefix);
+            let mut new = Link::open(b, r1, &root, BUNDLE, "hubup", prefix);
             let (_, attempts, bundle) = new.hello();
             assert_eq!(bundle, BUNDLE);
             assert_eq!(
@@ -630,7 +638,7 @@ mod serve {
             let (r1, prefix) = ("r1", "fslg");
             let root = root(b2, r1, "fs-log", &[BUNDLE]);
             let img = image(b2, r1);
-            let mut a = Link::open(r1, &root, BUNDLE, "hublg", prefix);
+            let mut a = Link::open(b2, r1, &root, BUNDLE, "hublg", prefix);
             a.hello();
             let r = jr("l1", 7);
             a.run(
@@ -648,7 +656,7 @@ mod serve {
                     .then_some(())
             });
             let keep = first.len() as u64 - 100;
-            let mut b = Link::open(r1, &root, BUNDLE, "hublg", prefix);
+            let mut b = Link::open(b2, r1, &root, BUNDLE, "hublg", prefix);
             let (_, attempts, _) = b.hello();
             assert_eq!(attempts.len(), 1);
             assert_eq!(attempts[0].state, AttemptState::Finished);
@@ -690,11 +698,12 @@ mod serve {
         saman::entry(|b| {
             let r2 = "r2";
             let root = root(b, r2, "fs-linger", &[BUNDLE]);
-            let mut a = Link::open(r2, &root, BUNDLE, "hubln", "fsln");
+            let mut a = Link::open(b, r2, &root, BUNDLE, "hubln", "fsln");
             assert!(!a.hello().0, "linger reported on a runner without it");
             assert!(!a.hello().0, "linger reported on the second hello");
             let share = std::env::var("DRGNX_FLEET_SHARE").unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&PathBuf::from(share).join("enable-linger")),
                 b"",
             )

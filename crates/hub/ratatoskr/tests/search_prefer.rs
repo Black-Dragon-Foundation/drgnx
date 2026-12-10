@@ -68,7 +68,7 @@ impl Server {
             .arg(&model_file)
             .arg("--parent")
             .arg(std::process::id().to_string())
-            .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
+            .spawn(b, Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())

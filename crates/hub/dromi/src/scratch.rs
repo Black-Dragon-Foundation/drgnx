@@ -14,14 +14,14 @@ pub fn scratch_path(env: &Env, sid: &str) -> PathBuf {
 }
 
 /// [`scratch_path`], made private (the session id is checked like the session dir's).
-pub fn scratch_dir(env: &Env, sid: &str) -> Result<PathBuf, Refusal> {
+pub fn scratch_dir(b: &saman::Blocking, env: &Env, sid: &str) -> Result<PathBuf, Refusal> {
     // The same name check as the session dir's.
     paths::session_dir(env, &paths::socket_path(env), sid)
         .map_err(|e| refusal(&format!("session id: {e}")))?;
     let root = crate::tmp_dir(env).join(format!("drgnx-scratch-{}", env.uid));
     let dir = root.join(sid);
     for d in [&root, &dir] {
-        paths::private_dir(d).map_err(|e| setup_at(d, &e.to_string()))?;
+        paths::private_dir(b, d).map_err(|e| setup_at(d, &e.to_string()))?;
     }
     Ok(dir)
 }

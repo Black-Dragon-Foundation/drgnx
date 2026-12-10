@@ -374,24 +374,24 @@ fn hash_changes_with_either_file() {
     assert_ne!(plugin_hash(b"", b"x"), plugin_hash(b"x", b""));
 }
 
-fn install(root: &std::path::Path, dir: &str, manifest: &Value, wasm: &[u8]) {
+fn install(b: &saman::Blocking, root: &std::path::Path, dir: &str, manifest: &Value, wasm: &[u8]) {
     let d = root.join(dir);
     fs::create_dir_all(&d).unwrap();
-    eitri::replace_file(&d.join("plugin.json"), &bytes(manifest)).unwrap();
-    eitri::replace_file(&d.join("plugin.wasm"), wasm).unwrap();
+    eitri::replace_file(b, &d.join("plugin.json"), &bytes(manifest)).unwrap();
+    eitri::replace_file(b, &d.join("plugin.wasm"), wasm).unwrap();
 }
 
 #[test]
 fn scan_skips_a_link_out_of_root() {
     saman::entry(|b| {
         let outside = tempfile::tempdir().unwrap();
-        install(outside.path(), "evil", &base(), b"\0asm");
+        install(b, outside.path(), "evil", &base(), b"\0asm");
         let data = tempfile::tempdir().unwrap();
         let root = data.path().join("plugins");
-        install(&root, "deny-rm", &base(), b"\0asm");
+        install(b, &root, "deny-rm", &base(), b"\0asm");
         symlink(outside.path().join("evil"), root.join("evil")).unwrap();
         symlink(outside.path().join("evil/plugin.wasm"), root.join("stray")).unwrap();
-        eitri::replace_file(&root.join("a-file"), b"x").unwrap();
+        eitri::replace_file(b, &root.join("a-file"), b"x").unwrap();
 
         let found = scan(b, &root);
         assert_eq!(found.len(), 1, "{found:?}");
@@ -409,17 +409,17 @@ fn scan_reports_a_bad_manifest_by_name() {
     saman::entry(|b2| {
         let data = tempfile::tempdir().unwrap();
         let root = data.path();
-        install(root, "deny-rm", &base(), b"\0asm");
+        install(b2, root, "deny-rm", &base(), b"\0asm");
         let mut bad = base();
         bad["hosts"] = json!(["*.example.com"]);
-        install(root, "bad", &bad, b"\0asm");
+        install(b2, root, "bad", &bad, b"\0asm");
         // a folder whose manifest names another plugin
-        install(root, "other", &base(), b"\0asm");
+        install(b2, root, "other", &base(), b"\0asm");
         // no wasm, no manifest, a linked file inside the folder
         fs::create_dir(root.join("empty")).unwrap();
         let mut b = base();
         b["name"] = json!("linked");
-        install(root, "linked", &b, b"\0asm");
+        install(b2, root, "linked", &b, b"\0asm");
         fs::remove_file(root.join("linked/plugin.wasm")).unwrap();
         symlink("/etc/hostname", root.join("linked/plugin.wasm")).unwrap();
 

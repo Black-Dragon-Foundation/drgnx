@@ -396,77 +396,80 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_of_another_schema_is_made_again_and_a_replaced_file_is_opened_at_the_tick() {
-        saman::block_on_current(async {
-            use urdr::graph::{Writer, WriterOpts};
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("work.db");
-            // a file of schema 5 with a row, opened by `ratatoskr update` with the user's answer: backed up, made again
-            // with a new instance and the rebuilt note
-            make(&file, 5);
-            job_task(&urdr::Connection::open(&file).unwrap(), "j#1");
-            let (f2, install) = (file.clone(), accepting(dir.path()));
-            let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
-            let (writer, handle) = Writer::spawn(&file, WriterOpts::default(), rule).unwrap();
-            handle.tick().await;
-            let h2 = handle.clone();
-            let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
-            assert!(jtasks(&db).await.is_empty(), "the old rows are gone");
-            let rebuilt: Option<String> = db
-                .read(|c| urdr::meta(c, "rebuilt").map_err(|e| CoordError::Sql(e.to_string())))
-                .await
-                .unwrap();
-            assert!(
-                rebuilt.is_some_and(|r| r.contains("\"from\":5")),
-                "the rebuilt note says what the file was"
-            );
-            db.write(hub_meta(), |tx| {
-                Ok(tx
-                    .sql()
-                    .execute("insert into event (at, kind) values (1.0, 'x')", [])?)
-            })
-            .await
-            .unwrap();
-            // A write to `meta` fails: it is a read-only view of `kv`.
-            assert!(
-                db.write(hub_meta(), |tx| Ok(tx
-                    .sql()
-                    .execute("insert into meta values ('a', '1')", [])?))
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                use urdr::graph::{Writer, WriterOpts};
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("work.db");
+                // a file of schema 5 with a row, opened by `ratatoskr update` with the user's answer: backed up, made again
+                // with a new instance and the rebuilt note
+                make(&file, 5);
+                job_task(&urdr::Connection::open(&file).unwrap(), "j#1");
+                let (f2, install) = (file.clone(), accepting(dir.path()));
+                let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
+                let (writer, handle) = Writer::spawn(&file, WriterOpts::default(), rule).unwrap();
+                handle.tick().await;
+                let h2 = handle.clone();
+                let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
+                assert!(jtasks(&db).await.is_empty(), "the old rows are gone");
+                let rebuilt: Option<String> = db
+                    .read(|c| urdr::meta(c, "rebuilt").map_err(|e| CoordError::Sql(e.to_string())))
                     .await
-                    .is_err()
-            );
-            // A replaced file: opened again at the next tick; the old rows are gone. Its `-wal` and `-shm`
-            // go with it (a WAL left beside a new file would be read into it; connections to the old file never remove
-            // the new one's, as SQLite sees their file moved).
-            let next = dir.path().join("next.db");
-            let replace = |next: &Path| {
-                for ext in ["-wal", "-shm"] {
-                    crate::removed(
-                        std::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
-                        "a stale work.db sidecar",
-                    );
-                }
-                eitri::rename_file(next, &file).unwrap();
-            };
-            make(&next, SCHEMA);
-            job_task(&urdr::Connection::open(&next).unwrap(), "j#2");
-            replace(&next);
-            handle.tick().await;
-            let d = db.clone();
-            hop(move |b| d.tick(b)).await;
-            assert_eq!(jtasks(&db).await, ["j#2"], "the store follows the new file");
-            // A file of another schema put in place while the hub runs: not opened, with the rule's text (the next
-            // start deletes it).
-            make(&next, 99);
-            replace(&next);
-            handle.tick().await;
-            let d = db.clone();
-            hop(move |b| d.tick(b)).await;
-            let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
-            assert!(e.to_string().starts_with("work.db is schema 99"), "{e}");
-            saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
+                    .unwrap();
+                assert!(
+                    rebuilt.is_some_and(|r| r.contains("\"from\":5")),
+                    "the rebuilt note says what the file was"
+                );
+                db.write(hub_meta(), |tx| {
+                    Ok(tx
+                        .sql()
+                        .execute("insert into event (at, kind) values (1.0, 'x')", [])?)
+                })
                 .await
                 .unwrap();
+                // A write to `meta` fails: it is a read-only view of `kv`.
+                assert!(
+                    db.write(hub_meta(), |tx| Ok(tx
+                        .sql()
+                        .execute("insert into meta values ('a', '1')", [])?))
+                        .await
+                        .is_err()
+                );
+                // A replaced file: opened again at the next tick; the old rows are gone. Its `-wal` and `-shm`
+                // go with it (a WAL left beside a new file would be read into it; connections to the old file never remove
+                // the new one's, as SQLite sees their file moved).
+                let next = dir.path().join("next.db");
+                let replace = |next: &Path| {
+                    for ext in ["-wal", "-shm"] {
+                        crate::removed(
+                            std::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
+                            "a stale work.db sidecar",
+                        );
+                    }
+                    eitri::rename_file(b2, next, &file).unwrap();
+                };
+                make(&next, SCHEMA);
+                job_task(&urdr::Connection::open(&next).unwrap(), "j#2");
+                replace(&next);
+                handle.tick().await;
+                let d = db.clone();
+                hop(move |b| d.tick(b)).await;
+                assert_eq!(jtasks(&db).await, ["j#2"], "the store follows the new file");
+                // A file of another schema put in place while the hub runs: not opened, with the rule's text (the next
+                // start deletes it).
+                make(&next, 99);
+                replace(&next);
+                handle.tick().await;
+                let d = db.clone();
+                hop(move |b| d.tick(b)).await;
+                let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
+                assert!(e.to_string().starts_with("work.db is schema 99"), "{e}");
+                saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
+                    .await
+                    .unwrap();
+            })
         })
+        .unwrap();
     }
 
     // a tick that opens the read connection holds no lock of the state while it opens: a look at the state (every read
@@ -483,7 +486,7 @@ pub(crate) mod tests {
             // a replaced file: the tick has to open again
             let next = dir.path().join("next.db");
             make(&next, SCHEMA);
-            eitri::rename_file(&next, &file).unwrap();
+            eitri::rename_file(b, &next, &file).unwrap();
             let (reached_tx, reached) = mpsc::channel::<()>();
             let (release, released) = mpsc::channel::<()>();
             let ticking = {
@@ -629,7 +632,7 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             assert_eq!(jtasks(&db).await.len(), 0);
-            pool.with(|c| {
+            pool.with(|_b, c| {
                 c.query_row("select count(*) from entity", [], |r| r.get::<_, i64>(0))
                     .unwrap()
             })

@@ -52,10 +52,10 @@ struct Finished {
 }
 
 /// Appends LINE to the attempt's log in DIR.
-fn log_line(dir: &Path, line: &str) {
+fn log_line(b: &saman::Blocking, dir: &Path, line: &str) {
     note(
         "attempt log",
-        eitri::open_append(std::path::Path::new(&dir.join(LOG)), None)
+        eitri::open_append(b, std::path::Path::new(&dir.join(LOG)), None)
             .map_err(io::Error::from)
             .and_then(|mut f| writeln!(f, "{line}")),
     );
@@ -63,12 +63,16 @@ fn log_line(dir: &Path, line: &str) {
 
 /// The attempt's new `key-use` lines in DIR (names and times only) as `key-use` frames for R, each once: how many
 /// went is kept beside them, so a reconnect sends each read once.
-fn key_uses(dir: &Path, r: &JobRef) -> Vec<Frame> {
-    let Ok(text) = eitri::read_string(std::path::Path::new(&dir.join(KEY_USE)), eitri::SMALL_FILE)
-    else {
+fn key_uses(b: &saman::Blocking, dir: &Path, r: &JobRef) -> Vec<Frame> {
+    let Ok(text) = eitri::read_string(
+        b,
+        std::path::Path::new(&dir.join(KEY_USE)),
+        eitri::SMALL_FILE,
+    ) else {
         return vec![];
     };
     let sent: usize = eitri::read_string(
+        b,
         std::path::Path::new(&dir.join(KEY_USE_SENT)),
         eitri::SMALL_FILE,
     )
@@ -94,6 +98,7 @@ fn key_uses(dir: &Path, r: &JobRef) -> Vec<Frame> {
     note(
         "key-use mark",
         eitri::replace_file(
+            b,
             std::path::Path::new(&dir.join(KEY_USE_SENT)),
             AsRef::<[u8]>::as_ref(&lines.len().to_string()),
         ),
@@ -113,10 +118,11 @@ impl Ctx {
                 .is_some_and(|u| self.platform.active(b, u));
             if !up && !dir.join(RESULT).exists() {
                 log_line(
+                    b,
                     dir,
                     "sleipnir serve: the attempt's unit ended without a result",
                 );
-                self.write_result(dir, meta, Verdict::Infra(infra::KILLED.into()));
+                self.write_result(b, dir, meta, Verdict::Infra(infra::KILLED.into()));
             }
         }
         let ended = dir.join(RESULT).exists();
@@ -134,7 +140,7 @@ impl Ctx {
             out.tests = p.tests;
             return out;
         };
-        out.frames = key_uses(dir, &meta.r);
+        out.frames = key_uses(b, dir, &meta.r);
         let mut sent = 0;
         let mut at_end = false;
         let mut feed = p.tests.take(dir, meta, offset);
@@ -200,6 +206,7 @@ impl Ctx {
             note(
                 "cancelled result",
                 eitri::replace_file(
+                    b2,
                     std::path::Path::new(&dir.join(RESULT)),
                     AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(&result).unwrap_or_default()),
                 ),
@@ -231,7 +238,7 @@ impl Ctx {
             }
             // the runner's own word that it holds the artifact now (the passed build's, or the one it held already)
             if result["verdict"].as_str() == Some("Pass") {
-                committed = self.committed_of(&meta.spec, &result);
+                committed = self.committed_of(b2, &meta.spec, &result);
             }
         }
         // a job that failed after its proxy refused a target names it, and the command that allows it
@@ -254,9 +261,9 @@ impl Ctx {
                 &format!("{}.{}", meta.r.job, meta.r.attempt),
             ),
         );
-        let returned = self.give_back(dir, &meta.spec);
+        let returned = self.give_back(b2, dir, &meta.spec);
         // what it took on the disk, for the hub's history (§4.8: the job's disk need learned)
-        let disk_gib = self.measured_gib(dir, meta.slot.as_deref());
+        let disk_gib = self.measured_gib(b2, dir, meta.slot.as_deref());
         if let Some(o) = result.as_object_mut() {
             o.insert("disk_gib".into(), serde_json::json!(disk_gib));
             // the sizing facts of the run, for the hub's history (job-sizing design §5.1)

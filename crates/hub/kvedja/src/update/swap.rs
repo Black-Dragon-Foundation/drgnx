@@ -76,6 +76,7 @@ fn set_link(b: &saman::Blocking, dir: &Path, name: &str, target: &str) -> villa:
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     let pinned = eitri::open_path(b, dir, eitri::Kind::Dir)?;
     eitri::symlink_beneath(
+        b,
         std::os::fd::AsFd::as_fd(&pinned.fd),
         Path::new(name),
         target.as_bytes(),

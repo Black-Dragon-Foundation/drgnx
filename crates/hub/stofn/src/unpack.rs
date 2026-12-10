@@ -91,7 +91,12 @@ pub fn io_err(what: &Path, e: io::Error) -> InstallError {
 /// ZIP into DEST.  Only regular files and folders are made; an entry that is absolute, climbs out, links, or repeats a
 /// name fails the whole unpack.  Files are created new (never over anything), and sizes are counted as they are
 /// written, not as the archive declares them.
-pub fn unpack(zip: &Path, dest: &Path, limits: Limits) -> Result<(), InstallError> {
+pub fn unpack(
+    b: &saman::Blocking,
+    zip: &Path,
+    dest: &Path,
+    limits: Limits,
+) -> Result<(), InstallError> {
     let file = File::open(zip).map_err(|e| io_err(zip, e))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| InstallError::Archive(e.to_string()))?;
@@ -143,7 +148,7 @@ pub fn unpack(zip: &Path, dest: &Path, limits: Limits) -> Result<(), InstallErro
             fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
         }
         let perm = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        let mut out = eitri::create_exclusive(&target, perm)
+        let mut out = eitri::create_exclusive(b, &target, perm)
             .map_err(std::io::Error::from)
             .map_err(|e| io_err(&target, e))?;
         let allowed = limits.entry.min(limits.unpacked - total);
@@ -162,6 +167,7 @@ pub fn unpack(zip: &Path, dest: &Path, limits: Limits) -> Result<(), InstallErro
 /// The tar.gz TGZ into DEST, by the zip unpacker's rules: only regular files and folders, no entry absolute or
 /// climbing, no name twice, files created new, sizes counted as written.
 pub fn unpack_tgz(
+    b: &saman::Blocking,
     tgz: &Path,
     dest: &Path,
     limits: Limits,
@@ -287,7 +293,7 @@ pub fn unpack_tgz(
         }
         let mode = entry.header().mode().unwrap_or(0o644);
         let mut out =
-            eitri::create_exclusive(&target, if mode & 0o111 != 0 { 0o755 } else { 0o644 })
+            eitri::create_exclusive(b, &target, if mode & 0o111 != 0 { 0o755 } else { 0o644 })
                 .map_err(std::io::Error::from)
                 .map_err(|e| InstallError::Io(format!("{}: {e}", target.display())))?;
         let allowed = limits.entry.min(limits.unpacked - total);

@@ -1767,6 +1767,7 @@ dependencies = [
  "stund",
  "tempfile",
  "tracing",
+ "trybuild",
  "villa",
 ]
 
@@ -3747,6 +3748,7 @@ dependencies = [
  "eitri",
  "insta",
  "proptest",
+ "saman",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -4661,6 +4663,7 @@ name = "mal-gen"
 version = "0.1.0"
 dependencies = [
  "eitri",
+ "saman",
  "syn 2.0.119",
  "tempfile",
  "villa",
@@ -6387,6 +6390,7 @@ dependencies = [
  "proptest",
  "rodd",
  "rustix",
+ "saman",
  "schemars 1.2.3",
  "secrecy",
  "serde",
@@ -7368,6 +7372,7 @@ version = "0.1.0"
 dependencies = [
  "eitri",
  "kvardi",
+ "saman",
 ]
 
 [[package]]
@@ -7530,6 +7535,7 @@ dependencies = [
  "glitnir",
  "harfrust",
  "kvardi",
+ "saman",
  "skrifa",
  "stund",
  "toml 0.9.12+spec-1.1.0",
@@ -7589,6 +7595,7 @@ version = "0.1.0"
 dependencies = [
  "eitri",
  "rustix",
+ "saman",
  "tempfile",
  "villa",
 ]
@@ -8632,6 +8639,7 @@ dependencies = [
  "kvardi",
  "proptest",
  "rodd",
+ "saman",
  "serde",
  "serde_json",
  "skuld",
@@ -8695,6 +8703,7 @@ dependencies = [
  "eitri",
  "forseti",
  "saga",
+ "saman",
  "serde",
  "serde_json",
  "skuld",

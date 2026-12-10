@@ -69,6 +69,7 @@ pub fn inner_spec(
 /// The run for `inner`: `helper inner_args… --spec-fd 3 -- command…`, the spec in a sealed memfd at 3 and a fresh
 /// status pipe's write end at 4.
 pub fn prepare(
+    b: &saman::Blocking,
     inner: &InnerSpec,
     helper: &Path,
     inner_args: &[OsString],
@@ -80,7 +81,7 @@ pub fn prepare(
             "the reduced tier needs a command",
         ));
     }
-    let spec = inner::spec_memfd(inner)?;
+    let spec = inner::spec_memfd(b, inner)?;
     let (status, write_end) = inner::status_pipe()?;
     let mut args: Vec<OsString> = inner_args.to_vec();
     args.extend(["--spec-fd", "3", "--"].map(OsString::from));
@@ -195,39 +196,43 @@ mod tests {
 
     #[test]
     fn prepare_puts_spec_at_3_and_status_at_4() {
-        let v = ValidSpec::assume_valid(spec(Net::Shared), Target::LinuxReduced);
-        let i = inner_spec(&v, Path::new(HELPER), &[]).unwrap();
-        let run = prepare(
-            &i,
-            Path::new(HELPER),
-            &[OsString::from("sandbox-inner")],
-            &["/bin/sh".into(), "-c".into(), "echo hi".into()],
-        )
+        saman::entry(|b2| {
+            let v = ValidSpec::assume_valid(spec(Net::Shared), Target::LinuxReduced);
+            let i = inner_spec(&v, Path::new(HELPER), &[]).unwrap();
+            let run = prepare(
+                b2,
+                &i,
+                Path::new(HELPER),
+                &[OsString::from("sandbox-inner")],
+                &["/bin/sh".into(), "-c".into(), "echo hi".into()],
+            )
+            .unwrap();
+            assert_eq!(run.program, PathBuf::from(HELPER));
+            assert_eq!(
+                run.args,
+                [
+                    "sandbox-inner",
+                    "--spec-fd",
+                    "3",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "echo hi"
+                ]
+                .map(OsString::from)
+            );
+            let targets: Vec<i32> = run.fds.iter().map(|(_, t)| *t).collect();
+            assert_eq!(targets, [3, 4]);
+            // fd 3 holds this spec; fd 4 is the write end of `status`.
+            let mut s = String::new();
+            let mut f = std::fs::File::from(run.fds[0].0.try_clone().unwrap());
+            std::io::Read::read_to_string(&mut f, &mut s).unwrap();
+            assert_eq!(serde_json::from_str::<InnerSpec>(&s).unwrap(), i);
+            rustix::io::write(&run.fds[1].0, b"x").unwrap();
+            let mut b = [0u8; 1];
+            assert_eq!(rustix::io::read(&run.status, &mut b).unwrap(), 1);
+            assert!(prepare(b2, &i, Path::new(HELPER), &[], &[]).is_err());
+        })
         .unwrap();
-        assert_eq!(run.program, PathBuf::from(HELPER));
-        assert_eq!(
-            run.args,
-            [
-                "sandbox-inner",
-                "--spec-fd",
-                "3",
-                "--",
-                "/bin/sh",
-                "-c",
-                "echo hi"
-            ]
-            .map(OsString::from)
-        );
-        let targets: Vec<i32> = run.fds.iter().map(|(_, t)| *t).collect();
-        assert_eq!(targets, [3, 4]);
-        // fd 3 holds this spec; fd 4 is the write end of `status`.
-        let mut s = String::new();
-        let mut f = std::fs::File::from(run.fds[0].0.try_clone().unwrap());
-        std::io::Read::read_to_string(&mut f, &mut s).unwrap();
-        assert_eq!(serde_json::from_str::<InnerSpec>(&s).unwrap(), i);
-        rustix::io::write(&run.fds[1].0, b"x").unwrap();
-        let mut b = [0u8; 1];
-        assert_eq!(rustix::io::read(&run.status, &mut b).unwrap(), 1);
-        assert!(prepare(&i, Path::new(HELPER), &[], &[]).is_err());
     }
 }

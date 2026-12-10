@@ -16,11 +16,11 @@ use skra::StreamId;
 
 const PANE: PaneId = PaneId(3);
 
-fn open(sb: &raun::Sandbox, name: &str, stream: Option<StreamId>) -> Document {
+fn open(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, stream: Option<StreamId>) -> Document {
     let p = sb.home().join(name);
-    let mut f = eitri::create_exclusive(&p, 0o600).expect("a file in the sandbox");
+    let mut f = eitri::create_exclusive(b, &p, 0o600).expect("a file in the sandbox");
     f.write_all(b"fn main() {}\n").expect("write");
-    let mut d = Document::open_file(&p, false).expect("open");
+    let mut d = Document::open_file(b, &p, false).expect("open");
     d.stream = stream;
     d
 }
@@ -43,10 +43,10 @@ fn a_stream_setting_reaches_every_document_of_the_stream() {
     saman::entry(|b2| {
         let sb = raun::Sandbox::new();
         let s = settings();
-        let a = open(&sb, "a.rs", Some(StreamId(5)));
-        let b = open(&sb, "b.rs", Some(StreamId(5)));
-        let other = open(&sb, "c.rs", Some(StreamId(6)));
-        let none = open(&sb, "d.rs", None);
+        let a = open(b2, &sb, "a.rs", Some(StreamId(5)));
+        let b = open(b2, &sb, "b.rs", Some(StreamId(5)));
+        let other = open(b2, &sb, "c.rs", Some(StreamId(6)));
+        let none = open(b2, &sb, "d.rs", None);
         load_stream_level(
             b2,
             &s,
@@ -68,7 +68,7 @@ fn provenance_names_the_stream_level() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let s = settings();
-        let a = open(&sb, "a.rs", Some(StreamId(5)));
+        let a = open(b, &sb, "a.rs", Some(StreamId(5)));
         load_stream_level(
             b,
             &s,
@@ -91,7 +91,7 @@ fn an_older_stream_settings_version_is_ignored() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let s = settings();
-        let a = open(&sb, "a.rs", Some(StreamId(5)));
+        let a = open(b, &sb, "a.rs", Some(StreamId(5)));
         let load = |v: i64, version: u64| {
             load_stream_level(
                 b,
@@ -120,7 +120,7 @@ fn a_newer_stream_version_drops_the_keys_it_no_longer_lists() {
         let s = settings();
         s.define("editor.theme", Kind::Str, json!("light"))
             .expect("define");
-        let a = open(&sb, "a.rs", Some(StreamId(5)));
+        let a = open(b, &sb, "a.rs", Some(StreamId(5)));
         let theme = |s: &Settings| -> String {
             s.snapshot()
                 .get_in("editor.theme", &scope_of(&a, PANE, None))
@@ -167,41 +167,44 @@ fn a_newer_stream_version_drops_the_keys_it_no_longer_lists() {
 
 #[test]
 fn language_rust_and_excerpts_view_matches_a_binding() {
-    let sb = raun::Sandbox::new();
-    let mut d = open(&sb, "a.rs", None);
-    let f = Features::new();
-    assert_eq!(d.language.0, "rust");
-    let mut keys = lykill::Keymap::new();
-    keys.bind(
-        "ctrl+k",
-        "x.check",
-        "language == rust && view == excerpts && !readonly",
-    )
-    .expect("bind");
-    let chord = lykill::parse_chord("ctrl+k").expect("chord");
-    let cx = |d: &Document, v| context_of(d, v, PANE, &f);
-    assert_eq!(
-        keys.resolve(&chord, &cx(&d, ViewKind::Excerpts)),
-        lykill::Resolution::Command("x.check".into())
-    );
-    assert_eq!(
-        keys.resolve(&chord, &cx(&d, ViewKind::Document)),
-        lykill::Resolution::None,
-        "not in a document view"
-    );
-    d.read_only = true;
-    assert_eq!(
-        keys.resolve(&chord, &cx(&d, ViewKind::Excerpts)),
-        lykill::Resolution::None,
-        "not when read-only"
-    );
-    d.read_only = false;
-    d.language.0 = "markdown".into();
-    assert_eq!(
-        keys.resolve(&chord, &cx(&d, ViewKind::Excerpts)),
-        lykill::Resolution::None,
-        "not in another language"
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d = open(b, &sb, "a.rs", None);
+        let f = Features::new();
+        assert_eq!(d.language.0, "rust");
+        let mut keys = lykill::Keymap::new();
+        keys.bind(
+            "ctrl+k",
+            "x.check",
+            "language == rust && view == excerpts && !readonly",
+        )
+        .expect("bind");
+        let chord = lykill::parse_chord("ctrl+k").expect("chord");
+        let cx = |d: &Document, v| context_of(d, v, PANE, &f);
+        assert_eq!(
+            keys.resolve(&chord, &cx(&d, ViewKind::Excerpts)),
+            lykill::Resolution::Command("x.check".into())
+        );
+        assert_eq!(
+            keys.resolve(&chord, &cx(&d, ViewKind::Document)),
+            lykill::Resolution::None,
+            "not in a document view"
+        );
+        d.read_only = true;
+        assert_eq!(
+            keys.resolve(&chord, &cx(&d, ViewKind::Excerpts)),
+            lykill::Resolution::None,
+            "not when read-only"
+        );
+        d.read_only = false;
+        d.language.0 = "markdown".into();
+        assert_eq!(
+            keys.resolve(&chord, &cx(&d, ViewKind::Excerpts)),
+            lykill::Resolution::None,
+            "not in another language"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -209,7 +212,7 @@ fn a_feature_turned_off_cleans_up_through_its_owner() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let s = Settings::new();
-        let d = open(&sb, "a.rs", None);
+        let d = open(b, &sb, "a.rs", None);
         let told: Rc<RefCell<Vec<bool>>> = Rc::default();
         let mut f = Features::new();
         let log = told.clone();

@@ -118,7 +118,7 @@ impl Recent {
         rows.retain(|r| *r != root);
         rows.insert(0, root);
         rows.truncate(MAX_RECENT);
-        write(file, &rows)
+        write(b, file, &rows)
     }
 }
 
@@ -294,7 +294,7 @@ fn parse(text: &str, file: &Path) -> villa::Result<Vec<PathBuf>> {
 }
 
 /// ROWS as the file at FILE, and as its last-good copy.
-fn write(file: &Path, rows: &[PathBuf]) -> villa::Result<()> {
+fn write(b: &saman::Blocking, file: &Path, rows: &[PathBuf]) -> villa::Result<()> {
     let mut doc = toml_edit::DocumentMut::new();
     doc["schema"] = toml_edit::value(SCHEMA);
     let mut tables = toml_edit::ArrayOfTables::new();
@@ -312,7 +312,7 @@ fn write(file: &Path, rows: &[PathBuf]) -> villa::Result<()> {
     }
     // the copy first: if the list's own write is cut short, the copy is whole
     for to in [good(file), file.to_path_buf()] {
-        eitri::replace_file(&to, text.as_bytes()).map_err(|e| {
+        eitri::replace_file(b, &to, text.as_bytes()).map_err(|e| {
             villa::Error::io(format!(
                 "The recent projects {} could not be written.",
                 to.display()

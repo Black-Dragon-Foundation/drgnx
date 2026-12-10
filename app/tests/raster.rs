@@ -105,52 +105,55 @@ fn gated() -> (Raster, Probe) {
 
 #[test]
 fn the_ui_thread_never_waits_on_the_raster() {
-    let (raster, mut probe) = gated();
-    // The raster holds frame 0 and its gate stays shut, so a UI step that waited on the raster would never return.
-    // The watchdog opens the gate only to end such a wait, after a bound; it marks that it did, and a pass needs
-    // that mark absent. A state, not a clock reading: load does not change it.
-    let opened = Arc::new(AtomicBool::new(false));
-    let (done, mut watch) = UnixStream::pair().unwrap();
-    watch
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let watchdog = {
-        let (opened, mut gate) = (Arc::clone(&opened), probe.gate.try_clone().unwrap());
-        saman::spawn_thread("raster-watchdog", move |_b| {
-            // a closed `done` reads end of file: the normal end, the loop returned
-            if watch.read(&mut [0u8; 1]).is_err() {
-                opened.store(true, Ordering::SeqCst);
-                gate.write_all(&[1]).unwrap_or_default();
-            }
-        })
-        .unwrap()
-    };
-    let mut app = App::new().unwrap();
-    app.add_window(W, (64, 48), 120);
-    for n in 0..600u32 {
-        app.step(configure(n + 1)).unwrap();
-        let f = app.commit().expect("a changed, shown window commits");
-        raster.submit(f, (64, 48));
-        app.step(Record::new(
-            ShellEvent::FrameDone(FrameDoneEv::default()),
-            W,
+    saman::entry(|b2| {
+        let (raster, mut probe) = gated();
+        // The raster holds frame 0 and its gate stays shut, so a UI step that waited on the raster would never return.
+        // The watchdog opens the gate only to end such a wait, after a bound; it marks that it did, and a pass needs
+        // that mark absent. A state, not a clock reading: load does not change it.
+        let opened = Arc::new(AtomicBool::new(false));
+        let (done, mut watch) = UnixStream::pair().unwrap();
+        watch
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let watchdog = {
+            let (opened, mut gate) = (Arc::clone(&opened), probe.gate.try_clone().unwrap());
+            saman::spawn_thread("raster-watchdog", move |_b| {
+                // a closed `done` reads end of file: the normal end, the loop returned
+                if watch.read(&mut [0u8; 1]).is_err() {
+                    opened.store(true, Ordering::SeqCst);
+                    gate.write_all(&[1]).unwrap_or_default();
+                }
+            })
+            .unwrap()
+        };
+        let mut app = App::new(b2).unwrap();
+        app.add_window(W, (64, 48), 120);
+        for n in 0..600u32 {
+            app.step(configure(n + 1)).unwrap();
+            let f = app.commit().expect("a changed, shown window commits");
+            raster.submit(f, (64, 48));
+            app.step(Record::new(
+                ShellEvent::FrameDone(FrameDoneEv::default()),
+                W,
+                0,
+            ))
+            .unwrap();
+        }
+        drop(done);
+        watchdog.join().unwrap();
+        assert!(
+            !opened.load(Ordering::SeqCst),
+            "a UI step waited on the raster"
+        );
+        // the raster took the first frame and never finished it, and took no other
+        assert_eq!(probe.next().0, 0);
+        assert_eq!(
+            saman::lock(&probe.took).len(),
             0,
-        ))
-        .unwrap();
-    }
-    drop(done);
-    watchdog.join().unwrap();
-    assert!(
-        !opened.load(Ordering::SeqCst),
-        "a UI step waited on the raster"
-    );
-    // the raster took the first frame and never finished it, and took no other
-    assert_eq!(probe.next().0, 0);
-    assert_eq!(
-        saman::lock(&probe.took).len(),
-        0,
-        "the raster took a second frame"
-    );
+            "the raster took a second frame"
+        );
+    })
+    .unwrap();
 }
 
 /// A frame of window W that draws PRIMS over the whole of a 64 x 32 window.

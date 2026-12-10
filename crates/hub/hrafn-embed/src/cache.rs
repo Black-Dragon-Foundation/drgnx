@@ -118,7 +118,12 @@ pub fn verify(spec: &ModelSpec, dir: &Path) -> Result<(), CacheError> {
 
 /// Copies a model from `from` (same layout, for an air-gapped machine) into `dir`. Each file lands under its real name only
 /// after its sum passes, so a bad source leaves nothing that could load.
-pub fn import(spec: &ModelSpec, from: &Path, dir: &Path) -> Result<(), CacheError> {
+pub fn import(
+    b: &saman::Blocking,
+    spec: &ModelSpec,
+    from: &Path,
+    dir: &Path,
+) -> Result<(), CacheError> {
     let io_err = |e: io::Error| CacheError::Io(e.to_string());
     for file in spec.files {
         let source = from.join(file.name);
@@ -135,7 +140,7 @@ pub fn import(spec: &ModelSpec, from: &Path, dir: &Path) -> Result<(), CacheErro
             fs::remove_file(&part).map_err(io_err)?;
             return Err(CacheError::Corrupt(file.name.to_string()));
         }
-        eitri::rename_file(&part, &dest).map_err(|e| CacheError::Io(e.to_string()))?;
+        eitri::rename_file(b, &part, &dest).map_err(|e| CacheError::Io(e.to_string()))?;
     }
     Ok(())
 }

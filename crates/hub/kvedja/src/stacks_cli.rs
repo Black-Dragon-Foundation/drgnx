@@ -38,7 +38,7 @@ fn dumps_in(dir: &Path) -> BTreeSet<PathBuf> {
 
 /// Signal SIGNAL to the process PID, which must still have started at START (the lock's word is never enough to signal
 /// what it names): through a pidfd on Linux, so the signal reaches that process or none.
-fn send(pid: u32, start: u64) -> villa::Result<()> {
+fn send(b: &saman::Blocking, pid: u32, start: u64) -> villa::Result<()> {
     let p = libc::pid_t::try_from(pid)
         .map_err(|_| villa::Error::invalid(format!("pid {pid} is not a process id")))?;
     #[cfg(target_os = "linux")]
@@ -54,7 +54,7 @@ fn send(pid: u32, start: u64) -> villa::Result<()> {
         }
         // SAFETY: the descriptor was just made here and is owned by no one else.
         let fd = unsafe { OwnedFd::from_raw_fd(i32::try_from(fd).unwrap_or(-1)) };
-        check_start(p, pid, start)?;
+        check_start(b, p, pid, start)?;
         // SAFETY: pidfd_send_signal(2) with a live pidfd, a signal number, no siginfo and no flags.
         let sent = unsafe {
             libc::syscall(
@@ -87,8 +87,8 @@ fn send(pid: u32, start: u64) -> villa::Result<()> {
     }
 }
 
-fn check_start(p: libc::pid_t, pid: u32, start: u64) -> villa::Result<()> {
-    match draugr::start_time(p) {
+fn check_start(b: &saman::Blocking, p: libc::pid_t, pid: u32, start: u64) -> villa::Result<()> {
+    match draugr::start_time(b, p) {
         Ok(now) if now == start => Ok(()),
         Ok(now) => Err(villa::Error::invalid(format!(
             "the lock names pid {pid} started at {start}, but that pid started at {now} (another process): not signalling it"
@@ -100,10 +100,10 @@ fn check_start(p: libc::pid_t, pid: u32, start: u64) -> villa::Result<()> {
 }
 
 /// The command: the exit code (0 a dump was written, 1 none).
-pub fn run(env: &Env) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
     let socket = paths::socket_path(env);
     // the control socket first: it answers while the hub's runtime is blocked, and names the file the dump will be
-    if let Some(a) = crate::control::client::try_ask(&socket, "stacks", Duration::from_secs(2))
+    if let Some(a) = crate::control::client::try_ask(b, &socket, "stacks", Duration::from_secs(2))
         && let Some(file) = a["path"].as_str()
     {
         let file = PathBuf::from(file);
@@ -124,7 +124,7 @@ pub fn run(env: &Env) -> i32 {
     }
     let lock_path = paths::lock_path(&socket);
     let log_dir = paths::state_dir(env).join("hub").join("log");
-    let (pid, start) = match lock::holder(&lock_path, &lock::System) {
+    let (pid, start) = match lock::holder(b, &lock_path, &lock::System) {
         Err(e) => {
             annall::err_line(&format!(
                 "ratatoskr debug stacks: cannot look at {}: {e}",
@@ -153,7 +153,7 @@ pub fn run(env: &Env) -> i32 {
         }
     };
     let before = dumps_in(&log_dir);
-    if let Err(e) = send(pid, start) {
+    if let Err(e) = send(b, pid, start) {
         annall::err_line(&format!("ratatoskr debug stacks: {e}"));
         return 1;
     }
@@ -203,9 +203,12 @@ mod tests {
     // [D] a lock that names another process than the one with that pid now signals nothing
     #[test]
     fn a_pid_that_started_at_another_time_is_not_signalled() {
-        let me = std::process::id();
-        let real = draugr::start_time(i32::try_from(me).unwrap()).unwrap();
-        let e = send(me, real + 1).unwrap_err();
-        assert!(e.message().contains("not signalling"), "{}", e.message());
+        saman::entry(|b| {
+            let me = std::process::id();
+            let real = draugr::start_time(b, i32::try_from(me).unwrap()).unwrap();
+            let e = send(b, me, real + 1).unwrap_err();
+            assert!(e.message().contains("not signalling"), "{}", e.message());
+        })
+        .unwrap();
     }
 }

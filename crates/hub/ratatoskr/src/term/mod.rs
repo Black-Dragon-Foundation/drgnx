@@ -158,7 +158,12 @@ impl Terms {
     /// hub before this one left. Runs inside a tokio runtime; a second call changes nothing.
     pub async fn open(&self, dir: PathBuf, sink: Arc<dyn Sink>, hub: u64) {
         // 0700 (a wider one from before is narrowed); another user's is refused: nothing in it is adopted
-        let private = runstav::paths::private_dir(&dir);
+        let made = dir.clone();
+        let private =
+            match crate::clock::blocking(move |b| runstav::paths::private_dir(b, &made)).await {
+                Ok(done) => done.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
         if self.inner.dir.set(dir).is_err() {
             return;
         }
@@ -207,7 +212,9 @@ impl Terms {
             .ok_or_else(|| villa::Error::invalid("terminals: the store is not open yet"))?
             .to_path_buf();
         // 0700, made so, or refused when another user's: the workers' sockets and records are in it
-        runstav::paths::private_dir(&dir)
+        let made = dir.clone();
+        crate::clock::blocking(move |b| runstav::paths::private_dir(b, &made))
+            .await?
             .map_err(|e| villa::Error::invalid(format!("terminals: {e}")))?;
         let id = new_id();
         let socket = dir.join(format!("{id}.sock"));
@@ -239,7 +246,8 @@ impl Terms {
         ];
         worker.extend(command.iter().cloned());
         let (program, args) = scope::command(&id, &worker, systemd, &s.limits);
-        let log = eitri::create_exclusive(&dir.join(format!("{id}.log")), 0o666)
+        let log = eitri::create_exclusive_async(&dir.join(format!("{id}.log")), 0o666)
+            .await
             .map_err(std::io::Error::from)
             .map_err(|e| villa::Error::io(e.to_string()))?;
         let mut cmd = crate::proc::Command::new(&program);
@@ -258,20 +266,26 @@ impl Terms {
                 }
             }
         }
-        let mut child = cmd
-            .spawn(
+        let mut child = crate::clock::blocking(move |b| {
+            cmd.spawn(
+                b,
                 crate::proc::Io::Null,
                 crate::proc::Io::Null,
                 crate::proc::Io::file(log),
             )
-            .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
+        })
+        .await?
+        .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
         let pid = child.id() as i32;
         // reaped by a thread of its own while this hub lives; after a restart, by init
         saman::spawn_thread("ratatoskr:mod", move |_b| {
             annall::done(child.wait(), "mod");
         })
         .unwrap();
-        let start_time = draugr::start_time(pid).unwrap_or(0);
+        let start_time = saman::blocking::FS
+            .run("start-time", move |b| draugr::start_time(b, pid))
+            .await?
+            .unwrap_or(0);
         let mut rec = Record {
             id: id.clone(),
             unit: systemd.then(|| scope::unit_name(&id)),
@@ -288,7 +302,10 @@ impl Terms {
             place: s.place.clone(),
             remote: s.remote.clone(),
         };
-        rec.write(&dir)?;
+        let (written, to) = (rec.clone(), dir.clone());
+        saman::blocking::FS
+            .run("write", move |b2| written.write(b2, &to))
+            .await??;
         // the worker binds its socket once it runs
         let (r, w, hello) =
             match adopt::connect_started(&socket, Duration::from_secs(5), Duration::from_secs(5))
@@ -303,7 +320,13 @@ impl Terms {
                 }
             };
         rec.shell_pid = Some(hello.shell_pid);
-        annall::done(rec.write(&dir), "mod");
+        let (written, to) = (rec.clone(), dir.clone());
+        annall::done(
+            saman::blocking::FS
+                .run("write", move |b2| written.write(b2, &to))
+                .await?,
+            "mod",
+        );
         if let Some(sess) = &session {
             lock(&self.inner.state).sessions.insert(conn, sess.clone());
         }
@@ -524,7 +547,7 @@ impl Terms {
         let at = dir.clone();
         let live = crate::clock::blocking(move |b| {
             let mut live = Vec::new();
-            for rec in registry::read_all(&at) {
+            for rec in registry::read_all(b, &at) {
                 if adopt::alive(b, &rec) {
                     live.push(rec);
                     continue;
@@ -573,7 +596,7 @@ impl Terms {
 
     /// Connection CONN, subscribed, carries editor session SESSION: its terminals draw there again (a reset each), the
     /// ones detached after its grace too.
-    pub fn hello(&self, conn: u64, session: &str) {
+    pub fn hello(&self, b: &saman::Blocking, conn: u64, session: &str) {
         let (ids, back): (Vec<String>, Vec<Record>) = {
             let mut st = lock(&self.inner.state);
             st.life.hello(session);
@@ -595,7 +618,7 @@ impl Terms {
         };
         if let Some(dir) = self.dir() {
             for rec in back {
-                annall::done(rec.write(dir), "mod");
+                annall::done(rec.write(b, dir), "mod");
             }
         }
         for id in ids {
@@ -603,17 +626,24 @@ impl Terms {
         }
     }
 
-    /// Take terminal ID into connection CONN's session at COLS × ROWS cells of CELL_PX (`term/attach`): only one
-    /// that is orphaned, detached or already this session's; it draws here from a reset and its program redraws.
+    /// Take terminal `ask.id` into connection CONN's session at `ask.cols` × `ask.rows` cells of `ask.cell_px`
+    /// (`term/attach`): only one that is orphaned, detached or already this session's; it draws here from a reset and
+    /// its program redraws.
     pub fn attach_to(
         &self,
+        b: &saman::Blocking,
         conn: u64,
-        id: &str,
-        cols: u16,
-        rows: u16,
-        cell_px: (u32, u32),
-        rows_in_sja: bool,
+        ask: &runstav::methods::term::TermAttach,
     ) -> villa::Result<Record> {
+        let runstav::methods::term::TermAttach {
+            id,
+            cols,
+            rows,
+            cell_px,
+            rows_in_sja,
+        } = ask;
+        let (id, cols, rows, cell_px, rows_in_sja) =
+            (id.as_str(), *cols, *rows, *cell_px, *rows_in_sja);
         let rec = {
             let mut st = lock(&self.inner.state);
             let session =
@@ -647,7 +677,7 @@ impl Terms {
             t.rec.clone()
         };
         if let Some(dir) = self.dir() {
-            annall::done(rec.write(dir), "mod");
+            annall::done(rec.write(b, dir), "mod");
         }
         self.send(
             id,
@@ -701,7 +731,7 @@ impl Terms {
     }
 
     /// Detach the terminals of the sessions gone at NOW_MS: they run on (until their worker's `detached-keep`).
-    pub fn tick(&self, now_ms: u64) {
+    pub fn tick(&self, b: &saman::Blocking, now_ms: u64) {
         let gone = lock(&self.inner.state).life.due(now_ms);
         for s in gone {
             let ids: Vec<String> = {
@@ -719,13 +749,13 @@ impl Terms {
                     .collect()
             };
             tracing::info!(session = %s, terminals = ids.len(), "editor session gone: its terminals detach");
-            self.detached(ids, &s);
+            self.detached(b, ids, &s);
         }
     }
 
     /// Terminals IDS were just detached from session FROM: their records say so, their workers know, and every other
     /// live session hears `term/detached`.
-    fn detached(&self, mut ids: Vec<String>, from: &str) {
+    fn detached(&self, b: &saman::Blocking, mut ids: Vec<String>, from: &str) {
         if ids.is_empty() {
             return;
         }
@@ -747,7 +777,7 @@ impl Terms {
         };
         if let Some(dir) = self.dir() {
             for rec in &recs {
-                annall::done(rec.write(dir), "mod");
+                annall::done(rec.write(b, dir), "mod");
             }
         }
         for id in &ids {
@@ -760,7 +790,7 @@ impl Terms {
 
     /// Editor session SESSION quits (`term/session-end`): its terminals in KEEP detach and run on, the others end now;
     /// how many end.
-    pub fn end_session(&self, session: &str, keep: &[String]) -> u32 {
+    pub fn end_session(&self, b: &saman::Blocking, session: &str, keep: &[String]) -> u32 {
         let (ends, kept): (Vec<String>, Vec<String>) = {
             let mut st = lock(&self.inner.state);
             let at = epoch_ms();
@@ -781,7 +811,7 @@ impl Terms {
             }
             (ends, kept)
         };
-        self.detached(kept, session);
+        self.detached(b, kept, session);
         let mut n = 0;
         for id in ends {
             n += u32::from(self.send(&id, &In::Close { signal: None }));
@@ -794,7 +824,13 @@ impl Terms {
         loop {
             tick.tick().await;
             let Some(inner) = weak.upgrade() else { return };
-            Terms { inner }.tick(mono_ms());
+            let (terms, now) = (Terms { inner }, mono_ms());
+            annall::done(
+                saman::blocking::FS
+                    .run("terms-tick", move |b| terms.tick(b, now))
+                    .await,
+                "terms-tick",
+            );
         }
     }
 

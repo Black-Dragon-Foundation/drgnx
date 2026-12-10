@@ -608,13 +608,13 @@ impl Session {
 /// let one read it empty, which the history recorded as an outside change that emptied the file, and the version that
 /// refilled it then took the lines from the agent's write and the reason that went with them.
 pub(super) async fn write_whole(real: PathBuf, content: String) -> std::io::Result<()> {
-    let joined = crate::clock::blocking(move |_b| {
+    let joined = crate::clock::blocking(move |b| {
         let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
             return Err(std::io::Error::other("the path names no file"));
         };
         let dir = std::fs::File::open(parent)?;
         let name = Path::new(name);
-        let mode = eitri::open_beneath(std::os::fd::AsFd::as_fd(&dir), name, eitri::Kind::File)
+        let mode = eitri::open_beneath(b, std::os::fd::AsFd::as_fd(&dir), name, eitri::Kind::File)
             .ok()
             .and_then(|o| rustix::fs::fstat(&o.fd).ok())
             .map_or(0o644, |st| {
@@ -623,6 +623,7 @@ pub(super) async fn write_whole(real: PathBuf, content: String) -> std::io::Resu
                 mode & 0o777
             });
         eitri::write_regular(
+            b,
             std::os::fd::AsFd::as_fd(&dir),
             name,
             content.as_bytes(),

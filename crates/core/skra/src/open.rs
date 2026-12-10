@@ -16,11 +16,16 @@ pub struct Opened {
 /// Opens `doc` from `seg`: from its latest checkpoint in `idx` (else from the start), replaying the document's events
 /// after it. `Conflict` when a `File` checkpoint's file changed since it was saved (the ingest step takes it from
 /// there).
-pub fn open_document(seg: &Segment, idx: &dyn IndexSource, doc: DocId) -> villa::Result<Opened> {
+pub fn open_document(
+    b: &saman::Blocking,
+    seg: &Segment,
+    idx: &dyn IndexSource,
+    doc: DocId,
+) -> villa::Result<Opened> {
     let (from, mut buffer, mut version) = match idx.checkpoint_before(doc) {
         None => (0, vefr::Buffer::from_bytes(b""), Version::default()),
         Some((from, Checkpoint::Text { snapshot_off })) => {
-            let snap = match seg.records_from(snapshot_off).next() {
+            let snap = match seg.records_from(b, snapshot_off).next() {
                 Some(Ok((_, Record::Snapshot(s)))) => s,
                 Some(Err(e)) => return Err(e),
                 _ => {
@@ -50,11 +55,15 @@ pub fn open_document(seg: &Segment, idx: &dyn IndexSource, doc: DocId) -> villa:
                     "the file changed since the document was saved",
                 ));
             }
-            (from, vefr::Buffer::open_mapped(&path)?, Version::default())
+            (
+                from,
+                vefr::Buffer::open_mapped(b, &path)?,
+                Version::default(),
+            )
         }
     };
     let mut replayed = 0u32;
-    for item in seg.records_from(from) {
+    for item in seg.records_from(b, from) {
         let (_, rec) = item?;
         let Record::Event(ev) = rec else { continue };
         let edit = match &ev.op {

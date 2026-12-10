@@ -167,7 +167,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         saman::spawn_thread("fifo-reader", move |_| {
             let read = read_regular(fd.as_fd(), Path::new("p"), 16).map(drop);
-            let pin = crate::open_beneath(fd.as_fd(), Path::new("p"), crate::Kind::File).map(drop);
+            let pin =
+                crate::open::open_beneath(fd.as_fd(), Path::new("p"), crate::Kind::File).map(drop);
             let pin_abs = crate::open::open_path(&fifo, crate::Kind::File).map(drop);
             tx.send((read, pin, pin_abs)).unwrap();
         })
@@ -312,8 +313,8 @@ mod under_tests {
         let (root, out) = (d.path().join("sys"), d.path().join("out"));
         std::fs::create_dir_all(root.join("devices")).unwrap();
         std::fs::create_dir_all(&out).unwrap();
-        crate::replace_file(&root.join("devices/vendor"), b"0x10de\n").unwrap();
-        crate::replace_file(&out.join("secret"), b"no\n").unwrap();
+        crate::write::replace_file(&root.join("devices/vendor"), b"0x10de\n").unwrap();
+        crate::write::replace_file(&out.join("secret"), b"no\n").unwrap();
         symlink(root.join("devices"), root.join("class")).unwrap();
         symlink(out.join("secret"), root.join("devices/leak")).unwrap();
         assert_eq!(

@@ -93,13 +93,19 @@ fn image(b: &saman::Blocking, runner: &str) -> String {
 }
 
 /// `serve` in ROOT on RUNNER over one `ssh`: its stdin and stdout are the control channel.
-fn serve(runner: &str, root: &str, prefix: &str, hub: &str) -> (Channels, ratatoskr::proc::Piped) {
+fn serve(
+    b: &saman::Blocking,
+    runner: &str,
+    root: &str,
+    prefix: &str,
+    hub: &str,
+) -> (Channels, ratatoskr::proc::Piped) {
     let mut child = ratatoskr::proc::Command::new("ssh")
             .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
             .arg(format!(
                 "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
             ))
-            .spawn_piped()
+            .spawn_piped(b)
             .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
@@ -222,6 +228,7 @@ async fn drive<T>(
 
 /// A queue on DIR whose one local slot a job holds, and runner r1 of TRUST (serve in ROOT).
 fn queue_r1(
+    b: &saman::Blocking,
     dir: &Path,
     root: &str,
     prefix: &str,
@@ -233,31 +240,54 @@ fn queue_r1(
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    queue_r1_with(dir, root, prefix, hub, img, trust, false)
+    let r1 = R1 {
+        root,
+        prefix,
+        hub,
+        img,
+        trust,
+        drop_keys: false,
+    };
+    queue_r1_with(b, dir, &r1)
 }
 
-/// [`queue_r1`], with the `key` frames the hub sends held back on the way when DROP_KEYS.
-fn queue_r1_with(
-    dir: &Path,
-    root: &str,
-    prefix: &str,
-    hub: &str,
-    img: &str,
+/// Runner r1 of a queue: where it serves (ROOT, PREFIX, HUB), its IMG and TRUST, and whether the `key` frames the hub
+/// sends are held back on the way (DROP_KEYS).
+struct R1<'a> {
+    root: &'a str,
+    prefix: &'a str,
+    hub: &'a str,
+    img: &'a str,
     trust: RunnerTrust,
     drop_keys: bool,
+}
+
+/// [`queue_r1`], with the `key` frames the hub sends held back on the way when `r1.drop_keys`.
+fn queue_r1_with(
+    b: &saman::Blocking,
+    dir: &Path,
+    r1: &R1<'_>,
 ) -> (
     ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
+    let R1 {
+        root,
+        prefix,
+        hub,
+        img,
+        trust,
+        drop_keys,
+    } = *r1;
     let (q, events) = Queue::for_test(QueueCfg {
         hub_id: hub.into(),
         exec_root: dir.join("exec"),
-        local: LocalRunner::new(Admission::Fixed(1), dir),
+        local: LocalRunner::new(b, Admission::Fixed(1), dir),
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());
-    let (mut channels, child) = serve("r1", root, prefix, hub);
+    let (mut channels, child) = serve(b, "r1", root, prefix, hub);
     if drop_keys {
         channels.control.tx = without_key_frames(channels.control.tx);
     }
@@ -419,7 +449,7 @@ mod keys {
                 let dir = tempfile::tempdir().unwrap();
                 let (va, vb) = (throwaway(), throwaway());
                 let (q, mut events, _child) =
-                    queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                    queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 hold(&q, &[("FLEET_A", &va), ("FLEET_B", &vb)]);
@@ -475,7 +505,7 @@ mod keys {
             let dir = tempfile::tempdir().unwrap();
             let v = throwaway();
             let (q, mut events, _child) =
-                queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_TOKEN", &v)]);
@@ -506,7 +536,7 @@ mod keys {
                 let dir = tempfile::tempdir().unwrap();
                 let v = throwaway();
                 let (q, mut events, _child) =
-                    queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Shared);
+                    queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Shared);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 hold(&q, &[("FLEET_TOKEN", &v)]);
@@ -542,15 +572,15 @@ mod keys {
                 let img = image(b, "r1");
                 let dir = tempfile::tempdir().unwrap();
                 let v = throwaway();
-                let (q, mut events, _child) = queue_r1_with(
-                    dir.path(),
-                    &root,
+                let r1 = R1 {
+                    root: &root,
                     prefix,
                     hub,
-                    &img,
-                    RunnerTrust::Mine,
-                    true,
-                );
+                    img: &img,
+                    trust: RunnerTrust::Mine,
+                    drop_keys: true,
+                };
+                let (q, mut events, _child) = queue_r1_with(b, dir.path(), &r1);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 hold(&q, &[("FLEET_LOST", &v)]);
@@ -588,7 +618,7 @@ mod keys {
             let dir = tempfile::tempdir().unwrap();
             let v = throwaway();
             let (q, mut events, _child) =
-                queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_TOKEN", &v)]);

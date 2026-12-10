@@ -47,9 +47,9 @@ fn part(word: &str) -> String {
 const BROKEN: &str =
     "local ui = require \"drgnx.ui\"\nui.doc(\"notices\", function(ui, toasts) ui.label(\n";
 
-fn write(env: &Env, name: &str, text: &str) {
+fn write(b: &saman::Blocking, env: &Env, name: &str, text: &str) {
     std::fs::create_dir_all(&env.dir).unwrap();
-    eitri::replace_file(&env.dir.join(name), text.as_bytes()).expect("the override's file");
+    eitri::replace_file(b, &env.dir.join(name), text.as_bytes()).expect("the override's file");
 }
 
 /// What a new window's `notices` document shows now.
@@ -83,28 +83,32 @@ fn roles(d: &Documents, e: &mut Engine, b: BlockId, out: &mut Vec<(Role, String)
 /// a new one without taking the focus (an alert would interrupt).
 #[test]
 fn notices_are_a_polite_live_region() {
-    let mut env = env();
-    let mut docs = ChromeDocs::new(&mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
-    let at = Placement {
-        window: 1,
-        rect: LpRect::new(Lp(0.0), Lp(0.0), Lp(400.0), Lp(300.0)),
-    };
-    let args = Args::new().with_list(env.rows.toasts);
-    let d = docs.documents();
-    let i = d
-        .open(&mut env.e, "notices", args, at)
-        .expect("open the notices");
-    let root = d.root(i).expect("the root");
-    let mut found = Vec::new();
-    roles(d, &mut env.e, root, &mut found);
-    assert!(
-        found.contains(&(Role::Status, "Notices".to_string())),
-        "no polite live region named Notices: {found:?}"
-    );
-    assert!(
-        !found.iter().any(|(r, _)| *r == Role::Alert),
-        "a toast interrupts: {found:?}"
-    );
+    saman::entry(|b| {
+        let mut env = env();
+        let mut docs =
+            ChromeDocs::new(b, &mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
+        let at = Placement {
+            window: 1,
+            rect: LpRect::new(Lp(0.0), Lp(0.0), Lp(400.0), Lp(300.0)),
+        };
+        let args = Args::new().with_list(env.rows.toasts);
+        let d = docs.documents();
+        let i = d
+            .open(&mut env.e, "notices", args, at)
+            .expect("open the notices");
+        let root = d.root(i).expect("the root");
+        let mut found = Vec::new();
+        roles(d, &mut env.e, root, &mut found);
+        assert!(
+            found.contains(&(Role::Status, "Notices".to_string())),
+            "no polite live region named Notices: {found:?}"
+        );
+        assert!(
+            !found.iter().any(|(r, _)| *r == Role::Alert),
+            "a toast interrupts: {found:?}"
+        );
+    })
+    .unwrap();
 }
 
 /// Wait until FD (the watch's wake socket, non-blocking) is readable: a blocking read of one byte on a clone, the socket
@@ -124,11 +128,16 @@ fn wait_readable(fd: BorrowedFd<'_>) {
 
 /// Read the watch and reload each time it says something, until DONE holds (one wait is bound to 10 s, and a watch that
 /// never shows the edit fails the test). True when a part loaded on the way.
-fn reload_until(env: &mut Env, docs: &mut ChromeDocs, done: impl Fn(&ChromeDocs) -> bool) -> bool {
+fn reload_until(
+    b: &saman::Blocking,
+    env: &mut Env,
+    docs: &mut ChromeDocs,
+    done: impl Fn(&ChromeDocs) -> bool,
+) -> bool {
     let mut loaded = false;
     for _ in 0..8 {
         wait_readable(docs.watch_fd().expect("the watch"));
-        loaded |= docs.reload(&mut env.e);
+        loaded |= docs.reload(b, &mut env.e);
         if done(docs) {
             return loaded;
         }
@@ -137,8 +146,8 @@ fn reload_until(env: &mut Env, docs: &mut ChromeDocs, done: impl Fn(&ChromeDocs)
 }
 
 /// The text of the shipped `notices` document with no toast.
-fn shipped(env: &mut Env) -> String {
-    let mut docs = ChromeDocs::new(&mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
+fn shipped(b: &saman::Blocking, env: &mut Env) -> String {
+    let mut docs = ChromeDocs::new(b, &mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
     shown(env, &mut docs)
 }
 
@@ -154,44 +163,48 @@ fn load_notices(n: &Notices) -> Vec<(String, u32, bool)> {
 
 #[test]
 fn a_broken_override_keeps_the_last_good_chrome() {
-    let mut env = env();
-    let base = shipped(&mut env);
-    write(&env, "notices.luau", &part("mine-1"));
-    let notices = Arc::new(Notices::new());
-    let mut docs = ChromeDocs::new(
-        &mut env.e,
-        Mode::Overrides(env.dir.clone()),
-        notices.clone(),
-    )
+    saman::entry(|b| {
+        let mut env = env();
+        let base = shipped(b, &mut env);
+        write(b, &env, "notices.luau", &part("mine-1"));
+        let notices = Arc::new(Notices::new());
+        let mut docs = ChromeDocs::new(
+            b,
+            &mut env.e,
+            Mode::Overrides(env.dir.clone()),
+            notices.clone(),
+        )
+        .unwrap();
+        assert_eq!(shown(&mut env, &mut docs), "mine-1");
+        assert_eq!(docs.overridden(), vec!["notices".to_string()]);
+        // a broken edit: the good part stays, and one notice says why, with the Luau error
+        write(b, &env, "notices.luau", BROKEN);
+        // a file replaced by a rename says more than once: the watch is read until the broken file's load shows
+        let loaded = reload_until(b, &mut env, &mut docs, |d| !d.errors().is_empty());
+        assert!(!loaded, "a broken part counted as loaded");
+        assert_eq!(shown(&mut env, &mut docs), "mine-1");
+        assert!(
+            docs.errors()
+                .iter()
+                .any(|(p, _)| p.ends_with("notices.luau")),
+            "no error beside its part: {:?}",
+            docs.errors()
+        );
+        let said = load_notices(&notices);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].0.contains("last good"), "{said:?}");
+        assert!(!said[0].2);
+        // a good edit applies at once and takes the notice away
+        write(b, &env, "notices.luau", &part("mine-2"));
+        wait_readable(docs.watch_fd().expect("the watch"));
+        assert!(docs.reload(b, &mut env.e));
+        assert_eq!(shown(&mut env, &mut docs), "mine-2");
+        let said = load_notices(&notices);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].2, "the notice was not taken away: {said:?}");
+        assert_ne!(base, "mine-2");
+    })
     .unwrap();
-    assert_eq!(shown(&mut env, &mut docs), "mine-1");
-    assert_eq!(docs.overridden(), vec!["notices".to_string()]);
-    // a broken edit: the good part stays, and one notice says why, with the Luau error
-    write(&env, "notices.luau", BROKEN);
-    // a file replaced by a rename says more than once: the watch is read until the broken file's load shows
-    let loaded = reload_until(&mut env, &mut docs, |d| !d.errors().is_empty());
-    assert!(!loaded, "a broken part counted as loaded");
-    assert_eq!(shown(&mut env, &mut docs), "mine-1");
-    assert!(
-        docs.errors()
-            .iter()
-            .any(|(p, _)| p.ends_with("notices.luau")),
-        "no error beside its part: {:?}",
-        docs.errors()
-    );
-    let said = load_notices(&notices);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].0.contains("last good"), "{said:?}");
-    assert!(!said[0].2);
-    // a good edit applies at once and takes the notice away
-    write(&env, "notices.luau", &part("mine-2"));
-    wait_readable(docs.watch_fd().expect("the watch"));
-    assert!(docs.reload(&mut env.e));
-    assert_eq!(shown(&mut env, &mut docs), "mine-2");
-    let said = load_notices(&notices);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].2, "the notice was not taken away: {said:?}");
-    assert_ne!(base, "mine-2");
 }
 
 /// A `title_row` override whose button has the name NAME, and (when LATER) a second button that shows only while something
@@ -238,111 +251,127 @@ fn show_title_row(env: &mut Env, docs: &mut ChromeDocs, needs_you: u64) -> (usiz
 
 #[test]
 fn an_unnamed_window_button_is_a_load_error() {
-    let mut env = env();
-    write(&env, "title_row.luau", &title_row("", None));
-    let notices = Arc::new(Notices::new());
-    let mut docs = ChromeDocs::new(
-        &mut env.e,
-        Mode::Overrides(env.dir.clone()),
-        notices.clone(),
-    )
+    saman::entry(|b| {
+        let mut env = env();
+        write(b, &env, "title_row.luau", &title_row("", None));
+        let notices = Arc::new(Notices::new());
+        let mut docs = ChromeDocs::new(
+            b,
+            &mut env.e,
+            Mode::Overrides(env.dir.clone()),
+            notices.clone(),
+        )
+        .unwrap();
+        // the part with a nameless button never runs: the shipped part stays, and one notice names the button
+        assert!(docs.overridden().is_empty(), "{:?}", docs.overridden());
+        let said = load_notices(&notices);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].0.contains("window.close"), "{said:?}");
+        assert!(said[0].0.contains("last good"), "{said:?}");
+        assert_eq!(show_title_row(&mut env, &mut docs, 0).0, 0);
+        // a named button loads, and takes the notice away
+        write(b, &env, "title_row.luau", &title_row("Close", None));
+        assert!(reload_until(b, &mut env, &mut docs, |d| !d
+            .overridden()
+            .is_empty()));
+        assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
+        assert!(load_notices(&notices)[0].2, "the notice was not taken away");
+    })
     .unwrap();
-    // the part with a nameless button never runs: the shipped part stays, and one notice names the button
-    assert!(docs.overridden().is_empty(), "{:?}", docs.overridden());
-    let said = load_notices(&notices);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].0.contains("window.close"), "{said:?}");
-    assert!(said[0].0.contains("last good"), "{said:?}");
-    assert_eq!(show_title_row(&mut env, &mut docs, 0).0, 0);
-    // a named button loads, and takes the notice away
-    write(&env, "title_row.luau", &title_row("Close", None));
-    assert!(reload_until(&mut env, &mut docs, |d| !d
-        .overridden()
-        .is_empty()));
-    assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
-    assert!(load_notices(&notices)[0].2, "the notice was not taken away");
 }
 
 /// The check a load runs first has a scratch engine of its own: 100 of them leave the app's engine as it was.
 #[test]
 fn loading_overrides_leaves_the_apps_engine_as_it_was() {
-    let env = env();
-    write(&env, "title_row.luau", &title_row("Close", None));
-    let path = env.dir.join("title_row.luau");
-    let before = env.e.stats().cells;
-    for _ in 0..100 {
-        assert_eq!(ChromeDocs::probe(&env.e, "title_row", &path), None);
-    }
-    assert_eq!(env.e.stats().cells, before, "the check left cells behind");
-    // the check says why a part may not run
-    write(&env, "title_row.luau", &title_row("", None));
-    let why = ChromeDocs::probe(&env.e, "title_row", &path).expect("a nameless button");
-    assert!(why.contains("window.close"), "{why}");
-    assert_eq!(
-        env.e.stats().cells,
-        before,
-        "the refusing check left cells behind"
-    );
+    saman::entry(|b| {
+        let env = env();
+        write(b, &env, "title_row.luau", &title_row("Close", None));
+        let path = env.dir.join("title_row.luau");
+        let before = env.e.stats().cells;
+        for _ in 0..100 {
+            assert_eq!(ChromeDocs::probe(b, &env.e, "title_row", &path), None);
+        }
+        assert_eq!(env.e.stats().cells, before, "the check left cells behind");
+        // the check says why a part may not run
+        write(b, &env, "title_row.luau", &title_row("", None));
+        let why = ChromeDocs::probe(b, &env.e, "title_row", &path).expect("a nameless button");
+        assert!(why.contains("window.close"), "{why}");
+        assert_eq!(
+            env.e.stats().cells,
+            before,
+            "the refusing check left cells behind"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_name_that_is_empty_later_is_a_notice_and_never_a_nameless_button() {
-    let mut env = env();
-    // the second button shows only while something needs the user: the first presentation (no data) is clean
-    write(&env, "title_row.luau", &title_row("Close", Some("")));
-    let notices = Arc::new(Notices::new());
-    let mut docs = ChromeDocs::new(
-        &mut env.e,
-        Mode::Overrides(env.dir.clone()),
-        notices.clone(),
-    )
+    saman::entry(|b| {
+        let mut env = env();
+        // the second button shows only while something needs the user: the first presentation (no data) is clean
+        write(b, &env, "title_row.luau", &title_row("Close", Some("")));
+        let notices = Arc::new(Notices::new());
+        let mut docs = ChromeDocs::new(
+            b,
+            &mut env.e,
+            Mode::Overrides(env.dir.clone()),
+            notices.clone(),
+        )
+        .unwrap();
+        assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
+        assert!(load_notices(&notices).is_empty());
+        // the empty name shows up at the next build: the control has its command's id for a name, and a notice names it
+        let (unnamed, text) = show_title_row(&mut env, &mut docs, 3);
+        assert_eq!(unnamed, 0);
+        assert!(
+            text.contains("Maximise or restore the window"),
+            "the button is not named by its command's title: {text:?}"
+        );
+        docs.report_problems();
+        let said = load_notices(&notices);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].0.contains("window.maximise"), "{said:?}");
+    })
     .unwrap();
-    assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
-    assert!(load_notices(&notices).is_empty());
-    // the empty name shows up at the next build: the control has its command's id for a name, and a notice names it
-    let (unnamed, text) = show_title_row(&mut env, &mut docs, 3);
-    assert_eq!(unnamed, 0);
-    assert!(
-        text.contains("Maximise or restore the window"),
-        "the button is not named by its command's title: {text:?}"
-    );
-    docs.report_problems();
-    let said = load_notices(&notices);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].0.contains("window.maximise"), "{said:?}");
 }
 
 #[test]
 fn default_chrome_ignores_overrides() {
-    let mut env = env();
-    let base = shipped(&mut env);
-    write(&env, "notices.luau", &part("mine"));
-    let mut docs = ChromeDocs::new(&mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
-    assert_eq!(shown(&mut env, &mut docs), base);
-    assert!(docs.overridden().is_empty());
-    assert!(docs.watch_fd().is_none(), "the folder is watched");
-    let r = docs.reset(&mut env.e, "notices", "1");
-    assert!(r.is_err(), "a reset in the default chrome did something");
-    assert!(
-        env.dir.join("notices.luau").is_file(),
-        "the file was touched"
-    );
+    saman::entry(|b| {
+        let mut env = env();
+        let base = shipped(b, &mut env);
+        write(b, &env, "notices.luau", &part("mine"));
+        let mut docs =
+            ChromeDocs::new(b, &mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
+        assert_eq!(shown(&mut env, &mut docs), base);
+        assert!(docs.overridden().is_empty());
+        assert!(docs.watch_fd().is_none(), "the folder is watched");
+        let r = docs.reset(b, &mut env.e, "notices", "1");
+        assert!(r.is_err(), "a reset in the default chrome did something");
+        assert!(
+            env.dir.join("notices.luau").is_file(),
+            "the file was touched"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn chrome_reset_restores_the_shipped_part() {
     saman::entry(|b| {
         let mut env = env();
-        let base = shipped(&mut env);
-        write(&env, "notices.luau", &part("mine"));
+        let base = shipped(b, &mut env);
+        write(b, &env, "notices.luau", &part("mine"));
         let mut docs = ChromeDocs::new(
+            b,
             &mut env.e,
             Mode::Overrides(env.dir.clone()),
             Arc::new(Notices::new()),
         )
         .unwrap();
         assert_eq!(shown(&mut env, &mut docs), "mine");
-        let aside = docs.reset(&mut env.e, "notices", "42").expect("reset");
+        let aside = docs.reset(b, &mut env.e, "notices", "42").expect("reset");
         assert!(aside.ends_with("notices.luau.bak-42"), "{aside:?}");
         assert_eq!(shown(&mut env, &mut docs), base);
         assert!(docs.overridden().is_empty());
@@ -351,37 +380,41 @@ fn chrome_reset_restores_the_shipped_part() {
         assert_eq!(kept, part("mine"));
         assert!(!env.dir.join("notices.luau").exists());
         // a part with no override has nothing to reset, and a name that is no part is not found
-        assert!(docs.reset(&mut env.e, "notices", "43").is_err());
-        assert!(docs.reset(&mut env.e, "nothing", "44").is_err());
+        assert!(docs.reset(b, &mut env.e, "notices", "43").is_err());
+        assert!(docs.reset(b, &mut env.e, "nothing", "44").is_err());
     })
     .unwrap();
 }
 
 #[test]
 fn an_override_made_after_start_applies_at_once() {
-    let mut env = env();
-    // the folder is not there at the start
-    assert!(!env.dir.exists());
-    let mut docs = ChromeDocs::new(
-        &mut env.e,
-        Mode::Overrides(env.dir.clone()),
-        Arc::new(Notices::new()),
-    )
+    saman::entry(|b| {
+        let mut env = env();
+        // the folder is not there at the start
+        assert!(!env.dir.exists());
+        let mut docs = ChromeDocs::new(
+            b,
+            &mut env.e,
+            Mode::Overrides(env.dir.clone()),
+            Arc::new(Notices::new()),
+        )
+        .unwrap();
+        let base = shown(&mut env, &mut docs);
+        write(b, &env, "notices.luau", &part("late"));
+        // the watch is on the nearest folder that exists: it says when the folder is made, then the file's change
+        let mut tries = 0;
+        while shown(&mut env, &mut docs) != "late" {
+            tries += 1;
+            assert!(
+                tries < 8,
+                "the override never applied (the base was {base:?})"
+            );
+            wait_readable(docs.watch_fd().expect("a watch above the folder"));
+            docs.reload(b, &mut env.e);
+        }
+        assert_eq!(docs.overridden(), vec!["notices".to_string()]);
+    })
     .unwrap();
-    let base = shown(&mut env, &mut docs);
-    write(&env, "notices.luau", &part("late"));
-    // the watch is on the nearest folder that exists: it says when the folder is made, then the file's change
-    let mut tries = 0;
-    while shown(&mut env, &mut docs) != "late" {
-        tries += 1;
-        assert!(
-            tries < 8,
-            "the override never applied (the base was {base:?})"
-        );
-        wait_readable(docs.watch_fd().expect("a watch above the folder"));
-        docs.reload(&mut env.e);
-    }
-    assert_eq!(docs.overridden(), vec!["notices".to_string()]);
 }
 
 /// A step of the random sequence.
@@ -420,88 +453,94 @@ impl Rng {
 /// same part; a reset from any state gives the shipped part.
 #[test]
 fn chrome_overrides_converge_over_random_events() {
-    for seed in 0..24u64 {
-        let mut env = env();
-        let base = shipped(&mut env);
-        let mut rng = Rng(seed);
-        let mut file: Option<Result<u32, ()>> = None;
-        for n in 0..14u32 {
-            let step = match rng.next(4) {
-                0 => Step::Good(n),
-                1 => Step::Broken,
-                2 => Step::Delete,
-                _ => Step::Reset,
-            };
-            match step {
-                Step::Good(k) => {
-                    write(&env, "notices.luau", &part(&format!("mine-{k}")));
-                    file = Some(Ok(k));
-                }
-                Step::Broken => {
-                    write(&env, "notices.luau", BROKEN);
-                    file = Some(Err(()));
-                }
-                Step::Delete => {
-                    if env.dir.join("notices.luau").exists() {
-                        std::fs::remove_file(env.dir.join("notices.luau")).unwrap();
+    saman::entry(|b| {
+        for seed in 0..24u64 {
+            let mut env = env();
+            let base = shipped(b, &mut env);
+            let mut rng = Rng(seed);
+            let mut file: Option<Result<u32, ()>> = None;
+            for n in 0..14u32 {
+                let step = match rng.next(4) {
+                    0 => Step::Good(n),
+                    1 => Step::Broken,
+                    2 => Step::Delete,
+                    _ => Step::Reset,
+                };
+                match step {
+                    Step::Good(k) => {
+                        write(b, &env, "notices.luau", &part(&format!("mine-{k}")));
+                        file = Some(Ok(k));
                     }
-                    file = None;
+                    Step::Broken => {
+                        write(b, &env, "notices.luau", BROKEN);
+                        file = Some(Err(()));
+                    }
+                    Step::Delete => {
+                        if env.dir.join("notices.luau").exists() {
+                            std::fs::remove_file(env.dir.join("notices.luau")).unwrap();
+                        }
+                        file = None;
+                    }
+                    Step::Reset => {
+                        let mut docs = ChromeDocs::new(
+                            b,
+                            &mut env.e,
+                            Mode::Overrides(env.dir.clone()),
+                            Arc::new(Notices::new()),
+                        )
+                        .unwrap();
+                        let r = docs.reset(b, &mut env.e, "notices", &format!("{seed}-{n}"));
+                        assert_eq!(r.is_ok(), file.is_some(), "seed {seed} step {n}: {step:?}");
+                        assert_eq!(shown(&mut env, &mut docs), base, "a reset gave {step:?}");
+                        file = None;
+                    }
                 }
-                Step::Reset => {
+                let model = match file {
+                    Some(Ok(k)) => Model::Mine(k),
+                    _ => Model::Shipped,
+                };
+                let want = match &model {
+                    Model::Shipped => base.clone(),
+                    Model::Mine(k) => format!("mine-{k}"),
+                };
+                // the restart, twice: the same part both times
+                for round in 0..2 {
+                    let notices = Arc::new(Notices::new());
                     let mut docs = ChromeDocs::new(
+                        b,
                         &mut env.e,
                         Mode::Overrides(env.dir.clone()),
-                        Arc::new(Notices::new()),
+                        notices.clone(),
                     )
                     .unwrap();
-                    let r = docs.reset(&mut env.e, "notices", &format!("{seed}-{n}"));
-                    assert_eq!(r.is_ok(), file.is_some(), "seed {seed} step {n}: {step:?}");
-                    assert_eq!(shown(&mut env, &mut docs), base, "a reset gave {step:?}");
-                    file = None;
-                }
-            }
-            let model = match file {
-                Some(Ok(k)) => Model::Mine(k),
-                _ => Model::Shipped,
-            };
-            let want = match &model {
-                Model::Shipped => base.clone(),
-                Model::Mine(k) => format!("mine-{k}"),
-            };
-            // the restart, twice: the same part both times
-            for round in 0..2 {
-                let notices = Arc::new(Notices::new());
-                let mut docs = ChromeDocs::new(
-                    &mut env.e,
-                    Mode::Overrides(env.dir.clone()),
-                    notices.clone(),
-                )
-                .unwrap();
-                assert_eq!(
-                    shown(&mut env, &mut docs),
-                    want,
-                    "seed {seed} step {n} {step:?} restart {round}"
-                );
-                let said = load_notices(&notices);
-                if file == Some(Err(())) {
-                    assert!(
-                        docs.errors()
-                            .iter()
-                            .any(|(p, _)| p.ends_with("notices.luau")),
-                        "seed {seed} step {n}: a broken file has no error"
+                    assert_eq!(
+                        shown(&mut env, &mut docs),
+                        want,
+                        "seed {seed} step {n} {step:?} restart {round}"
                     );
-                    assert_eq!(said.len(), 1, "seed {seed} step {n}: {said:?}");
-                } else {
-                    assert!(said.is_empty(), "seed {seed} step {n}: {said:?}");
+                    let said = load_notices(&notices);
+                    if file == Some(Err(())) {
+                        assert!(
+                            docs.errors()
+                                .iter()
+                                .any(|(p, _)| p.ends_with("notices.luau")),
+                            "seed {seed} step {n}: a broken file has no error"
+                        );
+                        assert_eq!(said.len(), 1, "seed {seed} step {n}: {said:?}");
+                    } else {
+                        assert!(said.is_empty(), "seed {seed} step {n}: {said:?}");
+                    }
                 }
+                let mut plain =
+                    ChromeDocs::new(b, &mut env.e, Mode::Shipped, Arc::new(Notices::new()))
+                        .unwrap();
+                assert_eq!(
+                    shown(&mut env, &mut plain),
+                    base,
+                    "--default-chrome read a file"
+                );
             }
-            let mut plain =
-                ChromeDocs::new(&mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
-            assert_eq!(
-                shown(&mut env, &mut plain),
-                base,
-                "--default-chrome read a file"
-            );
         }
-    }
+    })
+    .unwrap();
 }

@@ -226,7 +226,7 @@ mod macos {
                 "real/inner/x.txt",
                 "../escape.txt",
             ] {
-                let r = write(job.as_fd(), rel.as_bytes(), b"x");
+                let r = write(b, job.as_fd(), rel.as_bytes(), b"x");
                 assert!(r.is_err(), "{rel}: {r:?}");
             }
             let mut behind: Vec<_> = std::fs::read_dir(outside.path())
@@ -238,7 +238,7 @@ mod macos {
             assert!(!d.path().parent().unwrap().join("escape.txt").exists());
 
             assert_eq!(
-                write(job.as_fd(), b"out.txt", b"returned").unwrap(),
+                write(b, job.as_fd(), b"out.txt", b"returned").unwrap(),
                 PathBuf::from("out.txt")
             );
             assert!(
@@ -248,7 +248,7 @@ mod macos {
             );
             assert_eq!(eitri::fs::read_to_string(b, &sentinel).unwrap(), "keep");
             assert_eq!(
-                write(job.as_fd(), b"a/b/c.txt", b"c").unwrap(),
+                write(b, job.as_fd(), b"a/b/c.txt", b"c").unwrap(),
                 PathBuf::from("a/b/c.txt")
             );
             assert_eq!(std::fs::read(d.path().join("a/b/c.txt")).unwrap(), b"c");
@@ -260,42 +260,45 @@ mod macos {
     /// words, and a queue with no runner at all starts it here (its row names the local machine).
     #[test]
     fn an_agents_job_with_no_runner_runs_here_with_its_reason() {
-        let local = cand("local", true, RunnerTrust::Mine);
-        let j = job(JobTrust::Private, &[]);
-        let cands = [local.clone(), cand("box", false, RunnerTrust::Shared)];
-        assert_eq!(pick(&j, &cands, &ctx()), Pick::Local);
-        assert_eq!(
-            why_here(&j, &cands, &ctx()).as_deref(),
-            Some("runs here: project alpha is private; the only free runner is shared")
-        );
-        let keyed = job(JobTrust::PrivateKeys, &["TOKEN"]);
-        assert_eq!(
-            why_here(&keyed, &cands, &ctx()).as_deref(),
-            Some("runs here: needs key `TOKEN`, which no runner may get")
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _events) = Queue::for_test(QueueCfg {
-            hub_id: "hub".into(),
-            exec_root: dir.path().join("exec"),
-            local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-            store: dir.path().join("runtime.db"),
-        });
-        q.submit_on_owner(
-            Submit {
-                id: "xagent".into(),
-                session: Some("s1".into()),
-                own: Priority::P3,
-                spec: spec(JobTrust::Private, &[]),
-                place: Placement::default(),
-                pending: serde_json::Value::Null,
-                inputs: None,
-            },
-            1_000_000,
-        );
-        let t = q.tick(1_000_000);
-        assert_eq!(t.starts, vec!["xagent".to_string()]);
-        let row = q.row_on_owner("xagent").expect("its row");
-        assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
+        saman::entry(|b| {
+            let local = cand("local", true, RunnerTrust::Mine);
+            let j = job(JobTrust::Private, &[]);
+            let cands = [local.clone(), cand("box", false, RunnerTrust::Shared)];
+            assert_eq!(pick(&j, &cands, &ctx()), Pick::Local);
+            assert_eq!(
+                why_here(&j, &cands, &ctx()).as_deref(),
+                Some("runs here: project alpha is private; the only free runner is shared")
+            );
+            let keyed = job(JobTrust::PrivateKeys, &["TOKEN"]);
+            assert_eq!(
+                why_here(&keyed, &cands, &ctx()).as_deref(),
+                Some("runs here: needs key `TOKEN`, which no runner may get")
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _events) = Queue::for_test(QueueCfg {
+                hub_id: "hub".into(),
+                exec_root: dir.path().join("exec"),
+                local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                store: dir.path().join("runtime.db"),
+            });
+            q.submit_on_owner(
+                Submit {
+                    id: "xagent".into(),
+                    session: Some("s1".into()),
+                    own: Priority::P3,
+                    spec: spec(JobTrust::Private, &[]),
+                    place: Placement::default(),
+                    pending: serde_json::Value::Null,
+                    inputs: None,
+                },
+                1_000_000,
+            );
+            let t = q.tick(1_000_000);
+            assert_eq!(t.starts, vec!["xagent".to_string()]);
+            let row = q.row_on_owner("xagent").expect("its row");
+            assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
+        })
+        .unwrap();
     }
 
     /// [D] A commit reaches a local mirror (real git): the mirror lacks it, the hub measures the gap, a push puts the
@@ -374,11 +377,17 @@ mod macos {
                     self.bin.display(),
                     std::env::var("PATH").unwrap_or_default()
                 );
-                let mut child = ratatoskr::proc::Command::new(&r.remote.control[0])
-                    .args(&r.remote.control[1..])
-                    .env("PATH", path)
-                    .env(stig::HOME_VAR, &self.home)
-                    .spawn(Io::Pipe, Io::Pipe, Io::Pipe)
+                let (control, home) = (r.remote.control.clone(), self.home.clone());
+                let mut child = saman::blocking::FS
+                    .run("macos-spawn", move |b| {
+                        ratatoskr::proc::Command::new(&control[0])
+                            .args(&control[1..])
+                            .env("PATH", path)
+                            .env(stig::HOME_VAR, &home)
+                            .spawn(b, Io::Pipe, Io::Pipe, Io::Pipe)
+                    })
+                    .await
+                    .map_err(|e| LinkError::Refused(e.to_string()))?
                     .map_err(|e| LinkError::Refused(e.to_string()))?;
                 let (stdin, stdout, stderr) = (
                     child.stdin.take().unwrap(),
@@ -418,7 +427,7 @@ mod macos {
 
     /// The fake Mac's tools, in BIN: `uname` (arm64, Darwin), `sysctl` (Rosetta's flag: TRANSLATED), `shasum` (GNU's
     /// `sha256sum` under macOS's name) and `tmutil`, which writes what it was asked into LOG.
-    fn mac_tools(bin: &Path, translated: &str, log: &Path) {
+    fn mac_tools(b: &saman::Blocking, bin: &Path, translated: &str, log: &Path) {
         std::fs::create_dir_all(bin).unwrap();
         let tools = [
             (
@@ -435,7 +444,7 @@ mod macos {
         ];
         for (name, body) in tools {
             let f = bin.join(name);
-            hlaup::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+            hlaup::write(b, &f, format!("#!/bin/sh\n{body}\n")).unwrap();
         }
     }
 
@@ -445,64 +454,68 @@ mod macos {
     /// the add then fails at the probe; the probe of a Mac is the macOS CI's.)
     #[test]
     fn runner_add_of_a_mac_stages_its_bundle() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let bin = dir.path().join("bin");
-            let home = dir.path().join("home");
-            std::fs::create_dir_all(&home).unwrap();
-            let tm = dir.path().join("tmutil.log");
-            mac_tools(&bin, "0", &tm);
-            let bundle = dir.path().join("bundles/aarch64-apple-darwin");
-            std::fs::create_dir_all(&bundle).unwrap();
-            let fake = b"#!/bin/sh\nexit 3\n";
-            eitri::fs::write_async(bundle.join("sleipnir"), fake)
-                .await
-                .unwrap();
-            let (queue, _events) = Queue::for_test(QueueCfg {
-                hub_id: "hub".into(),
-                exec_root: dir.path().join("exec"),
-                local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                store: dir.path().join("runtime.db"),
-            });
-            let store = Arc::new(MemStore::default());
-            let reg = Registry::new(Cfg {
-                transport: Arc::new(MacHost {
-                    bin,
-                    home: home.clone(),
-                }),
-                store: store.clone(),
-                queue: queue.clone(),
-                hub_id: "hub".into(),
-                hub_boot_id: "boot".into(),
-                runtime_dir: dir.path().to_path_buf(),
-                bundles: dir.path().join("bundles"),
-                bundle_foreign: None,
-                images: Arc::new(Vec::new),
-                toolchains: Arc::new(Vec::new),
-            });
-            let p: AddParams =
-                serde_json::from_value(json!({"host": "a-mac", "trust": "mine", "name": "mac"}))
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let bin = dir.path().join("bin");
+                let home = dir.path().join("home");
+                std::fs::create_dir_all(&home).unwrap();
+                let tm = dir.path().join("tmutil.log");
+                mac_tools(b, &bin, "0", &tm);
+                let bundle = dir.path().join("bundles/aarch64-apple-darwin");
+                std::fs::create_dir_all(&bundle).unwrap();
+                let fake = b"#!/bin/sh\nexit 3\n";
+                eitri::fs::write_async(bundle.join("sleipnir"), fake)
+                    .await
                     .unwrap();
-            let why = match reg.add(p).await {
-                Err(RegError::Refused(w) | RegError::Failed(w)) => w,
-                other => panic!("the fake bundle served: {other:?}"),
-            };
-            assert!(!why.contains("runs Darwin"), "{why}");
-            let root = home.join(".drgnx-runner.noindex");
-            let copied: Vec<_> = std::fs::read_dir(root.join("bin"))
-                .unwrap()
-                .map(|e| e.unwrap().path().join("sleipnir"))
-                .collect();
-            assert_eq!(copied.len(), 1, "{copied:?}");
-            assert_eq!(std::fs::read(&copied[0]).unwrap(), fake);
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700);
-            let tm = eitri::fs::read_to_string_async(&tm).await.unwrap();
-            assert_eq!(tm.trim(), format!("addexclusion {}", root.display()));
-            use ratatoskr::runners::registry::Store;
-            assert!(store.list().await.unwrap().is_empty());
+                let (queue, _events) = Queue::for_test(QueueCfg {
+                    hub_id: "hub".into(),
+                    exec_root: dir.path().join("exec"),
+                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                    store: dir.path().join("runtime.db"),
+                });
+                let store = Arc::new(MemStore::default());
+                let reg = Registry::new(Cfg {
+                    transport: Arc::new(MacHost {
+                        bin,
+                        home: home.clone(),
+                    }),
+                    store: store.clone(),
+                    queue: queue.clone(),
+                    hub_id: "hub".into(),
+                    hub_boot_id: "boot".into(),
+                    runtime_dir: dir.path().to_path_buf(),
+                    bundles: dir.path().join("bundles"),
+                    bundle_foreign: None,
+                    images: Arc::new(Vec::new),
+                    toolchains: Arc::new(Vec::new),
+                });
+                let p: AddParams = serde_json::from_value(
+                    json!({"host": "a-mac", "trust": "mine", "name": "mac"}),
+                )
+                .unwrap();
+                let why = match reg.add(p).await {
+                    Err(RegError::Refused(w) | RegError::Failed(w)) => w,
+                    other => panic!("the fake bundle served: {other:?}"),
+                };
+                assert!(!why.contains("runs Darwin"), "{why}");
+                let root = home.join(".drgnx-runner.noindex");
+                let copied: Vec<_> = std::fs::read_dir(root.join("bin"))
+                    .unwrap()
+                    .map(|e| e.unwrap().path().join("sleipnir"))
+                    .collect();
+                assert_eq!(copied.len(), 1, "{copied:?}");
+                assert_eq!(std::fs::read(&copied[0]).unwrap(), fake);
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700);
+                let tm = eitri::fs::read_to_string_async(&tm).await.unwrap();
+                assert_eq!(tm.trim(), format!("addexclusion {}", root.display()));
+                use ratatoskr::runners::registry::Store;
+                assert!(store.list().await.unwrap().is_empty());
+            })
         })
+        .unwrap();
     }
 
     /// [C] `runner add` of a Mac installs every project's toolchains before the probe: the bundle's `sleipnir tools`
@@ -510,12 +523,13 @@ mod macos {
     /// `tools` and refuses to serve, so the add then fails at the probe.)
     #[test]
     fn runner_add_of_a_mac_installs_its_toolchains() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let bin = dir.path().join("bin");
             let home = dir.path().join("home");
             std::fs::create_dir_all(&home).unwrap();
-            mac_tools(&bin, "0", &dir.path().join("tm.log"));
+            mac_tools(b, &bin, "0", &dir.path().join("tm.log"));
             let bundle = dir.path().join("bundles/aarch64-apple-darwin");
             std::fs::create_dir_all(&bundle).unwrap();
             let log = dir.path().join("sleipnir.log");
@@ -530,7 +544,7 @@ mod macos {
             let (queue, _events) = Queue::for_test(QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
-                local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+                local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                 store: dir.path().join("runtime.db"),
             });
             let reg = Registry::new(Cfg {
@@ -560,35 +574,93 @@ mod macos {
                 "{calls}"
             );
         })
+    }).unwrap();
     }
 
     /// [C] `runner add` of an Intel Mac is refused (no bundle for it); a Mac whose shell runs under Rosetta (x86_64,
     /// translated) is Apple silicon and takes the arm64 bundle, so it gets as far as the bundle.
     #[test]
     fn runner_add_of_an_intel_mac_is_refused() {
-        saman::block_on_current(async move {
-            for (translated, refused) in [("0", true), ("1", false)] {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                for (translated, refused) in [("0", true), ("1", false)] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let bin = dir.path().join("bin");
+                    let home = dir.path().join("home");
+                    std::fs::create_dir_all(&home).unwrap();
+                    mac_tools(b, &bin, translated, &dir.path().join("tm.log"));
+                    eitri::fs::write_async(
+                        bin.join("uname"),
+                        "#!/bin/sh\ncase \"$1\" in -m) echo x86_64 ;; -s) echo Darwin ;; esac\n",
+                    )
+                    .await
+                    .unwrap();
+                    let (queue, _events) = Queue::for_test(QueueCfg {
+                        hub_id: "hub".into(),
+                        exec_root: dir.path().join("exec"),
+                        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                        store: dir.path().join("runtime.db"),
+                    });
+                    let reg = Registry::new(Cfg {
+                        transport: Arc::new(MacHost { bin, home }),
+                        store: Arc::new(MemStore::default()),
+                        queue: Arc::clone(&queue),
+                        hub_id: "hub".into(),
+                        hub_boot_id: "boot".into(),
+                        runtime_dir: dir.path().to_path_buf(),
+                        bundles: dir.path().join("bundles"),
+                        bundle_foreign: None,
+                        images: Arc::new(Vec::new),
+                        toolchains: Arc::new(Vec::new),
+                    });
+                    let p: AddParams = serde_json::from_value(
+                        json!({"host": "a-mac", "trust": "mine", "name": "mac"}),
+                    )
+                    .unwrap();
+                    let Err(RegError::Refused(why)) = reg.add(p).await else {
+                        panic!("an add with no bundle went through");
+                    };
+                    if refused {
+                        assert!(why.contains("Intel"), "{why}");
+                    } else {
+                        // Rosetta: the arm64 bundle is what is looked for (and this test has none)
+                        assert!(why.contains("aarch64-apple-darwin"), "{why}");
+                    }
+                }
+            })
+        })
+        .unwrap();
+    }
+
+    /// [C] What a Linux runner's add was refused with before: kept for the wording of a host that is neither.
+    #[test]
+    fn runner_add_of_another_kernel_is_refused_with_the_contract() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
                 let dir = tempfile::tempdir().unwrap();
                 let bin = dir.path().join("bin");
-                let home = dir.path().join("home");
-                std::fs::create_dir_all(&home).unwrap();
-                mac_tools(&bin, translated, &dir.path().join("tm.log"));
-                eitri::fs::write_async(
-                    bin.join("uname"),
-                    "#!/bin/sh\ncase \"$1\" in -m) echo x86_64 ;; -s) echo Darwin ;; esac\n",
+                std::fs::create_dir_all(&bin).unwrap();
+                let uname = bin.join("uname");
+                hlaup::write(
+                    b,
+                    &uname,
+                    "#!/bin/sh\ncase \"$1\" in -m) echo amd64 ;; -s) echo FreeBSD ;; esac\n",
                 )
-                .await
                 .unwrap();
                 let (queue, _events) = Queue::for_test(QueueCfg {
                     hub_id: "hub".into(),
                     exec_root: dir.path().join("exec"),
-                    local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
                     store: dir.path().join("runtime.db"),
                 });
+                let store = Arc::new(MemStore::default());
                 let reg = Registry::new(Cfg {
-                    transport: Arc::new(MacHost { bin, home }),
-                    store: Arc::new(MemStore::default()),
-                    queue: Arc::clone(&queue),
+                    transport: Arc::new(MacHost {
+                        bin,
+                        home: dir.path().join("home"),
+                    }),
+                    store: store.clone(),
+                    queue: queue.clone(),
                     hub_id: "hub".into(),
                     hub_boot_id: "boot".into(),
                     runtime_dir: dir.path().to_path_buf(),
@@ -598,69 +670,20 @@ mod macos {
                     toolchains: Arc::new(Vec::new),
                 });
                 let p: AddParams = serde_json::from_value(
-                    json!({"host": "a-mac", "trust": "mine", "name": "mac"}),
+                    json!({"host": "a-bsd", "trust": "mine", "name": "bsd"}),
                 )
                 .unwrap();
                 let Err(RegError::Refused(why)) = reg.add(p).await else {
-                    panic!("an add with no bundle went through");
+                    panic!("a FreeBSD host was taken as a runner");
                 };
-                if refused {
-                    assert!(why.contains("Intel"), "{why}");
-                } else {
-                    // Rosetta: the arm64 bundle is what is looked for (and this test has none)
-                    assert!(why.contains("aarch64-apple-darwin"), "{why}");
+                for want in ["a-bsd", "FreeBSD", "Linux", "macOS"] {
+                    assert!(why.contains(want), "{want}: {why}");
                 }
-            }
+                use ratatoskr::runners::registry::Store;
+                assert!(store.list().await.unwrap().is_empty());
+            })
         })
-    }
-
-    /// [C] What a Linux runner's add was refused with before: kept for the wording of a host that is neither.
-    #[test]
-    fn runner_add_of_another_kernel_is_refused_with_the_contract() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let bin = dir.path().join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            let uname = bin.join("uname");
-            hlaup::write(
-                &uname,
-                "#!/bin/sh\ncase \"$1\" in -m) echo amd64 ;; -s) echo FreeBSD ;; esac\n",
-            )
-            .unwrap();
-            let (queue, _events) = Queue::for_test(QueueCfg {
-                hub_id: "hub".into(),
-                exec_root: dir.path().join("exec"),
-                local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                store: dir.path().join("runtime.db"),
-            });
-            let store = Arc::new(MemStore::default());
-            let reg = Registry::new(Cfg {
-                transport: Arc::new(MacHost {
-                    bin,
-                    home: dir.path().join("home"),
-                }),
-                store: store.clone(),
-                queue: queue.clone(),
-                hub_id: "hub".into(),
-                hub_boot_id: "boot".into(),
-                runtime_dir: dir.path().to_path_buf(),
-                bundles: dir.path().join("bundles"),
-                bundle_foreign: None,
-                images: Arc::new(Vec::new),
-                toolchains: Arc::new(Vec::new),
-            });
-            let p: AddParams =
-                serde_json::from_value(json!({"host": "a-bsd", "trust": "mine", "name": "bsd"}))
-                    .unwrap();
-            let Err(RegError::Refused(why)) = reg.add(p).await else {
-                panic!("a FreeBSD host was taken as a runner");
-            };
-            for want in ["a-bsd", "FreeBSD", "Linux", "macOS"] {
-                assert!(why.contains(want), "{want}: {why}");
-            }
-            use ratatoskr::runners::registry::Store;
-            assert!(store.list().await.unwrap().is_empty());
-        })
+        .unwrap();
     }
 
     /// [C] The generated ssh config against a localhost `sshd` (the lane's Remote Login, a throwaway key): the forced

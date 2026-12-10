@@ -254,7 +254,7 @@ fn settle(b: &saman::Blocking, s: Settle) -> Result<Settled, StoreError> {
     );
     // the stamp is read before anything of the tree is: a change made while the diff runs moves it, and the next query
     // checks the tree again
-    let stamp = crate::stamp::of_root(&root);
+    let stamp = crate::stamp::of_root(b, &root);
     let head = door.head(b, &root)?;
 
     // the candidates, and the committed entries of those that are stat-clean
@@ -361,7 +361,8 @@ fn settle(b: &saman::Blocking, s: Settle) -> Result<Settled, StoreError> {
         if base.get(&p) == Some(&blob.id) && !blob.uncertain {
             want.push((p, Want::None));
         } else {
-            let size = eitri::stat_beneath(root_fd.fd.as_fd(), Path::new(&p)).map_or(0, |m| m.size);
+            let size =
+                eitri::stat_beneath(b, root_fd.fd.as_fd(), Path::new(&p)).map_or(0, |m| m.size);
             want.push((
                 p,
                 Want::Unparsed {
@@ -621,7 +622,7 @@ fn door_blobs(
         match door.blobs(b, root, std::slice::from_ref(&p)) {
             Ok(mut b) => out.push((p, b.pop())),
             Err(e) => {
-                if eitri::stat_beneath(root_fd.fd.as_fd(), Path::new(&p)).is_ok() {
+                if eitri::stat_beneath(b, root_fd.fd.as_fd(), Path::new(&p)).is_ok() {
                     return Err(e.into());
                 }
                 out.push((p, None));

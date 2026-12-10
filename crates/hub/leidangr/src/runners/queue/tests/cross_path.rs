@@ -36,7 +36,7 @@ impl Run {
         let (q, rx) = test_queue(dir, None, true);
         prove(&q, name);
         if name == LOCAL {
-            here::start(
+            start_here(
                 &q,
                 here::Spec {
                     root: dir.join("runner"),
@@ -205,7 +205,7 @@ fn the_local_runner_is_registered_when_start_returns() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(d.path(), None, true);
-        here::start(
+        start_here(
             &q,
             here::Spec {
                 root: d.path().join("runner"),

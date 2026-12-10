@@ -102,6 +102,11 @@ fn target(px: &mut [u32]) -> Target<'_> {
 }
 
 fn main() -> ExitCode {
+    // the bench's own thread, which no runtime owns: it takes the blocking token
+    saman::entry(run).expect("main takes the blocking token")
+}
+
+fn run(tk: &saman::Blocking) -> ExitCode {
     let mut b = common::Bench::new("plan_oracle");
     let pool = Arc::new(saman::Executor::new(2).expect("the work pool"));
     let clock: Arc<dyn stund::Provider> = Arc::new(common::Real);
@@ -113,7 +118,7 @@ fn main() -> ExitCode {
     g.wake();
     if !g.wait_ready(Duration::from_secs(60)) {
         b.bar("no_device", 1.0, 0.0);
-        return b.finish();
+        return b.finish(tk);
     }
     let mut plan = Plan::new(calibrate(&pool, Duration::from_millis(5)), clock);
     plan.set_device(Device {
@@ -129,7 +134,7 @@ fn main() -> ExitCode {
     let warm = scene(4, &theme, &scale);
     if g.raster(&warm, &mut target(&mut px)).is_err() {
         b.bar("gpu_failed", 1.0, 0.0);
-        return b.finish();
+        return b.finish(tk);
     }
     compose(&warm, &mut atlases, full, &mut target(&mut px));
     let (mut wrong, mut drawn) = (0usize, 0usize);
@@ -158,5 +163,5 @@ fn main() -> ExitCode {
     b.metric("on_gpu", on_gpu as f64);
     b.bar("gpu_failures", failed as f64, 0.0);
     b.bar("wrong_share", wrong as f64 / drawn.max(1) as f64, 0.10);
-    b.finish()
+    b.finish(tk)
 }

@@ -62,12 +62,12 @@ impl SeqSpace {
     }
 
     /// Raises the counters to every number the journals under `root` hold; once for each root.
-    pub(crate) fn seed(&self, root: &Path) -> villa::Result<()> {
+    pub(crate) fn seed(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
         let mut n = self.lock();
         if n.seeded.contains(root) {
             return Ok(());
         }
-        for (w, next) in Journal::next_seqs(root)? {
+        for (w, next) in Journal::next_seqs(b, root)? {
             n.raise(w, next);
         }
         n.seeded.insert(root.to_path_buf());

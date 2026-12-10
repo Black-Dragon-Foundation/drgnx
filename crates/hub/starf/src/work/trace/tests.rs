@@ -164,7 +164,12 @@ impl Probe for Fake {
     fn real(&mut self, p: &Path) -> Option<PathBuf> {
         self.real.get(p).cloned()
     }
-    fn ignored(&mut self, _root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+    fn ignored(
+        &mut self,
+        _b: &saman::Blocking,
+        _root: &Path,
+        paths: &[PathBuf],
+    ) -> BTreeSet<PathBuf> {
         paths
             .iter()
             .filter(|p| self.ignored.contains(*p))
@@ -189,88 +194,97 @@ fn rules() -> Rules {
 /// once, a path both read and written as written; every entry is `opened` with no line.
 #[test]
 fn drops_ignored_toolchain_and_system_paths() {
-    let all = [
-        "/ws/drgnx/src/a.rs",
-        "/ws/drgnx/target/debug/x.rlib",
-        "/usr/lib/libc.so.6",
-        "/etc/ld.so.cache",
-        "/hm/u/.cargo/registry/src/x.rs",
-        "/hm/u/.rustup/toolchains/1.93/lib/y",
-        "/hm/u/.local/share/mise/installs/z",
-        "/tools/node/lib/n.js",
-        "/proc/self/status",
-        "/ws/org/notes.md",
-        "/ws/drgnx/out.txt",
-    ];
-    let mut probe = Fake::with(&all);
-    probe.ignored.insert("/ws/drgnx/target/debug/x.rlib".into());
-    let seen = Seen {
-        reads: all.iter().map(PathBuf::from).collect(),
-        writes: paths(&["/ws/drgnx/out.txt"]),
-    };
-    let t = touches(&seen, &rules(), &mut probe);
-    assert_eq!(
-        files(&t),
-        vec![
-            ("/ws/drgnx/out.txt".to_string(), Mode::Write),
-            ("/ws/drgnx/src/a.rs".to_string(), Mode::Read),
-            ("/ws/org/notes.md".to_string(), Mode::Read),
-        ]
-    );
-    assert!(
-        t.iter()
-            .all(|t| t.source == Source::Opened && t.line.is_none())
-    );
+    saman::entry(|b| {
+        let all = [
+            "/ws/drgnx/src/a.rs",
+            "/ws/drgnx/target/debug/x.rlib",
+            "/usr/lib/libc.so.6",
+            "/etc/ld.so.cache",
+            "/hm/u/.cargo/registry/src/x.rs",
+            "/hm/u/.rustup/toolchains/1.93/lib/y",
+            "/hm/u/.local/share/mise/installs/z",
+            "/tools/node/lib/n.js",
+            "/proc/self/status",
+            "/ws/org/notes.md",
+            "/ws/drgnx/out.txt",
+        ];
+        let mut probe = Fake::with(&all);
+        probe.ignored.insert("/ws/drgnx/target/debug/x.rlib".into());
+        let seen = Seen {
+            reads: all.iter().map(PathBuf::from).collect(),
+            writes: paths(&["/ws/drgnx/out.txt"]),
+        };
+        let t = touches(b, &seen, &rules(), &mut probe);
+        assert_eq!(
+            files(&t),
+            vec![
+                ("/ws/drgnx/out.txt".to_string(), Mode::Write),
+                ("/ws/drgnx/src/a.rs".to_string(), Mode::Read),
+                ("/ws/org/notes.md".to_string(), Mode::Read),
+            ]
+        );
+        assert!(
+            t.iter()
+                .all(|t| t.source == Source::Opened && t.line.is_none())
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D (review focus 1). A path is judged by its true name: a link inside a root that leads out of every root
 /// is dropped, and so is a `..` that climbs out; a link that stays inside is kept by its target.
 #[test]
 fn a_link_out_of_the_roots_is_dropped() {
-    let mut probe = Fake::default();
-    probe.real.insert(
-        "/ws/drgnx/elsewhere".into(),
-        "/hm/u/notes/private.txt".into(),
-    );
-    probe
-        .real
-        .insert("/ws/drgnx/link-in".into(), "/ws/org/plan.md".into());
-    probe
-        .real
-        .insert("/elsewhere/x".into(), "/elsewhere/x".into());
-    let seen = Seen {
-        reads: paths(&[
-            "/ws/drgnx/elsewhere",
-            "/ws/drgnx/link-in",
-            "/ws/drgnx/../../elsewhere/x",
-        ]),
-        writes: BTreeSet::new(),
-    };
-    let t = touches(&seen, &rules(), &mut probe);
-    assert_eq!(files(&t), vec![("/ws/org/plan.md".to_string(), Mode::Read)]);
+    saman::entry(|b| {
+        let mut probe = Fake::default();
+        probe.real.insert(
+            "/ws/drgnx/elsewhere".into(),
+            "/hm/u/notes/private.txt".into(),
+        );
+        probe
+            .real
+            .insert("/ws/drgnx/link-in".into(), "/ws/org/plan.md".into());
+        probe
+            .real
+            .insert("/elsewhere/x".into(), "/elsewhere/x".into());
+        let seen = Seen {
+            reads: paths(&[
+                "/ws/drgnx/elsewhere",
+                "/ws/drgnx/link-in",
+                "/ws/drgnx/../../elsewhere/x",
+            ]),
+            writes: BTreeSet::new(),
+        };
+        let t = touches(b, &seen, &rules(), &mut probe);
+        assert_eq!(files(&t), vec![("/ws/org/plan.md".to_string(), Mode::Read)]);
+    })
+    .unwrap();
 }
 
 /// Pattern D. A read whose file does not exist is a failed probe, and a write whose file is gone at the step's close
 /// is dropped too; a write made by the step (it exists now) is kept.
 #[test]
 fn a_failed_probe_is_dropped() {
-    let mut probe = Fake::with(&["/ws/drgnx/Cargo.toml", "/ws/drgnx/c"]);
-    let seen = Seen {
-        reads: paths(&[
-            "/ws/drgnx/Cargo.toml",
-            "/ws/drgnx/missing.el",
-            "/ws/drgnx/missing.elc",
-        ]),
-        writes: paths(&["/ws/drgnx/c", "/ws/drgnx/tmp-gone"]),
-    };
-    let t = touches(&seen, &rules(), &mut probe);
-    assert_eq!(
-        files(&t),
-        vec![
-            ("/ws/drgnx/Cargo.toml".to_string(), Mode::Read),
-            ("/ws/drgnx/c".to_string(), Mode::Write),
-        ]
-    );
+    saman::entry(|b| {
+        let mut probe = Fake::with(&["/ws/drgnx/Cargo.toml", "/ws/drgnx/c"]);
+        let seen = Seen {
+            reads: paths(&[
+                "/ws/drgnx/Cargo.toml",
+                "/ws/drgnx/missing.el",
+                "/ws/drgnx/missing.elc",
+            ]),
+            writes: paths(&["/ws/drgnx/c", "/ws/drgnx/tmp-gone"]),
+        };
+        let t = touches(b, &seen, &rules(), &mut probe);
+        assert_eq!(
+            files(&t),
+            vec![
+                ("/ws/drgnx/Cargo.toml".to_string(), Mode::Read),
+                ("/ws/drgnx/c".to_string(), Mode::Write),
+            ]
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. Over the budget (max(5 %, 50 ms), at most 250 ms), the step keeps nothing it saw and is labelled; its

@@ -36,7 +36,7 @@ fn out_dir() -> PathBuf {
 }
 
 /// The install folder of the fixture `name` (a file of `plugins/fixtures/manifests`, without `.json`).
-pub fn fixture(name: &str) -> PathBuf {
+pub fn fixture(b: &saman::Blocking, name: &str) -> PathBuf {
     let manifest = fixtures_dir()
         .join("manifests")
         .join(format!("{name}.json"));
@@ -44,7 +44,7 @@ pub fn fixture(name: &str) -> PathBuf {
     FIXTURES
         .get_or_init(|| {
             BUILDS.fetch_add(1, Ordering::SeqCst);
-            build(&fixtures_dir(), "fixtures", install_fixtures)
+            build(b, &fixtures_dir(), "fixtures", install_fixtures)
         })
         .as_ref()
         .unwrap_or_else(|e| panic!("building the fixtures: {e}"));
@@ -52,25 +52,31 @@ pub fn fixture(name: &str) -> PathBuf {
 }
 
 /// The install folder of the template plugin (`plugins/template`), built the same way.
-pub fn template() -> PathBuf {
+pub fn template(b: &saman::Blocking) -> PathBuf {
     TEMPLATE
         .get_or_init(|| {
-            build(&runtime_dir().join("plugins/template"), "template", |out| {
-                let dir = out.join("plugins/my-plugin");
-                let release = out.join("build/wasm32-wasip2/release");
-                copy(
-                    &runtime_dir().join("plugins/template/plugin.json"),
-                    &dir.join("plugin.json"),
-                )?;
-                copy(&release.join("my_plugin.wasm"), &dir.join("plugin.wasm"))
-            })
+            build(
+                b,
+                &runtime_dir().join("plugins/template"),
+                "template",
+                |b, out| {
+                    let dir = out.join("plugins/my-plugin");
+                    let release = out.join("build/wasm32-wasip2/release");
+                    copy(
+                        b,
+                        &runtime_dir().join("plugins/template/plugin.json"),
+                        &dir.join("plugin.json"),
+                    )?;
+                    copy(b, &release.join("my_plugin.wasm"), &dir.join("plugin.wasm"))
+                },
+            )
         })
         .as_ref()
         .unwrap_or_else(|e| panic!("building the template: {e}"));
     out_dir().join("template/plugins/my-plugin")
 }
 
-fn install_fixtures(out: &Path) -> Result<(), String> {
+fn install_fixtures(b: &saman::Blocking, out: &Path) -> Result<(), String> {
     let manifests = fixtures_dir().join("manifests");
     let release = out.join("build/wasm32-wasip2/release");
     let entries = fs::read_dir(&manifests).map_err(|e| format!("{}: {e}", manifests.display()))?;
@@ -80,8 +86,9 @@ fn install_fixtures(out: &Path) -> Result<(), String> {
             continue;
         };
         let dir = out.join("plugins").join(name);
-        copy(&path, &dir.join("plugin.json"))?;
+        copy(b, &path, &dir.join("plugin.json"))?;
         copy(
+            b,
             &release.join(format!("{name}.wasm")),
             &dir.join("plugin.wasm"),
         )?;
@@ -94,7 +101,7 @@ fn install_fixtures(out: &Path) -> Result<(), String> {
 /// processes read them (`scan` hashes the files, `load` reads them again and compares), and a copy over the file
 /// truncated it under them (an empty `plugin.wasm`: "unexpected end-of-file"; or "changed on disk since it was
 /// approved").
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
+fn copy(b: &saman::Blocking, from: &Path, to: &Path) -> Result<(), String> {
     let new = fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
     if fs::read(to).is_ok_and(|old| old == new) {
         return Ok(());
@@ -103,7 +110,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         .parent()
         .ok_or_else(|| format!("{}: no folder", to.display()))?;
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    eitri::replace_file(to, &new).map_err(|e| format!("{}: {e}", to.display()))
+    eitri::replace_file(b, to, &new).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 /// The environment of a child a test starts (the fixtures' build, a test binary run again): the toolchain's and the cache's
@@ -132,9 +139,10 @@ pub fn child_env(
 
 /// Builds the crate at `crate_dir` into `<out>/<label>`, then runs `install` on that folder, all under the lock.
 fn build(
+    b2: &saman::Blocking,
     crate_dir: &Path,
     label: &str,
-    install: impl FnOnce(&Path) -> Result<(), String>,
+    install: impl FnOnce(&saman::Blocking, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let root = out_dir();
     let out = if label == "fixtures" {
@@ -143,7 +151,7 @@ fn build(
         root.join(label)
     };
     fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let lock = eitri::open_lock(&root.join(format!("{label}.lock")), 0o644)
+    let lock = eitri::open_lock(b2, &root.join(format!("{label}.lock")), 0o644)
         .map_err(|e| format!("{label}.lock: {e}"))?;
     flock(&lock, FlockOperation::LockExclusive).map_err(|e| format!("lock: {e}"))?;
     // DRGNX_WASM_CARGO: a cargo that has the wasm32-wasip2 standard library, when the one running the tests (a
@@ -191,7 +199,7 @@ fn build(
             run.stderr_text()
         ));
     }
-    install(&out)
+    install(b2, &out)
 }
 
 #[cfg(test)]
@@ -255,16 +263,22 @@ mod tests {
             let folders: Vec<PathBuf> = std::thread::scope(|s| {
                 let hs: Vec<_> = (0..8)
                     .map(|i| {
+                        // each scoped thread is a plain thread: it takes its own token
                         s.spawn(move || {
-                            fixture(if i % 2 == 0 {
-                                "echo-ability"
-                            } else {
-                                "slow-hook"
+                            saman::entry(|b| {
+                                fixture(
+                                    b,
+                                    if i % 2 == 0 {
+                                        "echo-ability"
+                                    } else {
+                                        "slow-hook"
+                                    },
+                                )
                             })
                         })
                     })
                     .collect();
-                hs.into_iter().map(|h| h.join().unwrap()).collect()
+                hs.into_iter().map(|h| h.join().unwrap().unwrap()).collect()
             });
             assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "built more than once");
             assert!(folders.iter().all(|f| f.join("plugin.wasm").is_file()));
@@ -301,7 +315,7 @@ mod tests {
     #[test]
     fn the_template_builds() {
         saman::entry(|b| {
-            let folder = template();
+            let folder = template(b);
             let found = scan(b, folder.parent().unwrap());
             assert_eq!(found.len(), 1);
             assert_eq!(

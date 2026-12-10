@@ -148,7 +148,7 @@ fn build(b2: &saman::Blocking, dir: &Path, commit: &str) -> PathBuf {
         format!("sleipnir of {commit}"),
     )
     .unwrap();
-    let mut m = Manifest::compute(&b, &format!("b-{commit}")).unwrap();
+    let mut m = Manifest::compute(b2, &b, &format!("b-{commit}")).unwrap();
     m.commit = commit.into();
     m.write(b2, &b).unwrap();
     b
@@ -272,7 +272,12 @@ impl Host for Fake {
         // the build being installed: its commit names the backups
         let dir = bin.parent().and_then(Path::parent).unwrap();
         *self.staged.borrow_mut() = Manifest::read(b, dir)?.commit;
-        plan::plan_with(&self.env, &self.schemas.borrow(), &plan::free_bytes, extra)
+        plan::plan_with(
+            &self.env,
+            &self.schemas.borrow(),
+            &|at| plan::free_bytes(b, at),
+            extra,
+        )
     }
 
     fn apply(
@@ -303,7 +308,7 @@ impl Host for Fake {
         })
     }
 
-    fn lock_free(&self) -> bool {
+    fn lock_free(&self, _b: &saman::Blocking) -> bool {
         let held = self.lock_held.get();
         if held > 0 {
             self.lock_held.set(held - 1);
@@ -319,13 +324,13 @@ impl Host for Fake {
         true
     }
 
-    fn hold_lock(&self) -> villa::Result<()> {
+    fn hold_lock(&self, _b: &saman::Blocking) -> villa::Result<()> {
         self.note("hold-lock");
         self.holding.set(true);
         Ok(())
     }
 
-    fn stop(&self) -> villa::Result<()> {
+    fn stop(&self, _b: &saman::Blocking) -> villa::Result<()> {
         self.note("stop");
         self.running.set(false);
         self.lock_held.set(self.lock_after_stop.get());
@@ -420,7 +425,7 @@ fn a_second_update_exits_3_with_the_first_pid() {
         std::fs::create_dir_all(&fake.layout.root).unwrap();
         // the first update holds the lock
         let _first =
-            ratatoskr::lock::acquire(&fake.layout.lock(), &ratatoskr::lock::System).unwrap();
+            ratatoskr::lock::acquire(b2, &fake.layout.lock(), &ratatoskr::lock::System).unwrap();
         let b = build(b2, d.path(), "c1");
         match fake.update(b2, &fake.from(&b)) {
             UpdateEnd::Refused { at, code, why } => {
@@ -745,7 +750,7 @@ fn build_with_editor(
     .unwrap();
     std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     copy_tree(b2, &shipped_icons(), &b.join("share/icons/hicolor"));
-    let mut m = Manifest::compute(&b, &format!("b-{commit}")).unwrap();
+    let mut m = Manifest::compute(b2, &b, &format!("b-{commit}")).unwrap();
     m.commit = commit.into();
     m.write(b2, &b).unwrap();
     b
@@ -1748,16 +1753,21 @@ fn verify_fails_on_one_changed_byte() {
         let d = tempfile::tempdir().unwrap();
         let b = build(b2, d.path(), "c1");
         let m = Manifest::read(b2, &b).unwrap();
-        m.verify(&b).unwrap();
+        m.verify(b2, &b).unwrap();
         let file = b.join("bundle/x86_64/sleipnir");
         let mut bytes = std::fs::read(&file).unwrap();
         bytes[0] ^= 1;
         eitri::fs::write(b2, &file, bytes).unwrap();
-        let err = m.verify(&b).unwrap_err().to_string();
+        let err = m.verify(b2, &b).unwrap_err().to_string();
         assert!(err.contains("sleipnir"), "{err}");
         // a file that is gone is named too
         std::fs::remove_file(&file).unwrap();
-        assert!(m.verify(&b).unwrap_err().to_string().contains("sleipnir"));
+        assert!(
+            m.verify(b2, &b)
+                .unwrap_err()
+                .to_string()
+                .contains("sleipnir")
+        );
     })
     .unwrap();
 }
@@ -1812,13 +1822,13 @@ fn plan_writes_nothing() {
         let env = env_in(d.path());
         old_file(b, &env);
         let before = (tree(&d.path().join("data")), tree(&d.path().join("state")));
-        let plan = plan::plan_with(&env, &[&AT_2], &plan::free_bytes, 0).unwrap();
+        let plan = plan::plan_with(&env, &[&AT_2], &|at| plan::free_bytes(b, at), 0).unwrap();
         assert_eq!(plan.rows.len(), 1);
         let after = (tree(&d.path().join("data")), tree(&d.path().join("state")));
         assert_eq!(before, after, "not a file made, changed or deleted");
         // the registered stores too, in a folder that has none: still nothing made
         let empty = tempfile::tempdir().unwrap();
-        plan::plan_all(&env_in(empty.path()), 0).unwrap();
+        plan::plan_all(b, &env_in(empty.path()), 0).unwrap();
         assert!(tree(empty.path()).is_empty());
     })
     .unwrap();
@@ -1851,7 +1861,7 @@ fn plan_shows_each_action() {
         made_at(b, &env, &LOSES_OLD);
         made_at(b, &env, &E_NEW);
         let all = [&MADE, &KEPT, &MIGRATES, &LOSES, &E_OLD];
-        let plan = plan::plan_with(&env, &all, &plan::free_bytes, 0).unwrap();
+        let plan = plan::plan_with(&env, &all, &|at| plan::free_bytes(b, at), 0).unwrap();
         let act = |file: &str| plan.rows.iter().find(|r| r.file == file).unwrap().act;
         assert_eq!(act("m.db"), Act::Make);
         assert_eq!(act("k.db"), Act::Keep);

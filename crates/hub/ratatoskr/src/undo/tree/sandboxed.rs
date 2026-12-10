@@ -94,14 +94,14 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 }
 
 /// The full tier, its helper this build's `ratatoskr` (in the test build's profile folder).
-fn sandbox() -> Sandbox {
+fn sandbox(b: &saman::Blocking) -> Sandbox {
     let bin = skuld::workspace_bin("ratatoskr", None, None);
     assert!(
         bin.exists(),
         "build the ratatoskr binary first: {}",
         bin.display()
     );
-    Sandbox::detect(Tier::Full, crate::sandbox::helper_at(&bin), None)
+    Sandbox::detect(b, Tier::Full, crate::sandbox::helper_at(&bin), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"))
 }
 
@@ -110,63 +110,69 @@ fn sandbox() -> Sandbox {
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn commit_runs_inside_the_sandbox() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
-        let wt = fx.repo("wt").await;
-        eitri::fs::write_async(wt.join("a.txt"), "two")
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let fx = Fx::new();
+            let wt = fx.repo("wt").await;
+            eitri::fs::write_async(wt.join("a.txt"), "two")
+                .await
+                .unwrap();
+            let (sb, env) = (sandbox(b), fx.env());
+            let before = head_at(&wt).await;
+            let made = commit_with(
+                Some((&sb, &env)),
+                "S1",
+                &wt,
+                &[PathBuf::from("a.txt")],
+                "revert to step 3",
+            )
             .await
             .unwrap();
-        let (sb, env) = (sandbox(), fx.env());
-        let before = head_at(&wt).await;
-        let made = commit_with(
-            Some((&sb, &env)),
-            "S1",
-            &wt,
-            &[PathBuf::from("a.txt")],
-            "revert to step 3",
-        )
-        .await
-        .unwrap();
-        assert!(made.is_some() && made != before, "{made:?}");
-        assert_eq!(made, head_at(&wt).await);
-        assert_eq!(
-            git_on(&wt, &["log", "-1", "--format=%s"]).await,
-            "revert to step 3"
-        );
-        // the worktree's own index matches the commit, the placeholders the sandbox made to pin the absent protected
-        // files (`.envrc`, `mise.toml`) went with it, and the commit's index is gone
-        assert_eq!(git_on(&wt, &["status", "--porcelain"]).await, "");
-        assert!(!wt.join(".envrc").exists() && !wt.join("mise.toml").exists());
-        assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
-        let dir =
-            runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), "S1").unwrap();
-        assert!(dir.is_dir(), "{}", dir.display());
+            assert!(made.is_some() && made != before, "{made:?}");
+            assert_eq!(made, head_at(&wt).await);
+            assert_eq!(
+                git_on(&wt, &["log", "-1", "--format=%s"]).await,
+                "revert to step 3"
+            );
+            // the worktree's own index matches the commit, the placeholders the sandbox made to pin the absent protected
+            // files (`.envrc`, `mise.toml`) went with it, and the commit's index is gone
+            assert_eq!(git_on(&wt, &["status", "--porcelain"]).await, "");
+            assert!(!wt.join(".envrc").exists() && !wt.join("mise.toml").exists());
+            assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
+            let dir = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), "S1")
+                .unwrap();
+            assert!(dir.is_dir(), "{}", dir.display());
+        })
     })
+    .unwrap();
 }
 
 /// The same session's commit for a finished worker: there is no row and no entity to read, and the commit is the same.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn commit_for_a_finished_worker_uses_its_entity() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
-        let wt = fx.repo("wt").await;
-        std::fs::remove_file(wt.join("a.txt")).unwrap();
-        eitri::fs::write_async(wt.join("b.txt"), "new")
-            .await
-            .unwrap();
-        let (sb, env) = (sandbox(), fx.env());
-        let paths = [PathBuf::from("a.txt"), PathBuf::from("b.txt")];
-        let made = commit_with(Some((&sb, &env)), "S2", &wt, &paths, "revert")
-            .await
-            .unwrap();
-        assert!(made.is_some());
-        assert_eq!(git_on(&wt, &["ls-files"]).await, "b.txt");
-        assert_eq!(git_on(&wt, &["status", "--porcelain"]).await, "");
-        // again after a crash: the deletion is committed already, so neither side has a.txt; nothing to commit, quiet
-        let again = commit_with(Some((&sb, &env)), "S2", &wt, &paths, "revert").await;
-        assert_eq!(again, Ok(None));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let fx = Fx::new();
+            let wt = fx.repo("wt").await;
+            std::fs::remove_file(wt.join("a.txt")).unwrap();
+            eitri::fs::write_async(wt.join("b.txt"), "new")
+                .await
+                .unwrap();
+            let (sb, env) = (sandbox(b), fx.env());
+            let paths = [PathBuf::from("a.txt"), PathBuf::from("b.txt")];
+            let made = commit_with(Some((&sb, &env)), "S2", &wt, &paths, "revert")
+                .await
+                .unwrap();
+            assert!(made.is_some());
+            assert_eq!(git_on(&wt, &["ls-files"]).await, "b.txt");
+            assert_eq!(git_on(&wt, &["status", "--porcelain"]).await, "");
+            // again after a crash: the deletion is committed already, so neither side has a.txt; nothing to commit, quiet
+            let again = commit_with(Some((&sb, &env)), "S2", &wt, &paths, "revert").await;
+            assert_eq!(again, Ok(None));
+        })
     })
+    .unwrap();
 }
 
 /// A linked worktree's commit must write the common folder, outside the tree: the sandbox refuses it, the error says
@@ -174,37 +180,40 @@ fn commit_for_a_finished_worker_uses_its_entity() {
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn commit_in_a_linked_worktree_is_reported_not_fatal() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
-        let main = fx.repo("main").await;
-        let lw = fx.p("lw");
-        git_on(
-            &main,
-            &["worktree", "add", "-q", "-b", "side", lw.to_str().unwrap()],
-        )
-        .await;
-        eitri::fs::write_async(lw.join("a.txt"), "changed")
-            .await
-            .unwrap();
-        let (sb, env) = (sandbox(), fx.env());
-        let before = head_at(&lw).await;
-        let r = commit_with(
-            Some((&sb, &env)),
-            "S3",
-            &lw,
-            &[PathBuf::from("a.txt")],
-            "revert",
-        )
-        .await;
-        assert!(r.is_err(), "{r:?}");
-        assert_eq!(head_at(&lw).await, before);
-        assert_eq!(
-            eitri::fs::read_to_string_async(lw.join("a.txt"))
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let fx = Fx::new();
+            let main = fx.repo("main").await;
+            let lw = fx.p("lw");
+            git_on(
+                &main,
+                &["worktree", "add", "-q", "-b", "side", lw.to_str().unwrap()],
+            )
+            .await;
+            eitri::fs::write_async(lw.join("a.txt"), "changed")
                 .await
-                .unwrap(),
-            "changed"
-        );
+                .unwrap();
+            let (sb, env) = (sandbox(b), fx.env());
+            let before = head_at(&lw).await;
+            let r = commit_with(
+                Some((&sb, &env)),
+                "S3",
+                &lw,
+                &[PathBuf::from("a.txt")],
+                "revert",
+            )
+            .await;
+            assert!(r.is_err(), "{r:?}");
+            assert_eq!(head_at(&lw).await, before);
+            assert_eq!(
+                eitri::fs::read_to_string_async(lw.join("a.txt"))
+                    .await
+                    .unwrap(),
+                "changed"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A git that fails (a repository with no commit: HEAD cannot be read): the error carries git's message, and nothing
@@ -212,31 +221,34 @@ fn commit_in_a_linked_worktree_is_reported_not_fatal() {
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn commit_failure_is_reported_not_fatal() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
-        let wt = fx.p("wt");
-        std::fs::create_dir_all(&wt).unwrap();
-        git_on(&wt, &["init", "-q", "-b", "main"]).await;
-        eitri::fs::write_async(wt.join("a.txt"), "two")
-            .await
-            .unwrap();
-        let (sb, env) = (sandbox(), fx.env());
-        let r = commit_with(
-            Some((&sb, &env)),
-            "S4",
-            &wt,
-            &[PathBuf::from("a.txt")],
-            "revert",
-        )
-        .await;
-        let e = r.unwrap_err();
-        assert!(e.contains("HEAD"), "{e}");
-        assert_eq!(head_at(&wt).await, None);
-        assert_eq!(
-            eitri::fs::read_to_string_async(wt.join("a.txt"))
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let fx = Fx::new();
+            let wt = fx.p("wt");
+            std::fs::create_dir_all(&wt).unwrap();
+            git_on(&wt, &["init", "-q", "-b", "main"]).await;
+            eitri::fs::write_async(wt.join("a.txt"), "two")
                 .await
-                .unwrap(),
-            "two"
-        );
+                .unwrap();
+            let (sb, env) = (sandbox(b), fx.env());
+            let r = commit_with(
+                Some((&sb, &env)),
+                "S4",
+                &wt,
+                &[PathBuf::from("a.txt")],
+                "revert",
+            )
+            .await;
+            let e = r.unwrap_err();
+            assert!(e.contains("HEAD"), "{e}");
+            assert_eq!(head_at(&wt).await, None);
+            assert_eq!(
+                eitri::fs::read_to_string_async(wt.join("a.txt"))
+                    .await
+                    .unwrap(),
+                "two"
+            );
+        })
     })
+    .unwrap();
 }

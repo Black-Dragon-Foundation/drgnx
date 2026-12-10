@@ -71,7 +71,7 @@ mod tests {
     use super::*;
     use forseti::disk::FsLevel;
 
-    fn run(zpool: &str, snaps: &str) -> FsReading {
+    fn run(b: &saman::Blocking, zpool: &str, snaps: &str) -> FsReading {
         let d = tempfile::tempdir().unwrap();
         let roots = roots(d.path());
         let mounts =
@@ -82,7 +82,7 @@ mod tests {
         m.tools.insert("zfs".into(), snaps.into());
         let mut out = None;
         m.ctx(&roots, |ctx| {
-            out = super::super::read(Path::new("/tank/ci/runner"), &mounts, ctx)
+            out = super::super::read(b, Path::new("/tank/ci/runner"), &mounts, ctx)
         });
         out.unwrap()
     }
@@ -100,47 +100,54 @@ mod tests {
     /// [D] a pool over 80 % full warns.
     #[test]
     fn zfs_over_80_pct_warns() {
-        let r = run(&pool(1000, 850, 30, 85), "");
-        let n = r
-            .notes
-            .iter()
-            .find(|n| n.level == FsLevel::Warn)
-            .expect("a warning");
-        assert!(
-            n.text.contains("85 %") && n.text.contains("tank"),
-            "{}",
-            n.text
-        );
-        assert!(r.adapter);
-        let calm = run(&pool(1000, 500, 5, 50), "");
-        assert!(
-            calm.notes.iter().all(|n| n.level == FsLevel::Ok),
-            "{:?}",
-            calm.notes
-        );
+        saman::entry(|b| {
+            let r = run(b, &pool(1000, 850, 30, 85), "");
+            let n = r
+                .notes
+                .iter()
+                .find(|n| n.level == FsLevel::Warn)
+                .expect("a warning");
+            assert!(
+                n.text.contains("85 %") && n.text.contains("tank"),
+                "{}",
+                n.text
+            );
+            assert!(r.adapter);
+            let calm = run(b, &pool(1000, 500, 5, 50), "");
+            assert!(
+                calm.notes.iter().all(|n| n.level == FsLevel::Ok),
+                "{:?}",
+                calm.notes
+            );
+        })
+        .unwrap();
     }
 
     /// [D] snapshots holding over a tenth of the pool are reported, with the command to list them for the user.
     #[test]
     fn zfs_snapshots_holding_space_are_reported() {
-        let r = run(
-            &pool(1000, 500, 5, 50),
-            &format!("{}\n{}\n", 60 * GIB, 70 * GIB),
-        );
-        let n = r
-            .notes
-            .iter()
-            .find(|n| n.text.contains("snapshots"))
-            .expect("a snapshot note");
-        assert!(
-            n.text.contains("130") || n.text.contains("snapshots hold"),
-            "{}",
-            n.text
-        );
-        assert!(
-            n.command
-                .as_deref()
-                .is_some_and(|c| c.contains("zfs list -t snapshot"))
-        );
+        saman::entry(|b| {
+            let r = run(
+                b,
+                &pool(1000, 500, 5, 50),
+                &format!("{}\n{}\n", 60 * GIB, 70 * GIB),
+            );
+            let n = r
+                .notes
+                .iter()
+                .find(|n| n.text.contains("snapshots"))
+                .expect("a snapshot note");
+            assert!(
+                n.text.contains("130") || n.text.contains("snapshots hold"),
+                "{}",
+                n.text
+            );
+            assert!(
+                n.command
+                    .as_deref()
+                    .is_some_and(|c| c.contains("zfs list -t snapshot"))
+            );
+        })
+        .unwrap();
     }
 }

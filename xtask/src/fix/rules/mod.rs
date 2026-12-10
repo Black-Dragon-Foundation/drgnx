@@ -8,6 +8,7 @@ use super::Rule;
 pub fn named(name: &str) -> Option<Box<dyn Rule>> {
     match name {
         "blocking" => Some(Box::new(blocking::Blocking)),
+        "unblock" => Some(Box::new(blocking::Unblock)),
         _ => None,
     }
 }
@@ -16,4 +17,10 @@ pub fn named(name: &str) -> Option<Box<dyn Rule>> {
 #[cfg(test)]
 pub fn blocking() -> impl Rule {
     blocking::Blocking
+}
+
+/// The `unblock` rule, for the engine's tests.
+#[cfg(test)]
+pub fn unblock() -> impl Rule {
+    blocking::Unblock
 }

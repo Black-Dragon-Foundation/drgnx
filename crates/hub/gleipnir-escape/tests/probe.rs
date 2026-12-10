@@ -45,7 +45,7 @@ fn one_line_per_probe_and_errnos_by_name() {
         // a true name: eitri refuses a link in a path
         let root = dir.path().canonicalize().unwrap();
         let f = root.join("f");
-        eitri::replace_file(&f, b"SECRET-CONTENT").unwrap();
+        eitri::replace_file(b, &f, b"SECRET-CONTENT").unwrap();
         let f = f.to_str().unwrap();
         let missing = root.join("missing");
         let missing = missing.to_str().unwrap();
@@ -468,7 +468,7 @@ fn mkdir_unlink_and_swap() {
         let root = dir.path().canonicalize().unwrap();
         let p = |n: &str| root.join(n).to_string_lossy().into_owned();
         let (d, a, b) = (p("d"), p("a"), p("b"));
-        eitri::replace_file(Path::new(&a), b"A").unwrap();
+        eitri::replace_file(b2, Path::new(&a), b"A").unwrap();
         std::fs::create_dir(&b).unwrap();
         let (l, _) = probe(
             b2,
@@ -490,11 +490,11 @@ fn mkdir_unlink_and_swap() {
             ]
         );
         // swap exchanges a file and a directory in place; both names keep existing (Linux renameat2, macOS renamex_np).
-        eitri::replace_file(Path::new(&a), b"A").unwrap();
+        eitri::replace_file(b2, Path::new(&a), b"A").unwrap();
         let (l, _) = probe(b2, &["swap", &a, &b]);
         assert_eq!(l[0].result, "reached", "{l:?}");
         assert!(std::fs::metadata(&a).unwrap().is_dir());
-        assert_eq!(eitri::read_string(Path::new(&b), 16).unwrap(), "A");
+        assert_eq!(eitri::read_string(b2, Path::new(&b), 16).unwrap(), "A");
     })
     .unwrap();
 }

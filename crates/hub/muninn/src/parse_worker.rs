@@ -274,11 +274,12 @@ impl Launch for Unavailable {
 
 /// The launcher of the hub's fetched packs' workers: under this binary's sandbox (the full tier) or, where there is
 /// none, one that says why (each pack then reads as text, with the reason in the doctor).
-fn launcher(env: &runstav::paths::Env) -> Arc<dyn Launch> {
+fn launcher(b: &saman::Blocking, env: &runstav::paths::Env) -> Arc<dyn Launch> {
     match std::env::current_exe() {
         Err(e) => Arc::new(Unavailable(format!("no path for the hub's binary: {e}"))),
         Ok(exe) => {
             match gleipnir::Sandbox::detect(
+                b,
                 gleipnir::Tier::Full,
                 crate::sandbox::helper_at(&exe),
                 None,
@@ -348,7 +349,7 @@ pub fn load(b: &saman::Blocking, env: &runstav::paths::Env) -> hrafn::chunk::Par
     let launch: Arc<dyn Launch> = if fetched(b, env).is_empty() {
         Arc::new(Unavailable("no fetched pack".into()))
     } else {
-        launcher(env)
+        launcher(b, env)
     };
     match load_with(b, env, launch) {
         Ok(set) => set,

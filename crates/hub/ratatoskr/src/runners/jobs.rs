@@ -58,7 +58,8 @@ pub fn user_only(c: &Caller, what: &str) -> Result<(), Error> {
 /// `jobs/check`.
 pub async fn check(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted, Error> {
     authorize_role(c, p.role.unwrap_or_default())?;
-    crate::exec::check::start(f, c, p).await
+    // the check's start is a large future (the freeze, the pack, the graph): on the heap, so the arm's own stays small
+    Box::pin(crate::exec::check::start(f, c, p)).await
 }
 
 /// `jobs/check-state`.

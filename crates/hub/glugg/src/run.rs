@@ -80,6 +80,7 @@ fn ours(c: &UnixStream) -> bool {
 /// replaces the last: a restarted hub adopts the worker, `docs/develop/terminal.md`, "Lifetime"). The hub going away
 /// never ends the program.
 pub fn run(
+    b2: &saman::Blocking,
     mut worker: Worker,
     mut pty: Pty,
     ctl: Option<UnixStream>,
@@ -168,7 +169,7 @@ pub fn run(
             )
         };
         if images_ready {
-            worker.images(now(), false);
+            worker.images(b2, now(), false);
         }
         if new_hub
             && let Some(l) = &listener
@@ -192,7 +193,7 @@ pub fn run(
                     }
                     Ok(n) => {
                         tracing::trace!(bytes = n, "program output");
-                        worker.output(&buf[..n], now());
+                        worker.output(b2, &buf[..n], now());
                         // lines from the hub that arrived while a clipboard read waited
                         let stash = worker.take_ask_stash();
                         if !stash.is_empty() {
@@ -257,7 +258,7 @@ pub fn run(
                                 Err(e) => tracing::warn!(error = %e, "resizing the pty"),
                             }
                         }
-                        worker.handle(msg, now())
+                        worker.handle(b2, msg, now())
                     }
                     // the error's position only: never the message, which may hold typed text
                     Err(e) => tracing::warn!(

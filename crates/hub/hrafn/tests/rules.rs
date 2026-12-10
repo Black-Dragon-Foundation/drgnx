@@ -209,16 +209,32 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// A repository of MANIFEST (everything added to the index) under the real path of the temp dir.
-fn repo(manifest: &[(&str, &str)]) -> tempfile::TempDir {
+fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     git(dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        eitri::replace_file(&f, c.as_bytes()).unwrap();
+        eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
     git(dir.path(), &["add", "-A"]);
     dir
+}
+
+/// [`repo`] for an async test, on [`crate::on_class`].
+async fn repo_async(manifest: &[(&str, &str)]) -> tempfile::TempDir {
+    let manifest: Vec<(String, String)> = manifest
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.to_string()))
+        .collect();
+    crate::on_class(move |b| {
+        let manifest: Vec<(&str, &str)> = manifest
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        repo(b, &manifest)
+    })
+    .await
 }
 
 fn run(b: &saman::Blocking, dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
@@ -249,15 +265,18 @@ fn user(rules: RuleSet) -> Config {
 #[test]
 fn linguist_generated_is_ignored_by_default() {
     saman::entry(|b| {
-        let d = repo(&[
-            ("a.rs", "fn a() {}\n"),
-            ("gen.rs", "fn g() {}\n"),
-            ("vend/v.rs", "fn v() {}\n"),
-            (
-                ".gitattributes",
-                "gen.rs linguist-generated\nvend/* linguist-vendored\n",
-            ),
-        ]);
+        let d = repo(
+            b,
+            &[
+                ("a.rs", "fn a() {}\n"),
+                ("gen.rs", "fn g() {}\n"),
+                ("vend/v.rs", "fn v() {}\n"),
+                (
+                    ".gitattributes",
+                    "gen.rs linguist-generated\nvend/* linguist-vendored\n",
+                ),
+            ],
+        );
         let l = run(b, d.path(), &Config::default()).unwrap();
         assert_eq!(names(&l), ["a.rs"], "not a generated mark: out of the list");
         let w = files::why(
@@ -311,13 +330,14 @@ async fn chunk_counts(s: &CodeStore, path: &str) -> (i64, i64) {
 #[test]
 fn no_embed_is_listed_without_vectors() {
     saman::block_on_current(async {
-        let d = repo(&[
+        let d = repo_async(&[
             ("a.rs", "fn alpha_thing() {}\n"),
             (
                 "data/table.json",
                 "{\"words\": \"several words of plain text for one chunk\"}\n",
             ),
-        ]);
+        ])
+        .await;
         let cfg = user(set(&[], &[], &["*.json"]));
         let l = run_on(d.path(), &cfg).await.unwrap();
         assert_eq!(
@@ -351,10 +371,11 @@ fn no_embed_is_listed_without_vectors() {
 #[test]
 fn a_no_embed_rule_added_later_rewrites_the_chunks() {
     saman::block_on_current(async {
-        let d = repo(&[(
+        let d = repo_async(&[(
             "data/table.json",
             "{\"words\": \"several words of plain text for one chunk\"}\n",
-        )]);
+        )])
+        .await;
         let s = store_of(d.path()).await;
         let l = run_on(d.path(), &Config::default()).await.unwrap();
         index(&s, d.path(), &l).await;
@@ -376,7 +397,7 @@ fn a_no_embed_rule_added_later_rewrites_the_chunks() {
 #[test]
 fn toml_that_cannot_be_read_turns_search_off() {
     saman::entry(|b| {
-        let d = repo(&[("a.rs", "fn a() {}\n")]);
+        let d = repo(b, &[("a.rs", "fn a() {}\n")]);
         let toml = d.path().join(".drgnx/search.toml");
         // a directory where the file should be
         std::fs::create_dir_all(&toml).unwrap();
@@ -394,7 +415,7 @@ fn toml_that_cannot_be_read_turns_search_off() {
             "ignore = \"a\"\n",
             big.as_str(),
         ] {
-            eitri::replace_file(&toml, bad.as_bytes()).unwrap();
+            eitri::replace_file(b, &toml, bad.as_bytes()).unwrap();
             let e = run(b, d.path(), &Config::default()).expect_err(bad);
             assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
             assert!(
@@ -403,7 +424,7 @@ fn toml_that_cannot_be_read_turns_search_off() {
             );
         }
         // readable: fine
-        eitri::replace_file(&toml, b"ignore = []\n").unwrap();
+        eitri::replace_file(b, &toml, b"ignore = []\n").unwrap();
         assert_eq!(
             names(&run(b, d.path(), &Config::default()).unwrap()),
             ["a.rs"]
@@ -415,7 +436,7 @@ fn toml_that_cannot_be_read_turns_search_off() {
 #[test]
 fn the_repo_file_is_a_layer_read_at_every_listing() {
     saman::entry(|b| {
-    let d = repo(&[
+    let d = repo(b, &[
         ("a.rs", "fn a() {}\n"),
         ("notes/n.md", "notes\n"),
         ("data/t.json", "{}\n"),
@@ -423,7 +444,7 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     ]);
     let toml = d.path().join(".drgnx/search.toml");
     std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
-    eitri::replace_file(&toml, b"# the team's rules\nignore = [\"notes/\", \"!licence-check/LICENSE\"]\nno-embed = [\"*.json\"]\n")
+    eitri::replace_file(b, &toml, b"# the team's rules\nignore = [\"notes/\", \"!licence-check/LICENSE\"]\nno-embed = [\"*.json\"]\n")
     .unwrap();
     let mut snap = Snapshot::default();
     let cfg = Config::default();
@@ -442,7 +463,7 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
         ]
     );
     // an edit of the file takes effect at the next listing, with the same snapshot
-    eitri::replace_file(&toml, b"ignore = [\"a.rs\"]\n").unwrap();
+    eitri::replace_file(b, &toml, b"ignore = [\"a.rs\"]\n").unwrap();
     let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
     assert_eq!(names(&l), ["data/t.json", "notes/n.md"]);
 }).unwrap();
@@ -451,15 +472,19 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
 #[test]
 fn why_names_the_layer_that_decided() {
     saman::entry(|b2| {
-        let d = repo(&[
-            ("a.rs", "fn a() {}\n"),
-            ("vendor/v.rs", "fn v() {}\n"),
-            ("src/r.rs", "fn r() {}\n"),
-            ("src/u.rs", "fn u() {}\n"),
-            ("data/t.json", "{}\n"),
-        ]);
+        let d = repo(
+            b2,
+            &[
+                ("a.rs", "fn a() {}\n"),
+                ("vendor/v.rs", "fn v() {}\n"),
+                ("src/r.rs", "fn r() {}\n"),
+                ("src/u.rs", "fn u() {}\n"),
+                ("data/t.json", "{}\n"),
+            ],
+        );
         std::fs::create_dir_all(d.path().join(".drgnx")).unwrap();
         eitri::replace_file(
+            b2,
             &d.path().join(".drgnx/search.toml"),
             b"ignore = [\"src/r.rs\"]\n",
         )

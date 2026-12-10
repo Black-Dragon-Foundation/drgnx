@@ -17,7 +17,9 @@ writing-style = "ste100"
 
 - The setting works in your user file and in a project file (`.drgnx/settings.toml`). A repository may set it, because it
   only chooses among styles that exist and adds no text.
-- A name that no style has is refused. The message lists the names that exist.
+- A name that no style has is refused when you set it (`settings set`, the editor's settings). The message lists the
+  names that exist. When you write such a name in your settings file by hand, the hub shows a problem of that file at its
+  line, and a session that starts with that name is refused.
 - One session can use another style, or none. Give `style` to `agents/start`: a name, or `""` for no style. When you give
   none, the setting decides.
 

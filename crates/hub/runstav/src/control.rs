@@ -187,10 +187,11 @@ mod tests {
     // the docs page holds this table between its markers (`UPDATE_METHODS_JSON=1` rewrites it, as for the registry's)
     #[test]
     fn the_docs_table_is_the_control_table() {
+        saman::entry(|b2| {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/develop/hub.md");
         let (begin, end) = ("<!-- hub-control:begin -->\n", "<!-- hub-control:end -->");
-        let text = crate::testfs::read(&path).unwrap();
+        let text = crate::testfs::read(b2, &path).unwrap();
         let (b, e) = (text.find(begin), text.find(end));
         assert!(
             b.is_some() && e.is_some(),
@@ -200,7 +201,7 @@ mod tests {
         let table = markdown_table();
         if std::env::var_os("UPDATE_METHODS_JSON").is_some_and(|v| v == "1") && text[b..e] != table
         {
-            crate::testfs::write(&path, format!("{}{table}{}", &text[..b], &text[e..])).unwrap();
+            crate::testfs::write(b2, &path, format!("{}{table}{}", &text[..b], &text[e..])).unwrap();
             return;
         }
         assert!(
@@ -208,6 +209,7 @@ mod tests {
             "the table in {} is out of date: UPDATE_METHODS_JSON=1 cargo test -p runstav control\n{table}",
             path.display()
         );
+    }).unwrap();
     }
 
     // the answer lines carry the id and exactly one of `result` and `error`

@@ -41,7 +41,7 @@ fn write_files(b: &saman::Blocking, home: &Path) {
             let file = dir.join(format!("{id}.jsonl"));
             eitri::fs::write(b, &file, text).unwrap();
             // sessions of the past, as most of a real folder is (a file changed within the hour keeps its folder hot)
-            eitri::open_existing(&file)
+            eitri::open_existing(b, &file)
                 .map_err(std::io::Error::from)
                 .unwrap()
                 .set_modified(stund::real::wall() - Duration::from_secs(86_400))

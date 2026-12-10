@@ -97,7 +97,7 @@ fn two_worktrees_of_one_repository_share_the_project_local_file() {
             .join("projects")
             .join(&id_main)
             .join("settings.toml");
-        let text = eitri::read_string(&local, 1 << 20).unwrap();
+        let text = eitri::read_string(b, &local, 1 << 20).unwrap();
         let main_real = std::fs::canonicalize(&main).unwrap();
         assert!(
             text.contains(&format!("# root = \"{}\"", main_real.display())),
@@ -170,7 +170,7 @@ fn a_moved_checkout_and_a_second_clone_keep_the_same_project_local_file() {
         assert!(h.s.values_for(Some(&id)).search_off);
         // the first one moves: it is still the project, and its settings and file are where they were
         let moved = work.path().join("moved");
-        eitri::rename_dir(&one, &moved).unwrap();
+        eitri::rename_dir(b, &one, &moved).unwrap();
         assert_eq!(h.s.serve(b, &moved).unwrap().0, id);
         assert!(h.s.values_for(Some(&id)).search_off);
         assert_eq!(

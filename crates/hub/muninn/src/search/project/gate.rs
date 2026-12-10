@@ -34,7 +34,7 @@ impl Project {
         let proved = watched && inner.proof(hrafn::MAIN_TREE).await;
         let base = inner.base.clone();
         let (stamp, locked) =
-            clock::blocking(move |b| (hrafn::stamp::of_root(&base), index_locked(b, &base)))
+            clock::blocking(move |b| (hrafn::stamp::of_root(b, &base), index_locked(b, &base)))
                 .await
                 .map_err(io::Error::other)?;
         let mut lags = Vec::new();
@@ -217,7 +217,7 @@ impl Inner {
             hrafn::TreeState::Live if watched => {
                 let proved = self.proof(key).await;
                 let r = root.to_path_buf();
-                let stamp = clock::blocking(move |_b| hrafn::stamp::of_root(&r))
+                let stamp = clock::blocking(move |b| hrafn::stamp::of_root(b, &r))
                     .await
                     .map_err(io::Error::other)?;
                 let same = row.is_some_and(|r| r.head == stamp.head && r.index_stat == stamp.index);

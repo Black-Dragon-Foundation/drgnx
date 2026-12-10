@@ -110,133 +110,138 @@ fn die(msg: String) -> ! {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--virtual-pointer") {
-        vpointer::run();
-    }
-    let args = parse_args();
-    let profile = Profile::load(&args.profile).unwrap_or_else(|e| die(format!("{e:?}")));
-    let mut event_loop: EventLoop<State> =
-        EventLoop::try_new().unwrap_or_else(|e| die(e.to_string()));
-    let handle = event_loop.handle();
+    saman::entry(|b| {
+        if std::env::args().nth(1).as_deref() == Some("--virtual-pointer") {
+            vpointer::run();
+        }
+        let args = parse_args();
+        let profile = Profile::load(b, &args.profile).unwrap_or_else(|e| die(format!("{e:?}")));
+        let mut event_loop: EventLoop<State> =
+            EventLoop::try_new().unwrap_or_else(|e| die(e.to_string()));
+        let handle = event_loop.handle();
 
-    let display: Display<State> = Display::new().unwrap_or_else(|e| die(e.to_string()));
-    let mut state = State::new(
-        &display.handle(),
-        &profile,
-        args.clock,
-        args.output,
-        args.refresh_mhz,
-        event_loop.get_signal(),
-        handle.clone(),
-    );
-    if let Some(path) = args.session_store.clone() {
-        state
-            .extras
-            .use_store(path)
-            .unwrap_or_else(|e| die(format!("{e:?}")));
-    }
+        let display: Display<State> = Display::new().unwrap_or_else(|e| die(e.to_string()));
+        let mut state = State::new(
+            &display.handle(),
+            &profile,
+            args.clock,
+            args.output,
+            args.refresh_mhz,
+            event_loop.get_signal(),
+            handle.clone(),
+        );
+        if let Some(path) = args.session_store.clone() {
+            state
+                .extras
+                .use_store(b, path)
+                .unwrap_or_else(|e| die(format!("{e:?}")));
+        }
 
-    // the Wayland display and its listening socket; the display is shared with the restart's kick below
-    let display = std::rc::Rc::new(std::cell::RefCell::new(display));
-    let display_fd = {
-        use std::os::fd::{AsFd, AsRawFd};
-        display.borrow().as_fd().as_raw_fd()
-    };
-    let d = display.clone();
-    handle
-        .insert_source(
-            // SAFETY: the display's poll descriptor lives as long as the display, which this source's closure keeps
-            Generic::new(
-                unsafe { std::os::fd::BorrowedFd::borrow_raw(display_fd) },
-                Interest::READ,
-                Mode::Level,
-            ),
-            move |_, _, state| {
-                d.borrow_mut().dispatch_clients(state).unwrap();
-                crate::dnd::enter_origin(state);
-                Ok(PostAction::Continue)
-            },
-        )
-        .unwrap_or_else(|e| die(e.to_string()));
-    // a restart's killed clients are cleaned up (their sockets closed) at once, not at the next dispatch that some
-    // client's request starts
-    let (kick, kick_source) = calloop::ping::make_ping().unwrap_or_else(|e| die(e.to_string()));
-    let d = display.clone();
-    handle
-        .insert_source(kick_source, move |_, _, state| {
-            if let Some(id) = state.restart.killed.take() {
-                let _client_gone = d.borrow_mut().backend().dispatch_single_client(state, id);
-            }
-        })
-        .unwrap_or_else(|e| die(e.to_string()));
-    state.restart.kick = Some(kick);
-    state.restart.configure(
-        &args.socket,
-        &args.profile,
-        profile,
-        args.output,
-        args.refresh_mhz,
-    );
-    restart::listen(&mut state).unwrap_or_else(|e| die(format!("{e:?}")));
-
-    // the control socket
-    let _first_run = std::fs::remove_file(&args.control);
-    let listener = UnixListener::bind(&args.control).unwrap_or_else(|e| die(e.to_string()));
-    listener.set_nonblocking(true).unwrap();
-    let conn_handle = handle.clone();
-    handle
-        .insert_source(
-            Generic::new(listener, Interest::READ, Mode::Level),
-            move |_, listener, _| {
-                while let Ok((stream, _)) = listener.accept() {
-                    add_control_connection(&conn_handle, stream);
+        // the Wayland display and its listening socket; the display is shared with the restart's kick below
+        let display = std::rc::Rc::new(std::cell::RefCell::new(display));
+        let display_fd = {
+            use std::os::fd::{AsFd, AsRawFd};
+            display.borrow().as_fd().as_raw_fd()
+        };
+        let d = display.clone();
+        handle
+            .insert_source(
+                // SAFETY: the display's poll descriptor lives as long as the display, which this source's closure keeps
+                Generic::new(
+                    unsafe { std::os::fd::BorrowedFd::borrow_raw(display_fd) },
+                    Interest::READ,
+                    Mode::Level,
+                ),
+                move |_, _, state| {
+                    d.borrow_mut().dispatch_clients(state).unwrap();
+                    crate::dnd::enter_origin(state);
+                    Ok(PostAction::Continue)
+                },
+            )
+            .unwrap_or_else(|e| die(e.to_string()));
+        // a restart's killed clients are cleaned up (their sockets closed) at once, not at the next dispatch that some
+        // client's request starts
+        let (kick, kick_source) = calloop::ping::make_ping().unwrap_or_else(|e| die(e.to_string()));
+        let d = display.clone();
+        handle
+            .insert_source(kick_source, move |_, _, state| {
+                if let Some(id) = state.restart.killed.take() {
+                    let _client_gone = d.borrow_mut().backend().dispatch_single_client(state, id);
                 }
-                Ok(PostAction::Continue)
-            },
-        )
-        .unwrap_or_else(|e| die(e.to_string()));
+            })
+            .unwrap_or_else(|e| die(e.to_string()));
+        state.restart.kick = Some(kick);
+        state.restart.configure(
+            &args.socket,
+            &args.profile,
+            profile,
+            args.output,
+            args.refresh_mhz,
+        );
+        restart::listen(&mut state).unwrap_or_else(|e| die(format!("{e:?}")));
 
-    // SIGTERM / SIGINT end the loop
-    let stop = event_loop.get_signal();
-    handle
-        .insert_source(
-            Signals::new(&[Signal::SIGTERM, Signal::SIGINT]).unwrap_or_else(|e| die(e.to_string())),
-            move |_, _, _| stop.stop(),
-        )
-        .unwrap_or_else(|e| die(e.to_string()));
+        // the control socket
+        let _first_run = std::fs::remove_file(&args.control);
+        let listener = UnixListener::bind(&args.control).unwrap_or_else(|e| die(e.to_string()));
+        listener.set_nonblocking(true).unwrap();
+        let conn_handle = handle.clone();
+        handle
+            .insert_source(
+                Generic::new(listener, Interest::READ, Mode::Level),
+                move |_, listener, _| {
+                    while let Ok((stream, _)) = listener.accept() {
+                        add_control_connection(&conn_handle, stream);
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
+            .unwrap_or_else(|e| die(e.to_string()));
 
-    // frame clock tick and ping timeouts
-    // on a grid of the refresh period from the start: `ToDuration` counts from when the callback ran, so every wake-up's
-    // latency added to the period and the stamps drifted slower than the refresh rate (more so under load)
-    let frame = state.pacing.frame;
-    let start = stund::Instant::now();
-    let mono_start =
-        std::time::Duration::from(smithay::utils::Clock::<smithay::utils::Monotonic>::new().now());
-    let mut next = start + frame;
-    // calloop's deadline timer wants a `std::time::Instant`, which no code reads the time from (the time standard):
-    // each wake-up asks for the time left to the next grid point on the installed clock instead
-    handle
-        .insert_source(Timer::from_duration(frame), move |_, _, state| {
-            state.tick(mono_start + (next - start));
-            next += frame;
-            TimeoutAction::ToDuration(next.saturating_duration_since(stund::Instant::now()))
-        })
-        .unwrap_or_else(|e| die(e.to_string()));
+        // SIGTERM / SIGINT end the loop
+        let stop = event_loop.get_signal();
+        handle
+            .insert_source(
+                Signals::new(&[Signal::SIGTERM, Signal::SIGINT])
+                    .unwrap_or_else(|e| die(e.to_string())),
+                move |_, _, _| stop.stop(),
+            )
+            .unwrap_or_else(|e| die(e.to_string()));
 
-    announce("READY");
+        // frame clock tick and ping timeouts
+        // on a grid of the refresh period from the start: `ToDuration` counts from when the callback ran, so every wake-up's
+        // latency added to the period and the stamps drifted slower than the refresh rate (more so under load)
+        let frame = state.pacing.frame;
+        let start = stund::Instant::now();
+        let mono_start = std::time::Duration::from(
+            smithay::utils::Clock::<smithay::utils::Monotonic>::new().now(),
+        );
+        let mut next = start + frame;
+        // calloop's deadline timer wants a `std::time::Instant`, which no code reads the time from (the time standard):
+        // each wake-up asks for the time left to the next grid point on the installed clock instead
+        handle
+            .insert_source(Timer::from_duration(frame), move |_, _, state| {
+                state.tick(mono_start + (next - start));
+                next += frame;
+                TimeoutAction::ToDuration(next.saturating_duration_since(stund::Instant::now()))
+            })
+            .unwrap_or_else(|e| die(e.to_string()));
 
-    event_loop
-        .run(None, &mut state, |state| {
-            wait::check(state);
-            let _client_gone = state.display.flush_clients();
-        })
-        .unwrap_or_else(|e| die(e.to_string()));
+        announce("READY");
 
-    drop(event_loop);
-    let runtime = stig::system_runtime_dir().unwrap_or_default();
-    let _socket_may_be_gone = std::fs::remove_file(runtime.join(&args.socket));
-    let _lock_may_be_gone = std::fs::remove_file(runtime.join(format!("{}.lock", args.socket)));
-    let _control_may_be_gone = std::fs::remove_file(&args.control);
+        event_loop
+            .run(None, &mut state, |state| {
+                wait::check(state);
+                let _client_gone = state.display.flush_clients();
+            })
+            .unwrap_or_else(|e| die(e.to_string()));
+
+        drop(event_loop);
+        let runtime = stig::system_runtime_dir().unwrap_or_default();
+        let _socket_may_be_gone = std::fs::remove_file(runtime.join(&args.socket));
+        let _lock_may_be_gone = std::fs::remove_file(runtime.join(format!("{}.lock", args.socket)));
+        let _control_may_be_gone = std::fs::remove_file(&args.control);
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
 }
 
 fn add_control_connection(handle: &calloop::LoopHandle<'static, State>, stream: UnixStream) {
@@ -265,8 +270,14 @@ fn add_control_connection(handle: &calloop::LoopHandle<'static, State>, stream: 
                 if line.is_empty() {
                     continue;
                 }
-                if let Some(reply) = control::handle(state, line, stream_ref) {
-                    control::write_reply(state, stream_ref, &reply);
+                // the event loop's own thread, which no runtime owns: each command takes the blocking token
+                match saman::entry(|b| control::handle(b, state, line, stream_ref)) {
+                    Ok(Some(reply)) => control::write_reply(state, stream_ref, &reply),
+                    Ok(None) => {}
+                    Err(e) => {
+                        annall::cli_err(&format!("nh-recorder: control command: {e}"))
+                            .unwrap_or_default();
+                    }
                 }
             }
             Ok(PostAction::Continue)

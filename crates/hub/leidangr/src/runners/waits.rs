@@ -161,6 +161,7 @@ pub fn guard_line(job: &str, silent_s: u64, cpu_pct: u64, left_s: u64) -> String
 /// A stuck report written: BODY in [`report_path`], the folder made as needed; the path, and the one notice line that
 /// names it.
 pub fn write_report(
+    b: &saman::Blocking,
     dir: &Path,
     now: u64,
     job: &str,
@@ -170,6 +171,7 @@ pub fn write_report(
     std::fs::create_dir_all(dir)?;
     let path = report_path(dir, now, job);
     eitri::replace_file(
+        b,
         &path,
         format!("job {job} stopped: {why}\n\n{body}\n").as_bytes(),
     )
@@ -268,6 +270,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let dir = d.path().join("reports");
             let (path, notice) = write_report(
+                b,
                 &dir,
                 1234,
                 "a/b",

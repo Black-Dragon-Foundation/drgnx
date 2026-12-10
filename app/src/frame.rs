@@ -175,10 +175,11 @@ const LINES: usize = 256;
 
 impl App {
     /// An app with no hub and no settings file: the shipped defaults, and every change in memory.
-    pub fn new() -> villa::Result<App> {
+    pub fn new(b: &saman::Blocking) -> villa::Result<App> {
         let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
         App::with(
+            b,
             Settings::in_memory(notices.clone())?,
             notices,
             (inbox, post),
@@ -199,6 +200,7 @@ impl App {
         let (inbox, post) = inbox::inbox()?;
         let link = Link::new(hub, pool, post.clone());
         App::with(
+            b,
             Settings::open(b, files, link.clone(), notices.clone())?,
             notices,
             (inbox, post),
@@ -208,6 +210,7 @@ impl App {
     }
 
     fn with(
+        b: &saman::Blocking,
         settings: Settings,
         notices: Arc<Notices>,
         (inbox, post): (Inbox<Msg>, Post<Msg>),
@@ -244,7 +247,7 @@ impl App {
         let workbench = models::workbench::Models::new(&mut engine);
         let chrome = models::chrome::Chrome::new(&mut engine);
         // the shipped parts only, until the run loop gives the overrides' folder (`App::start_chrome`)
-        let mut docs = ChromeDocs::new(&mut engine, Mode::Shipped, notices.clone())?;
+        let mut docs = ChromeDocs::new(b, &mut engine, Mode::Shipped, notices.clone())?;
         // a save that finished wakes the loop, so the next frame lands it without other input
         let saved = post.clone();
         docs.documents()
@@ -402,9 +405,9 @@ impl App {
         pool: Arc<saman::Executor>,
     ) -> villa::Result<std::thread::JoinHandle<()>> {
         let post = self.post.clone();
-        saman::spawn_thread("app:render-model", move |_b| {
+        saman::spawn_thread("app:render-model", move |b| {
             post.send(Msg::Model(Box::new(crate::render::cost_model(
-                &state, &pool,
+                b, &state, &pool,
             ))));
         })
     }
@@ -502,18 +505,18 @@ impl App {
     }
 
     /// Take what the hub link posted (never waits): the settings it read again show at once.
-    pub fn poll_hub(&mut self) -> villa::Result<Changed> {
-        self.poll_hub_told().map(|(changed, _)| changed)
+    pub fn poll_hub(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
+        self.poll_hub_told(b).map(|(changed, _)| changed)
     }
 
     /// [`App::poll_hub`], and the messages it took, in the order the link posted them (a test waits for the exact one).
-    pub fn poll_hub_told(&mut self) -> villa::Result<(Changed, Vec<Msg>)> {
+    pub fn poll_hub_told(&mut self, b: &saman::Blocking) -> villa::Result<(Changed, Vec<Msg>)> {
         // a settings message only says to read them again (the settings' own watch says what changed); an index message
         // carries a read, and this is the one place that decides which read is the newer one
         let told = self.inbox.take();
         let settings = self.poll_settings()?;
         // an override of a chrome part that changed on disk is in at once
-        let mut shown = self.docs.reload(&mut self.engine);
+        let mut shown = self.docs.reload(b, &mut self.engine);
         for m in &told {
             match m {
                 Msg::Settings => {}

@@ -284,7 +284,7 @@ pub struct ServeArgs {
     pub test_owned_child: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSocket {
     pub sid: String,
     pub job: Option<String>,

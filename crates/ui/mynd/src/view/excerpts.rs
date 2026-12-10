@@ -14,6 +14,7 @@ impl Documents {
     /// document through the one writer. `Invalid` when it reaches outside the excerpt.
     pub fn edit_excerpt(
         &mut self,
+        b: &saman::Blocking,
         e: &mut Engine,
         x: Obj<ExcerptsModel>,
         at: ExcerptPos,
@@ -39,6 +40,6 @@ impl Documents {
             at: range.start + ed.at,
             ..ed
         };
-        self.write_text(e, doc, by, vec![ed], None).map(|_| ())
+        self.write_text(b, e, doc, by, vec![ed], None).map(|_| ())
     }
 }

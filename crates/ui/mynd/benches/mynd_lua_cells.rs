@@ -35,7 +35,7 @@ fn files(e: &mut Engine) -> List<File> {
 }
 
 /// One run: the bytes the sample added per visible row, in Rust (false) or Luau (true).
-fn one(luau: bool) -> f64 {
+fn one(b: &saman::Blocking, luau: bool) -> f64 {
     let (_sb, mut e) = common::engine();
     let mut w = common::win("dark");
     let row = w
@@ -50,7 +50,7 @@ fn one(luau: bool) -> f64 {
     let before = common::live();
     let lua = if luau {
         let mut l = Lua::new(&mut e, &mut docs, Trust::User).expect("the Luau state");
-        l.load(&mut e, &mut docs, &common::sample("files"))
+        l.load(b, &mut e, &mut docs, &common::sample("files"))
             .expect("load the sample");
         Some(l)
     } else {
@@ -72,11 +72,16 @@ fn one(luau: bool) -> f64 {
 }
 
 fn main() -> ExitCode {
-    let avg = |luau: bool| (0..RUNS).map(|_| one(luau)).sum::<f64>() / RUNS as f64;
+    // the bench's own thread, which no runtime owns: it takes the blocking token
+    saman::entry(run).expect("main takes the blocking token")
+}
+
+fn run(tk: &saman::Blocking) -> ExitCode {
+    let avg = |luau: bool| (0..RUNS).map(|_| one(tk, luau)).sum::<f64>() / RUNS as f64;
     let (rust, luau) = (avg(false), avg(true));
     let mut b = common::Bench::new("mynd_lua_cells");
     b.metric("rust_bytes_per_visible_row", rust);
     b.metric("luau_bytes_per_visible_row", luau);
     b.bar("luau_over_rust", luau / rust.max(1.0), 2.0);
-    b.finish()
+    b.finish(tk)
 }

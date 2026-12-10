@@ -180,68 +180,74 @@ fn secondary_click_lists_the_types_commands_default_first() {
 
 #[test]
 fn tab_order_is_document_order() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let ids = Rc::new(Cell::new([None::<BlockId>; 3]));
-    let out = ids.clone();
-    let mut docs = Documents::new();
-    docs.register("form", move |ui, _| {
-        let (a, c) = (ui.state("a", String::new()), ui.state("c", String::new()));
-        let mut got = [None; 3];
-        ui.column(|ui| {
-            got[0] = Some(ui.input(a).label("First").id());
-            ui.label("not focusable");
-            got[1] = Some(ui.icon_button(Icon("x"), "Close", "view.close").id());
-            got[2] = Some(ui.input(c).label("Third").id());
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 3]));
+        let out = ids.clone();
+        let mut docs = Documents::new();
+        docs.register("form", move |ui, _| {
+            let (a, c) = (ui.state("a", String::new()), ui.state("c", String::new()));
+            let mut got = [None; 3];
+            ui.column(|ui| {
+                got[0] = Some(ui.input(a).label("First").id());
+                ui.label("not focusable");
+                got[1] = Some(ui.icon_button(Icon("x"), "Close", "view.close").id());
+                got[2] = Some(ui.input(c).label("Third").id());
+            });
+            out.set(got);
+            Ok(())
         });
-        out.set(got);
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "form", Args::new(), at(400.0, 300.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let want = ids.get().map(|b| b.expect("a block"));
-    let mut seen = Vec::new();
-    for _ in 0..4 {
-        assert_eq!(docs.key(&mut e, 1, key(Named::Tab)), Handled::Yes);
-        seen.push(docs.focused(1));
-    }
-    assert_eq!(
-        seen,
-        vec![Some(want[0]), Some(want[1]), Some(want[2]), Some(want[0])]
-    );
+        let i = docs
+            .open(&mut e, "form", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let want = ids.get().map(|b| b.expect("a block"));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+            seen.push(docs.focused(1));
+        }
+        assert_eq!(
+            seen,
+            vec![Some(want[0]), Some(want[1]), Some(want[2]), Some(want[0])]
+        );
+    })
+    .unwrap();
 }
 
 /// The plan's `focus_is_File_selects_a_binding`, in snake case (rustc's `non_snake_case`).
 #[test]
 fn focus_is_file_selects_a_binding() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let objs = (
-        file(&mut e, "a.rs"),
-        file(&mut e, "b.rs"),
-        folder(&mut e, "x"),
-        folder(&mut e, "y"),
-    );
-    let (mut docs, calls) = docs_with_spies(false);
-    let mut k = Keymap::new();
-    k.bind("ctrl+o", "file.open", "focus == File")
-        .expect("bind");
-    docs.set_keymap(k);
-    let (i, shows) = shelf(&mut docs, &mut e, objs);
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    // on a folder the binding does not hold
-    assert!(docs.set_focus(1, shows[2]), "a folder takes no focus");
-    assert_eq!(docs.key(&mut e, 1, KeyEvent::ctrl('o')), Handled::No);
-    assert!(calls.borrow().is_empty());
-    // on a file it runs with the file
-    assert!(docs.set_focus(1, shows[0]), "a file takes no focus");
-    assert_eq!(docs.key(&mut e, 1, KeyEvent::ctrl('o')), Handled::Yes);
-    assert_eq!(
-        *calls.borrow(),
-        vec![("file.open".to_string(), vec![objs.0.erase()])]
-    );
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let objs = (
+            file(&mut e, "a.rs"),
+            file(&mut e, "b.rs"),
+            folder(&mut e, "x"),
+            folder(&mut e, "y"),
+        );
+        let (mut docs, calls) = docs_with_spies(false);
+        let mut k = Keymap::new();
+        k.bind("ctrl+o", "file.open", "focus == File")
+            .expect("bind");
+        docs.set_keymap(k);
+        let (i, shows) = shelf(&mut docs, &mut e, objs);
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        // on a folder the binding does not hold
+        assert!(docs.set_focus(1, shows[2]), "a folder takes no focus");
+        assert_eq!(docs.key(b, &mut e, 1, KeyEvent::ctrl('o')), Handled::No);
+        assert!(calls.borrow().is_empty());
+        // on a file it runs with the file
+        assert!(docs.set_focus(1, shows[0]), "a file takes no focus");
+        assert_eq!(docs.key(b, &mut e, 1, KeyEvent::ctrl('o')), Handled::Yes);
+        assert_eq!(
+            *calls.borrow(),
+            vec![("file.open".to_string(), vec![objs.0.erase()])]
+        );
+    })
+    .unwrap();
 }
 
 /// Press on FROM, move past the threshold onto TO.
@@ -346,51 +352,55 @@ fn a_drop_with_two_commands_opens_a_menu() {
 
 #[test]
 fn field_preedit_never_writes_state_until_commit() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let field = Rc::new(Cell::new(None::<(BlockId, tafl::State<String>)>));
-    let out = field.clone();
-    let mut docs = Documents::new();
-    docs.register("field", move |ui, _| {
-        let q = ui.state("q", String::new());
-        let b = ui.input(q).label("Query").id();
-        out.set(Some((b, q)));
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "field", Args::new(), at(400.0, 100.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let (b, q) = field.get().expect("the field");
-    assert!(docs.set_focus(1, b), "the field takes no focus");
-    assert_eq!(
-        docs.text_input(&mut e, 1, TextEv::Preedit("ka".into())),
-        Handled::Yes
-    );
-    assert_eq!(e.peek(q), "", "the preedit reached the state");
-    assert_eq!(docs.preedit(b), Some("ka"));
-    assert_eq!(
-        docs.text_input(&mut e, 1, TextEv::Commit("\u{304b}".into())),
-        Handled::Yes
-    );
-    assert_eq!(e.peek(q), "\u{304b}");
-    assert_eq!(docs.preedit(b), None);
-    assert_eq!(
-        docs.text_input(&mut e, 1, TextEv::Commit("x".into())),
-        Handled::Yes
-    );
-    assert_eq!(
-        docs.text_input(
-            &mut e,
-            1,
-            TextEv::DeleteSurrounding {
-                before: 1,
-                after: 0
-            }
-        ),
-        Handled::Yes
-    );
-    assert_eq!(e.peek(q), "\u{304b}");
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let field = Rc::new(Cell::new(None::<(BlockId, tafl::State<String>)>));
+        let out = field.clone();
+        let mut docs = Documents::new();
+        docs.register("field", move |ui, _| {
+            let q = ui.state("q", String::new());
+            let b = ui.input(q).label("Query").id();
+            out.set(Some((b, q)));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "field", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (b, q) = field.get().expect("the field");
+        assert!(docs.set_focus(1, b), "the field takes no focus");
+        assert_eq!(
+            docs.text_input(b2, &mut e, 1, TextEv::Preedit("ka".into())),
+            Handled::Yes
+        );
+        assert_eq!(e.peek(q), "", "the preedit reached the state");
+        assert_eq!(docs.preedit(b), Some("ka"));
+        assert_eq!(
+            docs.text_input(b2, &mut e, 1, TextEv::Commit("\u{304b}".into())),
+            Handled::Yes
+        );
+        assert_eq!(e.peek(q), "\u{304b}");
+        assert_eq!(docs.preedit(b), None);
+        assert_eq!(
+            docs.text_input(b2, &mut e, 1, TextEv::Commit("x".into())),
+            Handled::Yes
+        );
+        assert_eq!(
+            docs.text_input(
+                b2,
+                &mut e,
+                1,
+                TextEv::DeleteSurrounding {
+                    before: 1,
+                    after: 0
+                }
+            ),
+            Handled::Yes
+        );
+        assert_eq!(e.peek(q), "\u{304b}");
+    })
+    .unwrap();
 }
 
 /// A document of one or two lists of L (the second in the same group when GROUPED); the list blocks.
@@ -418,24 +428,27 @@ fn lists(docs: &mut Documents, two: bool) -> Rc<RefCell<Vec<BlockId>>> {
 
 #[test]
 fn list_navigation_needs_no_frame_round_trip() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let (l, objs) = files(&mut e, 10);
-    let mut docs = Documents::new();
-    docs.present::<File>();
-    let ids = lists(&mut docs, false);
-    let i = docs
-        .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let b = ids.borrow()[0];
-    assert!(docs.set_focus(1, b), "the list takes no focus");
-    docs.select(b, objs[0].key());
-    assert_eq!(docs.key(&mut e, 1, key(Named::Down)), Handled::Yes);
-    // no frame in between: the selection moved inside the event
-    assert_eq!(docs.selection(&mut e, b), Some(objs[1].key()));
-    assert_eq!(docs.key(&mut e, 1, key(Named::End)), Handled::Yes);
-    assert_eq!(docs.selection(&mut e, b), Some(objs[9].key()));
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = ids.borrow()[0];
+        assert!(docs.set_focus(1, b), "the list takes no focus");
+        docs.select(b, objs[0].key());
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        // no frame in between: the selection moved inside the event
+        assert_eq!(docs.selection(&mut e, b), Some(objs[1].key()));
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::End)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, b), Some(objs[9].key()));
+    })
+    .unwrap();
 }
 
 #[test]

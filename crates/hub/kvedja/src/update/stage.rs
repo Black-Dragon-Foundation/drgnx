@@ -44,10 +44,10 @@ pub fn stage(
 ) -> villa::Result<Staged> {
     let manifest = Manifest::read(b, from)?;
     // the files of FROM are the build the manifest names, whatever else FROM holds
-    manifest.verify(from)?;
+    manifest.verify(b, from)?;
     let id = version_id(&manifest.commit, &manifest.build_id);
     let dest = layout.version(&id);
-    if dest.is_dir() && judged(&manifest, &dest, ask).is_ok() {
+    if dest.is_dir() && judged(b, &manifest, &dest, ask).is_ok() {
         return Ok(Staged {
             bytes: size_of(&manifest, &dest),
             id,
@@ -60,7 +60,7 @@ pub fn stage(
             .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
     }
     made(&new)?;
-    let copied = copy_and_judge(&manifest, from, &new, ask);
+    let copied = copy_and_judge(b, &manifest, from, &new, ask);
     if let Err(e) = copied {
         // a half version never stays: the next update starts from nothing
         annall::done(std::fs::remove_dir_all(&new), "stage cleanup");
@@ -71,7 +71,7 @@ pub fn stage(
         std::fs::remove_dir_all(&dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
-    eitri::rename_dir(&new, &dest)?;
+    eitri::rename_dir(b, &new, &dest)?;
     Ok(Staged {
         bytes: size_of(&manifest, &dest),
         id,
@@ -111,8 +111,8 @@ pub fn adopt_flat(
             .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
     }
     made(&new.join("bin"))?;
-    let copied = copy_flat(layout, &bin, &new).and_then(|()| {
-        let mut m = Manifest::compute(&new, &build_id)?;
+    let copied = copy_flat(b, layout, &bin, &new).and_then(|()| {
+        let mut m = Manifest::compute(b, &new, &build_id)?;
         m.commit = commit;
         if let Some(p) = said.get("runner_proto").and_then(Value::as_u64) {
             m.runner_proto = u32::try_from(p).unwrap_or(m.runner_proto);
@@ -127,21 +127,21 @@ pub fn adopt_flat(
         std::fs::remove_dir_all(&dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }
-    eitri::rename_dir(&new, &dest)?;
+    eitri::rename_dir(b, &new, &dest)?;
     super::swap::swap(b, layout, &id)?;
     Ok(Some(id))
 }
 
 /// The flat install's binary BIN and its `bundle/` copied into NEW (a version folder being made).
-fn copy_flat(layout: &Layout, bin: &Path, new: &Path) -> villa::Result<()> {
-    hlaup::copy(bin, &new.join("bin").join("ratatoskr"))
+fn copy_flat(b: &saman::Blocking, layout: &Layout, bin: &Path, new: &Path) -> villa::Result<()> {
+    hlaup::copy(b, bin, &new.join("bin").join("ratatoskr"))
         .map_err(|e| villa::Error::io(format!("bin/ratatoskr: {e}")))?;
-    copy_tree(&layout.root.join("bundle"), &new.join("bundle"))
+    copy_tree(b, &layout.root.join("bundle"), &new.join("bundle"))
 }
 
 /// The files under FROM copied to TO, a name with `.bak-` in it left out (a backup the user made by hand); links are
 /// not followed. No FROM: nothing to copy.
-fn copy_tree(from: &Path, to: &Path) -> villa::Result<()> {
+fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()> {
     let Ok(entries) = std::fs::read_dir(from) else {
         return Ok(());
     };
@@ -154,10 +154,10 @@ fn copy_tree(from: &Path, to: &Path) -> villa::Result<()> {
         let Ok(kind) = e.file_type() else { continue };
         if kind.is_dir() {
             made(&dst)?;
-            copy_tree(&src, &dst)?;
+            copy_tree(b, &src, &dst)?;
         } else if kind.is_file() {
             made(to)?;
-            hlaup::copy(&src, &dst)
+            hlaup::copy(b, &src, &dst)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", src.display())))?;
         }
     }
@@ -166,6 +166,7 @@ fn copy_tree(from: &Path, to: &Path) -> villa::Result<()> {
 
 /// Every file of MANIFEST copied from FROM into NEW, then NEW judged.
 fn copy_and_judge(
+    b: &saman::Blocking,
     manifest: &Manifest,
     from: &Path,
     new: &Path,
@@ -176,12 +177,12 @@ fn copy_and_judge(
         if let Some(parent) = to.parent() {
             made(parent)?;
         }
-        hlaup::copy(&from.join(rel), &to)
+        hlaup::copy(b, &from.join(rel), &to)
             .map_err(|e| villa::Error::io(format!("{}: {e}", rel.display())))?;
     }
-    hlaup::copy(&from.join(manifest::FILE), &new.join(manifest::FILE))
+    hlaup::copy(b, &from.join(manifest::FILE), &new.join(manifest::FILE))
         .map_err(|e| villa::Error::io(format!("{}: {e}", manifest::FILE)))?;
-    judged(manifest, new, ask)?;
+    judged(b, manifest, new, ask)?;
     std::fs::File::open(new)
         .and_then(|d| d.sync_all())
         .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))
@@ -189,11 +190,12 @@ fn copy_and_judge(
 
 /// DIR holds the build MANIFEST names: every sha256, and the binary says the same commit, build and runner protocol.
 fn judged(
+    b: &saman::Blocking,
     manifest: &Manifest,
     dir: &Path,
     ask: &dyn Fn(&Path) -> villa::Result<Value>,
 ) -> villa::Result<()> {
-    manifest.verify(dir)?;
+    manifest.verify(b, dir)?;
     let said = ask(&dir.join("bin").join("ratatoskr"))?;
     let text = |k: &str| said.get(k).and_then(Value::as_str).unwrap_or("");
     if text("commit") != manifest.commit || text("build_id") != manifest.build_id {

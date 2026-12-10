@@ -14,7 +14,7 @@ const PROBE: &str = env!("CARGO_BIN_EXE_gleipnir-probe");
 fn web_proxy_rows_hold_without_the_sandbox() {
     saman::entry(|b| {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("rows/linux/web-proxy.jsonl");
-        let rows = row::parse_file(&file, Platform::Linux).unwrap();
+        let rows = row::parse_file(b, &file, Platform::Linux).unwrap();
         assert_eq!(rows.len(), 10, "the web proxy's rows");
         let opts = Opts {
             ratatoskr: PathBuf::from("/nonexistent/ratatoskr"),

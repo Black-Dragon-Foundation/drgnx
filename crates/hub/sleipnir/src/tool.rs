@@ -160,11 +160,12 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(e.kind(), villa::Kind::Timeout, "{e:?}");
-            let pid: i32 = eitri::read_string(std::path::Path::new(&pid_file), eitri::SMALL_FILE)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
+            let pid: i32 =
+                eitri::read_string(b, std::path::Path::new(&pid_file), eitri::SMALL_FILE)
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
             skuld::wait_until("the grandchild is gone", 30, || {
                 (!draugr::alive(pid)).then_some(())
             });

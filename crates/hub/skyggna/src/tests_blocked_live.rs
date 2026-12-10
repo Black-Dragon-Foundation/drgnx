@@ -160,8 +160,14 @@ async fn run(
 ) -> (i64, Vec<u16>, Vec<u16>, PathBuf) {
     let table = Table::builtin();
     let adapter = table.by_id(id).unwrap();
-    let blocks = Blocks::new(super::ports::RANGE, len);
-    let block = blocks.claim().unwrap();
+    let (_blocks, block) = saman::blocking::FS
+        .run("skyggna-test-claim", move |b| {
+            let blocks = Blocks::new(super::ports::RANGE, len);
+            let block = blocks.claim(b).unwrap();
+            (blocks, block)
+        })
+        .await
+        .unwrap();
     let ports = block.ports();
     let tmp = dir.join("tmp");
     std::fs::create_dir_all(&tmp).unwrap();

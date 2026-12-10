@@ -476,7 +476,7 @@ fn entry_seq(e: &Value) -> u64 {
 }
 
 /// The file of descriptor N opened as its pipe, after the checks: `/dev/fd/N` names the same file the descriptor does.
-fn keys_from_fd(n: i32) -> villa::Result<BTreeMap<String, Secret<String>>> {
+fn keys_from_fd(_b: &saman::Blocking, n: i32) -> villa::Result<BTreeMap<String, Secret<String>>> {
     use std::io::IsTerminal;
     let file = std::fs::File::open(format!("/dev/fd/{n}"))
         .map_err(|e| villa::Error::invalid(format!("--keys-fd {n} cannot be read: {e}")))?;
@@ -516,13 +516,13 @@ fn run_inner(b: &saman::Blocking, env: &Env, args: &RunArgs) -> villa::Result<i3
         .ok_or_else(|| {
             villa::Error::invalid("no profile: pass --profile or set it in the script")
         })?;
-    let keys = args.keys_fd.map(keys_from_fd).transpose()?;
+    let keys = args.keys_fd.map(|fd| keys_from_fd(b, fd)).transpose()?;
     let hub_env = match &args.root {
-        Some(root) => runstav::paths::rooted(&crate::agents_cli::absolute(root), env)
+        Some(root) => runstav::paths::rooted(b, &crate::agents_cli::absolute(root), env)
             .map_err(|e| villa::Error::invalid(e.to_string()))?,
         None => env.clone(),
     };
-    let mut client = Client::user(&hub_env, Duration::from_secs(5))?;
+    let mut client = Client::user(b, &hub_env, Duration::from_secs(5))?;
     let out = play(&mut client, &script, &profile, keys.as_ref());
     if let Some(root) = &args.root
         && let Some(run) =

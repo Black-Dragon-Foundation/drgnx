@@ -55,7 +55,7 @@ fn restart_while_held_stays_held() {
     let work = root.dir.path().join("h/work");
     std::fs::create_dir_all(&work).unwrap();
 
-    let mut hub = Hub::start(&root, 1);
+    let mut hub = Hub::start(b, &root, 1);
     hub.wait_ready(b, &socket);
     let mut e = editor(&socket);
     let mut c = Client::open(&socket);
@@ -84,7 +84,7 @@ fn restart_while_held_stays_held() {
     hub.term();
     assert!(hub.wait_exit().success(), "{}", hub.stderr_text(b));
 
-    let mut hub2 = Hub::start(&root, 2);
+    let mut hub2 = Hub::start(b, &root, 2);
     hub2.wait_ready(b, &socket);
     let mut c = Client::open(&socket);
     c.hello(&socket);

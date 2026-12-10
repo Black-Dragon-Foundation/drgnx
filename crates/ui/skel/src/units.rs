@@ -187,29 +187,32 @@ mod tests {
     /// `* scale`.
     #[test]
     fn the_macos_backend_converts_only_here() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/macos");
-        let mut bad = Vec::new();
-        for e in std::fs::read_dir(&dir).unwrap() {
-            let path = e.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy().to_string();
-            if !name.ends_with(".rs") || name == "scale.rs" {
-                continue;
-            }
-            let text = eitri::read_string(&path, 1 << 22).unwrap();
-            for (n, line) in text.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                if code.contains("backingScaleFactor")
-                    || code.contains("/ scale")
-                    || code.contains("* scale")
-                {
-                    bad.push(format!("{name}:{}: {}", n + 1, line.trim()));
+        saman::entry(|b| {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/macos");
+            let mut bad = Vec::new();
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let path = e.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().to_string();
+                if !name.ends_with(".rs") || name == "scale.rs" {
+                    continue;
+                }
+                let text = eitri::read_string(b, &path, 1 << 22).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or("");
+                    if code.contains("backingScaleFactor")
+                        || code.contains("/ scale")
+                        || code.contains("* scale")
+                    {
+                        bad.push(format!("{name}:{}: {}", n + 1, line.trim()));
+                    }
                 }
             }
-        }
-        assert!(
-            bad.is_empty(),
-            "scale reads or conversions outside the one layer:\n{}",
-            bad.join("\n")
-        );
+            assert!(
+                bad.is_empty(),
+                "scale reads or conversions outside the one layer:\n{}",
+                bad.join("\n")
+            );
+        })
+        .unwrap();
     }
 }

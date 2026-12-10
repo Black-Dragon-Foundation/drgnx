@@ -140,16 +140,20 @@ pub fn argv(image: &str, src: &Path, target: &Path) -> villa::Result<Vec<String>
 }
 
 /// The default route's interface speed (`/sys/class/net/<if>/speed`), in Mbit/s.
-fn link_hint() -> Option<u64> {
-    let routes =
-        eitri::read_string(std::path::Path::new("/proc/net/route"), eitri::SMALL_FILE).ok()?;
+fn link_hint(b: &saman::Blocking) -> Option<u64> {
+    let routes = eitri::read_string(
+        b,
+        std::path::Path::new("/proc/net/route"),
+        eitri::SMALL_FILE,
+    )
+    .ok()?;
     let iface = routes.lines().skip(1).find_map(|l| {
         let w: Vec<&str> = l.split_whitespace().collect();
         (w.get(1) == Some(&"00000000")).then(|| w[0].to_string())
     })?;
     // `/sys/class/net/<if>` is a link into the device tree: the read goes to where it points
     let file = fs::canonicalize(format!("/sys/class/net/{iface}/speed")).ok()?;
-    let speed: i64 = eitri::read_string(std::path::Path::new(&file), eitri::SMALL_FILE)
+    let speed: i64 = eitri::read_string(b, std::path::Path::new(&file), eitri::SMALL_FILE)
         .ok()?
         .trim()
         .parse()
@@ -196,6 +200,7 @@ pub fn run(b: &saman::Blocking, root: &Path, image: &str) -> villa::Result<(Benc
     let t = parse(&stdout)
         .ok_or_else(|| villa::Error::invalid(format!("the bench printed no readings: {stdout}")))?;
     let probe = Probe::system(
+        b,
         "runner",
         "drgnx-bench",
         crate::serve::SLICE_ROOT,
@@ -203,9 +208,9 @@ pub fn run(b: &saman::Blocking, root: &Path, image: &str) -> villa::Result<(Benc
         forseti::Profile::Dedicated,
     )
     .map_err(|e| villa::Error::io(format!("the probe: {e}")).with_source(e))?;
-    let cores = probe.cpus_usable().map(|c| c.len() as u32).unwrap_or(0);
-    let mem = probe.memory().map(|m| m.total_mib).unwrap_or(0);
-    Ok((result(&t, cores, mem, link_hint()), t))
+    let cores = probe.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(0);
+    let mem = probe.memory(b).map(|m| m.total_mib).unwrap_or(0);
+    Ok((result(&t, cores, mem, link_hint(b)), t))
 }
 
 #[cfg(test)]

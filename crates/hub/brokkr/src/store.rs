@@ -41,7 +41,7 @@ pub fn scan(b: &saman::Blocking, root: &Path) -> Vec<Result<Installed, (String, 
     names.sort();
     let mut out = Vec::new();
     for name in names {
-        match eitri::open_beneath(pinned.fd.as_fd(), Path::new(&name), Kind::Dir) {
+        match eitri::open_beneath(b, pinned.fd.as_fd(), Path::new(&name), Kind::Dir) {
             Ok(dir) => out.push(read_one(b, &root, &name, &dir).map_err(|e| (name, e))),
             Err(FsError::Link { .. } | FsError::NotDir) => {}
             Err(e) => out.push(Err((name, io_error("", &e)))),

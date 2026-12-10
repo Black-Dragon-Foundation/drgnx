@@ -191,7 +191,7 @@ pub struct Job<'a> {
 /// Runs JOB: its lists are read, a proxy of the job's own (the allow-list, on a loopback port) is started for its
 /// life, and [`fetch`] downloads through it.
 pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
-    let list = lists_of(job.src, job.pins)?;
+    let list = lists_of(b, job.src, job.pins)?;
     let allow = crate::net::allow_list(&job.hosts.join("\n"))?;
     let mut cfg = crate::net::proxy_config(allow);
     cfg.pinned = job.pinned.clone();
@@ -232,7 +232,7 @@ pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
 
 /// The text of the files under SRC whose path (relative, `/`-separated) matches one of PINS, in path order, one after the
 /// other. A link is never followed.
-fn lists_of(src: &Path, pins: &[String]) -> villa::Result<String> {
+fn lists_of(b: &saman::Blocking, src: &Path, pins: &[String]) -> villa::Result<String> {
     let mut found: Vec<(String, PathBuf)> = vec![];
     let mut stack: Vec<(String, PathBuf)> = vec![(String::new(), src.to_path_buf())];
     while let Some((rel, dir)) = stack.pop() {
@@ -260,7 +260,7 @@ fn lists_of(src: &Path, pins: &[String]) -> villa::Result<String> {
     let mut text = String::new();
     for (_, p) in found {
         text.push_str(
-            &eitri::read_string(&p, 8 << 20)
+            &eitri::read_string(b, &p, 8 << 20)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))?,
         );
         text.push('\n');
@@ -665,7 +665,7 @@ mod tests {
             .unwrap();
             assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
             assert_eq!(std::fs::read(out.join("tool.bin")).unwrap(), body);
-            let said = eitri::read_string(&reached, 1 << 20).unwrap();
+            let said = eitri::read_string(b, &reached, 1 << 20).unwrap();
             assert!(said.contains("dl.example.test"), "reached: {said:?}");
             // a list that names a host the entry does not list is refused before any download
             eitri::fs::write(

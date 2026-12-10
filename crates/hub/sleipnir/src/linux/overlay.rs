@@ -150,11 +150,15 @@ pub fn report_file(
 
 /// The text the parser reads: the report's (REPORT), or none (the log, LOG, is read then); and, for a report the
 /// stage did not write, the line that says so. The report is read never following a link: the stage made the file.
-pub fn report_text(report: Option<&ReportFile>, _log: &Path) -> (Option<Vec<u8>>, Option<String>) {
+pub fn report_text(
+    b: &saman::Blocking,
+    report: Option<&ReportFile>,
+    _log: &Path,
+) -> (Option<Vec<u8>>, Option<String>) {
     let Some(r) = report else {
         return (None, None);
     };
-    match eitri::read_file(std::path::Path::new(&r.host), eitri::SMALL_FILE) {
+    match eitri::read_file(b, std::path::Path::new(&r.host), eitri::SMALL_FILE) {
         Ok(bytes) => (Some(bytes), None),
         Err(e) => (
             None,
@@ -167,7 +171,7 @@ pub fn report_text(report: Option<&ReportFile>, _log: &Path) -> (Option<Vec<u8>>
 }
 
 /// Writes the attempt folder DIR's disk cap: GIB GiB (0: none, and no file).
-pub fn set_disk_cap(dir: &Path, gib: u32) -> villa::Result<()> {
+pub fn set_disk_cap(b: &saman::Blocking, dir: &Path, gib: u32) -> villa::Result<()> {
     let f = dir.join(DISK_CAP);
     if gib == 0 {
         return match std::fs::remove_file(&f) {
@@ -178,6 +182,7 @@ pub fn set_disk_cap(dir: &Path, gib: u32) -> villa::Result<()> {
         };
     }
     eitri::replace_file(
+        b,
         std::path::Path::new(&f),
         AsRef::<[u8]>::as_ref(&(u64::from(gib) << 30).to_string()),
     )
@@ -185,12 +190,16 @@ pub fn set_disk_cap(dir: &Path, gib: u32) -> villa::Result<()> {
 }
 
 /// The attempt folder DIR's disk cap in bytes, if it has one.
-pub fn disk_cap(dir: &Path) -> Option<u64> {
-    eitri::read_string(std::path::Path::new(&dir.join(DISK_CAP)), eitri::SMALL_FILE)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+pub fn disk_cap(b: &saman::Blocking, dir: &Path) -> Option<u64> {
+    eitri::read_string(
+        b,
+        std::path::Path::new(&dir.join(DISK_CAP)),
+        eitri::SMALL_FILE,
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
 }
 
 #[cfg(test)]
@@ -294,26 +303,30 @@ mod tests {
     /// [D] the parser reads the report the stage wrote; one it did not write is named, and the log is read instead
     #[test]
     fn a_report_the_stage_did_not_write_is_named() {
-        let d = tempfile::tempdir().unwrap();
-        let log = d.path().join("log");
-        eitri::replace_file(std::path::Path::new(&log), "the log\n".as_bytes()).unwrap();
-        let host = d.path().join("junit.xml");
-        let r = ReportFile {
-            rel: "junit.xml".into(),
-            host: host.clone(),
-        };
-        let (text, missing) = report_text(Some(&r), &log);
-        assert_eq!(text, None);
-        assert!(
-            missing.as_deref().is_some_and(|m| m.contains("junit.xml")),
-            "{missing:?}"
-        );
-        eitri::replace_file(std::path::Path::new(&host), "<testsuites/>".as_bytes()).unwrap();
-        assert_eq!(
-            report_text(Some(&r), &log),
-            (Some(b"<testsuites/>".to_vec()), None)
-        );
-        assert_eq!(report_text(None, &log), (None, None));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            eitri::replace_file(b, std::path::Path::new(&log), "the log\n".as_bytes()).unwrap();
+            let host = d.path().join("junit.xml");
+            let r = ReportFile {
+                rel: "junit.xml".into(),
+                host: host.clone(),
+            };
+            let (text, missing) = report_text(b, Some(&r), &log);
+            assert_eq!(text, None);
+            assert!(
+                missing.as_deref().is_some_and(|m| m.contains("junit.xml")),
+                "{missing:?}"
+            );
+            eitri::replace_file(b, std::path::Path::new(&host), "<testsuites/>".as_bytes())
+                .unwrap();
+            assert_eq!(
+                report_text(b, Some(&r), &log),
+                (Some(b"<testsuites/>".to_vec()), None)
+            );
+            assert_eq!(report_text(b, None, &log), (None, None));
+        })
+        .unwrap();
     }
 
     /// [D] a layer is made empty under the attempt folder, and removed whole, even with the kernel's work folder left
@@ -339,11 +352,14 @@ mod tests {
     /// [D] the disk cap is written in bytes for a job with `disk_gib`, and not at all without
     #[test]
     fn the_disk_cap_is_the_jobs_disk_gib() {
-        let d = tempfile::tempdir().unwrap();
-        set_disk_cap(d.path(), 3).unwrap();
-        assert_eq!(disk_cap(d.path()), Some(3 << 30));
-        let e = tempfile::tempdir().unwrap();
-        set_disk_cap(e.path(), 0).unwrap();
-        assert_eq!(disk_cap(e.path()), None);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            set_disk_cap(b, d.path(), 3).unwrap();
+            assert_eq!(disk_cap(b, d.path()), Some(3 << 30));
+            let e = tempfile::tempdir().unwrap();
+            set_disk_cap(b, e.path(), 0).unwrap();
+            assert_eq!(disk_cap(b, e.path()), None);
+        })
+        .unwrap();
     }
 }

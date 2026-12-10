@@ -107,7 +107,7 @@ fn resolve_in(
                 ),
             });
         }
-        let text = version_output(&path);
+        let text = version_output(b, &path);
         let kind = if text
             .as_deref()
             .is_some_and(|t| t.contains("HeadlessChrome"))
@@ -184,11 +184,12 @@ fn usable(roots: &Roots, path: &Path) -> Option<PathBuf> {
 }
 
 /// The first line `PROGRAM --version` prints, or none (it did not run, or took too long).  Its environment is empty.
-fn version_output(program: &Path) -> Option<String> {
+fn version_output(b: &saman::Blocking, program: &Path) -> Option<String> {
     let mut child = crate::proc::Command::new(program)
         .arg("--version")
         .env_clear()
         .spawn(
+            b,
             crate::proc::Io::Null,
             crate::proc::Io::Pipe,
             crate::proc::Io::Null,
@@ -287,9 +288,9 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    fn script(path: &Path, body: &str) {
+    fn script(b: &saman::Blocking, path: &Path, body: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        hlaup::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        hlaup::write(b, path, format!("#!/bin/sh\n{body}\n")).unwrap();
     }
 
     fn roots(root: &Path) -> Roots {
@@ -301,7 +302,7 @@ mod tests {
 
     fn install(b: &saman::Blocking, data: &Path, version: &str, released: &str) {
         let dir = browsers_dir(data).join(version);
-        script(&dir.join("shell/chrome-headless-shell"), "echo x");
+        script(b, &dir.join("shell/chrome-headless-shell"), "echo x");
         let file = InstalledFile {
             version: version.into(),
             released: released.into(),
@@ -342,11 +343,11 @@ mod tests {
                 }
             );
             // 3: a system Chromium wins over the download
-            script(&root.join("usr/lib/chromium/chromium"), "echo c");
+            script(b, &root.join("usr/lib/chromium/chromium"), "echo c");
             let f = resolve_in(b, None, &r, &data).unwrap();
             assert_eq!((f.kind, f.source.clone()), (Kind::Full, Source::System));
             assert!(f.path.ends_with("usr/lib/chromium/chromium"));
-            script(&root.join("opt/google/chrome/chrome"), "echo c");
+            script(b, &root.join("opt/google/chrome/chrome"), "echo c");
             assert!(
                 resolve_in(b, None, &r, &data)
                     .unwrap()
@@ -354,11 +355,12 @@ mod tests {
                     .ends_with("usr/lib/chromium/chromium")
             );
             // 2: a headless shell on PATH, then the packaged one, win over a Chromium
-            script(&root.join("bin/chrome-headless-shell"), "echo s");
+            script(b, &root.join("bin/chrome-headless-shell"), "echo s");
             let f = resolve_in(b, None, &r, &data).unwrap();
             assert_eq!(f.kind, Kind::HeadlessShell);
             assert!(f.path.ends_with("bin/chrome-headless-shell"));
             script(
+                b,
                 &root.join("usr/lib64/chromium-browser/headless_shell"),
                 "echo s",
             );
@@ -370,13 +372,13 @@ mod tests {
             );
             // 1: the setting wins over all of them, and its kind and version come from `--version`
             let mine = root.join("mine/browser");
-            script(&mine, "echo 'HeadlessChrome 12.0.1.2'");
+            script(b, &mine, "echo 'HeadlessChrome 12.0.1.2'");
             let f = resolve_in(b, mine.to_str(), &r, &data).unwrap();
             assert_eq!(f.source, Source::Setting);
             assert_eq!(f.kind, Kind::HeadlessShell);
             assert_eq!(f.version.as_deref(), Some("12.0.1.2"));
             let full = root.join("mine/full");
-            script(&full, "echo 'Chromium 120.0.6099.1 fedora'");
+            script(b, &full, "echo 'Chromium 120.0.6099.1 fedora'");
             let f = resolve_in(b, full.to_str(), &r, &data).unwrap();
             assert_eq!(
                 (f.kind, f.version.as_deref()),
@@ -396,6 +398,7 @@ mod tests {
             let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
             // a PATH entry that is a link into /snap, and a package path that is itself under /snap
             script(
+                b,
                 &root.join("snap/chromium/current/chrome-headless-shell"),
                 "echo s",
             );
@@ -411,7 +414,7 @@ mod tests {
             };
             assert!(resolve_in(b, None, &r, &data).is_err());
             // a plain one after it is found
-            script(&root.join("usr/bin2/chrome-headless-shell"), "echo s");
+            script(b, &root.join("usr/bin2/chrome-headless-shell"), "echo s");
             let r = Roots {
                 path: vec![root.join("bin"), root.join("usr/bin2")],
                 ..r

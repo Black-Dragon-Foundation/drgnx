@@ -221,7 +221,7 @@ where
     let late = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&late);
     let res = pool
-        .with(move |conn| {
+        .with(move |_b, conn| {
             conn.progress_handler(
                 PROGRESS_STEPS,
                 Some(move || {
@@ -1062,7 +1062,9 @@ mod tests {
                         let (pool, events) = (self.pool.clone(), Arc::clone(&self.events));
                         tokio::task::block_in_place(move || {
                             tokio::runtime::Handle::current()
-                                .block_on(pool.with(move |_| saman::lock(&events).push("reader")))
+                                .block_on(
+                                    pool.with(move |_, _| saman::lock(&events).push("reader")),
+                                )
                                 .unwrap();
                         });
                     }

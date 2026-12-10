@@ -56,25 +56,25 @@ fn run(b: &saman::Blocking, args: Vec<String>) -> ExitCode {
             let dir = std::path::Path::new(dir);
             // the slot the job reads stays at its inputs until job-exec ends (sync::slot::Locks)
             #[cfg(feature = "sync")]
-            let _slot = match sleipnir::sync::slot::hold_for_job(dir) {
+            let _slot = match sleipnir::sync::slot::hold_for_job(b, dir) {
                 Ok(held) => held,
-                Err(why) => return job_setup_failed(dir, &why.to_string()),
+                Err(why) => return job_setup_failed(b, dir, &why.to_string()),
             };
             // the output folders the pool lent it stay held while it runs, whatever happens to `serve`
             #[cfg(feature = "sync")]
-            let _pool = match sleipnir::sync::outputs::hold_for_job(dir) {
+            let _pool = match sleipnir::sync::outputs::hold_for_job(b, dir) {
                 Ok(held) => held,
-                Err(why) => return job_setup_failed(dir, &why.to_string()),
+                Err(why) => return job_setup_failed(b, dir, &why.to_string()),
             };
             job_exec(b, dir)
         }
-        ["job-helper", ref rest @ ..] => job_helper(rest),
+        ["job-helper", ref rest @ ..] => job_helper(b, rest),
         ["files-fetch", ref rest @ ..] => files_fetch(b, rest),
         ["serve", ref rest @ ..] => serve(b, rest),
         ["watchdog", ref rest @ ..] => watchdog(b, rest),
         ["bench", "--root", root, "--image", image] => bench(b, root, image),
         ["tools", "--root", root, ref pins @ ..] => tools(b, root, pins),
-        ["setup", "io", "--root", root] => setup_io(root),
+        ["setup", "io", "--root", root] => setup_io(b, root),
         #[cfg(feature = "sync")]
         ["git-receive", "--root", root, repo] => sync::git_receive(b, root, repo),
         #[cfg(feature = "sync")]
@@ -162,8 +162,8 @@ fn files_fetch(_b: &saman::Blocking, _args: &[&str]) -> ExitCode {
 
 /// `sleipnir setup io`: turns io.cost on for the runner folder's disk, so IO weights act (needs root).
 #[cfg(all(feature = "runner", target_os = "linux"))]
-fn setup_io(root: &str) -> ExitCode {
-    match sleipnir::linux::io::setup_system(std::path::Path::new(root)) {
+fn setup_io(b: &saman::Blocking, root: &str) -> ExitCode {
+    match sleipnir::linux::io::setup_system(b, std::path::Path::new(root)) {
         Ok(said) => {
             annall::oline!("{said}");
             ExitCode::SUCCESS
@@ -183,10 +183,10 @@ fn setup_io(_root: &str) -> ExitCode {
 
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 fn serve(b: &saman::Blocking, args: &[&str]) -> ExitCode {
-    match sleipnir::serve::Config::parse(args) {
+    match sleipnir::serve::Config::parse(b, args) {
         Ok(cfg) => {
             // its own log, `<root>/log/serve-<day>.jsonl`: its stderr is the hub's ssh pipe, which nobody keeps
-            let _log = match sleipnir::serve::start_log(&cfg.root) {
+            let _log = match sleipnir::serve::start_log(b, &cfg.root) {
                 Ok(g) => g,
                 Err(e) => {
                     annall::eline!("sleipnir serve: the log: {e}");
@@ -313,7 +313,7 @@ fn tools(_b: &saman::Blocking, _root: &str, _pins: &[&str]) -> ExitCode {
 
 /// An attempt that must not run (WHY: its slot can't be held at its inputs): `infra: setup`, WHY in its log.
 #[cfg(all(feature = "sync", any(target_os = "linux", target_os = "macos")))]
-fn job_setup_failed(dir: &std::path::Path, why: &str) -> ExitCode {
+fn job_setup_failed(b: &saman::Blocking, dir: &std::path::Path, why: &str) -> ExitCode {
     use forseti::Verdict;
     use forseti::classify::infra;
     use sleipnir::linux::{jobexec::JobExec, result::ResultJson};
@@ -322,7 +322,7 @@ fn job_setup_failed(dir: &std::path::Path, why: &str) -> ExitCode {
     let Ok(spec) = JobExec::read(dir) else {
         return ExitCode::from(2);
     };
-    if let Err(e) = eitri::open_append(std::path::Path::new(&spec.log), Some(0o644))
+    if let Err(e) = eitri::open_append(b, std::path::Path::new(&spec.log), Some(0o644))
         .map_err(std::io::Error::from)
         .and_then(|mut f| writeln!(f, "sleipnir job-exec: the attempt can't start: {why}"))
     {
@@ -347,7 +347,7 @@ fn job_setup_failed(dir: &std::path::Path, why: &str) -> ExitCode {
         disturbed: false,
         log: spec.log.display().to_string(),
     };
-    match r.write(dir) {
+    match r.write(b, dir) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(2),
     }
@@ -421,9 +421,9 @@ fn job_exec(_b: &saman::Blocking, _dir: &std::path::Path) -> ExitCode {
 }
 
 #[cfg(target_os = "linux")]
-fn job_helper(args: &[&str]) -> ExitCode {
+fn job_helper(b: &saman::Blocking, args: &[&str]) -> ExitCode {
     match sleipnir::helper::Args::parse(args) {
-        Ok(a) => ExitCode::from(sleipnir::helper::run(&a).clamp(0, 255) as u8),
+        Ok(a) => ExitCode::from(sleipnir::helper::run(b, &a).clamp(0, 255) as u8),
         Err(e) => {
             annall::eline!("sleipnir job-helper: {e}\n{USAGE}");
             ExitCode::from(2)
@@ -481,7 +481,7 @@ mod sync {
                 sha256: sleipnir::sync::unhex32(sha).ok_or("--sha256: 64 hex digits")?,
                 size: size.parse()?,
             };
-            let mut r = Receiver::open(Path::new(root), repo, want)?;
+            let mut r = Receiver::open(b, Path::new(root), repo, want)?;
             annall::oline!("at {}", r.offset());
             let mut buf = vec![0; CHUNK];
             let mut input = std::io::stdin().lock();

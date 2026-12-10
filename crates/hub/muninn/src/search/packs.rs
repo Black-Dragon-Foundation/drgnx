@@ -149,8 +149,8 @@ pub async fn export_with(
         .collect();
     let path = out.to_path_buf();
     let sha = joined(
-        crate::clock::blocking(move |_b| {
-            write_pack_with_history(&path, &header, rows.into_iter(), &history_rows)
+        crate::clock::blocking(move |b| {
+            write_pack_with_history(b, &path, &header, rows.into_iter(), &history_rows)
         })
         .await,
     )??;

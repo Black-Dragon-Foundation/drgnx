@@ -105,7 +105,7 @@ impl Ctx {
             .platform
             .machine(b, now_s(), &self.limits)
             .map_err(|e| e.to_string());
-        let running = running_of(started, |id| self.platform.current_mib(id));
+        let running = running_of(started, |id| self.platform.current_mib(b, id));
         let candidates = near
             .into_iter()
             .filter_map(|(k, id, cap, max)| {
@@ -152,7 +152,7 @@ impl Ctx {
     /// Writes REASON in DIR, then kills job ID's command: job-exec sees it end and writes the verdict the reason
     /// names.
     pub(super) fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str, reason: &str) {
-        if let Err(e) = jobexec::kill_reason(dir, reason) {
+        if let Err(e) = jobexec::kill_reason(b, dir, reason) {
             annall::eline!("sleipnir serve: the kill reason of {id}: {e}");
         }
         if let Err(e) = self.platform.kill(b, id) {
@@ -177,7 +177,7 @@ impl Ctx {
         let key = SlotFamily::of(&meta.spec);
         let sync_err = |e: crate::sync::SyncError| format!("the checkout: {e}");
         let m = Mirror::ensure(b, root, &s.repo).map_err(sync_err)?;
-        crate::sync::mirror::used(root, &s.repo);
+        crate::sync::mirror::used(b, root, &s.repo);
         let store = Store::open(root).map_err(|e| format!("the blob store: {e}"))?;
         let overlay = Overlay {
             entries: &s.manifest,
@@ -186,11 +186,12 @@ impl Ctx {
         };
         let worktree = Some(meta.spec.tree.as_path()).filter(|t| !t.as_os_str().is_empty());
         let lease = slot::lease(
+            b,
             root,
             &key,
             &meta.input_key,
             worktree,
-            self.slot_limit(),
+            self.slot_limit(b),
             |p| slot::update(b, p, &m.git_dir, &s.commit, &overlay),
         )
         .map_err(sync_err)?
@@ -204,18 +205,18 @@ impl Ctx {
         };
         let git_ro = if meta.spec.derived.git_ro {
             let git = dir.join("git");
-            slot::git_ro(&git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
+            slot::git_ro(b, &git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
             Some(git)
         } else {
             None
         };
         if meta.spec.writes_tree {
             let copy = dir.join("tree");
-            slot::private_copy(&p, &copy).map_err(sync_err)?;
+            slot::private_copy(b, &p, &copy).map_err(sync_err)?;
             // what the job's changes are read against at its end: the slot as it is now, which another attempt may
             // move meanwhile (a reflink where the file system has them)
             if !meta.spec.writes.is_empty() {
-                slot::private_copy(&p, &dir.join(BASE)).map_err(sync_err)?;
+                slot::private_copy(b, &p, &dir.join(BASE)).map_err(sync_err)?;
             }
             // it reads its own copies from here on: the slot may move
             return Ok(CheckedOut {
@@ -226,7 +227,7 @@ impl Ctx {
                 tree,
             });
         }
-        slot::write_job_hold(dir, &p, &meta.input_key)
+        slot::write_job_hold(b, dir, &p, &meta.input_key)
             .map_err(|e| format!("the checkout: {}: {e}", slot::JOB_HOLD))?;
         Ok(CheckedOut {
             src: p.slot,
@@ -238,8 +239,8 @@ impl Ctx {
     }
 
     /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `folder-cap`).
-    pub(super) fn pool(&self) -> Option<outputs::Pool> {
-        let (max, cap) = platform::pool_limits(&self.disk_policy());
+    pub(super) fn pool(&self, b: &saman::Blocking) -> Option<outputs::Pool> {
+        let (max, cap) = platform::pool_limits(&self.disk_policy(b));
         match outputs::Pool::open(&self.cfg.root, max, cap) {
             Ok(p) => Some(p),
             Err(e) => {
@@ -255,6 +256,7 @@ impl Ctx {
     /// (the hub's wait for a busy pool is the offer's, [`Ctx::outputs_busy`]).
     pub(super) fn lend(
         &self,
+        b: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
         src: &Path,
@@ -273,7 +275,7 @@ impl Ctx {
         if !outputs::pooled(&meta.spec.derived, meta.spec.trust) {
             return None;
         }
-        let mut pool = self.pool()?;
+        let mut pool = self.pool(b)?;
         let wants: Vec<_> = meta
             .spec
             .derived
@@ -282,9 +284,9 @@ impl Ctx {
             .map(|d| (outputs::key_of(&meta.spec, d, &tree), d.clone()))
             .collect();
         let worktree = meta.spec.tree.display().to_string();
-        match pool.borrow_all(&wants, src, &worktree, &tree) {
+        match pool.borrow_all(b, &wants, src, &worktree, &tree) {
             Ok(leases) => {
-                note("the pool's hold file", outputs::write_hold(dir, &leases));
+                note("the pool's hold file", outputs::write_hold(b, dir, &leases));
                 Some(PoolLent {
                     leases,
                     worktree,
@@ -312,7 +314,7 @@ impl Ctx {
         if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
             return;
         }
-        let Some(mut pool) = self.pool() else { return };
+        let Some(mut pool) = self.pool(b) else { return };
         let cost = super::disk::job_cost(result);
         for l in p.leases {
             note(
@@ -325,22 +327,26 @@ impl Ctx {
     /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
     /// made. Outputs tied to lock files are not asked here (the lock files are not read yet): a job that finds them
     /// busy at its start builds in folders of its own.
-    pub(super) fn outputs_busy(&self, spec: &forseti::JobSpec) -> Option<String> {
+    pub(super) fn outputs_busy(
+        &self,
+        b: &saman::Blocking,
+        spec: &forseti::JobSpec,
+    ) -> Option<String> {
         if !outputs::pooled(&spec.derived, spec.trust) {
             return None;
         }
-        let pool = self.pool()?;
+        let pool = self.pool(b)?;
         spec.derived
             .outputs
             .iter()
             .filter(|d| d.reuse == forseti::Reuse::Always)
-            .find(|d| pool.busy(&outputs::key_of(spec, d, &[])))
+            .find(|d| pool.busy(b, &outputs::key_of(spec, d, &[])))
             .map(|d| d.name.clone())
     }
 
     /// The attempt's reservation passes to its job-exec (PID), which outlives this `serve`.
-    pub(super) fn hand_reservation(&self, meta: &Meta, pid: u32) {
-        let Ok(start_time) = self.platform.start_time(pid) else {
+    pub(super) fn hand_reservation(&self, b: &saman::Blocking, meta: &Meta, pid: u32) {
+        let Ok(start_time) = self.platform.start_time(b, pid) else {
             annall::eline!(
                 "sleipnir serve: {}'s job-exec pid {pid}: its reservation stays with this serve",
                 meta.r.job
@@ -350,31 +356,44 @@ impl Ctx {
         let r = Reservation {
             scheduler: self.scheduler.clone(),
             pid,
-            boot_id: self.platform.boot_id(),
+            boot_id: self.platform.boot_id(b),
             start_time,
             job: admit::reservation_job(&meta.r.job, meta.r.attempt),
             reserve_mib: meta.grant.reserve_mib,
             current_mib: 0,
             expires: now_s() + meta.spec.timeout_s + admit::RESERVATION_SLACK_S,
         };
-        if let Err(e) = self.platform.reservations().put(&r) {
+        if let Err(e) = self.platform.reservations().put(b, &r) {
             annall::eline!("sleipnir serve: the reservation of {}: {e}", meta.r.job);
         }
     }
 
     /// Ends an attempt that couldn't start: `infra: REASON` (setup, or the pack's refusal), WHY in its log.
-    pub(super) fn setup_failed(&self, dir: &Path, meta: &Meta, why: &str, reason: &str) {
+    pub(super) fn setup_failed(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        why: &str,
+        reason: &str,
+    ) {
         annall::eline!("sleipnir serve: {}: {why}", meta.r.job);
         note(
             "attempt log",
-            eitri::open_append(std::path::Path::new(&dir.join(LOG)), Some(0o644))
+            eitri::open_append(b, std::path::Path::new(&dir.join(LOG)), Some(0o644))
                 .map_err(io::Error::from)
                 .and_then(|mut f| writeln!(f, "sleipnir serve: the attempt can't start: {why}")),
         );
-        self.write_result(dir, meta, Verdict::Infra(reason.into()));
+        self.write_result(b, dir, meta, Verdict::Infra(reason.into()));
     }
 
-    pub(super) fn write_result(&self, dir: &Path, meta: &Meta, verdict: Verdict) {
+    pub(super) fn write_result(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        verdict: Verdict,
+    ) {
         let infra = match &verdict {
             Verdict::Infra(why) => Some(format!("infra: {why}")),
             _ => None,
@@ -398,7 +417,7 @@ impl Ctx {
             disturbed: false,
             log: dir.join(LOG).display().to_string(),
         };
-        if let Err(e) = r.write(dir) {
+        if let Err(e) = r.write(b, dir) {
             annall::eline!("sleipnir serve: {}'s result: {e}", meta.r.job);
         }
     }
@@ -407,7 +426,12 @@ impl Ctx {
     /// changes to SPEC's `writes` as a patch, and its `outputs` and `reports/` as an archive (`sync::returned`), each
     /// written beside the attempt (`returned.patch`, `returned.tar`, for a `fetch`); one over its limit is only named
     /// (`kept`). Nothing for a job that writes nothing.
-    pub(super) fn give_back(&self, dir: &Path, spec: &forseti::JobSpec) -> Vec<Returned> {
+    pub(super) fn give_back(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+    ) -> Vec<Returned> {
         use crate::sync::returned;
         if !spec.writes_tree {
             return vec![];
@@ -431,6 +455,7 @@ impl Ctx {
             .into_iter()
             .map(|(what, file, max, (bytes, left))| {
                 if let Err(e) = eitri::replace_file(
+                    b,
                     std::path::Path::new(&dir.join(file)),
                     AsRef::<[u8]>::as_ref(&bytes),
                 ) {

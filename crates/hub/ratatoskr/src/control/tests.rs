@@ -47,20 +47,23 @@ fn count(acts: &[(u32, Act)], f: impl Fn(&Act) -> bool) -> usize {
 // the forced end ends the hub's children and leaves a job's process alone: the next hub's job store adopts it
 #[test]
 fn the_forced_end_leaves_a_jobs_group_alone() {
-    use draugr::groups::{Owner, forget, register};
-    // SAFETY: getppid(2) has no memory effects.
-    let parent = unsafe { libc::getppid() };
-    let me = i32::try_from(std::process::id()).expect("a pid");
-    register(me, Owner::Hub);
-    register(parent, Owner::JobStore);
-    let ends: Vec<i32> = super::forced::groups_to_end()
-        .iter()
-        .filter_map(|r| r.pid)
-        .collect();
-    forget(me);
-    forget(parent);
-    assert!(ends.contains(&me), "{ends:?}");
-    assert!(!ends.contains(&parent), "{ends:?}");
+    saman::entry(|b| {
+        use draugr::groups::{Owner, forget, register};
+        // SAFETY: getppid(2) has no memory effects.
+        let parent = unsafe { libc::getppid() };
+        let me = i32::try_from(std::process::id()).expect("a pid");
+        register(b, me, Owner::Hub);
+        register(b, parent, Owner::JobStore);
+        let ends: Vec<i32> = super::forced::groups_to_end(b)
+            .iter()
+            .filter_map(|r| r.pid)
+            .collect();
+        forget(me);
+        forget(parent);
+        assert!(ends.contains(&me), "{ends:?}");
+        assert!(!ends.contains(&parent), "{ends:?}");
+    })
+    .unwrap();
 }
 
 // a critical beat that is busy and does not move for three budgets: one dump, one warning, one notice, whatever the
@@ -447,7 +450,7 @@ fn a_stall_writes_the_stall_record_with_the_beats() {
         stuck.busy(0);
         let path = dir.path().join("last-stall.txt");
         let text = skuld::wait_until("the stall record", 10, || {
-            eitri::read_string(&path, 1 << 16)
+            eitri::read_string(b, &path, 1 << 16)
                 .ok()
                 .filter(|t| t.contains("test-stuck"))
         });
@@ -464,10 +467,10 @@ fn a_silent_client_does_not_hold_the_control_thread() {
     saman::entry(|b2| {
         let (_dir, ctl, _stop) = running(b2);
         let silent = UnixStream::connect(&ctl).unwrap();
-        let pong = client::ask(&ctl, "ping", Duration::from_secs(10)).unwrap();
+        let pong = client::ask(b2, &ctl, "ping", Duration::from_secs(10)).unwrap();
         assert_eq!(pong["pong"], true, "{pong}");
         assert_eq!(pong["pid"], std::process::id());
-        let status = client::ask(&ctl, "status", Duration::from_secs(10)).unwrap();
+        let status = client::ask(b2, &ctl, "status", Duration::from_secs(10)).unwrap();
         assert_eq!(status["build"], "test-build");
         let names: Vec<&str> = status["beats"]
             .as_array()
@@ -477,7 +480,7 @@ fn a_silent_client_does_not_hold_the_control_thread() {
             .collect();
         assert!(names.contains(&"control"), "{names:?}");
         // a method it does not have is refused, not ignored
-        let err = client::ask(&ctl, "shutdown", Duration::from_secs(10)).unwrap_err();
+        let err = client::ask(b2, &ctl, "shutdown", Duration::from_secs(10)).unwrap_err();
         assert!(err.message().contains("unknown-method"), "{err}");
         drop(silent);
     })
@@ -490,12 +493,12 @@ fn stop_and_restart_ask_the_hub_to_end() {
     saman::entry(|b| {
         let (_dir, ctl, stop) = running(b);
         assert_eq!(stop.asked(), None);
-        client::ask(&ctl, "stop", Duration::from_secs(10)).unwrap();
+        client::ask(b, &ctl, "stop", Duration::from_secs(10)).unwrap();
         assert_eq!(stop.asked(), Some(false));
-        client::ask(&ctl, "restart", Duration::from_secs(10)).unwrap();
+        client::ask(b, &ctl, "restart", Duration::from_secs(10)).unwrap();
         assert_eq!(stop.asked(), Some(true));
         // a stop never takes a restart back
-        client::ask(&ctl, "stop", Duration::from_secs(10)).unwrap();
+        client::ask(b, &ctl, "stop", Duration::from_secs(10)).unwrap();
         assert_eq!(stop.asked(), Some(true));
     })
     .unwrap();

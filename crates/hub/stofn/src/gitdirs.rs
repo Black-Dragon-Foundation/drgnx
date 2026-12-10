@@ -40,7 +40,7 @@ fn git_dirs_as_named(b: &saman::Blocking, root: &Path) -> Option<(PathBuf, PathB
     )
     .ok()?;
     let dot = root.join(".git");
-    if eitri::open_beneath(dir.as_fd(), Path::new(".git"), eitri::Kind::Dir).is_ok() {
+    if eitri::open_beneath(b, dir.as_fd(), Path::new(".git"), eitri::Kind::Dir).is_ok() {
         return Some((dot.clone(), dot));
     }
     let text =

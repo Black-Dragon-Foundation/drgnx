@@ -30,6 +30,7 @@ pub fn sample(name: &str) -> PathBuf {
 
 /// The Luau status bar (`tests/samples/status_bar.luau`), loaded in LUA and opened at the bottom W×24 of a W×H window.
 pub fn status_bar(
+    b: &saman::Blocking,
     lua: &mut mynd::lua::Lua,
     docs: &mut Documents,
     e: &mut Engine,
@@ -38,7 +39,7 @@ pub fn status_bar(
 ) -> InstanceId {
     docs.present::<models::Segment>();
     docs.expose::<models::Segment>();
-    lua.load(e, docs, &sample("status_bar"))
+    lua.load(b, e, docs, &sample("status_bar"))
         .expect("load the status bar");
     let args = ["main", "hub ready", "Ln 1, Col 1", "Rust", "2 notices"]
         .into_iter()

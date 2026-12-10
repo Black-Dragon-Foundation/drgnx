@@ -36,13 +36,19 @@ fn module(label: &str) -> String {
 }
 
 fn main() -> ExitCode {
+    // the bench's own thread, which no runtime owns: it takes the blocking token
+    saman::entry(run).expect("main takes the blocking token")
+}
+
+fn run(tk: &saman::Blocking) -> ExitCode {
     let (sb, mut e) = common::engine();
     let mut w = common::win("dark");
     let mut docs = Documents::new();
     let mut lua = Lua::new(&mut e, &mut docs, Trust::User).expect("the Luau state");
     let path = sb.home().join("form.luau");
-    eitri::replace_file(&path, module("label 0").as_bytes()).expect("write the module");
-    lua.load(&mut e, &mut docs, &path).expect("load the module");
+    eitri::replace_file(tk, &path, module("label 0").as_bytes()).expect("write the module");
+    lua.load(tk, &mut e, &mut docs, &path)
+        .expect("load the module");
     let mut watch = lua.watch().expect("the watch");
     let i = docs
         .open(&mut e, "form", Args::new(), common::at(800.0, 400.0))
@@ -51,17 +57,18 @@ fn main() -> ExitCode {
     let root = docs.root(i).expect("the root");
     let input = *docs.find(root, "input").first().expect("the field");
     assert!(docs.set_focus(1, input), "the field takes no focus");
-    docs.text_input(&mut e, 1, TextEv::Commit("kept".into()));
+    docs.text_input(tk, &mut e, 1, TextEv::Commit("kept".into()));
     common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
     let mut took = Vec::with_capacity(SAVES);
     let (mut lost, mut stale) = (0u32, 0u32);
     for n in 1..=SAVES {
         let label = format!("label {n}");
         let ((), ms) = common::ms(|| {
-            eitri::replace_file(&path, module(&label).as_bytes()).expect("save the module");
+            eitri::replace_file(tk, &path, module(&label).as_bytes()).expect("save the module");
             wait_readable(watch.fd());
             for p in watch.changed() {
-                lua.load(&mut e, &mut docs, &p).expect("reload the module");
+                lua.load(tk, &mut e, &mut docs, &p)
+                    .expect("reload the module");
             }
             common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
         });
@@ -84,5 +91,5 @@ fn main() -> ExitCode {
     b.bar("save_to_frame_p99_ms", common::p99(&mut took), 50.0);
     b.bar("reloads_not_shown", f64::from(stale), 0.0);
     b.bar("states_lost", f64::from(lost), 0.0);
-    b.finish()
+    b.finish(tk)
 }

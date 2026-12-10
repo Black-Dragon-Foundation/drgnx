@@ -91,13 +91,19 @@ fn image(b: &saman::Blocking, runner: &str) -> String {
 }
 
 /// `serve` in ROOT on RUNNER over one `ssh`: its stdin and stdout are the control channel.
-fn serve(runner: &str, root: &str, prefix: &str, hub: &str) -> (Channels, ratatoskr::proc::Piped) {
+fn serve(
+    b: &saman::Blocking,
+    runner: &str,
+    root: &str,
+    prefix: &str,
+    hub: &str,
+) -> (Channels, ratatoskr::proc::Piped) {
     let mut child = ratatoskr::proc::Command::new("ssh")
             .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
             .arg(format!(
                 "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
             ))
-            .spawn_piped()
+            .spawn_piped(b)
             .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
@@ -178,16 +184,16 @@ fn harness_addr(runner: &str) -> IpAddr {
 fn origin_server(root: PathBuf) -> u16 {
     let l = TcpListener::bind("0.0.0.0:0").unwrap();
     let port = l.local_addr().unwrap().port();
-    saman::spawn_thread("origin-server", move |_b| {
+    saman::spawn_thread("origin-server", move |b| {
         for s in l.incoming().flatten() {
-            serve_one(s, &root);
+            serve_one(b, s, &root);
         }
     })
     .unwrap();
     port
 }
 
-fn serve_one(mut s: TcpStream, root: &Path) {
+fn serve_one(b: &saman::Blocking, mut s: TcpStream, root: &Path) {
     let mut r = BufReader::new(s.try_clone().unwrap());
     let mut line = String::new();
     r.read_line(&mut line).unwrap();
@@ -249,7 +255,7 @@ fn serve_one(mut s: TcpStream, root: &Path) {
             cgi.env(var, v);
         }
     }
-    let mut child = cgi.spawn(Io::Pipe, Io::Pipe, Io::Inherit).unwrap();
+    let mut child = cgi.spawn(b, Io::Pipe, Io::Pipe, Io::Inherit).unwrap();
     child.stdin.take().unwrap().write_all(&body).unwrap();
     let out = child.wait_with_output().unwrap();
     let o = out.stdout;
@@ -348,6 +354,7 @@ impl Project {
 
 /// A queue on DIR whose one local slot a job holds, and the `shared` runner r1 (serve in ROOT).
 fn queue_shared(
+    b: &saman::Blocking,
     dir: &Path,
     root: &str,
     prefix: &str,
@@ -358,11 +365,12 @@ fn queue_shared(
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    queue_on(dir, root, prefix, hub, img, RunnerTrust::Shared)
+    queue_on(b, dir, root, prefix, hub, img, RunnerTrust::Shared)
 }
 
 /// [`queue_shared`] with r1 of TRUST.
 fn queue_on(
+    b: &saman::Blocking,
     dir: &Path,
     root: &str,
     prefix: &str,
@@ -377,11 +385,11 @@ fn queue_on(
     let (q, events) = Queue::for_test(QueueCfg {
         hub_id: hub.into(),
         exec_root: dir.join("exec"),
-        local: LocalRunner::new(Admission::Fixed(1), dir),
+        local: LocalRunner::new(b, Admission::Fixed(1), dir),
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());
-    let (channels, child) = serve("r1", root, prefix, hub);
+    let (channels, child) = serve(b, "r1", root, prefix, hub);
     let session = Session::start("r1", channels, q.route(), q.link_events());
     q.add_runner_on_owner(
         RemoteRunner {
@@ -512,7 +520,7 @@ mod sync_rows {
                 let dir = tempfile::tempdir().unwrap();
                 let p = Project::new(b, dir.path(), "r1");
                 p.commit(b, "ahead.txt", "not pushed\n");
-                let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
+                let (q, mut events, _child) = queue_shared(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 let ahead = p.freeze(b, false);
@@ -552,7 +560,7 @@ mod sync_rows {
                 let img = image(b, "r1");
                 let dir = tempfile::tempdir().unwrap();
                 let p = Project::new(b, dir.path(), "r1");
-                let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
+                let (q, mut events, _child) = queue_shared(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 let f = p.freeze(b, false);
@@ -595,7 +603,7 @@ mod sync_rows {
                 eitri::fs::write_async(p.work.join("note.txt"), "overlay!\n")
                     .await
                     .unwrap();
-                let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
+                let (q, mut events, _child) = queue_shared(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 q.submit_on_owner(job("xoff", "cat note.txt", p.freeze(b, false), &img), now());
@@ -644,7 +652,7 @@ mod sync_rows {
             let dir = tempfile::tempdir().unwrap();
             let p = Project::new(b, dir.path(),"r1");
             let (q, mut events, _child) =
-                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             let script =
@@ -778,7 +786,7 @@ mod pool_rows {
                 p.commit(b, "u1", "one\n");
                 p.commit(b, "u2", "two\n");
                 let (q, mut events, _child) =
-                    queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                    queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 let first = format!("{BUILD}; [ \"$(cat $OUT/log)\" = \"built u1\nbuilt u2\" ]");
@@ -821,7 +829,7 @@ mod pool_rows {
             let dir = tempfile::tempdir().unwrap();
             let p = Project::new(b, dir.path(),"r1");
             let (q, mut events, _child) =
-                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             // a tool that trusts mtimes: it rebuilds only when its source is newer than its output
@@ -878,7 +886,7 @@ mod pool_rows {
                 let dir = tempfile::tempdir().unwrap();
                 let p = Project::new(b, dir.path(), "r1");
                 let (q, mut events, _child) =
-                    queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                    queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 let lock = || Reuse::Lock(vec!["lock.txt".into()]);
@@ -957,7 +965,7 @@ mod pool_rows {
                 p.commit(b, "u1/f", "one\n");
                 p.commit(b, "u2/f", "two\n");
                 let (q, mut events, _child) =
-                    queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                    queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 // the first check runs the stage once (no earlier run) and records both units
@@ -1035,7 +1043,7 @@ mod pool_rows {
                 p.commit(b, "g1/f", "one\n");
                 p.commit(b, "g2/f", "two\n");
                 let (q, mut events, _child) =
-                    queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                    queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 let first = grouped(b, "xkp1a", "true", p.freeze(b, false), &img);
@@ -1104,7 +1112,7 @@ mod telemetry_rows {
                 let p = Project::new(b, dir.path(), "r1");
                 // shared: the runner fetches the pushed commit from the origin itself (a `mine` runner's job is sent as a
                 // bundle, built on the caller's thread)
-                let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
+                let (q, mut events, _child) = queue_shared(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
                 ready(&q, &mut events, &mut outcomes).await;
                 let (jobs, job_batches) = keeping();

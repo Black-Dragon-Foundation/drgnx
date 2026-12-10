@@ -31,10 +31,10 @@ const BOB: WriterId = WriterId([3; 16]);
 const CAROL: WriterId = WriterId([4; 16]);
 
 /// A document over a file NAME of TEXT in the sandbox's HOME.
-fn document(sb: &raun::Sandbox, name: &str, text: &str) -> Document {
+fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> Document {
     let p = sb.home().join(name);
-    eitri::replace_file(&p, text.as_bytes()).expect("write the file");
-    Document::open_file(&p, false).expect("open the file")
+    eitri::replace_file(b, &p, text.as_bytes()).expect("write the file");
+    Document::open_file(b, &p, false).expect("open the file")
 }
 
 /// N lines, `line 0` …
@@ -104,135 +104,145 @@ fn within_rows(r: &Rect, first: i32, last: i32, lh: i32) -> bool {
 
 #[test]
 fn a_keystroke_in_100k_lines_damages_one_row() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let doc = docs.open_text(document(&sb, "big.txt", &lines(100_000)));
-    let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
-    let at5 = line_start(&docs, doc, 5);
-    docs.set_cursors(
-        &mut e,
-        v,
-        ME,
-        &[Sel {
-            anchor: at5,
-            head: at5,
-        }],
-    )
-    .expect("the cursor");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let b = view_block(&docs, i);
-    let (before, laid) = (docs.counters(), docs.layouts_of(b));
-    docs.edit(
-        &mut e,
-        v,
-        ME,
-        Edit {
-            at: at5,
-            del: 0,
-            ins: "x".into(),
-        },
-    )
-    .expect("the keystroke");
-    let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let after = docs.counters();
-    let lh = line_h(&w);
-    let damage = content_damage(&commits);
-    assert!(!damage.is_empty(), "the keystroke damaged nothing");
-    for r in &damage {
-        assert!(
-            within_rows(r, 5, 5, lh),
-            "the keystroke damaged {r:?}, outside row 5"
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "big.txt", &lines(100_000)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+        let at5 = line_start(&docs, doc, 5);
+        docs.set_cursors(
+            &mut e,
+            v,
+            ME,
+            &[Sel {
+                anchor: at5,
+                head: at5,
+            }],
+        )
+        .expect("the cursor");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = view_block(&docs, i);
+        let (before, laid) = (docs.counters(), docs.layouts_of(b));
+        docs.edit(
+            b2,
+            &mut e,
+            v,
+            ME,
+            Edit {
+                at: at5,
+                del: 0,
+                ins: "x".into(),
+            },
+        )
+        .expect("the keystroke");
+        let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let after = docs.counters();
+        let lh = line_h(&w);
+        let damage = content_damage(&commits);
+        assert!(!damage.is_empty(), "the keystroke damaged nothing");
+        for r in &damage {
+            assert!(
+                within_rows(r, 5, 5, lh),
+                "the keystroke damaged {r:?}, outside row 5"
+            );
+        }
+        assert_eq!(
+            after.measures - before.measures,
+            1,
+            "the keystroke shaped more than its row"
         );
-    }
-    assert_eq!(
-        after.measures - before.measures,
-        1,
-        "the keystroke shaped more than its row"
-    );
-    assert_eq!(
-        docs.layouts_of(b),
-        laid,
-        "the keystroke laid the view out again"
-    );
-    assert!(
-        text_of(&docs, doc).starts_with("line 0\nline 1\nline 2\nline 3\nline 4\nxline 5\n"),
-        "the keystroke did not land in the document"
-    );
+        assert_eq!(
+            docs.layouts_of(b),
+            laid,
+            "the keystroke laid the view out again"
+        );
+        assert!(
+            text_of(&docs, doc).starts_with("line 0\nline 1\nline 2\nline 3\nline 4\nxline 5\n"),
+            "the keystroke did not land in the document"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_cursor_blink_rasters_no_text() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let doc = docs.open_text(document(&sb, "blink.txt", &lines(50)));
-    let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
-    docs.set_user_writer(ME);
-    docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 3, head: 3 }])
-        .expect("the cursor");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let b = view_block(&docs, i);
-    assert!(docs.set_focus(1, b), "a view does not take the focus");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let on = docs.caret(b);
-    assert!(on.is_some(), "a focused view shows no caret");
-    let budget = Duration::from_millis(8);
-    e.frame(&[], budget);
-    sb.clock().advance(Duration::from_millis(530));
-    e.frame(&[], budget);
-    let blinked = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert_ne!(docs.caret(b), on, "the caret did not blink");
-    assert!(
-        content_damage(&blinked).is_empty(),
-        "the blink damaged the text"
-    );
-    assert!(
-        blinked
-            .iter()
-            .any(|c| c.kind == LayerKind::Floating && !c.damage.is_empty()),
-        "the blink damaged no overlay"
-    );
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "blink.txt", &lines(50)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+        docs.set_user_writer(ME);
+        docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 3, head: 3 }])
+            .expect("the cursor");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = view_block(&docs, i);
+        assert!(docs.set_focus(1, b), "a view does not take the focus");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let on = docs.caret(b);
+        assert!(on.is_some(), "a focused view shows no caret");
+        let budget = Duration::from_millis(8);
+        e.frame(&[], budget);
+        sb.clock().advance(Duration::from_millis(530));
+        e.frame(&[], budget);
+        let blinked = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_ne!(docs.caret(b), on, "the caret did not blink");
+        assert!(
+            content_damage(&blinked).is_empty(),
+            "the blink damaged the text"
+        );
+        assert!(
+            blinked
+                .iter()
+                .any(|c| c.kind == LayerKind::Floating && !c.damage.is_empty()),
+            "the blink damaged no overlay"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_selection_change_damages_only_its_rows() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let doc = docs.open_text(document(&sb, "sel.txt", &lines(1000)));
-    let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
-    let row = |docs: &Documents, n: usize| {
-        let s = line_start(docs, doc, n);
-        Sel {
-            anchor: s,
-            head: s + 5,
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b, &sb, "sel.txt", &lines(1000)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+        let row = |docs: &Documents, n: usize| {
+            let s = line_start(docs, doc, n);
+            Sel {
+                anchor: s,
+                head: s + 5,
+            }
+        };
+        let ten = row(&docs, 10);
+        docs.set_cursors(&mut e, v, ME, &[ten])
+            .expect("the selection");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let twenty = row(&docs, 20);
+        docs.set_cursors(&mut e, v, ME, &[twenty])
+            .expect("the selection");
+        let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let lh = line_h(&w);
+        let damage = content_damage(&commits);
+        for r in &damage {
+            assert!(
+                within_rows(r, 10, 10, lh) || within_rows(r, 20, 20, lh),
+                "the selection change damaged {r:?}, outside rows 10 and 20"
+            );
         }
-    };
-    let ten = row(&docs, 10);
-    docs.set_cursors(&mut e, v, ME, &[ten])
-        .expect("the selection");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let twenty = row(&docs, 20);
-    docs.set_cursors(&mut e, v, ME, &[twenty])
-        .expect("the selection");
-    let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let lh = line_h(&w);
-    let damage = content_damage(&commits);
-    for r in &damage {
         assert!(
-            within_rows(r, 10, 10, lh) || within_rows(r, 20, 20, lh),
-            "the selection change damaged {r:?}, outside rows 10 and 20"
+            damage.iter().any(|r| within_rows(r, 10, 10, lh)),
+            "row 10 lost its selection undamaged"
         );
-    }
-    assert!(
-        damage.iter().any(|r| within_rows(r, 10, 10, lh)),
-        "row 10 lost its selection undamaged"
-    );
-    assert!(
-        damage.iter().any(|r| within_rows(r, 20, 20, lh)),
-        "row 20 got its selection undamaged"
-    );
+        assert!(
+            damage.iter().any(|r| within_rows(r, 20, 20, lh)),
+            "row 20 got its selection undamaged"
+        );
+    })
+    .unwrap();
 }
 
 tafl::model! {
@@ -269,90 +279,97 @@ fn list_of<T: tafl::Model>(e: &mut Engine, items: Vec<T>) -> List<T> {
 
 #[test]
 fn an_edit_above_moves_decorations_by_anchor() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let doc = docs.open_text(document(&sb, "deco.txt", &lines(100)));
-    let s = line_start(&docs, doc, 20);
-    let marks = list_of(&mut e, vec![mark(&docs, doc, s, s + 4)]);
-    let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
-        ui.view(v)
-            .width(Lp(800.0))
-            .height(Lp(600.0))
-            .decorate(marks, Deco::Match);
-    });
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let b = view_block(&docs, i);
-    let was = docs.view_decorations(b);
-    assert_eq!(was.len(), 1, "the match was not drawn: {was:?}");
-    docs.edit(
-        &mut e,
-        v,
-        ME,
-        Edit {
-            at: 0,
-            del: 0,
-            ins: "\n\n".into(),
-        },
-    )
-    .expect("the edit above");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let now = docs.view_decorations(b);
-    assert_eq!(now.len(), 1, "the match was lost: {now:?}");
-    let lh = line_h(&w) as f32;
-    assert_eq!(
-        now[0].1.y.0 - was[0].1.y.0,
-        2.0 * lh,
-        "the match did not move down two rows"
-    );
-    assert_eq!(
-        (now[0].1.x, now[0].1.w),
-        (was[0].1.x, was[0].1.w),
-        "the match changed its columns"
-    );
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "deco.txt", &lines(100)));
+        let s = line_start(&docs, doc, 20);
+        let marks = list_of(&mut e, vec![mark(&docs, doc, s, s + 4)]);
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
+            ui.view(v)
+                .width(Lp(800.0))
+                .height(Lp(600.0))
+                .decorate(marks, Deco::Match);
+        });
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = view_block(&docs, i);
+        let was = docs.view_decorations(b);
+        assert_eq!(was.len(), 1, "the match was not drawn: {was:?}");
+        docs.edit(
+            b2,
+            &mut e,
+            v,
+            ME,
+            Edit {
+                at: 0,
+                del: 0,
+                ins: "\n\n".into(),
+            },
+        )
+        .expect("the edit above");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let now = docs.view_decorations(b);
+        assert_eq!(now.len(), 1, "the match was lost: {now:?}");
+        let lh = line_h(&w) as f32;
+        assert_eq!(
+            now[0].1.y.0 - was[0].1.y.0,
+            2.0 * lh,
+            "the match did not move down two rows"
+        );
+        assert_eq!(
+            (now[0].1.x, now[0].1.w),
+            (was[0].1.x, was[0].1.w),
+            "the match changed its columns"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn preedit_is_display_only_and_commits_one_edit() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let doc = docs.open_text(document(&sb, "ime.txt", "hello\nworld\n"));
-    let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
-    docs.set_user_writer(ME);
-    docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 0 }])
-        .expect("the cursor");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let b = view_block(&docs, i);
-    assert!(docs.set_focus(1, b), "a view does not take the focus");
-    let version = |docs: &Documents| {
-        docs.text_doc(doc, |d| d.buffer().local_version())
-            .expect("the document")
-    };
-    let v0 = version(&docs);
-    docs.text_input(&mut e, 1, TextEv::Preedit("ni".into()));
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert_eq!(version(&docs), v0, "the preedit edited the document");
-    assert_eq!(text_of(&docs, doc), "hello\nworld\n");
-    let rows = docs.view_rows(b);
-    assert_eq!(
-        rows.first().map(|r| r.1.as_str()),
-        Some("nihello"),
-        "the preedit is not shown in its row"
-    );
-    docs.text_input(&mut e, 1, TextEv::Commit("\u{4f60}".into()));
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert_eq!(version(&docs), v0 + 1, "the commit was not one edit");
-    assert_eq!(text_of(&docs, doc), "\u{4f60}hello\nworld\n");
-    assert_eq!(
-        docs.view_rows(b).first().map(|r| r.1.clone()),
-        Some("\u{4f60}hello".to_string())
-    );
-    assert_eq!(
-        docs.cursors_of(v, ME).expect("the cursors"),
-        vec![Sel { anchor: 1, head: 1 }],
-        "the caret is not after the commit"
-    );
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "ime.txt", "hello\nworld\n"));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+        docs.set_user_writer(ME);
+        docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 0 }])
+            .expect("the cursor");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = view_block(&docs, i);
+        assert!(docs.set_focus(1, b), "a view does not take the focus");
+        let version = |docs: &Documents| {
+            docs.text_doc(doc, |d| d.buffer().local_version())
+                .expect("the document")
+        };
+        let v0 = version(&docs);
+        docs.text_input(b2, &mut e, 1, TextEv::Preedit("ni".into()));
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(version(&docs), v0, "the preedit edited the document");
+        assert_eq!(text_of(&docs, doc), "hello\nworld\n");
+        let rows = docs.view_rows(b);
+        assert_eq!(
+            rows.first().map(|r| r.1.as_str()),
+            Some("nihello"),
+            "the preedit is not shown in its row"
+        );
+        docs.text_input(b2, &mut e, 1, TextEv::Commit("\u{4f60}".into()));
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(version(&docs), v0 + 1, "the commit was not one edit");
+        assert_eq!(text_of(&docs, doc), "\u{4f60}hello\nworld\n");
+        assert_eq!(
+            docs.view_rows(b).first().map(|r| r.1.clone()),
+            Some("\u{4f60}hello".to_string())
+        );
+        assert_eq!(
+            docs.cursors_of(v, ME).expect("the cursors"),
+            vec![Sel { anchor: 1, head: 1 }],
+            "the caret is not after the commit"
+        );
+    })
+    .unwrap();
 }
 
 /// The nodes of T under NODE with role ROLE.
@@ -370,119 +387,126 @@ fn nodes_of(t: &greidi::Tree, node: NodeId, role: AkRole, out: &mut Vec<NodeId>)
 
 #[test]
 fn a11y_text_runs_split_at_255_and_window_500_lines() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let mut text = lines(2000);
-    let long = "x".repeat(600);
-    // line 1000 is 600 chars long
-    let at = text.match_indices('\n').nth(999).map_or(0, |(i, _)| i + 1);
-    text.insert_str(at, &format!("{long}\n"));
-    let doc = docs.open_text(document(&sb, "a11y.txt", &text));
-    let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
-    let caret = line_start(&docs, doc, 1000) + 300;
-    docs.set_cursors(
-        &mut e,
-        v,
-        ME,
-        &[Sel {
-            anchor: caret,
-            head: caret,
-        }],
-    )
-    .expect("the cursor");
-    docs.set_user_writer(ME);
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let mut t = greidi::Tree::detached(1, true);
-    docs.meaning(&mut e, &mut t);
-    let root = t.root(TreeId::ROOT).expect("the tree's root");
-    let mut fields = Vec::new();
-    nodes_of(&t, root, AkRole::MultilineTextInput, &mut fields);
-    assert_eq!(fields.len(), 1, "the view is not one multi-line text field");
-    let field = t.node(TreeId::ROOT, fields[0]).expect("the field");
-    let runs: Vec<String> = field
-        .children()
-        .iter()
-        .filter_map(|k| t.node(TreeId::ROOT, *k))
-        .filter(|n| n.role() == AkRole::TextRun)
-        .map(|n| n.value().unwrap_or("").to_string())
-        .collect();
-    assert!(
-        runs.iter().all(|r| r.chars().count() <= 255),
-        "a run is over 255 chars"
-    );
-    let long_runs = runs.iter().filter(|r| r.starts_with('x')).count();
-    assert_eq!(long_runs, 3, "the 600-char line is not three runs");
-    // 500 lines around the caret: 499 short ones and the long one's three runs
-    assert_eq!(
-        runs.len(),
-        499 + 3,
-        "the runs are not a window of 500 lines"
-    );
-    assert!(
-        field.text_selection().is_some(),
-        "the caret is not the field's text selection"
-    );
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let mut text = lines(2000);
+        let long = "x".repeat(600);
+        // line 1000 is 600 chars long
+        let at = text.match_indices('\n').nth(999).map_or(0, |(i, _)| i + 1);
+        text.insert_str(at, &format!("{long}\n"));
+        let doc = docs.open_text(document(b, &sb, "a11y.txt", &text));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+        let caret = line_start(&docs, doc, 1000) + 300;
+        docs.set_cursors(
+            &mut e,
+            v,
+            ME,
+            &[Sel {
+                anchor: caret,
+                head: caret,
+            }],
+        )
+        .expect("the cursor");
+        docs.set_user_writer(ME);
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let mut t = greidi::Tree::detached(1, true);
+        docs.meaning(&mut e, &mut t);
+        let root = t.root(TreeId::ROOT).expect("the tree's root");
+        let mut fields = Vec::new();
+        nodes_of(&t, root, AkRole::MultilineTextInput, &mut fields);
+        assert_eq!(fields.len(), 1, "the view is not one multi-line text field");
+        let field = t.node(TreeId::ROOT, fields[0]).expect("the field");
+        let runs: Vec<String> = field
+            .children()
+            .iter()
+            .filter_map(|k| t.node(TreeId::ROOT, *k))
+            .filter(|n| n.role() == AkRole::TextRun)
+            .map(|n| n.value().unwrap_or("").to_string())
+            .collect();
+        assert!(
+            runs.iter().all(|r| r.chars().count() <= 255),
+            "a run is over 255 chars"
+        );
+        let long_runs = runs.iter().filter(|r| r.starts_with('x')).count();
+        assert_eq!(long_runs, 3, "the 600-char line is not three runs");
+        // 500 lines around the caret: 499 short ones and the long one's three runs
+        assert_eq!(
+            runs.len(),
+            499 + 3,
+            "the runs are not a window of 500 lines"
+        );
+        assert!(
+            field.text_selection().is_some(),
+            "the caret is not the field's text selection"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_excerpt_view_is_a_view_over_excerpts() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let a = docs.open_text(document(&sb, "a.txt", "a0\na1\na2\n"));
-    let b = docs.open_text(document(&sb, "b.txt", "b0\nb1\n"));
-    let range = |docs: &Documents, d: DocId, from: usize, to: usize| {
-        docs.text_doc(d, |doc| {
-            let buf = doc.buffer();
-            buf.anchor(from, Bias::Left)..buf.anchor(to, Bias::Right)
-        })
-        .expect("the document")
-    };
-    let mut x = Excerpts::new();
-    x.push(a, range(&docs, a, 3, 5));
-    x.push(b, range(&docs, b, 0, 2));
-    let set = docs.open_excerpts(&mut e, x);
-    docs.register("results", move |ui, _| {
-        ui.excerpts(set).width(Lp(800.0)).height(Lp(400.0));
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "results", Args::new(), at(800.0, 400.0))
-        .expect("open");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let blk = view_block(&docs, i);
-    let rows: Vec<String> = docs.view_rows(blk).into_iter().map(|r| r.1).collect();
-    assert_eq!(
-        rows,
-        vec!["a1".to_string(), "b0".to_string()],
-        "the rows are not the two excerpts'"
-    );
-    docs.edit_excerpt(
-        &mut e,
-        set,
-        ExcerptPos(1),
-        ME,
-        Edit {
-            at: 0,
-            del: 0,
-            ins: "X".into(),
-        },
-    )
-    .expect("the edit in the excerpt");
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert_eq!(
-        text_of(&docs, b),
-        "Xb0\nb1\n",
-        "the edit did not land in its document"
-    );
-    assert_eq!(
-        text_of(&docs, a),
-        "a0\na1\na2\n",
-        "the other document changed"
-    );
-    let rows: Vec<String> = docs.view_rows(blk).into_iter().map(|r| r.1).collect();
-    assert_eq!(rows, vec!["a1".to_string(), "Xb0".to_string()]);
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let a = docs.open_text(document(b2, &sb, "a.txt", "a0\na1\na2\n"));
+        let b = docs.open_text(document(b2, &sb, "b.txt", "b0\nb1\n"));
+        let range = |docs: &Documents, d: DocId, from: usize, to: usize| {
+            docs.text_doc(d, |doc| {
+                let buf = doc.buffer();
+                buf.anchor(from, Bias::Left)..buf.anchor(to, Bias::Right)
+            })
+            .expect("the document")
+        };
+        let mut x = Excerpts::new();
+        x.push(a, range(&docs, a, 3, 5));
+        x.push(b, range(&docs, b, 0, 2));
+        let set = docs.open_excerpts(&mut e, x);
+        docs.register("results", move |ui, _| {
+            ui.excerpts(set).width(Lp(800.0)).height(Lp(400.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "results", Args::new(), at(800.0, 400.0))
+            .expect("open");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let blk = view_block(&docs, i);
+        let rows: Vec<String> = docs.view_rows(blk).into_iter().map(|r| r.1).collect();
+        assert_eq!(
+            rows,
+            vec!["a1".to_string(), "b0".to_string()],
+            "the rows are not the two excerpts'"
+        );
+        docs.edit_excerpt(
+            b2,
+            &mut e,
+            set,
+            ExcerptPos(1),
+            ME,
+            Edit {
+                at: 0,
+                del: 0,
+                ins: "X".into(),
+            },
+        )
+        .expect("the edit in the excerpt");
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(
+            text_of(&docs, b),
+            "Xb0\nb1\n",
+            "the edit did not land in its document"
+        );
+        assert_eq!(
+            text_of(&docs, a),
+            "a0\na1\na2\n",
+            "the other document changed"
+        );
+        let rows: Vec<String> = docs.view_rows(blk).into_iter().map(|r| r.1).collect();
+        assert_eq!(rows, vec!["a1".to_string(), "Xb0".to_string()]);
+    })
+    .unwrap();
 }
 
 tafl::model! {
@@ -507,150 +531,159 @@ impl Present for Diagnostic {
 
 #[test]
 fn a_diagnostic_decoration_has_its_types_menu() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    docs.present::<Diagnostic>();
-    let doc = docs.open_text(document(&sb, "diag.rs", &lines(40)));
-    let s = line_start(&docs, doc, 4);
-    let m = mark(&docs, doc, s, s + 6);
-    let diag = Diagnostic {
-        from: m.from,
-        to: m.to,
-        message: Arc::from("unused variable"),
-    };
-    let set = list_of(&mut e, vec![diag]);
-    let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
-        ui.view(v)
-            .width(Lp(800.0))
-            .height(Lp(600.0))
-            .decorate(set, Deco::Presented);
-    });
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let b = view_block(&docs, i);
-    let drawn = docs.view_decorations(b);
-    let Some((_, r)) = drawn.iter().find(|d| d.0 == Deco::Presented) else {
-        panic!("the diagnostic was not drawn: {drawn:?}");
-    };
-    let p = (Lp(r.x.0 + r.w.0 / 2.0), Lp(r.y.0 + r.h.0 / 2.0));
-    let button = Button::Secondary;
-    docs.pointer(
-        &mut e,
-        PointerEv::Down {
-            window: 1,
-            at: p,
-            button,
-        },
-    );
-    docs.pointer(
-        &mut e,
-        PointerEv::Up {
-            window: 1,
-            at: p,
-            button,
-        },
-    );
-    let menu = docs.menu_open().cloned().map(|m| m.commands);
-    assert_eq!(
-        menu,
-        Some(vec![
-            CommandId::from("diagnostic.fix"),
-            CommandId::from("diagnostic.explain")
-        ]),
-        "the decoration has no menu of its type"
-    );
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.present::<Diagnostic>();
+        let doc = docs.open_text(document(b2, &sb, "diag.rs", &lines(40)));
+        let s = line_start(&docs, doc, 4);
+        let m = mark(&docs, doc, s, s + 6);
+        let diag = Diagnostic {
+            from: m.from,
+            to: m.to,
+            message: Arc::from("unused variable"),
+        };
+        let set = list_of(&mut e, vec![diag]);
+        let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
+            ui.view(v)
+                .width(Lp(800.0))
+                .height(Lp(600.0))
+                .decorate(set, Deco::Presented);
+        });
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = view_block(&docs, i);
+        let drawn = docs.view_decorations(b);
+        let Some((_, r)) = drawn.iter().find(|d| d.0 == Deco::Presented) else {
+            panic!("the diagnostic was not drawn: {drawn:?}");
+        };
+        let p = (Lp(r.x.0 + r.w.0 / 2.0), Lp(r.y.0 + r.h.0 / 2.0));
+        let button = Button::Secondary;
+        docs.pointer(
+            &mut e,
+            PointerEv::Down {
+                window: 1,
+                at: p,
+                button,
+            },
+        );
+        docs.pointer(
+            &mut e,
+            PointerEv::Up {
+                window: 1,
+                at: p,
+                button,
+            },
+        );
+        let menu = docs.menu_open().cloned().map(|m| m.commands);
+        assert_eq!(
+            menu,
+            Some(vec![
+                CommandId::from("diagnostic.fix"),
+                CommandId::from("diagnostic.explain")
+            ]),
+            "the decoration has no menu of its type"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_name_tag_goes_below_on_the_first_row_and_shifts_past_a_neighbour() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let doc = docs.open_text(document(&sb, "tags.txt", &lines(40)));
-    let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
-    docs.name_writer(ALICE, "alice");
-    docs.name_writer(BOB, "bob");
-    docs.name_writer(CAROL, "carol");
-    let ten = line_start(&docs, doc, 10) + 2;
-    for (who, at) in [(ALICE, 2), (BOB, 3), (CAROL, ten)] {
-        docs.set_cursors(
-            &mut e,
-            v,
-            who,
-            &[Sel {
-                anchor: at,
-                head: at,
-            }],
-        )
-        .expect("a cursor");
-    }
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let b = view_block(&docs, i);
-    let tags = docs.name_tags(b);
-    let tag = |n: &str| {
-        tags.iter()
-            .find(|t| t.0 == n)
-            .map(|t| t.1)
-            .unwrap_or_else(|| panic!("no name tag for {n}: {tags:?}"))
-    };
-    let lh = line_h(&w) as f32;
-    let (alice, bob, carol) = (tag("alice"), tag("bob"), tag("carol"));
-    assert!(
-        alice.y.0 >= lh,
-        "the first row's tag is not below it: {alice:?}"
-    );
-    assert!(
-        bob.x.0 >= alice.x.0 + alice.w.0,
-        "the neighbour's tag overlaps: {alice:?} {bob:?}"
-    );
-    assert!(
-        carol.y.0 + carol.h.0 <= 10.0 * lh,
-        "a later row's tag is not above it: {carol:?}"
-    );
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "tags.txt", &lines(40)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+        docs.name_writer(ALICE, "alice");
+        docs.name_writer(BOB, "bob");
+        docs.name_writer(CAROL, "carol");
+        let ten = line_start(&docs, doc, 10) + 2;
+        for (who, at) in [(ALICE, 2), (BOB, 3), (CAROL, ten)] {
+            docs.set_cursors(
+                &mut e,
+                v,
+                who,
+                &[Sel {
+                    anchor: at,
+                    head: at,
+                }],
+            )
+            .expect("a cursor");
+        }
+        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = view_block(&docs, i);
+        let tags = docs.name_tags(b);
+        let tag = |n: &str| {
+            tags.iter()
+                .find(|t| t.0 == n)
+                .map(|t| t.1)
+                .unwrap_or_else(|| panic!("no name tag for {n}: {tags:?}"))
+        };
+        let lh = line_h(&w) as f32;
+        let (alice, bob, carol) = (tag("alice"), tag("bob"), tag("carol"));
+        assert!(
+            alice.y.0 >= lh,
+            "the first row's tag is not below it: {alice:?}"
+        );
+        assert!(
+            bob.x.0 >= alice.x.0 + alice.w.0,
+            "the neighbour's tag overlaps: {alice:?} {bob:?}"
+        );
+        assert!(
+            carol.y.0 + carol.h.0 <= 10.0 * lh,
+            "a later row's tag is not above it: {carol:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_selection_highlight_is_inset_and_rounded() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let doc = docs.open_text(document(&sb, "hl.txt", &lines(10)));
-    let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
-    docs.set_user_writer(ME);
-    let s = line_start(&docs, doc, 2);
-    docs.set_cursors(
-        &mut e,
-        v,
-        ME,
-        &[Sel {
-            anchor: s,
-            head: s + 4,
-        }],
-    )
-    .expect("the selection");
-    let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let sel = w.theme.colour(mot::Token::SelQuiet).to_argb();
-    let radius = w.theme.metric(mot::Token::RChip).to_px_f32(&scale(1.0));
-    let lh = line_h(&w);
-    let quads: Vec<(Rect, f32)> = content_prims(&commits)
-        .into_iter()
-        .filter_map(|p| match p {
-            Prim::Quad {
-                rect, radius, fill, ..
-            } if fill == sel => Some((rect, radius)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        quads.len(),
-        1,
-        "the selection is not one highlight: {quads:?}"
-    );
-    let (r, rad) = quads[0];
-    assert_eq!(rad, radius, "the highlight is not rounded as a chip");
-    assert!(
-        r.y > 2 * lh && r.y + r.h < 3 * lh,
-        "the highlight is not inset in its row: {r:?}"
-    );
-    assert!(r.w > 0, "the highlight is empty");
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b, &sb, "hl.txt", &lines(10)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+        docs.set_user_writer(ME);
+        let s = line_start(&docs, doc, 2);
+        docs.set_cursors(
+            &mut e,
+            v,
+            ME,
+            &[Sel {
+                anchor: s,
+                head: s + 4,
+            }],
+        )
+        .expect("the selection");
+        let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let sel = w.theme.colour(mot::Token::SelQuiet).to_argb();
+        let radius = w.theme.metric(mot::Token::RChip).to_px_f32(&scale(1.0));
+        let lh = line_h(&w);
+        let quads: Vec<(Rect, f32)> = content_prims(&commits)
+            .into_iter()
+            .filter_map(|p| match p {
+                Prim::Quad {
+                    rect, radius, fill, ..
+                } if fill == sel => Some((rect, radius)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            quads.len(),
+            1,
+            "the selection is not one highlight: {quads:?}"
+        );
+        let (r, rad) = quads[0];
+        assert_eq!(rad, radius, "the highlight is not rounded as a chip");
+        assert!(
+            r.y > 2 * lh && r.y + r.h < 3 * lh,
+            "the highlight is not inset in its row: {r:?}"
+        );
+        assert!(r.w > 0, "the highlight is empty");
+    })
+    .unwrap();
 }

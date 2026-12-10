@@ -18,8 +18,8 @@ fn side(db: &Path, ext: &str) -> PathBuf {
 }
 
 /// What a file must say: the flag on btrfs (WANT), nothing elsewhere. The file system is read off a plain file there.
-fn must_say(want: bool, probe: &Path) -> Option<bool> {
-    eitri::nocow_of(probe).unwrap().map(|_| want)
+fn must_say(b: &saman::Blocking, want: bool, probe: &Path) -> Option<bool> {
+    eitri::nocow_of(b, probe).unwrap().map(|_| want)
 }
 
 /// A store of CLASS made new and written to (so that its WAL and shared-memory file are there while it is open): each
@@ -28,7 +28,7 @@ fn made_new(class: Class, exts: &[&str], want: bool) {
     saman::entry(|b| {
         let dir = dir();
         let probe = dir.path().join("probe");
-        eitri::create_new(&probe, 0o600).unwrap();
+        eitri::create_new(b, &probe, 0o600).unwrap();
         let path = path_in(dir.path());
         let (conn, opened) = open(b, &t(class), &path, &install(dir.path(), By::HubStart)).unwrap();
         let conn = conn.unwrap_or_else(|| panic!("{opened:?}"));
@@ -37,8 +37,8 @@ fn made_new(class: Class, exts: &[&str], want: bool) {
             let file = side(&path, ext);
             assert!(file.exists(), "{}", file.display());
             assert_eq!(
-                eitri::nocow_of(&file).unwrap(),
-                must_say(want, &probe),
+                eitri::nocow_of(b, &file).unwrap(),
+                must_say(b, want, &probe),
                 "{class:?}: {}",
                 file.display()
             );
@@ -68,7 +68,7 @@ fn a_migrated_derived_store_gets_its_side_files_with_the_flag_too() {
     saman::entry(|b| {
         let dir = dir();
         let probe = dir.path().join("probe");
-        eitri::create_new(&probe, 0o600).unwrap();
+        eitri::create_new(b, &probe, 0o600).unwrap();
         let path = path_in(dir.path());
         // number 1 of a chain that reaches 3: moved forward, not made again
         file_at(&path, 1);
@@ -88,8 +88,8 @@ fn a_migrated_derived_store_gets_its_side_files_with_the_flag_too() {
         for ext in ["-wal", "-shm"] {
             let file = side(&path, ext);
             assert_eq!(
-                eitri::nocow_of(&file).unwrap(),
-                must_say(true, &probe),
+                eitri::nocow_of(b, &file).unwrap(),
+                must_say(b, true, &probe),
                 "{}",
                 file.display()
             );
@@ -103,7 +103,7 @@ fn a_kept_derived_store_keeps_its_file_and_its_side_files_get_the_flag() {
     saman::entry(|b| {
         let dir = dir();
         let probe = dir.path().join("probe");
-        eitri::create_new(&probe, 0o600).unwrap();
+        eitri::create_new(b, &probe, 0o600).unwrap();
         let s = t(Class::Derived);
         let path = path_in(dir.path());
         // a file made by an older binary: current, plain, copy-on-write, no side files
@@ -113,15 +113,15 @@ fn a_kept_derived_store_keeps_its_file_and_its_side_files_get_the_flag() {
         conn.execute("insert into a(x) values (1)", []).unwrap();
         // the store that exists keeps its state until it is made again; its side files are new
         assert_eq!(
-            eitri::nocow_of(&path).unwrap(),
-            must_say(false, &probe),
+            eitri::nocow_of(b, &path).unwrap(),
+            must_say(b, false, &probe),
             "the kept file"
         );
         for ext in ["-wal", "-shm"] {
             let file = side(&path, ext);
             assert_eq!(
-                eitri::nocow_of(&file).unwrap(),
-                must_say(true, &probe),
+                eitri::nocow_of(b, &file).unwrap(),
+                must_say(b, true, &probe),
                 "{}",
                 file.display()
             );

@@ -2,9 +2,12 @@ use hrafn::Lang;
 use hrafn::chunk::{BUDGET, Chunk, Symbol, chunk_file, top_level_forms};
 use std::path::PathBuf;
 
-fn fixture(name: &str) -> (String, PathBuf) {
+fn fixture(b: &saman::Blocking, name: &str) -> (String, PathBuf) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/elisp");
-    (eitri::read_string(&dir.join(name), 4 << 20).unwrap(), dir)
+    (
+        eitri::read_string(b, &dir.join(name), 4 << 20).unwrap(),
+        dir,
+    )
 }
 
 fn chunks(b: &saman::Blocking, text: &str, budget: usize) -> (Vec<Chunk>, Vec<Symbol>) {
@@ -25,24 +28,28 @@ fn names(syms: &[Symbol]) -> Vec<&str> {
 
 #[test]
 fn spans_match_emacs_reader() {
-    for name in ["basic.el", "reader.el"] {
-        let (text, dir) = fixture(name);
-        let json =
-            eitri::read_string(&dir.join(name.replace(".el", ".forms.json")), 4 << 20).unwrap();
-        let oracle: Vec<(usize, usize)> = serde_json::from_str::<Vec<[usize; 2]>>(&json)
-            .unwrap()
-            .into_iter()
-            .map(|[a, b]| (a, b))
-            .collect();
-        assert_eq!(top_level_forms(&text), oracle, "{name}");
-    }
+    saman::entry(|b2| {
+        for name in ["basic.el", "reader.el"] {
+            let (text, dir) = fixture(b2, name);
+            let json =
+                eitri::read_string(b2, &dir.join(name.replace(".el", ".forms.json")), 4 << 20)
+                    .unwrap();
+            let oracle: Vec<(usize, usize)> = serde_json::from_str::<Vec<[usize; 2]>>(&json)
+                .unwrap()
+                .into_iter()
+                .map(|[a, b]| (a, b))
+                .collect();
+            assert_eq!(top_level_forms(&text), oracle, "{name}");
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn chunks_concatenate_to_file() {
     saman::entry(|b| {
         for name in ["basic.el", "reader.el"] {
-            let (text, _) = fixture(name);
+            let (text, _) = fixture(b, name);
             for budget in [1, 40, 200, BUDGET] {
                 let (cs, _) = chunks(b, &text, budget);
                 let mut at = 0usize;
@@ -233,7 +240,7 @@ fn elisp_title_never_carries_the_file_name() {
 #[test]
 fn header_not_in_body() {
     saman::entry(|b| {
-        let (text, _) = fixture("basic.el");
+        let (text, _) = fixture(b, "basic.el");
         let (cs, _) = chunks(b, &text, 300);
         for c in &cs {
             assert_eq!(c.fts.body, text[c.start as usize..c.end as usize]);
@@ -261,7 +268,7 @@ fn header_not_in_body() {
 #[test]
 fn generated_file_fts_only() {
     saman::entry(|b| {
-        let (text, _) = fixture("basic.el");
+        let (text, _) = fixture(b, "basic.el");
         let (cs, syms) = chunk_file(
             b,
             crate::set(),

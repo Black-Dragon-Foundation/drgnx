@@ -27,55 +27,65 @@ fn quiet(deny: Option<libc::c_long>) -> Opts {
 /// `uname` asks the kernel for `uname(2)`: the same program ends 0 without the filter and not 0 with it.
 #[test]
 fn a_denied_syscall_fails_in_the_child_and_only_there() {
-    let plain = spawn_std(&spec("uname"), &quiet(None))
-        .expect("spawn")
-        .wait()
-        .expect("wait");
-    assert!(plain.success(), "uname without a filter: {plain:?}");
-    let denied = spawn_std(&spec("uname"), &quiet(Some(libc::SYS_uname)))
-        .expect("spawn")
-        .wait()
-        .expect("wait");
-    assert!(!denied.success(), "uname under the filter: {denied:?}");
+    saman::entry(|b| {
+        let plain = spawn_std(b, &spec("uname"), &quiet(None))
+            .expect("spawn")
+            .wait()
+            .expect("wait");
+        assert!(plain.success(), "uname without a filter: {plain:?}");
+        let denied = spawn_std(b, &spec("uname"), &quiet(Some(libc::SYS_uname)))
+            .expect("spawn")
+            .wait()
+            .expect("wait");
+        assert!(!denied.success(), "uname under the filter: {denied:?}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_syscall_number_out_of_range_is_refused_before_the_fork() {
-    let err = spawn_std(&spec("uname"), &quiet(Some(-1))).expect_err("a refusal");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
+    saman::entry(|b| {
+        let err = spawn_std(b, &spec("uname"), &quiet(Some(-1))).expect_err("a refusal");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
+    })
+    .unwrap();
 }
 
 /// `Opts::inherit_group`: the child is in the parent's group, not a group of its own.
 #[test]
 fn an_inherited_group_is_the_parents_and_the_default_is_a_group_of_its_own() {
-    let group_of = |inherit: bool| {
-        let mut child = spawn_std(
-            &Spec {
-                args: vec!["5".into()],
-                ..spec("sleep")
-            },
-            &Opts {
-                inherit_group: inherit,
-                ..quiet(None)
-            },
-        )
-        .expect("spawn");
-        let pid = child.id() as libc::pid_t;
-        // SAFETY: getpgid(2) reads the group of a child that is still running.
-        let group = unsafe { libc::getpgid(pid) };
-        draugr_test_end(&mut child);
-        (pid, group)
-    };
-    // SAFETY: getpgrp(2) has no preconditions.
-    let mine = unsafe { libc::getpgrp() };
-    let (pid, group) = group_of(true);
-    assert_eq!(group, mine, "inherited: the parent's group");
-    assert_ne!(pid, group);
-    let (pid, group) = group_of(false);
-    assert_eq!(
-        group, pid,
-        "by default: a group of its own, led by the child"
-    );
+    saman::entry(|b| {
+        let group_of = |inherit: bool| {
+            let mut child = spawn_std(
+                b,
+                &Spec {
+                    args: vec!["5".into()],
+                    ..spec("sleep")
+                },
+                &Opts {
+                    inherit_group: inherit,
+                    ..quiet(None)
+                },
+            )
+            .expect("spawn");
+            let pid = child.id() as libc::pid_t;
+            // SAFETY: getpgid(2) reads the group of a child that is still running.
+            let group = unsafe { libc::getpgid(pid) };
+            draugr_test_end(&mut child);
+            (pid, group)
+        };
+        // SAFETY: getpgrp(2) has no preconditions.
+        let mine = unsafe { libc::getpgrp() };
+        let (pid, group) = group_of(true);
+        assert_eq!(group, mine, "inherited: the parent's group");
+        assert_ne!(pid, group);
+        let (pid, group) = group_of(false);
+        assert_eq!(
+            group, pid,
+            "by default: a group of its own, led by the child"
+        );
+    })
+    .unwrap();
 }
 
 fn draugr_test_end(child: &mut std::process::Child) {

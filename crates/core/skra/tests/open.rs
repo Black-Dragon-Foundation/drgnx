@@ -39,63 +39,70 @@ fn dir(sb: &raun::Sandbox, name: &str) -> std::path::PathBuf {
 
 #[test]
 fn open_replays_at_most_127_events() {
-    for n in [0u64, 1, 127, 128, 129, 255, 256, 1_000] {
-        let sb = raun::Sandbox::new();
-        let d = dir(&sb, &format!("open{n}"));
-        let seg = Segment::open(&d, "a.seg").expect("open");
-        let mut idx: HashMap<DocId, DocIndex> = HashMap::new();
-        let mut model = Buffer::from_bytes(b"");
-        let mut at = Version::default();
-        for seq in 0..n {
-            let mut e = insert(seq, "ab");
-            if let skra::Op::Insert { pos, .. } = &mut e.op {
-                *pos = model.len_chars();
+    saman::entry(|b| {
+        for n in [0u64, 1, 127, 128, 129, 255, 256, 1_000] {
+            let sb = raun::Sandbox::new();
+            let d = dir(&sb, &format!("open{n}"));
+            let seg = Segment::open(b, &d, "a.seg").expect("open");
+            let mut idx: HashMap<DocId, DocIndex> = HashMap::new();
+            let mut model = Buffer::from_bytes(b"");
+            let mut at = Version::default();
+            for seq in 0..n {
+                let mut e = insert(seq, "ab");
+                if let skra::Op::Insert { pos, .. } = &mut e.op {
+                    *pos = model.len_chars();
+                }
+                seg.append(&Record::Event(e.clone())).expect("append");
+                model
+                    .apply(
+                        Edit {
+                            at: model.len_chars(),
+                            del: 0,
+                            ins: "ab".into(),
+                        },
+                        Stamp {
+                            writer: WriterKey(e.id.writer.0),
+                            seq,
+                        },
+                    )
+                    .expect("the model edit");
+                at = Version(vec![e.id]);
+                let di = idx.entry(DOC).or_default();
+                if di.note_event() {
+                    let (from, cp) =
+                        write_checkpoint(&seg, DOC, "a.txt".as_ref(), false, &model, &at)
+                            .expect("a checkpoint");
+                    di.push(from, cp);
+                }
             }
-            seg.append(&Record::Event(e.clone())).expect("append");
-            model
-                .apply(
-                    Edit {
-                        at: model.len_chars(),
-                        del: 0,
-                        ins: "ab".into(),
-                    },
-                    Stamp {
-                        writer: WriterKey(e.id.writer.0),
-                        seq,
-                    },
-                )
-                .expect("the model edit");
-            at = Version(vec![e.id]);
-            let di = idx.entry(DOC).or_default();
-            if di.note_event() {
-                let (from, cp) = write_checkpoint(&seg, DOC, "a.txt".as_ref(), false, &model, &at)
-                    .expect("a checkpoint");
-                di.push(from, cp);
+            seg.sync().expect("sync");
+            let o = open_document(b, &seg, &idx, DOC).expect("open the document");
+            assert!(o.replayed <= 127, "n = {n}: replayed {}", o.replayed);
+            assert_eq!(o.replayed as u64, n % 128, "n = {n}");
+            assert_eq!(
+                o.buffer.slice(0..o.buffer.len_chars()),
+                "ab".repeat(n as usize),
+                "n = {n}"
+            );
+            if n > 0 {
+                assert_eq!(o.version, at, "n = {n}");
             }
         }
-        seg.sync().expect("sync");
-        let o = open_document(&seg, &idx, DOC).expect("open the document");
-        assert!(o.replayed <= 127, "n = {n}: replayed {}", o.replayed);
-        assert_eq!(o.replayed as u64, n % 128, "n = {n}");
-        assert_eq!(
-            o.buffer.slice(0..o.buffer.len_chars()),
-            "ab".repeat(n as usize),
-            "n = {n}"
-        );
-        if n > 0 {
-            assert_eq!(o.version, at, "n = {n}");
-        }
-    }
+    })
+    .unwrap();
 }
 
-fn saved_file(sb: &raun::Sandbox) -> (std::path::PathBuf, Segment, HashMap<DocId, DocIndex>) {
+fn saved_file(
+    b: &saman::Blocking,
+    sb: &raun::Sandbox,
+) -> (std::path::PathBuf, Segment, HashMap<DocId, DocIndex>) {
     let d = dir(sb, "huge");
     let file = d.join("doc.txt");
-    let mut f = eitri::create_exclusive(&file, 0o600).expect("the saved file");
+    let mut f = eitri::create_exclusive(b, &file, 0o600).expect("the saved file");
     f.write_all("line of the saved file\n".repeat(50_000).as_bytes())
         .expect("write");
     drop(f);
-    let seg = Segment::open(&d, "a.seg").expect("open");
+    let seg = Segment::open(b, &d, "a.seg").expect("open");
     let (mtime_ns, len) = file_stamp(&file).expect("stamp");
     let mut idx: HashMap<DocId, DocIndex> = HashMap::new();
     idx.entry(DOC).or_default().push(
@@ -111,38 +118,44 @@ fn saved_file(sb: &raun::Sandbox) -> (std::path::PathBuf, Segment, HashMap<DocId
 
 #[test]
 fn a_huge_file_reopens_from_the_file_and_replays_edits_since_save() {
-    let sb = raun::Sandbox::new();
-    let (file, seg, idx) = saved_file(&sb);
-    for seq in 0..5 {
-        seg.append(&Record::Event(insert(seq, "HEAD")))
-            .expect("append");
-    }
-    seg.sync().expect("sync");
-    let o = open_document(&seg, &idx, DOC).expect("open");
-    assert_eq!(o.replayed, 5);
-    let plain = Buffer::open_mapped(&file).expect("plain open");
-    assert_eq!(
-        o.buffer.len_chars(),
-        plain.len_chars() + 20,
-        "the edits are on the file"
-    );
-    assert_eq!(o.buffer.slice(0..8), "HEADHEAD");
-    assert_eq!(
-        o.buffer.slice(20..30),
-        plain.slice(0..10),
-        "the saved text follows the edits"
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (file, seg, idx) = saved_file(b, &sb);
+        for seq in 0..5 {
+            seg.append(&Record::Event(insert(seq, "HEAD")))
+                .expect("append");
+        }
+        seg.sync().expect("sync");
+        let o = open_document(b, &seg, &idx, DOC).expect("open");
+        assert_eq!(o.replayed, 5);
+        let plain = Buffer::open_mapped(b, &file).expect("plain open");
+        assert_eq!(
+            o.buffer.len_chars(),
+            plain.len_chars() + 20,
+            "the edits are on the file"
+        );
+        assert_eq!(o.buffer.slice(0..8), "HEADHEAD");
+        assert_eq!(
+            o.buffer.slice(20..30),
+            plain.slice(0..10),
+            "the saved text follows the edits"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_changed_file_under_a_file_checkpoint_is_conflict() {
-    let sb = raun::Sandbox::new();
-    let (file, seg, idx) = saved_file(&sb);
-    let mut f = eitri::open_append(&file, None).expect("the file changes after the save");
-    f.write_all(b"more").expect("write");
-    drop(f);
-    let e = open_document(&seg, &idx, DOC)
-        .err()
-        .expect("the open says the file changed");
-    assert_eq!(e.kind(), villa::Kind::Conflict);
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (file, seg, idx) = saved_file(b, &sb);
+        let mut f = eitri::open_append(b, &file, None).expect("the file changes after the save");
+        f.write_all(b"more").expect("write");
+        drop(f);
+        let e = open_document(b, &seg, &idx, DOC)
+            .err()
+            .expect("the open says the file changed");
+        assert_eq!(e.kind(), villa::Kind::Conflict);
+    })
+    .unwrap();
 }

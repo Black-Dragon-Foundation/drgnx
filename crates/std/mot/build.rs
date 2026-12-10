@@ -85,7 +85,7 @@ fn generate(b: &saman::Blocking) -> villa::Result<()> {
     );
     let dir = std::env::var("OUT_DIR")
         .map_err(|e| villa::Error::internal("The build has no OUT_DIR.").with_source(e))?;
-    eitri::replace_file(&Path::new(&dir).join("tokens.rs"), out.as_bytes()).map_err(|e| {
+    eitri::replace_file(b, &Path::new(&dir).join("tokens.rs"), out.as_bytes()).map_err(|e| {
         villa::Error::io("The token table could not be written.").with_detail(format!("{e:?}"))
     })?;
     Ok(())

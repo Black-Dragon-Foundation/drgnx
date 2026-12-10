@@ -54,6 +54,7 @@ fn wait_started(gate: &Path, n: usize, build: &mut std::process::Child) {
 // [D] a real build of a zero-dependency fixture: the pool's size when it wants a job is the parallelism it gets
 #[test]
 fn cargo_follows_a_jobserver_that_grows_mid_build() {
+    saman::entry(|b| {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path().join("ws");
     let gate = t.path().join("gate");
@@ -61,7 +62,7 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
         std::fs::create_dir_all(d).unwrap();
     }
     let members: Vec<String> = (0..CRATES).map(|i| format!("\"c{i}\"")).collect();
-    eitri::replace_file(
+    eitri::replace_file(b,
         std::path::Path::new(&ws.join("Cargo.toml")),
         format!(
             "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
@@ -73,12 +74,12 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     for i in 0..CRATES {
         let c = ws.join(format!("c{i}"));
         std::fs::create_dir_all(c.join("src")).unwrap();
-        eitri::replace_file(std::path::Path::new(&c.join("Cargo.toml")), format!(
+        eitri::replace_file(b, std::path::Path::new(&c.join("Cargo.toml")), format!(
                 "[package]\nname = \"c{i}\"\nversion = \"0.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n"
             ).as_bytes())
         .unwrap();
-        eitri::replace_file(std::path::Path::new(&c.join("src/lib.rs")), "".as_bytes()).unwrap();
-        eitri::replace_file(
+        eitri::replace_file(b, std::path::Path::new(&c.join("src/lib.rs")), "".as_bytes()).unwrap();
+        eitri::replace_file(b,
             std::path::Path::new(&c.join("build.rs")),
             AsRef::<[u8]>::as_ref(&BUILD_RS),
         )
@@ -86,8 +87,8 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     }
 
     // an empty pool: the build has its own one job and no token to take
-    let mut pool = Pool::open(&t.path().join("pool"), false).unwrap();
-    assert_eq!(pool.set_target(0).unwrap(), 0);
+    let mut pool = Pool::open(b, &t.path().join("pool"), false).unwrap();
+    assert_eq!(pool.set_target(b, 0).unwrap(), 0);
     let flags = FLAGS.replace(INSIDE, &pool.path().display().to_string());
     let mut spec = support::spec(
         "cargo",
@@ -102,17 +103,18 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     );
     spec.cwd = Some(ws);
     spec.env.retain(|(k, _)| k != "CARGO_BUILD_JOBS");
-    let mut build = support::start(&spec, false, draugr::Redirect::Null, draugr::Redirect::Null);
+    let mut build = support::start(b, &spec, false, draugr::Redirect::Null, draugr::Redirect::Null);
 
     wait_started(&gate, 1, &mut build);
     assert_eq!(started(&gate), 1, "no token: one build script at a time");
     // the budget grew: tokens appear in the fifo while the build waits for one
     assert_eq!(
-        pool.set_target(CRATES as u32 - 1).unwrap(),
+        pool.set_target(b, CRATES as u32 - 1).unwrap(),
         CRATES as u32 - 1
     );
     wait_started(&gate, CRATES, &mut build);
-    eitri::replace_file(std::path::Path::new(&gate.join("release")), b"").unwrap();
+    eitri::replace_file(b, std::path::Path::new(&gate.join("release")), b"").unwrap();
     let status = build.wait().unwrap();
     assert!(status.success(), "{status}");
+}).unwrap();
 }

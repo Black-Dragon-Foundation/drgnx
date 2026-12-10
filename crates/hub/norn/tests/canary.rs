@@ -45,7 +45,7 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Fx {
+    fn new(b: &saman::Blocking) -> Fx {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let home = root.join("home");
@@ -57,24 +57,25 @@ impl Fx {
             notes,
             other,
         };
-        fx.write("org/notes.org", &format!("* {}\n", fx.notes));
-        fx.write("org/other.md", &format!("# {}\n", fx.other));
-        fx.write("org/board.org", "* TODO a board task\n");
+        fx.write(b, "org/notes.org", &format!("* {}\n", fx.notes));
+        fx.write(b, "org/other.md", &format!("# {}\n", fx.other));
+        fx.write(b, "org/board.org", "* TODO a board task\n");
         fx.write(
+            b,
             "proj/plans/old.md",
             "# An old plan\n### Task 1: An old task\n",
         );
-        fx.write("proj/plans/p.md", "# P\n### Task 1: one\n");
-        fx.write("proj/notes.md", "P\n- [ ] one\n");
+        fx.write(b, "proj/plans/p.md", "# P\n### Task 1: one\n");
+        fx.write(b, "proj/notes.md", "P\n- [ ] one\n");
         symlink(fx.home.join("org/notes.org"), fx.home.join("proj/n.org")).unwrap();
         fs::create_dir_all(fx.root.join("config")).unwrap();
         fx
     }
 
-    fn write(&self, rel: &str, text: &str) {
+    fn write(&self, b: &saman::Blocking, rel: &str, text: &str) {
         let path = self.home.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        crate::put_file(path, text);
+        crate::put_file(b, path, text);
     }
 
     fn at(&self, rel: &str) -> String {
@@ -90,8 +91,8 @@ impl Fx {
     }
 
     /// An empty `work.db`, made whole.
-    fn fresh(&self) {
-        norn::schema::make_file(&self.db()).unwrap();
+    fn fresh(&self, b: &saman::Blocking) {
+        norn::schema::make_file(b, &self.db()).unwrap();
     }
 
     /// Every file under `HOME/org` with its bytes and time: the hub writes none of them.
@@ -202,7 +203,7 @@ fn line(id: &str, kind: &str, title: &str, data: Value, source: Option<&str>) ->
 }
 
 async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
-    fx.fresh();
+    fx.fresh(b);
     let db = CoordDb::spawn(b, fx.db());
     db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
         .await
@@ -325,7 +326,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
             None,
         ),
     ];
-    crate::put_file(tampered.join("entities.jsonl"), lines.join("\n") + "\n");
+    crate::put_file(b, tampered.join("entities.jsonl"), lines.join("\n") + "\n");
     let writer = db.graph_writer().unwrap().clone();
     let import_deny = Arc::clone(&deny);
     let allow: Allow =
@@ -336,7 +337,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     // leave; its own canary is in the store by design, so only the export is searched for it.
     let kept_out = canary();
     let private = fx.at("docs/private.txt");
-    fx.write("docs/private.txt", "a private file\n");
+    fx.write(b, "docs/private.txt", "a private file\n");
     let title = kept_out.clone();
     writer
         .write(TxMeta::new("user", Class::User, "test"), move |tx| {
@@ -367,6 +368,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
         .unwrap();
     let config = fx.root.join("config/personal-notes-deny.json");
     crate::put_file(
+        b,
         &config,
         json!({"version": 1, "entries": [{"kind": "folder", "path": "~/docs"}]}).to_string(),
     );
@@ -410,7 +412,7 @@ fn count(db: &Path, sql: &str, args: [String; 2]) -> i64 {
 #[test]
 fn rust_doors_never_store_the_canary() {
     saman::entry(|b| saman::block_on_current(async {
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let ran = run_doors(b, &fx).await;
         let db = fx.db();
 
@@ -445,7 +447,7 @@ fn rust_doors_never_store_the_canary() {
             2,
             "the imported note and the recorded note are kept"
         );
-        let exported = crate::read_file(ran.export_dir.join("entities.jsonl"));
+        let exported = crate::read_file(b, ran.export_dir.join("entities.jsonl"));
         assert!(exported.contains("note:recorded") && exported.contains("note:plain"));
         assert!(!exported.contains("note:kept-out"));
 
@@ -499,7 +501,7 @@ fn rust_doors_never_store_the_canary() {
 #[test]
 fn the_hub_never_writes_org() {
     saman::entry(|b| saman::block_on_current(async {
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let before = fx.org_snapshot();
         let ran = run_doors(b, &fx).await;
         let todo = format!("todo:{}#1", fx.at("org/board.org"));

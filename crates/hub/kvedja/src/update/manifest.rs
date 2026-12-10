@@ -38,8 +38,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The sha256 of the file at PATH, read in chunks.
-fn hash_of(path: &Path) -> villa::Result<String> {
-    let mut file = eitri::open_read(path)?;
+fn hash_of(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
+    let mut file = eitri::open_read(b, path)?;
     let mut sum = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
@@ -73,7 +73,7 @@ fn files_under(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> villa::Result<
 impl Manifest {
     /// The manifest of the build in DIR (`bin/`, `bundle/`), from this binary's own numbers: it describes the build it
     /// is part of, so it is the binary of DIR that runs this. BUILD_ID is the binary's (`ratatoskr::version::BUILD_ID`).
-    pub fn compute(dir: &Path, build_id: &str) -> villa::Result<Manifest> {
+    pub fn compute(b: &saman::Blocking, dir: &Path, build_id: &str) -> villa::Result<Manifest> {
         let mut files = Vec::new();
         for part in HASHED {
             files_under(dir, Path::new(part), &mut files)?;
@@ -81,7 +81,7 @@ impl Manifest {
         files.sort();
         let mut sha256 = BTreeMap::new();
         for f in files {
-            let sum = hash_of(&dir.join(&f))?;
+            let sum = hash_of(b, &dir.join(&f))?;
             sha256.insert(f, sum);
         }
         let schemas = urdr::schema::all()
@@ -117,10 +117,10 @@ impl Manifest {
 
     /// Every file the manifest lists is in DIR with its sha256; one byte changed, or one file missing, is an error that
     /// names the file.
-    pub fn verify(&self, dir: &Path) -> villa::Result<()> {
+    pub fn verify(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
         for (rel, want) in &self.sha256 {
             let path = dir.join(rel);
-            let got = hash_of(&path).map_err(|e| {
+            let got = hash_of(b, &path).map_err(|e| {
                 villa::Error::invalid(format!("{} cannot be read: {e}", rel.display()))
             })?;
             if &got != want {

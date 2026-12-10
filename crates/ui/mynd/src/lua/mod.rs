@@ -204,8 +204,14 @@ impl Lua {
     /// Run the module at PATH: its documents and presentations are registered. A module loaded again is a reload: every
     /// instance is rebuilt, its states kept by name. A load error keeps the old definitions, and is kept beside the
     /// source ([`Lua::errors`]).
-    pub fn load(&mut self, e: &mut Engine, docs: &mut Documents, path: &Path) -> villa::Result<()> {
-        match eitri::read_string(path, MODULE_MAX) {
+    pub fn load(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        docs: &mut Documents,
+        path: &Path,
+    ) -> villa::Result<()> {
+        match eitri::read_string(b, path, MODULE_MAX) {
             Ok(src) => self.load_source(e, docs, path, &src),
             Err(err) => {
                 let msg = err.to_string();

@@ -40,15 +40,18 @@ mod capture {
             let repo = t.join("repo");
             fs::create_dir(&repo).unwrap();
             user_git(b, &repo, &["init", "-q"]);
-            eitri::replace_file(std::path::Path::new(&repo.join("a")), "a\n".as_bytes()).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&repo.join("a")), "a\n".as_bytes())
+                .unwrap();
             user_git(b, &repo, &["add", "-A"]);
             user_git(b, &repo, &["commit", "-qm", "one"]);
             eitri::replace_file(
+                b,
                 std::path::Path::new(&repo.join("key.secret")),
                 "hush\n".as_bytes(),
             )
             .unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&repo.join("kept")),
                 "kept\n".as_bytes(),
             )
@@ -57,11 +60,13 @@ mod capture {
             let home = t.join("home");
             fs::create_dir(&home).unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&home.join("global-ignore")),
                 "*.secret\n".as_bytes(),
             )
             .unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&home.join(".gitconfig")),
                 "[core]\n\texcludesFile = ~/global-ignore\n".as_bytes(),
             )

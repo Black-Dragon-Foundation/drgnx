@@ -24,8 +24,8 @@ fn frame_done() -> Record {
 }
 
 /// An app with one window that has drawn its first frame and seen it shown.
-fn shown() -> App {
-    let mut app = App::new().unwrap();
+fn shown(b: &saman::Blocking) -> App {
+    let mut app = App::new(b).unwrap();
     app.add_window(W, (1024, 768), 120);
     assert_eq!(app.step(configure(1, 0)).unwrap(), Changed::Redraw);
     assert!(app.commit().is_some());
@@ -35,47 +35,56 @@ fn shown() -> App {
 
 #[test]
 fn a_frame_done_without_a_change_commits_nothing() {
-    let mut app = shown();
-    for _ in 0..50 {
-        assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
-        assert!(app.commit().is_none());
-    }
-    assert_eq!(app.commits, 1);
+    saman::entry(|b| {
+        let mut app = shown(b);
+        for _ in 0..50 {
+            assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+            assert!(app.commit().is_none());
+        }
+        assert_eq!(app.commits, 1);
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_frame_waits_for_the_last_one_to_be_shown() {
-    let mut app = App::new().unwrap();
-    app.add_window(W, (1024, 768), 120);
-    app.step(configure(1, 0)).unwrap();
-    let f = app.commit().unwrap();
-    assert_eq!(f.window, W);
-    assert_eq!(f.layers.len(), 1);
-    // a new size before the compositor showed the first frame: drawn after it
-    app.step(Record::new(
-        ShellEvent::Configure(ConfigureEv {
-            w: 800,
-            h: 600,
-            states: 0,
-            serial: 2,
-        }),
-        W,
-        0,
-    ))
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1, 0)).unwrap();
+        let f = app.commit().unwrap();
+        assert_eq!(f.window, W);
+        assert_eq!(f.layers.len(), 1);
+        // a new size before the compositor showed the first frame: drawn after it
+        app.step(Record::new(
+            ShellEvent::Configure(ConfigureEv {
+                w: 800,
+                h: 600,
+                states: 0,
+                serial: 2,
+            }),
+            W,
+            0,
+        ))
+        .unwrap();
+        assert!(app.commit().is_none());
+        app.step(frame_done()).unwrap();
+        assert!(app.commit().is_some());
+        assert_eq!(app.commits, 2);
+    })
     .unwrap();
-    assert!(app.commit().is_none());
-    app.step(frame_done()).unwrap();
-    assert!(app.commit().is_some());
-    assert_eq!(app.commits, 2);
 }
 
 #[test]
 fn a_suspended_window_commits_nothing() {
-    let mut app = shown();
-    app.step(configure(2, NHSHELL_STATE_SUSPENDED)).unwrap();
-    assert!(app.commit().is_none());
-    app.step(configure(3, 0)).unwrap();
-    assert!(app.commit().is_some());
+    saman::entry(|b| {
+        let mut app = shown(b);
+        app.step(configure(2, NHSHELL_STATE_SUSPENDED)).unwrap();
+        assert!(app.commit().is_none());
+        app.step(configure(3, 0)).unwrap();
+        assert!(app.commit().is_some());
+    })
+    .unwrap();
 }
 
 mod window {
@@ -200,8 +209,8 @@ mod window {
     }
 
     /// The `point` of every trace event in the log under `state`.
-    fn trace_points(state: &Path) -> Vec<String> {
-        let text = eitri::read_string(&state.join("log/drgnx.log"), 1 << 24).unwrap();
+    fn trace_points(b: &saman::Blocking, state: &Path) -> Vec<String> {
+        let text = eitri::read_string(b, &state.join("log/drgnx.log"), 1 << 24).unwrap();
         text.lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .filter_map(|v| v["fields"]["point"].as_str().map(str::to_string))
@@ -227,46 +236,52 @@ mod window {
 
     #[test]
     fn the_first_frame_is_presented_with_no_hub_and_no_file() {
-        let rec = Recorder::start("mutter");
-        let home = tempfile::tempdir().unwrap();
-        let ed = editor(&rec, home.path(), &[], &[]);
-        rec.wait_buffer_commits(1);
-        rec.control(r#"{"cmd":"present","advance_ns":16666667}"#);
-        close(&rec, ed);
-        let points = trace_points(&home.path().join(".local/state/drgnx"));
-        let at = |p: &str| points.iter().position(|x| x == p);
-        let (start, commit, shown) = (
-            at("process-start").expect("process-start"),
-            at("first-commit").expect("first-commit"),
-            at("first-presented").expect("first-presented"),
-        );
-        assert!(start < commit && commit < shown, "{points:?}");
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let ed = editor(&rec, home.path(), &[], &[]);
+            rec.wait_buffer_commits(1);
+            rec.control(r#"{"cmd":"present","advance_ns":16666667}"#);
+            close(&rec, ed);
+            let points = trace_points(b, &home.path().join(".local/state/drgnx"));
+            let at = |p: &str| points.iter().position(|x| x == p);
+            let (start, commit, shown) = (
+                at("process-start").expect("process-start"),
+                at("first-commit").expect("first-commit"),
+                at("first-presented").expect("first-presented"),
+            );
+            assert!(start < commit && commit < shown, "{points:?}");
+        })
+        .unwrap();
     }
 
     #[test]
     fn idle_window_wakes_zero_times() {
-        let rec = Recorder::start("mutter");
-        let home = tempfile::tempdir().unwrap();
-        // the hub is there and the link is ready: a link that dials again waits on its backoff, a timed wakeup, and
-        // only a ready one waits on nothing (hub-client.md, "Idle"). The stub is at the socket the editor looks for.
-        let socket = runstav::paths::socket_path(&stig::Env::new(
-            &[(stig::HOME_VAR, home.path().to_str().unwrap())],
-            0,
-        ));
-        let pool = saman::Executor::new(1).unwrap();
-        let stub = pool.block_on(erindi::stub::Stub::start_at(&socket, false));
-        let ed = editor(&rec, home.path(), &[], &[]);
-        rec.wait_buffer_commits(1);
-        rec.control(r#"{"cmd":"present","advance_ns":16666667}"#);
-        let pid = u32::try_from(ed.pid()).unwrap();
-        // the first frame's callback and its log line settle first
-        vag::wakeups(pid, Duration::from_secs(1)).unwrap();
-        assert_eq!(stub.connections(), 1, "the link is ready before the count");
-        let w = vag::wakeups(pid, Duration::from_secs(10)).unwrap();
-        assert_eq!(w.total, 0, "{:?}", w.per_thread);
-        close(&rec, ed);
-        drop(stub);
-        drop(pool);
+        saman::entry(|_b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            // the hub is there and the link is ready: a link that dials again waits on its backoff, a timed wakeup, and
+            // only a ready one waits on nothing (hub-client.md, "Idle"). The stub is at the socket the editor looks for.
+            let socket = runstav::paths::socket_path(&stig::Env::new(
+                &[(stig::HOME_VAR, home.path().to_str().unwrap())],
+                0,
+            ));
+            let pool = saman::Executor::new(1).unwrap();
+            let stub = pool.block_on(erindi::stub::Stub::start_at(&socket, false));
+            let ed = editor(&rec, home.path(), &[], &[]);
+            rec.wait_buffer_commits(1);
+            rec.control(r#"{"cmd":"present","advance_ns":16666667}"#);
+            let pid = u32::try_from(ed.pid()).unwrap();
+            // the first frame's callback and its log line settle first
+            vag::wakeups(pid, Duration::from_secs(1)).unwrap();
+            assert_eq!(stub.connections(), 1, "the link is ready before the count");
+            let w = vag::wakeups(pid, Duration::from_secs(10)).unwrap();
+            assert_eq!(w.total, 0, "{:?}", w.per_thread);
+            close(&rec, ed);
+            drop(stub);
+            drop(pool);
+        })
+        .unwrap();
     }
 
     #[test]

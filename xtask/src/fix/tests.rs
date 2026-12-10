@@ -355,6 +355,21 @@ fn the_token_goes_up_to_the_thread_root() {
 }
 
 #[test]
+fn test_code_takes_the_token_into_its_async_blocks_and_production_code_does_not() {
+    let (text, report) = run_blocking("blocking/test_async");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/test_async")),
+        "{text}"
+    );
+    // `serve` (production async code) is left for a hand fix
+    assert!(
+        report.left.iter().any(|(_, _, line, _)| *line == 25),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn an_async_caller_gets_the_async_form() {
     let (text, report) = run_blocking("blocking/async_form");
     assert_eq!(
@@ -430,6 +445,19 @@ fn a_call_in_a_closure_of_a_callee_that_gives_no_token_takes_the_outer_token() {
         squash(&expected("blocking/watchdog")),
         "{text}"
     );
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+/// The reverse of `blocking`: a helper gave its token up, so each call that still passes it drops the argument, and a
+/// function whose token no step uses any more drops the parameter, up the call graph to a fixed point. A token that a
+/// step still uses (`keeps`), and one kept on purpose (`_b`), stay.
+#[test]
+fn a_token_that_no_blocking_step_uses_is_taken_away_up_the_call_graph() {
+    let dir = copy_case("unblock/unwind");
+    let report = run(&[&super::rules::unblock()], dir.path(), &[]).unwrap();
+    let lib = lib_of(dir.path());
+    assert_eq!(squash(&lib), squash(&expected("unblock/unwind")), "{lib}");
     assert!(report.left.is_empty(), "{report:?}");
     assert!(report.errors.is_empty(), "{report:?}");
 }

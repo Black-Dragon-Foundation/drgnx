@@ -391,21 +391,24 @@ fn two_windows_pace_independently() {
 
 #[test]
 fn the_scene_tree_and_the_publish_path_are_gone() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for gone in [
-        "ui/glitnir/src/scene.rs",
-        "ui/glitnir/src/history.rs",
-        "ui/glitnir/src/status.rs",
-        "ui/skel/src/wayland/publish.rs",
-        "ui/skel/src/wayland/presenter.rs",
-    ] {
-        assert!(!root.join(gone).exists(), "{gone} is still in the tree");
-    }
-    let manifest = eitri::read_string(&root.join("ui/glitnir/Cargo.toml"), 1 << 20).unwrap();
-    assert!(
-        !manifest.lines().any(|l| l.trim_start().starts_with("sja")),
-        "glitnir depends on sja"
-    );
+    saman::entry(|b| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for gone in [
+            "ui/glitnir/src/scene.rs",
+            "ui/glitnir/src/history.rs",
+            "ui/glitnir/src/status.rs",
+            "ui/skel/src/wayland/publish.rs",
+            "ui/skel/src/wayland/presenter.rs",
+        ] {
+            assert!(!root.join(gone).exists(), "{gone} is still in the tree");
+        }
+        let manifest = eitri::read_string(b, &root.join("ui/glitnir/Cargo.toml"), 1 << 20).unwrap();
+        assert!(
+            !manifest.lines().any(|l| l.trim_start().starts_with("sja")),
+            "glitnir depends on sja"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

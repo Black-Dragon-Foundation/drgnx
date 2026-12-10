@@ -23,6 +23,7 @@ pub trait Surface: Send {
     /// past the end of the text.
     fn edit(
         &mut self,
+        b: &saman::Blocking,
         doc: u64,
         by: WriterId,
         at: usize,

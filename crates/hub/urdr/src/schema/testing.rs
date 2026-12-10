@@ -25,16 +25,16 @@ fn install_in(dir: &Path) -> Install {
 
 /// The dump at the target in `schema/<file>/<N>.sql` is what `create` makes (and is written when
 /// `UPDATE_SCHEMA_DUMPS` is set).
-pub fn dump_matches(s: &Schema, manifest: &str) {
+pub fn dump_matches(b: &saman::Blocking, s: &Schema, manifest: &str) {
     let want = check::dump_of(s).expect("the dump of the schema");
     let file = dump_dir(manifest, s).join(format!("{}.sql", s.target()));
     if std::env::var_os("UPDATE_SCHEMA_DUMPS").is_some() {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).expect("the dump folder");
         }
-        eitri::replace_file(&file, want.as_bytes()).expect("the dump is written");
+        eitri::replace_file(b, &file, want.as_bytes()).expect("the dump is written");
     }
-    let have = eitri::read_string(&file, 4 << 20)
+    let have = eitri::read_string(b, &file, 4 << 20)
         .unwrap_or_else(|e| panic!("{}: no committed dump: {e}", file.display()));
     assert_eq!(
         have,
@@ -76,7 +76,7 @@ pub fn migrated_equals_fresh(b: &saman::Blocking, s: &Schema, manifest: &str, sc
         let tmp = scratch.join(n.to_string());
         std::fs::create_dir_all(&tmp).expect("a folder");
         let path = tmp.join(s.slug());
-        let sql = eitri::read_string(&dir.join(format!("{n}.sql")), 4 << 20).expect("the dump");
+        let sql = eitri::read_string(b, &dir.join(format!("{n}.sql")), 4 << 20).expect("the dump");
         {
             let c = Connection::open(&path).expect("a file");
             if s.number == super::NumberIn::Meta {

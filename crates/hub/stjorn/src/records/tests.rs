@@ -966,7 +966,8 @@ fn a_file_changed_inside_one_tick_is_read_again() {
         eitri::fs::write_async(&p, "# Tick\n\n### Task 1: b\n\n- [ ] x\n")
             .await
             .unwrap();
-        eitri::open_existing(&p)
+        eitri::open_existing_async(&p)
+            .await
             .map_err(std::io::Error::from)
             .unwrap()
             .set_modified(before)
@@ -2354,7 +2355,11 @@ fn forget_root_writes_the_project_local_file_and_leaves_the_repository() {
         let text = eitri::fs::read_to_string_async(&files[0]).await.unwrap();
         assert!(text.contains("# root = "), "{text}");
         assert!(text.contains("adopt = false"), "{text}");
-        assert_eq!(f.settings.forgotten_roots().len(), 1);
+        let settings = f.settings.clone();
+        let forgotten = crate::clock::blocking(move |b| settings.forgotten_roots(b))
+            .await
+            .unwrap();
+        assert_eq!(forgotten.len(), 1);
     })
 }
 

@@ -21,10 +21,10 @@ fn git(dir: &Path, day: u32, args: &[&str]) {
     assert!(st.success(), "git {args:?}");
 }
 
-fn put(dir: &Path, path: &str, text: &str) {
+fn put(b: &saman::Blocking, dir: &Path, path: &str, text: &str) {
     let f = dir.join(path);
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-    eitri::replace_file(&f, text.as_bytes()).unwrap();
+    eitri::replace_file(b, &f, text.as_bytes()).unwrap();
 }
 
 fn defun(name: &str, body: &str) -> String {
@@ -32,9 +32,9 @@ fn defun(name: &str, body: &str) -> String {
 }
 
 /// Commits FILES under SUBJECT on DAY.
-fn commit(dir: &Path, day: u32, subject: &str, files: &[(&str, String)]) {
+fn commit(b: &saman::Blocking, dir: &Path, day: u32, subject: &str, files: &[(&str, String)]) {
     for (p, t) in files {
-        put(dir, p, t);
+        put(b, dir, p, t);
     }
     git(dir, day, &["add", "-A"]);
     git(dir, day, &["commit", "-q", "-m", subject]);
@@ -42,13 +42,14 @@ fn commit(dir: &Path, day: u32, subject: &str, files: &[(&str, String)]) {
 
 /// The fixture's history; the subject of each commit says what the generator must do with it. Under the temp dir's real
 /// path: a root with a link in its path is refused (macOS's /var is one).
-fn fixture() -> tempfile::TempDir {
+fn fixture(b2: &saman::Blocking) -> tempfile::TempDir {
     let t = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let d = t.path();
     git(d, 1, &["init", "-q"]);
     let timer =
         |a: &str, b: &str| format!("{}{}", defun("timer-fire", a), defun("timer-cancel", b));
     commit(
+        b2,
         d,
         1,
         "Add the timer and window files",
@@ -63,30 +64,35 @@ fn fixture() -> tempfile::TempDir {
         ],
     );
     commit(
+        b2,
         d,
         2,
         "Run the timer when its time is due",
         &[("core/timer.el", timer("(run-due arg)", "(ignore arg)"))],
     );
     commit(
+        b2,
         d,
         3,
         "Fix timer-fire crash on an empty queue",
         &[("core/timer.el", timer("(run-due arg t)", "(ignore arg)"))],
     );
     commit(
+        b2,
         d,
         4,
         "ABC-123: split windows side by side",
         &[("core/window.el", defun("window-split", "(split arg 2)"))],
     );
     commit(
+        b2,
         d,
         5,
         "Drop the cancel helper",
         &[("core/timer.el", defun("timer-fire", "(run-due arg t)"))],
     );
     commit(
+        b2,
         d,
         6,
         "Tune the old helper for slow disks",
@@ -97,12 +103,14 @@ fn fixture() -> tempfile::TempDir {
     git(d, 8, &["mv", "core/window.el", "core/win.el"]);
     git(d, 8, &["commit", "-q", "-m", "Rename the window file"]);
     commit(
+        b2,
         d,
         9,
         "Shrink the gap between split windows",
         &[("core/win.el", defun("window-split", "(split arg 3)"))],
     );
     commit(
+        b2,
         d,
         10,
         "Cover the empty queue case",
@@ -112,6 +120,7 @@ fn fixture() -> tempfile::TempDir {
         )],
     );
     commit(
+        b2,
         d,
         11,
         "Share one queue between the timer and the window code",
@@ -140,8 +149,9 @@ async fn indexed(root: &Path) -> (CodeStore, tempfile::TempDir) {
 /// are the subjects that remain.
 #[test]
 fn gen_drops_identifier_subjects() {
+    // the fixture is made on the test's own thread, before its runtime starts
+    let repo = saman::entry(fixture).expect("the test thread takes the token");
     saman::block_on_current(async {
-        let repo = fixture();
         let (store, _db) = indexed(repo.path()).await;
         let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
             .await
@@ -168,8 +178,9 @@ fn gen_drops_identifier_subjects() {
 /// functions), and a form that is gone drops its commit.
 #[test]
 fn gen_maps_targets_through_symbols() {
+    // the fixture is made on the test's own thread, before its runtime starts
+    let repo = saman::entry(fixture).expect("the test thread takes the token");
     saman::block_on_current(async {
-        let repo = fixture();
         let (store, _db) = indexed(repo.path()).await;
         let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
             .await
@@ -589,21 +600,24 @@ fn row(id: &str, half: &str) -> EvalRow {
 /// The frozen sets are written once, one file a half, and a second write refuses and leaves them as they were.
 #[test]
 fn the_sets_are_written_once_and_never_overwritten() {
-    let dir = tempfile::tempdir().unwrap();
-    let rows = vec![row("a1", "dev"), row("b2", "test"), row("c3", "dev")];
-    write_sets(dir.path(), &rows).unwrap();
-    assert_eq!(
-        read_set(&dir.path().join("dev.jsonl")).unwrap(),
-        [rows[0].clone(), rows[2].clone()]
-    );
-    assert_eq!(
-        read_set(&dir.path().join("test.jsonl")).unwrap(),
-        [rows[1].clone()]
-    );
-    let e = write_sets(dir.path(), &[row("z9", "dev")]).unwrap_err();
-    assert!(e.to_string().contains("frozen"), "{e}");
-    assert_eq!(
-        read_set(&dir.path().join("dev.jsonl")).unwrap(),
-        [rows[0].clone(), rows[2].clone()]
-    );
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = vec![row("a1", "dev"), row("b2", "test"), row("c3", "dev")];
+        write_sets(b, dir.path(), &rows).unwrap();
+        assert_eq!(
+            read_set(&dir.path().join("dev.jsonl")).unwrap(),
+            [rows[0].clone(), rows[2].clone()]
+        );
+        assert_eq!(
+            read_set(&dir.path().join("test.jsonl")).unwrap(),
+            [rows[1].clone()]
+        );
+        let e = write_sets(b, dir.path(), &[row("z9", "dev")]).unwrap_err();
+        assert!(e.to_string().contains("frozen"), "{e}");
+        assert_eq!(
+            read_set(&dir.path().join("dev.jsonl")).unwrap(),
+            [rows[0].clone(), rows[2].clone()]
+        );
+    })
+    .unwrap();
 }

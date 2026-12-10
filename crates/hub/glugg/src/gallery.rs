@@ -171,7 +171,7 @@ fn write_private(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> v
         return Err(villa::Error::invalid("The image has no file name."));
     };
     let dir = eitri::open_path(b, parent, eitri::Kind::Dir)?;
-    eitri::write_regular(dir.fd.as_fd(), std::path::Path::new(name), bytes, 0o600)?;
+    eitri::write_regular(b, dir.fd.as_fd(), std::path::Path::new(name), bytes, 0o600)?;
     Ok(())
 }
 
@@ -215,15 +215,17 @@ enum Queued {
 const CGROUP_CAP: u64 = 64 << 10;
 
 /// The memory a terminal's scope may use (`memory.max` of its cgroup), when there is one.
-fn memory_max() -> Option<u64> {
+fn memory_max(b: &saman::Blocking) -> Option<u64> {
     // /proc/self is a link, which eitri never follows: the process is named by its pid
     let cg = eitri::read_string(
+        b,
         std::path::Path::new(&format!("/proc/{}/cgroup", std::process::id())),
         CGROUP_CAP,
     )
     .ok()?;
     let path = cg.lines().find_map(|l| l.strip_prefix("0::"))?;
     eitri::read_string(
+        b,
         std::path::Path::new(&format!("/sys/fs/cgroup{path}/memory.max")),
         CGROUP_CAP,
     )
@@ -267,7 +269,7 @@ const SEEN_MAX: usize = 4096;
 
 impl Gallery {
     /// Images written into DIR (none: images are not drawn, only stored).
-    pub fn new(dir: Option<PathBuf>) -> Gallery {
+    pub fn new(b: &saman::Blocking, dir: Option<PathBuf>) -> Gallery {
         let settings = Settings::default();
         Gallery {
             cutter: Cutter::new(settings.max_bytes),
@@ -281,7 +283,7 @@ impl Gallery {
             canvases: HashMap::new(),
             seq: 0,
             disk: 0,
-            memory_max: memory_max(),
+            memory_max: memory_max(b),
             sent: HashMap::new(),
             dropping: Vec::new(),
             animation_due: None,
@@ -325,7 +327,7 @@ impl Gallery {
     }
 
     /// The program's output: bytes to ENGINE, images cut out and decoded in order.
-    pub fn output(&mut self, bytes: &[u8], engine: &mut Engine) {
+    pub fn output(&mut self, b2: &saman::Blocking, bytes: &[u8], engine: &mut Engine) {
         let mut pieces: Vec<Queued> = Vec::new();
         let max = self.settings.max_bytes;
         let waiting = self.waiting;
@@ -333,7 +335,7 @@ impl Gallery {
         self.cutter.feed(bytes, |p| match p {
             Piece::Pass(b) => {
                 if !waiting && pieces.is_empty() {
-                    engine.write(b);
+                    engine.write(b2, b);
                 } else {
                     pieces.push(Queued::Bytes(b.to_vec()));
                 }
@@ -354,11 +356,11 @@ impl Gallery {
             }
             self.queue.push_back(q);
         }
-        self.drain(engine);
+        self.drain(b2, engine);
     }
 
     /// Send queued output to ENGINE until a sequence must be decoded.
-    fn drain(&mut self, engine: &mut Engine) {
+    fn drain(&mut self, b2: &saman::Blocking, engine: &mut Engine) {
         while !self.waiting {
             let Some(q) = self.queue.pop_front() else {
                 return;
@@ -376,7 +378,7 @@ impl Gallery {
             let job = match q {
                 Queued::Bytes(b) => {
                     self.queued -= b.len();
-                    engine.write(&b);
+                    engine.write(b2, &b);
                     continue;
                 }
                 Queued::Sixel { params, data } => Job::Sixel {
@@ -413,7 +415,7 @@ impl Gallery {
 
     /// Take the helper's finished work (the loop saw WAKE, or a test waits with BLOCK): decoded images go to ENGINE
     /// and the output behind them follows. True when what to draw changed.
-    pub fn collect(&mut self, engine: &mut Engine, block: bool) -> bool {
+    pub fn collect(&mut self, b: &saman::Blocking, engine: &mut Engine, block: bool) -> bool {
         let Some(h) = &mut self.helper else {
             return false;
         };
@@ -431,11 +433,11 @@ impl Gallery {
             match d {
                 Done::Engine(r) => {
                     match r {
-                        Ok(bytes) => engine.write(&bytes),
+                        Ok(bytes) => engine.write(b, &bytes),
                         Err(why) => tracing::info!(?why, "an image refused"),
                     }
                     self.waiting = false;
-                    self.drain(engine);
+                    self.drain(b, engine);
                 }
                 Done::Canvas { key, bytes } => {
                     let entry = match bytes {

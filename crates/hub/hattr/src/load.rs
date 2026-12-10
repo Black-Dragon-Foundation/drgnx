@@ -10,6 +10,8 @@
 //! - A file that does not read (refused, or not well-formed): its level stays as it was, so every `strict` setting has
 //!   its shipped default and every other one its last good value from `kv` (else its default).  One problem says why.
 //! - An entry whose value does not fit falls back alone, by the same rule; its problem names the file and the line.
+//! - A writing style name that names no style (the shipped ones, the user's `styles` folder) is a problem of its file
+//!   at its line; the name stays, and the session that starts with it is refused.
 //! - Every other key is skipped (the editor's, a package's, an unknown name): never an error.
 
 use std::collections::BTreeMap;
@@ -22,7 +24,7 @@ use runstav::methods::gateway::ProviderConfig;
 use serde_json::Value;
 use skipan::{Kind, Level, Merge, Options, Scope, SettingsSnapshot};
 
-use super::{OnError, RUNTIME, RuntimeValues, defaults, overrides, providers};
+use super::{OnError, RUNTIME, RuntimeValues, STYLE_KEY, defaults, overrides, providers};
 
 /// The user's file, in the config folder.
 pub const FILE: &str = skipan::USER_FILE;
@@ -130,8 +132,8 @@ pub fn stamp(path: &Path) -> Stamp {
 
 /// PATH's bytes, or none when there is no file, or why it is refused.  The checks are made on the file opened (a
 /// link followed), so what is checked is what is read; a FIFO or device is opened without waiting and refused.
-pub fn read_checked(path: &Path) -> villa::Result<Option<Vec<u8>>> {
-    let file = match eitri::open_following(path) {
+pub fn read_checked(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
+    let file = match eitri::open_following(b, path) {
         Ok(f) => f,
         Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(villa::Error::io(format!("cannot be opened: {e}"))),
@@ -242,18 +244,75 @@ pub(crate) fn attach_config(stack: &skipan::Settings, config_dir: &Path) {
 pub fn load(b: &saman::Blocking, config_dir: &Path, kv: &Kv) -> Loaded {
     let stack = build_stack(kv);
     attach_config(&stack, config_dir);
-    let problems = stack
-        .reload(b)
-        .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
-    assemble(&stack, Some(&config_dir.join(FILE)), problems)
+    let read = reload(b, &stack, Some(&config_dir.join(FILE)));
+    assemble(&stack, &read)
+}
+
+/// What one read of the files found: skipan's problems (and the style problem), and how the user's file read.  It is
+/// made only where the files are read ([`reload`]); the values are assembled from it without a read of their own.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LastRead {
+    pub problems: Vec<String>,
+    pub file: FileState,
+}
+
+impl Default for LastRead {
+    fn default() -> Self {
+        LastRead {
+            problems: Vec::new(),
+            file: FileState::Absent,
+        }
+    }
+}
+
+/// STACK's files read again, and USER_FILE's state (none: a front with no config folder): skipan's problems, then the
+/// style problem ([`style_problem`]).
+pub(crate) fn reload(
+    b: &saman::Blocking,
+    stack: &skipan::Settings,
+    user_file: Option<&Path>,
+) -> LastRead {
+    let problems = match stack.reload(b) {
+        Ok(mut p) => {
+            p.extend(style_problem(b, stack));
+            p
+        }
+        Err(e) => vec![format!("the settings did not reload: {e}")],
+    };
+    LastRead {
+        problems,
+        file: file_state(b, user_file),
+    }
+}
+
+/// The problem of the writing style a settings file names, when no style has that name (decoding takes any name, so
+/// the styles folder is checked here, at the load of the file).  A name from no file (the default, an override) is
+/// not this check's: an override is checked when it is sent.
+pub(crate) fn style_problem(b: &saman::Blocking, stack: &skipan::Settings) -> Option<String> {
+    let snap = stack.snapshot();
+    let scope = Scope::default();
+    let Ok(skipan::Provenance {
+        source: skipan::Source::File { path, line },
+        ..
+    }) = snap.provenance(STYLE_KEY)
+    else {
+        return None;
+    };
+    let name = snap.value_in(STYLE_KEY, &scope).ok()?;
+    let e = super::check_style(b, name.as_str().unwrap_or_default()).err()?;
+    Some(format!(
+        "{}:{line}: `{STYLE_KEY}`: {}",
+        path.display(),
+        e.message()
+    ))
 }
 
 /// The user's file at PATH (none: a front with no config folder), as the last read found it.
-pub(crate) fn file_state(path: Option<&Path>) -> FileState {
+pub(crate) fn file_state(b: &saman::Blocking, path: Option<&Path>) -> FileState {
     let Some(path) = path else {
         return FileState::Absent;
     };
-    match read_checked(path) {
+    match read_checked(b, path) {
         Ok(None) => FileState::Absent,
         Err(_) => FileState::Failed,
         Ok(Some(bytes)) => match std::str::from_utf8(&bytes)
@@ -266,17 +325,13 @@ pub(crate) fn file_state(path: Option<&Path>) -> FileState {
     }
 }
 
-/// STACK's global values as one read of USER_FILE and its PROBLEMS (skipan's messages).
-pub(crate) fn assemble(
-    stack: &skipan::Settings,
-    user_file: Option<&Path>,
-    problems: Vec<String>,
-) -> Loaded {
+/// STACK's global values with what the last READ found (skipan's messages, the user's file).  Nothing is read here.
+pub(crate) fn assemble(stack: &skipan::Settings, read: &LastRead) -> Loaded {
     let snap = stack.snapshot();
     let values = values_in(&snap, &Scope::default());
     let d = defaults();
     let (providers, skipped) = providers::table(&d.presets, &values.ai_providers);
-    let mut problems: Vec<Problem> = problems.into_iter().map(|t| problem(&t)).collect();
+    let mut problems: Vec<Problem> = read.problems.iter().map(|t| problem(t)).collect();
     problems.extend(skipped_problems(skipped));
     let mut kept = Kv::default();
     for s in RUNTIME.iter().filter(|s| s.on_error == OnError::LastGood) {
@@ -289,7 +344,7 @@ pub(crate) fn assemble(
         }
     }
     Loaded {
-        file: file_state(user_file),
+        file: read.file,
         values,
         providers,
         problems,

@@ -77,7 +77,7 @@ struct Outcome {
 
 /// Run the helper with `spec_fd` at 3 and a status pipe at 4, `cmd` after `--`. The process group (if the helper led
 /// one) is killed once the helper's process is gone, so a relay left behind does not outlive the test.
-fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
+fn run_fd(b2: &saman::Blocking, spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
     let (rd, wr) = inner::status_pipe().unwrap();
     let (program, args): (&str, Vec<&str>) = if o.bare {
         (cmd[0], cmd[1..].to_vec())
@@ -128,7 +128,7 @@ fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
         inherit_group: !o.pgroup && !o.setsid,
         ..draugr::Opts::default()
     };
-    let mut child = draugr::spawn_std(&spec, &opts).unwrap();
+    let mut child = draugr::spawn_std(b2, &spec, &opts).unwrap();
     drop(spec);
     let mut out = child.stdout.take().unwrap();
     let out = saman::spawn_thread("sandbox-inner-out", move |_b| {
@@ -165,8 +165,8 @@ fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
     }
 }
 
-fn run(spec: &InnerSpec, cmd: &[&str], o: Opts) -> Outcome {
-    run_fd(inner::spec_memfd(spec).unwrap(), cmd, o)
+fn run(b: &saman::Blocking, spec: &InnerSpec, cmd: &[&str], o: Opts) -> Outcome {
+    run_fd(b, inner::spec_memfd(b, spec).unwrap(), cmd, o)
 }
 
 fn refusal(o: &Outcome) -> &Refusal {
@@ -178,51 +178,62 @@ fn refusal(o: &Outcome) -> &Refusal {
 
 #[test]
 fn status_reports_layers() {
-    if !landlock_here("status_reports_layers") {
-        return;
-    }
-    let dir = fixture();
-    let o = run(&spec(dir.path()), &["/usr/bin/pwd"], Opts::default());
-    let l = o
-        .status
-        .as_ref()
-        .unwrap_or_else(|r| panic!("{r}: {}", o.stderr));
-    assert_eq!(
-        l,
-        &LayersReport {
-            landlock_abi: landlock::effective_abi(landlock::kernel_abi(), None),
-            landlock: "enforced".into(),
-            seccomp: true,
-            no_new_privs: true,
-            new_session: false,
-            relay: false,
-            seatbelt: false,
-            browser: false,
+    saman::entry(|b| {
+        if !landlock_here("status_reports_layers") {
+            return;
         }
-    );
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert_eq!(o.stdout.trim_end(), dir.path().to_str().unwrap(), "chdir");
+        let dir = fixture();
+        let o = run(b, &spec(dir.path()), &["/usr/bin/pwd"], Opts::default());
+        let l = o
+            .status
+            .as_ref()
+            .unwrap_or_else(|r| panic!("{r}: {}", o.stderr));
+        assert_eq!(
+            l,
+            &LayersReport {
+                landlock_abi: landlock::effective_abi(landlock::kernel_abi(), None),
+                landlock: "enforced".into(),
+                seccomp: true,
+                no_new_privs: true,
+                new_session: false,
+                relay: false,
+                seatbelt: false,
+                browser: false,
+            }
+        );
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        assert_eq!(o.stdout.trim_end(), dir.path().to_str().unwrap(), "chdir");
+    })
+    .unwrap();
 }
 
 #[test]
 fn env_is_exactly_the_specs() {
-    if !landlock_here("env_is_exactly_the_specs") {
-        return;
-    }
-    let dir = fixture();
-    let mut s = spec(dir.path());
-    s.env.push(("GLP_X".into(), "x y=z".into()));
-    let o = run(&s, &["/usr/bin/cat", "/proc/self/environ"], Opts::default());
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert_eq!(o.stdout, "PATH=/usr/bin:/bin\0GLP_X=x y=z\0");
-    assert!(!o.stdout.contains(CANARY));
-    // A bare name is searched in the spec's PATH, and only there.
-    let o = run(&s, &["cat", "/proc/self/environ"], Opts::default());
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    s.env = vec![("PATH".into(), "/nonexistent".into())];
-    let o = run(&s, &["cat", "/proc/self/environ"], Opts::default());
-    assert!(o.status.is_ok());
-    assert_eq!(o.code, Some(inner::EXIT_NOT_FOUND), "{}", o.stderr);
+    saman::entry(|b| {
+        if !landlock_here("env_is_exactly_the_specs") {
+            return;
+        }
+        let dir = fixture();
+        let mut s = spec(dir.path());
+        s.env.push(("GLP_X".into(), "x y=z".into()));
+        let o = run(
+            b,
+            &s,
+            &["/usr/bin/cat", "/proc/self/environ"],
+            Opts::default(),
+        );
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        assert_eq!(o.stdout, "PATH=/usr/bin:/bin\0GLP_X=x y=z\0");
+        assert!(!o.stdout.contains(CANARY));
+        // A bare name is searched in the spec's PATH, and only there.
+        let o = run(b, &s, &["cat", "/proc/self/environ"], Opts::default());
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        s.env = vec![("PATH".into(), "/nonexistent".into())];
+        let o = run(b, &s, &["cat", "/proc/self/environ"], Opts::default());
+        assert!(o.status.is_ok());
+        assert_eq!(o.code, Some(inner::EXIT_NOT_FOUND), "{}", o.stderr);
+    })
+    .unwrap();
 }
 
 /// fd numbers above 2 that `ls -l /proc/self/fd` shows, except ls's own handle on that directory.
@@ -239,35 +250,40 @@ fn fds_above_2(listing: &str) -> Vec<u32> {
 
 #[test]
 fn fds_above_2_are_closed() {
-    if !landlock_here("fds_above_2_are_closed") {
-        return;
-    }
-    let dir = fixture();
-    let ls = ["/usr/bin/ls", "-l", "/proc/self/fd/"];
-    let control = run(
-        &spec(dir.path()),
-        &ls,
-        Opts {
-            canary_fd7: true,
-            bare: true,
-            ..Opts::default()
-        },
-    );
-    assert!(
-        fds_above_2(&control.stdout).contains(&7),
-        "control: fd 7 reaches a bare child: {}",
-        control.stdout
-    );
-    let o = run(
-        &spec(dir.path()),
-        &ls,
-        Opts {
-            canary_fd7: true,
-            ..Opts::default()
-        },
-    );
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert_eq!(fds_above_2(&o.stdout), Vec::<u32>::new(), "{}", o.stdout);
+    saman::entry(|b| {
+        if !landlock_here("fds_above_2_are_closed") {
+            return;
+        }
+        let dir = fixture();
+        let ls = ["/usr/bin/ls", "-l", "/proc/self/fd/"];
+        let control = run(
+            b,
+            &spec(dir.path()),
+            &ls,
+            Opts {
+                canary_fd7: true,
+                bare: true,
+                ..Opts::default()
+            },
+        );
+        assert!(
+            fds_above_2(&control.stdout).contains(&7),
+            "control: fd 7 reaches a bare child: {}",
+            control.stdout
+        );
+        let o = run(
+            b,
+            &spec(dir.path()),
+            &ls,
+            Opts {
+                canary_fd7: true,
+                ..Opts::default()
+            },
+        );
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        assert_eq!(fds_above_2(&o.stdout), Vec::<u32>::new(), "{}", o.stdout);
+    })
+    .unwrap();
 }
 
 fn status_field(status: &str, name: &str) -> Option<u32> {
@@ -279,51 +295,59 @@ fn status_field(status: &str, name: &str) -> Option<u32> {
 
 #[test]
 fn no_new_privs_and_seccomp_mode_2() {
-    if !landlock_here("no_new_privs_and_seccomp_mode_2") {
-        return;
-    }
-    let dir = fixture();
-    let cat = ["/usr/bin/cat", "/proc/self/status"];
-    let control = run(
-        &spec(dir.path()),
-        &cat,
-        Opts {
-            bare: true,
-            ..Opts::default()
-        },
-    );
-    let o = run(&spec(dir.path()), &cat, Opts::default());
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert_eq!(status_field(&o.stdout, "NoNewPrivs:"), Some(1));
-    assert_eq!(status_field(&o.stdout, "Seccomp:"), Some(2));
-    // A container already runs under a filter of its own: the helper adds exactly one.
-    let filters = |s: &str| status_field(s, "Seccomp_filters:").unwrap();
-    assert_eq!(filters(&o.stdout), filters(&control.stdout) + 1);
+    saman::entry(|b| {
+        if !landlock_here("no_new_privs_and_seccomp_mode_2") {
+            return;
+        }
+        let dir = fixture();
+        let cat = ["/usr/bin/cat", "/proc/self/status"];
+        let control = run(
+            b,
+            &spec(dir.path()),
+            &cat,
+            Opts {
+                bare: true,
+                ..Opts::default()
+            },
+        );
+        let o = run(b, &spec(dir.path()), &cat, Opts::default());
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        assert_eq!(status_field(&o.stdout, "NoNewPrivs:"), Some(1));
+        assert_eq!(status_field(&o.stdout, "Seccomp:"), Some(2));
+        // A container already runs under a filter of its own: the helper adds exactly one.
+        let filters = |s: &str| status_field(s, "Seccomp_filters:").unwrap();
+        assert_eq!(filters(&o.stdout), filters(&control.stdout) + 1);
+    })
+    .unwrap();
 }
 
 #[test]
 fn below_min_abi_exits_125_with_status() {
-    if !landlock_here("below_min_abi_exits_125_with_status") {
-        return;
-    }
-    let dir = fixture();
-    let marker = dir.path().join("marker");
-    let mut s = spec(dir.path());
-    s.landlock.min_abi = 99;
-    let o = run(
-        &s,
-        &["/usr/bin/touch", marker.to_str().unwrap()],
-        Opts::default(),
-    );
-    let r = refusal(&o);
-    assert_eq!(r.rule, Rule::Setup);
-    assert!(
-        r.message.contains("Landlock") && r.message.contains("99"),
-        "{}",
-        r.message
-    );
-    assert_eq!(o.code, Some(inner::EXIT_SETUP));
-    assert!(!marker.exists(), "nothing was exec'd");
+    saman::entry(|b| {
+        if !landlock_here("below_min_abi_exits_125_with_status") {
+            return;
+        }
+        let dir = fixture();
+        let marker = dir.path().join("marker");
+        let mut s = spec(dir.path());
+        s.landlock.min_abi = 99;
+        let o = run(
+            b,
+            &s,
+            &["/usr/bin/touch", marker.to_str().unwrap()],
+            Opts::default(),
+        );
+        let r = refusal(&o);
+        assert_eq!(r.rule, Rule::Setup);
+        assert!(
+            r.message.contains("Landlock") && r.message.contains("99"),
+            "{}",
+            r.message
+        );
+        assert_eq!(o.code, Some(inner::EXIT_SETUP));
+        assert!(!marker.exists(), "nothing was exec'd");
+    })
+    .unwrap();
 }
 
 fn relay(script: &str, timeout_ms: u32) -> Option<RelayPlan> {
@@ -335,56 +359,62 @@ fn relay(script: &str, timeout_ms: u32) -> Option<RelayPlan> {
 
 #[test]
 fn relay_ready_before_exec() {
-    if !landlock_here("relay_ready_before_exec") {
-        return;
-    }
-    let dir = fixture();
-    let d = dir.path().to_str().unwrap();
-    let mut s = spec(dir.path());
-    s.relay = relay(
-        &format!("sleep 0.3; : > {d}/relay-was-here; echo ready >&3; exec sleep 30"),
-        5000,
-    );
-    let check = format!("test -e {d}/relay-was-here && echo after");
-    let pg = || Opts {
-        pgroup: true,
-        ..Opts::default()
-    };
-    let o = run(&s, &["/bin/sh", "-c", &check], pg());
-    assert!(o.status.as_ref().is_ok_and(|l| l.relay), "{}", o.stderr);
-    assert_eq!(o.stdout, "after\n");
-    // A relay that exits without `ready`, or is not ready in time: 125, and the program never runs.
-    let marker = dir.path().join("marker");
-    let touch = ["/usr/bin/touch", marker.to_str().unwrap()];
-    for (script, timeout, why) in [
-        ("exit 0", 5000, "exited before it was ready"),
-        ("echo nope >&3; exec sleep 30", 5000, "not ready"),
-        ("exec sleep 30", 300, "not ready within 300 ms"),
-    ] {
-        s.relay = relay(script, timeout);
-        let o = run(&s, &touch, pg());
-        let r = refusal(&o);
-        assert!(r.message.contains(why), "{script}: {}", r.message);
-        assert_eq!(o.code, Some(inner::EXIT_SETUP), "{script}");
-        assert!(!marker.exists(), "{script}");
-    }
+    saman::entry(|b| {
+        if !landlock_here("relay_ready_before_exec") {
+            return;
+        }
+        let dir = fixture();
+        let d = dir.path().to_str().unwrap();
+        let mut s = spec(dir.path());
+        s.relay = relay(
+            &format!("sleep 0.3; : > {d}/relay-was-here; echo ready >&3; exec sleep 30"),
+            5000,
+        );
+        let check = format!("test -e {d}/relay-was-here && echo after");
+        let pg = || Opts {
+            pgroup: true,
+            ..Opts::default()
+        };
+        let o = run(b, &s, &["/bin/sh", "-c", &check], pg());
+        assert!(o.status.as_ref().is_ok_and(|l| l.relay), "{}", o.stderr);
+        assert_eq!(o.stdout, "after\n");
+        // A relay that exits without `ready`, or is not ready in time: 125, and the program never runs.
+        let marker = dir.path().join("marker");
+        let touch = ["/usr/bin/touch", marker.to_str().unwrap()];
+        for (script, timeout, why) in [
+            ("exit 0", 5000, "exited before it was ready"),
+            ("echo nope >&3; exec sleep 30", 5000, "not ready"),
+            ("exec sleep 30", 300, "not ready within 300 ms"),
+        ] {
+            s.relay = relay(script, timeout);
+            let o = run(b, &s, &touch, pg());
+            let r = refusal(&o);
+            assert!(r.message.contains(why), "{script}: {}", r.message);
+            assert_eq!(o.code, Some(inner::EXIT_SETUP), "{script}");
+            assert!(!marker.exists(), "{script}");
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_unsealed_spec_is_refused() {
-    if !landlock_here("an_unsealed_spec_is_refused") {
-        return;
-    }
-    let dir = fixture();
-    let fd = rustix::fs::memfd_create("unsealed", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
-    rustix::io::write(&fd, &serde_json::to_vec(&spec(dir.path())).unwrap()).unwrap();
-    let o = run_fd(fd, &["/usr/bin/true"], Opts::default());
-    assert!(
-        refusal(&o).message.contains("sealed"),
-        "{}",
-        refusal(&o).message
-    );
-    assert_eq!(o.code, Some(inner::EXIT_SETUP));
+    saman::entry(|b| {
+        if !landlock_here("an_unsealed_spec_is_refused") {
+            return;
+        }
+        let dir = fixture();
+        let fd = rustix::fs::memfd_create("unsealed", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+        rustix::io::write(&fd, &serde_json::to_vec(&spec(dir.path())).unwrap()).unwrap();
+        let o = run_fd(b, fd, &["/usr/bin/true"], Opts::default());
+        assert!(
+            refusal(&o).message.contains("sealed"),
+            "{}",
+            refusal(&o).message
+        );
+        assert_eq!(o.code, Some(inner::EXIT_SETUP));
+    })
+    .unwrap();
 }
 
 /// The session id of the process whose `/proc/PID/stat` is `stat`, and its pid.
@@ -397,61 +427,67 @@ fn pid_and_session(stat: &str) -> (u32, u32) {
 
 #[test]
 fn reduced_starts_a_new_session() {
-    if !landlock_here("reduced_starts_a_new_session") {
-        return;
-    }
-    let dir = fixture();
-    let mut s = spec(dir.path());
-    s.new_session = true;
-    let cat = ["/usr/bin/cat", "/proc/self/stat"];
-    // The helper calls setsid itself; and a helper its spawner already made a session leader is accepted.
-    for (o, how) in [
-        (run(&s, &cat, Opts::default()), "plain"),
-        (
-            run(
-                &s,
-                &cat,
-                Opts {
-                    setsid: true,
-                    ..Opts::default()
-                },
+    saman::entry(|b| {
+        if !landlock_here("reduced_starts_a_new_session") {
+            return;
+        }
+        let dir = fixture();
+        let mut s = spec(dir.path());
+        s.new_session = true;
+        let cat = ["/usr/bin/cat", "/proc/self/stat"];
+        // The helper calls setsid itself; and a helper its spawner already made a session leader is accepted.
+        for (o, how) in [
+            (run(b, &s, &cat, Opts::default()), "plain"),
+            (
+                run(
+                    b,
+                    &s,
+                    &cat,
+                    Opts {
+                        setsid: true,
+                        ..Opts::default()
+                    },
+                ),
+                "setsid",
             ),
-            "setsid",
-        ),
-    ] {
-        assert!(
-            o.status.as_ref().is_ok_and(|l| l.new_session),
-            "{how}: {}",
-            o.stderr
+        ] {
+            assert!(
+                o.status.as_ref().is_ok_and(|l| l.new_session),
+                "{how}: {}",
+                o.stderr
+            );
+            let (pid, sid) = pid_and_session(&o.stdout);
+            assert_eq!(sid, pid, "{how}: getsid(0) == getpid()");
+        }
+        // A process-group leader cannot start a session: refused, never run without one.
+        let o = run(
+            b,
+            &s,
+            &cat,
+            Opts {
+                pgroup: true,
+                ..Opts::default()
+            },
         );
-        let (pid, sid) = pid_and_session(&o.stdout);
-        assert_eq!(sid, pid, "{how}: getsid(0) == getpid()");
-    }
-    // A process-group leader cannot start a session: refused, never run without one.
-    let o = run(
-        &s,
-        &cat,
-        Opts {
-            pgroup: true,
-            ..Opts::default()
-        },
-    );
-    assert!(
-        refusal(&o).message.contains("new session"),
-        "{}",
-        refusal(&o).message
-    );
-    assert_eq!(o.code, Some(inner::EXIT_SETUP));
+        assert!(
+            refusal(&o).message.contains("new session"),
+            "{}",
+            refusal(&o).message
+        );
+        assert_eq!(o.code, Some(inner::EXIT_SETUP));
+    })
+    .unwrap();
 }
 
 /// A wrapper's outer filter makes one setup call fail: exit 125, `ok: false`, and the program never runs.
-fn install_failure(nr: libc::c_long, name: &str, want: &str) {
+fn install_failure(b: &saman::Blocking, nr: libc::c_long, name: &str, want: &str) {
     if !landlock_here(name) {
         return;
     }
     let dir = fixture();
     let marker = dir.path().join("marker");
     let o = run(
+        b,
         &spec(dir.path()),
         &["/usr/bin/touch", marker.to_str().unwrap()],
         Opts {
@@ -468,20 +504,28 @@ fn install_failure(nr: libc::c_long, name: &str, want: &str) {
 
 #[test]
 fn seccomp_install_failure_exits_125() {
-    install_failure(
-        libc::SYS_seccomp,
-        "seccomp_install_failure_exits_125",
-        "seccomp",
-    );
+    saman::entry(|b| {
+        install_failure(
+            b,
+            libc::SYS_seccomp,
+            "seccomp_install_failure_exits_125",
+            "seccomp",
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn landlock_restrict_failure_exits_125() {
-    install_failure(
-        libc::SYS_landlock_restrict_self,
-        "landlock_restrict_failure_exits_125",
-        "Landlock",
-    );
+    saman::entry(|b| {
+        install_failure(
+            b,
+            libc::SYS_landlock_restrict_self,
+            "landlock_restrict_failure_exits_125",
+            "Landlock",
+        );
+    })
+    .unwrap();
 }
 
 /// What the test's supervisor saw at a whole-tree spec's trace socket.
@@ -579,6 +623,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
         s.trace_tree = Some(sock.clone());
         let status = ["/usr/bin/cat", "/proc/self/status"];
         let control = run(
+            b,
             &s,
             &status,
             Opts {
@@ -592,7 +637,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
         );
         let cmd = ["/bin/sh", "-c", script.as_str()];
         let h = supervise(&sock, false);
-        let o = run(&s, &cmd, Opts::default());
+        let o = run(b, &s, &cmd, Opts::default());
         let seen = supervised(&sock, h);
         assert!(o.status.is_ok(), "{:?}: {}", o.status, o.stderr);
         assert_eq!(o.code, Some(0), "{}", o.stderr);
@@ -630,6 +675,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
         let touched = root.join("touched");
         let h = supervise(&sock, true);
         let o = run(
+            b,
             &s,
             &["/usr/bin/touch", touched.to_str().unwrap()],
             Opts::default(),
@@ -705,6 +751,7 @@ fn a_reduced_run_end_to_end() {
             p = listener.local_addr().unwrap().port()
         );
         let run = reduced::prepare(
+            b,
             &inner,
             Path::new(HELPER),
             &["sandbox-inner".into()],
@@ -724,6 +771,7 @@ fn a_reduced_run_end_to_end() {
         let cmd: Vec<&str> = args[4..].iter().map(String::as_str).collect();
         drop((fds, run.status));
         let o = run_fd(
+            b,
             spec_fd,
             &cmd,
             Opts {
@@ -802,6 +850,7 @@ fn browser(
 /// program never runs.
 #[test]
 fn a_browser_host_is_ready_before_exec() {
+    saman::entry(|b| {
     if !abi9_here("a_browser_host_is_ready_before_exec") {
         return;
     }
@@ -813,7 +862,7 @@ fn a_browser_host_is_ready_before_exec() {
     s.browser = Some(browser(dir.path(), &["/bin/sh", "-c", host], 5000, vec![]));
     let check = format!("test -e {d}/own/host-was-here && echo after");
     let (mut ours, theirs) = hub_pair();
-    let o = run(
+    let o = run(b,
         &s,
         &["/bin/sh", "-c", &check],
         Opts {
@@ -849,7 +898,7 @@ fn a_browser_host_is_ready_before_exec() {
             timeout,
             vec![],
         ));
-        let o = run(
+        let o = run(b,
             &s,
             &touch,
             Opts {
@@ -865,7 +914,7 @@ fn a_browser_host_is_ready_before_exec() {
     }
     let mut v1 = s.clone();
     v1.version = inner::VERSION_V1;
-    let o = run(
+    let o = run(b,
         &v1,
         &touch,
         Opts {
@@ -880,13 +929,14 @@ fn a_browser_host_is_ready_before_exec() {
     );
     // No hub end at fd 5: refused, nothing run.
     s.browser = Some(browser(dir.path(), &["/bin/sh", "-c", host], 5000, vec![]));
-    let o = run(&s, &touch, Opts::default());
+    let o = run(b, &s, &touch, Opts::default());
     assert!(
         refusal(&o).message.contains("fd 5"),
         "{}",
         refusal(&o).message
     );
     assert!(!marker.exists());
+}).unwrap();
 }
 
 /// The browser host runs under its own Landlock layer from its first instruction: the escape probe, run as the
@@ -895,6 +945,7 @@ fn a_browser_host_is_ready_before_exec() {
 #[test]
 #[ignore = "needs the gleipnir-probe binary next to ratatoskr, and Landlock ABI 9 (the VM)"]
 fn a_browser_child_is_layered_before_it_runs() {
+    saman::entry(|b2| {
     if !abi9_here("a_browser_child_is_layered_before_it_runs") {
         return;
     }
@@ -928,7 +979,7 @@ fn a_browser_child_is_layered_before_it_runs() {
         p = probe.display(),
         sock = sock.display()
     );
-    let o = run(
+    let o = run(b2,
         &s,
         &["/bin/sh", "-c", &agent],
         Opts {
@@ -967,6 +1018,7 @@ fn a_browser_child_is_layered_before_it_runs() {
         "control: the agent reaches hub.sock"
     );
     assert!(!dir.path().join("agent-file").exists());
+}).unwrap();
 }
 
 /// What the helper puts on its program: `RLIMIT_CORE` 0 and each cap named, soft and hard alike.
@@ -978,133 +1030,151 @@ fn caps(dir: &Path, r: gleipnir::Rlimits) -> InnerSpec {
 
 #[test]
 fn rlimits_are_set_before_the_exec_soft_and_hard() {
-    if !landlock_here("rlimits_are_set_before_the_exec_soft_and_hard") {
-        return;
-    }
-    let dir = fixture();
-    let s = caps(
-        dir.path(),
-        gleipnir::Rlimits {
-            address_space: Some(256 << 20),
-            data: Some(128 << 20),
-            cpu_seconds: Some(30),
-            open_files: Some(64),
-        },
-    );
-    let o = run(
-        &s,
-        &[
-            "/bin/sh",
-            "-c",
-            "for o in c v d t n; do echo $o $(ulimit -S$o) $(ulimit -H$o); done",
-        ],
-        Opts::default(),
-    );
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    // ulimit -v and -d are in KiB
-    assert_eq!(
-        o.stdout, "c 0 0\nv 262144 262144\nd 131072 131072\nt 30 30\nn 64 64\n",
-        "{}",
-        o.stderr
-    );
-    // with a field left out, no cap of that kind (the host's own, and not the cap's)
-    let s = caps(
-        dir.path(),
-        gleipnir::Rlimits {
-            cpu_seconds: Some(30),
-            ..Default::default()
-        },
-    );
-    let o = run(
-        &s,
-        &[
-            "/bin/sh",
-            "-c",
-            "echo $(ulimit -Sc) $(ulimit -St) $(ulimit -Sv)",
-        ],
-        Opts::default(),
-    );
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    let words: Vec<&str> = o.stdout.split_whitespace().collect();
-    assert_eq!(&words[..2], ["0", "30"], "{}", o.stdout);
-    assert_ne!(words[2], "128", "no address-space cap was named");
+    saman::entry(|b| {
+        if !landlock_here("rlimits_are_set_before_the_exec_soft_and_hard") {
+            return;
+        }
+        let dir = fixture();
+        let s = caps(
+            dir.path(),
+            gleipnir::Rlimits {
+                address_space: Some(256 << 20),
+                data: Some(128 << 20),
+                cpu_seconds: Some(30),
+                open_files: Some(64),
+            },
+        );
+        let o = run(
+            b,
+            &s,
+            &[
+                "/bin/sh",
+                "-c",
+                "for o in c v d t n; do echo $o $(ulimit -S$o) $(ulimit -H$o); done",
+            ],
+            Opts::default(),
+        );
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        // ulimit -v and -d are in KiB
+        assert_eq!(
+            o.stdout, "c 0 0\nv 262144 262144\nd 131072 131072\nt 30 30\nn 64 64\n",
+            "{}",
+            o.stderr
+        );
+        // with a field left out, no cap of that kind (the host's own, and not the cap's)
+        let s = caps(
+            dir.path(),
+            gleipnir::Rlimits {
+                cpu_seconds: Some(30),
+                ..Default::default()
+            },
+        );
+        let o = run(
+            b,
+            &s,
+            &[
+                "/bin/sh",
+                "-c",
+                "echo $(ulimit -Sc) $(ulimit -St) $(ulimit -Sv)",
+            ],
+            Opts::default(),
+        );
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        let words: Vec<&str> = o.stdout.split_whitespace().collect();
+        assert_eq!(&words[..2], ["0", "30"], "{}", o.stdout);
+        assert_ne!(words[2], "128", "no address-space cap was named");
+    })
+    .unwrap();
 }
 
 /// 300 MB held by `tail` is fine without a cap and stopped (an allocation failure, `tail` fails) under a 128 MiB cap.
 #[test]
 fn a_program_over_its_address_space_cap_is_stopped() {
-    if !landlock_here("a_program_over_its_address_space_cap_is_stopped") {
-        return;
-    }
-    let hog = [
-        "/bin/sh",
-        "-c",
-        "head -c 300000000 /dev/zero | tail -c 300000000 >/dev/null",
-    ];
-    let dir = fixture();
-    let free = run(&spec(dir.path()), &hog, Opts::default());
-    assert_eq!(free.code, Some(0), "control: {}", free.stderr);
-    let capped = run(
-        &caps(
-            dir.path(),
-            gleipnir::Rlimits {
-                address_space: Some(128 << 20),
-                ..Default::default()
-            },
-        ),
-        &hog,
-        Opts::default(),
-    );
-    assert!(capped.status.is_ok(), "{}", capped.stderr);
-    assert_eq!(
-        capped.code,
-        Some(1),
-        "tail fails its allocation: {}",
-        capped.stderr
-    );
+    saman::entry(|b| {
+        if !landlock_here("a_program_over_its_address_space_cap_is_stopped") {
+            return;
+        }
+        let hog = [
+            "/bin/sh",
+            "-c",
+            "head -c 300000000 /dev/zero | tail -c 300000000 >/dev/null",
+        ];
+        let dir = fixture();
+        let free = run(b, &spec(dir.path()), &hog, Opts::default());
+        assert_eq!(free.code, Some(0), "control: {}", free.stderr);
+        let capped = run(
+            b,
+            &caps(
+                dir.path(),
+                gleipnir::Rlimits {
+                    address_space: Some(128 << 20),
+                    ..Default::default()
+                },
+            ),
+            &hog,
+            Opts::default(),
+        );
+        assert!(capped.status.is_ok(), "{}", capped.stderr);
+        assert_eq!(
+            capped.code,
+            Some(1),
+            "tail fails its allocation: {}",
+            capped.stderr
+        );
+    })
+    .unwrap();
 }
 
 /// A program that burns CPU past its cap is killed by the kernel (`SIGXCPU`: no exit code); the run ends by itself
 /// after a second of CPU, and nothing here reads a clock.
 #[test]
 fn a_program_past_its_cpu_cap_is_killed() {
-    if !landlock_here("a_program_past_its_cpu_cap_is_killed") {
-        return;
-    }
-    let dir = fixture();
-    let o = run(
-        &caps(
-            dir.path(),
-            gleipnir::Rlimits {
-                cpu_seconds: Some(1),
-                ..Default::default()
-            },
-        ),
-        &["/bin/sh", "-c", "while :; do :; done"],
-        Opts::default(),
-    );
-    assert!(o.status.is_ok(), "{}", o.stderr);
-    assert_eq!(o.code, None, "killed by a signal: {}", o.stderr);
+    saman::entry(|b| {
+        if !landlock_here("a_program_past_its_cpu_cap_is_killed") {
+            return;
+        }
+        let dir = fixture();
+        let o = run(
+            b,
+            &caps(
+                dir.path(),
+                gleipnir::Rlimits {
+                    cpu_seconds: Some(1),
+                    ..Default::default()
+                },
+            ),
+            &["/bin/sh", "-c", "while :; do :; done"],
+            Opts::default(),
+        );
+        assert!(o.status.is_ok(), "{}", o.stderr);
+        assert_eq!(o.code, None, "killed by a signal: {}", o.stderr);
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_cap_the_kernel_refuses_is_a_setup_failure_and_the_program_never_runs() {
-    if !landlock_here("a_cap_the_kernel_refuses_is_a_setup_failure_and_the_program_never_runs") {
-        return;
-    }
-    let dir = fixture();
-    // RLIMIT_NOFILE above the system's fs.nr_open cannot be set: the helper exits 125 before the exec
-    let o = run(
-        &caps(
-            dir.path(),
-            gleipnir::Rlimits {
-                open_files: Some(u64::MAX >> 1),
-                ..Default::default()
-            },
-        ),
-        &["/bin/echo", "ran"],
-        Opts::default(),
-    );
-    assert_eq!(o.code, Some(inner::EXIT_SETUP), "{}", o.stderr);
-    assert!(!o.stdout.contains("ran"));
+    saman::entry(|b| {
+        if !landlock_here("a_cap_the_kernel_refuses_is_a_setup_failure_and_the_program_never_runs")
+        {
+            return;
+        }
+        let dir = fixture();
+        // RLIMIT_NOFILE above the system's fs.nr_open cannot be set: the helper exits 125 before the exec
+        let o = run(
+            b,
+            &caps(
+                dir.path(),
+                gleipnir::Rlimits {
+                    open_files: Some(u64::MAX >> 1),
+                    ..Default::default()
+                },
+            ),
+            &["/bin/echo", "ran"],
+            Opts::default(),
+        );
+        assert_eq!(o.code, Some(inner::EXIT_SETUP), "{}", o.stderr);
+        assert!(!o.stdout.contains("ran"));
+    })
+    .unwrap();
 }

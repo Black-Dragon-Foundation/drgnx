@@ -10,8 +10,9 @@ pub fn is_user_t(context: &str) -> bool {
 }
 
 /// This process's SELinux context, or none (no SELinux, or an LSM whose context is not SELinux's).
-pub fn context() -> Option<String> {
+pub fn context(b: &saman::Blocking) -> Option<String> {
     let c = eitri::read_string(
+        b,
         std::path::Path::new(&format!("/proc/{}/attr/current", std::process::id())),
         eitri::SMALL_FILE,
     )
@@ -34,8 +35,8 @@ pub fn refusal_for(context: &str) -> Option<String> {
 }
 
 /// Why container jobs are refused for this process's login, or none.
-pub fn refusal() -> Option<String> {
-    context().as_deref().and_then(refusal_for)
+pub fn refusal(b: &saman::Blocking) -> Option<String> {
+    context(b).as_deref().and_then(refusal_for)
 }
 
 #[cfg(test)]

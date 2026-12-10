@@ -84,8 +84,8 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, u64)>) -> villa::Result<()
 }
 
 /// The manifest's roots as `(path, name)` pairs for [`runstav::recording::neutral_paths`].
-fn root_pairs(run: &Path) -> villa::Result<Vec<(PathBuf, String)>> {
-    let m = runstav::recording::read_manifest(run)?;
+fn root_pairs(b: &saman::Blocking, run: &Path) -> villa::Result<Vec<(PathBuf, String)>> {
+    let m = runstav::recording::read_manifest(b, run)?;
     Ok(m["roots"]
         .as_object()
         .into_iter()
@@ -112,7 +112,7 @@ fn put(b: &saman::Blocking, to: &Path, files: &[(String, Vec<u8>)]) -> villa::Re
 /// names and `127.0.0.1:PORT` `$PORT`.  Refused: a run that is not `provenance: "mock"` when TO is under
 /// `test/fixtures/recordings/`, one over 256 KiB, a TO that is not empty, a result the lint refuses.
 pub(super) fn export_run(b: &saman::Blocking, run: &Path, to: &Path) -> villa::Result<()> {
-    let manifest = runstav::recording::read_manifest(run)?;
+    let manifest = runstav::recording::read_manifest(b, run)?;
     let provenance = manifest["provenance"].as_str().unwrap_or("?");
     if runstav::recording::under_fixtures(to) && provenance != "mock" {
         return Err(villa::Error::invalid(format!(
@@ -136,14 +136,14 @@ pub(super) fn export_run(b: &saman::Blocking, run: &Path, to: &Path) -> villa::R
             "the run holds {total} bytes, over 256 KiB: a fixture is small"
         )));
     }
-    let findings = runstav::recording::lint_run(run)?;
+    let findings = runstav::recording::lint_run(b, run)?;
     if let Some(f) = findings.first() {
         return Err(villa::Error::invalid(format!(
             "the lint refuses the run ({} finding, the first: {f})",
             findings.len()
         )));
     }
-    let pairs = root_pairs(run)?;
+    let pairs = root_pairs(b, run)?;
     let map: Vec<(&Path, &str)> = pairs
         .iter()
         .map(|(p, n)| (p.as_path(), n.as_str()))
@@ -201,7 +201,7 @@ pub(super) fn export_hooks(
         .first()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
         .and_then(|v| v["cwd"].as_str().map(PathBuf::from));
-    let mut pairs = root_pairs(run)?;
+    let mut pairs = root_pairs(b2, run)?;
     if let Some(c) = cwd {
         pairs.push((c, "$WT".to_owned()));
     }

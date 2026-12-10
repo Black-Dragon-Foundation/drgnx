@@ -6,10 +6,10 @@ use hrafn::rank::{NameList, names};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-fn write(root: &Path, rel: &str, bytes: &[u8]) {
+fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(&p, bytes).unwrap();
+    eitri::replace_file(b, &p, bytes).unwrap();
 }
 
 fn repo() -> tempfile::TempDir {
@@ -70,9 +70,9 @@ fn by_name_only_the_basenames_count() {
 fn respects_ignore_rules() {
     saman::entry(|b| {
         let d = repo();
-        write(d.path(), ".gitignore", b"build/\n*.log\n");
+        write(b, d.path(), ".gitignore", b"build/\n*.log\n");
         for f in ["a.rs", "build/out.rs", "x.log", "vendor/v.rs"] {
-            write(d.path(), f, b"x\n");
+            write(b, d.path(), f, b"x\n");
         }
         let got = names(b, d.path(), false, Caller::Agent, &["vendor/**".into()]).unwrap();
         assert_eq!(got, ["a.rs"]);
@@ -85,8 +85,9 @@ fn respects_ignore_rules() {
 fn lists_binary_and_large_files() {
     saman::entry(|b| {
         let d = repo();
-        write(d.path(), "bin.dat", b"\0\x01\x02\0");
+        write(b, d.path(), "bin.dat", b"\0\x01\x02\0");
         write(
+            b,
             d.path(),
             "big.txt",
             &vec![b'a'; 2 * hrafn::files::MAX_FILE_BYTES as usize],
@@ -104,7 +105,7 @@ fn lists_binary_and_large_files() {
 fn lists_links_without_following() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        write(d.path(), "d/f.rs", b"x\n");
+        write(b, d.path(), "d/f.rs", b"x\n");
         std::os::unix::fs::symlink(d.path().join("d"), d.path().join("ld")).unwrap();
         std::os::unix::fs::symlink(d.path().join("d/f.rs"), d.path().join("lf")).unwrap();
         std::os::unix::fs::symlink("/", d.path().join("root")).unwrap();
@@ -123,11 +124,12 @@ fn non_git_root_lists_files() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         write(
+            b,
             d.path(),
             ".gitignore",
             b"# built\ntarget/\n*.log\n!keep.log\n/top.rs\n",
         );
-        write(d.path(), "sub/.gitignore", b"gen.rs\n!x.log\n");
+        write(b, d.path(), "sub/.gitignore", b"gen.rs\n!x.log\n");
         for f in [
             "a.rs",
             "gen.rs",
@@ -142,7 +144,7 @@ fn non_git_root_lists_files() {
             "inner/.git/HEAD",
             "inner/c.rs",
         ] {
-            write(d.path(), f, b"x\n");
+            write(b, d.path(), f, b"x\n");
         }
         assert_eq!(
             names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
@@ -179,10 +181,10 @@ fn cancels_stale_query() {
     assert!(l.top("f", 5, &AtomicBool::new(false)).is_some());
 }
 
-fn dotted() -> tempfile::TempDir {
+fn dotted(b: &saman::Blocking) -> tempfile::TempDir {
     let d = repo();
     for f in [".github/ci.yml", ".env", "id_rsa.pem", "a.rs"] {
-        write(d.path(), f, b"x\n");
+        write(b, d.path(), f, b"x\n");
     }
     d
 }
@@ -191,7 +193,7 @@ fn dotted() -> tempfile::TempDir {
 #[test]
 fn search_setting_real_lists_dot_paths() {
     saman::entry(|b| {
-        let d = dotted();
+        let d = dotted(b);
         assert_eq!(
             names(b, d.path(), true, Caller::User, &[]).unwrap(),
             [".env", ".github/ci.yml", "a.rs", "id_rsa.pem"]
@@ -204,7 +206,7 @@ fn search_setting_real_lists_dot_paths() {
 #[test]
 fn search_setting_index_hides_them() {
     saman::entry(|b| {
-        let d = dotted();
+        let d = dotted(b);
         assert_eq!(
             names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
             ["a.rs"]
@@ -218,10 +220,10 @@ fn search_setting_index_hides_them() {
 fn a_gitignore_that_is_a_link_is_not_read() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        write(d.path(), "rules.txt", b"linked.rs\n");
+        write(b, d.path(), "rules.txt", b"linked.rs\n");
         std::os::unix::fs::symlink("rules.txt", d.path().join(".gitignore")).unwrap();
-        write(d.path(), "linked.rs", b"x\n");
-        write(d.path(), "a.rs", b"x\n");
+        write(b, d.path(), "linked.rs", b"x\n");
+        write(b, d.path(), "a.rs", b"x\n");
         assert_eq!(
             names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
             ["a.rs", "linked.rs", "rules.txt"]

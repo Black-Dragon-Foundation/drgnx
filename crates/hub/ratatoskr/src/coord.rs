@@ -756,86 +756,92 @@ mod tests {
 
     #[test]
     fn a_file_of_another_schema_is_refused_and_no_write_goes_through() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            // a file of another schema is there when the hub starts: work.db is a source store, so the schema manager
-            // refuses it (a rebuild would empty it) and the first write says how to go on
-            let file = dir.path().join("work.db");
-            norn::schema::make_file(&file).unwrap();
-            urdr::Connection::open(&file)
-                .unwrap()
-                .execute("update kv set value = '5' where key = 'schema'", [])
-                .unwrap();
-            let w = writer(dir.path()).await;
-            assert_eq!(w.signals.writes(), 0);
-            // another method's params come back
-            assert!(
-                serve(&w, &caller(), params("job/status", json!({})))
-                    .await
-                    .is_err()
-            );
-            let refused = call(
-                &w,
-                "messages/send",
-                json!({"recipient": "a1", "text": "hi"}),
-            )
-            .await
-            .unwrap_err();
-            assert!(
-                refused.message.contains("ratatoskr store reset work.db"),
-                "{refused:?}"
-            );
-            assert_eq!(w.signals.writes(), 0);
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                // a file of another schema is there when the hub starts: work.db is a source store, so the schema manager
+                // refuses it (a rebuild would empty it) and the first write says how to go on
+                let file = dir.path().join("work.db");
+                norn::schema::make_file(b, &file).unwrap();
+                urdr::Connection::open(&file)
+                    .unwrap()
+                    .execute("update kv set value = '5' where key = 'schema'", [])
+                    .unwrap();
+                let w = writer(dir.path()).await;
+                assert_eq!(w.signals.writes(), 0);
+                // another method's params come back
+                assert!(
+                    serve(&w, &caller(), params("job/status", json!({})))
+                        .await
+                        .is_err()
+                );
+                let refused = call(
+                    &w,
+                    "messages/send",
+                    json!({"recipient": "a1", "text": "hi"}),
+                )
+                .await
+                .unwrap_err();
+                assert!(
+                    refused.message.contains("ratatoskr store reset work.db"),
+                    "{refused:?}"
+                );
+                assert_eq!(w.signals.writes(), 0);
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn writes_are_typed_and_counted() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            norn::schema::make_file(&dir.path().join("work.db")).unwrap();
-            let w = writer(dir.path()).await;
-            let e = call(
-                &w,
-                "messages/send",
-                json!({"recipient": "a1", "text": "hi", "sender": "a2"}),
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(
-                (e.code, e.path.as_deref()),
-                (ErrorCode::InvalidParams, Some("sender"))
-            );
-            let sent = call(
-                &w,
-                "messages/send",
-                json!({"recipient": "a1", "text": "hi"}),
-            )
-            .await
-            .unwrap();
-            assert_eq!(
-                (sent["ok"].clone(), sent["state"].clone()),
-                (json!(true), json!("queued"))
-            );
-            // every answer fits its method's result
-            let added = call(&w, "events/add", json!({"kind": "comment", "summary": "s"}))
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                norn::schema::make_file(b, &dir.path().join("work.db")).unwrap();
+                let w = writer(dir.path()).await;
+                let e = call(
+                    &w,
+                    "messages/send",
+                    json!({"recipient": "a1", "text": "hi", "sender": "a2"}),
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(
+                    (e.code, e.path.as_deref()),
+                    (ErrorCode::InvalidParams, Some("sender"))
+                );
+                let sent = call(
+                    &w,
+                    "messages/send",
+                    json!({"recipient": "a1", "text": "hi"}),
+                )
                 .await
                 .unwrap();
-            for (method, v) in [("messages/send", sent), ("events/add", added)] {
                 assert_eq!(
-                    (find(method).unwrap().check_result)(&v).unwrap(),
-                    v,
-                    "{method}"
+                    (sent["ok"].clone(), sent["state"].clone()),
+                    (json!(true), json!("queued"))
                 );
-            }
-            assert_eq!(w.signals.writes(), 2);
-            // the refused send wrote nothing
-            let n: i64 = urdr::Connection::open(dir.path().join("work.db"))
-                .unwrap()
-                .query_row("select count(*) from message", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(n, 1);
+                // every answer fits its method's result
+                let added = call(&w, "events/add", json!({"kind": "comment", "summary": "s"}))
+                    .await
+                    .unwrap();
+                for (method, v) in [("messages/send", sent), ("events/add", added)] {
+                    assert_eq!(
+                        (find(method).unwrap().check_result)(&v).unwrap(),
+                        v,
+                        "{method}"
+                    );
+                }
+                assert_eq!(w.signals.writes(), 2);
+                // the refused send wrote nothing
+                let n: i64 = urdr::Connection::open(dir.path().join("work.db"))
+                    .unwrap()
+                    .query_row("select count(*) from message", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(n, 1);
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -859,103 +865,109 @@ mod tests {
 
     #[test]
     fn sender_is_refused_for_every_class() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            norn::schema::make_file(&dir.path().join("work.db")).unwrap();
-            let w = writer(dir.path()).await;
-            for c in [
-                caller(),
-                Caller {
-                    class: Class::Service,
-                    ..caller()
-                },
-                Caller {
-                    class: Class::Agent,
-                    sid: Some("s-1".into()),
-                    ..caller()
-                },
-            ] {
-                let p = params(
-                    "messages/send",
-                    json!({"recipient": "a1", "text": "hi", "sender": "a2"}),
-                );
-                let e = match serve(&w, &c, p).await {
-                    Ok(answer) => answer.unwrap_err(),
-                    Err(_) => panic!("messages/send is not the writer's"),
-                };
-                assert_eq!(
-                    (e.code, e.path.as_deref()),
-                    (ErrorCode::InvalidParams, Some("sender")),
-                    "{:?}",
-                    c.class
-                );
-            }
-            assert_eq!(w.signals.writes(), 0, "a refused send writes nothing");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                norn::schema::make_file(b, &dir.path().join("work.db")).unwrap();
+                let w = writer(dir.path()).await;
+                for c in [
+                    caller(),
+                    Caller {
+                        class: Class::Service,
+                        ..caller()
+                    },
+                    Caller {
+                        class: Class::Agent,
+                        sid: Some("s-1".into()),
+                        ..caller()
+                    },
+                ] {
+                    let p = params(
+                        "messages/send",
+                        json!({"recipient": "a1", "text": "hi", "sender": "a2"}),
+                    );
+                    let e = match serve(&w, &c, p).await {
+                        Ok(answer) => answer.unwrap_err(),
+                        Err(_) => panic!("messages/send is not the writer's"),
+                    };
+                    assert_eq!(
+                        (e.code, e.path.as_deref()),
+                        (ErrorCode::InvalidParams, Some("sender")),
+                        "{:?}",
+                        c.class
+                    );
+                }
+                assert_eq!(w.signals.writes(), 0, "a refused send writes nothing");
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn tool_hub_sessions_are_the_fronts() {
-        saman::block_on_current(async move {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = tempfile::tempdir().unwrap();
-            let db = dir.path().join("work.db");
-            norn::schema::make_file(&db).unwrap();
-            let (config, work) = (dir.path().join("config"), dir.path().join("work"));
-            std::fs::create_dir_all(&config).unwrap();
-            std::fs::create_dir_all(&work).unwrap();
-            let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
-            let file = config.join("settings.toml");
-            eitri::fs::write_async(
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                use std::os::unix::fs::PermissionsExt;
+                let dir = tempfile::tempdir().unwrap();
+                let db = dir.path().join("work.db");
+                norn::schema::make_file(b2, &db).unwrap();
+                let (config, work) = (dir.path().join("config"), dir.path().join("work"));
+                std::fs::create_dir_all(&config).unwrap();
+                std::fs::create_dir_all(&work).unwrap();
+                let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
+                let file = config.join("settings.toml");
+                eitri::fs::write_async(
             &file,
             format!(
                 "agents.profiles.mock-claude.command = [{mock:?}, \"acp\", \"--as\", \"claude\"]\n"
             ),
         ).await
         .unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let at = dir.path().to_path_buf();
-            let db2 = db.clone();
-            let (coord, opened) = crate::clock::blocking(move |b| {
-                (CoordDb::spawn(b, db2), crate::runtime_db::open(b, &at))
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+                let at = dir.path().to_path_buf();
+                let db2 = db.clone();
+                let (coord, opened) = crate::clock::blocking(move |b| {
+                    (CoordDb::spawn(b, db2), crate::runtime_db::open(b, &at))
+                })
+                .await
+                .unwrap();
+                let front = Arc::new(Front::new(
+                    runstav::proof::Cap::generate().unwrap(),
+                    dir.path().join("hub-x.sock"),
+                    crate::store::WorkDb::spawn(db.clone()).unwrap(),
+                    coord,
+                ));
+                let (_store, runtime) = opened.unwrap();
+                front.settings.open(config, runtime);
+                let hub: Arc<ToolHub> = front.tool_hub.clone();
+                assert!(hub.sessions().await.is_none(), "no front bound yet");
+                hub.bind(&front);
+                assert_eq!(hub.sessions().await.map(|s| s.len()), Some(0));
+                let user = caller();
+                let start = params(
+                    "agents/start",
+                    json!({"profile": "mock-claude", "cwd": work.display().to_string()}),
+                );
+                let id = match crate::agent_core::serve(&front, &user, start).await {
+                    Ok(Ok(v)) => v["id"].as_str().unwrap().to_owned(),
+                    Ok(Err(e)) => panic!("agents/start: {}", e.message),
+                    Err(_) => panic!("agents/start is not the agent core's"),
+                };
+                // listed at once, from the front's own table: no request, no deadline
+                let rows = hub.sessions().await.expect("the front is bound");
+                assert!(
+                    rows.iter().any(|r| r.id == id),
+                    "{id} not in {:?}",
+                    rows.iter().map(|r| &r.id).collect::<Vec<_>>()
+                );
+                let kill = params("agents/kill", json!({"id": id}));
+                annall::done(
+                    crate::agent_core::serve(&front, &user, kill).await,
+                    "crate::agent_core::serve",
+                );
+                front.end_now().await;
             })
-            .await
-            .unwrap();
-            let front = Arc::new(Front::new(
-                runstav::proof::Cap::generate().unwrap(),
-                dir.path().join("hub-x.sock"),
-                crate::store::WorkDb::spawn(db.clone()).unwrap(),
-                coord,
-            ));
-            let (_store, runtime) = opened.unwrap();
-            front.settings.open(config, runtime);
-            let hub: Arc<ToolHub> = front.tool_hub.clone();
-            assert!(hub.sessions().await.is_none(), "no front bound yet");
-            hub.bind(&front);
-            assert_eq!(hub.sessions().await.map(|s| s.len()), Some(0));
-            let user = caller();
-            let start = params(
-                "agents/start",
-                json!({"profile": "mock-claude", "cwd": work.display().to_string()}),
-            );
-            let id = match crate::agent_core::serve(&front, &user, start).await {
-                Ok(Ok(v)) => v["id"].as_str().unwrap().to_owned(),
-                Ok(Err(e)) => panic!("agents/start: {}", e.message),
-                Err(_) => panic!("agents/start is not the agent core's"),
-            };
-            // listed at once, from the front's own table: no request, no deadline
-            let rows = hub.sessions().await.expect("the front is bound");
-            assert!(
-                rows.iter().any(|r| r.id == id),
-                "{id} not in {:?}",
-                rows.iter().map(|r| &r.id).collect::<Vec<_>>()
-            );
-            let kill = params("agents/kill", json!({"id": id}));
-            annall::done(
-                crate::agent_core::serve(&front, &user, kill).await,
-                "crate::agent_core::serve",
-            );
-            front.end_now().await;
         })
+        .unwrap();
     }
 }

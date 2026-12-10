@@ -82,7 +82,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(device: &str, extra: &[&str]) -> Worker {
+    fn start(b2: &saman::Blocking, device: &str, extra: &[&str]) -> Worker {
         let cache = tempfile::tempdir().unwrap();
         let mut child = Command::new(exe())
             .arg("embed-worker")
@@ -92,7 +92,7 @@ impl Worker {
             .arg("--device-cache")
             .arg(cache.path().join("device.json"))
             .args(extra)
-            .spawn(Io::Pipe, Io::Pipe, Io::Inherit)
+            .spawn(b2, Io::Pipe, Io::Pipe, Io::Inherit)
             .unwrap();
         let stdin = child.stdin.take();
         let out = child.stdout.take().unwrap();
@@ -159,38 +159,47 @@ fn doc(id: u64, texts: &[&str]) -> Value {
 /// Pattern C. `--idle-ms 50`, its stdin left open: the test waits for the exit itself, and asserts no time.
 #[test]
 fn worker_unloads_after_idle() {
-    let mut w = Worker::start("cpu", &["--idle-ms", "50"]);
-    assert!(w.line().unwrap().get("ready").is_some());
-    assert!(w.exit().success());
-    assert_eq!(w.line(), None);
-    assert!(
-        w.stdin.is_some(),
-        "it went by itself, not at the end of its stdin"
-    );
+    saman::entry(|b| {
+        let mut w = Worker::start(b, "cpu", &["--idle-ms", "50"]);
+        assert!(w.line().unwrap().get("ready").is_some());
+        assert!(w.exit().success());
+        assert_eq!(w.line(), None);
+        assert!(
+            w.stdin.is_some(),
+            "it went by itself, not at the end of its stdin"
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern C. The hub's end closes the worker's stdin: a dead hub leaves no worker.
 #[test]
 fn worker_exits_when_the_hub_goes() {
-    let mut w = Worker::start("cpu", &[]);
-    assert!(w.line().unwrap().get("ready").is_some());
-    drop(w.stdin.take());
-    assert!(w.exit().success());
-    assert_eq!(w.line(), None);
+    saman::entry(|b| {
+        let mut w = Worker::start(b, "cpu", &[]);
+        assert!(w.line().unwrap().get("ready").is_some());
+        drop(w.stdin.take());
+        assert!(w.exit().success());
+        assert_eq!(w.line(), None);
+    })
+    .unwrap();
 }
 
 /// Pattern C.
 #[test]
 fn worker_says_its_device_first() {
-    let w = Worker::start("cpu", &[]);
-    let first = w.line().unwrap();
-    let ready = &first["ready"];
-    assert_eq!(ready["device"], "cpu", "{first}");
-    assert!(
-        ready["name"].as_str().is_some_and(|n| !n.is_empty()),
-        "{first}"
-    );
-    assert!(ready["why"].as_str().is_some(), "{first}");
+    saman::entry(|b| {
+        let w = Worker::start(b, "cpu", &[]);
+        let first = w.line().unwrap();
+        let ready = &first["ready"];
+        assert_eq!(ready["device"], "cpu", "{first}");
+        assert!(
+            ready["name"].as_str().is_some_and(|n| !n.is_empty()),
+            "{first}"
+        );
+        assert!(ready["why"].as_str().is_some(), "{first}");
+    })
+    .unwrap();
 }
 
 /// Pattern C. `gpu:NAME` (test-hooks) runs on that adapter and destroys its device after the first batch; the next
@@ -201,7 +210,8 @@ fn worker_says_its_device_first() {
     ignore = "a GPU row: CI's Mac has no GPU, Metal is a real Mac's"
 )]
 fn device_loss_requeues_on_cpu() {
-    let mut w = Worker::start(&format!("gpu:{}", adapter()), &[]);
+    saman::entry(|b| {
+    let mut w = Worker::start(b, &format!("gpu:{}", adapter()), &[]);
     let first = w.line().unwrap();
     assert_eq!(first["ready"]["device"], "gpu", "{first}");
     let text =
@@ -224,25 +234,29 @@ fn device_loss_requeues_on_cpu() {
         "{}",
         cosine(&on_gpu, &on_cpu)
     );
+}).unwrap();
 }
 
 /// Pattern C. `--test-park`: before each batch after a request's first, the worker says `parked` and waits for a
 /// line. A query sent then is answered before the next batch, not after the whole request.
 #[test]
 fn query_runs_before_the_next_batch() {
-    let mut w = Worker::start("cpu", &["--test-park"]);
-    assert!(w.line().unwrap().get("ready").is_some());
-    // three chunks of about 900 tokens: two batches at the starting budget of 2,048
-    let long = "word ".repeat(900);
-    w.send(doc(1, &[&long, &long, &long]));
-    assert_eq!(w.line().unwrap(), json!({"parked": 1}));
-    w.send(json!({"id": 2, "kind": "query", "texts": ["where does the editor call the hub"]}));
-    let query = w.line().unwrap();
-    assert_eq!(query["id"], 2, "the query first: {query}");
-    assert_eq!(vectors(&query).len(), 1);
-    let docs = w.line().unwrap();
-    assert_eq!(docs["id"], 1, "{docs}");
-    assert_eq!(vectors(&docs).len(), 3);
+    saman::entry(|b| {
+        let mut w = Worker::start(b, "cpu", &["--test-park"]);
+        assert!(w.line().unwrap().get("ready").is_some());
+        // three chunks of about 900 tokens: two batches at the starting budget of 2,048
+        let long = "word ".repeat(900);
+        w.send(doc(1, &[&long, &long, &long]));
+        assert_eq!(w.line().unwrap(), json!({"parked": 1}));
+        w.send(json!({"id": 2, "kind": "query", "texts": ["where does the editor call the hub"]}));
+        let query = w.line().unwrap();
+        assert_eq!(query["id"], 2, "the query first: {query}");
+        assert_eq!(vectors(&query).len(), 1);
+        let docs = w.line().unwrap();
+        assert_eq!(docs["id"], 1, "{docs}");
+        assert_eq!(vectors(&docs).len(), 3);
+    })
+    .unwrap();
 }
 
 /// Pattern C. The GPU path has no address-space cap (a Vulkan driver maps far more than it uses), so the worker reads
@@ -254,19 +268,26 @@ fn query_runs_before_the_next_batch() {
     ignore = "a GPU row: CI's Mac has no GPU, Metal is a real Mac's"
 )]
 fn gpu_worker_exits_over_its_rss_cap() {
-    let mut w = Worker::start(&format!("gpu:{}", adapter()), &["--test-rss-cap-mb", "1"]);
-    let first = w.line().unwrap();
-    assert_eq!(first["ready"]["device"], "gpu", "{first}");
-    let long = "word ".repeat(900);
-    w.send(doc(1, &[&long, &long, &long]));
-    let answer = w.line().unwrap();
-    assert_eq!(answer["id"], 1, "{answer}");
-    let why = answer["error"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{answer}"));
-    assert!(why.contains("memory") && why.contains("cap"), "{why}");
-    assert!(w.exit().success());
-    assert_eq!(w.line(), None);
+    saman::entry(|b| {
+        let mut w = Worker::start(
+            b,
+            &format!("gpu:{}", adapter()),
+            &["--test-rss-cap-mb", "1"],
+        );
+        let first = w.line().unwrap();
+        assert_eq!(first["ready"]["device"], "gpu", "{first}");
+        let long = "word ".repeat(900);
+        w.send(doc(1, &[&long, &long, &long]));
+        let answer = w.line().unwrap();
+        assert_eq!(answer["id"], 1, "{answer}");
+        let why = answer["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{answer}"));
+        assert!(why.contains("memory") && why.contains("cap"), "{why}");
+        assert!(w.exit().success());
+        assert_eq!(w.line(), None);
+    })
+    .unwrap();
 }
 
 /// Pattern C. The hub sees that exit as the worker's answer, not a crash: no retry, no crash counted, and the next
@@ -1189,7 +1210,7 @@ fn a_commit_no_event_told_of_is_in_the_next_answer() {
             let v = p.view_for(&trees[0], false).await.unwrap();
             assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
             assert!(v.fresh.exact(), "{:?}", v.fresh);
-            assert_eq!(v.fresh.at, hrafn::stamp::of_root(&trees[0]).head);
+            assert_eq!(v.fresh.at, hrafn::stamp::of_root(b, &trees[0]).head);
         })
     })
     .unwrap()
@@ -1263,7 +1284,7 @@ fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
             let v = p.view_for(&f.root, false).await.unwrap();
             assert!(base_names(&p).await.contains(&"new-base-fn".to_string()));
             assert!(v.fresh.exact(), "{:?}", v.fresh);
-            assert_eq!(v.fresh.base, hrafn::stamp::of_root(&f.root).head);
+            assert_eq!(v.fresh.base, hrafn::stamp::of_root(b, &f.root).head);
         })
     })
     .unwrap()

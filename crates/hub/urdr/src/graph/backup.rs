@@ -151,7 +151,7 @@ async fn vacuum_verified(
     let tmp = tmp_of(&dest);
     let copies = pool.copies().clone();
     let done = pool
-        .with(move |conn| -> Result<(), String> {
+        .with(move |b, conn| -> Result<(), String> {
             if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
                 private_dir(parent).map_err(|e| e.to_string())?;
             }
@@ -180,7 +180,7 @@ async fn vacuum_verified(
                         verify(Some(&copies), &tmp)
                     }
                 })
-                .and_then(|_| eitri::rename_file(&tmp, &target).map_err(|e| e.to_string()));
+                .and_then(|_| eitri::rename_file(b, &tmp, &target).map_err(|e| e.to_string()));
             if copied.is_err() {
                 discard(&tmp);
             }
@@ -443,12 +443,14 @@ mod tests {
             assert!(vacuum_into(&pool, new.clone()).await.ok);
             // Damage the new copy: zero a run of pages after the header.
             {
-                let mut bytes = eitri::read_file(&new, crate::graph::READ_CAP).unwrap();
+                let mut bytes = eitri::read_file_async(&new, crate::graph::READ_CAP)
+                    .await
+                    .unwrap();
                 if bytes.len() < 4096 + 8192 {
                     bytes.resize(4096 + 8192, 0);
                 }
                 bytes[4096..4096 + 8192].fill(0xAB);
-                eitri::replace_file(&new, &bytes).unwrap();
+                eitri::replace_file_async(&new, &bytes).await.unwrap();
             }
             let c = check(&new);
             assert!(!c.ok);
@@ -484,47 +486,50 @@ mod tests {
 
     #[test]
     fn rotation_keeps_7_daily_4_weekly() {
-        let dir = tempfile::tempdir().unwrap();
-        let backups = dir.path().join("backup");
-        std::fs::create_dir_all(&backups).unwrap();
-        // 60 days from 2026-09-01 (a Tuesday) to 2026-10-30.
-        let mut names = Vec::new();
-        let first = stund::days_from_civil(2026, 9, 1);
-        for d in first..first + 60 {
-            let (y, m, dd) = stund::civil_from_days(d);
-            names.push(format!("work-{y:04}{m:02}{dd:02}.db"));
-        }
-        for n in &names {
-            eitri::replace_file(&backups.join(n), b"x").unwrap();
-        }
-        eitri::replace_file(&backups.join("notes.txt"), b"x").unwrap();
-        let removed = rotate(&backups, Policy::default()).unwrap();
-        let mut left: Vec<String> = std::fs::read_dir(&backups)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert!(left.contains(&"notes.txt".to_string()));
-        let dated: Vec<&String> = left.iter().filter(|n| parse_name(n).is_some()).collect();
-        // The newest 7 days are all kept.
-        for n in names.iter().rev().take(7) {
-            assert!(left.contains(n), "{n} should stay");
-        }
-        // Plus the 4 newest Sundays; the dated set is exactly daily ∪ 4 Sundays.
-        let sundays: Vec<&String> = names
-            .iter()
-            .rev()
-            .filter(|n| parse_name(n).unwrap().1)
-            .take(4)
-            .collect();
-        let mut want: Vec<&String> = names.iter().rev().take(7).chain(sundays).collect();
-        want.sort();
-        want.dedup();
-        assert_eq!(dated, want);
-        assert_eq!(removed.len(), 60 - want.len());
-        // Idempotent.
-        assert!(rotate(&backups, Policy::default()).unwrap().is_empty());
-        let mode = std::fs::metadata(&backups).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let backups = dir.path().join("backup");
+            std::fs::create_dir_all(&backups).unwrap();
+            // 60 days from 2026-09-01 (a Tuesday) to 2026-10-30.
+            let mut names = Vec::new();
+            let first = stund::days_from_civil(2026, 9, 1);
+            for d in first..first + 60 {
+                let (y, m, dd) = stund::civil_from_days(d);
+                names.push(format!("work-{y:04}{m:02}{dd:02}.db"));
+            }
+            for n in &names {
+                eitri::replace_file(b, &backups.join(n), b"x").unwrap();
+            }
+            eitri::replace_file(b, &backups.join("notes.txt"), b"x").unwrap();
+            let removed = rotate(&backups, Policy::default()).unwrap();
+            let mut left: Vec<String> = std::fs::read_dir(&backups)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            assert!(left.contains(&"notes.txt".to_string()));
+            let dated: Vec<&String> = left.iter().filter(|n| parse_name(n).is_some()).collect();
+            // The newest 7 days are all kept.
+            for n in names.iter().rev().take(7) {
+                assert!(left.contains(n), "{n} should stay");
+            }
+            // Plus the 4 newest Sundays; the dated set is exactly daily ∪ 4 Sundays.
+            let sundays: Vec<&String> = names
+                .iter()
+                .rev()
+                .filter(|n| parse_name(n).unwrap().1)
+                .take(4)
+                .collect();
+            let mut want: Vec<&String> = names.iter().rev().take(7).chain(sundays).collect();
+            want.sort();
+            want.dedup();
+            assert_eq!(dated, want);
+            assert_eq!(removed.len(), 60 - want.len());
+            // Idempotent.
+            assert!(rotate(&backups, Policy::default()).unwrap().is_empty());
+            let mode = std::fs::metadata(&backups).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        })
+        .unwrap();
     }
 }

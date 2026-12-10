@@ -935,7 +935,12 @@ fn generated_by_marker(bytes: &[u8]) -> bool {
 /// cannot be read (not a regular file, empty, over 64 KiB, not TOML of the three lists) is an error, never the defaults.
 pub(crate) fn read_repo_fd(b2: &saman::Blocking, root_fd: &eitri::Pinned) -> io::Result<RuleSet> {
     let bad = |why: String| io::Error::other(format!(".drgnx/search.toml cannot be read: {why}"));
-    let dir = match eitri::open_beneath(root_fd.fd.as_fd(), Path::new(".drgnx"), eitri::Kind::Dir) {
+    let dir = match eitri::open_beneath(
+        b2,
+        root_fd.fd.as_fd(),
+        Path::new(".drgnx"),
+        eitri::Kind::Dir,
+    ) {
         Ok(d) => d,
         Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(RuleSet::default());
@@ -1250,15 +1255,16 @@ pub fn list_with(
     let mut stat = |p: &str| -> Option<eitri::Meta> {
         let (parent, name) = p.rsplit_once('/').unwrap_or(("", p));
         if parent.is_empty() {
-            return eitri::stat_in(root_fd.fd.as_fd(), Path::new(name)).ok();
+            return eitri::stat_in(b2, root_fd.fd.as_fd(), Path::new(name)).ok();
         }
         if dir.as_ref().is_none_or(|d| d.0 != parent) {
             let pinned =
-                eitri::open_beneath(root_fd.fd.as_fd(), Path::new(parent), eitri::Kind::Dir).ok();
+                eitri::open_beneath(b2, root_fd.fd.as_fd(), Path::new(parent), eitri::Kind::Dir)
+                    .ok();
             dir = Some((parent.to_string(), pinned));
         }
         let fd = dir.as_ref()?.1.as_ref()?.fd.as_fd();
-        eitri::stat_in(fd, Path::new(name)).ok()
+        eitri::stat_in(b2, fd, Path::new(name)).ok()
     };
     let attributes: Vec<(String, Option<eitri::Meta>)> = paths
         .iter()

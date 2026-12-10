@@ -151,17 +151,17 @@ impl SaveJob {
     /// On the worker: hashes the bytes, queues the `Saving` record (the intent, with the hash) and waits until it is on disk,
     /// writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept), then
     /// queues the `Saved` record, the save point at the event the text reached. Without a journal only the file is written.
-    pub fn run(self) -> villa::Result<SaveReceipt> {
+    pub fn run(self, b: &saman::Blocking) -> villa::Result<SaveReceipt> {
         if let Some(j) = &self.journal {
             let hash = skra::content_hash(&self.bytes);
             j.saving(self.doc, self.upto, hash, self.seqs.clone())?
                 .sync()?;
         }
-        eitri::replace_file(&self.path, &self.bytes).map_err(|e| {
+        eitri::replace_file(b, &self.path, &self.bytes).map_err(|e| {
             villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
         })?;
         if let Some(j) = &self.journal {
-            j.mark_saved(self.doc, self.upto, self.seqs)?;
+            j.mark_saved(b, self.doc, self.upto, self.seqs)?;
         }
         Ok(SaveReceipt { doc: self.doc })
     }
@@ -172,7 +172,7 @@ impl SaveJob {
     /// and the save is the same. A disk error in the retire is returned (the file and its save point are already written).
     pub fn run_on(self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
         let (doc, journal) = (self.doc, self.journal.clone());
-        let receipt = self.run()?;
+        let receipt = self.run(b)?;
         if let Some(j) = journal
             && let Some(taken) = port.taken(doc)
         {
@@ -198,8 +198,8 @@ fn now_ms() -> u64 {
 impl Document {
     /// Opens the file at the absolute path `path`: mapped, so a huge file costs no copy. It has no stream yet. A
     /// read-only document refuses edits and has no journal.
-    pub fn open_file(path: &Path, read_only: bool) -> villa::Result<Document> {
-        let buffer = Buffer::open_mapped(path)?;
+    pub fn open_file(b: &saman::Blocking, path: &Path, read_only: bool) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped(b, path)?;
         Ok(Document {
             id: skra::doc_id_of(path),
             stream: None,
@@ -283,8 +283,8 @@ impl Document {
     }
 
     /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.
-    pub fn save(&mut self) -> villa::Result<()> {
-        let receipt = self.save_job()?.run()?;
+    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+        let receipt = self.save_job()?.run(b)?;
         self.saved(receipt)
     }
 
@@ -324,12 +324,12 @@ impl Document {
         binding: Option<&Path>,
     ) -> villa::Result<Document> {
         let mut d = match binding {
-            Some(p) => Document::open_file(p, false)?,
+            Some(p) => Document::open_file(b, p, false)?,
             None => Document::untitled(id),
         };
         d.id = id;
         d.journal_root = Some(root.to_path_buf());
-        let unsaved = Journal::read_unsaved(root, id, &|hash| match binding {
+        let unsaved = Journal::read_unsaved(b, root, id, &|hash| match binding {
             Some(p) => Ok(skra::content_hash(&eitri::fs::read(b, p)?) == *hash),
             None => Ok(false),
         })?;
@@ -343,12 +343,12 @@ impl Document {
         d.last_journaled = unsaved.events.last().map(|e| e.id);
         // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed
         // events still need their save point
-        d.journal()?;
+        d.journal(b)?;
         if let Some(upto) = unsaved.resolved
             && let Some(j) = &d.journal
         {
             // a save reached the file and the crash came before its save point: write the point now
-            j.mark_saved(id, upto, d.seqs_list())?;
+            j.mark_saved(b, id, upto, d.seqs_list())?;
         }
         Ok(d)
     }
@@ -411,25 +411,26 @@ impl Document {
         Ok(())
     }
 
-    fn journal(&mut self) -> villa::Result<Option<&Journal>> {
+    fn journal(&mut self, b: &saman::Blocking) -> villa::Result<Option<&Journal>> {
         if self.journal.is_none()
             && let Some(root) = &self.journal_root
         {
             // the numbers start above every journal under the root, also of the documents this process has not opened
-            self.space.seed(root)?;
-            self.journal = Some(Arc::new(Journal::open(root, self.id)?));
+            self.space.seed(b, root)?;
+            self.journal = Some(Arc::new(Journal::open(b, root, self.id)?));
         }
         Ok(self.journal.as_deref())
     }
 
     /// Applies `e` by writer `by`: to the buffer and, as events, to the journal. A replacement is two events (the
     /// delete, then the insert). Never calls the hub. `Refused` on a read-only document.
-    pub fn edit(&mut self, by: WriterId, e: Edit) -> villa::Result<()> {
+    pub fn edit(&mut self, b: &saman::Blocking, by: WriterId, e: Edit) -> villa::Result<()> {
         if self.read_only {
             return Err(villa::Error::refused("This document is read-only."));
         }
         if e.del > 0 {
             self.edit_one(
+                b,
                 by,
                 Edit {
                     at: e.at,
@@ -440,6 +441,7 @@ impl Document {
         }
         if !e.ins.is_empty() {
             self.edit_one(
+                b,
                 by,
                 Edit {
                     at: e.at,
@@ -466,10 +468,10 @@ impl Document {
     /// One local edit: **the journal first, then the buffer** (spec 4.7.1). The edit is checked, its event is built and
     /// queued in the journal, and only then do the buffer, the writer's number, the version and the save point's event
     /// change. A journal that refuses the event leaves the document as it was.
-    fn edit_one(&mut self, by: WriterId, e: Edit) -> villa::Result<()> {
+    fn edit_one(&mut self, b: &saman::Blocking, by: WriterId, e: Edit) -> villa::Result<()> {
         self.check_range(&e)?;
         // the journal opens first: that seeds the numbers from every journal under the root
-        self.journal()?;
+        self.journal(b)?;
         let journal = self.journal.clone();
         // the writer's one counter, held from the draw to the new value: two documents never draw the same number
         let space = self.space.clone();
@@ -498,7 +500,7 @@ impl Document {
             op,
         };
         if let Some(j) = &journal {
-            j.append(&ev)?;
+            j.append(b, &ev)?;
         }
         self.buffer.apply(
             e,
@@ -518,14 +520,14 @@ impl Document {
     /// Applies events from the bus: others' changes (positions are against this document's text now, as the hub
     /// sends them). Events of other documents are skipped. Each one is journaled first, as an `Applied` record (the hub
     /// skips those: it has the event), so a replay has every position against the text it was made on.
-    pub fn apply_remote(&mut self, evs: &[Event]) -> villa::Result<()> {
+    pub fn apply_remote(&mut self, b: &saman::Blocking, evs: &[Event]) -> villa::Result<()> {
         for ev in evs {
             let Some(edit) = self.edit_of(ev) else {
                 continue;
             };
             self.check_range(&edit)?;
-            if let Some(j) = self.journal()? {
-                j.append_applied(ev)?;
+            if let Some(j) = self.journal(b)? {
+                j.append_applied(b, ev)?;
             }
             self.apply_event(ev)?;
             self.last_journaled = Some(ev.id);

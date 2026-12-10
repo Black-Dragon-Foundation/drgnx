@@ -48,10 +48,10 @@ impl Record {
         dir.join(format!("{id}.json"))
     }
 
-    pub fn write(&self, dir: &Path) -> io::Result<()> {
+    pub fn write(&self, b: &saman::Blocking, dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        eitri::replace_file(&Record::path(dir, &self.id), &bytes).map_err(io::Error::other)
+        eitri::replace_file(b, &Record::path(dir, &self.id), &bytes).map_err(io::Error::other)
     }
 
     pub fn remove(dir: &Path, id: &str) {
@@ -63,7 +63,7 @@ impl Record {
 }
 
 /// Every record in DIR (unreadable ones skipped), by id.
-pub fn read_all(dir: &Path) -> Vec<Record> {
+pub fn read_all(b2: &saman::Blocking, dir: &Path) -> Vec<Record> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -74,7 +74,9 @@ pub fn read_all(dir: &Path) -> Vec<Record> {
                 .to_str()
                 .is_some_and(|n| n.ends_with(".json") && !n.starts_with('.'))
         })
-        .filter_map(|e| serde_json::from_slice(&eitri::read_file(&e.path(), RECORD_CAP).ok()?).ok())
+        .filter_map(|e| {
+            serde_json::from_slice(&eitri::read_file(b2, &e.path(), RECORD_CAP).ok()?).ok()
+        })
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
@@ -86,21 +88,24 @@ mod tests {
 
     #[test]
     fn records_round_trip() {
-        let dir = std::env::temp_dir().join(format!("drgnx-term-reg-{}", std::process::id()));
-        let r = Record {
-            id: "a1".into(),
-            pid: 7,
-            start_time: 9,
-            socket: dir.join("a1.sock"),
-            view: "term:a1".into(),
-            class: "gui".into(),
-            cwd: "/".into(),
-            ..Record::default()
-        };
-        r.write(&dir).unwrap();
-        eitri::replace_file(&dir.join("junk.json"), b"{").unwrap();
-        assert_eq!(read_all(&dir), vec![r.clone()]);
-        Record::remove(&dir, "a1");
-        std::fs::remove_dir_all(&dir).unwrap();
+        saman::entry(|b| {
+            let dir = std::env::temp_dir().join(format!("drgnx-term-reg-{}", std::process::id()));
+            let r = Record {
+                id: "a1".into(),
+                pid: 7,
+                start_time: 9,
+                socket: dir.join("a1.sock"),
+                view: "term:a1".into(),
+                class: "gui".into(),
+                cwd: "/".into(),
+                ..Record::default()
+            };
+            r.write(b, &dir).unwrap();
+            eitri::replace_file(b, &dir.join("junk.json"), b"{").unwrap();
+            assert_eq!(read_all(b, &dir), vec![r.clone()]);
+            Record::remove(&dir, "a1");
+            std::fs::remove_dir_all(&dir).unwrap();
+        })
+        .unwrap();
     }
 }

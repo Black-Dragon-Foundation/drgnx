@@ -67,6 +67,9 @@ fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
     }
 }
 
+/// What a prune asks about one registration: its hash, its owner (pid and start) and why its session closed.
+type Asked = (String, Option<(u32, u64)>, Option<String>);
+
 fn internal(message: impl ToString) -> Error {
     error(ErrorCode::Internal, message, None)
 }
@@ -496,7 +499,7 @@ impl Gate {
                     continue;
                 }
             };
-            if let Some(why) = gone(&kept, sessions) {
+            if let Some(why) = gone(&kept, sessions).await {
                 tracing::info!(agent = kept.reg.agent, "dropped a registration: {why}");
                 delete(db, &hash).await;
                 continue;
@@ -512,7 +515,7 @@ impl Gate {
                 continue;
             }
             if let ListenerId::Session(sid) = &kept.reg.listener
-                && let Err(e) = self.session_socket(sessions, sid)
+                && let Err(e) = self.session_socket(sessions, sid).await
             {
                 tracing::warn!(sid, "dropped a registration: {}", e.message);
                 delete(db, &hash).await;
@@ -554,10 +557,16 @@ impl Gate {
     /// Prune the registrations whose owner is gone or whose session closed (each tick).
     pub async fn prune(&self, sessions: &Sessions) {
         let Ok(db) = self.db() else { return };
-        let gone: Vec<(String, String)> = read(&self.regs.0)
+        let asked: Vec<Asked> = read(&self.regs.0)
             .iter()
-            .filter_map(|(h, k)| gone(k, sessions).map(|why| (h.clone(), why)))
+            .map(|(h, k)| (h.clone(), k.owner, closed(k, sessions)))
             .collect();
+        let mut gone: Vec<(String, String)> = Vec::new();
+        for (hash, owner, closed) in asked {
+            if let Some(why) = owner_gone(owner).await.or(closed) {
+                gone.push((hash, why));
+            }
+        }
         if gone.is_empty() {
             return;
         }
@@ -611,7 +620,10 @@ impl Gate {
             (None, Some(j)) => self.job_budget(j).await,
             (None, None) => None,
         };
-        let owner = owner_of(owner, peer_pid)?;
+        let owner = saman::blocking::FS
+            .run("gateway-owner", move |b| owner_of(b, owner, peer_pid))
+            .await
+            .map_err(|e| internal(format!("the owner's start time: {e}")))??;
         let token = token().map_err(|e| internal(format!("no token: {e}")))?;
         crate::recording::secret(&token);
         let hash = token_hash(token.as_bytes());
@@ -621,7 +633,7 @@ impl Gate {
         let (listener, url, socket) = match sid {
             Some(sid) => {
                 let sid = sid.as_str().to_owned();
-                let path = self.session_socket(sessions, &sid)?;
+                let path = self.session_socket(sessions, &sid).await?;
                 (ListenerId::Session(sid), None, Some(path))
             }
             None => (
@@ -657,17 +669,19 @@ impl Gate {
     }
 
     /// Session SID's `gateway.sock`, served by the engine until the session closes.
-    fn session_socket(&self, sessions: &Sessions, sid: &str) -> Result<PathBuf, Error> {
+    async fn session_socket(&self, sessions: &Sessions, sid: &str) -> Result<PathBuf, Error> {
         let gw = self.engine()?.0.clone();
         let id = ListenerId::Session(sid.to_owned());
-        sessions.gateway_socket(sid, move |l: UnixListener, cancel: CancellationToken| {
-            sessions.serve(module_path!(), async move {
-                tokio::select! {
-                    () = cancel.cancelled() => {}
-                    () = bifrost::listen::serve_unix(gw, l, id) => {}
-                }
-            });
-        })
+        sessions
+            .gateway_socket(sid, move |l: UnixListener, cancel: CancellationToken| {
+                sessions.serve(module_path!(), async move {
+                    tokio::select! {
+                        () = cancel.cancelled() => {}
+                        () = bifrost::listen::serve_unix(gw, l, id) => {}
+                    }
+                });
+            })
+            .await
     }
 
     /// The registration's chain, judged: at least one step usable now, else every step's reason.
@@ -731,13 +745,17 @@ impl Gate {
     /// process (with its start time), good on the loopback listener only.  The owner's earlier editor tokens go
     /// first, so a reconnecting editor rotates; the row is written before the answer.
     pub async fn editor_token(&self, peer_pid: Option<i32>) -> Result<EditorToken, Error> {
-        let owner = owner_of(None, peer_pid)?.ok_or_else(|| {
-            error(
-                ErrorCode::NotAllowed,
-                "an editor token needs its owner, and the caller's process cannot be read",
-                None,
-            )
-        })?;
+        let owner = saman::blocking::FS
+            .run("gateway-owner", move |b| owner_of(b, None, peer_pid))
+            .await
+            .map_err(|e| internal(format!("the owner's start time: {e}")))??
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::NotAllowed,
+                    "an editor token needs its owner, and the caller's process cannot be read",
+                    None,
+                )
+            })?;
         let token = token().map_err(|e| internal(format!("no token: {e}")))?;
         crate::recording::secret(&token);
         let hash = token_hash(token.as_bytes());
@@ -1078,13 +1096,26 @@ impl Gate {
 }
 
 /// Why kept registration K goes: its owner is gone (a dead pid, or another start time), or its session closed.
-fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
-    if let Some((pid, start)) = k.owner {
-        let now = i32::try_from(pid).ok().and_then(sessions::owner_start);
-        if now != Some(start) {
-            return Some(format!("its owner (pid {pid}) is gone"));
-        }
-    }
+async fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
+    owner_gone(k.owner).await.or_else(|| closed(k, sessions))
+}
+
+/// Why the owner (its pid and start time) is gone, read from /proc on the FS class.
+async fn owner_gone(owner: Option<(u32, u64)>) -> Option<String> {
+    let (pid, start) = owner?;
+    let now = crate::clock::blocking(move |b| {
+        i32::try_from(pid)
+            .ok()
+            .and_then(|p| sessions::owner_start(b, p))
+    })
+    .await
+    .ok()
+    .flatten();
+    (now != Some(start)).then(|| format!("its owner (pid {pid}) is gone"))
+}
+
+/// Why K's session is closed, if it is one.
+fn closed(k: &Kept, sessions: &Sessions) -> Option<String> {
     match &k.reg.listener {
         ListenerId::Session(sid) if !sessions.is_live(sid) => {
             Some(format!("its session {sid} is closed"))
@@ -1094,20 +1125,24 @@ fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
 }
 
 /// The owner: the params' pid (which must run), else the caller's; with its start time.  None when neither reads.
-fn owner_of(owner: Option<u64>, peer_pid: Option<i32>) -> Result<Option<(u32, u64)>, Error> {
+fn owner_of(
+    b: &saman::Blocking,
+    owner: Option<u64>,
+    peer_pid: Option<i32>,
+) -> Result<Option<(u32, u64)>, Error> {
     match owner {
         Some(o) => {
             let pid = i32::try_from(o)
                 .ok()
                 .filter(|p| *p > 0)
                 .ok_or_else(|| invalid("owner", "not a process id"))?;
-            let start = sessions::owner_start(pid)
+            let start = sessions::owner_start(b, pid)
                 .ok_or_else(|| invalid("owner", format!("process {pid} is not running")))?;
             Ok(Some((pid as u32, start)))
         }
         None => Ok(peer_pid
             .filter(|p| *p > 0)
-            .and_then(|p| sessions::owner_start(p).map(|s| (p as u32, s)))),
+            .and_then(|p| sessions::owner_start(b, p).map(|s| (p as u32, s)))),
     }
 }
 
@@ -1627,52 +1662,55 @@ mod tests {
 
     #[test]
     fn a_reused_owner_pid_prunes() {
-        saman::block_on_current(async move {
-            let h = hub().await;
-            let g = &h.front.gate;
-            table(g).await;
-            let me = std::process::id();
-            g.register(
-                register_params(json!({"chain": [["local", null]], "owner": me})),
-                None,
-                &h.front.mcp,
-            )
-            .await
-            .unwrap();
-            g.prune(&h.front.mcp).await;
-            assert_eq!(g.status().registrations, 1, "its owner lives");
-            // the pid is the same, its start time another: another process
-            for k in write(&g.regs.0).values_mut() {
-                let (pid, start) = k.owner.unwrap();
-                k.owner = Some((pid, start + 1));
-            }
-            g.prune(&h.front.mcp).await;
-            assert_eq!(g.status().registrations, 0);
-            assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
-            // and at start: a row whose owner is another process is dropped, one of a live owner kept
-            let mine = sessions::owner_start(me as i32).unwrap();
-            let db = g.db().unwrap().clone();
-            db.write(move |c| {
-                c.execute_batch(&format!(
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = hub().await;
+                let g = &h.front.gate;
+                table(g).await;
+                let me = std::process::id();
+                g.register(
+                    register_params(json!({"chain": [["local", null]], "owner": me})),
+                    None,
+                    &h.front.mcp,
+                )
+                .await
+                .unwrap();
+                g.prune(&h.front.mcp).await;
+                assert_eq!(g.status().registrations, 1, "its owner lives");
+                // the pid is the same, its start time another: another process
+                for k in write(&g.regs.0).values_mut() {
+                    let (pid, start) = k.owner.unwrap();
+                    k.owner = Some((pid, start + 1));
+                }
+                g.prune(&h.front.mcp).await;
+                assert_eq!(g.status().registrations, 0);
+                assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
+                // and at start: a row whose owner is another process is dropped, one of a live owner kept
+                let mine = sessions::owner_start(b, me as i32).unwrap();
+                let db = g.db().unwrap().clone();
+                db.write(move |c| {
+                    c.execute_batch(&format!(
                 "insert into registration(hash, listener, chain, owner, owner_start, at) values \
                  ('a', 'loopback', '[[\"local\",null]]', {me}, {mine}, 1), \
                  ('b', 'loopback', '[[\"local\",null]]', {me}, {}, 1), \
                  ('c', 'loopback', '[[\"local\",null]]', null, null, 1)",
                 mine + 1
             ))?;
-                Ok(())
+                    Ok(())
+                })
+                .await
+                .unwrap();
+                g.restore(&h.front.mcp).await;
+                assert_eq!(
+                    rows_of(h.dir.path(), "select hash from registration order by hash"),
+                    vec![vec![json!("a")], vec![json!("c")]],
+                    "an owner-less one stays until unregistered"
+                );
+                assert_eq!(g.status().registrations, 2);
+                h.front.end_now().await;
             })
-            .await
-            .unwrap();
-            g.restore(&h.front.mcp).await;
-            assert_eq!(
-                rows_of(h.dir.path(), "select hash from registration order by hash"),
-                vec![vec![json!("a")], vec![json!("c")]],
-                "an owner-less one stays until unregistered"
-            );
-            assert_eq!(g.status().registrations, 2);
-            h.front.end_now().await;
         })
+        .unwrap();
     }
 
     /// Pattern D (the squatter holds the port before the hub listens: nothing races).  The kept port is taken at start:
@@ -1680,6 +1718,7 @@ mod tests {
     /// dropped, so a process squatting it collects only dead tokens; their holders ask again.
     #[test]
     fn a_moved_port_drops_the_tokens_issued_for_the_old_one() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let h = unopened().await;
             let g = &h.front.gate;
@@ -1688,7 +1727,7 @@ mod tests {
             let db = g.db().unwrap().clone();
             kv_set(&db, KV_PORT, &old.to_string()).await;
             let me = me();
-            let mine = sessions::owner_start(me).unwrap();
+            let mine = sessions::owner_start(b, me).unwrap();
             db.write(move |c| {
             c.execute_batch(&format!(
                 "insert into registration(hash, class, listener, chain, owner, owner_start, at) values \
@@ -1718,6 +1757,7 @@ mod tests {
             drop(squatter);
             h.front.end_now().await;
         })
+    }).unwrap();
     }
 
     #[test]
@@ -1913,63 +1953,67 @@ mod tests {
 
     #[test]
     fn a_second_editor_token_replaces_the_first() {
-        saman::block_on_current(async move {
-            let h = hub().await;
-            let g = &h.front.gate;
-            let first = g.editor_token(Some(me())).await.unwrap();
-            // another process's editor token is its own
-            let mut other = crate::proc::Command::new("sleep")
-                .arg("60")
-                .spawn(
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Inherit,
-                )
-                .unwrap();
-            let theirs = g.editor_token(Some(other.id() as i32)).await.unwrap();
-            let second = g.editor_token(Some(me())).await.unwrap();
-            assert_ne!(first.token.expose(), second.token.expose());
-            assert!(
-                g.regs
-                    .find(&token_hash(first.token.expose().as_bytes()))
-                    .is_none()
-            );
-            assert!(
-                g.regs
-                    .find(&token_hash(second.token.expose().as_bytes()))
-                    .is_some()
-            );
-            assert!(
-                g.regs
-                    .find(&token_hash(theirs.token.expose().as_bytes()))
-                    .is_some()
-            );
-            let mut hashes = rows_of(
-                h.dir.path(),
-                "select hash from registration where class = 'editor'",
-            );
-            hashes.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-            let mut want = vec![
-                vec![json!(token_hash(second.token.expose().as_bytes()))],
-                vec![json!(token_hash(theirs.token.expose().as_bytes()))],
-            ];
-            want.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-            assert_eq!(hashes, want, "one row per owner");
-            // pruned with its owner
-            other.kill().unwrap();
-            other.wait().unwrap();
-            g.prune(&h.front.mcp).await;
-            assert!(
-                g.regs
-                    .find(&token_hash(theirs.token.expose().as_bytes()))
-                    .is_none()
-            );
-            assert_eq!(g.status().registrations, 1);
-            // a caller whose process cannot be read gets none
-            let e = g.editor_token(None).await.unwrap_err();
-            assert_eq!(e.code, ErrorCode::NotAllowed);
-            h.front.end_now().await;
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub().await;
+                let g = &h.front.gate;
+                let first = g.editor_token(Some(me())).await.unwrap();
+                // another process's editor token is its own
+                let mut other = crate::proc::Command::new("sleep")
+                    .arg("60")
+                    .spawn(
+                        b2,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                    )
+                    .unwrap();
+                let theirs = g.editor_token(Some(other.id() as i32)).await.unwrap();
+                let second = g.editor_token(Some(me())).await.unwrap();
+                assert_ne!(first.token.expose(), second.token.expose());
+                assert!(
+                    g.regs
+                        .find(&token_hash(first.token.expose().as_bytes()))
+                        .is_none()
+                );
+                assert!(
+                    g.regs
+                        .find(&token_hash(second.token.expose().as_bytes()))
+                        .is_some()
+                );
+                assert!(
+                    g.regs
+                        .find(&token_hash(theirs.token.expose().as_bytes()))
+                        .is_some()
+                );
+                let mut hashes = rows_of(
+                    h.dir.path(),
+                    "select hash from registration where class = 'editor'",
+                );
+                hashes.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                let mut want = vec![
+                    vec![json!(token_hash(second.token.expose().as_bytes()))],
+                    vec![json!(token_hash(theirs.token.expose().as_bytes()))],
+                ];
+                want.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                assert_eq!(hashes, want, "one row per owner");
+                // pruned with its owner
+                other.kill().unwrap();
+                other.wait().unwrap();
+                g.prune(&h.front.mcp).await;
+                assert!(
+                    g.regs
+                        .find(&token_hash(theirs.token.expose().as_bytes()))
+                        .is_none()
+                );
+                assert_eq!(g.status().registrations, 1);
+                // a caller whose process cannot be read gets none
+                let e = g.editor_token(None).await.unwrap_err();
+                assert_eq!(e.code, ErrorCode::NotAllowed);
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     #[test]

@@ -25,7 +25,7 @@ struct Plain {
 }
 
 impl Launch for Plain {
-    fn start(&self, _b: &saman::Blocking, spec: &WorkerSpec) -> Result<Started, String> {
+    fn start(&self, b: &saman::Blocking, spec: &WorkerSpec) -> Result<Started, String> {
         let mut c = Command::new(BIN)
             .arg("hrafn-parse")
             .arg("--lib")
@@ -35,7 +35,7 @@ impl Launch for Plain {
             .arg("--sha256")
             .arg(&spec.sha256)
             .new_session()
-            .spawn(Io::Pipe, Io::Pipe, Io::Pipe)
+            .spawn(b, Io::Pipe, Io::Pipe, Io::Pipe)
             .map_err(|e| e.to_string())?;
         let pid = c.id() as i32;
         saman::lock(&self.pids).push(pid);

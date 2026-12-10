@@ -63,9 +63,9 @@ fn two_hubs_one_lock_second_exits_3() {
     saman::entry(|b| {
         let root = Root::new(b);
         let socket = root.socket();
-        let mut first = Hub::start(&root, 1);
+        let mut first = Hub::start(b, &root, 1);
         first.wait_ready(b, &socket);
-        let mut second = Hub::start(&root, 2);
+        let mut second = Hub::start(b, &root, 2);
         let status = second.wait_exit();
         assert_eq!(status.code(), Some(3), "{}", second.stderr_text(b));
         assert!(
@@ -101,7 +101,7 @@ fn the_path_is_statted_not_proc_self_exe() {
         // `spawn` can return before the exec, while /proc/PID/exe still names this test binary: wait for the exec
         let mut cmd = Command::new(&live);
         cmd.arg("60");
-        let (mut child, exec) = support::ExecHandshake::spawn(&mut cmd).unwrap();
+        let (mut child, exec) = support::ExecHandshake::spawn(b, &mut cmd).unwrap();
         exec.wait();
         let by_path = ExeWatch::new(&live).unwrap();
         #[cfg(target_os = "linux")]
@@ -131,9 +131,9 @@ fn launchd_never_loops_on_exit_3() {
         // real code and reason in the hub's log and on stderr; without it the same start ends 3 (the test above)
         let root = Root::new(b);
         let socket = root.socket();
-        let mut first = Hub::start(&root, 1);
+        let mut first = Hub::start(b, &root, 1);
         first.wait_ready(b, &socket);
-        let mut second = Hub::start_with(&root, 2, &["--supervisor", "launchd"]);
+        let mut second = Hub::start_with(b, &root, 2, &["--supervisor", "launchd"]);
         let status = second.wait_exit();
         assert_eq!(status.code(), Some(0), "{}", second.stderr_text(b));
         assert!(
@@ -170,11 +170,11 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
         // a stale lock file naming a live process nobody holds: not running, and the process lives
         let mut sleeper = Command::new("sleep")
             .arg("60")
-            .spawn(Io::Inherit, Io::Inherit, Io::Inherit)
+            .spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)
             .unwrap();
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         // private, as a hub makes it (stop refuses a directory open to others)
-        paths::private_dir(socket.parent().unwrap()).unwrap();
+        paths::private_dir(b, socket.parent().unwrap()).unwrap();
         eitri::fs::write(
             b,
             paths::lock_path(&socket),
@@ -191,7 +191,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
         annall::done(sleeper.kill(), "server");
         annall::done(sleeper.wait(), "server");
         // a running hub: stopped by name and pid (`stop` answers at the hub's mark: its budget only bounds a failure)
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let out = stop(&["--timeout", &support::FAILED_AFTER.as_secs().to_string()]);
         assert_eq!(out.status.code(), Some(0), "{out:?} {}", hub.stderr_text(b));
@@ -212,7 +212,7 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
         let root = Root::new(b);
         let socket = root.socket();
         let cap = paths::cap_path(&socket);
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let text = eitri::fs::read_to_string(b, &cap).unwrap();
         assert_eq!(text.len(), 64, "{text:?}");
@@ -253,7 +253,7 @@ fn the_lock_file_holds_pid_and_start_time() {
     saman::entry(|b| {
         let root = Root::new(b);
         let socket = root.socket();
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let lock = paths::lock_path(&socket);
         assert_eq!(mode(&lock), 0o600);
@@ -292,7 +292,7 @@ fn a_stopped_reader_is_dropped_after_16_mib_while_another_keeps_reading() {
         const SIZE: u64 = 64 * 1024; // 32 MiB in all
         let root = Root::new(b);
         let socket = root.socket();
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let flood =
             json!({"id": 1, "method": "__test_flood", "params": {"lines": LINES, "size": SIZE}});
@@ -372,7 +372,7 @@ fn test_clock_emits_on_advance_only() {
         )
         .unwrap();
         std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let mut hub = Hub::start_with(&root, 1, &["--test-clock"]);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-clock"]);
         hub.wait_ready(b, &socket);
         let mut editor = Client::open(&socket);
         editor.hello(&socket);
@@ -446,7 +446,7 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
         )
         .unwrap();
         std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let mut c = Client::open(&socket);
         c.hello(&socket);
@@ -489,7 +489,7 @@ fn the_lines_a_client_sent_before_it_left_are_served() {
         // counts.  The hub picks between a closed connection and its next line at random, so it is tried 20 times.
         let root = Root::new(b);
         let socket = root.socket();
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let refusals = |socket: &Path| {
             let mut c = Client::open(socket);
@@ -578,7 +578,7 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
         let logs = |root: &Root| log_text(b, root.log_dir());
         let root = Root::new(b);
         let socket = root.socket();
-        let mut hub = Hub::start_with(&root, 1, &["--test-hold-store"]);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-store"]);
         hub.wait_ready(b, &socket);
         let mut editor = Client::open(&socket);
         editor.hello(&socket);
@@ -662,7 +662,7 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
         let logs = |root: &Root| log_text(b, root.log_dir());
         let root = Root::new(b);
         let socket = root.socket();
-        let mut hub = Hub::start_with(&root, 1, &["--test-hold-store"]);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-store"]);
         hub.wait_ready(b, &socket);
         unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
         // the log is looked at again until it names the thread (`FAILED_AFTER` only bounds a failure)
@@ -721,7 +721,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
         let logs = |root: &Root| log_text(b, root.log_dir());
         let root = Root::new(b);
         let socket = root.socket();
-        let mut hub = Hub::start_with(&root, 1, &[]);
+        let mut hub = Hub::start_with(b, &root, 1, &[]);
         hub.wait_ready(b, &socket);
         unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
         let status = hub.wait_exit();
@@ -817,6 +817,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
         let socket = root.socket();
         let lock = paths::lock_path(&socket);
         let mut hub = Hub::start_with(
+            b,
             &root,
             1,
             &["--test-hold-store", "--test-slow-stop-ms", "2500"],
@@ -905,6 +906,7 @@ fn stop_signals_a_hub_that_ignores_shutdown() {
         let root = Root::new(b);
         let socket = root.socket();
         let mut hub = Hub::start_with(
+            b,
             &root,
             1,
             &["--test-ignore-shutdown", "--test-slow-stop-ms", "2500"],
@@ -940,6 +942,7 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
         let socket = root.socket();
         let lock = paths::lock_path(&socket);
         let mut hub = Hub::start_with(
+            b,
             &root,
             1,
             &["--test-hold-store", "--test-slow-stop-ms", "2500"],
@@ -1006,12 +1009,12 @@ fn a_child_is_its_image_once_the_exec_handshake_ends() {
     // many spawns at once: `Command::spawn` can return before the exec, and the more threads fork, the likelier
     let threads: Vec<_> = (0..8)
         .map(|_| {
-            saman::spawn_thread("exec-handshake", |_b| {
+            saman::spawn_thread("exec-handshake", |b| {
                 let mut early = 0;
                 for _ in 0..100 {
                     let mut cmd = Command::new("/bin/sleep");
                     cmd.arg("60");
-                    let (mut child, exec) = ExecHandshake::spawn(&mut cmd).unwrap();
+                    let (mut child, exec) = ExecHandshake::spawn(b, &mut cmd).unwrap();
                     exec.wait();
                     let exe = image_of(child.id());
                     early += usize::from(exe.file_name().unwrap() != "sleep");

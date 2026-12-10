@@ -30,7 +30,7 @@ fn main() -> ExitCode {
 fn scene(token: &saman::Blocking) -> ExitCode {
     let dir = std::env::current_dir().unwrap_or_default().join("target");
     let path = dir.join("vefr_huge.txt");
-    let mut f = match eitri::create_exclusive(&path, 0o600) {
+    let mut f = match eitri::create_exclusive(token, &path, 0o600) {
         Ok(f) => f,
         Err(e) => {
             return fail(format!("cannot make {}: {e}", path.display()));
@@ -45,7 +45,7 @@ fn scene(token: &saman::Blocking) -> ExitCode {
     drop(f);
 
     let t0 = stund::real::Instant::now();
-    let mut b = match Buffer::open_mapped(&path) {
+    let mut b = match Buffer::open_mapped(token, &path) {
         Ok(b) => b,
         Err(e) => return fail(format!("cannot map the file: {e}")),
     };
@@ -83,7 +83,7 @@ fn scene(token: &saman::Blocking) -> ExitCode {
         .skip_while(|a| a != "--out")
         .nth(1)
         .unwrap_or_else(|| "target/vag/vefr_huge.json".into());
-    let wrote = report.write_json(&out);
+    let wrote = report.write_json(token, &out);
     drop(b);
     // the big file is ours: removed beneath its folder, through eitri
     let removed = eitri::open_path(token, &dir, eitri::Kind::Dir).and_then(|d| {

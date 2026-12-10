@@ -133,7 +133,7 @@ fn run_unchecked(
         ..Seen::default()
     };
     if seen.setup.is_none() {
-        let log = eitri::open_append(std::path::Path::new(&spec.log), Some(0o644));
+        let log = eitri::open_append(b, std::path::Path::new(&spec.log), Some(0o644));
         match log {
             Err(e) => seen.setup = Some(format!("the log {}: {e}", spec.log.display())),
             Ok(log) => {
@@ -196,8 +196,8 @@ fn run_unchecked(
         }
     }
     let stop = seen.timed_out || seen.stopped;
-    let result = judge(dir, spec, &seen, mono_s() - t0);
-    if let Err(e) = result.write(dir) {
+    let result = judge(b, dir, spec, &seen, mono_s() - t0);
+    if let Err(e) = result.write(b, dir) {
         annall::eline!("sleipnir job-exec: result.json: {e}");
     }
     (result, stop)
@@ -261,12 +261,13 @@ fn watch(
     let me = unsafe { libc::getpid() };
     // what the disk watch counts this job's growth from
     if let Err(e) = eitri::replace_file(
+        b,
         std::path::Path::new(&dir.join(disk::DISK_START)),
         AsRef::<[u8]>::as_ref(&disk::size(dir).to_string()),
     ) {
         annall::eline!("sleipnir job-exec: the disk start record: {e}");
     }
-    let started = draugr::spawn_std(&job, &opts);
+    let started = draugr::spawn_std(b, &job, &opts);
     // our ends of the log's pipe closed: only the job holds them now
     drop((job, opts));
     let mut child = match started {
@@ -280,14 +281,14 @@ fn watch(
     let leader = leads_session();
     let sid = if leader { me } else { child.id() as i32 };
     // a process that left the session counts when born after the command
-    let born = memwatch::start_of(child.id() as i32);
+    let born = memwatch::start_of(b, child.id() as i32);
     let cap = memwatch::cap_bytes(spec.grant.mem_cap_mib);
     let every = (memwatch::TICK.as_millis() / TICK.as_millis()).max(1) as u32;
     // the runner folder is the attempt folder's grandparent (`<root>/jobs/<id>.<attempt>`)
     let root = dir.parent().and_then(Path::parent).map(Path::to_path_buf);
-    let probe = root
-        .as_ref()
-        .and_then(|r| Probe::system("", "", "drgnx-runner", r, forseti::Profile::Dedicated).ok());
+    let probe = root.as_ref().and_then(|r| {
+        Probe::system(b, "", "", "drgnx-runner", r, forseti::Profile::Dedicated).ok()
+    });
     let disk_every = (disk::EVERY.as_millis() / TICK.as_millis()).max(1) as u32;
     // idle sleep held off while job-exec lives (a Mac on battery still sleeps at lid close)
     let awake = cfg!(target_os = "macos").then(Awake::start).flatten();
@@ -301,7 +302,7 @@ fn watch(
             disk::check(b, p, r, dir, None);
         }
         if tick.is_multiple_of(every) {
-            let s = memwatch::scan(me, sid, born, marker);
+            let s = memwatch::scan(b, me, sid, born, marker);
             seen.peak = seen.peak.max(s.bytes);
             if s.bytes > cap {
                 memwatch::kill_all(&s.pids);
@@ -349,13 +350,13 @@ fn watch(
         // a member lives)
         unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
     }
-    memwatch::kill_all(&memwatch::scan(me, sid, born, marker).pids);
+    memwatch::kill_all(&memwatch::scan(b, me, sid, born, marker).pids);
     if let Some(a) = awake {
         a.end();
     }
 }
 
-fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
+fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
     let mut log = vec![];
     if let Ok(f) = fs::File::open(&spec.log) {
         // what could be read is what the parser gets; a log that ends early is no reason to lose the verdict
@@ -364,7 +365,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
         }
     }
     let parsed = parse::parse(&spec.parser, &log);
-    let reason = read_kill_reason(dir);
+    let reason = read_kill_reason(b, dir);
     let evicted = reason.as_deref() == Some(crate::linux::jobexec::EVICTED);
     let ev = ExitEvidence {
         evicted,
@@ -579,6 +580,7 @@ mod tests {
             assert_eq!(r.verdict, Verdict::Pass);
             assert!(!stop);
             let log = eitri::read_string(
+                b,
                 std::path::Path::new(&d.path().join("log")),
                 eitri::SMALL_FILE,
             )
@@ -603,7 +605,7 @@ mod tests {
     fn the_job_writes_a_pipe_that_job_exec_copies_into_the_log() {
         saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        eitri::replace_file(
+        eitri::replace_file(b,
             std::path::Path::new(&d.path().join("in.txt")),
             "from a file\n".as_bytes(),
         )
@@ -617,7 +619,7 @@ mod tests {
             ],
         );
         let (r, _) = run_unchecked(b, d.path(), &s, None);
-        let log = eitri::read_string(
+        let log = eitri::read_string(b,
             std::path::Path::new(&d.path().join("log")),
             eitri::SMALL_FILE,
         )
@@ -640,6 +642,7 @@ mod tests {
             assert_eq!(r.verdict, Verdict::Pass, "{r:?}");
             assert!(!stop);
             let pid = eitri::read_string(
+                b,
                 std::path::Path::new(&d.path().join("left")),
                 eitri::SMALL_FILE,
             )
@@ -693,7 +696,7 @@ mod tests {
     fn a_job_below_the_disk_floor_is_stopped() {
         saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
-        eitri::replace_file(std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+        eitri::replace_file(b, std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
                 "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#))
         .unwrap();
         let dir = root.path().join("jobs").join("m1.1");

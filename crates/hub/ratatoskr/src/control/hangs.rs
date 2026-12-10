@@ -206,7 +206,7 @@ mod tests {
             assert!(ok, "the record thread wrote {:?}", read(b, &path));
             hangs.stall("a stall\n".into());
             let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
-                eitri::read_string(&dir.path().join("last-stall.txt"), CAP).ok()
+                eitri::read_string(b, &dir.path().join("last-stall.txt"), CAP).ok()
                     == Some("a stall\n".into())
             });
             assert!(ok, "the stall record was written");

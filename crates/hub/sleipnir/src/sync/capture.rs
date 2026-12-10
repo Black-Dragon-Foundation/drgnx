@@ -329,7 +329,7 @@ mod tests {
                 t.path(),
                 &[(b".gitignore", b"cache/\n"), (b"src.el", b"(x)\n")],
             );
-            write(&repo, b"cache/grammars/rust.so", b"\x7fELF");
+            write(b, &repo, b"cache/grammars/rust.so", b"\x7fELF");
             let err = capture(
                 b,
                 &repo,
@@ -377,15 +377,15 @@ mod tests {
                     (b"same", b"same\n"),
                 ],
             );
-            write(&repo, b"a", b"a changed, not staged\n");
-            write(&repo, b"s", b"staged\n");
+            write(b, &repo, b"a", b"a changed, not staged\n");
+            write(b, &repo, b"s", b"staged\n");
             user_git(b, &repo, &["add", "s"]);
-            write(&repo, b"u/untracked", b"untracked\n");
-            write(&repo, b"debug.log", b"ignored\n");
+            write(b, &repo, b"u/untracked", b"untracked\n");
+            write(b, &repo, b"debug.log", b"ignored\n");
             fs::remove_file(repo.join("b")).unwrap();
             user_git(b, &repo, &["rm", "-q", "c"]);
             // touched, not changed: not in the overlay
-            eitri::replace_file(std::path::Path::new(&repo.join("same")), b"same\n").unwrap();
+            eitri::replace_file(b, std::path::Path::new(&repo.join("same")), b"same\n").unwrap();
             let i = capture(b, &repo, &[]).unwrap();
             assert_eq!(i.commit, commit);
             assert_eq!(
@@ -416,20 +416,20 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
-            write(&repo, b"new", b"new\n");
+            write(b, &repo, b"new", b"new\n");
             let one = input_key(&capture(b, &repo, &[]).unwrap());
             assert_eq!(one, input_key(&capture(b, &repo, &[]).unwrap()));
             assert_eq!(one.len(), 64);
-            eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
+            eitri::replace_file(b, std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
             assert_eq!(
                 one,
                 input_key(&capture(b, &repo, &[]).unwrap()),
                 "a rewrite with the same bytes keeps the key"
             );
-            eitri::replace_file(std::path::Path::new(&repo.join("new")), b"other\n").unwrap();
+            eitri::replace_file(b, std::path::Path::new(&repo.join("new")), b"other\n").unwrap();
             assert_ne!(one, input_key(&capture(b, &repo, &[]).unwrap()));
             use std::os::unix::fs::PermissionsExt;
-            eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
+            eitri::replace_file(b, std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
             fs::set_permissions(repo.join("new"), fs::Permissions::from_mode(0o755)).unwrap();
             assert_ne!(
                 one,
@@ -462,9 +462,9 @@ mod tests {
             };
             let odd: [&[u8]; 4] = [b"a b", b"new\nline", not_utf8, b"dir with space/\x01ctl"];
             for (n, name) in odd.iter().enumerate() {
-                write(&repo, name, format!("odd {n}\n").as_bytes());
+                write(b, &repo, name, format!("odd {n}\n").as_bytes());
             }
-            write(&repo, b"tab\there", b"t changed\n");
+            write(b, &repo, b"tab\there", b"t changed\n");
             fs::remove_file(testutil::path(&repo, b"old \xc3\xa9\n")).unwrap();
             let i = capture(b, &repo, &[]).unwrap();
             let mut want: Vec<(&[u8], bool)> = odd.iter().map(|n| (*n, false)).collect();
@@ -472,7 +472,7 @@ mod tests {
             want.sort();
             assert_eq!(paths(&i.manifest), want);
 
-            let blobs = DirBlobs::of(&t.path().join("blobs"), &repo, &i);
+            let blobs = DirBlobs::of(b, &t.path().join("blobs"), &repo, &i);
             let p = slot::paths(&t.path().join("runner"), &key(), 0);
             slot::update(b, &p, &repo.join(".git"), &commit, &Overlay::of(&i, &blobs)).unwrap();
             for (n, name) in odd.iter().enumerate() {
@@ -505,7 +505,7 @@ mod tests {
             let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
             fs::create_dir(repo.join("vendored")).unwrap();
             user_git(b, &repo.join("vendored"), &["init", "-q"]);
-            write(&repo, b"vendored/x", b"x\n");
+            write(b, &repo, b"vendored/x", b"x\n");
             match capture(b, &repo, &[]).unwrap_err() {
                 SyncError::Refused { path, .. } => assert_eq!(path, b"vendored/"),
                 other => panic!("expected Refused, got {other}"),
@@ -521,15 +521,16 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
             let ignore = t.path().join("global-ignore");
-            eitri::replace_file(std::path::Path::new(&ignore), "*.secret\n".as_bytes()).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&ignore), "*.secret\n".as_bytes()).unwrap();
             let global = t.path().join("gitconfig");
             eitri::replace_file(
+                b,
                 std::path::Path::new(&global),
                 format!("[core]\n\texcludesFile = {}\n", ignore.display()).as_bytes(),
             )
             .unwrap();
-            write(&repo, b"key.secret", b"hush\n");
-            write(&repo, b"kept", b"kept\n");
+            write(b, &repo, b"key.secret", b"hush\n");
+            write(b, &repo, b"kept", b"kept\n");
             let i = capture_with(b, &repo, &[], &[global]).unwrap();
             assert_eq!(paths(&i.manifest), vec![(&b"kept"[..], false)]);
         })

@@ -114,105 +114,120 @@ fn every_extension_binding_is_kept_with_what_became_of_it() {
 
 #[test]
 fn a_refused_clash_rebound_by_the_user_runs_the_command_on_the_new_chord() {
-    let mut k = Keymap::new();
-    k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
-    k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
-        .expect_err("clash");
-    k.rebind_by_user("ext/b/zap", &chord("C-y C-z"), "C-c z")
-        .expect("the user's choice");
-    assert_eq!(run(&k, "C-c z"), Resolution::Command("ext/b/zap".into()));
-    assert_eq!(run(&k, "C-y C-z"), Resolution::None);
-    let w = k
-        .wanted()
-        .iter()
-        .find(|w| w.command == "ext/b/zap")
-        .expect("kept");
-    assert_eq!(w.state, WantedState::Rebound(chord("C-c z")));
-    assert_eq!(
-        w.chord,
-        chord("C-y C-z"),
-        "what the extension asked is unchanged"
-    );
+    saman::entry(|b| {
+        let mut k = Keymap::new();
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+        k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
+            .expect_err("clash");
+        k.rebind_by_user(b, "ext/b/zap", &chord("C-y C-z"), "C-c z")
+            .expect("the user's choice");
+        assert_eq!(run(&k, "C-c z"), Resolution::Command("ext/b/zap".into()));
+        assert_eq!(run(&k, "C-y C-z"), Resolution::None);
+        let w = k
+            .wanted()
+            .iter()
+            .find(|w| w.command == "ext/b/zap")
+            .expect("kept");
+        assert_eq!(w.state, WantedState::Rebound(chord("C-c z")));
+        assert_eq!(
+            w.chord,
+            chord("C-y C-z"),
+            "what the extension asked is unchanged"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_override_survives_the_extension_reloading() {
-    let mut k = Keymap::new();
-    k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
-    k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
-        .expect_err("clash");
-    k.rebind_by_user("ext/b/zap", &chord("C-y C-z"), "C-c z")
-        .expect("rebound");
-    // B reloads and asks again: no refusal, and the command stays on the user's chord
-    k.unload_extension("b");
-    k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
-        .expect("the user's override applies, there is nothing to refuse");
-    assert_eq!(run(&k, "C-c z"), Resolution::Command("ext/b/zap".into()));
-    assert_eq!(run(&k, "C-y C-z"), Resolution::None);
-    // the keys are the user's, so A's `C-y` is still A's
-    assert_eq!(run(&k, "C-y"), Resolution::Command("ext/a/yank".into()));
-    // the host that saved the overrides gets them back after a restart
-    let saved = k.overrides().to_vec();
-    let mut fresh = Keymap::new();
-    fresh.set_overrides(saved);
-    fresh
-        .bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
-        .expect("applies");
-    assert!(matches!(
-        fresh.wanted()[0].state,
-        WantedState::Rebound(ref to) if *to == chord("C-c z")
-    ));
+    saman::entry(|b| {
+        let mut k = Keymap::new();
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+        k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
+            .expect_err("clash");
+        k.rebind_by_user(b, "ext/b/zap", &chord("C-y C-z"), "C-c z")
+            .expect("rebound");
+        // B reloads and asks again: no refusal, and the command stays on the user's chord
+        k.unload_extension("b");
+        k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
+            .expect("the user's override applies, there is nothing to refuse");
+        assert_eq!(run(&k, "C-c z"), Resolution::Command("ext/b/zap".into()));
+        assert_eq!(run(&k, "C-y C-z"), Resolution::None);
+        // the keys are the user's, so A's `C-y` is still A's
+        assert_eq!(run(&k, "C-y"), Resolution::Command("ext/a/yank".into()));
+        // the host that saved the overrides gets them back after a restart
+        let saved = k.overrides().to_vec();
+        let mut fresh = Keymap::new();
+        fresh.set_overrides(saved);
+        fresh
+            .bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
+            .expect("applies");
+        assert!(matches!(
+            fresh.wanted()[0].state,
+            WantedState::Rebound(ref to) if *to == chord("C-c z")
+        ));
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_user_unbinding_an_extension_chord_sticks() {
-    let mut k = Keymap::new();
-    k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
-    k.unbind_by_user("ext/a/yank", &chord("C-y"))
-        .expect("unbound");
-    assert_eq!(run(&k, "C-y"), Resolution::None);
-    k.unload_extension("a");
-    k.bind_by(&ext("a"), "C-y", "ext/a/yank", "")
-        .expect("accepted, not applied");
-    assert_eq!(
-        run(&k, "C-y"),
-        Resolution::None,
-        "still unbound after a reload"
-    );
-    assert_eq!(k.wanted()[0].state, WantedState::Unbound);
+    saman::entry(|b| {
+        let mut k = Keymap::new();
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+        k.unbind_by_user(b, "ext/a/yank", &chord("C-y"))
+            .expect("unbound");
+        assert_eq!(run(&k, "C-y"), Resolution::None);
+        k.unload_extension("a");
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "")
+            .expect("accepted, not applied");
+        assert_eq!(
+            run(&k, "C-y"),
+            Resolution::None,
+            "still unbound after a reload"
+        );
+        assert_eq!(k.wanted()[0].state, WantedState::Unbound);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_users_level_wins_over_every_extension() {
-    let mut k = Keymap::new();
-    k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
-    k.bind_by(&ext("b"), "C-t", "ext/b/tab", "").expect("B's");
-    k.rebind_by_user("ext/b/tab", &chord("C-t"), "C-y")
-        .expect("onto A's chord");
-    assert_eq!(run(&k, "C-y"), Resolution::Command("ext/b/tab".into()));
-    assert_eq!(
-        run(&k, "C-t"),
-        Resolution::None,
-        "the extension's own chord is gone"
-    );
-    // a later extension binding of the same chord does not take it back
-    k.bind_by(&ext("c"), "C-y", "ext/c/other", "").expect("C's");
-    assert_eq!(run(&k, "C-y"), Resolution::Command("ext/b/tab".into()));
-    // deciding again replaces the earlier decision
-    k.rebind_by_user("ext/b/tab", &chord("C-t"), "C-c t")
-        .expect("again");
-    assert_eq!(run(&k, "C-c t"), Resolution::Command("ext/b/tab".into()));
-    assert_eq!(run(&k, "C-y"), Resolution::Command("ext/c/other".into()));
-    assert_eq!(k.overrides().len(), 1);
+    saman::entry(|b| {
+        let mut k = Keymap::new();
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+        k.bind_by(&ext("b"), "C-t", "ext/b/tab", "").expect("B's");
+        k.rebind_by_user(b, "ext/b/tab", &chord("C-t"), "C-y")
+            .expect("onto A's chord");
+        assert_eq!(run(&k, "C-y"), Resolution::Command("ext/b/tab".into()));
+        assert_eq!(
+            run(&k, "C-t"),
+            Resolution::None,
+            "the extension's own chord is gone"
+        );
+        // a later extension binding of the same chord does not take it back
+        k.bind_by(&ext("c"), "C-y", "ext/c/other", "").expect("C's");
+        assert_eq!(run(&k, "C-y"), Resolution::Command("ext/b/tab".into()));
+        // deciding again replaces the earlier decision
+        k.rebind_by_user(b, "ext/b/tab", &chord("C-t"), "C-c t")
+            .expect("again");
+        assert_eq!(run(&k, "C-c t"), Resolution::Command("ext/b/tab".into()));
+        assert_eq!(run(&k, "C-y"), Resolution::Command("ext/c/other".into()));
+        assert_eq!(k.overrides().len(), 1);
+    })
+    .unwrap();
 }
 
 #[test]
 fn rebinding_what_no_extension_asked_for_is_not_found() {
-    let mut k = Keymap::new();
-    let e = k
-        .rebind_by_user("ext/a/none", &chord("C-y"), "C-c y")
-        .expect_err("nothing asked");
-    assert_eq!(e.kind(), villa::Kind::NotFound);
+    saman::entry(|b| {
+        let mut k = Keymap::new();
+        let e = k
+            .rebind_by_user(b, "ext/a/none", &chord("C-y"), "C-c y")
+            .expect_err("nothing asked");
+        assert_eq!(e.kind(), villa::Kind::NotFound);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -228,11 +243,11 @@ fn a_decision_is_still_there_after_a_restart() {
                 .expect_err("clash");
             k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
                 .expect("C's");
-            k.rebind_by_user("ext/b/zap", &chord("C-y C-z"), "C-c z")
+            k.rebind_by_user(b, "ext/b/zap", &chord("C-y C-z"), "C-c z")
                 .expect("rebound");
-            k.unbind_by_user("ext/a/yank", &chord("C-y"))
+            k.unbind_by_user(b, "ext/a/yank", &chord("C-y"))
                 .expect("unbound");
-            k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c \"")
+            k.rebind_by_user(b, "ext/c/tab", &chord("C-t"), "C-c \"")
                 .expect("in its context");
         }
         // a full restart: a fresh keymap from the disk, before any extension has loaded
@@ -260,7 +275,7 @@ fn a_decision_is_still_there_after_a_restart() {
         assert_eq!(run(&k, "C-y C-z"), Resolution::None);
         assert_eq!(k.resolve(&chord("C-t"), &rust()), Resolution::None);
         // a later decision is written too, over the same file
-        k.unbind_by_user("ext/b/zap", &chord("C-y C-z"))
+        k.unbind_by_user(b, "ext/b/zap", &chord("C-y C-z"))
             .expect("changed");
         let mut again = Keymap::new();
         again.attach_user_file(b, &file).expect("reads");
@@ -278,7 +293,7 @@ fn a_keys_file_that_cannot_be_read_is_refused_not_ignored() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let file = sb.home().join("keys.toml");
-    eitri::replace_file(
+    eitri::replace_file(b,
         &file,
         b"schema = 1\n[[override]]\ncommand = \"ext/a/yank\"\nfrom = \"C-y\"\nto = \"nonsense key\"\nwhen = \"\"\n",
     )
@@ -287,7 +302,7 @@ fn a_keys_file_that_cannot_be_read_is_refused_not_ignored() {
         .attach_user_file(b, &file)
         .expect_err("a bad chord");
     assert_eq!(e.kind(), villa::Kind::Invalid);
-    eitri::replace_file(&file, b"not = [keys").expect("written");
+    eitri::replace_file(b, &file, b"not = [keys").expect("written");
     assert!(Keymap::new().attach_user_file(b, &file).is_err());
 }).unwrap();
 }
@@ -303,12 +318,12 @@ fn the_user_keys_file_round_trips_in_toml() {
             k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
             k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
                 .expect("C's");
-            k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c z")
+            k.rebind_by_user(b, "ext/c/tab", &chord("C-t"), "C-c z")
                 .expect("rebound");
-            k.unbind_by_user("ext/a/yank", &chord("C-y"))
+            k.unbind_by_user(b, "ext/a/yank", &chord("C-y"))
                 .expect("unbound");
         }
-        let text = eitri::read_string(&file, 1 << 16).expect("written");
+        let text = eitri::read_string(b, &file, 1 << 16).expect("written");
         let doc: toml_edit::DocumentMut = text.parse().expect("the file is TOML");
         assert_eq!(doc["schema"].as_integer(), Some(1));
         assert_eq!(
@@ -336,7 +351,7 @@ fn an_override_named_twice_is_refused_with_both_lines() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let file = sb.home().join("keys.toml");
-    eitri::replace_file(
+    eitri::replace_file(b,
         &file,
         b"schema = 1\n\n[[override]]\ncommand = \"x\"\nfrom = \"C-y\"\nto = \"C-c y\"\nwhen = \"\"\n\n[[override]]\ncommand = \"x\"\nfrom = \"C-t\"\nto = \"C-c t\"\nwhen = \"\"\n",
     )
@@ -355,7 +370,7 @@ fn another_schema_is_refused_with_its_line() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let file = sb.home().join("keys.toml");
-        eitri::replace_file(&file, b"# mine\nschema = 2\n").expect("written");
+        eitri::replace_file(b, &file, b"# mine\nschema = 2\n").expect("written");
         let e = Keymap::new()
             .attach_user_file(b, &file)
             .expect_err("schema 2");

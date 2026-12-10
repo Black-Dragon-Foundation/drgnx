@@ -19,7 +19,7 @@ pub(crate) async fn record(f: &crate::front::Front, target: &std::path::Path, ol
     let paths = crate::clock::blocking(move |b| {
         let new = crate::timeline::snapshot::head_of(b, &t).filter(|n| *n != old)?;
         let (git_dir, _) = stofn::gitdirs::git_dirs(b, &t)?;
-        crate::git_actions::blob::changed_paths(&git_dir, &t, &old, &new).ok()
+        crate::git_actions::blob::changed_paths(b, &git_dir, &t, &old, &new).ok()
     })
     .await
     .ok()

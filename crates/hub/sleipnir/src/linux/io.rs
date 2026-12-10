@@ -34,7 +34,7 @@ pub enum IoControl {
 
 /// The whole disk under the filesystem that holds PATH, from the mount table and sysfs; none when it is not a block
 /// device (tmpfs, a network filesystem).
-pub fn device_of(sys: &Sys, path: &Path) -> Option<Device> {
+pub fn device_of(b: &saman::Blocking, sys: &Sys, path: &Path) -> Option<Device> {
     // the longest mount point that holds PATH: `ID PARENT MAJ:MIN ROOT POINT OPTS… - FSTYPE SOURCE …`
     let mut best: Option<(usize, &str)> = None;
     for line in sys.mountinfo.lines() {
@@ -55,10 +55,14 @@ pub fn device_of(sys: &Sys, path: &Path) -> Option<Device> {
     } else {
         real
     };
-    let majmin = eitri::read_string(std::path::Path::new(&disk.join("dev")), eitri::SMALL_FILE)
-        .ok()?
-        .trim()
-        .to_string();
+    let majmin = eitri::read_string(
+        b,
+        std::path::Path::new(&disk.join("dev")),
+        eitri::SMALL_FILE,
+    )
+    .ok()?
+    .trim()
+    .to_string();
     Some(Device {
         name: disk.file_name()?.to_str()?.to_string(),
         majmin,
@@ -66,8 +70,9 @@ pub fn device_of(sys: &Sys, path: &Path) -> Option<Device> {
 }
 
 /// Which controller acts on DEV's IO weights.
-pub fn probe(sys: &Sys, dev: &Device) -> IoControl {
+pub fn probe(b: &saman::Blocking, sys: &Sys, dev: &Device) -> IoControl {
     let qos = eitri::read_string(
+        b,
         std::path::Path::new(&sys.cgroup.join("io.cost.qos")),
         eitri::SMALL_FILE,
     )
@@ -83,6 +88,7 @@ pub fn probe(sys: &Sys, dev: &Device) -> IoControl {
     let sched = std::fs::canonicalize(sys.sysfs.join("class/block").join(&dev.name))
         .and_then(|d| {
             Ok(eitri::read_string(
+                b,
                 std::path::Path::new(&d.join("queue/scheduler")),
                 eitri::SMALL_FILE,
             )?)
@@ -110,9 +116,10 @@ pub fn report(c: IoControl) -> String {
 
 /// Turns `io.cost` on for DEV with the kernel's default model: `MAJ:MIN enable=1` into the cgroup root's
 /// `io.cost.qos`. Root's step (`sleipnir setup io`).
-pub fn enable_cost(cgroup: &Path, dev: &Device) -> villa::Result<()> {
+pub fn enable_cost(b: &saman::Blocking, cgroup: &Path, dev: &Device) -> villa::Result<()> {
     let p = cgroup.join("io.cost.qos");
     eitri::write_in_place(
+        b,
         std::path::Path::new(&p),
         format!("{} enable=1", dev.majmin).as_bytes(),
     )
@@ -132,8 +139,9 @@ pub fn lift_line(dev: &Device) -> String {
 
 /// `sleipnir setup io` on this machine (root's step): finds the disk under ROOT, turns `io.cost` on for it unless a
 /// controller already acts, and returns what [`report`] says after. A disk it can't find is an error, never a no-op.
-pub fn setup_system(root: &Path) -> villa::Result<String> {
+pub fn setup_system(b: &saman::Blocking, root: &Path) -> villa::Result<String> {
     let mountinfo = eitri::read_string(
+        b,
         std::path::Path::new("/proc/self/mountinfo"),
         eitri::SMALL_FILE,
     )
@@ -143,13 +151,13 @@ pub fn setup_system(root: &Path) -> villa::Result<String> {
         sysfs: Path::new("/sys"),
         cgroup: Path::new("/sys/fs/cgroup"),
     };
-    let dev = device_of(&sys, root).ok_or_else(|| {
+    let dev = device_of(b, &sys, root).ok_or_else(|| {
         villa::Error::unavailable(format!("{} is on no block device", root.display()))
     })?;
-    if probe(&sys, &dev) == IoControl::None {
-        enable_cost(sys.cgroup, &dev)?;
+    if probe(b, &sys, &dev) == IoControl::None {
+        enable_cost(b, sys.cgroup, &dev)?;
     }
-    Ok(format!("{}: {}", dev.name, report(probe(&sys, &dev))))
+    Ok(format!("{}: {}", dev.name, report(probe(b, &sys, &dev))))
 }
 
 /// A job's cgroup directory's `io.max` and `io.weight` files, the live cap's and the weight's places.
@@ -165,17 +173,18 @@ mod tests {
 
     /// A folder holding what the reading needs: a disk `nvme0n1` (259:0) with partition `nvme0n1p3` (259:3), the
     /// scheduler line, and a cgroup root; `qos` is the text of `io.cost.qos`, `scheduler` the disk's.
-    fn fixture(t: &Path, qos: &str, scheduler: &str) -> (PathBuf, PathBuf) {
+    fn fixture(b: &saman::Blocking, t: &Path, qos: &str, scheduler: &str) -> (PathBuf, PathBuf) {
         let sys = t.join("sys");
         let disk = sys.join("devices/pci/nvme0n1");
         let part = disk.join("nvme0n1p3");
         fs::create_dir_all(part.clone()).unwrap();
         fs::create_dir_all(disk.join("queue")).unwrap();
         fs::create_dir_all(sys.join("class/block")).unwrap();
-        eitri::replace_file(std::path::Path::new(&disk.join("dev")), b"259:0\n").unwrap();
-        eitri::replace_file(std::path::Path::new(&part.join("dev")), b"259:3\n").unwrap();
-        eitri::replace_file(std::path::Path::new(&part.join("partition")), b"3\n").unwrap();
+        eitri::replace_file(b, std::path::Path::new(&disk.join("dev")), b"259:0\n").unwrap();
+        eitri::replace_file(b, std::path::Path::new(&part.join("dev")), b"259:3\n").unwrap();
+        eitri::replace_file(b, std::path::Path::new(&part.join("partition")), b"3\n").unwrap();
         eitri::replace_file(
+            b,
             std::path::Path::new(&disk.join("queue/scheduler")),
             AsRef::<[u8]>::as_ref(&scheduler),
         )
@@ -185,6 +194,7 @@ mod tests {
         let cg = t.join("cgroup");
         fs::create_dir_all(&cg).unwrap();
         eitri::replace_file(
+            b,
             std::path::Path::new(&cg.join("io.cost.qos")),
             AsRef::<[u8]>::as_ref(&qos),
         )
@@ -208,96 +218,111 @@ mod tests {
     /// point) and the partition's parent; a tmpfs has none.
     #[test]
     fn the_disk_under_a_path_is_found_through_its_partition() {
-        let t = tempfile::tempdir().unwrap();
-        let (sys, cg) = fixture(t.path(), "", "none [mq-deadline] bfq\n");
-        let s = Sys {
-            mountinfo: MOUNTS,
-            sysfs: &sys,
-            cgroup: &cg,
-        };
-        assert_eq!(device_of(&s, Path::new("/data/runner")), Some(dev()));
-        assert_eq!(device_of(&s, Path::new("/var/lib")), Some(dev()));
-        assert_eq!(
-            device_of(&s, Path::new("/run/user/1000")),
-            None,
-            "a tmpfs is no disk"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (sys, cg) = fixture(b, t.path(), "", "none [mq-deadline] bfq\n");
+            let s = Sys {
+                mountinfo: MOUNTS,
+                sysfs: &sys,
+                cgroup: &cg,
+            };
+            assert_eq!(device_of(b, &s, Path::new("/data/runner")), Some(dev()));
+            assert_eq!(device_of(b, &s, Path::new("/var/lib")), Some(dev()));
+            assert_eq!(
+                device_of(b, &s, Path::new("/run/user/1000")),
+                None,
+                "a tmpfs is no disk"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure (fixture files) (Task 10b): a device with neither io.cost nor BFQ is reported as having none, with
     /// what to do; weights are never silently a no-op.
     #[test]
     fn a_device_without_io_cost_is_reported() {
-        let t = tempfile::tempdir().unwrap();
-        let (sys, cg) = fixture(
-            t.path(),
-            "259:0 enable=0 ctrl=auto rpct=0.00\n8:0 enable=1 ctrl=auto\n",
-            "none [mq-deadline] kyber\n",
-        );
-        let s = Sys {
-            mountinfo: MOUNTS,
-            sysfs: &sys,
-            cgroup: &cg,
-        };
-        let c = probe(&s, &dev());
-        assert_eq!(
-            c,
-            IoControl::None,
-            "another disk's enable=1 is not this one's"
-        );
-        let words = report(c);
-        for must in ["no IO controller", "io.cost", "BFQ", "sleipnir setup io"] {
-            assert!(words.contains(must), "{must}: {words}");
-        }
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (sys, cg) = fixture(
+                b,
+                t.path(),
+                "259:0 enable=0 ctrl=auto rpct=0.00\n8:0 enable=1 ctrl=auto\n",
+                "none [mq-deadline] kyber\n",
+            );
+            let s = Sys {
+                mountinfo: MOUNTS,
+                sysfs: &sys,
+                cgroup: &cg,
+            };
+            let c = probe(b, &s, &dev());
+            assert_eq!(
+                c,
+                IoControl::None,
+                "another disk's enable=1 is not this one's"
+            );
+            let words = report(c);
+            for must in ["no IO controller", "io.cost", "BFQ", "sleipnir setup io"] {
+                assert!(words.contains(must), "{must}: {words}");
+            }
+        })
+        .unwrap();
     }
 
     /// [D] pure (fixture files) (Task 10b): io.cost enabled for the device, or BFQ its scheduler, is found and said.
     #[test]
     fn io_cost_and_bfq_are_found() {
-        let t = tempfile::tempdir().unwrap();
-        let (sys, cg) = fixture(
-            t.path(),
-            "259:0 enable=1 ctrl=auto\n",
-            "none [mq-deadline]\n",
-        );
-        let s = Sys {
-            mountinfo: MOUNTS,
-            sysfs: &sys,
-            cgroup: &cg,
-        };
-        assert_eq!(probe(&s, &dev()), IoControl::Cost);
-        assert!(report(IoControl::Cost).contains("io.cost"));
-        let t2 = tempfile::tempdir().unwrap();
-        let (sys, cg) = fixture(t2.path(), "", "none mq-deadline [bfq]\n");
-        let s = Sys {
-            mountinfo: MOUNTS,
-            sysfs: &sys,
-            cgroup: &cg,
-        };
-        assert_eq!(probe(&s, &dev()), IoControl::Bfq);
-        assert!(report(IoControl::Bfq).contains("BFQ"));
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (sys, cg) = fixture(
+                b,
+                t.path(),
+                "259:0 enable=1 ctrl=auto\n",
+                "none [mq-deadline]\n",
+            );
+            let s = Sys {
+                mountinfo: MOUNTS,
+                sysfs: &sys,
+                cgroup: &cg,
+            };
+            assert_eq!(probe(b, &s, &dev()), IoControl::Cost);
+            assert!(report(IoControl::Cost).contains("io.cost"));
+            let t2 = tempfile::tempdir().unwrap();
+            let (sys, cg) = fixture(b, t2.path(), "", "none mq-deadline [bfq]\n");
+            let s = Sys {
+                mountinfo: MOUNTS,
+                sysfs: &sys,
+                cgroup: &cg,
+            };
+            assert_eq!(probe(b, &s, &dev()), IoControl::Bfq);
+            assert!(report(IoControl::Bfq).contains("BFQ"));
+        })
+        .unwrap();
     }
 
     /// [D] pure (a folder) (Task 10b): `setup io` writes the device's enable line in the cgroup root, in place (a
     /// cgroup file is never replaced by a rename); the cap's lines name the device and bytes per second.
     #[test]
     fn the_setup_and_cap_lines_name_the_device() {
-        let t = tempfile::tempdir().unwrap();
-        let (_, cg) = fixture(t.path(), "", "none\n");
-        enable_cost(&cg, &dev()).unwrap();
-        assert_eq!(
-            eitri::read_string(
-                std::path::Path::new(&cg.join("io.cost.qos")),
-                eitri::SMALL_FILE
-            )
-            .unwrap()
-            .trim(),
-            "259:0 enable=1"
-        );
-        assert_eq!(
-            max_line(&dev(), 150.0),
-            "259:0 rbps=157286400 wbps=157286400"
-        );
-        assert_eq!(lift_line(&dev()), "259:0 rbps=max wbps=max");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (_, cg) = fixture(b, t.path(), "", "none\n");
+            enable_cost(b, &cg, &dev()).unwrap();
+            assert_eq!(
+                eitri::read_string(
+                    b,
+                    std::path::Path::new(&cg.join("io.cost.qos")),
+                    eitri::SMALL_FILE
+                )
+                .unwrap()
+                .trim(),
+                "259:0 enable=1"
+            );
+            assert_eq!(
+                max_line(&dev(), 150.0),
+                "259:0 rbps=157286400 wbps=157286400"
+            );
+            assert_eq!(lift_line(&dev()), "259:0 rbps=max wbps=max");
+        })
+        .unwrap();
     }
 }

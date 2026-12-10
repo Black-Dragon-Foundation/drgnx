@@ -422,9 +422,9 @@ mod name_and_pull_tests {
     /// A fake `podman` running BODY, written through `hlaup`: a write fd to it held here would be inherited by a
     /// child another test thread forks meanwhile, and exec'ing the script while that child holds it fails with ETXTBSY
     /// ("Text file busy").
-    fn script(dir: &Path, body: &str) -> PathBuf {
+    fn script(b: &saman::Blocking, dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("podman");
-        hlaup::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        hlaup::write(b, &p, format!("#!/bin/sh\n{body}\n")).unwrap();
         p
     }
 
@@ -451,7 +451,7 @@ mod name_and_pull_tests {
             for i in 0..200 {
                 let dir = d.path().join(i.to_string());
                 std::fs::create_dir(&dir).unwrap();
-                let p = script(&dir, "echo ok");
+                let p = script(b, &dir, "echo ok");
                 if let Err(e) = crate::proc::Command::new(&p).output(b) {
                     busy.push(e.to_string());
                 }
@@ -472,7 +472,7 @@ mod name_and_pull_tests {
     fn podman_info_that_fails_refuses_the_job() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let p = script(d.path(), "echo 'no session' >&2; exit 125");
+            let p = script(b, d.path(), "echo 'no session' >&2; exit 125");
             let e = check_limits(b, &ShellEnv::default(), &p, Duration::from_secs(10)).unwrap_err();
             assert_eq!(e.rule, Rule::Setup);
             assert!(e.message.contains("no session"), "{}", e.message);
@@ -493,6 +493,7 @@ mod name_and_pull_tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let p = script(
+                b,
                 d.path(),
                 "if [ \"$1\" = image ]; then exit 1; fi\nexec sleep 30",
             );
@@ -521,7 +522,7 @@ mod name_and_pull_tests {
 {"Names":["other"],"Labels":{}}]"#;
         let images =
             r#"[{"Names":["localhost/drgnx-px:00aa"]},{"Names":["localhost/drgnx-px:11bb"]}]"#;
-        let p = script(
+        let p = script(b,
             d.path(),
             &format!(
                 "echo \"$@\" >> {}\nif [ \"$1\" = ps ]; then echo '{ps}'; fi\nif [ \"$1\" = images ]; then echo '{images}'; fi",

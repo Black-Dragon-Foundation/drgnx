@@ -93,7 +93,12 @@ pub struct Here<'a> {
 /// Admits OFFER on the machine HERE, whose scheduler's last start was LAST. Under the machine's admission lock it
 /// reads the machine (the others' live reservations included), asks `forseti::admit`, sizes the grant and writes the
 /// reservation, held by this process (PID with its start time) until the attempt's job-exec takes it over.
-pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted, Refused> {
+pub fn admit(
+    b2: &saman::Blocking,
+    here: &Here<'_>,
+    last: LastStart,
+    offer: &Offer,
+) -> Result<Admitted, Refused> {
     let Here {
         b,
         probe,
@@ -103,7 +108,7 @@ pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted
         now,
     } = *here;
     let rs = probe.reservations();
-    rs.with_admit_lock(|| {
+    rs.with_admit_lock(b2, || {
         let mut m = probe
             .machine(b, now, limits)
             .map_err(|e| Refused::because(format!("the machine can't be read: {e}")))?;
@@ -141,18 +146,21 @@ pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted
         let grant = sized.grant;
         let pid = std::process::id();
         let start_time = probe
-            .start_time(pid)
+            .start_time(b2, pid)
             .map_err(|e| Refused::because(format!("this process's start time: {e}")))?;
-        rs.put(&Reservation {
-            scheduler: scheduler.to_string(),
-            pid,
-            boot_id: m.boot_id.clone(),
-            start_time,
-            job: reservation_job(offer.id, offer.attempt),
-            reserve_mib: grant.reserve_mib,
-            current_mib: 0,
-            expires: now + offer.spec.timeout_s + RESERVATION_SLACK_S,
-        })
+        rs.put(
+            b2,
+            &Reservation {
+                scheduler: scheduler.to_string(),
+                pid,
+                boot_id: m.boot_id.clone(),
+                start_time,
+                job: reservation_job(offer.id, offer.attempt),
+                reserve_mib: grant.reserve_mib,
+                current_mib: 0,
+                expires: now + offer.spec.timeout_s + RESERVATION_SLACK_S,
+            },
+        )
         .map_err(|e| Refused::because(format!("the reservation can't be written: {e}")))?;
         Ok(Admitted {
             grant,
@@ -203,6 +211,7 @@ impl HeadHere {
 /// and the job's reservation (held by HERE's scheduler) then holds the share it added, so no scheduler admits into it.
 /// None: no grow; a grow APPLY couldn't carry out leaves the reservation as it was.
 pub fn grow(
+    b2: &saman::Blocking,
     here: &Here<'_>,
     g: &Grow,
     apply: impl FnOnce(&Resize) -> villa::Result<()>,
@@ -216,7 +225,7 @@ pub fn grow(
         now,
     } = *here;
     let rs = probe.reservations();
-    rs.with_admit_lock(|| {
+    rs.with_admit_lock(b2, || {
         let mut m = probe
             .machine(b, now, limits)
             .map_err(|e| Refused::because(format!("the machine can't be read: {e}")))?;
@@ -231,7 +240,7 @@ pub fn grow(
             .map_err(|e| Refused::because(format!("the job's reservation: {e}")))?;
         apply(&r).map_err(|e| Refused::because(e.to_string()))?;
         held.reserve_mib += r.delta_mib();
-        rs.put(&held)
+        rs.put(b2, &held)
             .map_err(|e| Refused::because(format!("the reservation can't be written: {e}")))?;
         Ok(Some(r))
     })
@@ -302,20 +311,22 @@ mod tests {
 
     /// A machine of fixture files under D: 8 GiB available, no pressure, its own boot id; this process's `/proc`
     /// entry is the real one, so the reservation it writes counts as alive.
-    fn probe(d: &Path) -> Probe {
+    fn probe(b: &saman::Blocking, d: &Path) -> Probe {
         let proc_root = d.join("proc");
         fs::create_dir_all(proc_root.join("pressure")).unwrap();
         fs::create_dir_all(proc_root.join("sys/kernel/random")).unwrap();
         eitri::replace_file(
+            b,
             std::path::Path::new(&proc_root.join("meminfo")),
             "MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n".as_bytes(),
         )
         .unwrap();
         for what in ["memory", "cpu", "io"] {
-            eitri::replace_file(std::path::Path::new(&proc_root.join("pressure").join(what)), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
+            eitri::replace_file(b, std::path::Path::new(&proc_root.join("pressure").join(what)), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
             .unwrap();
         }
         eitri::replace_file(
+            b,
             std::path::Path::new(&proc_root.join("sys/kernel/random/boot_id")),
             "b00t\n".as_bytes(),
         )
@@ -324,9 +335,11 @@ mod tests {
         // this process's own stat line, as the proc root has it (eitri reads through no link)
         fs::create_dir_all(proc_root.join(me.to_string())).unwrap();
         eitri::replace_file(
+            b,
             std::path::Path::new(&proc_root.join(me.to_string()).join("stat")),
             AsRef::<[u8]>::as_ref(
                 &eitri::read_string(
+                    b,
                     std::path::Path::new(&format!("/proc/{me}/stat")),
                     eitri::SMALL_FILE,
                 )
@@ -404,13 +417,13 @@ mod tests {
     fn admit_runs_under_the_lock_and_reserves() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let p = probe(d.path());
+            let p = probe(b, d.path());
             let rs = Reservations::at(&p.runtime_dir);
             let (tx, rx) = mpsc::channel();
             let p2 = p.clone();
             // a job with no history reserves its whole cap (the probe rule), 4 GiB here
             let s = spec(2048);
-            rs.with_admit_lock(|| {
+            rs.with_admit_lock(b, || {
                 let s = s.clone();
                 saman::spawn_thread("admit-test", move |b| {
                     let offer = Offer {
@@ -425,6 +438,7 @@ mod tests {
                         probes_running: 0,
                     };
                     tx.send(admit(
+                        b,
                         &here(b, &lp(&p2), &limits(), "drgnx-hubA", &[], 1000),
                         LastStart::default(),
                         &offer,
@@ -469,6 +483,7 @@ mod tests {
                 probes_running: 0,
             };
             let refused = admit(
+                b,
                 &here(b, &lp(&other), &limits(), "drgnx-hubB", &[], 1000),
                 LastStart::default(),
                 &offer,
@@ -489,6 +504,7 @@ mod tests {
             };
             assert!(
                 admit(
+                    b,
                     &here(b, &lp(&other), &limits(), "drgnx-hubB", &[], 1000),
                     LastStart::default(),
                     &offer
@@ -506,7 +522,7 @@ mod tests {
     fn a_grow_holds_its_share_in_the_reservation() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let p = probe(d.path());
+            let p = probe(b, d.path());
             let rs = Reservations::at(&p.runtime_dir);
             let s = spec(2048);
             let offer = Offer {
@@ -521,6 +537,7 @@ mod tests {
                 probes_running: 0,
             };
             let grant = admit(
+                b,
                 &here(b, &lp(&p), &limits(), "drgnx-hubA", &[], 1000),
                 LastStart::default(),
                 &offer,
@@ -558,28 +575,31 @@ mod tests {
             let held = || rs.read_others("nobody")[0].reserve_mib;
             let (platform, lim) = (lp(&p), limits());
             let at = here(b, &platform, &lim, "drgnx-hubA", &ours, now);
-            let grown = grow(&at, &g, |_| Ok(())).unwrap();
+            let grown = grow(b, &at, &g, |_| Ok(())).unwrap();
             assert_eq!(grown.as_ref().map(|r| r.to_mib), Some(5120));
             assert_eq!(held(), 4096 + 1024);
             // an apply that fails holds nothing more
-            let failed = grow(&at, &g, |_| {
+            let failed = grow(b, &at, &g, |_| {
                 Err(villa::Error::unavailable("podman update: no"))
             });
             assert!(failed.unwrap_err().why.contains("podman update"));
             assert_eq!(held(), 4096 + 1024);
             // another scheduler holds the room: no grow
-            rs.put(&Reservation {
-                scheduler: "jobq".into(),
-                pid: std::process::id(),
-                boot_id: "b00t".into(),
-                start_time: reserve::start_time(std::process::id()).unwrap(),
-                job: "big".into(),
-                reserve_mib: 7200,
-                current_mib: 0,
-                expires: now + 600,
-            })
+            rs.put(
+                b,
+                &Reservation {
+                    scheduler: "jobq".into(),
+                    pid: std::process::id(),
+                    boot_id: "b00t".into(),
+                    start_time: reserve::start_time(b, std::process::id()).unwrap(),
+                    job: "big".into(),
+                    reserve_mib: 7200,
+                    current_mib: 0,
+                    expires: now + 600,
+                },
+            )
             .unwrap();
-            assert_eq!(grow(&at, &g, |_| Ok(())), Ok(None));
+            assert_eq!(grow(b, &at, &g, |_| Ok(())), Ok(None));
         })
         .unwrap();
     }
@@ -591,7 +611,7 @@ mod tests {
     fn a_grow_leaves_the_hubs_head_its_room() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let p = probe(d.path());
+            let p = probe(b, d.path());
             let s = spec(2048);
             let offer = Offer {
                 id: "a1",
@@ -605,6 +625,7 @@ mod tests {
                 probes_running: 0,
             };
             admit(
+                b,
                 &here(b, &lp(&p), &limits(), "drgnx-hubA", &[], 1000),
                 LastStart::default(),
                 &offer,
@@ -641,6 +662,7 @@ mod tests {
                     head,
                 };
                 grow(
+                    b,
                     &here(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now),
                     &g,
                     |_| Ok(()),
@@ -671,9 +693,9 @@ mod tests {
     fn a_test_build_takes_the_machine_from_the_facts_file() {
         saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let p = probe(d.path());
+        let p = probe(b, d.path());
         // the host as the desktop was: IO stalled, 44 GB free of 475
-        eitri::replace_file(std::path::Path::new(&p.proc_root.join("pressure/io")), "some avg10=30.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=28.13 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
+        eitri::replace_file(b, std::path::Path::new(&p.proc_root.join("pressure/io")), "some avg10=30.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=28.13 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
         .unwrap();
         let real = Limits::for_profile(Profile::Dedicated, 16384, 8);
         let small = spec(64);
@@ -689,7 +711,7 @@ mod tests {
             probes_running: 0,
         };
         let facts = |json: &str| {
-            eitri::replace_file(
+            eitri::replace_file(b,
                 std::path::Path::new(&d.path().join("test-machine.json")),
                 AsRef::<[u8]>::as_ref(&json),
             )
@@ -699,7 +721,7 @@ mod tests {
                         "disk_free_gb": 400, "disk_total_gb": 475, "mem_available_mib": 8192}"#;
         facts(quiet);
         assert_eq!(
-            admit(
+            admit(b,
                 &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
                 LastStart::default(),
                 &offer("q1")
@@ -711,7 +733,7 @@ mod tests {
         // the facts are the machine: low disk in them is refused under §4.8's stop floor (20 GB), as on a real runner
         facts(&quiet.replace("\"disk_free_gb\": 400", "\"disk_free_gb\": 19"));
         assert_eq!(
-            admit(
+            admit(b,
                 &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
                 LastStart::default(),
                 &offer("q2")
@@ -722,7 +744,7 @@ mod tests {
         );
         // a broken facts file is a loud refusal, never the host's figures
         facts("{");
-        let e = admit(
+        let e = admit(b,
             &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
             LastStart::default(),
             &offer("q3"),
@@ -735,7 +757,7 @@ mod tests {
         // (a workstation reads its user's apps' pressure too)
         let apps = d.path().join("manager/app.slice");
         fs::create_dir_all(&apps).unwrap();
-        eitri::replace_file(std::path::Path::new(&apps.join("memory.pressure")), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
+        eitri::replace_file(b, std::path::Path::new(&apps.join("memory.pressure")), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n".as_bytes())
         .unwrap();
         let mut wp = p;
         wp.profile = Profile::Workstation;
@@ -743,7 +765,7 @@ mod tests {
             "\"mem_available_mib\": 8192",
             "\"mem_available_mib\": 8192, \"on_ac\": false",
         ));
-        let e = admit(
+        let e = admit(b,
             &here(b, &lp(&wp), &ws, "drgnx-hubA", &[], 1000),
             LastStart::default(),
             &offer("q4"),

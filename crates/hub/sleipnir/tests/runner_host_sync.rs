@@ -61,15 +61,16 @@ fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 fn repo(b: &saman::Blocking, dir: &Path) -> String {
     fs::create_dir_all(dir).unwrap();
     user_git(b, dir, &["init", "-q"]);
-    eitri::replace_file(std::path::Path::new(&dir.join("a")), "a\n".as_bytes()).unwrap();
+    eitri::replace_file(b, std::path::Path::new(&dir.join("a")), "a\n".as_bytes()).unwrap();
     user_git(b, dir, &["add", "-A"]);
     user_git(b, dir, &["commit", "-qm", "one"]);
     user_git(b, dir, &["rev-parse", "HEAD"])
 }
 
-fn marker_script(at: &Path, marker: &Path, name: &str) {
+fn marker_script(b: &saman::Blocking, at: &Path, marker: &Path, name: &str) {
     fs::create_dir_all(at.parent().unwrap()).unwrap();
     hlaup::write(
+        b,
         at,
         format!("#!/bin/sh\necho {name} >> '{}'\n", marker.display()),
     )
@@ -319,14 +320,19 @@ fn push_into_the_mirror_runs_no_hook() {
         // hooks where git looks by default, and a planted config pointing at more
         let planted = t.path().join("planted-hooks");
         for h in hooks {
-            marker_script(&m.git_dir.join("hooks").join(h), &marker, h);
-            marker_script(&planted.join(h), &marker, h);
+            marker_script(b, &m.git_dir.join("hooks").join(h), &marker, h);
+            marker_script(b, &planted.join(h), &marker, h);
         }
         let config = m.git_dir.join("config");
         let mut text =
-            eitri::read_string(std::path::Path::new(&config), eitri::SMALL_FILE).unwrap();
+            eitri::read_string(b, std::path::Path::new(&config), eitri::SMALL_FILE).unwrap();
         text.push_str(&format!("[core]\n\thooksPath = {}\n", planted.display()));
-        eitri::replace_file(std::path::Path::new(&config), AsRef::<[u8]>::as_ref(&text)).unwrap();
+        eitri::replace_file(
+            b,
+            std::path::Path::new(&config),
+            AsRef::<[u8]>::as_ref(&text),
+        )
+        .unwrap();
 
         let src = t.path().join("src");
         let commit = repo(b, &src);
@@ -349,7 +355,7 @@ fn push_into_the_mirror_runs_no_hook() {
         assert!(
             !marker.exists(),
             "a hook ran: {:?}",
-            eitri::read_string(std::path::Path::new(&marker), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&marker), eitri::SMALL_FILE)
         );
         assert!(m.has_commit(b, &commit).unwrap(), "the push arrived");
 
@@ -448,9 +454,10 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
             String::from_utf8_lossy(&out.stderr)
         );
         let private =
-            eitri::read_string(std::path::Path::new(&w.join("k")), eitri::SMALL_FILE).unwrap();
+            eitri::read_string(b, std::path::Path::new(&w.join("k")), eitri::SMALL_FILE).unwrap();
         let public =
-            eitri::read_string(std::path::Path::new(&w.join("k.pub")), eitri::SMALL_FILE).unwrap();
+            eitri::read_string(b, std::path::Path::new(&w.join("k.pub")), eitri::SMALL_FILE)
+                .unwrap();
         fs::remove_file(w.join("k")).unwrap();
         fs::remove_file(w.join("k.pub")).unwrap();
         let blob = public.split_whitespace().nth(1).unwrap().to_string();
@@ -463,7 +470,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         assert!(!body.is_empty());
         let bin = w.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        hlaup::write(&bin.join("ssh"), fake_ssh(w)).unwrap();
+        hlaup::write(b, &bin.join("ssh"), fake_ssh(w)).unwrap();
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -477,7 +484,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
             drop(fs::remove_file(w.join("go")));
             drop(fs::remove_file(w.join("fail")));
             if fail {
-                eitri::replace_file(std::path::Path::new(&w.join("fail")), "1\n".as_bytes())
+                eitri::replace_file(b, std::path::Path::new(&w.join("fail")), "1\n".as_bytes())
                     .unwrap();
             }
             let extra: Vec<(&str, &std::ffi::OsStr)> = vec![("PATH", path.as_ref())];
@@ -491,6 +498,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
                 url.as_ref(),
             ];
             let mut child = support::start(
+                b,
                 &support::spec(sleipnir_bin(), &args, &extra),
                 true,
                 draugr::Redirect::Null,
@@ -529,6 +537,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
                 w.join("ssh.ready").exists().then_some(())
             });
             let sock = eitri::read_string(
+                b,
                 std::path::Path::new(&w.join("agent.path")),
                 eitri::SMALL_FILE,
             )
@@ -540,6 +549,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
                 "the agent listens in the runner folder"
             );
             let held = eitri::read_string(
+                b,
                 std::path::Path::new(&w.join("agent.keys")),
                 eitri::SMALL_FILE,
             )
@@ -554,7 +564,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
                 found.is_empty(),
                 "the deploy key is in {found:?} during the fetch"
             );
-            eitri::replace_file(std::path::Path::new(&w.join("go")), "go\n".as_bytes()).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&w.join("go")), "go\n".as_bytes()).unwrap();
             let out = child.wait_with_output().unwrap();
             assert_eq!(
                 out.status.success(),
@@ -660,6 +670,7 @@ mod guard {
 
     fn apply(b: &saman::Blocking, reg: &mut Register, plan: &[Evict]) -> Vec<guard::Evicted> {
         guard::carry_out(
+            b,
             reg,
             plan,
             &|_| false,
@@ -683,11 +694,13 @@ mod guard {
             let outside = t.path().join("outside");
             fs::create_dir_all(outside.join("public/x")).unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&outside.join("sentinel")),
                 "keep\n".as_bytes(),
             )
             .unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&outside.join("public/x/sentinel")),
                 "keep\n".as_bytes(),
             )
@@ -698,6 +711,7 @@ mod guard {
             let a = root.join("cache/p/public/a");
             fs::create_dir_all(a.join("sub")).unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&a.join("sub/f")),
                 "cached\n".as_bytes(),
             )
@@ -709,10 +723,10 @@ mod guard {
             std::os::unix::fs::symlink(&outside, root.join("cache/p/private/b")).unwrap();
             std::os::unix::fs::symlink(&outside, root.join("cache/q")).unwrap();
 
-            let mut reg = Register::open(&root).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
             // the cache, and a stale record whose path now runs through a planted link
             for rel in ["cache/p/public/a", "cache/q/public/x"] {
-                reg.add(cache(rel), Path::new(rel)).unwrap();
+                reg.add(b, cache(rel), Path::new(rel)).unwrap();
             }
             let plan = guard::plan_pass(&reg, &policy(), &pass(1), &PlanPins::default());
             assert!(
@@ -733,6 +747,7 @@ mod guard {
             assert!(!a.exists(), "the cache is pruned");
             assert_eq!(
                 eitri::read_string(
+                    b,
                     std::path::Path::new(&outside.join("sentinel")),
                     eitri::SMALL_FILE
                 )
@@ -741,6 +756,7 @@ mod guard {
             );
             assert_eq!(
                 eitri::read_string(
+                    b,
                     std::path::Path::new(&outside.join("public/x/sentinel")),
                     eitri::SMALL_FILE
                 )
@@ -776,6 +792,7 @@ mod guard {
             let layer = t.path().join("layer");
             fs::create_dir(&layer).unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&layer.join("f")),
                 format!("{}\n", std::process::id()).as_bytes(),
             )
@@ -803,16 +820,17 @@ mod guard {
             assert!(podman(b, &["import", "-q", tar.to_str().unwrap(), &name]).0);
             let (_, ours) = podman(b, &["image", "inspect", "--format", "{{.Id}}", &name]);
             // registered as a pull registers it; two newer of its name, so it is past the newest two
-            let mut reg = Register::open(&root).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
             let ours_id = format!("image:{}", ours.trim_start_matches("sha256:"));
             reg.add(
+                b,
                 guard::image_item(ours.trim_start_matches("sha256:"), &name, "p", 0),
                 Path::new(""),
             )
             .unwrap();
             for (n, at) in [("a", 1), ("b", 2)] {
                 let newer = guard::image_item(n, &name, "p", at);
-                reg.add(newer, Path::new("")).unwrap();
+                reg.add(b, newer, Path::new("")).unwrap();
             }
             // a queued job naming ours keeps it above the stop floor
             let pins = PlanPins {

@@ -27,12 +27,12 @@ impl Root {
 }
 
 impl Hub {
-    pub fn start(root: &Root, n: usize) -> Hub {
-        Hub::start_with(root, n, &[])
+    pub fn start(b: &saman::Blocking, root: &Root, n: usize) -> Hub {
+        Hub::start_with(b, root, n, &[])
     }
 
-    pub fn start_with(root: &Root, n: usize, extra: &[&str]) -> Hub {
-        Hub::start_from(Path::new(BIN), root, n, extra)
+    pub fn start_with(b: &saman::Blocking, root: &Root, n: usize, extra: &[&str]) -> Hub {
+        Hub::start_from(b, Path::new(BIN), root, n, extra)
     }
 
     /// This hub's test blocks its workers on purpose: its end does not fail the test for the stall line.
@@ -157,9 +157,12 @@ pub struct ExecHandshake {
 
 impl ExecHandshake {
     /// Spawn CMD; the handshake ends when the child has exec'd.
-    pub fn spawn(cmd: &mut Command) -> std::io::Result<(std::process::Child, ExecHandshake)> {
+    pub fn spawn(
+        b: &saman::Blocking,
+        cmd: &mut Command,
+    ) -> std::io::Result<(std::process::Child, ExecHandshake)> {
         let (reader, writer) = std::io::pipe()?;
-        let child = cmd.spawn(Io::Inherit, Io::Inherit, Io::Inherit)?;
+        let child = cmd.spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)?;
         drop(writer);
         let handshake = ExecHandshake {
             pipe: reader,

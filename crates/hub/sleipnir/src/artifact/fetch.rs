@@ -136,7 +136,7 @@ pub fn finish(
         serde_json::to_vec_pretty(&rec).map_err(|e| villa::Error::internal(e.to_string()))?;
     eitri::fs::write(b, part.path().join(RECORD), text)
         .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))?;
-    part.commit(reg, now).map(Some)
+    part.commit(b, reg, now).map(Some)
 }
 
 #[cfg(test)]
@@ -172,7 +172,7 @@ mod tests {
             fs::create_dir_all(part.path().join("vendor/a")).unwrap();
             eitri::fs::write(b, part.path().join("vendor/a/lib.rs"), b"pub fn a() {}").unwrap();
             eitri::fs::write(b, part.path().join("Cargo.lock"), b"lock").unwrap();
-            let mut reg = Register::open(t.path()).unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
             let hosts = ["crates.io:443".to_string()];
             let at = finish(b, part, true, &key.0, &hosts, &mut reg, 5)
                 .unwrap()

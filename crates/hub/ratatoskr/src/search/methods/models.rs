@@ -408,9 +408,9 @@ impl Hub {
         let placed: Result<(String, Vec<String>), ImportError> = match spec {
             Some(spec) => {
                 let (from, dir) = (from.clone(), model_dir(&models, spec));
-                clock::blocking(move |_b| {
+                clock::blocking(move |b| {
                     for f in spec.files {
-                        super::super::install::place(&from, &dir, f)?;
+                        super::super::install::place(b, &from, &dir, f)?;
                     }
                     Ok((spec.revision.to_owned(), Vec::new()))
                 })
@@ -419,8 +419,8 @@ impl Hub {
             }
             None => {
                 let (f, dir) = (from.clone(), models.join(gguf.id));
-                let mut got = clock::blocking(move |_b| {
-                    super::super::install::place(&f, &dir, &gguf.model_file()).map(|_| ())
+                let mut got = clock::blocking(move |b| {
+                    super::super::install::place(b, &f, &dir, &gguf.model_file()).map(|_| ())
                 })
                 .await
                 .unwrap_or_else(|e| Err(ImportError::Io(e.to_string())));

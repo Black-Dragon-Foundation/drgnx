@@ -9,7 +9,7 @@ use stafr::Role;
 #[test]
 fn a_font_setting_change_applies_at_once() {
     saman::entry(|b| {
-        let mut app = App::new().unwrap();
+        let mut app = App::new(b).unwrap();
         app.add_window(1, (1024, 768), 120);
         assert_eq!(app.fonts().generation(), 0);
         assert_eq!(app.fonts().settings().get(Role::Code).size.0, 13.5);
@@ -43,7 +43,7 @@ fn a_font_setting_change_applies_at_once() {
 fn a_text_setting_reapplies_at_once() {
     saman::entry(|b| {
         use stafr::lcd::{Antialias, Order};
-        let mut app = App::new().unwrap();
+        let mut app = App::new(b).unwrap();
         app.add_window(1, (1024, 768), 120);
         let q = app.fonts().settings().quality();
         assert_eq!(q.antialias, Antialias::Auto);
@@ -76,14 +76,17 @@ fn a_text_setting_reapplies_at_once() {
 
 #[test]
 fn every_role_has_its_five_settings_with_the_looks_defaults() {
-    let app = App::new().unwrap();
-    let s = app.settings();
-    for role in Role::ALL {
-        assert!(s.get::<String>(&key(role, "family")).is_ok(), "{role:?}");
-        assert!(s.get::<f64>(&key(role, "size")).is_ok(), "{role:?}");
-        assert!(s.get::<i64>(&key(role, "weight")).is_ok(), "{role:?}");
-        assert!(s.get::<bool>(&key(role, "italic")).is_ok(), "{role:?}");
-        assert!(s.get::<f64>(&key(role, "line-height")).is_ok(), "{role:?}");
-    }
-    assert_eq!(app.fonts().settings(), &stafr::FontSettings::default());
+    saman::entry(|b| {
+        let app = App::new(b).unwrap();
+        let s = app.settings();
+        for role in Role::ALL {
+            assert!(s.get::<String>(&key(role, "family")).is_ok(), "{role:?}");
+            assert!(s.get::<f64>(&key(role, "size")).is_ok(), "{role:?}");
+            assert!(s.get::<i64>(&key(role, "weight")).is_ok(), "{role:?}");
+            assert!(s.get::<bool>(&key(role, "italic")).is_ok(), "{role:?}");
+            assert!(s.get::<f64>(&key(role, "line-height")).is_ok(), "{role:?}");
+        }
+        assert_eq!(app.fonts().settings(), &stafr::FontSettings::default());
+    })
+    .unwrap();
 }

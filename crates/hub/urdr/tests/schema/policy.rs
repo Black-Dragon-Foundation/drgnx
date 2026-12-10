@@ -167,6 +167,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = path_in(dir.path());
         eitri::replace_file(
+            b,
             &path,
             b"this is not a database, it is a long enough text to be read as a header",
         )
@@ -343,7 +344,7 @@ fn a_backup_that_cannot_finish_refuses_and_leaves_the_file() {
         // `pre-test` is a regular file: the folder cannot be made
         let root = dir.path().join("backup");
         std::fs::create_dir_all(&root).unwrap();
-        eitri::replace_file(&root.join("pre-test"), b"in the way").unwrap();
+        eitri::replace_file(b, &root.join("pre-test"), b"in the way").unwrap();
         let (conn, opened) = open(
             b,
             &t(Class::Source),
@@ -387,8 +388,8 @@ fn restore_deletes_wal_and_shm_before_the_rename() {
             .unwrap();
         let wal = dir.path().join("t.db-wal");
         let shm = dir.path().join("t.db-shm");
-        eitri::replace_file(&wal, b"old wal").unwrap();
-        eitri::replace_file(&shm, b"old shm").unwrap();
+        eitri::replace_file(b, &wal, b"old wal").unwrap();
+        eitri::replace_file(b, &shm, b"old shm").unwrap();
         restore(b, &snap, &live).unwrap();
         assert!(!wal.exists() && !shm.exists());
         assert_eq!(rows(&live), 1, "the snapshot's rows");
@@ -429,37 +430,43 @@ fn an_install_snapshot_is_not_made_twice() {
 
 #[test]
 fn remove_derived_deletes_a_derived_store_with_its_side_files_and_refuses_the_rest() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = path_in(dir.path());
-    let side = |suffix: &str| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        std::path::PathBuf::from(name)
-    };
-    for p in [path.clone(), side("-wal"), side("-shm"), side("-journal")] {
-        eitri::replace_file(&p, b"x").unwrap();
-    }
-    for class in [Class::Source, Class::Live] {
-        let refused = urdr::schema::remove_derived(&t(class), &path);
-        assert!(refused.is_err(), "{class:?} is never deleted");
-        assert!(path.exists(), "{class:?}: the file is kept");
-    }
-    urdr::schema::remove_derived(&t(Class::Derived), &path).unwrap();
-    for p in [path.clone(), side("-wal"), side("-shm"), side("-journal")] {
-        assert!(!p.exists(), "{} is gone", p.display());
-    }
-    // no file: nothing to do
-    urdr::schema::remove_derived(&t(Class::Derived), &path).unwrap();
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let side = |suffix: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            std::path::PathBuf::from(name)
+        };
+        for p in [path.clone(), side("-wal"), side("-shm"), side("-journal")] {
+            eitri::replace_file(b, &p, b"x").unwrap();
+        }
+        for class in [Class::Source, Class::Live] {
+            let refused = urdr::schema::remove_derived(&t(class), &path);
+            assert!(refused.is_err(), "{class:?} is never deleted");
+            assert!(path.exists(), "{class:?}: the file is kept");
+        }
+        urdr::schema::remove_derived(&t(Class::Derived), &path).unwrap();
+        for p in [path.clone(), side("-wal"), side("-shm"), side("-journal")] {
+            assert!(!p.exists(), "{} is gone", p.display());
+        }
+        // no file: nothing to do
+        urdr::schema::remove_derived(&t(Class::Derived), &path).unwrap();
+    })
+    .unwrap();
 }
 
 #[test]
 fn sweep_deletes_the_temporary_files_of_an_earlier_run() {
-    let dir = tempfile::tempdir().unwrap();
-    let pre = dir.path().join("backup").join("pre-old");
-    std::fs::create_dir_all(&pre).unwrap();
-    eitri::replace_file(&pre.join("t.db.tmp"), b"half").unwrap();
-    eitri::replace_file(&pre.join("t.db"), b"whole").unwrap();
-    assert_eq!(sweep(&dir.path().join("backup")).unwrap(), 1);
-    assert!(!pre.join("t.db.tmp").exists());
-    assert!(pre.join("t.db").exists());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let pre = dir.path().join("backup").join("pre-old");
+        std::fs::create_dir_all(&pre).unwrap();
+        eitri::replace_file(b, &pre.join("t.db.tmp"), b"half").unwrap();
+        eitri::replace_file(b, &pre.join("t.db"), b"whole").unwrap();
+        assert_eq!(sweep(&dir.path().join("backup")).unwrap(), 1);
+        assert!(!pre.join("t.db.tmp").exists());
+        assert!(pre.join("t.db").exists());
+    })
+    .unwrap();
 }

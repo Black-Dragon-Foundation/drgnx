@@ -162,17 +162,55 @@ pub struct Child {
 /// The child gets 0–2 and each [`PassFd`] at its target, nothing else (`move_above_targets`, `child_fds`). The spec
 /// is consumed: its `PassFd`s are dropped once the child is started.
 pub async fn spawn(spec: Spec) -> io::Result<Child> {
-    start(spec)
+    registered(start(spec)?, &Opts::default()).await
+}
+
+/// [`spawn`] for a caller that holds the [`saman::Blocking`] token and cannot await (the hub's start, which runs inside
+/// a runtime, in a setup message that the queue's owner runs at once): the child is registered on the caller's thread.
+pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
+    let child = start(spec)?;
+    let opts = Opts::default();
+    if !opts.inherit_group {
+        crate::groups::register(b, child.pid, opts.owner);
+    }
+    Ok(child)
 }
 
 /// [`spawn`] with OPTS: redirected streams, a controlling terminal, niceness, all of stderr.
 pub async fn spawn_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
-    start_with(spec, opts, |_| {})
+    registered(start_with(spec, opts, |_| {})?, opts).await
+}
+
+/// CHILD registered as a live group of OPTS's owner (the forced end of the hub kills the live groups, `groups`), unless
+/// it stays in its parent's group. The registration reads the child's start time in `/proc`, on saman's `FS` class. A
+/// child that cannot be registered is killed: nothing would end it with the hub.
+async fn registered(child: Child, opts: &Opts) -> io::Result<Child> {
+    if opts.inherit_group {
+        return Ok(child);
+    }
+    let (pid, owner) = (child.pid, opts.owner);
+    match saman::blocking::FS
+        .run("draugr-register", move |b| {
+            crate::groups::register(b, pid, owner)
+        })
+        .await
+    {
+        Ok(()) => Ok(child),
+        Err(e) => {
+            kill_cancelled(-pid);
+            Err(io::Error::other(e))
+        }
+    }
 }
 
 /// [`spawn_with`] for a caller with no runtime: the child is a `std::process::Child` (its pipes the std ones, nothing
-/// keeps its stderr), its group and descriptors as for [`spawn`]. For a worker whose child is a shell on a pty.
-pub fn spawn_std(spec: &Spec, opts: &Opts) -> io::Result<std::process::Child> {
+/// keeps its stderr), its group and descriptors as for [`spawn`]. For a worker whose child is a shell on a pty. The
+/// start waits for the child to exec (and for the spawn lock), so the caller shows the [`saman::Blocking`] token.
+pub fn spawn_std(
+    _b: &saman::Blocking,
+    spec: &Spec,
+    opts: &Opts,
+) -> io::Result<std::process::Child> {
     launch(spec, opts, |_| {}, |mut cmd| hlaup::spawn(|| cmd.spawn()))
 }
 
@@ -245,14 +283,21 @@ fn spawner() -> io::Result<mpsc::Sender<Job>> {
     SPAWNER
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<Job>();
-            saman::spawn_thread("draugr-spawner", move |_| {
+            saman::spawn_thread("draugr-spawner", move |b| {
                 for job in rx {
                     // a test holds this to keep the spawner from starting a job it has queued
                     #[cfg(test)]
                     drop(saman::lock(&SPAWNER_STALL));
                     let _rt = job.runtime.enter();
-                    if let Err(Ok(child)) = job.reply.send(start_with(job.spec, &job.opts, |_| {}))
+                    let started = start_with(job.spec, &job.opts, |_| {});
+                    // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not
+                    // one of them
+                    if let Ok(child) = &started
+                        && !job.opts.inherit_group
                     {
+                        crate::groups::register(b, child.pid, job.opts.owner);
+                    }
+                    if let Err(Ok(child)) = job.reply.send(started) {
                         // The caller stopped waiting: nobody owns this child, so its group ends now.
                         kill_cancelled(-child.pid);
                     }
@@ -314,10 +359,7 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
             }
         })
     });
-    // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not one of them
-    if !opts.inherit_group {
-        crate::groups::register(pid, opts.owner);
-    }
+    // its caller registers it as a live group (`registered`, or the spawner thread)
     Ok(Child {
         inner,
         pid,
@@ -1177,7 +1219,9 @@ mod tests {
     fn a_stream_sent_to_a_file_is_written_there_and_not_piped() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let log = eitri::open_append(&dir.path().join("log"), Some(0o600)).unwrap();
+            let log = eitri::open_append_async(&dir.path().join("log"), Some(0o600))
+                .await
+                .unwrap();
             let fd: OwnedFd = log.into();
             let to = Redirect::To(Arc::new(fd));
             let o = opts(|o| {
@@ -1190,7 +1234,9 @@ mod tests {
             assert!(child.take_stdout().is_none(), "stdout is not a pipe");
             assert!(child.wait().await.unwrap().unwrap().success());
             assert_eq!(child.stderr_tail(), "", "stderr is not kept");
-            let text = eitri::read_string(&dir.path().join("log"), 1 << 20).unwrap();
+            let text = eitri::read_string_async(&dir.path().join("log"), 1 << 20)
+                .await
+                .unwrap();
             assert!(text.contains("out") && text.contains("err"), "{text}");
         })
     }
@@ -1321,22 +1367,26 @@ mod tests {
 
     #[test]
     fn a_std_child_leads_its_group_and_writes_where_it_was_sent() {
-        let dir = tempfile::tempdir().unwrap();
-        let log: OwnedFd = eitri::open_append(&dir.path().join("log"), Some(0o600))
-            .unwrap()
-            .into();
-        let to = Redirect::To(Arc::new(log));
-        let o = opts(|o| {
-            o.stdout = to.clone();
-            o.stderr = to.clone();
-            o.stdin = Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
-        });
-        let mut child = spawn_std(&sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
-        assert!(child.wait().unwrap().success());
-        let text = eitri::read_string(&dir.path().join("log"), 1 << 20).unwrap();
-        assert!(text.contains("std-child"), "{text}");
-        let pgid: i32 = text.lines().last().unwrap().trim().parse().unwrap();
-        assert_eq!(pgid, child.id() as i32, "the child leads its group");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log: OwnedFd = eitri::open_append(b, &dir.path().join("log"), Some(0o600))
+                .unwrap()
+                .into();
+            let to = Redirect::To(Arc::new(log));
+            let o = opts(|o| {
+                o.stdout = to.clone();
+                o.stderr = to.clone();
+                o.stdin = Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
+            });
+            let mut child =
+                spawn_std(b, &sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
+            assert!(child.wait().unwrap().success());
+            let text = eitri::read_string(b, &dir.path().join("log"), 1 << 20).unwrap();
+            assert!(text.contains("std-child"), "{text}");
+            let pgid: i32 = text.lines().last().unwrap().trim().parse().unwrap();
+            assert_eq!(pgid, child.id() as i32, "the child leads its group");
+        })
+        .unwrap();
     }
 
     #[test]

@@ -514,7 +514,12 @@ pub fn holding(files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
 /// Rewrite the file at PATH (a transcript) with every NEEDLE replaced by MARKER, longest needles first, through a
 /// `.tmp` beside it and a rename, keeping its mode; false, and nothing written, when it holds none. The caller makes
 /// sure nothing appends to it meanwhile.
-pub fn redact(path: &Path, needles: &[Vec<u8>], marker: &str) -> io::Result<bool> {
+pub fn redact(
+    b: &saman::Blocking,
+    path: &Path,
+    needles: &[Vec<u8>],
+    marker: &str,
+) -> io::Result<bool> {
     let mut text = fs::read(path)?;
     let mut sorted: Vec<&[u8]> = needles
         .iter()
@@ -545,7 +550,7 @@ pub fn redact(path: &Path, needles: &[Vec<u8>], marker: &str) -> io::Result<bool
         return Ok(false);
     }
     // replace_file keeps the file's permission bits and swaps the bytes in whole (a reader sees the old text or the new)
-    eitri::replace_file(path, &text).map_err(|e| std::io::Error::other(e.to_string()))?;
+    eitri::replace_file(b, path, &text).map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(true)
 }
 
@@ -1261,15 +1266,22 @@ mod tests {
             fs::create_dir_all(&export).unwrap();
             let mut held = title.clone().into_bytes();
             held.splice(0..0, vec![0u8; CHUNK - 5]); // across a chunk boundary
-            eitri::replace_file(&backup.join("work-20261020.db"), &held).unwrap();
-            eitri::replace_file(&backup.join("work-20261021.db"), b"nothing here").unwrap();
+            eitri::replace_file_async(&backup.join("work-20261020.db"), &held)
+                .await
+                .unwrap();
+            eitri::replace_file_async(&backup.join("work-20261021.db"), b"nothing here")
+                .await
+                .unwrap();
             let escaped = serde_json::to_string(&title).unwrap();
-            eitri::replace_file(
+            eitri::replace_file_async(
                 &export.join("entities.jsonl"),
                 format!("{{\"title\":{escaped}}}\n").as_bytes(),
             )
+            .await
             .unwrap();
-            eitri::replace_file(&export.join("links.jsonl"), b"").unwrap();
+            eitri::replace_file_async(&export.join("links.jsonl"), b"")
+                .await
+                .unwrap();
             let files = kept_copies(&path);
             assert_eq!(
                 files,
@@ -1296,26 +1308,34 @@ mod tests {
 
     #[test]
     fn redact_rewrites_in_place() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = canary();
-        let file = dir.path().join("s1.jsonl");
-        let title = format!("say \"{c}\"");
-        let line = format!("{{\"text\":{}}}\n", serde_json::to_string(&title).unwrap());
-        eitri::replace_file(&file, format!("{line}{{\"text\":\"plain\"}}\n").as_bytes()).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-        let mut needles = BTreeSet::new();
-        push_needle(&title, &mut needles);
-        let needles: Vec<Vec<u8>> = needles.into_iter().collect();
-        assert!(redact(&file, &needles, "[excised 9]").unwrap());
-        let text = eitri::read_string(&file, crate::graph::READ_CAP).unwrap();
-        assert_eq!(text, "{\"text\":\"[excised 9]\"}\n{\"text\":\"plain\"}\n");
-        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        assert!(!tmp_of(&file).exists());
-        assert!(
-            !redact(&file, &needles, "[excised 9]").unwrap(),
-            "nothing left"
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let c = canary();
+            let file = dir.path().join("s1.jsonl");
+            let title = format!("say \"{c}\"");
+            let line = format!("{{\"text\":{}}}\n", serde_json::to_string(&title).unwrap());
+            eitri::replace_file(
+                b,
+                &file,
+                format!("{line}{{\"text\":\"plain\"}}\n").as_bytes(),
+            )
+            .unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut needles = BTreeSet::new();
+            push_needle(&title, &mut needles);
+            let needles: Vec<Vec<u8>> = needles.into_iter().collect();
+            assert!(redact(b, &file, &needles, "[excised 9]").unwrap());
+            let text = eitri::read_string(b, &file, crate::graph::READ_CAP).unwrap();
+            assert_eq!(text, "{\"text\":\"[excised 9]\"}\n{\"text\":\"plain\"}\n");
+            let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            assert!(!tmp_of(&file).exists());
+            assert!(
+                !redact(b, &file, &needles, "[excised 9]").unwrap(),
+                "nothing left"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
