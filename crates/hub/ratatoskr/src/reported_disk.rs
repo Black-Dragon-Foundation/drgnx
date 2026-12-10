@@ -66,7 +66,7 @@ impl DiskSource for ShadowReposSource {
             ) else {
                 continue;
             };
-            if md.is_dir() && name.ends_with(".gitx") {
+            if md.is_dir() && name.ends_with(".git") {
                 let bytes = eitri::tree_blocks(b, &path, &|| false).map_or(0, |s| s.bytes);
                 out.push(item("shadow-repo", &name, ItemKind::ShadowRepo, bytes, &md));
             }
@@ -133,7 +133,7 @@ impl DiskSource for VectorCachesSource {
             ) else {
                 continue;
             };
-            if md.is_file() && name.ends_with(".dbx") {
+            if md.is_file() && name.ends_with(".db") {
                 out.push(item(
                     "vector-cache",
                     &name,

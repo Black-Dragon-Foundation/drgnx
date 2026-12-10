@@ -2072,6 +2072,8 @@ pub struct Pick<'a> {
     pub only: Option<RecordKind>,
     pub one: Option<&'a Path>,
     pub dry: bool,
+    /// The rotation of the older backups after a new one (`disk.kinds.store-backup`); none: the built-in numbers.
+    pub rotation: Option<urdr::graph::backup::Policy>,
 }
 
 pub async fn import_core(
@@ -2083,7 +2085,12 @@ pub async fn import_core(
     ears: Ears<'_>,
 ) -> Result<ImportReport, Error> {
     let Ears { emit, deny } = ears;
-    let Pick { only, one, dry } = pick;
+    let Pick {
+        only,
+        one,
+        dry,
+        rotation,
+    } = pick;
     // the user's personal notes (`~/org`) are never read: the hard tier, whatever the user opted in; the one
     // exception is exactly `~/org/board.org`, which the product reads (`only: board` names it, nothing else of the root)
     let board_only =
@@ -2160,10 +2167,9 @@ pub async fn import_core(
         let dir = backup(hub, root, &found, now())?;
         // the older backups go by urdr's one policy (the newest days and Sundays stay), never by the disk engine
         let base = hub.join("records-backup");
-        let rotated = on_fs(move |b| {
-            urdr::graph::backup::rotate_dated(b, &base, urdr::graph::backup::Policy::default())
-        })
-        .await?;
+        let rotation =
+            rotation.unwrap_or_else(leidangr::runners::disk_policy::builtin_backup_policy);
+        let rotated = on_fs(move |b| urdr::graph::backup::rotate_dated(b, &base, rotation)).await?;
         if let Err(e) = rotated {
             tracing::warn!("backup: the older backups were not rotated: {e}");
         }
@@ -2379,6 +2385,7 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
             only: p.only,
             one: p.path.as_ref().map(|a| Path::new(a.as_str())),
             dry: p.dry_run.unwrap_or(false),
+            rotation: Some(crate::graph::backup_policy(f.settings())),
         },
         Ears {
             emit: &emit,

@@ -51,11 +51,26 @@ pub struct ItemValue {
 
 /// The value of each of ENTRIES at NOW under POLICY's rules for its kind, by item id.
 pub fn item_values(
-    _entries: &[Entry],
-    _now: u64,
-    _policy: &super::policy::DiskPolicy,
+    entries: &[Entry],
+    now: u64,
+    policy: &super::policy::DiskPolicy,
 ) -> std::collections::BTreeMap<String, ItemValue> {
-    std::collections::BTreeMap::new()
+    entries
+        .iter()
+        .map(|e| {
+            let k = policy.kind(e.item.kind);
+            let v = value(e, now, &k, 1.0);
+            (
+                e.item.id.clone(),
+                ItemValue {
+                    per_gb: v.per_gb,
+                    prior: v.prior,
+                    cost_s: e.cost_s,
+                    uses: decay(e.uses, e.decayed_at, now, k.half_life_s),
+                },
+            )
+        })
+        .collect()
 }
 
 /// USES as they stand at NOW, when they were last decayed at DECAYED_AT: halved for each HALF_LIFE_S since. A

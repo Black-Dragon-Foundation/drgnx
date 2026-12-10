@@ -876,6 +876,22 @@ pub fn format_disk(v: &Value) -> String {
         if !extra.is_empty() {
             line(format!("  {}", extra.join(" · ")));
         }
+        // the policy the hub resolved for the disk (spec §5.5): the three floors and what drgnx may keep
+        if let (Some(s), Some(low), Some(high)) = (
+            m["stop_floor"].as_u64(),
+            m["clean_below"].as_u64(),
+            m["clean_to"].as_u64(),
+        ) {
+            line(format!(
+                "  S {} · F_low {} · F_high {}",
+                gb(s),
+                gb(low),
+                gb(high)
+            ));
+        }
+        if let Some(t) = m["budget"].as_u64() {
+            line(format!("  keeps at most {}", gb(t)));
+        }
         let fs = m["fs"].as_array().cloned().unwrap_or_default();
         for f in &fs {
             for l in format_fs(f) {
@@ -900,6 +916,9 @@ pub fn format_disk(v: &Value) -> String {
                 size(n("bytes")),
                 size(n("evictable_bytes"))
             ));
+            if let Some(b) = c["budget"].as_u64().filter(|b| *b > 0) {
+                line(format!("    budget {}", gb(b)));
+            }
         }
         for i in m["items"].as_array().cloned().unwrap_or_default() {
             let raw = i["id"].as_str().unwrap_or("");
@@ -917,6 +936,26 @@ pub fn format_disk(v: &Value) -> String {
                 size(i["bytes"].as_u64().unwrap_or(0)),
                 i["state"].as_str().unwrap_or("")
             ));
+            if let Some(reason) = i["reason"].as_str() {
+                line(format!("      {reason}"));
+            }
+            if let Some(v) = i["value"].as_f64() {
+                let mut parts = vec![if i["prior"].as_bool().unwrap_or(false) {
+                    format!("value (prior) {v:.1}/GB")
+                } else {
+                    format!("value {v:.1}/GB")
+                }];
+                if let Some(c) = i["cost_s"].as_f64() {
+                    parts.push(format!("cost {c:.0} s"));
+                }
+                if let Some(u) = i["uses"].as_f64() {
+                    parts.push(format!("uses {u:.1}"));
+                }
+                if let Some(s) = i["style"].as_str() {
+                    parts.push(format!("style {s}"));
+                }
+                line(format!("      {}", parts.join(" · ")));
+            }
         }
     }
     out

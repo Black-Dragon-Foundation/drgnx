@@ -242,12 +242,16 @@ pub struct Rotation {
 
 /// The one rotation of every backup that urdr removes, from the `disk.kinds.store-backup` keys in PARENT (`keep-newest`
 /// is the daily count; `max`, a size in bytes). These are the only built-in numbers of the rotation.
-pub fn rotation(_parent: &RawPolicy) -> Rotation {
+pub fn rotation(parent: &RawPolicy) -> Rotation {
+    let kind = parent.kinds.get(&ItemKind::StoreBackup);
     Rotation {
-        daily: 0,
-        weekly: 0,
-        sets: 0,
-        max_bytes: 0,
+        daily: kind.and_then(|k| k.keep_newest).unwrap_or(7),
+        weekly: parent.keep_weekly.unwrap_or(4),
+        sets: parent.keep_sets.unwrap_or(3),
+        max_bytes: match kind.and_then(|k| k.max) {
+            Some(Size::Bytes(b)) => b,
+            _ => 5 << 30,
+        },
     }
 }
 

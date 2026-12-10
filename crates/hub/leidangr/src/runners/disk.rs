@@ -793,9 +793,23 @@ impl DiskRegister {
                         })
                         .collect(),
                     refused: m.refused.clone(),
-                    policy: None,
-                    values: BTreeMap::new(),
-                    reasons: BTreeMap::new(),
+                    policy: self.policy.as_ref().map(|f| {
+                        f(
+                            name,
+                            rep.total,
+                            rep.profile.unwrap_or(if name == HUB_MACHINE {
+                                forseti::Profile::Workstation
+                            } else {
+                                forseti::Profile::Dedicated
+                            }),
+                        )
+                    }),
+                    values: rep.values.clone(),
+                    reasons: rep
+                        .states
+                        .iter()
+                        .map(|(id, s)| (id.clone(), s.reason()))
+                        .collect(),
                 })
             })
             .collect()

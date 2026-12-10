@@ -784,8 +784,17 @@ struct GuardIn {
 
 /// The step of the first removal of PLAN and the bytes of the items it removes (ITEMS: the register now), as a waiting
 /// job's text names them ([`forseti::WaitReason::DiskLow`]). Step 0: the plan removes nothing.
-pub(super) fn freeing_of(_plan: &[fplan::Evict], _items: &[DiskItem]) -> (u8, u64) {
-    (0, 0)
+pub(super) fn freeing_of(plan: &[fplan::Evict], items: &[DiskItem]) -> (u8, u64) {
+    let Some(first) = plan.first() else {
+        return (0, 0);
+    };
+    let ids: BTreeSet<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+    let bytes = items
+        .iter()
+        .filter(|i| ids.contains(i.id.as_str()))
+        .map(|i| i.bytes)
+        .sum();
+    (first.step, bytes)
 }
 
 /// What a pass did: for the hub's order NUMBER, the removals DONE, and the `evicting` items a pass driven by hand
