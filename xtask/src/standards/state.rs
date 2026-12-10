@@ -7,6 +7,8 @@
 //! - `no-poll`: `sleep` or an interval inside a loop (hub crates).
 //! - `no-ttl`: a cache-shaped field that holds an `Instant`: a cache is keyed by a version, never by time.
 //! - `no-blocking-in-async`: `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code.
+//! - `blocking-without-token`: a `rustix::fs` or `rustix::net` call, or a `.spawn()` or `.output()` with no argument, in
+//!   code with no `&Blocking` in scope (a parameter of the function or of a closure around the call).
 //! - `sync-transition`: an owner's `transition` is a plain `fn`: no `async`, no `.await`, no blocking receive in it.
 //! - `publish-in-transition`: the bus's `Change` (`straumr::Change`, by path or `use`) is built only inside `transition`;
 //!   another type called `Change` is not a published change.
@@ -119,6 +121,7 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         saved: Vec::new(),
         asyncs: vec![false],
         fns: Vec::new(),
+        tokens: Vec::new(),
         static_params: Vec::new(),
         static_marks: Vec::new(),
         local_types: instant_wrappers(file),
@@ -146,6 +149,8 @@ struct State<'a> {
     asyncs: Vec<bool>,
     /// The names of the enclosing functions, innermost last.
     fns: Vec<String>,
+    /// Whether each enclosing function or closure takes the `&Blocking` token, innermost last.
+    tokens: Vec<bool>,
     /// The parameters typed `&'static str` of the enclosing functions, and where each function's begin.
     static_params: Vec<String>,
     static_marks: Vec<usize>,
@@ -223,6 +228,11 @@ impl State<'_> {
         self.tests += u32::from(test);
         self.asyncs.push(sig.asyncness.is_some());
         self.fns.push(sig.ident.to_string());
+        self.tokens.push(
+            sig.inputs
+                .iter()
+                .any(|a| matches!(a, syn::FnArg::Typed(t) if is_token_type(&t.ty))),
+        );
         let before = self.static_params.len();
         for arg in &sig.inputs {
             if let syn::FnArg::Typed(t) = arg
@@ -254,6 +264,7 @@ impl State<'_> {
         self.tests -= u32::from(test);
         self.asyncs.pop();
         self.fns.pop();
+        self.tokens.pop();
         let keep = self.static_marks.pop().unwrap_or(0);
         self.static_params.truncate(keep);
         self.loops = self.saved.pop().unwrap_or(0);
@@ -411,6 +422,19 @@ impl State<'_> {
     }
 }
 
+/// Whether T is the blocking token (`&Blocking`, `&saman::Blocking`).
+fn is_token_type(t: &syn::Type) -> bool {
+    match t {
+        syn::Type::Reference(r) => is_token_type(&r.elem),
+        syn::Type::Path(p) => p
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "Blocking"),
+        _ => false,
+    }
+}
+
 /// Whether T is `&'static str`.
 fn is_static_str(t: &syn::Type) -> bool {
     matches!(t, syn::Type::Reference(r)
@@ -565,6 +589,17 @@ impl<'ast> Visit<'ast> for State<'_> {
 
     fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
         self.asyncs.push(c.asyncness.is_some());
+        // a closure that takes the token: typed, or named as the fixer names it (`b`, `_b`, `b2`)
+        self.tokens.push(c.inputs.iter().any(|p| match p {
+            syn::Pat::Type(t) => is_token_type(&t.ty),
+            syn::Pat::Ident(i) => {
+                let n = i.ident.to_string();
+                let n = n.strip_prefix('_').unwrap_or(&n);
+                n.strip_prefix('b')
+                    .is_some_and(|d| d.chars().all(|c| c.is_ascii_digit()))
+            }
+            _ => false,
+        }));
         self.saved.push(self.loops);
         self.loops = 0;
         let before = self.static_params.len();
@@ -579,6 +614,7 @@ impl<'ast> Visit<'ast> for State<'_> {
         visit::visit_expr_closure(self, c);
         self.static_params.truncate(before);
         self.loops = self.saved.pop().unwrap_or(0);
+        self.tokens.pop();
         self.asyncs.pop();
     }
 
@@ -830,6 +866,20 @@ impl<'ast> Visit<'ast> for State<'_> {
                 );
             }
             self.check_raw_graph(span, &segs);
+            if !self.tokens.iter().any(|t| *t)
+                && let Some(id) = self.rule("blocking-without-token")
+                && let Some(full) = self.aliases.resolve(&segs).into_iter().find(|full| {
+                    full.first().map(String::as_str) == Some("rustix")
+                        && matches!(full.get(1).map(String::as_str), Some("fs" | "net"))
+                })
+            {
+                self.hit(
+                    span,
+                    &id,
+                    "blocking-without-token",
+                    format!("`{}` blocks, and no `&saman::Blocking` is in scope: the function takes the token, so its callers hold one", full.join("::")),
+                );
+            }
         }
         visit::visit_expr_call(self, c);
     }
@@ -861,6 +911,18 @@ impl<'ast> Visit<'ast> for State<'_> {
                     format!("`.{name}()` inside a `transition`: no blocking send, receive or wait; no owner-to-owner call"),
                 );
             }
+        }
+        if matches!(name.as_str(), "spawn" | "output")
+            && m.args.is_empty()
+            && !self.tokens.iter().any(|t| *t)
+            && let Some(id) = self.rule("blocking-without-token")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "blocking-without-token",
+                format!("`.{name}()` waits for a child, and no `&saman::Blocking` is in scope: the function takes the token, so its callers hold one"),
+            );
         }
         if name == "leak"
             && m.args.is_empty()
