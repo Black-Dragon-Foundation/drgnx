@@ -4,6 +4,7 @@
 //! `domr connect-as --socket PATH` (the connection of another uid, relayed over stdio).
 
 mod container_escape;
+mod evidence;
 mod exec;
 mod http;
 mod hub;
@@ -316,6 +317,10 @@ fn run(b: &saman::Blocking) -> ExitCode {
         hub_bin: args.hub_bin.clone(),
         scenarios: std::fs::canonicalize(&args.scenarios)
             .unwrap_or_else(|_| args.scenarios.clone()),
+        evidence: std::env::var_os("DRGNX_CONFORMANCE_EVIDENCE").map_or_else(
+            || PathBuf::from("target/conformance-evidence"),
+            PathBuf::from,
+        ),
     };
     let mut report = Report::default();
     let mut selected = 0usize;

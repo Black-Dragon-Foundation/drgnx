@@ -1,5 +1,6 @@
 //! Running one scenario: every verb of the format (docs/develop/runtime.md).
 
+use crate::evidence::{keep_evidence, kept_files};
 use crate::hub::{self, Conn, Hub, Root, StartSpec, client_proof, hub_proof, random_hex};
 use crate::matcher::{self, Captures};
 use crate::scenario::{Scenario, Step};
@@ -17,6 +18,8 @@ pub struct Config {
     pub hub_bin: PathBuf,
     /// The scenarios' directory, absolute (`$SCENARIOS`: fixtures beside the rows).
     pub scenarios: PathBuf,
+    /// Where a failed row keeps its evidence: `<evidence>/<row name, `/` as `-`>/`, whole files (see [`keep_evidence`]).
+    pub evidence: PathBuf,
 }
 
 pub struct Runner<'a> {
@@ -154,7 +157,7 @@ impl Runner<'_> {
             if let Err(e) = ran {
                 let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
                 if s.pending.is_none() {
-                    why.push_str(&r.failure_notes(b, &timing));
+                    why.push_str(&r.failure_notes(b, &s.name, &timing));
                     why.push_str(&r.failure_answers(b, &s.on_failure));
                 }
                 return Err(why);
@@ -173,38 +176,6 @@ impl Runner<'_> {
 
 /// How many lines of each hub's logs a failure keeps.
 const FAILURE_LOG_LINES: usize = 60;
-
-/// How many lines of each kept file a failure shows.
-const FAILURE_FILE_LINES: usize = 40;
-
-/// The last lines of the files a row's helpers write in its root: every `*.log` and `*.jsonl` of the root's top folder
-/// (a mock agent's `--log`, the mock LLM's request log) and the replayer's `tmp/replay/misses.jsonl`.
-fn kept_files(b: &saman::Blocking, root: &Path) -> String {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "log" || x == "jsonl"))
-        .collect();
-    files.sort();
-    files.push(root.join("tmp").join("replay").join("misses.jsonl"));
-    let mut out = String::new();
-    for f in files {
-        let Ok(text) = eitri::fs::read_to_string(b, &f) else {
-            continue;
-        };
-        let lines: Vec<&str> = text.lines().collect();
-        let from = lines.len().saturating_sub(FAILURE_FILE_LINES);
-        let name = f.strip_prefix(root).unwrap_or(&f).display().to_string();
-        out.push_str(&format!(
-            "\nkept file {name} ({} lines), its last lines:\n{}",
-            lines.len(),
-            lines[from..].join("\n")
-        ));
-    }
-    out
-}
 
 /// What the hub's threads are doing (state letter, kernel wait channel, name) and the machine's load, for a failure
 /// that names a silent hub: an expect that sees nothing within its real time is either a hub that waits on something
@@ -258,7 +229,7 @@ impl Runner<'_> {
     }
 
     /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure.
-    fn failure_notes(&self, b: &saman::Blocking, timing: &[String]) -> String {
+    fn failure_notes(&self, b: &saman::Blocking, name: &str, timing: &[String]) -> String {
         let mut notes = format!(
             "\nthe steps (from the scenario's start):\n{}",
             timing.join("\n")
@@ -302,6 +273,19 @@ impl Runner<'_> {
                 lines[from..].join("\n"),
                 proc_waits(b, pid)
             ));
+        }
+        // the whole logs of every hub the row started and the stderr of every process it spawned, as files that outlive
+        // the root
+        let mut roots: Vec<Arc<Root>> = self.hubs.iter().map(|h| Arc::clone(&h.root)).collect();
+        roots.extend(self.active_root.clone());
+        roots.dedup_by(|a, c| a.path() == c.path());
+        for (i, root) in roots.iter().enumerate() {
+            let row = if roots.len() > 1 {
+                format!("{name}-{}", i + 1)
+            } else {
+                name.to_owned()
+            };
+            notes.push_str(&keep_evidence(b, root.path(), &row, &self.cfg.evidence));
         }
         notes
     }
@@ -1317,13 +1301,23 @@ impl Runner<'_> {
             None => None,
         };
         let stdout = if grab.is_some() { Io::Pipe } else { Io::Null };
-        let mut child = Command::new(prog)
-            .args(rest)
-            .spawn(Io::Null, stdout, Io::Null)
-            .map_err(|e| format!("cannot start {prog}: {e}"))?;
         let name = str_of(&step.obj, "capture")
             .ok_or("\"capture\" names the pid")?
             .to_string();
+        // its stderr goes to `spawn-NAME.err` in the current root, where a failed row's evidence takes it from
+        let stderr = match self.current_root(None)? {
+            Some(root) => {
+                let err = root.path().join(format!("spawn-{name}.err"));
+                let file = eitri::open_append(&err, Some(0o644))
+                    .map_err(|e| format!("{}: {e}", err.display()))?;
+                Io::file(std::os::fd::OwnedFd::from(file))
+            }
+            None => Io::Null,
+        };
+        let mut child = Command::new(prog)
+            .args(rest)
+            .spawn(Io::Null, stdout, stderr)
+            .map_err(|e| format!("cannot start {prog}: {e}"))?;
         if let (Some((regex, cap)), Some(out)) = (grab, child.stdout.take()) {
             match crate::http::wait_capture(out, &regex, Duration::from_secs(5)) {
                 Ok(v) => {
@@ -2776,6 +2770,7 @@ mod tests {
         let cfg = Config {
             hub_bin: PathBuf::from("/nonexistent"),
             scenarios: PathBuf::from("/nonexistent"),
+            evidence: PathBuf::from("/nonexistent"),
         };
         let mut perf = Vec::new();
         let e = run_scenario(b, &cfg, &s, &mut perf).unwrap_err();
@@ -2798,6 +2793,7 @@ mod tests {
         let cfg = Config {
             hub_bin: PathBuf::from("/nonexistent"),
             scenarios: PathBuf::from("/nonexistent"),
+            evidence: PathBuf::from("/nonexistent"),
         };
         let early = crate::scenario::parse(
             "{\"scenario\": \"t/early\"}\n\
