@@ -1713,6 +1713,13 @@ fn ran(d: &Path) -> Vec<String> {
 /// visible, whatever the order of the two tasks.
 #[test]
 fn a_graceful_stop_ends_networked_jobs() {
+    // every wait of this test, and the hold itself, ends within it: a side that never comes fails the test by name
+    const BOUND: Duration = Duration::from_secs(10);
+    async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+        stund::real::timeout(BOUND, f)
+            .await
+            .unwrap_or_else(|_| panic!("{what} did not come within {BOUND:?}"))
+    }
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let (reached_tx, mut reached) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -1721,29 +1728,60 @@ fn a_graceful_stop_ends_networked_jobs() {
             launched_hold: Some(Arc::new(move |id: &str| {
                 let (tx, mut go, id) = (reached_tx.clone(), go.clone(), id.to_string());
                 Box::pin(async move {
-                    saman::delivered(tx.send(id), "test: a launch is held");
-                    drop(go.wait_for(|g| *g).await);
+                    saman::delivered(tx.send(id.clone()), "test: a launch is held");
+                    // a release that never comes lets the launch go on at the bound: the test's own waits name the side
+                    if stund::real::timeout(BOUND, go.wait_for(|g| *g))
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!(job = id, "test: the held launch was never released");
+                    }
                 })
             })),
             ..net_hooks(d.path(), &info_net("5.4.2", true))
         };
         let r = open_with(d.path(), hooks);
-        let networked = r.start(net_spec(d.path())).await.unwrap();
         // the networked launch is held once the job store has answered its launch (the meta names the sidecar): its
-        // stop handle is there already. Only the runner's own table is read while the launch is held.
-        let held = stund::real::timeout(Duration::from_secs(30), async {
-            while reached.recv().await.as_deref() != Some(networked.as_str()) {}
+        // stop handle is there already. The start's answer may come after the launch (the machine's probe was in before
+        // the start), so the hold is awaited with the start, never after it; only the runner's own table is read while
+        // the launch is held.
+        let start = r.start(net_spec(d.path()));
+        tokio::pin!(start);
+        let mut answered = None;
+        let held = within("the networked job's held launch", async {
+            loop {
+                tokio::select! {
+                    s = &mut start, if answered.is_none() => answered = Some(s),
+                    id = reached.recv() => return id,
+                }
+            }
         })
-        .await
-        .is_ok();
-        let handle = saman::lock(&r.inner.get().unwrap().nets).contains_key(&networked);
+        .await;
+        let handle = held
+            .as_ref()
+            .is_some_and(|id| saman::lock(&r.inner.get().unwrap().nets).contains_key(id));
         saman::delivered(go_tx.send(true), "test: the launches go on");
-        assert!(held, "the networked job's launch was never held");
+        let networked = match answered {
+            Some(s) => s.unwrap(),
+            None => within("the networked job's start answer", start)
+                .await
+                .unwrap(),
+        };
+        assert_eq!(
+            held.as_deref(),
+            Some(networked.as_str()),
+            "the held launch is not the networked job's"
+        );
         assert!(
             handle,
             "the sidecar is named in the job store before its stop handle is registered"
         );
-        let plain = r.start(container_spec(d.path())).await.unwrap();
+        let plain = within(
+            "the plain job's start answer",
+            r.start(container_spec(d.path())),
+        )
+        .await
+        .unwrap();
         // both launch after the starts answer (the queue starts each once this machine's probe is in): the networked
         // job's meta names its sidecar, the plain job's has a process and no sidecar
         let sidecar = skuld::wait_until_async("the networked job's sidecar", 30, || async {
@@ -1774,7 +1812,11 @@ fn a_graceful_stop_ends_networked_jobs() {
                 .relay
                 .is_none()
         );
-        r.end_networked().await;
+        within(
+            "the graceful stop's end of the networked jobs",
+            r.end_networked(),
+        )
+        .await;
         let row = ended(&r, &networked).await;
         assert_eq!(row.status, ExecStatus::Infra);
         let log =
@@ -1792,9 +1834,17 @@ fn a_graceful_stop_ends_networked_jobs() {
             j.is_some() && s.is_some() && j < s,
             "the job's container goes first: {rm:?}"
         );
-        assert_eq!(r.get(&plain).await.unwrap().status, ExecStatus::Running);
+        assert_eq!(
+            within("the plain job's row", r.get(&plain))
+                .await
+                .unwrap()
+                .status,
+            ExecStatus::Running
+        );
         assert!(!rm.iter().any(|l| l.ends_with(&plain)), "{rm:?}");
-        r.stop(&plain).await.unwrap();
+        within("the plain job's stop", r.stop(&plain))
+            .await
+            .unwrap();
     })
 }
 

@@ -1130,6 +1130,49 @@ impl Runner<'_> {
         ready
     }
 
+    /// The hub of ROOT (found with ENV, as a `run` finds it) asked for its dump (`debug stacks`): the dump lands in the hub's
+    /// log folder, which the row's evidence keeps. What it said, for the failure; never longer than the command's own
+    /// wait and a margin.
+    fn ask_dump(&self, b: &saman::Blocking, env: &BTreeMap<String, String>, root: &Root) -> String {
+        let (out, err) = (
+            root.path().join("debug-stacks.log"),
+            root.path().join("debug-stacks.err"),
+        );
+        let log = |p: &Path| {
+            eitri::open_append(b, p, Some(0o644)).map(|f| Io::file(std::os::fd::OwnedFd::from(f)))
+        };
+        let (Ok(out_io), Ok(err_io)) = (log(&out), log(&err)) else {
+            return "the hub's dump was not asked for (no file for its answer)".into();
+        };
+        let child = Command::new(&self.cfg.hub_bin)
+            .args(["debug", "stacks"])
+            .env_clear()
+            .envs(env)
+            .current_dir(root.path())
+            .spawn(b, Io::Null, out_io, err_io);
+        let Ok(mut child) = child else {
+            return "the hub's dump was not asked for (the command did not start)".into();
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if Instant::now() > deadline => {
+                    annall::done(child.kill(), "end the dump's ask");
+                    annall::done(child.wait(), "reap the dump's ask");
+                    break;
+                }
+                Ok(None) => stund::sleep_blocking(Duration::from_millis(20)),
+            }
+        }
+        let said = |p: &Path| eitri::fs::read_to_string(b, p).unwrap_or_default();
+        format!(
+            "the hub's dump: {} {}",
+            said(&out).trim(),
+            said(&err).trim()
+        )
+    }
+
     /// Run the program with ARGS in ROOT, COPIES at once, and wait for all (30 s): each one's exit code and output.
     fn run_copies(
         &mut self,
@@ -1169,11 +1212,13 @@ impl Runner<'_> {
                     break s;
                 }
                 if Instant::now() > deadline {
+                    // where the hub waits while the copy still runs: its dump, kept with the row's evidence
+                    let dumped = self.ask_dump(b, env, root);
                     // the child is ended; it may have exited in the meantime
                     annall::done(child.kill(), "end a copy that overran");
                     annall::done(child.wait(), "reap a copy that overran");
                     return Err(format!(
-                        "{} {} did not end within 30 s",
+                        "{} {} did not end within 30 s; {dumped}",
                         bin.display(),
                         args.join(" ")
                     ));
