@@ -256,6 +256,23 @@ pub struct HubStatus {
     pub watch: Option<WatchStatus>,
 }
 
+/// One store thread's pressure (`urdr::pressure`): the state its thread judged from its own commits, and when.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StorePressure {
+    /// The store's file, with its folder (`code/ab12.db`).
+    pub store: String,
+    /// `normal`, `elevated` or `saturated`.
+    pub state: String,
+    /// The reason in words, with its number (none for `normal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Seconds since the thread last measured (none: it has not yet). A reading past a minute is no evidence of the disk
+    /// now: producers no longer wait on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_ago_s: Option<u64>,
+}
+
 /// `status.watch`: the inotify budget and each open project's watches.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

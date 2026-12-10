@@ -12,6 +12,7 @@ pub mod graph;
 mod migrate;
 mod open;
 pub mod outbox;
+pub mod pressure;
 pub mod req;
 pub mod schema;
 mod stopper;

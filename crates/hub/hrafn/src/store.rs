@@ -426,6 +426,23 @@ impl CodeStore {
         &self.reader
     }
 
+    /// What the store thread says of its disk now (the pressure and when it last measured it): the thread is its one
+    /// writer, and a producer reads it (`urdr::pressure`).
+    pub fn pressure(&self) -> urdr::pressure::Reading {
+        self.reader.0.pressure()
+    }
+
+    /// The thread's readings for a producer that waits on them (read the value, then wait for a change).
+    pub fn pressure_watch(&self) -> urdr::pressure::Watch {
+        self.reader.0.pressure_watch()
+    }
+
+    /// The store thread takes EVENT as a measurement of its own: a test's way to put the store under pressure.
+    #[cfg(feature = "test-hooks")]
+    pub async fn observe_pressure(&self, event: urdr::pressure::Event) -> Result<(), StoreError> {
+        Ok(self.reader.0.observe(event).await?)
+    }
+
     /// The published snapshot and the read pool (`reads.rs`).
     pub(crate) fn shared(&self) -> Arc<crate::reads::Shared> {
         Arc::clone(&self.shared)

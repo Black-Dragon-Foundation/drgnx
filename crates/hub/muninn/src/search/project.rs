@@ -33,6 +33,9 @@
 mod events;
 mod flight;
 mod gate;
+mod pressure;
+
+pub use pressure::wire as store_pressure_wire;
 
 use super::caches::Caches;
 use super::history::{Filter, History, HistoryStatus, SyncReport};
@@ -312,6 +315,10 @@ pub enum Wait {
     Load,
     /// The state directory's disk is near its floor ([`super::host::below_floor`]).
     DiskFloor,
+    /// A store thread says its disk is slow (its pressure, [`urdr::pressure`]): `elevated` holds tier 2, `saturated`
+    /// holds it even for `index now`. It ends when the thread's reading moves, or when the reading is older than
+    /// [`urdr::pressure::STALE`].
+    StoreSlow(urdr::pressure::PressureWhy),
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
     NoSource(Option<String>),
 }
@@ -655,6 +662,17 @@ impl Project {
 
     pub fn store(&self) -> &CodeStore {
         &self.inner.store
+    }
+
+    /// The pressure of this project's stores, each as its thread last said it: the code store and the vector caches
+    /// opened ([`store_pressure_wire`]).
+    pub async fn store_pressures(&self) -> Vec<runstav::methods::hub::StorePressure> {
+        self.inner
+            .stores()
+            .await
+            .iter()
+            .map(|(name, r, _)| store_pressure_wire(name, r))
+            .collect()
     }
 
     /// Whether the deny-list lets REL under ROOT (the base or one of its worktrees) in: the `allow` every listing and
@@ -2253,6 +2271,26 @@ impl Inner {
         Ok(())
     }
 
+    /// The stores tier 2 writes to: this project's code store and the vector caches opened. Each with its name, the
+    /// thread's reading and its watch; the reading is taken from the watch (`borrow_and_update`), so the watch tells only
+    /// what moves after it.
+    async fn stores(&self) -> Vec<(String, urdr::pressure::Reading, urdr::pressure::Watch)> {
+        let mut out = Vec::new();
+        let mut take = |name: String, mut w: urdr::pressure::Watch| {
+            let r = *w.borrow_and_update();
+            out.push((name, r, w));
+        };
+        take(format!("code/{}.db", self.id), self.store.pressure_watch());
+        for c in self.caches.opened().await {
+            let file = c
+                .path()
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            take(format!("vectors/{file}"), c.pressure_watch());
+        }
+        out
+    }
+
     /// ID's cache, holding the store's live key set (told again when the store was written since it was last told).
     async fn cache_held(&self, id: &Identity) -> Result<Arc<VectorCache>, ProjectError> {
         let cache = self.caches.get(id).await?;
@@ -2399,6 +2437,7 @@ impl Inner {
             Tier2::Waiting(Wait::Battery) => RootState::Paused(PauseWhy::Battery),
             Tier2::Waiting(Wait::Load) => RootState::Paused(PauseWhy::Load),
             Tier2::Waiting(Wait::DiskFloor) => RootState::Paused(PauseWhy::DiskFloor),
+            Tier2::Waiting(Wait::StoreSlow(why)) => RootState::Paused(PauseWhy::StoreSlow(why)),
             // no source at all, or none answered its probe (a built-in model not downloaded, a server not there)
             Tier2::Waiting(Wait::NoSource(Some(why))) => RootState::Paused(PauseWhy::Engine(why)),
             Tier2::Waiting(Wait::NoSource(None)) => RootState::Paused(PauseWhy::NoEmbedder),
@@ -2461,6 +2500,27 @@ impl Inner {
                 tokio::select! {
                     () = self.wake.notified() => {}
                     () = clock::sleep(POWER_POLL) => {}
+                }
+                continue;
+            }
+            // a store whose disk is slow holds every source: tier 2 writes vectors and its key sets. The state is the store
+            // threads' own reading (never a copy here); the wait ends when a reading moves, when a hub wake comes, or when
+            // the reading that holds goes stale
+            let stores = self.stores().await;
+            let readings: Vec<_> = stores.iter().map(|s| s.1).collect();
+            if let Some(why) = pressure::holds(&readings, overriding) {
+                self.publish(Tier2::Waiting(Wait::StoreSlow(why)));
+                let bound = pressure::recheck_in(&readings, overriding);
+                let mut watches: Vec<_> = stores.into_iter().map(|s| s.2).collect();
+                tokio::select! {
+                    () = self.wake.notified() => {}
+                    () = urdr::pressure::changed_any(&mut watches) => {}
+                    () = async {
+                        match bound {
+                            Some(d) => clock::sleep(d).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
                 }
                 continue;
             }
