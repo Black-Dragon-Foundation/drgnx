@@ -611,7 +611,7 @@ mod tests {
             root,
             db,
             mirrors,
-            deny: DenyList::load(b2, &dir.path().join("home"), &config),
+            deny: std::sync::Arc::new(DenyList::load(b2, &dir.path().join("home"), &config)),
             settings,
             _store,
             _dir: dir,

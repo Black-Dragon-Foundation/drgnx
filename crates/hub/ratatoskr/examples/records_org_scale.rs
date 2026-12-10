@@ -157,7 +157,9 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let db = ratatoskr::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
     let mirrors = Mirrors::default();
     let (home, config) = (state.join("home"), state.join("config"));
-    let deny = ratatoskr::clock::blocking(move |b| DenyList::load(b, &home, &config)).await?;
+    let deny =
+        ratatoskr::clock::blocking(move |b| std::sync::Arc::new(DenyList::load(b, &home, &config)))
+            .await?;
     let hub = state.join("hub");
     let quiet = |_e: ViewEvent| {};
     let ears = Ears {

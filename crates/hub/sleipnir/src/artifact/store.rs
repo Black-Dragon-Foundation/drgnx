@@ -472,7 +472,7 @@ mod tests {
             assert!(!part.done().exists());
             // a build that never commits leaves nothing
             let gone = part.path().to_path_buf();
-            drop(part);
+            part.abandon(b);
             assert!(!gone.exists());
             assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
             // a part a crash left is replaced by the next begin

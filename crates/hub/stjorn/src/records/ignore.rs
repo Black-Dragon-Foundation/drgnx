@@ -149,7 +149,9 @@ impl GitIgnore {
     /// error naming it); the `.gitignore` files of folders below, when a path under them is asked about.
     pub fn load(b2: &saman::Blocking, root: &Path) -> villa::Result<GitIgnore> {
         let file = root.join(".git/info/exclude");
-        let exclude = match read_opt(b2, &file)? {
+        // `.git` is a file in a linked worktree: no `info/exclude` under it
+        let git_dir = eitri::fs::symlink_metadata(b2, root.join(".git")).is_ok_and(|m| m.is_dir());
+        let exclude = match git_dir.then(|| read_opt(b2, &file)).transpose()?.flatten() {
             Some(b) => search_of(&b, file, None),
             None => Search::default(),
         };

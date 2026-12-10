@@ -464,7 +464,7 @@ fn a_denied_root_is_not_adopted_again() {
             eitri::fs::create_dir_all_async(home.join("org"))
                 .await
                 .unwrap();
-            let deny = DenyList::load(b, &home, &f._dir.path().join("config"));
+            let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
             let err = readopt(f.mirrors.lane(), &f.db, &home.join("org"), &deny)
                 .await
                 .unwrap_err();

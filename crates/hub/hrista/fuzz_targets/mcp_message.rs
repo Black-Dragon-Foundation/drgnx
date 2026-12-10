@@ -28,30 +28,34 @@ struct World {
 
 /// One database for the whole run (a file in a temporary directory: the store opens a path), and one runtime.
 fn world() -> &'static World {
-    static WORLD: OnceLock<World> = OnceLock::new();
-    WORLD.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("drgnx-fuzz-mcp-{}", std::process::id()));
-        let file = dir.join("work.db");
-        saman::entry(|b| {
-            eitri::fs::create_dir_all(b, &dir).unwrap();
-            norn::schema::make_file(b, &file).unwrap();
-        })
-        .unwrap();
-        let coord = Arc::new(Coord::new(CoordDb::spawn(&file), Arc::new(NoHub)));
-        let who = Identity::Session {
-            agent: "s-0000000a".into(),
-            sid: "s1".into(),
-            profile: None,
-            job: Some("j1".into()),
-            task: None,
-            home: dir,
-        };
-        World {
-            rt: saman::Executor::new(1).unwrap(),
-            ctx: Arc::new((coord, who)),
-            tools: tools().into(),
-        }
+    WORLD.get().expect("the init made the world")
+}
+
+/// The world, made by the target's init before the first input.
+static WORLD: OnceLock<World> = OnceLock::new();
+
+fn make_world() -> World {
+    let dir = std::env::temp_dir().join(format!("drgnx-fuzz-mcp-{}", std::process::id()));
+    let file = dir.join("work.db");
+    saman::entry(|b| {
+        eitri::fs::create_dir_all(b, &dir).unwrap();
+        norn::schema::make_file(b, &file).unwrap();
     })
+    .unwrap();
+    let coord = Arc::new(Coord::new(CoordDb::spawn(&file), Arc::new(NoHub)));
+    let who = Identity::Session {
+        agent: "s-0000000a".into(),
+        sid: "s1".into(),
+        profile: None,
+        job: Some("j1".into()),
+        task: None,
+        home: dir,
+    };
+    World {
+        rt: saman::Executor::new(1).unwrap(),
+        ctx: Arc::new((coord, who)),
+        tools: tools().into(),
+    }
 }
 
 const INITIALIZE: &str = concat!(
@@ -84,7 +88,7 @@ fn run(input: &[u8]) {
     }
 }
 
-fuzz_target!(|data: &[u8]| {
+fuzz_target!(init: { annall::done(WORLD.set(make_world()).map_err(|_| "set twice"), "make the world") }, |data: &[u8]| {
     run(data);
     let mut legacy = INITIALIZE.as_bytes().to_vec();
     legacy.extend_from_slice(data);

@@ -330,10 +330,8 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     crate::put_file(b, tampered.join("entities.jsonl"), lines.join("\n") + "\n");
     let writer = db.graph_writer().unwrap().clone();
     let import_deny = Arc::clone(&deny);
-    // the import's thread is no runtime's: the filter takes its own token (none: not let through)
-    let allow: Allow = Arc::new(move |e: &Ent| {
-        saman::entry(|b| may_import(b, &import_deny, e.source.as_deref(), &e.id, &e.data))
-            .unwrap_or(false)
+    let allow: Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        may_import(b, &import_deny, e.source.as_deref(), &e.id, &e.data)
     });
     let imported = export::import(&writer, tampered, allow).await;
 
@@ -382,9 +380,8 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     let now_deny = fx.deny(b);
     let export_dir = fx.root.join("export").join("all");
     let pool = ReadPool::open(fx.db(), 2);
-    let allow: Allow = Arc::new(move |e: &Ent| {
-        saman::entry(|b| may_export(b, &now_deny, e.source.as_deref(), &e.id, &e.data))
-            .unwrap_or(false)
+    let allow: Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        may_export(b, &now_deny, e.source.as_deref(), &e.id, &e.data)
     });
     let exported = export::export(&pool, export_dir.clone(), Opts::default(), allow).await;
     assert!(

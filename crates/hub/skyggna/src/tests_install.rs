@@ -240,7 +240,12 @@ fn a_link_inside_the_archive_is_made_and_one_that_leaves_it_is_not() {
                 .unwrap();
             let link = tools.path().join("jdk/legal/b/LICENSE");
             assert!(link.is_symlink());
-            assert_eq!(eitri::fs::read_async(&link).await.unwrap(), b"text");
+            assert_eq!(
+                eitri::fs::read_link_async(&link).await.unwrap(),
+                Path::new("../a/LICENSE")
+            );
+            let target = tools.path().join("jdk/legal/a/LICENSE");
+            assert_eq!(eitri::fs::read_async(&target).await.unwrap(), b"text");
             for (name, entries) in [
                 ("up.tgz", vec![("jdk/l", &b"../../outside"[..], 0o120777)]),
                 ("deep.tgz", vec![("jdk/a/l", &b"../../x"[..], 0o120777)]),

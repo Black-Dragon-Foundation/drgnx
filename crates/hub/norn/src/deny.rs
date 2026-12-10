@@ -122,7 +122,7 @@ pub struct UserEntry {
 }
 
 /// The deny-list as loaded; no setter.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct DenyList {
     org: PathBuf,
     board: PathBuf,

@@ -542,13 +542,19 @@ pub struct Inner {
     owner: Mutex<Option<crate::runners::queue::QueueOwner>>,
 }
 
-/// A test's runner dropped by a panic without the hub's stop ([`Runner::shutdown_queue`]): its queue ends with it (this
-/// blocks, in tests only; the hub ends its queue in its stop tree, and a test that ends well calls the stop).
+/// A test's runner dropped without the hub's stop ([`Runner::shutdown_queue`]): its queue ends on a thread of its own (the
+/// drop does not wait for it; the hub ends its queue in its stop tree, and a test that needs the file free calls the
+/// stop).
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(owner) = saman::lock(&self.owner).take() {
-            saman::unwinding(|b| drop(owner.end(b)));
+            // a drop never blocks: the end runs on a thread of its own, which the test does not wait for
+            annall::done(
+                saman::spawn_thread("leidangr-test-runner-end", move |b| drop(owner.end(b)))
+                    .map(drop),
+                "end the test runner's queue",
+            );
         }
     }
 }

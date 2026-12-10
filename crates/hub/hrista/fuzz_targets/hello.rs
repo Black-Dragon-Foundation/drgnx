@@ -12,21 +12,26 @@ use std::sync::OnceLock;
 
 const HUB_NONCE: &str = "00112233445566778899aabbccddeeff";
 
+/// The cap, made by the target's init before the first input.
+static CAP: OnceLock<Cap> = OnceLock::new();
+
 fn cap() -> &'static Cap {
-    static CAP: OnceLock<Cap> = OnceLock::new();
-    CAP.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("drgnx-fuzz-cap-{}", std::process::id()));
-        saman::entry(|b| {
-            eitri::fs::create_dir_all(b, &dir).unwrap();
-            let file = dir.join("cap");
-            eitri::fs::write(b, &file, "ab".repeat(32)).unwrap();
-            let cap = Cap::read(b, &file).unwrap();
-            // the folder is the run's own scratch: one that stays is no failure
-            annall::done(eitri::fs::remove_dir_all(b, &dir), "remove the fuzz folder");
-            cap
-        })
-        .unwrap()
+    CAP.get().expect("the init made the cap")
+}
+
+/// A cap read from a file in a scratch folder of this run.
+fn make_cap() -> Cap {
+    let dir = std::env::temp_dir().join(format!("drgnx-fuzz-cap-{}", std::process::id()));
+    saman::entry(|b| {
+        eitri::fs::create_dir_all(b, &dir).unwrap();
+        let file = dir.join("cap");
+        eitri::fs::write(b, &file, "ab".repeat(32)).unwrap();
+        let cap = Cap::read(b, &file).unwrap();
+        // the folder is the run's own scratch: one that stays is no failure
+        annall::done(eitri::fs::remove_dir_all(b, &dir), "remove the fuzz folder");
+        cap
     })
+    .unwrap()
 }
 
 fn session(socket: Socket) -> Session {
@@ -35,7 +40,7 @@ fn session(socket: Socket) -> Session {
     s
 }
 
-fuzz_target!(|data: &[u8]| {
+fuzz_target!(init: { annall::done(CAP.set(make_cap()).map_err(|_| "set twice"), "make the cap") }, |data: &[u8]| {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) else {
         return;
     };

@@ -1960,9 +1960,8 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
         with_activity: p.with_activity == Some(true),
     };
     // door 5: the personal-notes deny-list (`norn::deny::may_export`)
-    // the filter runs on the export's thread, which no runtime owns: it takes its own token (none: not let through)
-    let allow: export::Allow = Arc::new(move |e: &Ent| {
-        saman::entry(|b| may_export(b, &deny, e.source.as_deref(), &e.id, &e.data)).unwrap_or(false)
+    let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        may_export(b, &deny, e.source.as_deref(), &e.id, &e.data)
             && project.is_none_or(|n| e.project == Some(n))
     });
     Ok(port(export::export(&g.pool, dir, opts, allow).await))
@@ -1972,11 +1971,8 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
 async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value, Error> {
     let (g, deny) = store(tools)?;
     // door 2: the personal-notes deny-list (`norn::deny::may_import`)
-    // the filter runs on the import's thread, which no runtime owns: it takes its own token (none: not let through)
-    let allow: export::Allow = Arc::new(move |e: &Ent| {
-        e.kind != "grant"
-            && saman::entry(|b| may_import(b, &deny, e.source.as_deref(), &e.id, &e.data))
-                .unwrap_or(false)
+    let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        e.kind != "grant" && may_import(b, &deny, e.source.as_deref(), &e.id, &e.data)
     });
     let r = export::import(&g.writer, PathBuf::from(p.dir.as_str()), allow).await;
     w.signals.wrote();

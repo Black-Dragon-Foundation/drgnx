@@ -101,6 +101,14 @@ impl std::ops::Deref for TestQueue {
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for TestQueue {
     fn drop(&mut self) {
-        saman::unwinding(|b| drop(self.end(b)));
+        let Some(owner) = saman::lock(&self.owner).take() else {
+            return;
+        };
+        // a drop never blocks: the end runs on a thread of its own, which the test does not wait for (a test that needs
+        // the file free calls `end`)
+        annall::done(
+            saman::spawn_thread("leidangr-test-queue-end", move |b| drop(owner.end(b))).map(drop),
+            "end the test queue",
+        );
     }
 }

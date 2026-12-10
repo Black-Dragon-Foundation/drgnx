@@ -28,8 +28,9 @@ use super::search::fts_put;
 use super::tx::{Class, Tx, TxMeta};
 use super::writer::{WriteError, WriterHandle};
 
-/// The caller's filter: true lets the entity through.
-pub type Allow = Arc<dyn Fn(&Ent) -> bool + Send + Sync>;
+/// The caller's filter: true lets the entity through. It runs on the thread of the export's or the import's read, which
+/// gives it the token (the deny-list reads files).
+pub type Allow = Arc<dyn Fn(&saman::Blocking, &Ent) -> bool + Send + Sync>;
 
 /// What an export writes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -182,6 +183,18 @@ fn discard_dir(b: &saman::Blocking, path: &Path) {
     }
 }
 
+/// Removes the half-written directory when ALLOW panics. A drop never blocks, so it cleans up only while the thread
+/// unwinds (it then gets a token); an export that fails without a panic removes the directory itself.
+struct Scratch<'a> {
+    path: &'a Path,
+}
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        saman::unwinding(|b| discard_dir(b, self.path));
+    }
+}
+
 /// One export file, built in memory and written whole by `eitri` when it is finished.
 struct Lines {
     path: PathBuf,
@@ -285,8 +298,8 @@ fn export_sync(
         .mode(0o700)
         .create(&tmp)
         .map_err(io)?;
-    // The half-written folder is removed when the export fails; a panic of ALLOW leaves it, and the next export
-    // removes it first (above).
+    // The half-written folder is removed when the export fails, and when ALLOW panics (the guard).
+    let _scratch = Scratch { path: &tmp };
     let built = (|| -> Result<Report, String> {
         let mut report = Report {
             dir: dir.to_path_buf(),
@@ -317,7 +330,7 @@ fn export_sync(
                 .map_err(sql)?;
             for ent in stmt.query_map([], from_row).map_err(sql)? {
                 let ent = ent.map_err(sql)?;
-                if !allow(&ent) {
+                if !allow(b2, &ent) {
                     report.skipped += 1;
                     refused.push(ent.n);
                     continue;
@@ -334,7 +347,7 @@ fn export_sync(
                 .map_err(sql)?;
             for ent in stmt.query_map([], from_row).map_err(sql)? {
                 let ent = ent.map_err(sql)?;
-                if !allow(&ent) {
+                if !allow(b2, &ent) {
                     refused.push(ent.n);
                 }
             }
@@ -796,7 +809,7 @@ pub async fn import(writer: &WriterHandle, dir: PathBuf, allow: Allow) -> Report
                 read_lines::<EntLine>(b, &dir.join("entities.jsonl"), &mut refused)?
                     .into_iter()
                     .filter(|(_, e)| {
-                        let ok = allow(&e.as_ent());
+                        let ok = allow(b, &e.as_ent());
                         if !ok {
                             skipped += 1;
                         }
@@ -875,7 +888,7 @@ mod tests {
     }
 
     fn all() -> Allow {
-        Arc::new(|_| true)
+        Arc::new(|_, _| true)
     }
 
     fn meta() -> TxMeta {
@@ -1091,7 +1104,7 @@ mod tests {
                 let d = db(b);
                 let (_, _, c) = seed(&d).await;
                 retitle(&d.h, c, "C2").await;
-                let deny: Allow = Arc::new(|e| e.id != "note:c");
+                let deny: Allow = Arc::new(|_, e| e.id != "note:c");
                 let dir = d.root.join("export").join("e");
                 let opts = Opts {
                     history: true,
@@ -1144,7 +1157,7 @@ mod tests {
                     .await
                     .unwrap();
                 }
-                let deny: Allow = Arc::new(|e| e.id != "note:c" && e.id != "spec:q");
+                let deny: Allow = Arc::new(|_, e| e.id != "note:c" && e.id != "spec:q");
                 let dir = d.root.join("export").join("e");
                 let r = export(&d.pool, dir.clone(), Opts::default(), deny).await;
                 assert_eq!(r.error, None);
@@ -1175,7 +1188,7 @@ mod tests {
                 export(&d.pool, dir.clone(), Opts::default(), all()).await;
                 let good = lines(&dir, "entities.jsonl").await;
                 let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-                let boom: Allow = Arc::new(move |_| {
+                let boom: Allow = Arc::new(move |_, _| {
                     if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
                         panic!("crash mid-export");
                     }
@@ -1192,7 +1205,7 @@ mod tests {
                 // A first export that crashes leaves nothing at all.
                 let fresh = d.root.join("export").join("fresh");
                 let calls = Arc::new(std::sync::atomic::AtomicUsize::new(1));
-                let boom: Allow = Arc::new(move |_| {
+                let boom: Allow = Arc::new(move |_, _| {
                     if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2 {
                         panic!("crash mid-export");
                     }
@@ -1409,7 +1422,7 @@ mod tests {
                 let r = export(&a.pool, dir.clone(), Opts::default(), all()).await;
                 assert_eq!(r.error, None);
                 let b = db(b3);
-                let deny: Allow = Arc::new(|e| e.id != "note:c");
+                let deny: Allow = Arc::new(|_, e| e.id != "note:c");
                 let r = import(&b.h, dir.clone(), deny).await;
                 assert_eq!(r.skipped, 1);
                 assert_eq!(r.entities, 2);

@@ -1154,7 +1154,7 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
             )
             .await
             .unwrap();
-            let deny = DenyList::load(b, &home, &f._dir.path().join("config"));
+            let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
             let heard = |_e: ViewEvent| {};
             let got = import_core(
                 &f.db,
@@ -1213,7 +1213,7 @@ fn a_spec_a_plan_names_inside_org_is_never_read() {
         )
         .await
         .unwrap();
-        let deny = DenyList::load(b, &home, &f._dir.path().join("config"));
+        let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
         let heard = |_e: ViewEvent| {};
         import_core(
             &f.db,
@@ -1285,7 +1285,7 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
             )
             .await
             .unwrap();
-            let deny = DenyList::load(b, &home, &config);
+            let deny = std::sync::Arc::new(DenyList::load(b, &home, &config));
             assert_eq!(deny.check(b, &reading), Verdict::OptedIn);
             let heard = |_e: ViewEvent| {};
             import_core(
@@ -1474,7 +1474,7 @@ fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
             eitri::fs::write_async(org.join("board.org"), "* TODO a board item\n")
                 .await
                 .unwrap();
-            let deny = DenyList::load(b, &home, &f._dir.path().join("config"));
+            let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
             let heard = |_e: ViewEvent| {};
             let full = import_core(
                 &f.db,

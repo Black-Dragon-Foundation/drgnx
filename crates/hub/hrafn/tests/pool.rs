@@ -107,14 +107,11 @@ fn a_read_pairs_the_index_and_the_snapshot_of_one_epoch() {
             r.store.on_read_begin(move || {
                 if !once.swap(true, Ordering::SeqCst) {
                     annall::done(ready_tx.send(()), "pool test: the read began");
-                    // the store thread is no runtime's: it takes its own token
-                    saman::entry(|b| {
-                        annall::done(
-                            saman::recv(b, &saman::lock(&go_rx)),
-                            "pool test: the commit landed",
-                        )
-                    })
-                    .expect("the store thread takes the token");
+                    // the hook runs on a runtime worker, which has no token: the test holds it on purpose
+                    annall::done(
+                        saman::recv_held(&saman::lock(&go_rx)),
+                        "pool test: the commit landed",
+                    );
                 }
             });
             let asker = Arc::clone(&r);

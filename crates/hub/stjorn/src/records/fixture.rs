@@ -32,7 +32,7 @@ pub struct Fix {
     pub hub: PathBuf,
     pub db: CoordDb,
     pub mirrors: Mirrors,
-    pub deny: DenyList,
+    pub deny: Arc<DenyList>,
     /// The settings the records read `records.adopt` from, over `<dir>/config`.
     pub settings: Arc<hattr::Settings>,
     pub _store: urdr::Store,
@@ -117,7 +117,7 @@ pub fn fix(b: &saman::Blocking) -> Fix {
         root,
         db,
         mirrors,
-        deny: DenyList::load(b, &dir.path().join("home"), &config),
+        deny: Arc::new(DenyList::load(b, &dir.path().join("home"), &config)),
         settings,
         _store,
         _dir: dir,

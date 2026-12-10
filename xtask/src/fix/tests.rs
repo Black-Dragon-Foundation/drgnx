@@ -1034,7 +1034,11 @@ fn a_renamed_call_takes_the_token_up_the_call_graph() {
         )
         .unwrap();
         let lib = lib_of(dir.path());
-        assert_eq!(squash(&lib), squash(&expected("paths/with_token")), "{lib}");
+        assert_eq!(
+            squash(&lib),
+            squash(&expected("paths/with_token")),
+            "{lib}\n{report:?}"
+        );
         assert!(report.left.is_empty(), "{report:?}");
         assert!(report.errors.is_empty(), "{report:?}");
     })

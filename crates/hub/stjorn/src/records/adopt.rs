@@ -227,7 +227,7 @@ pub async fn readopt(
     lane: &super::mirror::MirrorLane,
     db: &CoordDb,
     root: &Path,
-    deny: &norn::deny::DenyList,
+    deny: &std::sync::Arc<norn::deny::DenyList>,
 ) -> villa::Result<AdoptReport> {
     use norn::deny::{RootVerdict, Verdict};
     let (at, deny) = (root.to_path_buf(), deny.clone());

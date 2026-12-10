@@ -331,7 +331,7 @@ fn a_canvas_file_goes_once_no_row_names_it_and_the_editor_acked() {
         settle(b, &mut w, &mut m, 100);
         assert!(m.slices().is_empty());
         assert!(!Path::new(&file).exists());
-        drop(w);
+        w.end(b);
         assert!(
             !dir.path().join("t.img").exists(),
             "the directory goes with the worker"

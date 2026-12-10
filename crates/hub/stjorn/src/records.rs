@@ -2069,7 +2069,7 @@ async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
 #[derive(Clone, Copy)]
 pub struct Ears<'a> {
     pub emit: &'a (dyn Fn(ViewEvent) + Send + Sync),
-    pub deny: &'a DenyList,
+    pub deny: &'a Arc<DenyList>,
 }
 
 /// Why a root inside `~/org` is refused.
@@ -2401,7 +2401,7 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
         .get()
         .ok_or_else(|| err("the graph store is not open"))?;
     let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move |b| DenyList::load(b, &home, &config))
+    let deny = crate::clock::blocking(move |b| Arc::new(DenyList::load(b, &home, &config)))
         .await
         .map_err(|e| err(format!("deny-list: {e}")))?;
     let emit = |e: ViewEvent| {
