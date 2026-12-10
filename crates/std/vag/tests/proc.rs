@@ -75,7 +75,7 @@ fn entry(w: &vag::ThreadWakeups, comm: &str) -> u64 {
 
 #[test]
 fn pss_of_self_is_nonzero() {
-    saman::entry(|b| {
+    saman::entry(|_b| {
         assert!(pss_kib(std::process::id()).unwrap() > 0);
     })
     .unwrap();
@@ -98,7 +98,7 @@ fn pss_sums_process_tree() {
 
 #[test]
 fn pss_of_missing_pid_is_error() {
-    saman::entry(|b| {
+    saman::entry(|_b| {
         let root = scratch("missing");
         assert!(matches!(pss_kib_at(&root, 4242), Err(Error::Io { .. })));
     })
@@ -109,7 +109,7 @@ fn pss_of_missing_pid_is_error() {
 /// the thread asleep (state `S`): before that its last switch into the futex wait may still be ahead of us.
 #[test]
 fn idle_thread_has_zero_wakeups() {
-    saman::entry(|b2| {
+    saman::entry(|_b2| {
         let pair = Arc::new((Mutex::new((false, false)), Condvar::new())); // (ready, stop)
         let worker = {
             let pair = Arc::clone(&pair);
@@ -156,7 +156,7 @@ fn idle_thread_has_zero_wakeups() {
 /// nothing when no other thread is runnable on its CPU) shows many switches over the window.
 #[test]
 fn busy_thread_counts() {
-    saman::entry(|b2| {
+    saman::entry(|_b2| {
         let stop = Arc::new(AtomicBool::new(false));
         let worker = {
             let stop = Arc::clone(&stop);

@@ -92,7 +92,7 @@ fn serve(b: &saman::Blocking) -> villa::Result<glugg::run::Exit> {
         .map_err(|e| villa::Error::from(e).with_detail(socket.clone()))?;
     let env: Vec<(String, String)> = std::env::vars().collect();
     let size = pty::winsize(opts.cols, opts.rows, opts.cell_px);
-    let pty = pty::Pty::spawn(program, rest, &dir, &env, size)
+    let pty = pty::Pty::spawn(b, program, rest, &dir, &env, size)
         .map_err(|e| villa::Error::from(e).with_detail(program.clone()))?;
     // the canvases beside the socket, in the user's own term directory: `<id>.img/`
     opts.img_dir = Some(std::path::Path::new(&socket).with_extension("img"));

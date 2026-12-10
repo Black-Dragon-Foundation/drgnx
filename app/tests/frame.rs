@@ -257,7 +257,7 @@ mod window {
 
     #[test]
     fn idle_window_wakes_zero_times() {
-        saman::entry(|b| {
+        saman::entry(|_b| {
             let rec = Recorder::start("mutter");
             let home = tempfile::tempdir().unwrap();
             // the hub is there and the link is ready: a link that dials again waits on its backoff, a timed wakeup, and

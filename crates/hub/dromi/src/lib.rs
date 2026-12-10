@@ -491,16 +491,22 @@ mod run {
                 };
             }
         };
-        if let Some(fifo) = &a.pause_before_spawn
-            && let Err(e) = pause(fifo)
-        {
-            return Outcome {
-                refused: Some(setup(format!(
-                    "--pause-before-spawn {}: {e}",
-                    fifo.display()
-                ))),
-                ..Outcome::default()
-            };
+        if let Some(fifo) = a.pause_before_spawn.clone() {
+            // the wait on the fifo is a file read: on the FS class, never this task's thread
+            let waited = fifo.clone();
+            if let Err(e) = saman::blocking::FS
+                .run("dromi-pause", move |b| pause(b, &waited))
+                .await
+                .unwrap_or_else(|e| Err(io::Error::other(e.to_string())))
+            {
+                return Outcome {
+                    refused: Some(setup(format!(
+                        "--pause-before-spawn {}: {e}",
+                        fifo.display()
+                    ))),
+                    ..Outcome::default()
+                };
+            }
         }
         let Prepared {
             invocation,

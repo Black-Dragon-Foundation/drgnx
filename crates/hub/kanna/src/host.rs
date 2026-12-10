@@ -193,7 +193,7 @@ pub fn main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
             return EXIT_FAILED;
         }
     };
-    serve(&a.cfg, hub, ready)
+    serve(b, &a.cfg, hub, ready)
 }
 
 /// Whether this process runs under the browser layer: `no_new_privs` is set (`/proc/self/status`), and a TCP bind on
@@ -278,7 +278,7 @@ pub fn chromium_env(cfg: &HostCfg) -> Vec<(String, String)> {
 
 /// The host's work after the checks: make the dirs, say `ready` on `ready`, then serve the hub on `hub` until it
 /// closes. Its exit code: [`EXIT_OK`] after the hub's EOF, [`EXIT_FAILED`] when the stream broke.
-pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
+pub fn serve(b2: &saman::Blocking, cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
     let fail = |what: String| {
         annall::err_line(&format!("ratatoskr browser-host: {what}"));
         EXIT_FAILED
@@ -367,7 +367,7 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
                         "ratatoskr browser-host: a CDP message while no browser runs: dropped",
                     ),
                 },
-                KIND_CONTROL => control(cfg, &f.payload, &mut browser, &out, &sink),
+                KIND_CONTROL => control(b2, cfg, &f.payload, &mut browser, &out, &sink),
                 k => annall::err_line(&format!(
                     "ratatoskr browser-host: a frame of unknown kind {k}: dropped"
                 )),
@@ -388,6 +388,7 @@ enum FromHub {
 
 /// One control frame from the hub.
 fn control(
+    b2: &saman::Blocking,
     cfg: &HostCfg,
     payload: &[u8],
     browser: &mut Option<Browser>,
@@ -399,7 +400,7 @@ fn control(
         Some("start") => match browser {
             // a start that crossed an `exited` on its way gets the running one
             Some(b) => out.control(json!({"ev": "started", "pid": b.pid})),
-            None => *browser = Browser::start(cfg, out, sink),
+            None => *browser = Browser::start(b2, cfg, out, sink),
         },
         Some("stop") => {
             if let Some(b) = browser.take() {
@@ -532,8 +533,13 @@ struct Browser {
 
 impl Browser {
     /// Start Chromium and its threads; on failure, `exited` with `error` (and the exec's code), and `None`.
-    fn start(cfg: &HostCfg, out: &Out, sink: &Arc<StderrSink>) -> Option<Browser> {
-        match spawn(cfg) {
+    fn start(
+        b: &saman::Blocking,
+        cfg: &HostCfg,
+        out: &Out,
+        sink: &Arc<StderrSink>,
+    ) -> Option<Browser> {
+        match spawn(b, cfg) {
             Ok(s) => Some(Browser::run(cfg, s, out, sink)),
             Err((code, e)) => {
                 annall::err_line(&format!(
@@ -1061,8 +1067,8 @@ mod tests {
             };
             let (hub, end) = UnixStream::pair().unwrap();
             let (ready, ready_w) = std::io::pipe().unwrap();
-            let host = saman::spawn_thread("ratatoskr:host", move |_b| {
-                serve(&cfg, end.into(), ready_w.into())
+            let host = saman::spawn_thread("ratatoskr:host", move |b| {
+                serve(b, &cfg, end.into(), ready_w.into())
             })
             .unwrap();
             Fx {
@@ -1531,33 +1537,36 @@ mod tests {
 
     #[test]
     fn a_program_that_cannot_start_is_exited_with_its_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = HostCfg {
-            program: dir.path().join("no-such-chromium"),
-            dir: dir.path().join("browser"),
-            web_port: 3130,
-            max_message: 1 << 20,
-            headless_shell: false,
-            stop_grace: STOP_GRACE,
-        };
-        let (out, mut hub) = UnixStream::pair().unwrap();
-        let sink = Arc::new(StderrSink::new(
-            dir.path().join("t"),
-            Out(Arc::new(Mutex::new(File::from(OwnedFd::from(out))))),
-        ));
-        let o = sink.out.clone();
-        assert!(Browser::start(&cfg, &o, &sink).is_none());
-        drop((o, sink));
-        let mut bytes = vec![];
-        hub.read_to_end(&mut bytes).unwrap();
-        let f = FrameDecoder::new(1 << 20).push(&bytes).unwrap();
-        let v = control_ev(&f[0]).unwrap();
-        assert_eq!(v["ev"], "exited");
-        assert_eq!(v["code"], 127);
-        assert!(
-            v["error"].as_str().unwrap().contains("no-such-chromium"),
-            "{v}"
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = HostCfg {
+                program: dir.path().join("no-such-chromium"),
+                dir: dir.path().join("browser"),
+                web_port: 3130,
+                max_message: 1 << 20,
+                headless_shell: false,
+                stop_grace: STOP_GRACE,
+            };
+            let (out, mut hub) = UnixStream::pair().unwrap();
+            let sink = Arc::new(StderrSink::new(
+                dir.path().join("t"),
+                Out(Arc::new(Mutex::new(File::from(OwnedFd::from(out))))),
+            ));
+            let o = sink.out.clone();
+            assert!(Browser::start(b, &cfg, &o, &sink).is_none());
+            drop((o, sink));
+            let mut bytes = vec![];
+            hub.read_to_end(&mut bytes).unwrap();
+            let f = FrameDecoder::new(1 << 20).push(&bytes).unwrap();
+            let v = control_ev(&f[0]).unwrap();
+            assert_eq!(v["ev"], "exited");
+            assert_eq!(v["code"], 127);
+            assert!(
+                v["error"].as_str().unwrap().contains("no-such-chromium"),
+                "{v}"
+            );
+        })
+        .unwrap();
     }
 
     #[test]

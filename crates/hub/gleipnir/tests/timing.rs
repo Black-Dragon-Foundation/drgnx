@@ -26,7 +26,7 @@ fn child() {
                 opens(b, &c);
                 std::process::exit(0);
             }
-            trace_support::child_main(&json);
+            trace_support::child_main(b, &json);
         }
     })
     .unwrap();

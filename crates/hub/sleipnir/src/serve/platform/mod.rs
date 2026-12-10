@@ -275,8 +275,8 @@ pub trait Platform: Send + Sync {
         Ok(())
     }
     /// The runner folder ROOT's filesystem, as the disk guard reads it (`statvfs`).
-    fn df(&self, _b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df> {
-        crate::sync::guard::df(root)
+    fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df> {
+        crate::sync::guard::df(b, root)
     }
     /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
     fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {

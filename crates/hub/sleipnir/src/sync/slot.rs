@@ -583,7 +583,7 @@ fn copy_tree(b: &saman::Blocking, src: &Path, dst: &Path, plain: &mut bool) -> R
                 eitri::open_existing(b, std::path::Path::new(&to))?
             } else {
                 let mut w = eitri::create_exclusive(b, &to, 0o600)?;
-                if !clone(&w, &r) {
+                if !clone(b, &w, &r) {
                     *plain = true;
                     io::copy(&mut r, &mut w)?;
                 }

@@ -117,7 +117,7 @@ fn settle_until(b: &saman::Blocking, w: &mut Worker, m: &mut Model, now: u64, un
             }
         }
         if w.images_busy() {
-            w.images(t, true);
+            w.images(b, t, true);
             quiet = 0;
         } else if drew {
             quiet = 0;
@@ -158,7 +158,7 @@ fn a_kitty_png_is_drawn_as_row_slices_of_a_private_canvas() {
             "\x1b_Ga=T,f=100,q=2;{}\x1b\\after",
             b64(&png(20, 40, [255, 0, 0, 255]))
         );
-        w.output(cmd.as_bytes(), 0);
+        w.output(b, cmd.as_bytes(), 0);
         settle(b, &mut w, &mut m, 0);
         let s = m.slices();
         assert_eq!(s.len(), 2, "{s:?}");
@@ -192,7 +192,7 @@ fn a_sixel_is_drawn_and_the_output_after_it_follows_in_order() {
         let mut w = worker(b, dir.path());
         let mut m = Model::default();
         // 4 × 12 px of blue: two bands; then text, written in the same read
-        w.output(b"ab\x1bP0;1;0q#1;2;0;0;100#1~~~~-~~~~\x1b\\cd", 0);
+        w.output(b, b"ab\x1bP0;1;0q#1;2;0;0;100#1~~~~-~~~~\x1b\\cd", 0);
         settle(b, &mut w, &mut m, 0);
         let s = m.slices();
         assert_eq!(s.len(), 1, "{s:?}");
@@ -212,14 +212,14 @@ fn decrqss_still_answers_and_a_save_file_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = worker(b, dir.path());
         let mut m = Model::default();
-        w.output(b"\x1bP$qm\x1b\\", 0);
+        w.output(b, b"\x1bP$qm\x1b\\", 0);
         let reply = String::from_utf8(w.take_pty()).unwrap();
         assert!(reply.contains("$r"), "{reply:?}");
         let file = format!(
             "\x1b]1337;File=inline=0:{}\x07x",
             b64(&png(8, 8, [0, 255, 0, 255]))
         );
-        w.output(file.as_bytes(), 0);
+        w.output(b, file.as_bytes(), 0);
         settle(b, &mut w, &mut m, 0);
         assert!(m.slices().is_empty());
         assert_eq!(m.texts()[0], "x");
@@ -246,8 +246,8 @@ fn an_iterm2_image_is_sized_in_cells() {
         );
         // split across two reads, inside the base64
         let (a, b) = seq.as_bytes().split_at(seq.len() / 2);
-        w.output(a, 0);
-        w.output(b, 0);
+        w.output(b2, a, 0);
+        w.output(b2, b, 0);
         settle(b2, &mut w, &mut m, 0);
         let s = m.slices();
         assert_eq!(s.len(), 1, "{s:?}");
@@ -289,7 +289,7 @@ fn a_remote_program_cannot_make_the_worker_read_local_files() {
                 "\x1b_Ga=T,t=t,f=100,q=2;{}\x1b\\",
                 b64(path.to_string_lossy().as_bytes())
             );
-            w.output(cmd.as_bytes(), 0);
+            w.output(b, cmd.as_bytes(), 0);
             settle(b, &mut w, &mut m, 0);
             assert_eq!(m.slices().is_empty(), remote, "remote {remote}");
             // the file medium is off either way
@@ -300,7 +300,7 @@ fn a_remote_program_cannot_make_the_worker_read_local_files() {
                 b64(f.to_string_lossy().as_bytes())
             );
             let before = m.slices().len();
-            w.output(cmd.as_bytes(), 1);
+            w.output(b, cmd.as_bytes(), 1);
             settle(b, &mut w, &mut m, 1);
             assert_eq!(m.slices().len(), before, "remote {remote}");
         }
@@ -315,6 +315,7 @@ fn a_canvas_file_goes_once_no_row_names_it_and_the_editor_acked() {
         let mut w = worker(b, dir.path());
         let mut m = Model::default();
         w.output(
+            b,
             format!(
                 "\x1b_Ga=T,f=100,q=2;{}\x1b\\",
                 b64(&png(10, 20, [9, 9, 9, 255]))
@@ -326,7 +327,7 @@ fn a_canvas_file_goes_once_no_row_names_it_and_the_editor_acked() {
         let file = m.slices()[0].3[0].as_str().unwrap().to_owned();
         assert!(Path::new(&file).exists());
         // the program deletes its images: the rows no longer name the file, and the ack lets it go
-        w.output(b"\x1b_Ga=d,q=2\x1b\\", 100);
+        w.output(b, b"\x1b_Ga=d,q=2\x1b\\", 100);
         settle(b, &mut w, &mut m, 100);
         assert!(m.slices().is_empty());
         assert!(!Path::new(&file).exists());
@@ -358,15 +359,15 @@ fn over_disk_max_a_row_above_the_screen_shows_its_alt() {
                 b64(&png(10, 20, [c, 0, 0, 255]))
             )
         };
-        w.output(img(1).as_bytes(), 0);
+        w.output(b, img(1).as_bytes(), 0);
         settle(b, &mut w, &mut m, 0);
         let first = m.slices()[0].3[0].as_str().unwrap().to_owned();
         // scrolled off a few rows at a time (each frame sees it go), far above the rows the engine reports
         for n in 0..5 {
-            w.output(b"\r\n\r\n\r\n\r\n", 100 + n * 20);
+            w.output(b, b"\r\n\r\n\r\n\r\n", 100 + n * 20);
             settle(b, &mut w, &mut m, 100 + n * 20);
         }
-        w.output(img(2).as_bytes(), 200);
+        w.output(b, img(2).as_bytes(), 200);
         settle(b, &mut w, &mut m, 200);
         let s = m.slices();
         let old = s
@@ -396,7 +397,7 @@ fn an_animation_plays_only_while_a_window_shows_the_terminal() {
         frame(10),
         frame(200)
     );
-    w.output(cmds.as_bytes(), 1000);
+    w.output(b, cmds.as_bytes(), 1000);
     settle(b, &mut w, &mut m, 1000);
     let first = m.slices()[0].3[0].as_str().unwrap().to_owned();
     let due = match w.next(1000) {
@@ -420,6 +421,7 @@ fn a_row_that_scrolled_past_unseen_comes_back_with_its_image() {
         let mut w = worker(b, dir.path());
         let mut m = Model::default();
         w.output(
+            b,
             format!(
                 "\x1b_Ga=T,f=100,q=2;{}\x1b\\x\r\n",
                 b64(&png(10, 20, [5, 5, 5, 255]))
@@ -430,7 +432,7 @@ fn a_row_that_scrolled_past_unseen_comes_back_with_its_image() {
         settle(b, &mut w, &mut m, 0);
         assert_eq!(m.slices().len(), 1);
         // a flood: the image's row scrolls far past the screen between two frames, and the backfill brings it back
-        w.output("y\r\n".repeat(40).as_bytes(), 1000);
+        w.output(b, "y\r\n".repeat(40).as_bytes(), 1000);
         settle_until(b, &mut w, &mut m, 1000, 1200);
         let s = m.slices();
         assert_eq!(s.len(), 1, "{:?}", m.texts());

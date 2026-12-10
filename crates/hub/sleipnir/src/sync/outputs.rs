@@ -296,7 +296,7 @@ impl Pool {
             used.insert(n);
             let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .map_err(|e| io_err("a folder's lock", e))?;
-            if try_lock(&hold, FlockOperation::NonBlockingLockExclusive)
+            if try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive)
                 .map_err(|e| io_err("a folder's lock", e))?
             {
                 let meta = read_meta(b, &dir);
@@ -353,7 +353,7 @@ impl Pool {
             let free = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
                 .ok()
                 .is_some_and(|h| {
-                    try_lock(&h, FlockOperation::NonBlockingLockExclusive).unwrap_or(true)
+                    try_lock(b, &h, FlockOperation::NonBlockingLockExclusive).unwrap_or(true)
                 });
             if free {
                 return false;
@@ -400,7 +400,7 @@ impl Pool {
             let data = p.dir.join("data");
             let has_files = fs::read_dir(&data).is_ok_and(|mut r| r.next().is_some());
             let touched = if d.mtime {
-                sync_mtimes(src, tree, p.meta.manifest.as_ref(), has_files)
+                sync_mtimes(b2, src, tree, p.meta.manifest.as_ref(), has_files)
             } else {
                 0
             };
@@ -515,7 +515,7 @@ impl Pool {
         let gate = eitri::open_lock(b, std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
-        if !try_lock(&l.hold, FlockOperation::NonBlockingLockExclusive)
+        if !try_lock(b, &l.hold, FlockOperation::NonBlockingLockExclusive)
             .map_err(|e| io_err("a folder's lock", e))?
         {
             return Ok(());
@@ -558,7 +558,7 @@ impl Pool {
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
             .map_err(|e| io_err("a folder's lock", e))?;
-        if !try_lock(&hold, FlockOperation::NonBlockingLockExclusive)
+        if !try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive)
             .map_err(|e| io_err("a folder's lock", e))?
         {
             return Ok(None);

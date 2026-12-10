@@ -59,7 +59,7 @@ fn text_of(store: &DocStore, doc: DocId) -> String {
 
 #[test]
 fn the_store_and_its_documents_are_send_and_sync() {
-    saman::entry(|b| {
+    saman::entry(|_b| {
         fn shared<T: Send + Sync + 'static>() {}
         shared::<skjal::Docs>();
         shared::<DocStore>();

@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn parent_of_self_matches_getppid() {
-        saman::entry(|b| {
+        saman::entry(|_b| {
             let me = std::process::id() as i32;
             let p = parent_of(me).unwrap();
             // SAFETY: getppid takes nothing and cannot fail.

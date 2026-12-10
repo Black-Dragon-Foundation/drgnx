@@ -327,7 +327,7 @@ impl Gallery {
     }
 
     /// The program's output: bytes to ENGINE, images cut out and decoded in order.
-    pub fn output(&mut self, bytes: &[u8], engine: &mut Engine) {
+    pub fn output(&mut self, b2: &saman::Blocking, bytes: &[u8], engine: &mut Engine) {
         let mut pieces: Vec<Queued> = Vec::new();
         let max = self.settings.max_bytes;
         let waiting = self.waiting;
@@ -335,7 +335,7 @@ impl Gallery {
         self.cutter.feed(bytes, |p| match p {
             Piece::Pass(b) => {
                 if !waiting && pieces.is_empty() {
-                    engine.write(b);
+                    engine.write(b2, b);
                 } else {
                     pieces.push(Queued::Bytes(b.to_vec()));
                 }
@@ -356,11 +356,11 @@ impl Gallery {
             }
             self.queue.push_back(q);
         }
-        self.drain(engine);
+        self.drain(b2, engine);
     }
 
     /// Send queued output to ENGINE until a sequence must be decoded.
-    fn drain(&mut self, engine: &mut Engine) {
+    fn drain(&mut self, b2: &saman::Blocking, engine: &mut Engine) {
         while !self.waiting {
             let Some(q) = self.queue.pop_front() else {
                 return;
@@ -378,7 +378,7 @@ impl Gallery {
             let job = match q {
                 Queued::Bytes(b) => {
                     self.queued -= b.len();
-                    engine.write(&b);
+                    engine.write(b2, &b);
                     continue;
                 }
                 Queued::Sixel { params, data } => Job::Sixel {
@@ -415,7 +415,7 @@ impl Gallery {
 
     /// Take the helper's finished work (the loop saw WAKE, or a test waits with BLOCK): decoded images go to ENGINE
     /// and the output behind them follows. True when what to draw changed.
-    pub fn collect(&mut self, engine: &mut Engine, block: bool) -> bool {
+    pub fn collect(&mut self, b: &saman::Blocking, engine: &mut Engine, block: bool) -> bool {
         let Some(h) = &mut self.helper else {
             return false;
         };
@@ -433,11 +433,11 @@ impl Gallery {
             match d {
                 Done::Engine(r) => {
                     match r {
-                        Ok(bytes) => engine.write(&bytes),
+                        Ok(bytes) => engine.write(b, &bytes),
                         Err(why) => tracing::info!(?why, "an image refused"),
                     }
                     self.waiting = false;
-                    self.drain(engine);
+                    self.drain(b, engine);
                 }
                 Done::Canvas { key, bytes } => {
                     let entry = match bytes {

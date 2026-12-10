@@ -187,8 +187,8 @@ impl Worker {
     }
 
     /// The program's output arrived at NOW.
-    pub fn output(&mut self, bytes: &[u8], now: Ms) {
-        self.gallery.output(bytes, &mut self.engine);
+    pub fn output(&mut self, b: &saman::Blocking, bytes: &[u8], now: Ms) {
+        self.gallery.output(b, bytes, &mut self.engine);
         self.clock.output(now);
         self.effects(now);
     }
@@ -204,8 +204,8 @@ impl Worker {
     }
 
     /// Take the image helper's finished work at NOW (BLOCK: wait for the next result, for tests).
-    pub fn images(&mut self, now: Ms, block: bool) {
-        if self.gallery.collect(&mut self.engine, block) {
+    pub fn images(&mut self, b: &saman::Blocking, now: Ms, block: bool) {
+        if self.gallery.collect(b, &mut self.engine, block) {
             self.clock.output(now);
             self.effects(now);
         }

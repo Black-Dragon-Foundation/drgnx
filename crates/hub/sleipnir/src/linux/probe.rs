@@ -110,7 +110,7 @@ impl Probe {
         limits: &Limits,
     ) -> io::Result<MachineState> {
         let mem = self.memory(b)?;
-        let disk = self.disk()?;
+        let disk = self.disk(b)?;
         let boot_id = self.boot_id(b)?;
         let some = |what: &str| self.pressure(b, what).map(|p| p.some.avg10);
         let psi = Psi {
@@ -160,7 +160,7 @@ impl Probe {
     /// [`TEST_MACHINE`] file's figures when there is one.
     pub fn disk_seen(&self, b: &saman::Blocking) -> io::Result<Disk> {
         #[allow(unused_mut)]
-        let mut d = self.disk()?;
+        let mut d = self.disk(b)?;
         #[cfg(feature = "test-hooks")]
         if self.folder.join(TEST_MACHINE).exists() {
             let mut m = MachineState {
@@ -338,26 +338,26 @@ impl Probe {
     /// only share buffers or draw in memory) or NVIDIA's `nvidiactl` with a `nvidiaN`. Names and permissions only:
     /// nothing is opened, so the probe stays cheap and offline. A job gets one only when the user opted in
     /// ([`super::podman::Feature`]).
-    pub fn devices(&self, dev: &Path) -> Vec<String> {
-        let nvidia = usable(&dev.join("nvidiactl"))
+    pub fn devices(&self, b: &saman::Blocking, dev: &Path) -> Vec<String> {
+        let nvidia = usable(b, &dev.join("nvidiactl"))
             && named(dev, "nvidia")
                 .into_iter()
-                .any(|n| n[6..].parse::<u32>().is_ok() && usable(&dev.join(&n)));
+                .any(|n| n[6..].parse::<u32>().is_ok() && usable(b, &dev.join(&n)));
         let mut features = vec![];
-        if self.render_node(dev).is_some() || nvidia {
+        if self.render_node(b, dev).is_some() || nvidia {
             features.push("gpu".to_string());
         }
-        if usable(&dev.join("kvm")) {
+        if usable(b, &dev.join("kvm")) {
             features.push("kvm".to_string());
         }
-        if usable(&dev.join("udmabuf")) {
+        if usable(b, &dev.join("udmabuf")) {
             features.push("udmabuf".to_string());
         }
         features
     }
 
     /// The render node of a real driver this user can open (`/dev/dri/renderD128`): the one a `render` job is given.
-    pub fn render_node(&self, dev: &Path) -> Option<String> {
+    pub fn render_node(&self, b: &saman::Blocking, dev: &Path) -> Option<String> {
         let shares_only = |node: &str| {
             fs::read_link(
                 self.sys_root
@@ -369,7 +369,7 @@ impl Probe {
         };
         named(&dev.join("dri"), "renderD")
             .into_iter()
-            .find(|n| !shares_only(n) && usable(&dev.join("dri").join(n)))
+            .find(|n| !shares_only(n) && usable(b, &dev.join("dri").join(n)))
             .map(|n| format!("/dev/dri/{n}"))
     }
 
@@ -410,7 +410,7 @@ impl Probe {
             ),
             cores: self.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(0),
             mem_mib: mem.total_mib,
-            disk_free_gb: self.disk().map(|d| d.free_gb).unwrap_or(0),
+            disk_free_gb: self.disk(b).map(|d| d.free_gb).unwrap_or(0),
             landlock_abi: landlock_abi(),
             graphical: self.graphical(),
             battery: self.power().battery,
@@ -1560,36 +1560,39 @@ mod tests {
                 )
                 .unwrap();
             };
-            assert!(p.devices(&dev).is_empty());
-            assert!(p.devices(&d.path().join("missing")).is_empty());
+            assert!(p.devices(b, &dev).is_empty());
+            assert!(p.devices(b, &d.path().join("missing")).is_empty());
             node(&dev.join("dri/card0"));
             node(&dev.join("dri/renderD128"));
             driver("renderD128", "vgem");
             node(&dev.join("nvidiactl"));
             assert!(
-                p.devices(&dev).is_empty(),
+                p.devices(b, &dev).is_empty(),
                 "vgem, a card node, nvidiactl alone"
             );
             node(&dev.join("nvidia-uvm"));
-            assert!(p.devices(&dev).is_empty(), "nvidia-uvm is no card");
+            assert!(p.devices(b, &dev).is_empty(), "nvidia-uvm is no card");
             node(&dev.join("nvidia0"));
-            assert_eq!(p.devices(&dev), ["gpu"]);
+            assert_eq!(p.devices(b, &dev), ["gpu"]);
             fs::remove_file(dev.join("nvidia0")).unwrap();
             node(&dev.join("dri/renderD129"));
             driver("renderD129", "amdgpu");
-            assert_eq!(p.devices(&dev), ["gpu"]);
+            assert_eq!(p.devices(b, &dev), ["gpu"]);
             node(&dev.join("kvm"));
-            assert_eq!(p.devices(&dev), ["gpu", "kvm"]);
+            assert_eq!(p.devices(b, &dev), ["gpu", "kvm"]);
             for n in ["dri/renderD129", "nvidiactl"] {
                 fs::remove_file(dev.join(n)).unwrap();
             }
-            assert_eq!(p.devices(&dev), ["kvm"]);
+            assert_eq!(p.devices(b, &dev), ["kvm"]);
             node(&dev.join("udmabuf"));
-            assert_eq!(p.devices(&dev), ["kvm", "udmabuf"]);
-            assert_eq!(p.render_node(&dev), None);
+            assert_eq!(p.devices(b, &dev), ["kvm", "udmabuf"]);
+            assert_eq!(p.render_node(b, &dev), None);
             node(&dev.join("dri/renderD130"));
             driver("renderD130", "i915");
-            assert_eq!(p.render_node(&dev).as_deref(), Some("/dev/dri/renderD130"));
+            assert_eq!(
+                p.render_node(b, &dev).as_deref(),
+                Some("/dev/dri/renderD130")
+            );
         })
         .unwrap();
     }

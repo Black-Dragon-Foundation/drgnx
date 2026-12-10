@@ -116,14 +116,14 @@ fn echo_frame_is_immediate_after_key() {
     saman::entry(|b| {
         let (mut w, mut m) = (worker(b, 20, 4, 100), Model::default());
         draw(b, &mut w, &mut m, 0);
-        w.output(b"a", 100);
+        w.output(b, b"a", 100);
         assert_eq!(
             draw(b, &mut w, &mut m, 100).len(),
             1,
             "first output after a quiet spell draws"
         );
         // output 5 ms later without a key waits for the 16 ms frame
-        w.output(b"b", 105);
+        w.output(b, b"b", 105);
         assert_eq!(w.next(105), Next::At(116));
         w.step(116);
         let ps = patches(&mut w);
@@ -138,7 +138,7 @@ fn echo_frame_is_immediate_after_key() {
         // a key, then its echo 3 ms later: drawn at once
         w.key("c", 0, "c", 0, KeyAction::Press, 120);
         assert_eq!(w.take_pty(), b"c");
-        w.output(b"c", 123);
+        w.output(b, b"c", 123);
         assert_eq!(w.next(123), Next::Frame);
     })
     .unwrap();
@@ -154,7 +154,7 @@ fn flood_sends_screen_only_until_idle() {
             let text: String = (0..100)
                 .map(|i| format!("l{:04}\r\n", chunk * 100 + i))
                 .collect();
-            w.output(text.as_bytes(), t);
+            w.output(b, text.as_bytes(), t);
             for p in draw(b, &mut w, &mut m, t) {
                 let rows: usize = p
                     .ops
@@ -191,7 +191,7 @@ fn backfill_chunks_under_40kb_newest_first() {
         let text: String = (0..3000)
             .map(|i| format!("line {i:05} {}\r\n", "x".repeat(60)))
             .collect();
-        w.output(text.as_bytes(), 1000);
+        w.output(b, text.as_bytes(), 1000);
         draw(b, &mut w, &mut m, 1000);
         let mut t = 1100;
         let mut firsts = Vec::new();
@@ -241,7 +241,7 @@ fn one_patch_in_flight_until_ack() {
         w.step(0);
         let first = patches(&mut w);
         assert_eq!(first.len(), 1);
-        w.output(b"more", 100);
+        w.output(b, b"more", 100);
         assert_eq!(
             w.next(100),
             Next::Idle,
@@ -284,16 +284,16 @@ fn sync_mode_holds_frame_until_reset_or_150ms() {
     saman::entry(|b| {
         let (mut w, mut m) = (worker(b, 20, 4, 100), Model::default());
         draw(b, &mut w, &mut m, 0);
-        w.output(b"\x1b[?2026hx", 1000);
+        w.output(b, b"\x1b[?2026hx", 1000);
         assert_eq!(w.next(1000), Next::At(1150));
         w.step(1100);
         assert!(patches(&mut w).is_empty(), "held");
-        w.output(b"y\x1b[?2026l", 1100);
+        w.output(b, b"y\x1b[?2026l", 1100);
         assert_eq!(w.next(1100), Next::Frame, "the program let go");
         draw(b, &mut w, &mut m, 1100);
         assert_eq!(m.texts()[0], "xy");
         // held and never let go: drawn after 150 ms
-        w.output(b"\x1b[?2026hz", 2000);
+        w.output(b, b"\x1b[?2026hz", 2000);
         w.step(2149);
         assert!(patches(&mut w).is_empty());
         assert_eq!(w.next(2150), Next::Frame);
@@ -305,11 +305,11 @@ fn sync_mode_holds_frame_until_reset_or_150ms() {
 fn row_keys_survive_scroll() {
     saman::entry(|b| {
         let (mut w, mut m) = (worker(b, 20, 5, 100), Model::default());
-        w.output(b"a\r\nb\r\nc\r\nd\r\ne", 0);
+        w.output(b, b"a\r\nb\r\nc\r\nd\r\ne", 0);
         draw(b, &mut w, &mut m, 0);
         let keys: Vec<String> = m.rows.iter().map(|r| r.key.clone()).collect();
         assert_eq!(m.texts(), ["a", "b", "c", "d", "e"]);
-        w.output(b"\r\nf", 100);
+        w.output(b, b"\r\nf", 100);
         let ps = draw(b, &mut w, &mut m, 100);
         assert_eq!(ps.len(), 1);
         for op in &ps[0].ops {
@@ -338,7 +338,7 @@ fn osc52_write_is_reported_as_text() {
     saman::entry(|b| {
         let mut w = worker(b, 30, 2, 10);
         // "from-osc52" in base64
-        w.output(b"\x1b]52;c;ZnJvbS1vc2M1Mg==\x07", 0);
+        w.output(b, b"\x1b]52;c;ZnJvbS1vc2M1Mg==\x07", 0);
         let writes: Vec<_> = w
             .take_out()
             .into_iter()
@@ -356,7 +356,7 @@ fn osc52_write_is_reported_as_text() {
 fn resize_sends_reset() {
     saman::entry(|b| {
         let (mut w, mut m) = (worker(b, 20, 5, 100), Model::default());
-        w.output(b"hello", 0);
+        w.output(b, b"hello", 0);
         draw(b, &mut w, &mut m, 0);
         w.handle(
             b,
@@ -383,7 +383,7 @@ fn eviction_never_renumbers() {
         let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         let mut t = 0;
         for i in 0..20 {
-            w.output(format!("r{i:02}\r\n").as_bytes(), t);
+            w.output(b, format!("r{i:02}\r\n").as_bytes(), t);
             draw(b, &mut w, &mut m, t);
             t += 200;
             while w.next(t) == Next::Backfill {
@@ -455,7 +455,7 @@ fn kitty_event_types_send_repeats_and_releases() {
                 .is_some_and(|t| !t.key_events)
         );
         // CSI > 3 u: disambiguate, and report event types; the editor learns it should send releases
-        w.output(b"\x1b[>3u", 1000);
+        w.output(b, b"\x1b[>3u", 1000);
         let ps = draw(b, &mut w, &mut m, 1000);
         assert!(
             ps.iter()
@@ -488,7 +488,7 @@ fn kitty_event_types_send_repeats_and_releases() {
                 "{key}"
             );
         }
-        w.output(b"\x1b[>11u", 2000);
+        w.output(b, b"\x1b[>11u", 2000);
         assert_eq!(
             acted(b, &mut w, "return", &[], "", KeyAction::Release),
             b"\x1b[13;1:3u"
@@ -512,7 +512,7 @@ fn kitty_flags_encode_tab_ctrl_i_shift_return() {
         // legacy first: ctrl+i and tab are both a tab
         assert_eq!(typed(b, &mut w, "i", &["ctrl"], ""), b"\t");
         // CSI > 1 u: disambiguate escape codes (the kitty keyboard protocol)
-        w.output(b"\x1b[>1u", 0);
+        w.output(b, b"\x1b[>1u", 0);
         assert_eq!(typed(b, &mut w, "tab", &[], ""), b"\t");
         assert_eq!(typed(b, &mut w, "i", &["ctrl"], ""), b"\x1b[105;5u");
         assert_eq!(typed(b, &mut w, "return", &["shift"], ""), b"\x1b[13;2u");
@@ -526,7 +526,7 @@ fn decckm_arrows() {
     saman::entry(|b| {
         let mut w = worker(b, 20, 4, 10);
         assert_eq!(typed(b, &mut w, "up", &[], ""), b"\x1b[A");
-        w.output(b"\x1b[?1h", 0);
+        w.output(b, b"\x1b[?1h", 0);
         assert_eq!(typed(b, &mut w, "up", &[], ""), b"\x1bOA");
         assert_eq!(typed(b, &mut w, "left", &[], ""), b"\x1bOD");
     })
@@ -539,7 +539,7 @@ fn bracketed_paste_wraps() {
         let mut w = worker(b, 20, 4, 10);
         w.handle(b, In::Paste { text: "hi".into() }, 0);
         assert_eq!(w.take_pty(), b"hi");
-        w.output(b"\x1b[?2004h", 0);
+        w.output(b, b"\x1b[?2004h", 0);
         w.handle(b, In::Paste { text: "hi".into() }, 0);
         assert_eq!(w.take_pty(), b"\x1b[200~hi\x1b[201~");
     })
@@ -562,7 +562,7 @@ fn sgr_mouse_only_while_tracking() {
             w.take_pty().is_empty(),
             "nothing while the program does not track the mouse"
         );
-        w.output(b"\x1b[?1000h\x1b[?1006h", 0);
+        w.output(b, b"\x1b[?1000h\x1b[?1006h", 0);
         w.handle(b, press, 0);
         assert_eq!(w.take_pty(), b"\x1b[<0;3;4M");
     })
@@ -574,6 +574,7 @@ fn rgb_and_ansi_map_to_styles() {
     saman::entry(|b| {
         let (mut w, mut m) = (worker(b, 20, 2, 10), Model::default());
         w.output(
+            b,
             b"\x1b[31mR\x1b[38;2;1;2;3mG\x1b[38;5;200mP\x1b[1;4mB\x1b[0m.",
             0,
         );
@@ -623,7 +624,7 @@ fn rgb_and_ansi_map_to_styles() {
 fn wide_cell_adds_stop() {
     saman::entry(|b| {
         let (mut w, mut m) = (worker(b, 20, 2, 10), Model::default());
-        w.output("中a".as_bytes(), 0);
+        w.output(b, "中a".as_bytes(), 0);
         let ps = draw(b, &mut w, &mut m, 0);
         let row = &m.rows[0];
         assert_eq!(row.text, "中 a");
@@ -650,6 +651,7 @@ fn osc8_link_is_a_row_prop() {
     saman::entry(|b| {
         let (mut w, mut m) = (worker(b, 30, 2, 10), Model::default());
         w.output(
+            b,
             b"see \x1b]8;;file:///tmp/a.txt\x1b\\a.txt\x1b]8;;\x1b\\ end",
             0,
         );
@@ -676,7 +678,7 @@ fn plain_addresses_are_links_unless_the_setting_is_off() {
         |a: u32, b: u32, uri: &str| (a, b, "drgnx-term-link".to_owned(), serde_json::json!(uri));
     let (mut w, mut m) = (worker(b2, 60, 2, 10), Model::default());
     // a sentence's last punctuation is not the address's; an OSC 8 link keeps its own target
-    w.output(
+    w.output(b2,
         b"go https://e.org/a?b=1. or \x1b]8;;file:///x\x1b\\http://in.side\x1b]8;;\x1b\\ (ftp://f.net)",
         0,
     );
@@ -698,7 +700,7 @@ fn plain_addresses_are_links_unless_the_setting_is_off() {
     );
     let (mut w, mut m) = (worker(b2, 60, 2, 10), Model::default());
     w.config("link-url", &serde_json::json!(false));
-    w.output(b"go https://e.org", 0);
+    w.output(b2, b"go https://e.org", 0);
     draw(b2, &mut w, &mut m, 0);
     assert_eq!(m.rows[0].props, vec![]);
 }).unwrap();
@@ -712,10 +714,10 @@ fn osc8_links_survive_scrolling_and_backfill() {
         let (mut w, mut m) = (worker(b, 30, 3, 100), Model::default());
         draw(b, &mut w, &mut m, 0);
         // two rows scroll off between frames: the frame reads them again above the screen
-        w.output((0..4).map(line).collect::<String>().as_bytes(), 100);
+        w.output(b, (0..4).map(line).collect::<String>().as_bytes(), 100);
         draw(b, &mut w, &mut m, 100);
         // a flood: forty rows scroll past unseen, the backfill brings them back
-        w.output((4..44).map(line).collect::<String>().as_bytes(), 1000);
+        w.output(b, (4..44).map(line).collect::<String>().as_bytes(), 1000);
         draw(b, &mut w, &mut m, 1000);
         let mut t = 1200;
         while w.next(t) == Next::Backfill {
@@ -759,10 +761,10 @@ fn scroll_by_prompts_rows_and_to_the_bottom() {
         // three prompts (OSC 133 A), each followed by a command's output
         for p in ["one", "two", "three"] {
             // the shell waits at its prompt: the frame sees the cursor on the prompt's row
-            w.output(format!("\x1b]133;A\x07$ {p}").as_bytes(), now);
+            w.output(b, format!("\x1b]133;A\x07$ {p}").as_bytes(), now);
             now += 20;
             draw(b, &mut w, &mut m, now);
-            w.output(b"\r\nout\r\nout\r\n", now);
+            w.output(b, b"\r\nout\r\nout\r\n", now);
             now += 20;
             draw(b, &mut w, &mut m, now);
         }
@@ -809,7 +811,7 @@ fn search_and_text_range_read_beyond_the_window() {
     saman::entry(|b| {
         let mut w = worker(b, 20, 3, 2);
         let mut m = Model::default();
-        w.output(b"A1\r\nA2\r\nA3\r\nA4\r\nA5\r\nA6", 0);
+        w.output(b, b"A1\r\nA2\r\nA3\r\nA4\r\nA5\r\nA6", 0);
         for n in 1..5 {
             draw(b, &mut w, &mut m, n * 500);
         }
@@ -858,7 +860,7 @@ fn search_sends_its_held_matches_as_a_list_model() {
         // pattern D (pure: the worker driven with a fake clock)
         let mut w = worker(b, 20, 3, 2);
         let mut m = Model::default();
-        w.output(b"A1\r\nA2\r\nA3\r\nA4\r\nA5\r\nA6", 0);
+        w.output(b, b"A1\r\nA2\r\nA3\r\nA4\r\nA5\r\nA6", 0);
         for n in 1..5 {
             draw(b, &mut w, &mut m, n * 500);
         }
@@ -983,7 +985,7 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
         w.set_ask_stream(Some(a));
         // not asked for (the default): the program reads an empty clipboard and the hub hears nothing
         w.take_pty();
-        w.output(b"\x1b]52;c;?\x07", 0);
+        w.output(b2, b"\x1b]52;c;?\x07", 0);
         b.set_nonblocking(true).unwrap();
         assert_eq!(
             (&b).read(&mut [0u8; 8]).unwrap_err().kind(),
@@ -994,7 +996,7 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
         w.handle(b2, cfg("clipboard-read", serde_json::json!("ask")), 0);
         w.take_pty();
         let hub = hub_says(b.try_clone().unwrap(), Some("hello"));
-        w.output(b"\x1b]52;c;?\x07", 0);
+        w.output(b2, b"\x1b]52;c;?\x07", 0);
         hub.join().unwrap();
         let reply = String::from_utf8_lossy(&w.take_pty()).into_owned();
         assert!(reply.contains("aGVsbG8="), "{reply:?}");
@@ -1008,14 +1010,14 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
         );
         // denied: an empty clipboard
         let hub = hub_says(b, None);
-        w.output(b"\x1b]52;c;?\x07", 0);
+        w.output(b2, b"\x1b]52;c;?\x07", 0);
         hub.join().unwrap();
         let reply = String::from_utf8_lossy(&w.take_pty()).into_owned();
         assert!(!reply.contains("aGVsbG8="), "{reply:?}");
         // a hub that is gone denies at once
         w.set_ask_stream(None);
         w.take_pty();
-        w.output(b"\x1b]52;c;?\x07", 0);
+        w.output(b2, b"\x1b]52;c;?\x07", 0);
         assert!(!String::from_utf8_lossy(&w.take_pty()).contains("aGVsbG8="));
     })
     .unwrap();
@@ -1023,21 +1025,24 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
 
 #[test]
 fn a_clipboard_read_waits_for_the_hub_and_its_end_denies() {
-    // the worker times nothing: the hub answers (its own "no" once the read waited long enough on its clock), or it
-    // goes, and the read is denied
-    use glugg::ask::Asker;
-    use std::io::Read;
-    use std::os::unix::net::UnixStream;
-    let (a, mut b) = UnixStream::pair().unwrap();
-    let hub = saman::spawn_thread("clipboard-ask-hub", move |_b| {
-        let mut line = [0u8; 64];
-        let n = b.read(&mut line).unwrap();
-        String::from_utf8_lossy(&line[..n]).into_owned()
+    saman::entry(|b2| {
+        // the worker times nothing: the hub answers (its own "no" once the read waited long enough on its clock), or it
+        // goes, and the read is denied
+        use glugg::ask::Asker;
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let hub = saman::spawn_thread("clipboard-ask-hub", move |_b| {
+            let mut line = [0u8; 64];
+            let n = b.read(&mut line).unwrap();
+            String::from_utf8_lossy(&line[..n]).into_owned()
+        })
+        .unwrap();
+        let mut asker = Asker::new(a);
+        assert_eq!(asker.ask(b2, true), None);
+        assert!(hub.join().unwrap().contains("\"t\":\"clipboard-read\""));
     })
     .unwrap();
-    let mut asker = Asker::new(a);
-    assert_eq!(asker.ask(true), None);
-    assert!(hub.join().unwrap().contains("\"t\":\"clipboard-read\""));
 }
 
 #[test]
@@ -1049,7 +1054,7 @@ fn settings_reach_the_engine() {
         };
         // the default cursor: a new terminal shows it at once
         w.handle(b, cfg("cursor-style", serde_json::json!("bar")), 0);
-        w.output(b"x", 0);
+        w.output(b, b"x", 0);
         let ps = draw(b, &mut w, &mut m, 0);
         let term = ps
             .iter()
@@ -1061,7 +1066,7 @@ fn settings_reach_the_engine() {
         // ENQ is answered with the setting's text
         w.take_pty();
         w.handle(b, cfg("enquiry-response", serde_json::json!("drgnx")), 1000);
-        w.output(b"\x05", 1000);
+        w.output(b, b"\x05", 1000);
         assert_eq!(w.take_pty(), b"drgnx");
         // a program reads the editor's background back (OSC 11)
         let theme = mot::Theme::builtin().swap_remove(0);
@@ -1082,7 +1087,7 @@ fn settings_reach_the_engine() {
             cfg("colours", serde_json::json!([hex(fg), hex(bg), ""])),
             2000,
         );
-        w.output(b"\x1b]11;?\x07", 2000);
+        w.output(b, b"\x1b]11;?\x07", 2000);
         let reply = String::from_utf8_lossy(&w.take_pty()).into_owned();
         assert!(reply.contains(&osc(bg)), "{reply:?}");
         // a whole palette (the 16 faces and the 240 generated colours): a program reads colour 100 and colour 5 back
@@ -1090,12 +1095,12 @@ fn settings_reach_the_engine() {
         all.extend((0..256).map(|i| format!("#{:02x}{:02x}{:02x}", i, 255 - i, 7)));
         w.handle(b, cfg("colours", serde_json::json!(all)), 2500);
         w.take_pty();
-        w.output(b"\x1b]4;100;?\x07\x1b]4;5;?\x07", 2500);
+        w.output(b, b"\x1b]4;100;?\x07\x1b]4;5;?\x07", 2500);
         let reply = String::from_utf8_lossy(&w.take_pty()).into_owned();
         assert!(reply.contains("6464/9b9b/0707"), "{reply:?}");
         assert!(reply.contains("0505/fafa/0707"), "{reply:?}");
         // the editor learns the program wants bracketed paste
-        w.output(b"\x1b[?2004h", 3000);
+        w.output(b, b"\x1b[?2004h", 3000);
         let ps = draw(b, &mut w, &mut m, 3000);
         assert!(
             ps.iter()
@@ -1124,10 +1129,10 @@ fn deccolm_is_refused_the_grid_keeps_its_width() {
             draw(b, &mut w, &mut m, 0);
             let mut now = 100;
             for p in *parts {
-                w.output(p, now);
+                w.output(b, p, now);
                 now += 1;
             }
-            w.output(&[b'x'; 30], now);
+            w.output(b, &[b'x'; 30], now);
             draw(b, &mut w, &mut m, now + 100);
             let texts: Vec<&str> = m.rows.iter().map(|r| r.text.trim_end()).collect();
             assert!(

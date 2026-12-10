@@ -44,7 +44,7 @@ fn vttest_bin() -> String {
 }
 
 impl Vt {
-    fn start() -> Vt {
+    fn start(b2: &saman::Blocking) -> Vt {
         let (hub, ctl) = UnixStream::pair().unwrap();
         let env = vec![
             ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
@@ -52,7 +52,7 @@ impl Vt {
             ("TERM".to_owned(), "xterm-256color".to_owned()),
         ];
         let size = winsize(COLS, ROWS as u16, (8, 16));
-        let pty = Pty::spawn(&vttest_bin(), &[], "/", &env, size).unwrap();
+        let pty = Pty::spawn(b2, &vttest_bin(), &[], "/", &env, size).unwrap();
         let t = saman::spawn_thread("vttest-loop", move |b| {
             let w = Worker::new(
                 b,
@@ -231,7 +231,7 @@ fn golden_path(name: &str) -> PathBuf {
 /// Start vttest, wait for its menu, then walk STEPS: each `(KEYS, MARK)` types KEYS ("\r" is Return) and waits for
 /// the screen that shows MARK. The screen the last step leaves is checked against golden NAME.
 fn golden(b: &saman::Blocking, name: &str, steps: &[(&str, &str)]) {
-    let mut vt = Vt::start();
+    let mut vt = Vt::start(b);
     vt.settle("the start", "Enter choice number");
     for (keys, mark) in steps {
         vt.key(keys, mark);

@@ -154,10 +154,10 @@ fn marker(line: &str) {
 }
 
 /// The child's body: never returns.
-pub fn child_main(json: &str) -> ! {
+pub fn child_main(b: &saman::Blocking, json: &str) -> ! {
     let c: Kid = serde_json::from_str(json).expect("the child's description");
     match c.mode.as_str() {
-        "jail" => jail(&c),
+        "jail" => jail(b, &c),
         "io_uring" => {
             let mut params = [0u8; 120];
             // SAFETY: a plain syscall with a buffer the size of `struct io_uring_params`.
@@ -204,7 +204,7 @@ pub fn child_main(json: &str) -> ! {
 }
 
 /// Gleipnir's layers in the order the inner helper applies them, then the exec.
-fn jail(c: &Kid) -> ! {
+fn jail(b: &saman::Blocking, c: &Kid) -> ! {
     // SAFETY: prctl with constant arguments.
     assert_eq!(
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
@@ -221,7 +221,7 @@ fn jail(c: &Kid) -> ! {
             tcp_connect_ports: None,
             tcp_bind_ports: None,
         };
-        gleipnir::landlock::restrict(&plan, None).expect("Landlock");
+        gleipnir::landlock::restrict(b, &plan, None).expect("Landlock");
     }
     if c.deny {
         let arch = gleipnir::seccomp::native().unwrap();

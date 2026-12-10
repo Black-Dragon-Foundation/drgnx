@@ -221,7 +221,7 @@ impl Platform for LinuxPlatform {
         } else {
             vec![]
         };
-        features.extend(self.probe.devices(Path::new("/dev")));
+        features.extend(self.probe.devices(b, Path::new("/dev")));
         // the projects its own config lets use kvm, for the hub to read with the device (D2)
         features.extend(self.kvm_projects.iter().map(|p| format!("kvm-for:{p}")));
         // its own config keeps image builds off the network: the hub sends it none from the tree (placement decision 2)
@@ -396,7 +396,7 @@ impl Platform for LinuxPlatform {
             &self.kvm_projects,
             self.build_net_off,
         );
-        ra.render_node = self.probe.render_node(Path::new("/dev"));
+        ra.render_node = self.probe.render_node(b, Path::new("/dev"));
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
         if meta.spec.derived.tmp_disk {
             let tmp = dir.join("tmp");
@@ -880,7 +880,7 @@ impl Platform for LinuxPlatform {
                 avail: d.free_gb.saturating_mul(gb),
             });
         }
-        crate::sync::guard::df(root)
+        crate::sync::guard::df(b, root)
     }
 
     fn btrfs_unallocated(&self, b: &saman::Blocking, root: &Path) -> Option<u64> {

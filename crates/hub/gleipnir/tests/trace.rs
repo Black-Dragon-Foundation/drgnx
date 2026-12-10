@@ -14,9 +14,12 @@ use trace_support::CHILD_ENV;
 /// The child's entry: does nothing unless this binary was run as a child.
 #[test]
 fn child() {
-    if let Ok(json) = std::env::var(CHILD_ENV) {
-        trace_support::child_main(&json);
-    }
+    saman::entry(|b| {
+        if let Ok(json) = std::env::var(CHILD_ENV) {
+            trace_support::child_main(b, &json);
+        }
+    })
+    .unwrap();
 }
 
 mod trace {
