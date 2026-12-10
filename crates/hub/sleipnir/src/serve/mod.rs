@@ -1240,7 +1240,7 @@ impl<W: Write + 'static> Serve<W> {
     fn kill(
         &mut self,
         key: Option<calls::AttemptKey>,
-        first: Option<fn(&Path)>,
+        first: Option<fn(&saman::Blocking, &Path)>,
         dir: &Path,
         id: &str,
         reason: &str,
@@ -1254,7 +1254,7 @@ impl<W: Write + 'static> Serve<W> {
             key,
             move |b| {
                 if let Some(mark) = first {
-                    mark(&dir);
+                    mark(b, &dir);
                 }
                 ctx.kill(b, &dir, &job, &why)
             },
@@ -1567,7 +1567,7 @@ impl<W: Write + 'static> Serve<W> {
         self.parked.remove(&key);
         let started = meta.started.is_some();
         if started {
-            let first: fn(&Path) = |d| note_mark(b2, d, CANCELLED);
+            let first: fn(&saman::Blocking, &Path) = |b, d| note_mark(b, d, CANCELLED);
             self.kill(Some(key), Some(first), &dir, &meta.r.job, "cancelled");
             return Next::Go;
         }

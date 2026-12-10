@@ -628,7 +628,7 @@ fn llm_replay(b: &saman::Blocking, args: &[String], dir: &str) {
     announce("MOCK-LLM-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let replay = replay.clone();
-        go(move |_| replay_serve(sock, &replay));
+        go(move |b| replay_serve(b, sock, &replay));
     }
 }
 

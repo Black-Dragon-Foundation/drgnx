@@ -60,11 +60,12 @@ async fn woken(app: &App) {
 /// Waits for the hub link to tell the UI thread the message WANT accepts (the index's read, not the hub's state that may
 /// come first). Every message on the way is handled as the run loop handles it. One bound for the whole wait: a link that
 /// never says it fails the test in seconds.
-async fn told(app: &mut App, want: impl Fn(&Msg) -> bool) {
+/// B is the test thread's token: the wait runs under `block_on` on that thread, as the UI thread's loop would.
+async fn told(b: &saman::Blocking, app: &mut App, want: impl Fn(&Msg) -> bool) {
     stund::timeout(std::time::Duration::from_secs(10), async {
         loop {
             woken(app).await;
-            let (_, msgs) = app.poll_hub_told().unwrap();
+            let (_, msgs) = app.poll_hub_told(b).unwrap();
             if msgs.iter().any(&want) {
                 return;
             }
@@ -150,7 +151,7 @@ fn opened(
     let mut app = app_at(b, rt, dir, stub.socket());
     assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
     // the first read answered: the state shows, and the store is followed after the list
-    rt.block_on(told(&mut app, is_read));
+    rt.block_on(told(b, &mut app, is_read));
     assert!(app.index_state().is_ok());
     rt.block_on(async {
         assert_eq!(
@@ -237,7 +238,7 @@ fn a_bus_change_of_the_root_rereads_the_status_once(b) {
     // the hub says the root is running now: one change, one read
     stub.answer("search/status", status(json!({"kind": "running"}), 4));
     stub.push(&change(1));
-    rt.block_on(told(&mut app, is_read));
+    rt.block_on(told(b, &mut app,is_read));
     assert_eq!(rt.block_on(stub.next())["method"], "search/status");
     assert!(stub.try_next().is_none(), "one change is one read");
     let v = app.index_state().unwrap();
@@ -270,7 +271,7 @@ fn a_resync_rereads_the_status_and_an_older_answer_is_dropped(b) {
     let (mut app, _root) = opened(b, &rt, &mut stub, dir.path(), json!({"kind": "idle"}));
     stub.answer("search/status", status(json!({"kind": "stopped"}), 7));
     stub.push(&resync(9));
-    rt.block_on(told(&mut app, is_read));
+    rt.block_on(told(b, &mut app,is_read));
     assert_eq!(rt.block_on(stub.next())["method"], "search/status");
     assert!(stub.try_next().is_none());
     let v = app.index_state().unwrap();
@@ -292,10 +293,10 @@ fn no_hub_says_why(b) {
         other => panic!("the hub's own state says why: {other:?}"),
     }
     // an app with no hub link at all cannot change an index, and says so
-    let mut alone = App::new().unwrap();
+    let mut alone = App::new(b).unwrap();
     alone.open_path(&root).unwrap();
     assert!(alone.index_command("index.pause").is_err());
-    let mut none = App::new().unwrap();
+    let mut none = App::new(b).unwrap();
     assert!(none.index_command("index.pause").is_err(), "no project is open");
     (app, alone, none, rt)
 }

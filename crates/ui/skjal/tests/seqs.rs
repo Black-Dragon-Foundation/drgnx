@@ -192,11 +192,11 @@ proptest::proptest! {
         saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let paths: Vec<PathBuf> = (0..3).map(|i| file(&sb, &format!("{i}.txt"), "x")).collect();
+        let paths: Vec<PathBuf> = (0..3).map(|i| file(b, &sb, &format!("{i}.txt"), "x")).collect();
         let ids: Vec<DocId> = paths.iter().map(|p| skra::doc_id_of(p)).collect();
         let mut docs = Docs::new();
         for p in &paths {
-            docs.insert(open(p, &root));
+            docs.insert(open(b, p, &root));
         }
         let mut lens = [1usize; 3];
         for s in steps {
@@ -204,9 +204,9 @@ proptest::proptest! {
                 Step::Type(d, at, text) => {
                     let at = at % (lens[d] + 1);
                     lens[d] += text.chars().count();
-                    docs.get_mut(ids[d]).expect("doc").edit(ME, ins(at, &text)).expect("edit");
+                    docs.get_mut(ids[d]).expect("doc").edit(b, ME, ins(at, &text)).expect("edit");
                 }
-                Step::Save(d) => docs.get_mut(ids[d]).expect("doc").save().expect("saves"),
+                Step::Save(d) => docs.get_mut(ids[d]).expect("doc").save(b).expect("saves"),
                 Step::Restart => {
                     for d in docs.iter() {
                         d.sync_journal().expect("sync");
@@ -222,7 +222,7 @@ proptest::proptest! {
         for d in docs.iter() {
             d.sync_journal().expect("sync");
         }
-        let all = ids_of_all(&root, &ids);
+        let all = ids_of_all(b, &root, &ids);
         let mut sorted = all.clone();
         sorted.sort();
         sorted.dedup();

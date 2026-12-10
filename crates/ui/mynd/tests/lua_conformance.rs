@@ -160,7 +160,7 @@ fn both(b: &saman::Blocking, name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<
             _ => samples::status_bar,
         };
         docs.register(name, f);
-        let a = args(&mut e, &mut docs, sb.home());
+        let a = args(b, &mut e, &mut docs, sb.home());
         let i = docs
             .open(&mut e, name, a, place())
             .expect("open the Rust sample");
@@ -175,7 +175,7 @@ fn both(b: &saman::Blocking, name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<
             .join(format!("{name}.luau"));
         l.load(b, &mut e, &mut docs, &src)
             .expect("load the Luau sample");
-        let a = args(&mut e, &mut docs, sb.home());
+        let a = args(b, &mut e, &mut docs, sb.home());
         let i = docs
             .open(&mut e, name, a, place())
             .expect("open the Luau sample");
@@ -185,7 +185,7 @@ fn both(b: &saman::Blocking, name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<
 }
 
 /// What makes a sample's arguments on an engine and its documents, with files under a folder.
-type MakeArgs = Box<dyn Fn(&mut Engine, &mut Documents, &Path) -> Args>;
+type MakeArgs = Box<dyn Fn(&saman::Blocking, &mut Engine, &mut Documents, &Path) -> Args>;
 
 /// The diff sample's arguments: two views of two files, the hunks, and a removed, an added and a commented range.
 fn diff_args(b2: &saman::Blocking, e: &mut Engine, docs: &mut Documents, home: &Path) -> Args {
@@ -240,12 +240,14 @@ fn mynd_lua_matches_the_rust_api() {
         let cases: Vec<(&str, MakeArgs)> = vec![
             (
                 "files",
-                Box::new(move |e, _, _| Args::new().with_list(list(e, (0..5).map(file).collect()))),
+                Box::new(move |_, e, _, _| {
+                    Args::new().with_list(list(e, (0..5).map(file).collect()))
+                }),
             ),
             ("diff", Box::new(diff_args)),
             (
                 "message",
-                Box::new(|e, _, _| {
+                Box::new(|_, e, _, _| {
                     Args::new().with_obj(obj(
                         e,
                         Message {
@@ -258,7 +260,7 @@ fn mynd_lua_matches_the_rust_api() {
             ),
             (
                 "palette",
-                Box::new(|e, _, _| {
+                Box::new(|_, e, _, _| {
                     let cmds = ["Open file", "Close tab", "Split right"]
                         .into_iter()
                         .map(|l| Command {
@@ -270,7 +272,7 @@ fn mynd_lua_matches_the_rust_api() {
             ),
             (
                 "status_bar",
-                Box::new(move |e, _, _| {
+                Box::new(move |_, e, _, _| {
                     ["main", "hub ready", "Ln 1, Col 1", "Rust", "2 notices"]
                         .into_iter()
                         .fold(Args::new(), |a, t| a.with_obj(obj(e, seg(t))))

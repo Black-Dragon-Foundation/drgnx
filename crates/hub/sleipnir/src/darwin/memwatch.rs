@@ -65,10 +65,13 @@ pub struct Scan {
 /// The job's processes now: session SID, or MARKER (`NAME=VALUE`) on a process of ours born at or after BORN (the
 /// command's start); not ME.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn scan(me: i32, sid: i32, born: u64, marker: &str) -> Scan {
+pub fn scan(b: &saman::Blocking, me: i32, sid: i32, born: u64, marker: &str) -> Scan {
     // SAFETY: getuid has no failure
     let uid = unsafe { libc::getuid() };
-    let procs: Vec<Proc> = os::pids().into_iter().filter_map(os::proc_of).collect();
+    let procs: Vec<Proc> = os::pids()
+        .into_iter()
+        .filter_map(|pid| os::proc_of(b, pid))
+        .collect();
     let chosen = select(&procs, me, sid, uid, born, |pid| {
         os::environ(pid).iter().any(|e| e == marker)
     });
@@ -111,14 +114,14 @@ pub fn strays(marked: &[(i32, String)], hub: &str, runs: impl Fn(&str, u32) -> b
 
 /// This user's processes (not ME) that carry the marker, with its value.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn marked(me: i32) -> Vec<(i32, String)> {
+pub fn marked(b: &saman::Blocking, me: i32) -> Vec<(i32, String)> {
     // SAFETY: getuid has no failure
     let uid = unsafe { libc::getuid() };
     let want = format!("{MARKER}=");
     os::pids()
         .into_iter()
         .filter(|p| *p != me && *p > 1)
-        .filter_map(os::proc_of)
+        .filter_map(|pid| os::proc_of(b, pid))
         .filter(|p| p.uid == uid)
         .filter_map(|p| {
             let v = os::environ(p.pid)
@@ -144,7 +147,8 @@ mod os {
         buf
     }
 
-    pub fn proc_of(pid: i32) -> Option<Proc> {
+    /// The token as on Linux, where the same read is of `/proc` files.
+    pub fn proc_of(_b: &saman::Blocking, pid: i32) -> Option<Proc> {
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: a buffer of SIZE bytes for one proc_bsdinfo

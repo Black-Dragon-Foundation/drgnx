@@ -145,7 +145,9 @@ pub fn scan(b2: &saman::Blocking, slice: &std::path::Path) -> Vec<Proc> {
     }
     let mut all = vec![];
     pids(b2, slice, &mut all);
-    all.into_iter().filter_map(read_proc).collect()
+    all.into_iter()
+        .filter_map(|pid| read_proc(b2, pid))
+        .collect()
 }
 
 /// A running sample of one job's cgroup, on its own thread.

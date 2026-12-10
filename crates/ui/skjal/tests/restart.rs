@@ -283,10 +283,10 @@ proptest::proptest! {
         saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let path = file(&sb, "p.txt", "seed");
+        let path = file(b, &sb, "p.txt", "seed");
         let id = skra::doc_id_of(&path);
         let mut model = String::from("seed");
-        let mut d = Document::open_file(&path, false)
+        let mut d = Document::open_file(b, &path, false)
             .expect("open")
             .with_journal_root(root.clone());
         for s in steps {
@@ -294,9 +294,9 @@ proptest::proptest! {
                 Step::Type(at, ins_text) => {
                     let at = at % (model.len() + 1);
                     model.insert_str(at, &ins_text);
-                    d.edit(ME, ins(at, &ins_text)).expect("edit");
+                    d.edit(b, ME, ins(at, &ins_text)).expect("edit");
                 }
-                Step::Save => d.save().expect("saves"),
+                Step::Save => d.save(b).expect("saves"),
                 Step::Restart => {
                     d.sync_journal().expect("sync");
                     d = Document::restore(b, &root, id, Some(&path)).expect("replays");
@@ -308,7 +308,7 @@ proptest::proptest! {
         let last = Document::restore(b, &root, id, Some(&path)).expect("replays");
         proptest::prop_assert_eq!(text(&last), model);
         // a restart never numbers an event twice (the hub drops a number it already has)
-        let ids: Vec<EventId> = journal_events(&root, id).iter().map(|e| e.id).collect();
+        let ids: Vec<EventId> = journal_events(b, &root, id).iter().map(|e| e.id).collect();
         assert_unique(&ids)
         })
         .expect("the test thread takes the token")?;

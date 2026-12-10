@@ -171,8 +171,18 @@ pub async fn saved(
         .map_err(|e| StoreError::Io(std::io::Error::other(format!("project root: {e}"))))?;
     let mut files: Vec<(&Save, Vec<u8>, eitri::Meta)> = Vec::new();
     let mut gone: Vec<&Save> = Vec::new();
-    for s in todo {
-        match read_save(&root_fd, &s.path) {
+    // the reads wait on the disk: one trip to the FS class for all of them, never on this worker
+    let paths: Vec<String> = todo.iter().map(|s| s.path.clone()).collect();
+    let reads = saman::blocking::FS
+        .run("hrafn-save-read", move |b| {
+            paths
+                .iter()
+                .map(|p| read_save(b, &root_fd, p))
+                .collect::<Vec<_>>()
+        })
+        .await?;
+    for (s, read) in todo.into_iter().zip(reads) {
+        match read {
             Read::File(bytes, before) => files.push((s, bytes, before)),
             Read::Gone if snap.get(&s.path).is_some() => gone.push(s),
             Read::Gone => {}

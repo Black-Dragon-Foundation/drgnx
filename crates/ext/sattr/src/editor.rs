@@ -385,7 +385,10 @@ impl api::buffers::Api for Editor {
         }
         let (at, del) = (index(at)?, index(del)?);
         match self.surface.as_deref_mut() {
-            Some(s) => s.edit(doc, by, at, del, ins).map_err(fail),
+            // the extension host's own thread, which no runtime owns: the edit's write takes the blocking token
+            Some(s) => saman::entry(|b| s.edit(b, doc, by, at, del, ins))
+                .and_then(|r| r)
+                .map_err(fail),
             None => Err(err(
                 ErrorKind::Unavailable,
                 "The editor has no documents open yet.",

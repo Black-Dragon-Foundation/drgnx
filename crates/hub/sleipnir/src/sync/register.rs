@@ -350,9 +350,10 @@ impl Register {
 
     /// ITEM, kept at REL under the runner folder (an image: an empty REL). A REL that is not a plain relative path is
     /// refused. An item already there keeps its creation time.
-    pub fn add(&mut self, item: DiskItem, rel: &Path) -> villa::Result<()> {
+    pub fn add(&mut self, b: &saman::Blocking, item: DiskItem, rel: &Path) -> villa::Result<()> {
         let id = item.id.clone();
         self.transition(
+            b,
             &id,
             Change::Add {
                 item,
@@ -365,13 +366,14 @@ impl Register {
     }
 
     /// Item ID was used at NOW.
-    pub fn touch(&mut self, id: &str, now: u64) -> villa::Result<()> {
-        self.transition(id, Change::Used, now).map(|_| ())
+    pub fn touch(&mut self, b: &saman::Blocking, id: &str, now: u64) -> villa::Result<()> {
+        self.transition(b, id, Change::Used, now).map(|_| ())
     }
 
     /// Item ID is gone from the register (its bytes were removed, or it was never there).
-    pub fn remove(&mut self, id: &str) -> villa::Result<()> {
-        self.transition(id, Change::Forget, epoch_s()).map(|_| ())
+    pub fn remove(&mut self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        self.transition(b, id, Change::Forget, epoch_s())
+            .map(|_| ())
     }
 
     /// The one change of an entry (runner disk spec §6.1): C to item ID at NOW, read again from disk, written back after,
@@ -379,6 +381,7 @@ impl Register {
     /// `Gone`, whose record is the `evicted` frame's).
     pub fn transition(
         &mut self,
+        b: &saman::Blocking,
         id: &str,
         c: Change,
         now: u64,
@@ -392,7 +395,7 @@ impl Register {
                 )));
             }
         }
-        self.change(|r| r.apply(id, c, now))
+        self.change(b, |r| r.apply(id, c, now))
     }
 
     /// The register's one writer of an entry: C to item ID at NOW, on the register as read under its lock.
@@ -547,8 +550,8 @@ impl Register {
     }
 
     /// Keeps POLICY (the hub's `disk-policy`) for the passes, across restarts.
-    pub fn set_policy(&mut self, policy: &DiskPolicy) -> villa::Result<()> {
-        self.change(|r| {
+    pub fn set_policy(&mut self, b: &saman::Blocking, policy: &DiskPolicy) -> villa::Result<()> {
+        self.change(b, |r| {
             r.policy = Some(policy.clone());
             Ok(())
         })
@@ -560,8 +563,14 @@ impl Register {
     }
 
     /// A removal of an item of KIND measured at MEASURED bytes gave back FREED.
-    pub fn observe(&mut self, kind: ItemKind, measured: u64, freed: u64) -> villa::Result<()> {
-        self.change(|r| {
+    pub fn observe(
+        &mut self,
+        b: &saman::Blocking,
+        kind: ItemKind,
+        measured: u64,
+        freed: u64,
+    ) -> villa::Result<()> {
+        self.change(b, |r| {
             r.ratios.observe(kind, measured, freed);
             Ok(())
         })
@@ -573,8 +582,14 @@ impl Register {
     }
 
     /// A job on a folder of pool partition PART, borrowed BORROW, cost COST_S.
-    pub fn record_borrow(&mut self, part: &str, borrow: Borrow, cost_s: f64) -> villa::Result<()> {
-        self.change(|r| {
+    pub fn record_borrow(
+        &mut self,
+        b: &saman::Blocking,
+        part: &str,
+        borrow: Borrow,
+        cost_s: f64,
+    ) -> villa::Result<()> {
+        self.change(b, |r| {
             r.partitions
                 .entry(part.to_string())
                 .or_default()
@@ -584,8 +599,8 @@ impl Register {
     }
 
     /// A trash folder name no removal has used: `trash/<n>`.
-    pub fn next_trash(&mut self) -> villa::Result<String> {
-        self.change(|r| {
+    pub fn next_trash(&mut self, b: &saman::Blocking) -> villa::Result<String> {
+        self.change(b, |r| {
             let n = r.trash_next;
             r.trash_next += 1;
             Ok(format!("{TRASH}/{n}"))
@@ -653,7 +668,7 @@ impl Register {
             return 0;
         }
         let now = epoch_s();
-        let done = self.change(|r| {
+        let done = self.change(b, |r| {
             r.round += 1;
             for (id, bytes) in sized {
                 // an item removed while it was walked is not sized
@@ -672,7 +687,7 @@ impl Register {
     /// The folders under the runner folder where items live that the register does not know: each is added as an
     /// `unknown` item (reported and kept: only the one-time prune removes those) and returned. Items whose folder is
     /// gone leave the register ([`Register::take_gone`]). A link is never followed or listed.
-    pub fn reconcile(&mut self) -> Vec<PathBuf> {
+    pub fn reconcile(&mut self, b: &saman::Blocking) -> Vec<PathBuf> {
         let now = epoch_s();
         let machine = String::new();
         let mut found: Vec<PathBuf> = Vec::new();
@@ -688,7 +703,7 @@ impl Register {
             found.extend(level);
         }
         let root = self.root.clone();
-        let r = self.change(move |r| {
+        let r = self.change(b, move |r| {
             let known: std::collections::BTreeSet<PathBuf> = r
                 .entries
                 .values()

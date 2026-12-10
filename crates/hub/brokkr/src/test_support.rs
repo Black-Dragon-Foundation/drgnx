@@ -59,7 +59,7 @@ pub fn template(b: &saman::Blocking) -> PathBuf {
                 b,
                 &runtime_dir().join("plugins/template"),
                 "template",
-                |out| {
+                |b, out| {
                     let dir = out.join("plugins/my-plugin");
                     let release = out.join("build/wasm32-wasip2/release");
                     copy(
@@ -142,7 +142,7 @@ fn build(
     b2: &saman::Blocking,
     crate_dir: &Path,
     label: &str,
-    install: impl FnOnce(&Path) -> Result<(), String>,
+    install: impl FnOnce(&saman::Blocking, &Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let root = out_dir();
     let out = if label == "fixtures" {
@@ -199,7 +199,7 @@ fn build(
             run.stderr_text()
         ));
     }
-    install(&out)
+    install(b2, &out)
 }
 
 #[cfg(test)]
@@ -263,19 +263,22 @@ mod tests {
             let folders: Vec<PathBuf> = std::thread::scope(|s| {
                 let hs: Vec<_> = (0..8)
                     .map(|i| {
+                        // each scoped thread is a plain thread: it takes its own token
                         s.spawn(move || {
-                            fixture(
-                                b,
-                                if i % 2 == 0 {
-                                    "echo-ability"
-                                } else {
-                                    "slow-hook"
-                                },
-                            )
+                            saman::entry(|b| {
+                                fixture(
+                                    b,
+                                    if i % 2 == 0 {
+                                        "echo-ability"
+                                    } else {
+                                        "slow-hook"
+                                    },
+                                )
+                            })
                         })
                     })
                     .collect();
-                hs.into_iter().map(|h| h.join().unwrap()).collect()
+                hs.into_iter().map(|h| h.join().unwrap().unwrap()).collect()
             });
             assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "built more than once");
             assert!(folders.iter().all(|f| f.join("plugin.wasm").is_file()));

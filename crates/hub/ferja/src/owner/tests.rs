@@ -448,6 +448,17 @@ fn a_closed_stream_fires_its_gone() {
     })
 }
 
+/// The stand-in `podman` at PATH with the script TEXT, written on saman's `FS` class (never on the test's runtime).
+#[cfg(unix)]
+async fn script(path: &std::path::Path, text: &str) {
+    let (path, text) = (path.to_path_buf(), text.to_string());
+    saman::blocking::FS
+        .run("px-test-script", move |b| hlaup::write(b, &path, text))
+        .await
+        .expect("the FS class runs it")
+        .expect("the stand-in is written");
+}
+
 /// [C] A stand-in `podman` whose `run` floods stdout and stderr without end: `run` ends by a violation, and `stop`
 /// returns (the timeout only guards a hang).
 #[cfg(unix)]
@@ -456,12 +467,12 @@ fn stop_finishes_while_the_sidecar_floods() {
     saman::block_on_current(async {
         let dir = tempfile::Builder::new().prefix("px-").tempdir().unwrap();
         let podman = dir.path().join("podman");
-        hlaup::write(
-        &podman,
         // the loop ends when a write fails or SIGPIPE comes: a closed stdout ends it either way
-        "#!/bin/sh\ncase \"$1\" in\nrun) while echo flood && echo flood >&2; do :; done ;;\nrm) exit 0 ;;\nesac\n",
-    )
-    .unwrap();
+        script(
+            &podman,
+            "#!/bin/sh\ncase \"$1\" in\nrun) while echo flood && echo flood >&2; do :; done ;;\nrm) exit 0 ;;\nesac\n",
+        )
+        .await;
         let mut sc = Sidecar::start(&podman, vec!["run".into()], &[])
             .await
             .expect("the stand-in starts");
@@ -495,7 +506,7 @@ fn the_sidecar_gets_exactly_the_environment_it_is_given() {
         use tokio::io::AsyncReadExt;
         let dir = tempfile::Builder::new().prefix("px-").tempdir().unwrap();
         let podman = dir.path().join("podman");
-        hlaup::write(&podman, "#!/bin/sh\nenv\n").unwrap();
+        script(&podman, "#!/bin/sh\nenv\n").await;
         // the test's own environment holds at least PATH and the cargo variables nextest sets
         let env = [(OsString::from("PX_ONLY"), OsString::from("1"))];
         let mut sc = Sidecar::start(&podman, vec!["run".into()], &env)
@@ -527,7 +538,7 @@ fn a_dropped_sidecar_takes_its_whole_group_down() {
         use tokio::io::{AsyncBufReadExt, BufReader};
         let dir = tempfile::Builder::new().prefix("px-").tempdir().unwrap();
         let podman = dir.path().join("podman");
-        hlaup::write(&podman, "#!/bin/sh\nsleep 600 &\necho $!\nwait\n").unwrap();
+        script(&podman, "#!/bin/sh\nsleep 600 &\necho $!\nwait\n").await;
         let mut sc = Sidecar::start(&podman, vec!["run".into()], &[])
             .await
             .expect("the stand-in starts");
@@ -560,14 +571,14 @@ fn a_podman_rm_that_hangs_is_killed_at_the_stop_deadline() {
         let dir = tempfile::Builder::new().prefix("px-").tempdir().unwrap();
         let podman = dir.path().join("podman");
         let pid_file = dir.path().join("rm.pid");
-        hlaup::write(
-        &podman,
-        format!(
-            "#!/bin/sh\ncase \"$1\" in\nrun) exit 0 ;;\nrm) echo $$ > {}; exec sleep 600 ;;\nesac\n",
-            pid_file.display()
-        ),
-    )
-    .unwrap();
+        script(
+            &podman,
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\nrun) exit 0 ;;\nrm) echo $$ > {}; exec sleep 600 ;;\nesac\n",
+                pid_file.display()
+            ),
+        )
+        .await;
         let sc = Sidecar::start(&podman, vec!["run".into()], &[])
             .await
             .expect("the stand-in starts");

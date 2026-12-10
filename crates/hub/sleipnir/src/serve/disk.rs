@@ -683,7 +683,7 @@ impl Ctx {
                     &mut sg::Means {
                         b,
                         df: &mut || sg::df(&root).map_err(statvfs_error),
-                        io_full10: &mut io_full10_now,
+                        io_full10: &mut || io_full10_now(b),
                         policy: &policy,
                         log: &mut log_outcome,
                     },

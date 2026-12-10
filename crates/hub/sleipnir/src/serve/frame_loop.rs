@@ -33,7 +33,7 @@ pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(
     input: R,
     output: W,
 ) -> i32 {
-    run_on(b, cfg, input, output, platform::native)
+    run_on(b, cfg, input, output, |c| platform::native(b, c))
 }
 
 /// [`run`] on the platform MAKE builds for the config (the machine's own: [`platform::native`]). The loop writes to
