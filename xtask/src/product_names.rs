@@ -22,7 +22,7 @@ const CORE: &[&str] = &[
 ];
 
 fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
-    if dir.is_file() {
+    if eitri::fs::is_file(b, dir) {
         out.push(dir.to_path_buf());
         return;
     }
@@ -31,7 +31,7 @@ fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
     };
     for e in read.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             rust_files(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);

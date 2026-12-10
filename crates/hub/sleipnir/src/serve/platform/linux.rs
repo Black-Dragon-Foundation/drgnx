@@ -207,7 +207,7 @@ impl Platform for LinuxPlatform {
     /// then `gpu` and `kvm` where this user can open them ([`Probe::devices`]), and `account:admin` for an
     /// administrator's login.
     fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
-        let env = crate::tool::tool_env_os(&[]);
+        let env = crate::tool::tool_env_os(b, &[]);
         // a `podman info` that took longer than its bound is not known to refuse the caps: it is late, not a refusal
         let (limits, late) =
             match podman::check_limits(b, Path::new("podman"), &env, run::SYSTEMCTL_LIMIT) {

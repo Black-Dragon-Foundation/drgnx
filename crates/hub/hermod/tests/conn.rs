@@ -788,7 +788,7 @@ fn the_agent_survives_its_callers_thread() {
             .expect("its /proc entry");
         let entry = Path::new("/proc").join(task);
         stund::real::timeout(Duration::from_secs(30), async {
-            while entry.exists() {
+            while eitri::fs::present(&entry) {
                 tokio::task::yield_now().await;
             }
         })

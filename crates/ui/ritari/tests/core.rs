@@ -125,8 +125,8 @@ ignore_events!(
 fn core_ready_line_then_both_sockets() {
     saman::entry(|b| {
         let r = Recorder::start(b, &six());
-        assert!(r.dir.join(&r.socket).exists());
-        assert!(r.dir.join("control").exists());
+        assert!(eitri::fs::present(b, r.dir.join(&r.socket)));
+        assert!(eitri::fs::present(b, r.dir.join("control")));
     })
     .unwrap();
 }
@@ -235,8 +235,8 @@ fn core_quit_exits_zero() {
         assert_eq!(reply["ok"], true);
         let status = r.child.wait().unwrap();
         assert_eq!(status.code(), Some(0));
-        assert!(!r.dir.join(&r.socket).exists());
-        assert!(!r.dir.join("control").exists());
+        assert!(!eitri::fs::present(b, r.dir.join(&r.socket)));
+        assert!(!eitri::fs::present(b, r.dir.join("control")));
     })
     .unwrap();
 }

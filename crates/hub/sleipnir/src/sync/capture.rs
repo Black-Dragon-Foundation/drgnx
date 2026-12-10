@@ -68,13 +68,13 @@ pub(crate) fn capture_with(
     let commit = line(&run(
         b2,
         "read HEAD",
-        git.cmd(["rev-parse", "--verify", "HEAD^{commit}"]),
+        git.cmd(b2, ["rev-parse", "--verify", "HEAD^{commit}"]),
         None,
     )?);
     let tree = line(&run(
         b2,
         "read HEAD's tree",
-        git.cmd(["rev-parse", "--verify", "HEAD^{tree}"]),
+        git.cmd(b2, ["rev-parse", "--verify", "HEAD^{tree}"]),
         None,
     )?);
 
@@ -82,14 +82,17 @@ pub(crate) fn capture_with(
     let diff = run(
         b2,
         "diff against HEAD",
-        git.cmd([
-            "diff",
-            "--no-renames",
-            "--no-ext-diff",
-            "--raw",
-            "-z",
-            "HEAD",
-        ]),
+        git.cmd(
+            b2,
+            [
+                "diff",
+                "--no-renames",
+                "--no-ext-diff",
+                "--raw",
+                "-z",
+                "HEAD",
+            ],
+        ),
         None,
     )?;
     let mut fields = diff.split(|&b| b == 0).filter(|f| !f.is_empty());
@@ -116,7 +119,7 @@ pub(crate) fn capture_with(
         c.push(file);
         ls.splice(0..0, [OsString::from("-c"), c]);
     }
-    let untracked = run(b2, "list untracked files", git.cmd(ls), None)?;
+    let untracked = run(b2, "list untracked files", git.cmd(b2, ls), None)?;
     for path in untracked.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         if path.ends_with(b"/") {
             return Err(refused(
@@ -266,7 +269,7 @@ fn excludes_file(
     let mut found = None;
     let mut look = |mut args: Vec<OsString>| -> Result<()> {
         args.extend(["--includes", "--path", "--get", "core.excludesFile"].map(OsString::from));
-        let ran = spawn(b, git.cmd(args), None)?;
+        let ran = spawn(b, git.cmd(b, args), None)?;
         match ran.code {
             Some(0) => found = Some(OsString::from_vec(line(&ran.stdout).into_bytes())),
             Some(1) => {} // not set there

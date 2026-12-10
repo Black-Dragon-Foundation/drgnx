@@ -310,7 +310,7 @@ pub fn stop_detached(b: &saman::Blocking, root: &Root) {
 /// its last step leaves its fixtures running, and once the root is gone no podman can see them, so they keep their
 /// host ports and the next rows' fixtures can't bind them.
 pub fn remove_containers(b: &saman::Blocking, root: &Root) {
-    if !root.path().join("xdg-data/containers").is_dir() {
+    if !eitri::fs::is_dir(b, &root.path().join("xdg-data/containers")) {
         return;
     }
     // best effort: a store with nothing to remove, or no podman, leaves nothing to report

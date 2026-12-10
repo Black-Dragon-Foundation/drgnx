@@ -159,7 +159,7 @@ fn load_entry(b: &saman::Blocking, entry: &Entry) -> Result<Loaded, Missing> {
         name: entry.name.clone(),
         why,
     };
-    if !entry.lib.is_file() {
+    if !eitri::fs::is_file(b, &entry.lib) {
         return Err(missing(MissingWhy::NoFile(entry.lib.clone())));
     }
     let got = file_sha256(b, &entry.lib).map_err(|e| missing(MissingWhy::Load(e.to_string())))?;

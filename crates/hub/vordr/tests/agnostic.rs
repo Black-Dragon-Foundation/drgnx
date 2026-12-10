@@ -88,7 +88,7 @@ fn rs_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if p.is_dir() {
+        if eitri::fs::is_dir(&p) {
             if name != "tests" {
                 rs_files(b, &p, out);
             }
@@ -171,6 +171,6 @@ fn no_project_literal_in_product_code() {
 #[test]
 fn every_named_plugin_exists() {
     for (p, why) in PLUGINS {
-        assert!(crates_hub().join(p).is_file(), "{p}: {why}");
+        assert!(eitri::fs::is_file(&crates_hub().join(p)), "{p}: {why}");
     }
 }

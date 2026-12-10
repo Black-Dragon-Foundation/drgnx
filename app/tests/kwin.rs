@@ -66,7 +66,9 @@ fn the_real_window_opens_on_kwin_and_idles() {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         let _kwin =
             TestChild::start(Path::new("dbus-run-session"), &args, &env).expect("start KWin");
-        wait_for("KWin's socket", || run.path().join(socket).exists());
+        wait_for("KWin's socket", || {
+            eitri::fs::present(&run.path().join(socket))
+        });
 
         let editor = TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &[], &env)
             .expect("spawn drgnx");

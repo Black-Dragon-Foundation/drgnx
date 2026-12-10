@@ -64,10 +64,13 @@ impl Store {
 }
 
 /// Whether the path PREFIX of a store names something that exists: a file, a folder, or (`…*`) a folder holding it.
-fn exists(root: &Path, prefix: &str) -> bool {
+fn exists(b: &saman::Blocking, root: &Path, prefix: &str) -> bool {
     match prefix.strip_suffix('*') {
-        Some(start) => root.join(start).parent().is_some_and(|dir| dir.is_dir()),
-        None => root.join(prefix).exists(),
+        Some(start) => root
+            .join(start)
+            .parent()
+            .is_some_and(|dir| eitri::fs::is_dir(b, dir)),
+        None => eitri::fs::present(b, root.join(prefix)),
     }
 }
 
@@ -192,6 +195,7 @@ fn table_finding(message: String) -> Finding {
 /// The store map's own checks: each store is well formed, its owner is a workspace crate, its paths exist, and no table
 /// or kind is named by two stores (one owner).
 pub fn check(
+    b: &saman::Blocking,
     root: &Path,
     stores: &[Store],
     raw: &RawGraph,
@@ -235,7 +239,7 @@ pub fn check(
             )));
         }
         for p in s.writers.iter().chain(&s.migrations) {
-            if !exists(root, p) {
+            if !exists(b, root, p) {
                 out.push(table_finding(format!(
                     "store `{}`: the path `{p}` does not exist",
                     s.name
@@ -280,7 +284,7 @@ pub fn check(
         }
     }
     for p in &raw.writers {
-        if !exists(root, p) {
+        if !exists(b, root, p) {
             out.push(table_finding(format!(
                 "[raw_graph]: the path `{p}` does not exist"
             )));

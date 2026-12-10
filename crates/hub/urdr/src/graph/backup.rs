@@ -496,8 +496,8 @@ mod tests {
                 writes.await.unwrap();
                 let c = check(b, &dest);
                 assert!(c.ok, "{c:?}");
-                assert!(dest.exists());
-                assert!(!tmp_of(&dest).exists());
+                assert!(eitri::fs::present(&dest));
+                assert!(!eitri::fs::present(&tmp_of(&dest)));
                 let mode = eitri::fs::metadata_async(dest.parent().unwrap())
                     .await
                     .unwrap()
@@ -556,8 +556,8 @@ mod tests {
                     r.error.as_deref().unwrap_or("").contains("interrupt"),
                     "{r:?}"
                 );
-                assert!(!dest.exists(), "no copy at the destination");
-                assert!(!tmp_of(&dest).exists(), "no partial file");
+                assert!(!eitri::fs::present(&dest), "no copy at the destination");
+                assert!(!eitri::fs::present(&tmp_of(&dest)), "no partial file");
                 drop(h);
                 w.shutdown();
             })
@@ -594,8 +594,8 @@ mod tests {
                 let c = check(b, &new);
                 assert!(!c.ok);
                 assert!(c.error.is_some());
-                assert!(!new.exists(), "the failed copy is deleted");
-                assert!(old.exists(), "the previous copy stays");
+                assert!(!eitri::fs::present(&new), "the failed copy is deleted");
+                assert!(eitri::fs::present(&old), "the previous copy stays");
                 assert!(check(b, &old).ok);
                 drop(h);
                 w.shutdown();
@@ -620,7 +620,7 @@ mod tests {
                 assert!(!r.ok);
                 assert_eq!(r.error.as_deref(), Some("bad copy"));
                 assert_eq!(eitri::fs::read_async(&dest).await.unwrap(), before);
-                assert!(!tmp_of(&dest).exists());
+                assert!(!eitri::fs::present(&tmp_of(&dest)));
                 drop(h);
                 w.shutdown();
             })

@@ -23,7 +23,7 @@ fn out(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 }
 
 fn tmp() -> tempfile::TempDir {
-    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+    tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap()).unwrap()
 }
 
 fn write(b: &saman::Blocking, root: &Path, files: &[(&str, &str)]) {
@@ -391,7 +391,7 @@ fn gix_door_runs_no_filters_or_hooks() {
         g.head(b, r).unwrap();
 
         assert!(
-            !marker.exists(),
+            !eitri::fs::present(&marker),
             "ran: {}",
             eitri::read_string(b, &marker, 4 << 20).unwrap_or_default()
         );
@@ -409,7 +409,7 @@ fn gix_door_runs_no_filters_or_hooks() {
         // the marker works: git itself runs the filter on the same file (and fails: the marker is no filter protocol)
         drop(crate::gitfx::out(b, r, &["hash-object", "f.txt"]));
         assert!(
-            marker.exists(),
+            eitri::fs::present(&marker),
             "the clean filter writes the marker when git runs it"
         );
     })

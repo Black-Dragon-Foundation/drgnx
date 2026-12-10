@@ -223,13 +223,13 @@ impl ChromeDocs {
         let (Some(user), Some(dir)) = (self.user.as_mut(), self.dir.clone()) else {
             return;
         };
-        self.watching_dir = dir.is_dir();
+        self.watching_dir = eitri::fs::is_dir(&dir);
         let target = if self.watching_dir {
             Some(dir)
         } else {
             dir.ancestors()
                 .skip(1)
-                .find(|a| a.is_dir())
+                .find(|a| eitri::fs::is_dir(&a))
                 .map(Path::to_path_buf)
         };
         let Some(target) = target else {
@@ -337,7 +337,7 @@ impl ChromeDocs {
         if self.user.is_none() {
             return false;
         }
-        if path.is_file()
+        if eitri::fs::is_file(&path)
             && let Some(why) = Self::probe(b, e, part, &path)
         {
             // the part never reached the running state: the last good part keeps running
@@ -353,7 +353,7 @@ impl ChromeDocs {
         let Some(user) = self.user.as_mut() else {
             return false;
         };
-        if path.is_file() {
+        if eitri::fs::is_file(&path) {
             match user.load(b, e, &mut self.docs, &path) {
                 Ok(()) => {
                     self.overridden.insert(part.to_owned());
@@ -420,7 +420,7 @@ impl ChromeDocs {
                 "The editor runs with its default chrome: nothing is overridden.",
             )
         })?;
-        if !path.is_file() {
+        if !eitri::fs::is_file(&path) {
             return Err(villa::Error::not_found(format!(
                 "The part `{part}` has no override to reset."
             )));

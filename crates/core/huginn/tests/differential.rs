@@ -52,7 +52,7 @@ fn committed_corpus_matches() {
         }
         // a dump without its source is a leftover
         for json in corpus_files(b2, "accept", "json") {
-            if !json.with_extension("el").exists() {
+            if !eitri::fs::present(b2, json.with_extension("el")) {
                 failures.push(format!("{}: no .el beside it", json.display()));
             }
         }

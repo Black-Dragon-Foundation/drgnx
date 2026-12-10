@@ -177,14 +177,14 @@ fn block_backups(b: &saman::Blocking, dir: &Path) {
     let root = dir.join("backup");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let pre = root.join("pre-test");
-    if !pre.exists() {
+    if !eitri::fs::present(&pre) {
         eitri::replace_file(b, &pre, b"in the way").unwrap();
     }
 }
 
 fn unblock_backups(b: &saman::Blocking, dir: &Path) {
     let pre = dir.join("backup").join("pre-test");
-    if pre.is_file() {
+    if eitri::fs::is_file(&pre) {
         eitri::fs::remove_file(b, &pre).unwrap();
     }
 }
@@ -195,7 +195,7 @@ fn no_temp_files(b: &saman::Blocking, dir: &Path) {
     };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if eitri::fs::is_dir(&p) {
             no_temp_files(b, &p);
         } else {
             assert!(!p.to_string_lossy().ends_with(".tmp"), "{}", p.display());
@@ -212,7 +212,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
     for ev in events {
         let k = match ev {
             Event::Write => {
-                if path.exists() {
+                if eitri::fs::present(&path) {
                     let c = rusqlite::Connection::open(&path).unwrap();
                     let has: i64 = c
                         .query_row(
@@ -228,7 +228,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
                 continue;
             }
             Event::CrashAfterBackup => {
-                if path.exists() {
+                if eitri::fs::present(&path) {
                     let s = binary(class, last);
                     let c = urdr::open_readonly(&path).unwrap();
                     backup(b2, &c, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
@@ -240,7 +240,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
                     let mut p = path.clone().into_os_string();
                     p.push(ext);
                     let p = std::path::PathBuf::from(p);
-                    if p.exists() {
+                    if eitri::fs::present(&p) {
                         eitri::fs::remove_file(b2, &p).unwrap();
                     }
                 }
@@ -261,7 +261,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
             block_backups(b2, dir.path());
         }
         let before = read(b2, &path);
-        let found = if path.exists() {
+        let found = if eitri::fs::present(&path) {
             urdr::open_readonly(&path)
                 .ok()
                 .and_then(|c| urdr::meta(&c, "schema").ok().flatten())
@@ -283,7 +283,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
                 assert!(conn.is_some());
                 if class != Class::Derived {
                     let b = b.as_ref().expect("a backup is made before a change");
-                    assert!(b.path.exists());
+                    assert!(eitri::fs::present(&b.path));
                 } else {
                     assert!(b.is_none());
                 }

@@ -378,7 +378,7 @@ pub fn update(
         run(
             b2,
             "make the slot's git dir",
-            git.cmd(["init", "-q", "--template="]),
+            git.cmd(b2, ["init", "-q", "--template="]),
             None,
         )?;
     }
@@ -404,7 +404,7 @@ pub fn update(
     let next = p.git_dir.join("sleipnir-next.index");
     remove_if_there(b2, &next)?;
     let with_next = |args: &[&str]| {
-        let mut c = git.cmd(args);
+        let mut c = git.cmd(b2, args);
         super::git::set_env(&mut c, "GIT_INDEX_FILE", &next);
         c
     };
@@ -441,7 +441,7 @@ pub fn update(
         let out = run(
             b2,
             "store the overlay",
-            git.cmd(["hash-object", "-w", "--no-filters", "--stdin-paths"]),
+            git.cmd(b2, ["hash-object", "-w", "--no-filters", "--stdin-paths"]),
             Some(&list),
         )?;
         oids = out
@@ -488,20 +488,20 @@ pub fn update(
     remove_if_there(b2, &next)?;
 
     // stat changes alone (a touch, a relabel) are not changes: refresh them, so only content is rewritten
-    let refresh = spawn(b2, git.cmd(["update-index", "-q", "--refresh"]), None)?;
+    let refresh = spawn(b2, git.cmd(b2, ["update-index", "-q", "--refresh"]), None)?;
     if !matches!(refresh.code, Some(0 | 1)) {
         return Err(refresh.failed("refresh the slot's index"));
     }
     run(
         b2,
         "update the checkout",
-        git.cmd(["read-tree", "--reset", "-u", &tree]),
+        git.cmd(b2, ["read-tree", "--reset", "-u", &tree]),
         None,
     )?;
     run(
         b2,
         "detach HEAD at the commit",
-        git.cmd(["update-ref", "--no-deref", "HEAD", commit]),
+        git.cmd(b2, ["update-ref", "--no-deref", "HEAD", commit]),
         None,
     )?;
     Ok(())
@@ -535,7 +535,7 @@ pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, St
     let out = run(
         b2,
         "list the slot's files",
-        git.cmd(["ls-files", "-s", "-z"]),
+        git.cmd(b2, ["ls-files", "-s", "-z"]),
         None,
     )?;
     // `<mode> <blob id> <stage>\t<path>` NUL

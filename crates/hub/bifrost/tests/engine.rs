@@ -47,7 +47,7 @@ const EDITOR: &str = "editor-token-0123456789abcdef0123456789abcdef0123456789abc
 fn mock_bin() -> PathBuf {
     let bin = skuld::workspace_bin("ratatoskr-mock", None, Some("RATATOSKR_MOCK"));
     assert!(
-        bin.exists(),
+        eitri::fs::present(&bin),
         "{} is missing: build it first (cargo build -p domr --bin ratatoskr-mock) or name it in RATATOSKR_MOCK",
         bin.display()
     );

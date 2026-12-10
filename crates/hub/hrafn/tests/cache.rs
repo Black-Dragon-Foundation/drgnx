@@ -419,7 +419,7 @@ fn closed_repo_still_protects_until_gone() {
         // the checkout goes: past the idle time its keys are no one's
         let gone = root.path().to_path_buf();
         drop(root);
-        assert!(!gone.exists());
+        assert!(!eitri::fs::present(&gone));
         assert_eq!(c.release_gone(much_later, IDLE).await.unwrap(), 1);
         assert_eq!(
             c.release_gone(much_later, IDLE).await.unwrap(),

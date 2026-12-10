@@ -49,7 +49,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
     eitri::replace_file(tk, &path, module("label 0").as_bytes()).expect("write the module");
     lua.load(tk, &mut e, &mut docs, &path)
         .expect("load the module");
-    let mut watch = lua.watch().expect("the watch");
+    let mut watch = lua.watch(tk).expect("the watch");
     let i = docs
         .open(&mut e, "form", Args::new(), common::at(800.0, 400.0))
         .expect("open the form");

@@ -223,7 +223,7 @@ mod window {
         while let Some(d) = todo.pop() {
             for e in eitri::fs::read_dir(b, &d).unwrap().flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if eitri::fs::is_dir(&p) {
                     todo.push(p);
                 } else {
                     out.push(p.strip_prefix(dir).unwrap().to_path_buf());

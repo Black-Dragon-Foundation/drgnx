@@ -357,12 +357,12 @@ impl Lua {
     }
 
     /// Watch the loaded modules' files (notify, no polling).
-    pub fn watch(&mut self) -> villa::Result<Watch> {
-        self.watch_dirs(&[])
+    pub fn watch(&mut self, b: &saman::Blocking) -> villa::Result<Watch> {
+        self.watch_dirs(b, &[])
     }
 
     /// Watch the loaded modules' files and the folders DIRS (a file made there later is reported too).
-    pub fn watch_dirs(&mut self, dirs: &[PathBuf]) -> villa::Result<Watch> {
+    pub fn watch_dirs(&mut self, b: &saman::Blocking, dirs: &[PathBuf]) -> villa::Result<Watch> {
         let (wake, kick) = UnixStream::pair().map_err(|e| {
             villa::Error::io("The modules' watch could not be made.").with_source(e)
         })?;
@@ -385,7 +385,7 @@ impl Lua {
         })
         .map_err(|e| villa::Error::io("The modules' watch could not be made.").with_source(e))?;
         // a module a program ships inside itself has no file to watch
-        for p in self.modules.keys().filter(|p| p.is_file()) {
+        for p in self.modules.keys().filter(|p| eitri::fs::is_file(b, p)) {
             w.watch(p, notify::RecursiveMode::NonRecursive)
                 .map_err(|e| {
                     villa::Error::io(format!("{} could not be watched.", p.display()))

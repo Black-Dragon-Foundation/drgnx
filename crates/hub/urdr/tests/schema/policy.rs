@@ -11,7 +11,7 @@ fn bad(class: Class) -> urdr::schema::Schema {
 }
 
 fn assert_backup_at(b: &Backup, number: u32, rows_in: i64) {
-    assert!(b.path.exists(), "{}", b.path.display());
+    assert!(eitri::fs::present(&b.path), "{}", b.path.display());
     assert!(
         b.path.to_string_lossy().contains("pre-test"),
         "{:?}",
@@ -35,12 +35,12 @@ fn assert_backup_at(b: &Backup, number: u32, rows_in: i64) {
 }
 
 fn no_temp_files(b: &saman::Blocking, root: &Path) {
-    if !root.exists() {
+    if !eitri::fs::present(&root) {
         return;
     }
     for e in eitri::fs::read_dir(b, root).unwrap().flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if eitri::fs::is_dir(&p) {
             no_temp_files(b, &p);
         } else {
             assert!(
@@ -139,7 +139,7 @@ fn at_hub_start_a_source_store_that_would_lose_data_is_refused() {
             "the live file is unchanged"
         );
         assert!(
-            dir.path().join("backup").join("pre-test").exists(),
+            eitri::fs::present(&dir.path().join("backup").join("pre-test")),
             "the backup is kept"
         );
 
@@ -298,7 +298,7 @@ fn a_newer_live_store_is_backed_up_and_rebuilt() {
         else {
             panic!("{opened:?}");
         };
-        assert!(b.path.exists());
+        assert!(eitri::fs::present(&b.path));
         assert_eq!(b.from, 9);
         assert_eq!(meta(&path, "schema").as_deref(), Some("3"));
     })
@@ -329,7 +329,10 @@ fn a_derived_store_rebuilds_without_backup() {
             ),
             "{opened:?}"
         );
-        assert!(!dir.path().join("backup").exists(), "no backup folder");
+        assert!(
+            !eitri::fs::present(&dir.path().join("backup")),
+            "no backup folder"
+        );
     })
     .unwrap();
 }
@@ -391,7 +394,7 @@ fn restore_deletes_wal_and_shm_before_the_rename() {
         eitri::replace_file(b, &wal, b"old wal").unwrap();
         eitri::replace_file(b, &shm, b"old shm").unwrap();
         restore(b, &snap, &live).unwrap();
-        assert!(!wal.exists() && !shm.exists());
+        assert!(!eitri::fs::present(&wal) && !eitri::fs::present(&shm));
         assert_eq!(rows(&live), 1, "the snapshot's rows");
         assert_eq!(meta(&live, "schema").as_deref(), Some("1"));
         no_temp_files(b, dir.path());
@@ -444,11 +447,11 @@ fn remove_derived_deletes_a_derived_store_with_its_side_files_and_refuses_the_re
         for class in [Class::Source, Class::Live] {
             let refused = urdr::schema::remove_derived(b, &t(class), &path);
             assert!(refused.is_err(), "{class:?} is never deleted");
-            assert!(path.exists(), "{class:?}: the file is kept");
+            assert!(eitri::fs::present(&path), "{class:?}: the file is kept");
         }
         urdr::schema::remove_derived(b, &t(Class::Derived), &path).unwrap();
         for p in [path.clone(), side("-wal"), side("-shm"), side("-journal")] {
-            assert!(!p.exists(), "{} is gone", p.display());
+            assert!(!eitri::fs::present(&p), "{} is gone", p.display());
         }
         // no file: nothing to do
         urdr::schema::remove_derived(b, &t(Class::Derived), &path).unwrap();
@@ -465,8 +468,8 @@ fn sweep_deletes_the_temporary_files_of_an_earlier_run() {
         eitri::replace_file(b, &pre.join("t.db.tmp"), b"half").unwrap();
         eitri::replace_file(b, &pre.join("t.db"), b"whole").unwrap();
         assert_eq!(sweep(b, &dir.path().join("backup")).unwrap(), 1);
-        assert!(!pre.join("t.db.tmp").exists());
-        assert!(pre.join("t.db").exists());
+        assert!(!eitri::fs::present(&pre.join("t.db.tmp")));
+        assert!(eitri::fs::present(&pre.join("t.db")));
     })
     .unwrap();
 }

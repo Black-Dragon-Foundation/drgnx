@@ -560,7 +560,8 @@ mod listed {
         saman::entry(|b2| {
             saman::block_on_current(async {
                 let dir =
-                    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+                    tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap())
+                        .unwrap();
                 git(b2, dir.path(), &["init", "-q"]);
                 eitri::fs::create_dir_async(dir.path().join("src"))
                     .await

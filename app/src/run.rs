@@ -176,7 +176,7 @@ fn hub_opts(no_ensure: bool) -> erindi::Opts {
     let ensure = std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name("ratatoskr"))
-        .filter(|p| !no_ensure && p.is_file());
+        .filter(|p| !no_ensure && eitri::fs::is_file(&p));
     erindi::Opts {
         ensure,
         ..erindi::Opts::default()

@@ -22,16 +22,16 @@ const PASSED: [&str; 8] = [
 ];
 
 /// The environment of a tool: [`PASSED`] and the locale from this process's, then ENV.
-pub fn tool_env(env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+pub fn tool_env(b: &saman::Blocking, env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     let set: Vec<(&str, &OsStr)> = env.iter().map(|(k, v)| (*k, OsStr::new(*v))).collect();
-    tool_env_os(&set)
+    tool_env_os(b, &set)
 }
 
 /// [`tool_env`] with values that are not text (paths). A runner started over a link with no PAM session (Tailscale's
 /// SSH) has no runtime folder or bus: the user's systemd ones are given where they exist ([`stig::Env::user_session`]),
 /// so `systemctl --user` and rootless podman reach the user's manager; ENV still wins.
-pub fn tool_env_os(env: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
-    let session = stig::Env::process().user_session(|p| eitri::fs::present(p));
+pub fn tool_env_os(b: &saman::Blocking, env: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
+    let session = stig::Env::process().user_session(|p| eitri::fs::present(b, p));
     let mut all: Vec<(&str, &OsStr)> = session
         .iter()
         .map(|(k, v)| (*k, OsStr::new(v.as_str())))
@@ -41,11 +41,16 @@ pub fn tool_env_os(env: &[(&str, &OsStr)]) -> Vec<(OsString, OsString)> {
 }
 
 /// A [`draugr::Spec`] for PROGRAM ARGS with ENV added to [`tool_env`] and stdin closed.
-pub fn spec<S: AsRef<OsStr>>(program: &Path, args: &[S], env: &[(&str, &str)]) -> draugr::Spec {
+pub fn spec<S: AsRef<OsStr>>(
+    b: &saman::Blocking,
+    program: &Path,
+    args: &[S],
+    env: &[(&str, &str)],
+) -> draugr::Spec {
     draugr::Spec {
         program: program.to_path_buf(),
         args: args.iter().map(|a| a.as_ref().to_os_string()).collect(),
-        env: tool_env(env),
+        env: tool_env(b, env),
         cwd: None,
         stdin_null: true,
         pass_fds: vec![],
@@ -74,7 +79,7 @@ pub fn limited<S: AsRef<OsStr>>(
             format!("{name}: `{w}` is never run by the runner"),
         ));
     }
-    match draugr::run(b, spec(program, args, env), limit) {
+    match draugr::run(b, spec(b, program, args, env), limit) {
         Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "{name} took longer than {}s",

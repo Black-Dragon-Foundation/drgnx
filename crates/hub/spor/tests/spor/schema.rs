@@ -26,7 +26,7 @@ fn the_store_file_opens_only_through_its_schema() {
             before,
             "never written"
         );
-        assert!(file.exists(), "never deleted");
+        assert!(eitri::fs::present(b, &file), "never deleted");
     })
     .unwrap();
 }

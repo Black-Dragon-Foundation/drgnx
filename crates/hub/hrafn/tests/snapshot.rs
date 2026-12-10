@@ -173,7 +173,7 @@ fn only_the_snapshot_owner_writes_the_corpus() {
         while let Some(dir) = stack.pop() {
             for e in eitri::fs::read_dir(b, &dir).unwrap() {
                 let p = e.unwrap().path();
-                if p.is_dir() {
+                if eitri::fs::is_dir(&p) {
                     stack.push(p);
                     continue;
                 }

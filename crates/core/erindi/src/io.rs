@@ -50,6 +50,7 @@ pub(crate) struct Io {
 
 impl Io {
     pub(crate) fn new(
+        b: &saman::Blocking,
         socket: PathBuf,
         opts: Opts,
         rx: mpsc::UnboundedReceiver<Cmd>,
@@ -57,7 +58,7 @@ impl Io {
         machine: Machine,
     ) -> Io {
         Io {
-            appears: Appears::new(&socket),
+            appears: Appears::new(b, &socket),
             socket,
             opts,
             rx,
@@ -286,7 +287,7 @@ impl Io {
                 },
                 () = stund::sleep(wake.saturating_duration_since(now)) => self.expire(),
                 () = self.appears.changed() => {
-                    if self.socket_came() {
+                    if self.socket_came().await {
                         self.machine.retry();
                         self.publish();
                         return;
@@ -304,7 +305,7 @@ impl Io {
                 None => self.stop(CloseReason::AppExit),
             },
             () = self.appears.changed() => {
-                if self.socket_came() {
+                if self.socket_came().await {
                     self.machine.restart();
                     self.publish();
                 }
@@ -314,9 +315,9 @@ impl Io {
 
     /// The folder changed: the watch moves to the nearest folder that exists, then the socket is looked for (an event
     /// of the folder's making may have come before the watch reached into it).
-    fn socket_came(&mut self) -> bool {
-        self.appears.rearm();
-        self.appears.here()
+    async fn socket_came(&mut self) -> bool {
+        self.appears.rearm_async().await;
+        self.appears.here_async().await
     }
 
     /// The subscription on the next send: every cursor as it stands, before any call that was queued.

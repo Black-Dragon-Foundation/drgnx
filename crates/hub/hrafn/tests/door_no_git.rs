@@ -17,7 +17,8 @@ fn touched_tree_seeds_without_git_cli() {
         );
         assert_eq!(DoorKind::parse("gix"), Some(DoorKind::Gix));
 
-        let t = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let t =
+            tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap()).unwrap();
         let r = t.path();
         git(b2, r, &["init", "-q", "-b", "main"]);
         eitri::replace_file(b2, &r.join("a.rs"), b"fn a() {}\n").unwrap();

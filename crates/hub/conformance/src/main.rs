@@ -157,11 +157,11 @@ fn no_browser(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
 
 /// Why `ratatoskr-mock cdp-drive` cannot run Playwright MCP here: no `node` on the PATH, or no Playwright MCP in
 /// `/opt/pw-mcp` (the browser test image's).  `None`: it can.
-fn no_playwright() -> Option<String> {
+fn no_playwright(b: &saman::Blocking) -> Option<String> {
     let node = std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("node").is_file()));
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, &d.join("node"))));
     let cli = std::path::Path::new("/opt/pw-mcp/node_modules/@playwright/mcp/cli.js");
-    match (node, cli.is_file()) {
+    match (node, eitri::fs::is_file(b, &cli)) {
         (false, _) => Some("needs node on the PATH (the browser test image)".into()),
         (_, false) => Some(format!(
             "needs Playwright MCP at {} (the browser test image)",
@@ -295,7 +295,7 @@ fn run(b: &saman::Blocking) -> ExitCode {
         macos: cfg!(target_os = "macos"),
         test_hooks: hooks_needed && test_hooks(b, &args.hub_bin),
         perf: args.perf.is_some(),
-        podman: scenario::podman_available(),
+        podman: scenario::podman_available(b),
         no_rootless: selected_need("rootless")
             .then(|| scenario::no_rootless(b))
             .flatten(),
@@ -308,7 +308,7 @@ fn run(b: &saman::Blocking) -> ExitCode {
             .then(|| no_browser(b, &args.hub_bin))
             .flatten(),
         no_playwright: selected_need("playwright-mcp")
-            .then(no_playwright)
+            .then(|| no_playwright(b))
             .flatten(),
         browsers_required: on("DRGNX_TEST_REAL_BROWSER"),
         internet: on("DRGNX_TEST_INTERNET"),

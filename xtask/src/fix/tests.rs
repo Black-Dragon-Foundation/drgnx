@@ -175,7 +175,7 @@ fn copy_case(b2: &saman::Blocking, case: &str) -> tempfile::TempDir {
         eitri::fs::create_dir_all(b, to).unwrap();
         for e in eitri::fs::read_dir(b, from).unwrap().flatten() {
             let (src, dst) = (e.path(), to.join(e.file_name()));
-            if src.is_dir() {
+            if eitri::fs::is_dir(b, &src) {
                 copy(b, &src, &dst);
             } else {
                 eitri::fs::copy(b, &src, &dst).unwrap();
@@ -731,7 +731,7 @@ fn an_edit_that_rustfmt_refuses_is_reverted_and_reported() {
 fn one_check_sees_every_crate_that_fails() {
     saman::entry(|b2| {
         let dir = copy_case(b2, "keep_going");
-        let calls = [super::scope(dir.path(), &[])];
+        let calls = [super::scope(b2, dir.path(), &[])];
         let (diags, _) = saman::entry(|b| super::check(b, dir.path(), &calls, &[]))
             .unwrap()
             .unwrap();
@@ -790,7 +790,7 @@ fn unchecked(b2: &saman::Blocking, case: &str) -> Vec<(String, String)> {
     let dir = copy_case(b2, case);
     saman::entry(|b| -> villa::Result<Vec<(String, String)>> {
         let pkgs = super::workspace_packages(b, dir.path())?;
-        let (_, units) = super::check(b, dir.path(), &[super::scope(dir.path(), &[])], &[])?;
+        let (_, units) = super::check(b, dir.path(), &[super::scope(b, dir.path(), &[])], &[])?;
         Ok(super::not_checked(&pkgs, &[], &units))
     })
     .and_then(|r| r)

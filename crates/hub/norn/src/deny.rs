@@ -183,7 +183,7 @@ impl DenyList {
             warnings: Vec::new(),
         };
         if list.load_user_entries(b, home, config_dir) {
-            if config_dir.join(ALLOW_FILE).exists() {
+            if eitri::fs::present(b, config_dir.join(ALLOW_FILE)) {
                 list.warnings.push(format!(
                     "{ALLOW_FILE}: not applied while {DENY_FILE} has problems; no file is opened"
                 ));
@@ -253,7 +253,7 @@ impl DenyList {
             denied.push(self.org.clone());
         }
         for s in &self.sessions {
-            if inside(s) && s.exists() {
+            if inside(s) && eitri::fs::present(b, s) {
                 denied.push(s.clone());
             }
         }

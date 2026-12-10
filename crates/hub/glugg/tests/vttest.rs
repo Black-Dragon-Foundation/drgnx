@@ -37,7 +37,7 @@ fn vttest_bin() -> String {
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
     path.split(':')
         .map(|d| format!("{d}/vttest"))
-        .find(|p| std::path::Path::new(p).is_file())
+        .find(|p| eitri::fs::is_file(&std::path::Path::new(p)))
         .expect(
             "vttest is not installed: the test images carry it (test/container/base/Containerfile)",
         )

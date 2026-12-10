@@ -33,7 +33,11 @@ fn the_hand_set_is_fifty_questions_whose_answers_are_files_of_the_tree() {
         assert_eq!(r.stratum, hand::STRATUM, "{}", r.id);
         assert_eq!(r.targets.len(), 1, "{}", r.id);
         let path = &r.targets[0].0;
-        assert!(tree().join(path).is_file(), "{}: no file {path}", r.id);
+        assert!(
+            eitri::fs::is_file(&tree().join(path)),
+            "{}: no file {path}",
+            r.id
+        );
         assert!(!r.query.trim().is_empty(), "{}", r.id);
     }
     assert_eq!(

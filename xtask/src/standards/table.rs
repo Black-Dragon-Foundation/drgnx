@@ -324,13 +324,13 @@ pub fn check(
             ));
         }
         let doc = format!("docs/develop/standards/{}.md", s.id);
-        if !root.join(&doc).is_file() {
+        if !eitri::fs::is_file(b, root.join(&doc)) {
             out.push(table_finding(
                 "standards.toml",
                 format!("`{}`: its doc page {doc} is missing", s.id),
             ));
         }
-        if !root.join(&s.conformance).is_file() {
+        if !eitri::fs::is_file(b, root.join(&s.conformance)) {
             out.push(table_finding(
                 "standards.toml",
                 format!(
@@ -382,7 +382,13 @@ pub fn check(
             ));
         }
     }
-    out.extend(stores::check(root, &table.store, &table.raw_graph, &names));
+    out.extend(stores::check(
+        b,
+        root,
+        &table.store,
+        &table.raw_graph,
+        &names,
+    ));
     out.extend(schema::check(b, root, &table.store));
     out
 }
@@ -429,7 +435,7 @@ fn manifests_under(b: &saman::Blocking, dir: &Path, out: &mut Vec<Member>) {
     };
     let mut subs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     subs.sort();
-    for p in subs.iter().filter(|p| p.is_dir()) {
+    for p in subs.iter().filter(|p| eitri::fs::is_dir(b, p)) {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
         if name.is_some_and(|n| n != "target" && !n.starts_with('.')) {
             manifests_under(b, p, out);

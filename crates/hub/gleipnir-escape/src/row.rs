@@ -517,8 +517,7 @@ const ROW_FILE_CAP: u64 = 1 << 24;
 /// The rows of one `.jsonl` file (blank lines skipped).
 pub fn parse_file(b: &saman::Blocking, path: &Path, platform: Platform) -> villa::Result<Vec<Row>> {
     // a true name: eitri refuses a link in any component, and the rows' directory may sit behind one
-    let text = path
-        .canonicalize()
+    let text = eitri::fs::canonicalize(b, path)
         .map_err(villa::Error::from)
         .and_then(|real| Ok(eitri::read_string(b, &real, ROW_FILE_CAP)?))
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", path.display())))?;
@@ -556,7 +555,7 @@ pub fn load_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Row>> {
         ("macos", Platform::Macos),
     ] {
         let d = dir.join(sub);
-        if d.is_dir() {
+        if eitri::fs::is_dir(b, &d) {
             dirs.push((d, p));
         }
     }
@@ -593,7 +592,9 @@ mod tests {
 
     fn parse(b: &saman::Blocking, line: &str) -> villa::Result<Vec<Row>> {
         let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().canonicalize().unwrap().join("t.jsonl");
+        let f = eitri::fs::canonicalize(b, dir.path())
+            .unwrap()
+            .join("t.jsonl");
         eitri::replace_file(b, &f, line.as_bytes()).unwrap();
         parse_file(b, &f, Platform::Any)
     }

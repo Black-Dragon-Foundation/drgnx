@@ -115,7 +115,7 @@ fn a_store_whose_schema_cannot_be_read_is_kept() {
             .unwrap();
         // no connection is open: the empty WAL goes, and a folder in its place cannot be read
         let wal = dir.path().join("p.db-wal");
-        if wal.exists() {
+        if eitri::fs::present(&wal) {
             assert_eq!(
                 eitri::fs::metadata_async(&wal).await.unwrap().len(),
                 0,

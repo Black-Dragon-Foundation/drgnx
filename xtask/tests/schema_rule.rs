@@ -18,7 +18,7 @@ fn copy(b: &saman::Blocking, from: &Path, to: &Path) {
     eitri::fs::create_dir_all(b, to).unwrap();
     for e in eitri::fs::read_dir(b, from).unwrap().flatten() {
         let (src, dst) = (e.path(), to.join(e.file_name()));
-        if src.is_dir() {
+        if eitri::fs::is_dir(b, &src) {
             copy(b, &src, &dst);
         } else {
             eitri::fs::copy(b, &src, &dst).unwrap();

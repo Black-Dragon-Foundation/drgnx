@@ -22,7 +22,7 @@ pub(crate) struct Appears {
 
 impl Appears {
     /// The watch for SOCKET, set at once. Where the OS gives no watch, the link has its backoff only (said once).
-    pub(crate) fn new(socket: &Path) -> Appears {
+    pub(crate) fn new(b: &saman::Blocking, socket: &Path) -> Appears {
         let wake = Arc::new(Notify::new());
         let (sock, cap) = (socket.to_path_buf(), socket.with_extension("cap"));
         let told = wake.clone();
@@ -57,7 +57,7 @@ impl Appears {
             os,
             dir: None,
         };
-        a.rearm();
+        a.rearm(b);
         a
     }
 
@@ -67,16 +67,33 @@ impl Appears {
     }
 
     /// The watch on the nearest folder that exists now (the hub's own folder may not be made yet).
-    pub(crate) fn rearm(&mut self) {
-        let Some(os) = self.os.as_mut() else {
-            return;
-        };
+    pub(crate) fn rearm(&mut self, b: &saman::Blocking) {
         let want = self
             .socket
             .ancestors()
             .skip(1)
-            .find(|d| d.is_dir())
+            .find(|d| eitri::fs::is_dir(b, d))
             .map(Path::to_path_buf);
+        self.watch(want);
+    }
+
+    /// [`Appears::rearm`] for the link's task.
+    pub(crate) async fn rearm_async(&mut self) {
+        let mut want = None;
+        for d in self.socket.ancestors().skip(1) {
+            if eitri::fs::is_dir_async(d).await {
+                want = Some(d.to_path_buf());
+                break;
+            }
+        }
+        self.watch(want);
+    }
+
+    /// The watch moved to WANT, the nearest folder that exists (it moves only when that changed).
+    fn watch(&mut self, want: Option<PathBuf>) {
+        let Some(os) = self.os.as_mut() else {
+            return;
+        };
         if want == self.dir {
             return;
         }
@@ -96,7 +113,12 @@ impl Appears {
     }
 
     /// Whether the socket is there now.
-    pub(crate) fn here(&self) -> bool {
-        self.socket.exists()
+    pub(crate) fn here(&self, b: &saman::Blocking) -> bool {
+        eitri::fs::present(b, &self.socket)
+    }
+
+    /// [`Appears::here`] for the link's task.
+    pub(crate) async fn here_async(&self) -> bool {
+        eitri::fs::present_async(&self.socket).await
     }
 }

@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(before.len(), 1_003 + 310 + 3);
         let (store, _h) = open(b, dir.path()).unwrap();
         store.shutdown();
-        assert!(dir.path().join("backup").is_dir(), "a backup came first");
+        assert!(eitri::fs::is_dir(&dir.path().join("backup")), "a backup came first");
         // the rows are in jobs.db since step 12 (steps 9 to 11 ran first, on the file's own tables)
         let c = rusqlite_like(&dir.path().join("jobs.db"));
         let after = rows_of(&c);
@@ -776,7 +776,7 @@ mod tests {
         }
         let (store, _h) = open(b, dir.path()).unwrap();
         store.shutdown();
-        assert!(dir.path().join("backup").is_dir(), "a backup came first");
+        assert!(eitri::fs::is_dir(&dir.path().join("backup")), "a backup came first");
         assert_eq!(
             urdr::meta(&rusqlite_like(&file), "schema")
                 .unwrap()

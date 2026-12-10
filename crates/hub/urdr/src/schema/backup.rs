@@ -40,12 +40,12 @@ fn tmp_of(dest: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn private_dir(dir: &Path) -> Result<()> {
+fn private_dir(b: &saman::Blocking, dir: &Path) -> Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
-    if !dir.is_dir() {
+    if !eitri::fs::is_dir(b, dir) {
         return Err(Error::Io(std::io::Error::other(format!(
             "{} is not a folder",
             dir.display()
@@ -91,7 +91,7 @@ pub fn backup_at(
     let dir = dest
         .parent()
         .ok_or_else(|| Error::Io(std::io::Error::other("a backup path has a folder")))?;
-    private_dir(dir)?;
+    private_dir(b, dir)?;
     let tmp = tmp_of(&dest);
     remove_if_there(b, &tmp)?;
     let made = (|| -> Result<()> {
@@ -128,9 +128,9 @@ pub(super) fn move_aside(
 ) -> Result<Backup> {
     let dest = dest_of(path, install);
     if let Some(dir) = dest.parent() {
-        private_dir(dir)?;
+        private_dir(b, dir)?;
     }
-    let dest = if dest.exists() {
+    let dest = if eitri::fs::present(b, &dest) {
         // an earlier snapshot of this install is kept; the unreadable file gets a name beside it
         let mut name = dest.as_os_str().to_owned();
         name.push(".unreadable");

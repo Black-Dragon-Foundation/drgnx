@@ -72,8 +72,7 @@ fn main() {
             die("--rows DIR is required");
         }
         let canon = |p: PathBuf| {
-            p.canonicalize()
-                .unwrap_or_else(|e| die(&format!("{}: {e}", p.display())))
+            eitri::fs::canonicalize(b, &p).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())))
         };
         let opts = Opts {
             ratatoskr: canon(ratatoskr),

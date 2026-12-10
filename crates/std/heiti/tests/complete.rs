@@ -133,10 +133,13 @@ fn scripts_match_golden() {
 
 #[test]
 fn no_update_marker_is_left() {
-    assert!(
-        !common::golden_dir().join("UPDATE").exists(),
-        "remove tests/golden/UPDATE: it makes the golden tests write, not compare"
-    );
+    saman::entry(|b| {
+        assert!(
+            !eitri::fs::present(b, common::golden_dir().join("UPDATE")),
+            "remove tests/golden/UPDATE: it makes the golden tests write, not compare"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

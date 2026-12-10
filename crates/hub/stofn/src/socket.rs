@@ -44,7 +44,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("s.sock");
         saman::entry(|b| drop(eitri::socket::listen_unix(b, &path).unwrap())).unwrap();
-        assert!(path.exists(), "the stale socket stays after its listener");
+        assert!(
+            eitri::fs::present(&path),
+            "the stale socket stays after its listener"
+        );
         let exec = saman::Executor::new(1).unwrap();
         exec.block_on(async {
             let listener = bind_socket_async(&path).await.unwrap();

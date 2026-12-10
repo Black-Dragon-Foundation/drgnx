@@ -116,7 +116,7 @@ fn a_planted_fsmonitor_and_hook_never_run() {
         runner_git(b, &home, &repo, &["status"]);
         runner_git(b, &home, &repo, &["checkout", "-q", "b"]);
         assert!(
-            !canary.exists(),
+            !eitri::fs::present(&canary),
             "{:?}",
             eitri::read_string(b, &canary, 1 << 20).unwrap_or_default()
         );

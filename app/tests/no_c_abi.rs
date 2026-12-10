@@ -10,7 +10,7 @@ fn rust_files(b: &saman::Blocking, dir: &Path, skip: Option<&Path>, out: &mut Ve
         if Some(p.as_path()) == skip {
             continue;
         }
-        if p.is_dir() {
+        if eitri::fs::is_dir(&p) {
             rust_files(b, &p, skip, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);

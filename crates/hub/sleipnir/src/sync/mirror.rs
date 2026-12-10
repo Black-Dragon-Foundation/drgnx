@@ -138,20 +138,23 @@ impl Mirror {
             run(
                 b,
                 "make the mirror",
-                m.git().cmd(["init", "-q", "--bare", "--template="]),
+                m.git().cmd(b, ["init", "-q", "--bare", "--template="]),
                 None,
             )?;
         }
         run(
             b,
             "turn the mirror's hooks off",
-            m.git().cmd([
-                "config",
-                "--local",
-                "--replace-all",
-                "core.hooksPath",
-                "/dev/null",
-            ]),
+            m.git().cmd(
+                b,
+                [
+                    "config",
+                    "--local",
+                    "--replace-all",
+                    "core.hooksPath",
+                    "/dev/null",
+                ],
+            ),
             None,
         )?;
         Ok(m)
@@ -173,7 +176,7 @@ impl Mirror {
         let ran = spawn(
             b2,
             self.git()
-                .cmd(["cat-file", "-e", &format!("{commit}^{{commit}}")]),
+                .cmd(b2, ["cat-file", "-e", &format!("{commit}^{{commit}}")]),
             None,
         )?;
         Ok(ran.code == Some(0))
@@ -184,7 +187,8 @@ impl Mirror {
         let out = run(
             b,
             "list the mirror's refs",
-            self.git().cmd(["for-each-ref", "--format=%(objectname)"]),
+            self.git()
+                .cmd(b, ["for-each-ref", "--format=%(objectname)"]),
             None,
         )?;
         let mut tips: Vec<String> = Vec::new();
@@ -241,7 +245,7 @@ impl Mirror {
             ]
             .map(String::from),
         );
-        let mut c = self.git().cmd(&args);
+        let mut c = self.git().cmd(b, &args);
         if let Some(s) = &served {
             for (k, v) in &s.env {
                 set_env(&mut c, k, v);
@@ -256,15 +260,18 @@ impl Mirror {
 
     /// Fetches a verified bundle file's refs into `refs/hub/`, every object checked.
     pub(crate) fn fetch_bundle(&self, b: &saman::Blocking, file: &Path) -> Result<()> {
-        let c = self.git().cmd([
-            OsStr::new("fetch"),
-            OsStr::new("-q"),
-            OsStr::new("--no-tags"),
-            OsStr::new("--no-write-fetch-head"),
-            OsStr::new("--end-of-options"),
-            file.as_os_str(),
-            OsStr::new("+refs/*:refs/hub/*"),
-        ]);
+        let c = self.git().cmd(
+            b,
+            [
+                OsStr::new("fetch"),
+                OsStr::new("-q"),
+                OsStr::new("--no-tags"),
+                OsStr::new("--no-write-fetch-head"),
+                OsStr::new("--end-of-options"),
+                file.as_os_str(),
+                OsStr::new("+refs/*:refs/hub/*"),
+            ],
+        );
         run(b, "fetch the bundle into the mirror", c, None)?;
         Ok(())
     }
@@ -292,7 +299,7 @@ pub fn git_receive(b: &saman::Blocking, root: &Path, repo: &str) -> Result<draug
     }
     let m = Mirror::ensure(b, root, id)?;
     Ok(m.git()
-        .cmd([OsStr::new("receive-pack"), m.git_dir.as_os_str()]))
+        .cmd(b, [OsStr::new("receive-pack"), m.git_dir.as_os_str()]))
 }
 
 #[cfg(test)]

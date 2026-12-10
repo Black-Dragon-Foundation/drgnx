@@ -264,7 +264,7 @@ impl Ctx {
         if p.starts_with(h.join(".cargo/bin")) {
             let mut v = vec![h.join(".cargo/bin")];
             let tc = h.join(".rustup/toolchains");
-            if tc.is_dir() {
+            if eitri::fs::is_dir(b, &tc) {
                 v.push(canon(b, &tc));
             }
             return v;

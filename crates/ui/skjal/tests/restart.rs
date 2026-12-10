@@ -526,10 +526,12 @@ fn a_journal_that_cannot_open_leaves_the_text_and_the_numbers_as_they_were() {
     .unwrap();
 }
 
-fn segment_exists(root: &std::path::Path, doc: DocId, n: u32) -> bool {
-    root.join(format!("{:016x}", doc.0))
-        .join(format!("{n:04}.seg"))
-        .exists()
+fn segment_exists(b: &saman::Blocking, root: &std::path::Path, doc: DocId, n: u32) -> bool {
+    eitri::fs::present(
+        b,
+        root.join(format!("{:016x}", doc.0))
+            .join(format!("{n:04}.seg")),
+    )
 }
 
 #[test]
@@ -551,11 +553,11 @@ fn a_save_retires_the_segments_the_hub_has_taken() {
         d.save_on(b, &hub).expect("the second save");
         d.sync_journal(b).expect("sync");
         assert!(
-            !segment_exists(&root, d.id, 0),
+            !segment_exists(b, &root, d.id, 0),
             "the hub has all of segment 0 and the file no longer needs it"
         );
         assert!(
-            segment_exists(&root, d.id, 1),
+            segment_exists(b, &root, d.id, 1),
             "the one holding the file's last event stays"
         );
         let back = Document::restore(b, &root, d.id, Some(&path)).expect("replays");
@@ -580,7 +582,7 @@ fn a_save_whose_hub_does_not_answer_retires_nothing_and_still_saves() {
         d.save_on(b, &silent).expect("the second save");
         d.sync_journal(b).expect("sync");
         assert!(
-            segment_exists(&root, d.id, 0),
+            segment_exists(b, &root, d.id, 0),
             "nothing was taken, so nothing goes"
         );
         assert_eq!(
@@ -714,7 +716,7 @@ fn views_come_back_per_window_preset() {
         restore::write(b, &state, "main", &[left], &docs).expect("writes main");
         restore::write(b, &state, "review", &[right.clone(), right], &docs).expect("writes review");
         assert!(
-            state.join("views").join("main.toml").is_file(),
+            eitri::fs::is_file(b, state.join("views").join("main.toml")),
             "one file per preset"
         );
         let main = restore::read(b, &state, "main", &docs).expect("reads main");

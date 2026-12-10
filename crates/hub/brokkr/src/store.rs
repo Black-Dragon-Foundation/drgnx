@@ -26,7 +26,7 @@ pub struct Installed {
 /// A missing or unreadable root gives an empty list.
 pub fn scan(b: &saman::Blocking, root: &Path) -> Vec<Result<Installed, (String, ManifestError)>> {
     // The root's own path is the user's configuration and may pass through links; nothing beneath it may.
-    let Ok(root) = root.canonicalize() else {
+    let Ok(root) = eitri::fs::canonicalize(b, root) else {
         return Vec::new();
     };
     let Ok(pinned) = eitri::open_path(b, &root, Kind::Dir) else {

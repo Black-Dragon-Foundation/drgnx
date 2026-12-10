@@ -257,7 +257,7 @@ impl Helper {
         let spec = draugr::Spec {
             program: exe,
             args,
-            env: crate::tool::tool_env(&[]),
+            env: crate::tool::tool_env(b, &[]),
             cwd: None,
             stdin_null: false,
             pass_fds: vec![],
@@ -403,7 +403,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         let job = draugr::Spec {
             program: (&spec.argv[0]).into(),
             args: spec.argv[1..].iter().map(Into::into).collect(),
-            env: crate::tool::tool_env(&env),
+            env: crate::tool::tool_env(b, &env),
             cwd: spec.cwd.clone(),
             stdin_null: true,
             pass_fds: vec![],

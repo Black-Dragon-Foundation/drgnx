@@ -31,13 +31,13 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
     ))?;
     if let Some(lib) = env::var_os("GHOSTTY_VT_LIB") {
         let lib = PathBuf::from(lib);
-        let dir = if lib.is_file() {
+        let dir = if eitri::fs::is_file(b, &lib) {
             lib.parent().unwrap().to_path_buf()
         } else {
             lib
         };
         assert!(
-            dir.join("libghostty-vt.a").is_file(),
+            eitri::fs::is_file(b, dir.join("libghostty-vt.a")),
             "GHOSTTY_VT_LIB: no libghostty-vt.a in {}",
             dir.display()
         );
@@ -57,7 +57,7 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
         pin.deps.1,
         zig_target()
     );
-    if prefix.join("lib/libghostty-vt.a").is_file()
+    if eitri::fs::is_file(b, prefix.join("lib/libghostty-vt.a"))
         && eitri::read_string(b, &stamp, 4096).ok().as_deref() == Some(&want)
     {
         link(&prefix.join("lib"))?;
@@ -145,7 +145,7 @@ fn build(b: &saman::Blocking) -> villa::Result<()> {
     );
     run(b, cmd, "zig build")?;
     assert!(
-        prefix.join("lib/libghostty-vt.a").is_file(),
+        eitri::fs::is_file(b, prefix.join("lib/libghostty-vt.a")),
         "zig build left no libghostty-vt.a in {}",
         prefix.display()
     );

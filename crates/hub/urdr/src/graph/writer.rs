@@ -2188,7 +2188,7 @@ pub(crate) mod tests {
                 // Moved aside together, as `restore-pre7` does: a WAL never meets another file's database.
                 for suffix in ["", "-wal", "-shm"] {
                     // a suffix with no file (no -wal after a checkpoint) is not an error here
-                    if dir.path().join(format!("work.db{suffix}")).exists() {
+                    if eitri::fs::present(&dir.path().join(format!("work.db{suffix}"))) {
                         eitri::rename_file_async(
                             &dir.path().join(format!("work.db{suffix}")),
                             &dir.path().join(format!("old.db{suffix}")),
