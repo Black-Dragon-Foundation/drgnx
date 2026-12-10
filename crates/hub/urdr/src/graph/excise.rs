@@ -1351,7 +1351,7 @@ mod tests {
                 format!("{line}{{\"text\":\"plain\"}}\n").as_bytes(),
             )
             .unwrap();
-            eitri::fs::set_permissions(b, &file, fs::Permissions::from_mode(0o600)).unwrap();
+            eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
             let mut needles = BTreeSet::new();
             push_needle(&title, &mut needles);
             let needles: Vec<Vec<u8>> = needles.into_iter().collect();

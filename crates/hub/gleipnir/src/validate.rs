@@ -187,12 +187,12 @@ struct Ctx<'a> {
     env_deny: &'a [String],
 }
 
-fn prepare(
+fn prepare<'a>(
     b: &saman::Blocking,
-    ctx: &Context,
+    ctx: &'a Context,
     cmp: Cmp,
     target: Target,
-) -> Result<Ctx<'_>, Refusal> {
+) -> Result<Ctx<'a>, Refusal> {
     let lists: [(&str, &[PathBuf]); 6] = [
         ("home", std::slice::from_ref(&ctx.home)),
         ("closed", &ctx.closed),

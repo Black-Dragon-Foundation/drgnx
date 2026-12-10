@@ -917,7 +917,7 @@ fn proxy(b: &saman::Blocking, args: &[String]) {
     announce("MOCK-PROXY-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let log = log.clone();
-        go(move |_| tunnel(b, sock, &log));
+        go(move |b| tunnel(b, sock, &log));
     }
 }
 
@@ -1459,7 +1459,7 @@ fn hf(b2: &saman::Blocking, args: &[String]) {
     go(move |_| {
         for sock in cdn.incoming().flatten() {
             let host = files.clone();
-            go(move |_| host.serve(b2, sock));
+            go(move |b| host.serve(b, sock));
         }
     });
     for sock in front.incoming().flatten() {

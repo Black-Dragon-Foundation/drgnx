@@ -1194,9 +1194,9 @@ impl Acp {
     }
 
     /// The next `state_update` of SID whose state is STATE.
-    fn state(&mut self, sid: &str, state: &str) -> Value {
+    fn state(&mut self, b: &saman::Blocking, sid: &str, state: &str) -> Value {
         let (sid, state) = (sid.to_string(), state.to_string());
-        self.until(move |m| {
+        self.until(b, move |m| {
             m["params"]["sessionId"] == sid.as_str()
                 && m["params"]["update"]["sessionUpdate"] == "state_update"
                 && m["params"]["update"]["state"] == state.as_str()
@@ -1209,7 +1209,7 @@ impl Acp {
         self.seen.clear();
         let ack = self.prompt(b, sid, text);
         assert!(ack["result"]["messageId"].is_string(), "{ack}");
-        self.state(sid, "idle")
+        self.state(b, sid, "idle")
     }
 }
 
@@ -1346,7 +1346,7 @@ fn v2_each_kind_of_background_work_is_cancelled_by_its_own_request() {
             json!({"sessionId": sid, "terminalId": "t1"}),
         );
         assert_eq!(r["result"], json!({}));
-        let list = a.state(&sid, "idle");
+        let list = a.state(b, &sid, "idle");
         assert_eq!(bg_ids(&list), ["w1", "k1"]);
         let t = a.updates("terminal_update").remove(0);
         assert_eq!(t["exitStatus"]["signal"], "SIGTERM");
@@ -1357,7 +1357,7 @@ fn v2_each_kind_of_background_work_is_cancelled_by_its_own_request() {
             json!({"sessionId": sid, "toolCallId": "w1"}),
         );
         assert_eq!(r["result"], json!({}));
-        let list = a.state(&sid, "idle");
+        let list = a.state(b, &sid, "idle");
         assert_eq!(bg_ids(&list), ["k1"]);
         assert_eq!(a.updates("tool_call_update")[0]["status"], "cancelled");
         a.seen.clear();
@@ -1365,9 +1365,9 @@ fn v2_each_kind_of_background_work_is_cancelled_by_its_own_request() {
         a.write(
             json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "k1"}}),
         );
-        let child = a.state("k1", "idle");
+        let child = a.state(b, "k1", "idle");
         assert_eq!(child["stopReason"], "cancelled");
-        let list = a.state(&sid, "idle");
+        let list = a.state(b, &sid, "idle");
         assert_eq!(bg_ids(&list), Vec::<String>::new());
     })
     .unwrap();

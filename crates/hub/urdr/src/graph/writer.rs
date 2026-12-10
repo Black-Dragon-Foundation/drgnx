@@ -1158,7 +1158,7 @@ pub(crate) mod tests {
     }
 
     /// A gate's hooks, the "reached" receiver and the "release" sender.
-    fn gate(b: &saman::Blocking) -> (Arc<Gate>, Hooks, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    fn gate() -> (Arc<Gate>, Hooks, mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (reached_tx, reached_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let g = Arc::new(Gate {
@@ -1173,7 +1173,10 @@ pub(crate) mod tests {
                 saman::lock(&h.sizes).push(n);
                 if h.armed.swap(false, Ordering::SeqCst) {
                     saman::lock(&h.reached).send(()).unwrap();
-                    saman::recv(b, &saman::lock(&h.release)).unwrap();
+                    // the writer's own thread: no runtime owns it, so it takes a token of its own
+                    saman::entry(|b| saman::recv(b, &saman::lock(&h.release)))
+                        .unwrap()
+                        .unwrap();
                 }
             })),
             ..Hooks::default()
@@ -1225,8 +1228,12 @@ pub(crate) mod tests {
                             c.commit_hook(Some(move || {
                                 saman::delivered(held_tx.send(()), "test: the commit started");
                                 // a bound on a failure only: the test releases the hook as soon as it has looked
+                                // the writer's own thread: no runtime owns it, so it takes a token of its own
                                 saman::delivered(
-                                    saman::recv_timeout(b, &released, Duration::from_secs(30)),
+                                    saman::entry(|b| {
+                                        saman::recv_timeout(b, &released, Duration::from_secs(30))
+                                    })
+                                    .unwrap(),
                                     "test: the release",
                                 );
                                 false
@@ -1268,8 +1275,12 @@ pub(crate) mod tests {
                         if let Some((held_tx, released)) = saman::lock(&seam).take() {
                             saman::delivered(held_tx.send(()), "test: the maintenance began");
                             // a bound on a failure only: the test releases the hook as soon as it has looked
+                            // the writer's own thread: no runtime owns it, so it takes a token of its own
                             saman::delivered(
-                                saman::recv_timeout(b, &released, Duration::from_secs(30)),
+                                saman::entry(|b| {
+                                    saman::recv_timeout(b, &released, Duration::from_secs(30))
+                                })
+                                .unwrap(),
                                 "test: the release",
                             );
                         }
@@ -1301,7 +1312,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (_g, hooks, at_commit, release) = gate(b);
+                let (_g, hooks, at_commit, release) = gate();
                 let (w, h, path) = spawn_at(b, &dir, opts(256, 5), hooks);
                 let write = saman::spawn("urdr-test", {
                     let h = h.clone();
@@ -1331,7 +1342,7 @@ pub(crate) mod tests {
         saman::entry(|b2| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (g, hooks, at_commit, release) = gate(b2);
+                let (g, hooks, at_commit, release) = gate();
                 let (w, h, path) = spawn_at(b2, &dir, opts(3, 2000), hooks);
                 // Hold a first batch so the next three share one.
                 let first = saman::spawn("urdr-test", {
@@ -1382,7 +1393,7 @@ pub(crate) mod tests {
         saman::entry(|b2| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (g, hooks, at_commit, release) = gate(b2);
+                let (g, hooks, at_commit, release) = gate();
                 let (w, h, path) = spawn_at(b2, &dir, opts(3, 2000), hooks);
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
@@ -1434,7 +1445,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let (g, hooks, at_commit, release) = gate(b);
+            let (g, hooks, at_commit, release) = gate();
             let (w, h, path) = spawn_at(b, &dir, opts(4, 2000), hooks);
             let first = saman::spawn("urdr-test", {
                 let h = h.clone();
@@ -1488,7 +1499,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (g, hooks, at_commit, release) = gate(b);
+                let (g, hooks, at_commit, release) = gate();
                 let (w, h, path) = spawn_at(b, &dir, opts(4, 300), hooks);
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
@@ -1630,7 +1641,7 @@ pub(crate) mod tests {
         saman::entry(|b2| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (g, hooks, at_commit, release) = gate(b2);
+                let (g, hooks, at_commit, release) = gate();
                 let (w, h, path) = spawn_at(b2, &dir, opts(256, 200), hooks);
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
@@ -1854,7 +1865,7 @@ pub(crate) mod tests {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let (_g, hooks, at_commit, release) = gate(b);
+                let (_g, hooks, at_commit, release) = gate();
                 let (w, h, path) = spawn_at(b, &dir, opts(256, 50), hooks);
                 let first = saman::spawn("urdr-test", {
                     let h = h.clone();
@@ -1995,8 +2006,12 @@ pub(crate) mod tests {
                     before_maintain: Some(Arc::new(move || {
                         saman::delivered(in_tx.send(()), "the test's give-back signal");
                         // bounded: a start that never goes on fails the test in seconds
-                        saman::recv_timeout(b2, &saman::lock(&go_rx), Duration::from_secs(10))
-                            .expect("the test released the give-back");
+                        // the writer's own thread: no runtime owns it, so it takes a token of its own
+                        saman::entry(|b| {
+                            saman::recv_timeout(b, &saman::lock(&go_rx), Duration::from_secs(10))
+                        })
+                        .unwrap()
+                        .expect("the test released the give-back");
                     })),
                     ..Hooks::default()
                 };

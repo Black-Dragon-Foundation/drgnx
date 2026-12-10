@@ -588,7 +588,10 @@ mod tests {
                 let job = saman::spawn("urdr-test", async move {
                     h2.read(move |_| {
                         saman::delivered(held.send(()), "test: the job started");
-                        saman::recv(b, &released).expect("the test releases the job");
+                        // the store's own thread: no runtime owns it, so it takes a token of its own
+                        saman::entry(|b| saman::recv(b, &released))
+                            .unwrap()
+                            .expect("the test releases the job");
                         Ok(())
                     })
                     .await
@@ -641,11 +644,14 @@ mod tests {
             .unwrap();
             let (held, holding) = std::sync::mpsc::channel::<()>();
             let (release, released) = std::sync::mpsc::channel::<()>();
-            let request = saman::spawn_thread("urdr-test-request", move |b| {
+            let request = saman::spawn_thread("urdr-test-request", move |_b| {
                 saman::block_on_current(async move {
                     h.read(move |_| {
                         saman::delivered(held.send(()), "test: the job started");
-                        saman::recv(b, &released).expect("the test releases the job");
+                        // the store's own thread: no runtime owns it, so it takes a token of its own
+                        saman::entry(|b| saman::recv(b, &released))
+                            .unwrap()
+                            .expect("the test releases the job");
                         Ok(())
                     })
                     .await
@@ -836,8 +842,12 @@ mod tests {
             conn.commit_hook(Some(move || {
                 saman::delivered(held.send(()), "test: the commit started");
                 // a bound on a failure only: the test releases the hook as soon as it has looked
+                // the thread that commits: no runtime owns it, so it takes a token of its own
                 saman::delivered(
-                    saman::recv_timeout(b2, &released, std::time::Duration::from_secs(30)),
+                    saman::entry(|b| {
+                        saman::recv_timeout(b, &released, std::time::Duration::from_secs(30))
+                    })
+                    .unwrap(),
                     "test: the release",
                 );
                 false
@@ -886,17 +896,17 @@ mod lane_tests {
     }
 
     /// A request of H that holds the thread until the sender is used.
-    async fn hold(
-        b2: &saman::Blocking,
-        h: &Handle,
-    ) -> (std::sync::mpsc::Sender<()>, saman::Task<crate::Result<()>>) {
+    async fn hold(h: &Handle) -> (std::sync::mpsc::Sender<()>, saman::Task<crate::Result<()>>) {
         let (held, holding) = std::sync::mpsc::channel::<()>();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let h2 = h.clone();
         let job = saman::spawn("urdr-test", async move {
             h2.read(move |_| {
                 saman::delivered(held.send(()), "test: the job started");
-                saman::recv(b2, &released).expect("the test releases the job");
+                // the store's own thread: no runtime owns it, so it takes a token of its own
+                saman::entry(|b| saman::recv(b, &released))
+                    .unwrap()
+                    .expect("the test releases the job");
                 Ok(())
             })
             .await
@@ -944,7 +954,7 @@ mod lane_tests {
             saman::block_on_current(async {
                 let order = Arc::new(Mutex::new(Vec::new()));
                 let bg = h.background();
-                let (release, first) = hold(b, &bg).await;
+                let (release, first) = hold(&bg).await;
                 // each request is on the channel before the next is made: the order of arrival is the test's
                 let mut tasks = Vec::new();
                 for (n, (handle, name)) in [(&bg, "b1"), (&h, "i1"), (&bg, "b2"), (&h, "i2")]
@@ -976,7 +986,7 @@ mod lane_tests {
             let (_dir, store, h) = open(b);
             saman::block_on_current(async {
                 let bg = h.background();
-                let (release, first) = hold(b, &bg).await;
+                let (release, first) = hold(&bg).await;
                 let order = Arc::new(Mutex::new(Vec::new()));
                 // the held request has one place of the room: BACKGROUND - 1 more fill it, one more waits for a place
                 let mut tasks = Vec::new();
@@ -1247,7 +1257,10 @@ mod pressure_tests {
                     saman::spawn("urdr-test", async move {
                         bg.read(move |_| {
                             saman::delivered(held.send(()), "test: the job started");
-                            saman::recv(b, &released).expect("the test releases the job");
+                            // the store's own thread: no runtime owns it, so it takes a token of its own
+                            saman::entry(|b| saman::recv(b, &released))
+                                .unwrap()
+                                .expect("the test releases the job");
                             Ok(())
                         })
                         .await

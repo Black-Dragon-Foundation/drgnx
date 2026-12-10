@@ -211,11 +211,13 @@ fn the_first_frame_never_waits_for_the_device() {
             Arc::new(tidindi::Notices::new()),
         );
         let (started, on) = std::sync::mpsc::channel();
-        let (release, held) = std::sync::mpsc::channel::<()>();
+        // the test holds the gate; the pool's worker waits on it until the test lets it go
+        let gate = Arc::new(std::sync::Mutex::new(()));
+        let held = saman::lock(&gate);
+        let worker_gate = gate.clone();
         let _hold = pool.spawn("test:hold", async move {
             saman::delivered(started.send(()), "the test");
-            // the worker blocks here until the test lets it go
-            saman::recv(b, &held).unwrap_or(());
+            drop(saman::lock(&worker_gate));
         });
         saman::recv(b, &on).expect("the hold never started");
         g.wake();
@@ -223,7 +225,7 @@ fn the_first_frame_never_waits_for_the_device() {
         assert_eq!(*g.state(b), State::Waking);
         // until it is ready, a raster is refused and the CPU draws
         assert!(draw(b, &mut g).is_err());
-        saman::delivered(release.send(()), "the hold");
+        drop(held);
         assert!(
             g.wait_ready(b, Duration::from_secs(30)),
             "no device once the pool was free: {:?}",
