@@ -227,7 +227,9 @@ pub struct VectorCache {
     handle: Handle,
     path: PathBuf,
     fp_hex: String,
-    _lock: Option<File>,
+    /// The writer's lock (`<db>.writer`): released by [`VectorCache::close`] once the cache's thread is gone, else with
+    /// the last holder of the cache.
+    lock: Mutex<Option<File>>,
 }
 
 impl VectorCache {
@@ -265,7 +267,7 @@ impl VectorCache {
             handle,
             path,
             fp_hex: fp_hex.to_string(),
-            _lock: None,
+            lock: Mutex::new(None),
         })
     }
 
@@ -308,7 +310,7 @@ impl VectorCache {
             handle,
             path,
             fp_hex: fp_hex.to_string(),
-            _lock: Some(lock),
+            lock: Mutex::new(Some(lock)),
         })
     }
 
@@ -713,7 +715,8 @@ impl VectorCache {
 
     /// The cache's thread ends whoever else holds the cache: what is queued to it is written first, then the connection
     /// closes, and this returns once the thread is gone (the hub's stop). After it every call on the cache is `Closed`.
-    /// A second call finds nothing to do.
+    /// A second call finds nothing to do. The writer's lock goes with the thread, whoever still holds a clone of the
+    /// cache: the next hub's writer finds the cache free.
     pub async fn close(&self) {
         let taken = saman::lock(&self.store).take();
         if let Some(store) = taken
@@ -722,6 +725,7 @@ impl VectorCache {
         {
             tracing::warn!("a vector cache's end: {e}");
         }
+        drop(saman::lock(&self.lock).take());
     }
 
     /// Whether [`VectorCache::close`] ended the cache's thread.

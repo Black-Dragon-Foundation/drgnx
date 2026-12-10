@@ -1014,6 +1014,10 @@ proptest::proptest! {
                         assert_eq!(p.state(), RootState::Stopped, "stop works from every state");
                     }
                     T2Ev::Restart => {
+                        // the hub's stop: the project ends (its tasks awaited), then the vector caches, so the next
+                        // hub's caches are its own and find the writer lock free
+                        p.close().await;
+                        Caches::shared(state.path()).close().await;
                         drop(p);
                         p = reopen(sources.clone()).await;
                         p.start_tier2();
