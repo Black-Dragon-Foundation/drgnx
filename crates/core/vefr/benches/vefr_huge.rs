@@ -72,7 +72,7 @@ fn scene(token: &saman::Blocking) -> ExitCode {
     let mut metrics = BTreeMap::new();
     metrics.insert("open_s".to_string(), open_s);
     metrics.insert("edits_10k_s".to_string(), edits_s);
-    metrics.insert("pss_bytes".to_string(), pss_bytes(token));
+    metrics.insert("pss_bytes".to_string(), pss_bytes());
     let report = vag::Report {
         name: "vefr_huge".into(),
         commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),

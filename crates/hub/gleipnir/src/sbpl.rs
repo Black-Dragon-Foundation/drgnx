@@ -2091,30 +2091,33 @@ mod tests {
 
     #[test]
     fn session_tmpdir_is_private_fresh_and_its_true_name() {
-        let top = tempfile::Builder::new()
-            .prefix("glp-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let real = top.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        let link = top.path().join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let a = session_tmpdir(&link, "S1").unwrap();
-        let b = session_tmpdir(&link, "S1").unwrap();
-        assert_ne!(a, b);
-        for d in [&a, &b] {
-            assert_eq!(d, &std::fs::canonicalize(d).unwrap());
-            assert!(d.starts_with(std::fs::canonicalize(&real).unwrap()));
-            let m = std::fs::symlink_metadata(d).unwrap();
-            assert!(m.is_dir());
-            assert_eq!(m.permissions().mode() & 0o7777, 0o700);
-            let name = d.file_name().unwrap().to_str().unwrap();
-            assert!(name.starts_with("gleipnir-S1-") && name.len() > "gleipnir-S1-".len() + 8);
-        }
-        let long = "x".repeat(65);
-        for bad in ["", ".x", "-x", "a/b", "..", "a b", "a\nb", long.as_str()] {
-            let e = session_tmpdir(&real, bad).unwrap_err();
-            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
-        }
+        saman::entry(|b2| {
+            let top = tempfile::Builder::new()
+                .prefix("glp-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let real = top.path().join("real");
+            std::fs::create_dir(&real).unwrap();
+            let link = top.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let a = session_tmpdir(b2, &link, "S1").unwrap();
+            let b = session_tmpdir(b2, &link, "S1").unwrap();
+            assert_ne!(a, b);
+            for d in [&a, &b] {
+                assert_eq!(d, &std::fs::canonicalize(d).unwrap());
+                assert!(d.starts_with(std::fs::canonicalize(&real).unwrap()));
+                let m = std::fs::symlink_metadata(d).unwrap();
+                assert!(m.is_dir());
+                assert_eq!(m.permissions().mode() & 0o7777, 0o700);
+                let name = d.file_name().unwrap().to_str().unwrap();
+                assert!(name.starts_with("gleipnir-S1-") && name.len() > "gleipnir-S1-".len() + 8);
+            }
+            let long = "x".repeat(65);
+            for bad in ["", ".x", "-x", "a/b", "..", "a b", "a\nb", long.as_str()] {
+                let e = session_tmpdir(b2, &real, bad).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+            }
+        })
+        .unwrap();
     }
 }

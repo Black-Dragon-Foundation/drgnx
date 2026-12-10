@@ -674,7 +674,7 @@ mod linux {
     ) -> Result<Ready, String> {
         let (spec_fd, cmd) = parse_args(args)?;
         // 1. The spec, from a sealed memfd; closed after.
-        let spec = read_spec(spec_fd)?;
+        let spec = read_spec(b2, spec_fd)?;
         if spec.version != VERSION && spec.version != VERSION_V1 {
             return Err(format!(
                 "inner spec version {} is neither {VERSION} nor {VERSION_V1}",
@@ -711,13 +711,18 @@ mod linux {
             new_session()?;
         }
         // 4. Landlock.
-        let applied = landlock::restrict(&plan, abi_cap).map_err(|e| format!("Landlock: {e}"))?;
+        let applied =
+            landlock::restrict(b2, &plan, abi_cap).map_err(|e| format!("Landlock: {e}"))?;
         // 5. seccomp: the reduced tier's filter also refuses every socket but TCP that reaches past the host.
         let arch = seccomp::native().ok_or("seccomp: no filter for this architecture")?;
         let prog = seccomp::compile_for(arch, plan.tier).map_err(|e| format!("seccomp: {e}"))?;
         seccomp::install(&prog).map_err(|e| format!("seccomp: {e}"))?;
         // 6. The relay, under both layers; then no TCP bind for anything after it (the reduced tier).
-        let relay = spec.relay.as_ref().map(start_relay).transpose()?;
+        let relay = spec
+            .relay
+            .as_ref()
+            .map(|r| start_relay(b2, r))
+            .transpose()?;
         if plan.tcp_bind_ports.is_some() {
             landlock::forbid_tcp_bind().map_err(|e| format!("Landlock (no TCP bind): {e}"))?;
         }
@@ -725,7 +730,7 @@ mod linux {
         let browser = spec
             .browser
             .as_ref()
-            .map(|b| start_browser(b, abi_cap))
+            .map(|b| start_browser(b2, b, abi_cap))
             .transpose()?;
         // 6c. Whole-tree tracing: the listener after Gleipnir's own filter, the relay and the browser host (which it
         // must not cover: a forked child inherits the listener), offered to the supervisor. Whatever the answer, the
@@ -773,7 +778,7 @@ mod linux {
     /// [`crate::LANDLOCK_FLOOR_BROWSER`]) and the browser filter ([`seccomp::compile_browser`]). The parent closes its
     /// copy of the hub's end, so only the host holds it, and waits.
     fn start_browser(
-        _b: &saman::Blocking,
+        b2: &saman::Blocking,
         b: &BrowserPlan,
         abi_cap: Option<u8>,
     ) -> Result<ChildGuard, String> {
@@ -820,7 +825,7 @@ mod linux {
         let arch = seccomp::native().ok_or("seccomp: no filter for this architecture")?;
         let prog =
             seccomp::compile_browser(arch).map_err(|e| format!("the browser's seccomp: {e}"))?;
-        own_dir(&b.own_dir)?;
+        own_dir(b2, &b.own_dir)?;
         let (rd, wr) = status_pipe().map_err(|e| format!("the browser's ready pipe: {e}"))?;
         let devnull = rustix::fs::open(
             "/dev/null",
@@ -858,7 +863,7 @@ mod linux {
                 if !ok {
                     libc::_exit(EXIT_SETUP);
                 }
-                if let Err(e) = landlock::restrict(&b.landlock, abi_cap) {
+                if let Err(e) = landlock::restrict(b2, &b.landlock, abi_cap) {
                     annall::err_line(&format!(
                         "ratatoskr sandbox-inner: the browser layer: Landlock: {e}"
                     ));
@@ -1565,30 +1570,33 @@ mod tests {
 
         #[test]
         fn spec_fd_is_sealed() {
-            use rustix::fs::SealFlags;
-            let mut spec = InnerSpec::new(plan(Tier::Full));
-            spec.env = vec![("PATH".into(), "/usr/bin".into())];
-            let fd = spec_memfd(&spec).unwrap();
-            let seals = rustix::fs::fcntl_get_seals(&fd).unwrap();
-            assert!(seals.contains(
-                SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
-            ));
-            assert_eq!(
-                rustix::io::pwrite(&fd, b"{", 0).unwrap_err(),
-                rustix::io::Errno::PERM
-            );
-            assert!(rustix::fs::fcntl_add_seals(&fd, SealFlags::empty()).is_err());
-            // The offset is 0: a plain read gets the whole spec.
-            let mut f = std::fs::File::from(fd);
-            let mut s = String::new();
-            std::io::Read::read_to_string(&mut f, &mut s).unwrap();
-            assert_eq!(serde_json::from_str::<InnerSpec>(&s).unwrap(), spec);
-            // Too big is refused before a memfd exists.
-            spec.env = vec![("X".into(), "x".repeat(SPEC_MAX))];
-            assert_eq!(
-                spec_memfd(&spec).unwrap_err().kind(),
-                io::ErrorKind::InvalidInput
-            );
+            saman::entry(|b| {
+                use rustix::fs::SealFlags;
+                let mut spec = InnerSpec::new(plan(Tier::Full));
+                spec.env = vec![("PATH".into(), "/usr/bin".into())];
+                let fd = spec_memfd(b, &spec).unwrap();
+                let seals = rustix::fs::fcntl_get_seals(&fd).unwrap();
+                assert!(seals.contains(
+                    SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
+                ));
+                assert_eq!(
+                    rustix::io::pwrite(&fd, b"{", 0).unwrap_err(),
+                    rustix::io::Errno::PERM
+                );
+                assert!(rustix::fs::fcntl_add_seals(&fd, SealFlags::empty()).is_err());
+                // The offset is 0: a plain read gets the whole spec.
+                let mut f = std::fs::File::from(fd);
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut f, &mut s).unwrap();
+                assert_eq!(serde_json::from_str::<InnerSpec>(&s).unwrap(), spec);
+                // Too big is refused before a memfd exists.
+                spec.env = vec![("X".into(), "x".repeat(SPEC_MAX))];
+                assert_eq!(
+                    spec_memfd(b, &spec).unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput
+                );
+            })
+            .unwrap();
         }
 
         /// A `sh` child of these tests, and the pool its stderr is read on.

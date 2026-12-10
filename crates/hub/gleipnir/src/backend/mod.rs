@@ -261,7 +261,9 @@ impl Sandbox {
     ) -> Result<Prepared, Refusal> {
         match self.kind {
             BackendKind::Bwrap => linux::prepare_full(b, self, spec, command, browser_hub, hooks),
-            BackendKind::Reduced => linux::prepare_reduced(self, spec, command, browser_hub, hooks),
+            BackendKind::Reduced => {
+                linux::prepare_reduced(b, self, spec, command, browser_hub, hooks)
+            }
             BackendKind::Seatbelt | BackendKind::None => Err(none::refusal("not on this system")),
         }
     }

@@ -524,9 +524,13 @@ pub fn kernel_abi() -> u8 {
 /// link; one that is missing or a link is skipped (a skipped grant only narrows), and any other open error refuses.
 // Linux only. Android: no backend; apps get no user namespaces; fails closed.
 #[cfg(target_os = "linux")]
-pub fn restrict(plan: &LandlockPlan, abi_cap: Option<u8>) -> Result<Applied, LandlockError> {
+pub fn restrict(
+    b: &saman::Blocking,
+    plan: &LandlockPlan,
+    abi_cap: Option<u8>,
+) -> Result<Applied, LandlockError> {
     let abi = gate(plan, kernel_abi(), abi_cap)?;
-    linux::apply(&rules_for_abi(plan, abi))?;
+    linux::apply(b, &rules_for_abi(plan, abi))?;
     Ok(Applied { abi })
 }
 
@@ -646,7 +650,7 @@ mod linux {
 
     /// Apply `desc` to the calling thread with `CompatLevel::HardRequirement`: `desc` asks only for rights its ABI
     /// has, so on a correct kernel the compat level decides nothing; it is the backstop (review S3).
-    pub(super) fn apply(_b: &saman::Blocking, desc: &RulesetDesc) -> Result<(), LandlockError> {
+    pub(super) fn apply(b: &saman::Blocking, desc: &RulesetDesc) -> Result<(), LandlockError> {
         let mut ruleset = Ruleset::default()
             .set_compatibility(CompatLevel::HardRequirement)
             .handle_access(fs_bits(&desc.handled_fs))
@@ -672,7 +676,7 @@ mod linux {
         }
         let mut created = ruleset.create().map_err(ruleset_err)?;
         for rule in &desc.path_rules {
-            let Some(fd) = open_no_links(&rule.path)? else {
+            let Some(fd) = open_no_links(b, &rule.path)? else {
                 continue;
             };
             let is_dir = rustix::fs::fstat(&fd)
@@ -1562,7 +1566,7 @@ mod tests {
                 let (inside, outside) = (dir.path().join("in"), dir.path().join("out"));
                 std::fs::create_dir(&inside).unwrap();
                 std::fs::create_dir(&outside).unwrap();
-                restrict(&write_plan(1, &inside), None).unwrap();
+                restrict(b, &write_plan(1, &inside), None).unwrap();
                 assert_eq!(
                     write_errno(eitri::replace_file(b, &outside.join("f"), b"x")),
                     Some(libc::EACCES)
@@ -1583,7 +1587,7 @@ mod tests {
                 let dir = fixture_dir();
                 let inside = dir.path().join("in");
                 std::fs::create_dir(&inside).unwrap();
-                let applied = restrict(&write_plan(1, &inside), None).unwrap();
+                let applied = restrict(b, &write_plan(1, &inside), None).unwrap();
                 assert_eq!(applied.abi, effective_abi(kernel_abi(), None));
                 eitri::replace_file(b, &inside.join("f"), b"x").unwrap();
                 std::fs::create_dir(inside.join("d")).unwrap();
@@ -1602,7 +1606,7 @@ mod tests {
                 let dir = fixture_dir();
                 let inside = dir.path().join("in");
                 std::fs::create_dir(&inside).unwrap();
-                let err = restrict(&write_plan(99, &inside), None).unwrap_err();
+                let err = restrict(b, &write_plan(99, &inside), None).unwrap_err();
                 assert!(
                     matches!(err, LandlockError::BelowFloor { need: 99, .. }),
                     "{err:?}"
@@ -1622,7 +1626,7 @@ mod tests {
             let dir = fixture_dir();
             let p = reduced_plan_in(dir.path());
             assert_eq!(p.min_abi, 9);
-            let err = restrict(&p, Some(8)).unwrap_err();
+            let err = restrict(b, &p, Some(8)).unwrap_err();
             assert!(
                 matches!(err, LandlockError::BelowFloor { need: 9, effective, .. } if effective <= 8),
                 "{err:?}"
@@ -1649,7 +1653,7 @@ mod tests {
                     UnixListener::bind(&run).unwrap(),
                 );
                 UnixStream::connect(&user).expect("control: reachable before");
-                assert_eq!(restrict(&p, None).unwrap().abi, 9);
+                assert_eq!(restrict(b, &p, None).unwrap().abi, 9);
                 assert_eq!(errno(UnixStream::connect(&user)), Some(libc::EACCES));
                 UnixStream::connect(&run).expect("the run source is reached");
                 // The write root is still writable, and the host's /tmp is not.
@@ -1698,7 +1702,7 @@ mod tests {
                     );
                     TcpStream::connect(other.local_addr().unwrap())
                         .expect("control: reachable before");
-                    assert_eq!(restrict(&p, None).unwrap().abi, 9);
+                    assert_eq!(restrict(b, &p, None).unwrap().abi, 9);
                     assert_eq!(
                         errno(TcpStream::connect(other.local_addr().unwrap())),
                         Some(libc::EACCES)
@@ -1765,7 +1769,7 @@ mod tests {
                 let addr = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
                 let _l = UnixListener::bind_addr(&addr).unwrap();
                 UnixStream::connect_addr(&addr).expect("control: reachable before");
-                restrict(&write_plan(1, dir.path()), None).unwrap();
+                restrict(b, &write_plan(1, dir.path()), None).unwrap();
                 assert_eq!(errno(UnixStream::connect_addr(&addr)), Some(libc::EPERM));
             });
         })
@@ -1798,7 +1802,7 @@ mod tests {
                     local_ports: vec![],
                     ..browser_inputs(Tier::Full)
                 });
-                assert_eq!(restrict(&p, None).unwrap().abi, 9);
+                assert_eq!(restrict(b, &p, None).unwrap().abi, 9);
                 assert_eq!(errno(UnixStream::connect(&sock)), Some(libc::EACCES));
                 assert_eq!(
                     errno(TcpStream::connect(provider.local_addr().unwrap())),
@@ -1875,7 +1879,7 @@ mod tests {
                 let before = std::fs::read(&environ).expect("control: readable before");
                 assert!(String::from_utf8_lossy(&before).contains("c4n4ry"));
                 let dir = fixture_dir();
-                restrict(&reduced_plan_in(dir.path()), None).unwrap();
+                restrict(b, &reduced_plan_in(dir.path()), None).unwrap();
                 assert_eq!(errno(std::fs::read(&environ)), Some(libc::EACCES));
             });
         })
@@ -1894,7 +1898,7 @@ mod tests {
             in_child(b, "reduced_proc_other_cmdline_is_the_gap", 9, &env, || {
                 let pid = std::env::var("GLP_SLEEP_PID").unwrap();
                 let dir = fixture_dir();
-                restrict(&reduced_plan_in(dir.path()), None).unwrap();
+                restrict(b, &reduced_plan_in(dir.path()), None).unwrap();
                 let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
                     .expect("the gap: cmdline readable");
                 assert_eq!(cmdline, b"sleep\x0060\x00");

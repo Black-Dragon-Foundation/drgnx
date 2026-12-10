@@ -534,15 +534,15 @@ mod tests {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
             let path = dir.path().join("hub-x.sock");
             let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
-            let l = listener_of(&path).unwrap();
+            let l = listener_of(b, &path).unwrap();
             assert_eq!(l.pid, std::process::id());
             assert_eq!(l.uid, rustix::process::geteuid().as_raw());
             assert!(l.running(), "signal 0 reaches this process");
             // nothing listening, and a directory open to others: refused, with why
-            let gone = listener_of(&dir.path().join("none.sock")).err().unwrap();
+            let gone = listener_of(b, &dir.path().join("none.sock")).err().unwrap();
             assert!(gone.message().contains("is gone"), "{gone}");
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-            let open = listener_of(&path).err().unwrap();
+            let open = listener_of(b, &path).err().unwrap();
             assert!(open.message().contains("open to other users"), "{open}");
         })
         .unwrap();

@@ -5,8 +5,10 @@
 //! - E0061 ("this function takes N arguments but N+1 arguments were supplied") at a call: the one argument that is a
 //!   token name goes. In the next round the caller's own token may be unused, and so on up the call graph.
 //!
-//! What it cannot decide it reports: a method of a trait (its declaration and every impl are one unit), a token
-//! parameter of a closure, a call with an extra argument that is not one token.
+//! - `unused_variables` at a token parameter of a closure: the closure keeps it as `_b` (the callee gives it).
+//!
+//! What it cannot decide it reports: a method of a trait (its declaration and every impl are one unit), a call with
+//! an extra argument that is not one token.
 
 use std::ops::Range;
 
@@ -83,8 +85,8 @@ enum Site {
     Param(Range<usize>),
     /// A parameter of a method of a trait, or of an impl of one.
     Trait,
-    /// A closure's parameter.
-    Closure,
+    /// A closure's parameter: where its name starts (the closure keeps the parameter, for the callee gives it).
+    Closure(usize),
 }
 
 struct Params<'a> {
@@ -168,7 +170,7 @@ impl<'ast> Visit<'ast> for Params<'_> {
                 && within(&self.at, &self.lines.range(p.ident.span()))
                 && self.site.is_none()
             {
-                self.site = Some(Site::Closure);
+                self.site = Some(Site::Closure(self.lines.range(p.ident.span()).start));
             }
         }
         visit::visit_expr_closure(self, c);
@@ -190,9 +192,12 @@ fn unused_param(d: &Diag, file: &syn::File, lines: &Lines<'_>) -> Outcome {
             "a method of a trait takes a token it does not use: drop it from the declaration and every impl by hand"
                 .into(),
         ),
-        Some(Site::Closure) => Outcome::Report(
-            "a closure takes a token it does not use: the callee that gives it decides".into(),
-        ),
+        // the callee gives the closure its parameter, so the closure keeps it: `_b`, a token it holds and does not use
+        Some(Site::Closure(at)) => Outcome::Edit(vec![Edit {
+            file: d.file.clone(),
+            range: at..at,
+            text: "_".into(),
+        }]),
         // not a token: another lint's business
         None => Outcome::Skip,
     }

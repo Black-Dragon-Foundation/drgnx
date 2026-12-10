@@ -52,6 +52,9 @@ pub struct Sink {
     pub clipboard_write: bool,
     /// The hub's socket for clipboard reads (`drgnx-term-clipboard-read` `ask`): none, or no hub, denies every read.
     pub ask: Option<crate::ask::Asker>,
+    /// The token of the `write` that runs: a callback cannot take a parameter, and a read that asks the editor waits.
+    /// Set for the length of one [`Engine::write`], none outside it (a read then is denied).
+    blocking: Option<NonNull<saman::Blocking>>,
     pub size: GhosttySizeReportSize,
     /// The answer to ENQ (`drgnx-term-enquiry-response`; empty: none).
     pub enquiry: String,
@@ -198,7 +201,11 @@ unsafe extern "C" fn on_clipboard_read(
     let Some(r) = (unsafe { r.as_ref() }) else {
         return;
     };
-    let text = s.ask.as_mut().and_then(|a| a.ask(r.location != 0));
+    // SAFETY: `blocking` is set only inside `Engine::write`, whose token outlives the call that runs this callback.
+    let text = s
+        .blocking
+        .zip(s.ask.as_mut())
+        .and_then(|(b, a)| a.ask(unsafe { b.as_ref() }, r.location != 0));
     let Some(reply) = r.reply else {
         return;
     };
@@ -500,7 +507,9 @@ impl Engine {
     /// The program's output.  DECCOLM is refused, as in xterm's default: mode 40 (allow 80 ⇄ 132 columns) stays off,
     /// so mode 3 does nothing and the grid keeps the window's width (the workbench owns pane sizes).  A program can set
     /// 40 only with `CSI ? … h`: such a sequence is held until it ends (it may span writes) and written without 40.
-    pub fn write(&mut self, mut bytes: &[u8]) {
+    pub fn write(&mut self, b: &saman::Blocking, mut bytes: &[u8]) {
+        // the clipboard-read callback waits for the editor, so it takes this token for the length of the write
+        self.sink().blocking = Some(NonNull::from(b));
         while !bytes.is_empty() {
             if self.held.is_empty() {
                 let at = private_csi(bytes);
@@ -509,6 +518,7 @@ impl Engine {
             }
             bytes = self.hold(bytes);
         }
+        self.sink().blocking = None;
     }
 
     /// Hold the bytes of a `CSI ?` sequence from BYTES, until it ends or is not one: what is left of BYTES.

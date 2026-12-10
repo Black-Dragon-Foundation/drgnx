@@ -25,7 +25,7 @@ pub fn winsize(cols: u16, rows: u16, cell: (u32, u32)) -> Winsize {
 impl Pty {
     /// Run PROGRAM with ARGS in DIR on a new PTY of SIZE, with exactly the environment ENV.
     pub fn spawn(
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         program: &str,
         args: &[String],
         dir: &str,
@@ -69,7 +69,7 @@ impl Pty {
             ..draugr::Opts::default()
         };
         let child = draugr::spawn_std(&spec, &opts)?;
-        set_nonblocking(&master)?;
+        set_nonblocking(b, &master)?;
         Ok(Pty { master, child })
     }
 

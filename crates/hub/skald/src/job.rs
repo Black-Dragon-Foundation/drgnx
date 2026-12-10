@@ -645,6 +645,7 @@ pub fn run(
         std::fs::create_dir_all(&lib_dir).map_err(|e| io("library folder", e))?;
         let lib = lib_dir.join(format!("libtree-sitter-{}.{LIB_EXT}", u.name));
         build(
+            b,
             &u.name,
             &tree.join(&u.src),
             &work.0.join(format!("build-{}", u.name)),

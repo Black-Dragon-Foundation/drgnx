@@ -108,7 +108,7 @@ pub(super) fn prepare_full(
         Tier::Full,
     )?;
     apply(&mut inner, hooks);
-    let memfd = inner::spec_memfd(&inner).map_err(|e| setup("the inner spec", e))?;
+    let memfd = inner::spec_memfd(b, &inner).map_err(|e| setup("the inner spec", e))?;
     let (status, write_end) = inner::status_pipe().map_err(|e| setup("the status pipe", e))?;
     let (args, binds) = crate::bwrap::argv(&spec, opened, &command);
     let mut fds = vec![(memfd, SPEC_FD), (write_end, STATUS_FD)];
@@ -134,6 +134,7 @@ pub(super) fn prepare_full(
 /// fds 3 and 4, no environment. A `hide` entry inside a root the reduced tier grants is refused: without a mount
 /// namespace nothing can be put over it, and Landlock only ever adds rights.
 pub(super) fn prepare_reduced(
+    b: &saman::Blocking,
     sandbox: &Sandbox,
     spec: ValidSpec,
     command: Vec<String>,
@@ -148,7 +149,7 @@ pub(super) fn prepare_reduced(
     let mut inner = reduced::inner_spec(&spec, &helper.source, &helper.relay_args)?;
     unhideable(&spec, &inner)?;
     apply(&mut inner, hooks);
-    let run = reduced::prepare(&inner, &helper.source, &helper.inner_args, &command)
+    let run = reduced::prepare(b, &inner, &helper.source, &helper.inner_args, &command)
         .map_err(|e| setup("the reduced run", e))?;
     Ok(Prepared {
         invocation: Invocation {
