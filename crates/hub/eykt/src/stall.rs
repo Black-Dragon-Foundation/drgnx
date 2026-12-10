@@ -16,6 +16,13 @@
 //! ping and the stall file has no `stalled:` line. Past the bound, or with one worker held by anything else, it is a stall
 //! as before. The sync call that waits is still the owner's to fix (the line names its task).
 //!
+//! A runtime that is late with no worker held by a poll is the machine's when it did not run the hub's threads: at each
+//! look the check notes every worker's wait to run (`/proc/self/task/TID/schedstat`), and when a worker waited for half
+//! the lateness or more since it began, and the lateness is under `saman::stall::MACHINE_BOUND` (5 s), the line says
+//! `held by the machine`, the hold is counted (`saman::stall::machine_episodes`), and the canaries' beats read `Slow`. A
+//! late runtime that is neither names each worker's kernel state and wait to run, so an unnamed task's hold reads apart.
+//! A canary that has not ticked since the hub's own work ended is still late from that work until its next tick.
+//!
 //! On by default at [`DEFAULT_MS`]; `DRGNX_RATATOSKR_STALL_MS` sets the threshold in ms (at least two canary periods),
 //! which is each canary's budget too.  Off on the virtual clock, whose advances judge waits themselves (tests of it use
 //! `saman::stall::holders`, which does not read a clock).
@@ -90,9 +97,12 @@ fn report(
         return None;
     }
     if held.is_empty() {
-        return Some(
-            "no named task held past the threshold (an unnamed task, or the runtime itself)".into(),
-        );
+        // each thread's kernel state and wait to run: an unnamed task's hold (a thread running, or in a syscall) reads
+        // apart from the machine's (threads that waited to run)
+        return Some(format!(
+            "no named task held past the threshold (an unnamed task, or the runtime itself); threads: {}",
+            saman::stall::threads_line(&saman::stall::threads_now())
+        ));
     }
     Some(
         held.iter()
@@ -239,13 +249,20 @@ fn start_to(
             let mut excused = false;
             // whether the disk's hold has been named for the wait now being seen
             let mut disk_named = false;
+            // whether the machine's hold has been named for the lateness now being seen
+            let mut machine_named = false;
             loop {
                 stund::real::sleep_blocking(TICK);
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
+                // the threads' waits to run at this look: what a later lateness is measured from
+                saman::stall::note_run_waits(&saman::stall::threads_now());
+                // a canary that has not ticked since the hub's own work ended is still late from that work: its
+                // lateness is not judged until its next tick (a live hold is judged below, as before)
                 let late = watched
                     .iter()
+                    .filter(|b| !b.in_own_work_tail())
                     .map(|b| b.now().age)
                     .max()
                     .unwrap_or(Duration::ZERO);
@@ -287,9 +304,41 @@ fn start_to(
                         tell(b, line);
                     }
                     verdict = None;
+                } else if let (Some(line), Some(waits)) =
+                    (&verdict, saman::stall::machine_held(threshold, late))
+                {
+                    // no worker held by a poll, and a thread waited to run for most of the lateness: the machine did
+                    // not run the hub's threads (its load, not the hub's code). Named once, counted, and no stall under
+                    // `MACHINE_BOUND`; the canaries' beats read `Slow` for the same fact.
+                    if !machine_named {
+                        machine_named = true;
+                        saman::stall::note_machine_episode();
+                        let waited = waits
+                            .iter()
+                            .map(|w| {
+                                format!(
+                                    "{} waited {} ms to run ({})",
+                                    w.thread, w.waited_ms, w.state
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        let line = format!(
+                            "held by the machine: late {} ms; {waited}; {line}",
+                            late.as_millis()
+                        );
+                        tracing::warn!(
+                            late_ms = late.as_millis() as u64,
+                            held = line,
+                            "the machine did not run the hub's threads"
+                        );
+                        tell(b, line);
+                    }
+                    verdict = None;
                 } else if verdict.is_none() {
                     excused = false;
                     disk_named = false;
+                    machine_named = false;
                 }
                 late_looks = if verdict.is_some() { late_looks + 1 } else { 0 };
                 match (stalled, verdict) {

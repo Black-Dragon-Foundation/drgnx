@@ -333,6 +333,8 @@ re-polls every task, so it makes the canaries late. Three rules keep the diagnos
   watch makes no dump, no held ping and no hang count, and the stall thread writes `own work: task dump for N ms` instead
   of `stalled:`. The line is never hidden.
 - The hold ends by itself at its bound. A hold past the bound reads as a stall again: the excuse never extends itself.
+- After the hold ends, a canary that has not ticked since is still late from it: the excuse lasts until each canary's
+  next tick (`Beat::in_own_work_tail`, from `saman::stall::own_ends`), and never past the hold's bound from its start.
 
 **A worker held by the disk is the disk's load, and it is never silent.** On a loaded disk a worker can sit in one syscall
 (an `unlink`, a page fault of the hub's own pages) for a few hundred ms. When every worker held past the threshold is in
@@ -345,6 +347,18 @@ uninterruptible sleep (`D`) in a filesystem, page or block wait channel (`saman:
   ping and no hang count.
 A wait past the bound, or one worker held by anything else (a lock, a computation, an unknown wait), is a stall as before.
 The sync call that waits is still a defect of its owner: the line names the task.
+
+**A runtime the machine did not run is the machine's load, and it is never silent.** On a loaded machine the hub's threads
+can wait to run for a few hundred ms, and every canary is late with no worker in a poll. At each look the stall thread
+notes each worker's wait to run (`/proc/self/task/TID/schedstat`, the second field). When no worker is held by a poll past
+the threshold, a worker waited to run for half the lateness or more since it began, and the lateness is under
+`saman::stall::MACHINE_BOUND` (5 s):
+- the stall thread writes `held by the machine: late N ms; ...` (each worker, its wait to run, its state) once per
+  lateness, counts it (`saman::stall::machine_episodes`) and writes no `stalled:` line;
+- the canaries' beats read `slow`, so the control watch makes no dump, no held ping and no hang count.
+A lateness past the bound, or with a worker held by a poll, is a stall as before. A stall with no named task names each
+worker's kernel state, wait channel and wait to run, so a thread held by an unnamed task (running, or in a syscall) reads
+apart from one the machine did not run.
 
 No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
 keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).

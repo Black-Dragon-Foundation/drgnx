@@ -72,6 +72,8 @@ pub struct Beat {
     label: AtomicUsize,
     progress: AtomicU64,
     since_ms: AtomicU64,
+    /// How many holds of the hub's own work had ended at the last write ([`crate::stall::own_ends`]).
+    own_ends: AtomicU64,
 }
 
 /// A [`Beat`] as it was read.
@@ -125,6 +127,7 @@ impl Beat {
             label: AtomicUsize::new(usize::MAX),
             progress: AtomicU64::new(0),
             since_ms: AtomicU64::new(now_ms()),
+            own_ends: AtomicU64::new(crate::stall::own_ends()),
         });
         let mut reg = crate::lock(registry());
         reg.beats.retain(|w| w.strong_count() > 0);
@@ -139,6 +142,8 @@ impl Beat {
     fn wrote(&self) {
         self.progress.fetch_add(1, Ordering::Relaxed);
         self.since_ms.store(now_ms(), Ordering::Relaxed);
+        self.own_ends
+            .store(crate::stall::own_ends(), Ordering::Relaxed);
     }
 
     /// The owner starts the operation LABEL (an index into the labels given at [`Beat::new`]).
@@ -173,13 +178,20 @@ impl Beat {
         let mut state = State::of(self.state.load(Ordering::Relaxed));
         let age =
             Duration::from_millis(now_ms().saturating_sub(self.since_ms.load(Ordering::Relaxed)));
-        // a canary of the runtime that is late while the hub's own work holds the runtime is slow, not stalled; so is one
-        // that is late while every worker held past the budget waits for the disk (the disk's hold, read now from the
-        // kernel: only a late canary asks, and no thread reads a disk for it)
+        // a canary of the runtime that is late while the hub's own work holds the runtime, or that has not written since
+        // that work ended, is slow, not stalled; so is one that is late while every worker held past the budget waits for
+        // the disk, or while the machine did not run the runtime's threads (both read now from the kernel: only a late
+        // canary asks, and no thread reads a disk for it)
         if state == State::Busy
             && self.runtime_bound.load(Ordering::Relaxed)
-            && (crate::stall::own_now(stund::real::instant()).is_some()
-                || (age > self.budget && crate::stall::disk_held(self.budget).is_some()))
+            && (crate::stall::own_for(
+                stund::real::instant(),
+                self.own_ends.load(Ordering::Relaxed),
+            )
+            .is_some()
+                || (age > self.budget
+                    && (crate::stall::disk_held(self.budget).is_some()
+                        || crate::stall::machine_held(self.budget, age).is_some())))
         {
             state = State::Slow;
         }
@@ -192,6 +204,14 @@ impl Beat {
             budget: self.budget,
             critical: self.critical.load(Ordering::Relaxed),
         }
+    }
+
+    /// Whether this beat has not been written since a hold of the hub's own work ended, the hold now over and still under
+    /// its bound: its lateness is that work's until its next write ([`crate::stall::own_for`]).
+    pub fn in_own_work_tail(&self) -> bool {
+        let now = stund::real::instant();
+        crate::stall::own_now(now).is_none()
+            && crate::stall::own_for(now, self.own_ends.load(Ordering::Relaxed)).is_some()
     }
 
     /// Whether the hub's liveness depends on this beat, from now on. The owner of a thread that does not know its place
