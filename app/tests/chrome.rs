@@ -511,3 +511,55 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
         "a later frame landed the save again"
     );
 }
+
+/// A control with no name that a later build makes (its button shows only while something needs the user) is a notice at
+/// the frame that follows the build: `App::commit` reports the chrome's build problems, so no frame runs on without them.
+#[test]
+fn a_nameless_button_built_later_is_a_notice_at_the_next_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let chrome = dir.path().join("chrome");
+    std::fs::create_dir(&chrome).unwrap();
+    // the first presentation (no data) is clean; with something that needs the user, the second button has no name
+    eitri::replace_file(
+        &chrome.join("title_row.luau"),
+        concat!(
+            "local ui = require \"drgnx.ui\"\n",
+            "ui.present(\"TitleRow\", function(ui, t)\n",
+            "  ui.row({}, function(ui)\n",
+            "    ui.icon_button(\"x\", \"Close\", \"window.close\", t)\n",
+            "    ui.when(function() return t.needs_you > 0 end, function(ui)\n",
+            "      ui.icon_button(\"bell\", \"\", \"window.maximise\", t)\n",
+            "    end)\n",
+            "  end)\n",
+            "end)\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut app = shown((1440, 900));
+    app.start_chrome(Mode::Overrides(chrome)).unwrap();
+    assert!(app.notices().is_empty(), "the override loads clean");
+    // something needs the user: the title row is built again, with the nameless button
+    app.intent(W, |d, _| Ok(d.set_attention(3, Vec::new())))
+        .unwrap();
+    for serial in 2..5 {
+        app.step(frame_done()).unwrap();
+        app.step(configure(
+            serial,
+            (1440, 900 - i32::try_from(serial).unwrap()),
+        ))
+        .unwrap();
+        app.commit().expect("a frame");
+    }
+    let said: Vec<String> = app
+        .notices()
+        .window(0, 50)
+        .entries
+        .into_iter()
+        .map(|e| e.notice.text)
+        .collect();
+    assert!(
+        said.iter().any(|t| t.contains("window.maximise")),
+        "no frame reported the nameless button: {said:?}"
+    );
+}
