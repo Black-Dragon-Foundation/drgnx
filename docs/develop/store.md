@@ -683,6 +683,37 @@ records under the org folder, then the ledgers, each a mirror again; the deny-li
 caller names the store, and its test uses a sandbox's). Migrations return once the system is stable, before v1. The sections
 below say what each table holds; the schema numbers in their titles are where the table first appeared.
 
+## Copy-on-write: NOCOW on the derived stores (Hrafn redesign, 2026-12-10)
+
+A store file that is rewritten in place all day is the case that btrfs's copy-on-write likes least: each page written
+goes to a new extent, and a 27 MB store file ended with about 4,500 extents after 4,000 single-row commits, against 2
+for the same file with NOCOW (`chattr +C`; measured on a btrfs disk with a loader that commits all the time). Under `synchronous=FULL` on a busy disk the copy-on-write file also had the long commits (p99 120 to
+158 ms against 8 to 22 ms). NOCOW means no data checksums and no compression for the file, and a snapshot or reflink of
+the file makes it copy-on-write again.
+
+The rule, by the store's `Class` (`urdr::schema`):
+
+| Class | NOCOW | Why |
+|---|---|---|
+| `Derived` (the code index, vectors, history index: `code/*.db` and the others in the registry) | set | made again from its source: it loses nothing that a rebuild does not give back |
+| `Source`, `Live` (`work.db`, `runtime.db`, the decisions, the edit history) | never | the user's data keeps the integrity btrfs gives (checksums, compression), and its `FULL` sync stays |
+
+- `urdr::schema` is the one door that makes a store file, so it is the one place that sets the flag. `make_file` makes
+  the empty file of a derived store through `eitri::create_new_nocow` (`O_EXCL`, then the flag on the empty file; a flag
+  on a file that holds data has no defined effect), then the empty `-wal` and `-shm` the same way, before the first
+  connection opens it. SQLite makes the side files plain at its first write and again after the last connection closes
+  them, so they are made empty and NOCOW at every open of a derived store (a file that is there is left as it is).
+  `eitri` owns the call (`FS_IOC_SETFLAGS`); it sets the flag only on btrfs (`statfs` says so), and on any other file
+  system, and on macOS, it sets nothing and says nothing.
+- A store that exists keeps its state: its file stays copy-on-write until the store is made again (`ratatoskr store
+  reset`, or a rebuild by the schema manager). Only its `-wal` and `-shm`, which are transient, get the flag at the
+  next open.
+- A refused flag (a read-only mount, a missing right) does not stop the store: the file is made copy-on-write and the
+  hub log has the line `NOCOW was refused for a derived store file`.
+- `ratatoskr doctor --json` has `store.nocow`: one entry `{file, path, nocow}` for each derived store file that exists:
+  `true` (the flag is set), `false` (copy-on-write: made before this rule, or a flag refused) or `null` (the file system
+  has no such flag). Source and live stores are not listed.
+
 ## Schema 8: exec, report, proposal and the step table (agent system part 1, Task 4)
 
 `norn::migrate8` moves a schema-7 file to 8 in one `BEGIN IMMEDIATE` transaction (the opening rule runs it after

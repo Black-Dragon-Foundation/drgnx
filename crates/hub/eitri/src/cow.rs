@@ -21,8 +21,16 @@ fn on_btrfs(fd: std::os::fd::BorrowedFd<'_>) -> Result<bool, FsError> {
 /// NOCOW set on the file FD holds: `Ok(true)` when it is set now (or was), `Ok(false)` when the file is not on btrfs.
 /// An error is the file system's refusal of the flag on btrfs (a read-only mount, a missing right).
 #[cfg(target_os = "linux")]
-pub(crate) fn set_nocow(_fd: std::os::fd::BorrowedFd<'_>) -> Result<bool, FsError> {
-    Ok(false)
+pub(crate) fn set_nocow(fd: std::os::fd::BorrowedFd<'_>) -> Result<bool, FsError> {
+    use rustix::fs::{IFlags, ioctl_getflags, ioctl_setflags};
+    if !on_btrfs(fd)? {
+        return Ok(false);
+    }
+    let flags = ioctl_getflags(fd)?;
+    if !flags.contains(IFlags::NOCOW) {
+        ioctl_setflags(fd, flags | IFlags::NOCOW)?;
+    }
+    Ok(true)
 }
 
 #[cfg(not(target_os = "linux"))]

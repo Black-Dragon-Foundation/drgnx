@@ -52,6 +52,41 @@ fn a_derived_store_is_made_nocow_with_its_side_files_and_a_source_store_is_not()
 }
 
 #[test]
+fn a_migrated_derived_store_gets_its_side_files_with_the_flag_too() {
+    saman::entry(|b| {
+        let dir = dir();
+        let probe = dir.path().join("probe");
+        eitri::create_new(&probe, 0o600).unwrap();
+        let path = path_in(dir.path());
+        // number 1 of a chain that reaches 3: moved forward, not made again
+        file_at(&path, 1);
+        let (conn, opened) = open(
+            b,
+            &t(Class::Derived),
+            &path,
+            &install(dir.path(), By::HubStart),
+        )
+        .unwrap();
+        let conn = conn.unwrap_or_else(|| panic!("{opened:?}"));
+        assert!(
+            matches!(opened, urdr::schema::Opened::Migrated { .. }),
+            "{opened:?}"
+        );
+        conn.execute("insert into a(x) values (1)", []).unwrap();
+        for ext in ["-wal", "-shm"] {
+            let file = side(&path, ext);
+            assert_eq!(
+                eitri::nocow_of(&file).unwrap(),
+                must_say(true, &probe),
+                "{}",
+                file.display()
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_kept_derived_store_keeps_its_file_and_its_side_files_get_the_flag() {
     saman::entry(|b| {
         let dir = dir();
