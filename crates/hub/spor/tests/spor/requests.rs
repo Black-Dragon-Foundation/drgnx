@@ -45,6 +45,29 @@ fn a_fork_with_the_same_request_is_one_stream_and_gives_its_first_outcome() {
     .unwrap();
 }
 
+// hub supervisor design S4: the retention drops the old kept outcomes; the command is then new again
+#[test]
+fn a_table_at_its_bound_loses_only_its_oldest_unprotected_rows() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let trunk = st.trunk("main").expect("a trunk");
+        assert_eq!(st.request("agent-1", "r1").expect("a request"), None);
+        st.fork(b, trunk, TaskId(7)).expect("a fork");
+        assert!(st.request("agent-1", "r1").expect("a request").is_some());
+        st.disarm();
+        let (_outbox, req) = st.retain(0, u64::MAX).expect("the retention");
+        assert_eq!(req, 1, "the kept outcome went");
+        assert_eq!(
+            st.request("agent-1", "r1").expect("a request"),
+            None,
+            "the key is new again"
+        );
+        st.disarm();
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_close_with_a_request_key_keeps_the_closed_state() {
     saman::entry(|b| {
