@@ -211,6 +211,7 @@ async fn session(
         .map_err(|e| format!("the check's network: {e}"))?;
     // the check's steps; their network ends after them, whatever they answer (its end removes its sockets on a blocking
     // thread, never in a drop)
+    let (stderr_tx, mut stderr_rx) = mpsc::unbounded_channel::<String>();
     let ran = async {
         let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
             .await
@@ -218,7 +219,6 @@ async fn session(
         let hub = launched
             .browser
             .ok_or("the launch made no browser socketpair")?;
-        let (stderr_tx, mut stderr_rx) = mpsc::unbounded_channel();
         let hooks = CheckHooks {
             gate: Arc::new(|| Box::pin(async { Gate::Allow }) as mimir::BoxFuture<'static, Gate>),
             stderr: stderr_tx,
