@@ -332,6 +332,8 @@ fn a_thread_owner_ends_with_no_pool_thread() {
     .expect("a pool");
     // the pool's one blocking thread is held for the whole stop
     let (hold, held) = std::sync::mpsc::channel::<()>();
+    let pool = ex.handle();
+    let _in_pool = pool.enter();
     let _hold = saman::spawn_blocking("tree-test-hold", move |_b| {
         saman::delivered(held.recv(), "the pool's hold");
     });

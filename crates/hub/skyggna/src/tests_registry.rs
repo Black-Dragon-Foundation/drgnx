@@ -717,6 +717,9 @@ fn test_tree() -> saman::tree::Tree {
 
 /// TREE ended: every owner ended clean, and none is left.
 async fn end_clean(tree: &saman::tree::Tree) {
+    // the load's thread is real work: the stop's bound runs on real time, not on a clock that jumps while the runtime
+    // is idle (a tree owner that is a thread of its own is no pending blocking task of the runtime)
+    tokio::time::resume();
     let ends = tree.stop(&saman::Cancel::new()).await;
     assert!(ends.iter().all(|(_, e)| e.is_clean()), "{ends:?}");
     assert!(tree.names().is_empty(), "{:?}", tree.names());

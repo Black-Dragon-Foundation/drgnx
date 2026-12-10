@@ -329,7 +329,10 @@ impl Tree {
     pub fn thread(&self, spec: Spec, mut thread: ThreadEnd) {
         self.add(spec, move || {
             thread.ask();
+            // the wait for a thread is told to the test clock's barrier, as a blocking task's is ([`crate::wait`])
+            let waiting = crate::wait::begin();
             Box::pin(async move {
+                let _waiting = waiting;
                 thread.wait_ended().await;
                 thread.collect()
             })
@@ -343,12 +346,14 @@ impl Tree {
     pub fn blocking(&self, spec: Spec, stop: impl FnOnce() + Send + 'static) {
         self.add(spec, move || {
             let (done, ended) = tokio::sync::oneshot::channel::<()>();
+            let waiting = crate::wait::begin();
             let started = crate::spawn_thread("tree:stop", move |_b| {
                 stop();
                 // a receiver that is gone is a stop that was given up on: nothing to tell
                 crate::delivered(done.send(()), "a blocking owner's end");
             });
             Box::pin(async move {
+                let _waiting = waiting;
                 if let Err(e) = started {
                     return of_error(e);
                 }

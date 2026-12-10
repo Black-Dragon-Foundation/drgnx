@@ -110,6 +110,8 @@ fn an_async_wait_ends_with_the_threads_signal_and_takes_no_pool_thread() {
     .expect("a pool");
     // the pool's one blocking thread is held
     let (hold_tx, hold_rx) = channel::<()>();
+    let pool = ex.handle();
+    let _in_pool = pool.enter();
     let _hold = saman::spawn_blocking("thread-end-test-hold", move |_b| {
         saman::delivered(hold_rx.recv(), "the hold");
     });
