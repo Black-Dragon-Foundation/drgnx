@@ -114,14 +114,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         hub_dir.clone(),
         log_dir.clone(),
     ];
-    let made = crate::clock::blocking(move |b| {
-        private
-            .iter()
-            .try_for_each(|dir| paths::private_dir(b, dir))
-    })
-    .await
-    .map_err(|e| std::io::Error::other(e.to_string()))
-    .and_then(|r| r);
+    let made =
+        crate::clock::blocking(move |b| private.iter().try_for_each(|dir| paths::private_dir(dir)))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))
+            .and_then(|r| r);
     if let Err(e) = made {
         annall::err_line(&format!("ratatoskr: cannot start: {e}"));
         return Exit::CannotStart;

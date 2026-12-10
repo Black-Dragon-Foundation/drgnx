@@ -1423,9 +1423,9 @@ impl Sessions {
             .iter()
             .map(|(sid, l)| (sid.clone(), l.row.clone()))
             .collect();
-        let gone: Vec<String> = crate::clock::blocking(move |_b| {
+        let gone: Vec<String> = crate::clock::blocking(move |b| {
             rows.into_iter()
-                .filter(|(_, row)| !owner_alive(row))
+                .filter(|(_, row)| !owner_alive(b, row))
                 .map(|(sid, _)| sid)
                 .collect()
         })
@@ -1467,8 +1467,18 @@ impl Sessions {
             }
         };
         let _one = self.serial.lock().await;
-        for row in all {
-            if !owner_alive(&row) {
+        // the owners are looked up in /proc off the hub's workers; a lookup that failed to run keeps the row
+        let looked = all.clone();
+        let alive = crate::clock::blocking(move |b| {
+            looked
+                .iter()
+                .map(|row| owner_alive(b, row))
+                .collect::<Vec<bool>>()
+        })
+        .await
+        .unwrap_or_default();
+        for (i, row) in all.into_iter().enumerate() {
+            if !alive.get(i).copied().unwrap_or(true) {
                 if let Ok(dir) = paths::session_dir(&store.env, &store.socket, &row.sid) {
                     remove_dir(&dir);
                 }
@@ -1874,12 +1884,12 @@ mod tests {
                 plugins: None,
             };
             let start = draugr::start_time(b, me() as i32).unwrap();
-            assert!(owner_alive(&row(me(), start)));
+            assert!(owner_alive(b, &row(me(), start)));
             assert!(
-                !owner_alive(&row(me(), start + 1)),
+                !owner_alive(b, &row(me(), start + 1)),
                 "the same pid with another start time is another process"
             );
-            assert!(!owner_alive(&row(0, start)));
+            assert!(!owner_alive(b, &row(0, start)));
             // a process that ended: a zombie until it is reaped, then nothing; gone either way
             let mut child = crate::proc::Command::new("sleep")
                 .arg("60")
@@ -1891,7 +1901,7 @@ mod tests {
                 .unwrap();
             let pid = child.id();
             let start = draugr::start_time(b, pid as i32).unwrap();
-            assert!(owner_alive(&row(pid, start)));
+            assert!(owner_alive(b, &row(pid, start)));
             child.kill().unwrap();
             // Wait for the child to have ended without reaping it (WNOWAIT): from then on it is a zombie.
             // SAFETY: waitid(2) on our own child, with a zeroed `siginfo_t` for it to fill in.
@@ -1906,9 +1916,9 @@ mod tests {
             };
             assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
             assert!(peer::zombie(pid as i32), "ended, not reaped");
-            assert!(!owner_alive(&row(pid, start)), "a zombie is gone");
+            assert!(!owner_alive(b, &row(pid, start)), "a zombie is gone");
             child.wait().unwrap();
-            assert!(!owner_alive(&row(pid, start)));
+            assert!(!owner_alive(b, &row(pid, start)));
         })
         .unwrap();
     }

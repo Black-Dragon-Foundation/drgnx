@@ -496,7 +496,7 @@ impl Gate {
                     continue;
                 }
             };
-            if let Some(why) = gone(&kept, sessions) {
+            if let Some(why) = gone(&kept, sessions).await {
                 tracing::info!(agent = kept.reg.agent, "dropped a registration: {why}");
                 delete(db, &hash).await;
                 continue;
@@ -554,10 +554,16 @@ impl Gate {
     /// Prune the registrations whose owner is gone or whose session closed (each tick).
     pub async fn prune(&self, sessions: &Sessions) {
         let Ok(db) = self.db() else { return };
-        let gone: Vec<(String, String)> = read(&self.regs.0)
+        let asked: Vec<(String, Option<(u32, u64)>, Option<String>)> = read(&self.regs.0)
             .iter()
-            .filter_map(|(h, k)| gone(k, sessions).map(|why| (h.clone(), why)))
+            .map(|(h, k)| (h.clone(), k.owner, closed(k, sessions)))
             .collect();
+        let mut gone: Vec<(String, String)> = Vec::new();
+        for (hash, owner, closed) in asked {
+            if let Some(why) = owner_gone(owner).await.or(closed) {
+                gone.push((hash, why));
+            }
+        }
         if gone.is_empty() {
             return;
         }
@@ -1087,15 +1093,26 @@ impl Gate {
 }
 
 /// Why kept registration K goes: its owner is gone (a dead pid, or another start time), or its session closed.
-fn gone(b: &saman::Blocking, k: &Kept, sessions: &Sessions) -> Option<String> {
-    if let Some((pid, start)) = k.owner {
-        let now = i32::try_from(pid)
+async fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
+    owner_gone(k.owner).await.or_else(|| closed(k, sessions))
+}
+
+/// Why the owner (its pid and start time) is gone, read from /proc on the FS class.
+async fn owner_gone(owner: Option<(u32, u64)>) -> Option<String> {
+    let (pid, start) = owner?;
+    let now = crate::clock::blocking(move |b| {
+        i32::try_from(pid)
             .ok()
-            .and_then(|p| sessions::owner_start(b, p));
-        if now != Some(start) {
-            return Some(format!("its owner (pid {pid}) is gone"));
-        }
-    }
+            .and_then(|p| sessions::owner_start(b, p))
+    })
+    .await
+    .ok()
+    .flatten();
+    (now != Some(start)).then(|| format!("its owner (pid {pid}) is gone"))
+}
+
+/// Why K's session is closed, if it is one.
+fn closed(k: &Kept, sessions: &Sessions) -> Option<String> {
     match &k.reg.listener {
         ListenerId::Session(sid) if !sessions.is_live(sid) => {
             Some(format!("its session {sid} is closed"))
