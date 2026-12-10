@@ -602,10 +602,10 @@ mod tests {
         .unwrap();
     }
 
-    /// A store dropped off a runtime thread waits for its thread (a request that runs, then the close), so a store
-    /// opened on the file after the drop never meets the old thread. The wait for "not yet" is a short real bound.
+    /// A store dropped without its end never waits for its thread (a drop reports and asks, on any thread): the thread
+    /// runs its request and ends by itself. The bound is a fail-safe: a drop that waited would not return in it.
     #[test]
-    fn a_store_dropped_off_a_runtime_waits_for_its_thread() {
+    fn a_store_dropped_without_its_end_does_not_wait_for_its_thread() {
         saman::entry(|b| {
             use std::time::Duration;
             let dir = tempfile::tempdir().unwrap();
@@ -641,16 +641,47 @@ mod tests {
                 saman::delivered(dropped_tx.send(()), "test: dropped");
             })
             .unwrap();
-            let early = dropped.recv_timeout(Duration::from_millis(300));
+            let during = dropped.recv_timeout(Duration::from_secs(3));
             release.send(()).unwrap();
-            let late = dropped.recv_timeout(Duration::from_secs(30));
             request.join().unwrap().unwrap();
             dropper.join().unwrap();
             assert!(
-                early.is_err(),
-                "the drop returned while the thread ran its request"
+                during.is_ok(),
+                "the drop waited for the thread that ran its request"
             );
-            assert!(late.is_ok(), "the drop ends once the thread has");
+        })
+        .unwrap();
+    }
+
+    /// A store opened on the file again after a runtime thread's holder ended the old one (its `shutdown`, on a blocking
+    /// class) never meets the old thread: the close is done before the file opens.
+    #[test]
+    fn a_store_dropped_on_a_runtime_thread_is_ended_by_its_holder_before_the_file_opens_again() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = || StoreSpec {
+                path: dir.path().join("t.db"),
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&TABLE_T),
+            };
+            let (store, h) = Store::spawn(b, spec()).unwrap();
+            let again = saman::block_on_current(async {
+                drop(h);
+                saman::spawn_blocking("urdr-test-end", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+                assert!(
+                    !saman::live_threads().contains(&"urdr".to_string()),
+                    "the old thread is gone before the file opens again"
+                );
+                saman::spawn_blocking("urdr-test-open", move |b| Store::spawn(b, spec()).is_ok())
+                    .await
+                    .unwrap()
+            });
+            assert!(again, "the file opens again");
         })
         .unwrap();
     }
