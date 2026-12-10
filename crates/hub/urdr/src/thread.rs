@@ -2,8 +2,10 @@
 
 use crate::pressure::{Event, Gauge, Limits, Reading};
 use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec, open_store};
+use saman::owner::ThreadEnd;
+use saman::tree::End;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stund::Instant;
@@ -116,12 +118,12 @@ fn checkpoint(conn: &Connection, beat: &saman::beat::Beat) {
 /// What the store thread runs now: where its request came from and since when.
 type Running = Arc<Mutex<Option<(&'static std::panic::Location<'static>, Instant)>>>;
 
-/// Owns the store thread. `shutdown` (or drop) stops it; pending requests fail with `Error::Closed`.
+/// Owns the store thread. `shutdown` ends it and waits (a blocking call: off the runtime); a drop without it only reports
+/// and asks the thread to end, and never waits. Pending requests fail with `Error::Closed`.
 pub struct Store {
     tx: mpsc::Sender<Job>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    /// Set by the thread as it ends (what [`Stopper::ended`] reads).
-    ended: Arc<AtomicBool>,
+    /// The thread and its end: the ask, the thread's own end signal, the join.
+    thread: ThreadEnd,
     /// The thread's heartbeat (see [`Store::beat`]).
     beat: Arc<saman::beat::Beat>,
 }
@@ -191,8 +193,6 @@ impl Store {
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
         let running: Running = Arc::default();
         let seen = running.clone();
-        let ended = Arc::new(AtomicBool::new(false));
-        let done = ended.clone();
         let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
         let mine = beat.clone();
         let checkpoints = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -202,93 +202,102 @@ impl Store {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let (pressure_tx, pressure) = watch::channel(Reading::UNSEEN);
-        let thread = saman::spawn_thread("urdr", move |_b| {
-            // a panic of a request reads as `Dead`, a quiet end as `Idle`
-            let _alive = mine.guard();
-            // the pressure: this thread is its one writer, and a restart starts it `Normal` again
-            let mut gauge = Gauge::new(limits);
-            let mut waiting = Waiting::default();
-            // a write left the WAL past `WAL_SOFT`: a checkpoint is due (an event of a request, never a timer)
-            let mut due = false;
-            loop {
-                // what has come is taken in, so that the next request is chosen by lane
-                while !waiting.stopping {
-                    match rx.try_recv() {
-                        Ok(job) => waiting.take(job),
-                        Err(mpsc::error::TryRecvError::Empty) => break,
-                        Err(mpsc::error::TryRecvError::Disconnected) => {
-                            waiting.stopping = true;
+        let asker = tx.clone();
+        let thread = ThreadEnd::start(
+            "urdr",
+            move || {
+                // a full queue refuses: the caller asks again once the thread has taken some
+                if asker.try_send(Job::Stop).is_err() {
+                    tracing::debug!("the urdr store's queue is full: the stop is asked again");
+                }
+            },
+            move |_b| {
+                // a panic of a request reads as `Dead`, a quiet end as `Idle`
+                let _alive = mine.guard();
+                // the pressure: this thread is its one writer, and a restart starts it `Normal` again
+                let mut gauge = Gauge::new(limits);
+                let mut waiting = Waiting::default();
+                // a write left the WAL past `WAL_SOFT`: a checkpoint is due (an event of a request, never a timer)
+                let mut due = false;
+                loop {
+                    // what has come is taken in, so that the next request is chosen by lane
+                    while !waiting.stopping {
+                        match rx.try_recv() {
+                            Ok(job) => waiting.take(job),
+                            Err(mpsc::error::TryRecvError::Empty) => break,
+                            Err(mpsc::error::TryRecvError::Disconnected) => {
+                                waiting.stopping = true;
+                            }
                         }
                     }
-                }
-                let next = waiting.interactive.pop_front();
-                let next = match next {
-                    Some(req) => Some(req),
-                    None if due => {
-                        due = false;
-                        counted.fetch_add(1, Ordering::Relaxed);
-                        checkpoint(&conn, &mine);
-                        feed(
-                            &mut gauge,
-                            &pressure_tx,
-                            &name,
-                            Event::Wal(wal_bytes(&path)),
-                        );
-                        continue;
-                    }
-                    None => {
-                        let depth = waiting.background.len();
-                        let req = waiting.background.pop_front();
-                        if let Some(req) = &req {
-                            // what a background request waited, and how many wait with it: the pressure's evidence
+                    let next = waiting.interactive.pop_front();
+                    let next = match next {
+                        Some(req) => Some(req),
+                        None if due => {
+                            due = false;
+                            counted.fetch_add(1, Ordering::Relaxed);
+                            checkpoint(&conn, &mine);
                             feed(
                                 &mut gauge,
                                 &pressure_tx,
                                 &name,
-                                Event::QueueAge(req.queued.since(Instant::now())),
+                                Event::Wal(wal_bytes(&path)),
                             );
-                            feed(&mut gauge, &pressure_tx, &name, Event::Depth(depth));
+                            continue;
                         }
-                        req
+                        None => {
+                            let depth = waiting.background.len();
+                            let req = waiting.background.pop_front();
+                            if let Some(req) = &req {
+                                // what a background request waited, and how many wait with it: the pressure's evidence
+                                feed(
+                                    &mut gauge,
+                                    &pressure_tx,
+                                    &name,
+                                    Event::QueueAge(req.queued.since(Instant::now())),
+                                );
+                                feed(&mut gauge, &pressure_tx, &name, Event::Depth(depth));
+                            }
+                            req
+                        }
+                    };
+                    let Some(Req {
+                        at,
+                        write,
+                        run: job,
+                        ..
+                    }) = next
+                    else {
+                        if waiting.stopping {
+                            break;
+                        }
+                        match rx.blocking_recv() {
+                            Some(job) => waiting.take(job),
+                            None => waiting.stopping = true,
+                        }
+                        continue;
+                    };
+                    *saman::lock(&seen) = Some((at, Instant::now()));
+                    mine.busy(0);
+                    let measured = job(&conn, &mine);
+                    mine.idle();
+                    *saman::lock(&seen) = None;
+                    if let Some(event) = measured {
+                        feed(&mut gauge, &pressure_tx, &name, event);
                     }
-                };
-                let Some(Req {
-                    at,
-                    write,
-                    run: job,
-                    ..
-                }) = next
-                else {
-                    if waiting.stopping {
-                        break;
+                    if write {
+                        let wal = wal_bytes(&path);
+                        feed(&mut gauge, &pressure_tx, &name, Event::Wal(wal));
+                        if wal > WAL_SOFT {
+                            due = true;
+                        }
                     }
-                    match rx.blocking_recv() {
-                        Some(job) => waiting.take(job),
-                        None => waiting.stopping = true,
-                    }
-                    continue;
-                };
-                *saman::lock(&seen) = Some((at, Instant::now()));
-                mine.busy(0);
-                let measured = job(&conn, &mine);
-                mine.idle();
-                *saman::lock(&seen) = None;
-                if let Some(event) = measured {
-                    feed(&mut gauge, &pressure_tx, &name, event);
                 }
-                if write {
-                    let wal = wal_bytes(&path);
-                    feed(&mut gauge, &pressure_tx, &name, Event::Wal(wal));
-                    if wal > WAL_SOFT {
-                        due = true;
-                    }
-                }
-            }
-            debug_assert!(waiting.is_empty());
-            // the connection closes with this thread; the stop is seen only after that
-            drop(conn);
-            done.store(true, Ordering::Release);
-        })
+                debug_assert!(waiting.is_empty());
+                // the connection closes with this thread; the thread's end signal comes only after that
+                drop(conn);
+            },
+        )
         .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
         let handle = Handle {
             tx: tx.clone(),
@@ -299,15 +308,7 @@ impl Store {
             checkpoints,
             pressure,
         };
-        Ok((
-            Store {
-                tx,
-                thread: Some(thread),
-                ended,
-                beat,
-            },
-            handle,
-        ))
+        Ok((Store { tx, thread, beat }, handle))
     }
 
     /// The thread's heartbeat: `Busy` with label `request` while a request runs, `Idle` between them, `Dead` when the
@@ -318,45 +319,15 @@ impl Store {
 
     /// A handle that asks the thread to stop, and says when it has, with no runtime ([`Stopper`]): the hub's forced end.
     pub fn stopper(&self) -> Stopper {
-        let tx = self.tx.clone();
-        Stopper::new(
-            move || {
-                // a full queue refuses: the caller asks again once the thread has taken some
-                if tx.try_send(Job::Stop).is_err() {
-                    tracing::debug!("the urdr store's queue is full: the stop is asked again");
-                }
-            },
-            self.ended.clone(),
-        )
+        self.thread.stopper()
     }
 
-    /// Stop the thread and wait for it, which closes the connection. Blocking: not for an async worker.
+    /// Stop the thread and wait for it, which closes the connection: the one end of a store (a drop only reports).
+    /// Blocking: not for an async worker. The stop waits for room in a full queue, so it is always delivered.
     pub fn shutdown(mut self) {
         saman::delivered(self.tx.blocking_send(Job::Stop), "urdr store stop");
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
+        if self.thread.end_unbounded() == End::Panicked {
             tracing::warn!("the urdr store thread panicked outside a request");
-        }
-    }
-}
-
-impl Drop for Store {
-    /// Asks the thread to stop. Off a runtime thread it also waits for the thread, so a store opened on the same file
-    /// after the drop never meets the old thread's last request and its close; on a runtime thread it cannot wait (it
-    /// would hold a worker), so such a caller uses [`Store::shutdown`] on a blocking class when it opens the file again.
-    /// It waits only when the stop was queued: a full queue refuses it, and the thread then ends with its last handle.
-    fn drop(&mut self) {
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        let queued = self.tx.try_send(Job::Stop).is_ok();
-        if queued && tokio::runtime::Handle::try_current().is_err() {
-            if thread.join().is_err() {
-                tracing::warn!("the urdr store thread panicked outside a request");
-            }
-        } else if !queued {
-            tracing::debug!("the urdr store's queue is full: its thread ends with its last handle");
         }
     }
 }
@@ -602,10 +573,10 @@ mod tests {
         .unwrap();
     }
 
-    /// A store dropped off a runtime thread waits for its thread (a request that runs, then the close), so a store
-    /// opened on the file after the drop never meets the old thread. The wait for "not yet" is a short real bound.
+    /// A store dropped without its end never waits for its thread (a drop reports and asks, on any thread): the thread
+    /// runs its request and ends by itself. The bound is a fail-safe: a drop that waited would not return in it.
     #[test]
-    fn a_store_dropped_off_a_runtime_waits_for_its_thread() {
+    fn a_store_dropped_without_its_end_does_not_wait_for_its_thread() {
         saman::entry(|b| {
             use std::time::Duration;
             let dir = tempfile::tempdir().unwrap();
@@ -641,16 +612,52 @@ mod tests {
                 saman::delivered(dropped_tx.send(()), "test: dropped");
             })
             .unwrap();
-            let early = dropped.recv_timeout(Duration::from_millis(300));
+            let during = dropped.recv_timeout(Duration::from_secs(3));
             release.send(()).unwrap();
-            let late = dropped.recv_timeout(Duration::from_secs(30));
             request.join().unwrap().unwrap();
             dropper.join().unwrap();
             assert!(
-                early.is_err(),
-                "the drop returned while the thread ran its request"
+                during.is_ok(),
+                "the drop waited for the thread that ran its request"
             );
-            assert!(late.is_ok(), "the drop ends once the thread has");
+        })
+        .unwrap();
+    }
+
+    /// A store opened on the file again after a runtime thread's holder ended the old one (its `shutdown`, on a blocking
+    /// class) never meets the old thread: the close is done before the file opens.
+    #[test]
+    fn a_store_dropped_on_a_runtime_thread_is_ended_by_its_holder_before_the_file_opens_again() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = |path: std::path::PathBuf| StoreSpec {
+                path,
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&TABLE_T),
+            };
+            let file = dir.path().join("t.db");
+            let (store, h) = Store::spawn(b, spec(file.clone())).unwrap();
+            let again = saman::block_on_current(async {
+                drop(h);
+                saman::spawn_blocking("urdr-test-end", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+                assert!(
+                    !saman::live_threads().contains(&"urdr".to_string()),
+                    "the old thread is gone before the file opens again"
+                );
+                saman::spawn_blocking("urdr-test-open", move |b| {
+                    Store::spawn(b, spec(file))
+                        .map(|(again, _h)| again.shutdown())
+                        .is_ok()
+                })
+                .await
+                .unwrap()
+            });
+            assert!(again, "the file opens again");
         })
         .unwrap();
     }

@@ -158,6 +158,24 @@ impl ThreadEnd {
         end
     }
 
+    /// Ask the thread and wait for its end signal with no bound, then join: for an owner that holds queued writes and a
+    /// file's lease, which is waited for as long as it takes (the stop tree's `Kind::Store`). It blocks: never on a
+    /// runtime's thread.
+    pub fn end_unbounded(&mut self) -> End {
+        if let Some(end) = &self.ended {
+            return end.clone();
+        }
+        self.ask();
+        let shared = &self.stopper.shared;
+        drop(
+            shared
+                .wake
+                .wait_while(lock(&shared.ended), |ended| !*ended)
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        self.collect()
+    }
+
     /// Ask the thread and wait for its end signal at most BOUND (real time), then join. It blocks: never on a runtime's
     /// thread. A thread that does not end within BOUND is [`End::Stuck`] and is left; no join waits for it. A second call
     /// after an end gives the same end.

@@ -15,6 +15,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use stund::Instant;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use saman::owner::ThreadEnd;
+use saman::tree::End;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
@@ -166,12 +168,11 @@ pub struct GaveBack {
     pub ms: f64,
 }
 
-/// Owns the writer thread; [`Writer::shutdown`] (or drop) stops it, and pending requests answer [`WriteError::Closed`].
+/// Owns the writer thread; [`Writer::shutdown`] ends it and waits (a drop without it only reports and asks the thread to
+/// end), and pending requests answer [`WriteError::Closed`].
 pub struct Writer {
-    thread: Option<std::thread::JoinHandle<()>>,
-    stop: mpsc::Sender<Msg>,
-    /// Set by the thread as it ends (what [`crate::Stopper::ended`] reads).
-    ended: Arc<std::sync::atomic::AtomicBool>,
+    /// The thread and its end: the ask, the thread's own end signal, the join.
+    thread: ThreadEnd,
     /// The thread's heartbeat (see [`Writer::beat`]).
     beat: Arc<saman::beat::Beat>,
 }
@@ -245,14 +246,7 @@ impl Writer {
     /// A handle that asks the thread to stop, and says when it has, with no runtime ([`crate::Stopper`]): the hub's
     /// forced end. The stop is queued behind the writes already queued.
     pub fn stopper(&self) -> crate::Stopper {
-        let tx = self.stop.clone();
-        crate::Stopper::new(
-            move || {
-                // a thread that ended is no one to stop
-                saman::delivered(tx.send(Msg::Stop), "urdr writer stop");
-            },
-            self.ended.clone(),
-        )
+        self.thread.stopper()
     }
 
     /// The thread's heartbeat: `Busy` with label `request` while a batch runs, `Idle` between batches, `Dead` when the
@@ -263,19 +257,8 @@ impl Writer {
 
     /// Stop the thread and wait for it, which closes the connection. Blocking: not for an async worker.
     pub fn shutdown(mut self) {
-        saman::delivered(self.stop.send(Msg::Stop), "urdr writer stop");
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
+        if self.thread.end_unbounded() == End::Panicked {
             tracing::warn!("the urdr writer thread panicked outside a request");
-        }
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        if self.thread.is_some() {
-            saman::delivered(self.stop.send(Msg::Stop), "urdr writer stop");
         }
     }
 }
@@ -312,22 +295,27 @@ fn spawn(
         touched: Arc::default(),
         hooked: false,
     };
-    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let done = ended.clone();
     let beat = crate::thread::beat_of("urdr-writer");
     let mine = beat.clone();
-    let thread = saman::spawn_thread("urdr-writer", move |b| {
-        // a panic reads as `Dead`
-        let _alive = mine.guard();
-        state.open(b);
-        state.give_back_space(&mine);
-        // the open is whole: `spawn` hands the store out only now (a `VACUUM` holds every reader for its whole run)
-        saman::delivered(ready_tx.send(()), "the writer's open");
-        state.serve(b, rx, &mine);
-        // the connection closes with the state; the stop is seen only after that
-        drop(state);
-        done.store(true, std::sync::atomic::Ordering::Release);
-    })
+    let asker = tx.clone();
+    let thread = ThreadEnd::start(
+        "urdr-writer",
+        move || {
+            // a thread that ended is no one to stop
+            saman::delivered(asker.send(Msg::Stop), "urdr writer stop");
+        },
+        move |b| {
+            // a panic reads as `Dead`
+            let _alive = mine.guard();
+            state.open(b);
+            state.give_back_space(&mine);
+            // the open is whole: `spawn` hands the store out only now (a `VACUUM` holds every reader for its whole run)
+            saman::delivered(ready_tx.send(()), "the writer's open");
+            state.serve(b, rx, &mine);
+            // the connection closes with the state; the thread's end signal comes only after that
+            drop(state);
+        },
+    )
     .map_err(|e| crate::Error::Io(std::io::Error::other(e.to_string())))?;
     // the open and the start's give-back are one step of the start: the caller is on a blocking thread (the hub's
     // `open_store`, a test's own thread), never on a runtime worker. A thread that ended before it said so (a panic) leaves
@@ -341,15 +329,7 @@ fn spawn(
         permits: Arc::new(Semaphore::new(QUEUE)),
         status,
     };
-    Ok((
-        Writer {
-            thread: Some(thread),
-            stop: tx,
-            ended,
-            beat,
-        },
-        handle,
-    ))
+    Ok((Writer { thread, beat }, handle))
 }
 
 impl WriterHandle {
