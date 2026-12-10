@@ -1389,9 +1389,30 @@ fn differing(base: &Path, tree: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The answer for ROOT once the checks the gate started have ended. The gate waits `GATE_WAIT` for them; on a loaded disk
+/// they can take longer, and the answer then names the check that runs (`Checking`, a typed reason, never a silent
+/// lag). The wait here is for the checks' end, an event (`settle_trees`), and the second answer is the one judged.
+async fn settled_view(p: &Project, root: &Path) -> ratatoskr::search::project::ViewOf {
+    let v = p.view_for(root, false).await.unwrap();
+    if v.fresh.exact() {
+        return v;
+    }
+    assert!(
+        v.fresh
+            .lags
+            .iter()
+            .all(|l| matches!(l.why, hrafn::LagWhy::Checking | hrafn::LagWhy::Seeding)),
+        "an answer that is not exact names a running check or seed only: {:?}",
+        v.fresh
+    );
+    p.settle_trees().await;
+    p.view_for(root, false).await.unwrap()
+}
+
 /// Pattern D. The property: after any sequence of edits, temporary renames, short-lived directories, commits, resets,
 /// base moves, dropped events, evictions and restarts, the answer for a tree is exact and its rows are what a
-/// from-scratch diff of the two checkouts gives. The sequences are from fixed seeds (no clock, no wait).
+/// from-scratch diff of the two checkouts gives. The sequences are from fixed seeds (no clock); the answer is judged
+/// once the checks the gate started have ended.
 #[test]
 fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
     for seed in 1..=6u64 {
@@ -1468,8 +1489,8 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                         }
                         _ => {}
                     }
-                    let b = p.view_for(&f.root, false).await.unwrap();
-                    let v = p.view_for(&t, false).await.unwrap();
+                    let b = settled_view(&p, &f.root).await;
+                    let v = settled_view(&p, &t).await;
                     assert!(b.fresh.exact(), "seed {seed} step {step}: {:?}", b.fresh);
                     assert!(v.fresh.exact(), "seed {seed} step {step}: {:?}", v.fresh);
                     assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
