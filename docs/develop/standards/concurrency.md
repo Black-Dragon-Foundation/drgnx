@@ -232,6 +232,12 @@ A method that takes turns is
   stop early takes a `saman::Cancel` that the job checks at its awaits.
 - **The stop.** The job that runs finishes, and every job still queued ends: its caller gets a `Cancelled` error, never a
   hang. A `run` after the stop gets the same error. A panic in a job ends the owner the same way.
+- **Whose owner.** An owner of the hub starts in the hub's stop tree, and the hub's trees are strict: a tree dropped
+  with a live owner panics, so a test rig that makes a part starts its owners and ends them (`f.end().await`, or the
+  part's own end). A part that is itself an owner in the stop tree (the runner, a search project) starts its `Ordered`
+  with `start_scoped()` and ends it in its own end with `end().await`; the task also ends when the part is dropped.
+  A test rig that builds one part alone runs its owner's start on its runtime (`Settings::start_turns`,
+  `Mirrors::start`), once for each runtime: an owner whose runtime ended stays ended.
 
 **Enforced by:** clippy's `disallowed-methods` on `std::thread::spawn`, `std::thread::Builder::spawn`, `tokio::spawn`,
 `tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, clippy's `await-holding-invalid-types` (above), and
