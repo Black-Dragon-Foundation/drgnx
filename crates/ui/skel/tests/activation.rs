@@ -21,7 +21,7 @@ struct Recorder {
 }
 
 impl Recorder {
-    fn start(b: &saman::Blocking, profile: &str) -> Recorder {
+    fn start(_b: &saman::Blocking, profile: &str) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
         let bin = std::env::var_os("NH_RECORDER")
             .map(PathBuf::from)
