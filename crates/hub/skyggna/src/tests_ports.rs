@@ -195,6 +195,7 @@ fn a_block_another_process_holds_is_passed_over() {
             ])
             .env("DRGNX_TEST_HOLD_DIR", locks(&t))
             .spawn(
+                b,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Null,

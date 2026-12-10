@@ -164,7 +164,12 @@ impl Probe for Fake {
     fn real(&mut self, p: &Path) -> Option<PathBuf> {
         self.real.get(p).cloned()
     }
-    fn ignored(&mut self, _root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+    fn ignored(
+        &mut self,
+        _b: &saman::Blocking,
+        _root: &Path,
+        paths: &[PathBuf],
+    ) -> BTreeSet<PathBuf> {
         paths
             .iter()
             .filter(|p| self.ignored.contains(*p))

@@ -349,7 +349,7 @@ pub struct Agent {
 impl Agent {
     /// Starts the agent under RUNTIME_DIR (`drgnx-runners/agent.sock`) and returns once its socket is there: it prints
     /// `SSH_AUTH_SOCK=…` after binding it. Blocking.
-    pub fn start(runtime_dir: &Path) -> io::Result<Agent> {
+    pub fn start(b: &saman::Blocking, runtime_dir: &Path) -> io::Result<Agent> {
         let dir = runtime_dir.join("drgnx-runners");
         crate::runners::ssh_config::private_dir(&dir)?;
         let sock = dir.join("agent.sock");
@@ -362,6 +362,7 @@ impl Agent {
             .arg("-a")
             .arg(&sock)
             .spawn(
+                b,
                 crate::proc::Io::Null,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Null,
@@ -387,13 +388,14 @@ impl Agent {
     }
 
     /// KEY to the agent for LIFETIME, through `ssh-add -t SECS -` with the key on stdin: never a file. Blocking.
-    pub fn add(&self, key: &UserKey, lifetime: Duration) -> io::Result<()> {
+    pub fn add(&self, b: &saman::Blocking, key: &UserKey, lifetime: Duration) -> io::Result<()> {
         let mut child = clean("ssh-add", Some(self.sock.as_path()))
             .arg("-q")
             .arg("-t")
             .arg(lifetime.as_secs().max(1).to_string())
             .arg("-")
             .spawn(
+                b,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Null,
                 crate::proc::Io::Pipe,
@@ -620,8 +622,8 @@ mod tests {
             let pem = ca.to_secret();
             let user = UserKey::generate();
             let cert = ca.sign(&user.public(), "drgnx-c1", Duration::from_secs(3600));
-            let agent = Agent::start(runtime.path()).unwrap();
-            agent.add(&user, Duration::from_secs(60)).unwrap();
+            let agent = Agent::start(b, runtime.path()).unwrap();
+            agent.add(b, &user, Duration::from_secs(60)).unwrap();
             let d = crate::runners::ssh_config::dir(runtime.path(), "c1");
             crate::runners::ssh_config::write_in(
                 b,
@@ -663,9 +665,9 @@ mod tests {
             // SAFETY: no other test of this crate reads SSH_AUTH_SOCK from the process environment (the sandbox reads its
             // own copy of the environment); it is set for this test's children to inherit if anything let them.
             unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
-            let agent = Agent::start(runtime.path()).unwrap();
+            let agent = Agent::start(b, runtime.path()).unwrap();
             let key = UserKey::generate();
-            agent.add(&key, Duration::from_secs(60)).unwrap();
+            agent.add(b, &key, Duration::from_secs(60)).unwrap();
             // the key is in our agent
             let listed = clean("ssh-add", Some(agent.socket()))
                 .arg("-L")

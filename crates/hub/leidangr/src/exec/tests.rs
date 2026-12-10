@@ -890,6 +890,7 @@ fn a_user_jobs_base_environment_has_no_keys() {
 #[test]
 #[ignore = "needs bwrap (the real sandbox): a host with bwrap or the GitHub CI lane"]
 fn exec_runs_in_the_starters_sandbox() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         // The sandbox's helper is the process's own binary, here the test harness: the hub binary the same build made
         // (`<target>/<profile>/ratatoskr`, skuld::profile_dir) takes its place.
@@ -933,7 +934,7 @@ fn exec_runs_in_the_starters_sandbox() {
             std::env::remove_var(stig::SYSTEM_RUNTIME_VAR);
         }
         let env = runstav::paths::Env::process();
-        runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), "s1").unwrap();
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), "s1").unwrap();
         let r = open(d.path());
         let id = r
         .start(spec(
@@ -951,6 +952,7 @@ fn exec_runs_in_the_starters_sandbox() {
         assert!(lines.contains(&"denied-outside".to_string()), "{lines:?}");
         assert!(wt.join("inside").exists());
     })
+}).unwrap();
 }
 
 const REF: &str = "registry.example/tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1651,37 +1653,41 @@ fn a_tail_takes_no_slice_and_a_bounded_size() {
 /// N7: a re-attached job is waited on by the process's end, not by polling for it.
 #[test]
 fn waiting_for_a_process_ends_with_the_process() {
-    saman::block_on_current(async move {
-        let mut child = crate::proc::Command::new("sleep")
-            .arg("30")
-            .spawn(
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let mut child = crate::proc::Command::new("sleep")
+                .arg("30")
+                .spawn(
+                    b2,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap();
+            let pid = child.id() as i32;
+            let start = on_thread(move |b| draugr::start_time(b, pid)).unwrap();
+            let waiter = crate::clock::spawn_untracked(module_path!(), wait_gone(pid, start));
+            // The waiter runs, on this single-threaded runtime, as soon as this task waits, up to its first wait: the process's
+            // end (everything before that is synchronous). So after a yield it is waiting, and the process is alive.
+            tokio::task::yield_now().await;
+            assert!(!waiter.is_finished());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            // the deadlines here only bound a failure
+            stund::real::timeout(Duration::from_secs(30), waiter)
+                .await
+                .expect("the wait ended with the process")
+                .unwrap();
+            // a pid that is not that process (reused) is not waited on
+            stund::real::timeout(
+                Duration::from_secs(30),
+                wait_gone(std::process::id() as i32, 1),
             )
-            .unwrap();
-        let pid = child.id() as i32;
-        let start = on_thread(move |b| draugr::start_time(b, pid)).unwrap();
-        let waiter = crate::clock::spawn_untracked(module_path!(), wait_gone(pid, start));
-        // The waiter runs, on this single-threaded runtime, as soon as this task waits, up to its first wait: the process's
-        // end (everything before that is synchronous). So after a yield it is waiting, and the process is alive.
-        tokio::task::yield_now().await;
-        assert!(!waiter.is_finished());
-        child.kill().unwrap();
-        child.wait().unwrap();
-        // the deadlines here only bound a failure
-        stund::real::timeout(Duration::from_secs(30), waiter)
             .await
-            .expect("the wait ended with the process")
-            .unwrap();
-        // a pid that is not that process (reused) is not waited on
-        stund::real::timeout(
-            Duration::from_secs(30),
-            wait_gone(std::process::id() as i32, 1),
-        )
-        .await
-        .expect("a reused pid is gone at once");
+            .expect("a reused pid is gone at once");
+        })
     })
+    .unwrap();
 }
 
 // ---- networked container jobs: the relay sidecar (container-net, Task 8) ----
@@ -1935,6 +1941,7 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
             crate::proc::Command::new("sleep")
                 .arg("30")
                 .spawn(
+                    b,
                     crate::proc::Io::Inherit,
                     crate::proc::Io::Inherit,
                     crate::proc::Io::Inherit,
@@ -2025,6 +2032,7 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
         let mut alive = crate::proc::Command::new("sleep")
             .arg("30")
             .spawn(
+                b,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
@@ -2035,6 +2043,7 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
         let mut keyed = crate::proc::Command::new("sleep")
             .arg("30")
             .spawn(
+                b,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
@@ -2089,6 +2098,7 @@ fn reattach_ends_a_networked_job() {
         let mut adopted = crate::proc::Command::new("sleep")
             .arg("30")
             .spawn(
+                b,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,

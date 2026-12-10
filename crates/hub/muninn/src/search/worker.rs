@@ -683,7 +683,7 @@ impl WorkerEmbedder {
         if battery { Mode::Cpu } else { Mode::Auto }
     }
 
-    fn spawn(&self, mode: Mode) -> Result<Live, EmbedError> {
+    fn spawn(&self, b2: &saman::Blocking, mode: Mode) -> Result<Live, EmbedError> {
         let s = &self.spec;
         let mut cmd = crate::proc::Command::new(&s.exe);
         cmd.arg("embed-worker")
@@ -703,6 +703,7 @@ impl WorkerEmbedder {
         self.spawned();
         let mut child = cmd
             .spawn(
+                b2,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Inherit,

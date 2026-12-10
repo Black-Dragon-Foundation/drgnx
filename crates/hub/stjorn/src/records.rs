@@ -1399,7 +1399,7 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
                 .filter(|r| r.3 == repo)
                 .map(|r| r.2.as_str())
                 .collect();
-            let missing: Vec<String> = git_batch_missing(&dir, &shas);
+            let missing: Vec<String> = git_batch_missing(b, &dir, &shas);
             let present: Vec<&str> = shas
                 .iter()
                 .copied()
@@ -1477,13 +1477,14 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
 }
 
 /// The shas of SHAS that REPO does not have (`git cat-file --batch-check`).
-fn git_batch_missing(repo: &Path, shas: &[&str]) -> Vec<String> {
+fn git_batch_missing(b: &saman::Blocking, repo: &Path, shas: &[&str]) -> Vec<String> {
     use std::io::Write;
     let Ok(mut child) = crate::proc::Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(["cat-file", "--batch-check"])
         .spawn(
+            b,
             crate::proc::Io::Pipe,
             crate::proc::Io::Pipe,
             crate::proc::Io::Null,

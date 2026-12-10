@@ -1313,7 +1313,7 @@ pub(super) mod tests {
     }
 
     impl Mock {
-        pub(in crate::runners::cloud) fn start() -> Mock {
+        pub(in crate::runners::cloud) fn start(b: &saman::Blocking) -> Mock {
             use std::io::BufRead;
             let mut child = crate::proc::Command::new(skuld::workspace_bin_built(
                 "domr",
@@ -1331,6 +1331,7 @@ pub(super) mod tests {
             .arg("--parent")
             .arg(std::process::id().to_string())
             .spawn(
+                b,
                 crate::proc::Io::Null,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Inherit,
@@ -1392,92 +1393,98 @@ pub(super) mod tests {
     // [B] the mock's virtual clock: a machine boots when the test moves it, never on time
     #[test]
     fn start_describe_end_round_trip() {
-        saman::block_on_current(async move {
-            let m = Mock::start();
-            let aws = m.client();
-            m.knob("boot-delay", json!({"seconds": 30})).await;
-            let started = aws.start(&req("tok-round", Market::Spot)).await.unwrap();
-            assert!(started.id.starts_with("i-"), "{started:?}");
-            assert_eq!(started.zone, "us-east-1a");
-            let d = aws.describe(&started.id).await.unwrap();
-            assert_eq!(d.state, InstanceState::Pending);
-            assert!(d.spot);
-            assert_eq!(d.tags.get(HUB_TAG).map(String::as_str), Some("hub-1"));
-            assert_eq!(
-                aws.console(&started.id).await.unwrap(),
-                "",
-                "no console before boot"
-            );
-            m.knob("clock", json!({"advance_s": 30})).await;
-            let d = aws.describe(&started.id).await.unwrap();
-            assert_eq!(d.state, InstanceState::Running);
-            assert!(d.address.is_some());
-            assert!(
-                aws.console(&started.id)
-                    .await
-                    .unwrap()
-                    .contains("BEGIN SSH HOST KEY FINGERPRINTS")
-            );
-            let ours = aws.list_ours().await.unwrap();
-            assert_eq!(
-                ours.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-                [started.id.as_str()]
-            );
-            let prices = aws.prices(&["m7g.large".into()]).await.unwrap();
-            let p = prices.0["m7g.large"];
-            assert!(p.spot.is_some() && p.on_demand.is_some(), "{prices:?}");
-            let checks = aws.preflight().await;
-            assert!(checks.iter().all(|c| c.ok), "{checks:?}");
-            aws.end(&started.id).await.unwrap();
-            let d = aws.describe(&started.id).await.unwrap();
-            assert!(
-                matches!(d.state, InstanceState::Ending | InstanceState::Gone),
-                "{d:?}"
-            );
-            m.knob("clock", json!({"advance_s": 1})).await;
-            assert_eq!(
-                aws.describe(&started.id).await.unwrap().state,
-                InstanceState::Gone
-            );
-            assert!(aws.list_ours().await.unwrap().is_empty());
-            aws.end(&started.id).await.unwrap();
-            // an expired token is a login, never a retry
-            m.knob("expire", json!({})).await;
-            assert!(matches!(
-                aws.describe(&started.id).await,
-                Err(CloudError::NeedsLogin(_))
-            ));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let m = Mock::start(b);
+                let aws = m.client();
+                m.knob("boot-delay", json!({"seconds": 30})).await;
+                let started = aws.start(&req("tok-round", Market::Spot)).await.unwrap();
+                assert!(started.id.starts_with("i-"), "{started:?}");
+                assert_eq!(started.zone, "us-east-1a");
+                let d = aws.describe(&started.id).await.unwrap();
+                assert_eq!(d.state, InstanceState::Pending);
+                assert!(d.spot);
+                assert_eq!(d.tags.get(HUB_TAG).map(String::as_str), Some("hub-1"));
+                assert_eq!(
+                    aws.console(&started.id).await.unwrap(),
+                    "",
+                    "no console before boot"
+                );
+                m.knob("clock", json!({"advance_s": 30})).await;
+                let d = aws.describe(&started.id).await.unwrap();
+                assert_eq!(d.state, InstanceState::Running);
+                assert!(d.address.is_some());
+                assert!(
+                    aws.console(&started.id)
+                        .await
+                        .unwrap()
+                        .contains("BEGIN SSH HOST KEY FINGERPRINTS")
+                );
+                let ours = aws.list_ours().await.unwrap();
+                assert_eq!(
+                    ours.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+                    [started.id.as_str()]
+                );
+                let prices = aws.prices(&["m7g.large".into()]).await.unwrap();
+                let p = prices.0["m7g.large"];
+                assert!(p.spot.is_some() && p.on_demand.is_some(), "{prices:?}");
+                let checks = aws.preflight().await;
+                assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+                aws.end(&started.id).await.unwrap();
+                let d = aws.describe(&started.id).await.unwrap();
+                assert!(
+                    matches!(d.state, InstanceState::Ending | InstanceState::Gone),
+                    "{d:?}"
+                );
+                m.knob("clock", json!({"advance_s": 1})).await;
+                assert_eq!(
+                    aws.describe(&started.id).await.unwrap().state,
+                    InstanceState::Gone
+                );
+                assert!(aws.list_ours().await.unwrap().is_empty());
+                aws.end(&started.id).await.unwrap();
+                // an expired token is a login, never a retry
+                m.knob("expire", json!({})).await;
+                assert!(matches!(
+                    aws.describe(&started.id).await,
+                    Err(CloudError::NeedsLogin(_))
+                ));
+            })
         })
+        .unwrap();
     }
 
     // [B] the mock's virtual clock
     #[test]
     fn a_retry_after_a_crash_returns_the_same_instance() {
-        saman::block_on_current(async move {
-            let m = Mock::start();
-            let first = m
-                .client()
-                .start(&req("tok-crash", Market::OnDemand))
-                .await
-                .unwrap();
-            // the hub dies before it records the machine; the next hub retries the same start with a client of its own
-            let again = m
-                .client()
-                .start(&req("tok-crash", Market::OnDemand))
-                .await
-                .unwrap();
-            assert_eq!(again.id, first.id);
-            assert_eq!(
-                m.client().list_ours().await.unwrap().len(),
-                1,
-                "one machine, not two"
-            );
-            let other = m
-                .client()
-                .start(&req("tok-other", Market::OnDemand))
-                .await
-                .unwrap();
-            assert_ne!(other.id, first.id);
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let m = Mock::start(b);
+                let first = m
+                    .client()
+                    .start(&req("tok-crash", Market::OnDemand))
+                    .await
+                    .unwrap();
+                // the hub dies before it records the machine; the next hub retries the same start with a client of its own
+                let again = m
+                    .client()
+                    .start(&req("tok-crash", Market::OnDemand))
+                    .await
+                    .unwrap();
+                assert_eq!(again.id, first.id);
+                assert_eq!(
+                    m.client().list_ours().await.unwrap().len(),
+                    1,
+                    "one machine, not two"
+                );
+                let other = m
+                    .client()
+                    .start(&req("tok-other", Market::OnDemand))
+                    .await
+                    .unwrap();
+                assert_ne!(other.id, first.id);
+            })
         })
+        .unwrap();
     }
 }

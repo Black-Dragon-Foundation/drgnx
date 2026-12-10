@@ -150,8 +150,8 @@ pub async fn start_session(
     );
     let env = front.shell_env().paths_env();
     let at = sid.to_owned();
-    let dir = crate::clock::blocking(move |_b| {
-        runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), &at)
+    let dir = crate::clock::blocking(move |b| {
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &at)
     })
     .await
     .map_err(io::Error::other)??;

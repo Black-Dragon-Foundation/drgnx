@@ -79,14 +79,19 @@ impl Probe for FsProbe {
         std::fs::canonicalize(p).ok()
     }
 
-    fn ignored(&mut self, root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+    fn ignored(
+        &mut self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> BTreeSet<PathBuf> {
         let ask: Vec<PathBuf> = paths
             .iter()
             .filter(|p| !self.ignored.contains_key(*p))
             .cloned()
             .collect();
         if !ask.is_empty() {
-            let yes = check_ignore(root, &ask);
+            let yes = check_ignore(b, root, &ask);
             if self.ignored.len() + ask.len() > IGNORED_MAX {
                 self.ignored.clear();
             }
@@ -104,13 +109,14 @@ impl Probe for FsProbe {
 }
 
 /// The PATHS git ignores in ROOT's repository (none when ROOT is not in one, or git fails).
-fn check_ignore(root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+fn check_ignore(b2: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let child = crate::proc::Command::new("git")
         .arg("-C")
         .arg(root)
         .args(["check-ignore", "-z", "--stdin"])
         .spawn(
+            b2,
             crate::proc::Io::Pipe,
             crate::proc::Io::Pipe,
             crate::proc::Io::Null,
@@ -245,7 +251,7 @@ impl Traces {
             return;
         }
         annall::done(
-            crate::clock::blocking(move |_b| st.apply(TraceEv::StepClosed { step, command, at }))
+            crate::clock::blocking(move |b| st.apply(b, TraceEv::StepClosed { step, command, at }))
                 .await,
             "crate::clock::blocking",
         );
@@ -263,9 +269,9 @@ async fn serve(listener: tokio::net::UnixListener, st: Arc<SessionTrace>) {
         };
         let open = st.open_command();
         let me = st.clone();
-        saman::spawn_blocking("trace:offer", move |_b| {
+        saman::spawn_blocking("trace:offer", move |b| {
             if stream.set_nonblocking(false).is_ok() {
-                me.offered(stream, open);
+                me.offered(b, stream, open);
             }
         })
         .detach("the offer is answered on its own thread");
@@ -279,17 +285,17 @@ impl SessionTrace {
         front.agents().find(&self.sid).ok()?.open_shell_command()
     }
 
-    fn apply(&self, ev: TraceEv) {
+    fn apply(&self, b: &saman::Blocking, ev: TraceEv) {
         let out = lock(&self.core).apply(ev);
         for e in out {
-            self.emit(e);
+            self.emit(b, e);
         }
     }
 
     /// A step's opens, after the rules, to the presence model and the files they changed there to the Work map; its
     /// label to its step detail.
-    fn emit(&self, e: Emit) {
-        let files = touches(&e.seen, &self.rules, &mut *lock(&self.probe));
+    fn emit(&self, b: &saman::Blocking, e: Emit) {
+        let files = touches(b, &e.seen, &self.rules, &mut *lock(&self.probe));
         if !files.is_empty() {
             self.presence.apply(PresenceEv::Step {
                 session: self.sid.clone(),
@@ -345,13 +351,18 @@ impl SessionTrace {
     }
 
     /// One hand-off (blocking): answered by scope and mode; an offer of the wrong kind is skipped.
-    fn offered(&self, stream: std::os::unix::net::UnixStream, open: Option<String>) {
+    fn offered(
+        &self,
+        b: &saman::Blocking,
+        stream: std::os::unix::net::UnixStream,
+        open: Option<String>,
+    ) {
         let Ok(offer) = gt::accept(stream) else {
             return;
         };
         match (offer.hello.scope, &self.mode) {
-            (Scope::Step, TraceMode::PerStep) => self.per_step(offer, open),
-            (Scope::Tree, TraceMode::Tree) => self.tree(offer),
+            (Scope::Step, TraceMode::PerStep) => self.per_step(b, offer, open),
+            (Scope::Tree, TraceMode::Tree) => self.tree(b, offer),
             _ => {
                 annall::done(offer.skip(), "shell");
             }
@@ -361,7 +372,7 @@ impl SessionTrace {
     /// Claude Code's Bash call: traced unless another shell step is open (a hook or a status line through the prefix
     /// while a step runs) or its heads are skipped. The hub may not have read the step's tool call yet when the wrapper
     /// offers, so with no step open the offer is traced as given and matched to its step when that closes.
-    fn per_step(&self, offer: Offer, open: Option<String>) {
+    fn per_step(&self, b: &saman::Blocking, offer: Offer, open: Option<String>) {
         let command = match open {
             Some(c) if command_matches(&offer.hello.command, &c) => c,
             Some(_) => {
@@ -372,28 +383,34 @@ impl SessionTrace {
         };
         let trace = self.next.fetch_add(1, Ordering::Relaxed);
         if skip_head(&command, &lock(&self.learned)).is_some() {
-            self.apply(TraceEv::Started {
-                trace,
-                command,
-                tree: false,
-                label: Some(LABEL_BUILD.into()),
-            });
+            self.apply(
+                b,
+                TraceEv::Started {
+                    trace,
+                    command,
+                    tree: false,
+                    label: Some(LABEL_BUILD.into()),
+                },
+            );
             annall::done(offer.skip(), "shell");
             return;
         }
-        self.apply(TraceEv::Started {
-            trace,
-            command: command.clone(),
-            tree: false,
-            label: None,
-        });
+        self.apply(
+            b,
+            TraceEv::Started {
+                trace,
+                command: command.clone(),
+                tree: false,
+                label: None,
+            },
+        );
         let fd = match offer.trace() {
             Ok(Handed::Listener(fd)) => fd,
-            _ => return self.apply(TraceEv::Ended { trace }),
+            _ => return self.apply(b, TraceEv::Ended { trace }),
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let Ok(listener) = gt::listen(fd, ListenOptions::default(), tx) else {
-            return self.apply(TraceEv::Ended { trace });
+            return self.apply(b, TraceEv::Ended { trace });
         };
         // a blocking thread's budget on the traced command, outside the hub: real time
         let begun = crate::clock::real_now();
@@ -409,24 +426,27 @@ impl SessionTrace {
                 over = true;
                 listener.set_reading(false);
                 lock(&self.learned).extend(heads(&command));
-                self.apply(TraceEv::Over { trace });
+                self.apply(b, TraceEv::Over { trace });
                 continue;
             }
             if let Some(path) = self.worth_keeping(&o, &mut misses) {
-                self.apply(TraceEv::Opened {
-                    trace,
-                    path,
-                    write: o.writes(),
-                    parallel: 1,
-                });
+                self.apply(
+                    b,
+                    TraceEv::Opened {
+                        trace,
+                        path,
+                        write: o.writes(),
+                        parallel: 1,
+                    },
+                );
             }
         }
         listener.join();
-        self.apply(TraceEv::Ended { trace });
+        self.apply(b, TraceEv::Ended { trace });
     }
 
     /// Codex's or Gemini's whole tree: every open but the CLI's own goes to the shell step open when it arrives.
-    fn tree(&self, offer: Offer) {
+    fn tree(&self, b: &saman::Blocking, offer: Offer) {
         let cli = offer.peer_pid.and_then(|p| u32::try_from(p).ok());
         let fd = match offer.trace() {
             Ok(Handed::Listener(fd)) => fd,
@@ -453,21 +473,27 @@ impl SessionTrace {
                     Some(t) => t,
                     None => {
                         let t = self.next.fetch_add(1, Ordering::Relaxed);
-                        self.apply(TraceEv::Started {
-                            trace: t,
-                            command: command.clone(),
-                            tree: true,
-                            label: None,
-                        });
+                        self.apply(
+                            b,
+                            TraceEv::Started {
+                                trace: t,
+                                command: command.clone(),
+                                tree: true,
+                                label: None,
+                            },
+                        );
                         t
                     }
                 };
-                self.apply(TraceEv::Opened {
-                    trace,
-                    path: path.clone(),
-                    write: o.writes(),
-                    parallel: open.len(),
-                });
+                self.apply(
+                    b,
+                    TraceEv::Opened {
+                        trace,
+                        path: path.clone(),
+                        write: o.writes(),
+                        parallel: open.len(),
+                    },
+                );
             }
         }
         listener.join();

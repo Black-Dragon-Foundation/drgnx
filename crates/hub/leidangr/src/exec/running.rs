@@ -245,7 +245,7 @@ impl Inner {
         let path = keys::socket_path(&env, session, dir, id)
             .ok_or_else(|| setup("the job's key socket has no path within a socket's length"))?;
         if let Some(sid) = session {
-            runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
+            runstav::paths::make_session_dir(b2, &env, &runstav::paths::socket_path(&env), sid)
                 .map_err(|e| setup(format!("the session's folder: {e}")))?;
         }
         let jk = keys::JobKeys::new(
