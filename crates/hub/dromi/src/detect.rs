@@ -9,11 +9,15 @@ use std::path::Path;
 /// a probe, so a bwrap that is present but cannot run, as in a container, does not count), else the reduced tier
 /// when its check passes, else a refusal with the full tier's reason and fix.
 pub async fn detect() -> Result<Sandbox, Refusal> {
-    let helper = helper().map_err(|e| refusal(&format!("the helper's own path: {e}")))?;
+    let helper = saman::blocking::FS
+        .run("dromi-helper", helper)
+        .await
+        .map_err(|e| refusal(&format!("the helper's own path: {e}")))?
+        .map_err(|e| refusal(&format!("the helper's own path: {e}")))?;
     // asked at every launch (fresh over cached: a bubblewrap installed or lost since is seen); the probe's status is read
     // blocking: on a thread and a runtime of its own, never a hub worker
     let tier = pick(|tier| async move {
-        clock::blocking(move |_b| check_blocking(tier, None, CHECK_TIMEOUT))
+        clock::blocking(move |b| check_blocking(b, tier, None, CHECK_TIMEOUT))
             .await
             .unwrap_or_else(|e| gleipnir::check::Check::failed(format!("the check: {e}"), None))
     })

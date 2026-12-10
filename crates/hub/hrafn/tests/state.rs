@@ -629,7 +629,9 @@ proptest::proptest! {
     fn tier1_property(events in proptest::collection::vec(ev(), 1..24)) {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(dir.path().join("code")).unwrap();
+            eitri::fs::create_dir_all_async(dir.path().join("code"))
+                .await
+                .unwrap();
             let db = dir.path().join("code/a.db");
             let mut s = crate::open_store_on(&db).await.unwrap();
             let tree = Tree::new();
