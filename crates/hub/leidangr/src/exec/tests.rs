@@ -1708,14 +1708,51 @@ fn ran(d: &Path) -> Vec<String> {
 }
 
 /// S9: a graceful stop ends the networked job `infra: proxy` ("the hub stopped"), its container removed before its
-/// sidecar; the plain job runs on.
+/// sidecar; the plain job runs on. Each launch is held once the job store has it (`launched_hold`): a stop that finds the
+/// networked job's sidecar named there must find its stop handle too, so the handle is registered before the launch is
+/// visible, whatever the order of the two tasks.
 #[test]
 fn a_graceful_stop_ends_networked_jobs() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let r = open_with(d.path(), net_hooks(d.path(), &info_net("5.4.2", true)));
+        let (reached_tx, mut reached) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (go_tx, go) = tokio::sync::watch::channel(false);
+        let hooks = Hooks {
+            launched_hold: Some(Arc::new(move |id: &str| {
+                let (tx, mut go, id) = (reached_tx.clone(), go.clone(), id.to_string());
+                Box::pin(async move {
+                    saman::delivered(tx.send(id), "test: a launch is held");
+                    drop(go.wait_for(|g| *g).await);
+                })
+            })),
+            ..net_hooks(d.path(), &info_net("5.4.2", true))
+        };
+        let r = open_with(d.path(), hooks);
         let networked = r.start(net_spec(d.path())).await.unwrap();
         let plain = r.start(container_spec(d.path())).await.unwrap();
+        // the networked launch is held with its meta in the job store: its stop handle is there already
+        stund::real::timeout(Duration::from_secs(30), async {
+            while reached.recv().await.as_deref() != Some(networked.as_str()) {}
+        })
+        .await
+        .expect("the networked job's launch was never held");
+        let named = r
+            .inner
+            .get()
+            .unwrap()
+            .meta(&networked)
+            .await
+            .and_then(|m| m.relay);
+        let handle = saman::lock(&r.inner.get().unwrap().nets).contains_key(&networked);
+        saman::delivered(go_tx.send(true), "test: the launches go on");
+        assert!(
+            named.is_some(),
+            "the job store does not name the sidecar yet"
+        );
+        assert!(
+            handle,
+            "the sidecar is named in the job store before its stop handle is registered"
+        );
         // both launch after the starts answer (the queue starts each once this machine's probe is in): the networked
         // job's meta names its sidecar, the plain job's has a process and no sidecar
         let sidecar = skuld::wait_until_async("the networked job's sidecar", 30, || async {

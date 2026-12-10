@@ -607,6 +607,10 @@ impl Inner {
                 e.message()
             )));
         }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(h) = &self.hooks.launched_hold {
+            h(id).await;
+        }
         meta.entity = self.record_start(&meta).await;
         if meta.entity.is_some() {
             proc.entity = meta.entity.clone();

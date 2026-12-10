@@ -373,6 +373,10 @@ pub struct Hooks {
     /// Unit tests: what freezes a tree for a job (in place of `sync::freeze`), so a test holds the freeze where it likes.
     #[cfg(any(test, feature = "test-support"))]
     pub freezer: Option<Freezer>,
+    /// Unit tests: awaited with job ID once the job store has the job's launch (its meta names its sidecar), before the
+    /// launch goes on, so a test looks at the runner while the launch is visible and not yet done.
+    #[cfg(any(test, feature = "test-support"))]
+    pub launched_hold: Option<GuardRead>,
 }
 
 /// [`Hooks::log_watch`]: watches the file at PATH and calls TELL at once (the file may have grown before the watch) and
@@ -464,6 +468,8 @@ impl Default for Hooks {
             plain_sessions: false,
             #[cfg(any(test, feature = "test-support"))]
             freezer: None,
+            #[cfg(any(test, feature = "test-support"))]
+            launched_hold: None,
         }
     }
 }
