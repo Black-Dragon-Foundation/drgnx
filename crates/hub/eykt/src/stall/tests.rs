@@ -62,6 +62,37 @@ fn a_worker_held_in_sync_work_is_named_with_its_task() {
     .unwrap();
 }
 
+/// A late runtime with no named task in a poll names each of its threads: state, wait channel and wait to run, so the
+/// line tells an unnamed task's hold from the machine's.
+#[test]
+fn a_late_runtime_with_no_named_task_names_its_threads() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let worker = rt.drive(async {
+            saman::spawn(
+                "test:named-once",
+                Named::new(Cow::Borrowed("test:named-once"), async {
+                    std::thread::current().name().unwrap_or("?").to_owned()
+                }),
+            )
+            .await
+            .unwrap()
+        });
+        let line = report(
+            b,
+            Duration::from_millis(900),
+            Duration::from_millis(250),
+            &[],
+        )
+        .unwrap();
+        assert!(line.contains("no named task"), "{line}");
+        assert!(line.contains(&format!("{worker} (state ")), "{line}");
+        assert!(line.contains("ms to run)"), "{line}");
+        rt.shutdown_timeout(Duration::from_secs(2));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_poll_that_ends_frees_its_slot() {
     let rt = saman::Executor::new(1).unwrap();

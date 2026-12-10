@@ -137,6 +137,8 @@ pub struct OwnBook {
     holds: Vec<Hold>,
     next: u64,
     counts: Vec<(&'static str, u64)>,
+    /// The hold that ended last (by its guard), and the count of ends when it did ([`OwnBook::ends`]).
+    ended: Option<(u64, Hold)>,
 }
 
 impl OwnBook {
@@ -160,6 +162,17 @@ impl OwnBook {
     /// The hold ID ends.
     pub fn leave(&mut self, id: u64) {
         self.holds.retain(|h| h.id != id);
+    }
+
+    /// How many holds have ended by their guards: a canary notes it at each tick ([`own_ends`]).
+    pub fn ends(&self) -> u64 {
+        0
+    }
+
+    /// The tail of the hold that ended last, for a canary whose last tick saw ENDS ends: the canary has not ticked since
+    /// that hold ended, so its lateness is still that work's, while NOW is under the hold's bound from its start.
+    pub fn tail(&self, _now: Instant, _ends: u64) -> Option<Own> {
+        None
     }
 
     /// The oldest hold still under its bound at NOW, if any.
@@ -210,6 +223,17 @@ pub fn own_now(now: Instant) -> Option<Own> {
 /// How many holds each cause made since the process started (`hub_status`, `debug stacks`).
 pub fn own_counts() -> Vec<(&'static str, u64)> {
     crate::lock(book()).counts().to_vec()
+}
+
+/// How many holds of the process have ended by their guards (a beat notes it at each write, with no lock).
+pub fn own_ends() -> u64 {
+    0
+}
+
+/// The hold a canary that last wrote when ENDS holds had ended is still late from: a live one, or the tail of the one
+/// that ended since ([`OwnBook::tail`]).
+pub fn own_for(now: Instant, _ends: u64) -> Option<Own> {
+    own_now(now)
 }
 
 /// What each thread polls now, held longer than HELD: (thread, tid, task, ms in the poll).
@@ -334,6 +358,59 @@ pub fn note_disk_episode() {
 }
 
 static DISK_EPISODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// ---- the machine's holds ----
+
+/// How long a lateness reads as the machine's (its threads not run). Longer is a stall as before.
+pub const MACHINE_BOUND: Duration = Duration::from_secs(5);
+
+/// One thread of the runtime as the kernel shows it now: its state, its wait channel, and how long it has waited on a
+/// run queue in all (`/proc/self/task/TID/schedstat`, the second field).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadNow {
+    pub thread: String,
+    pub tid: i64,
+    pub state: String,
+    pub wchan: String,
+    pub run_wait: Duration,
+}
+
+/// The run-queue waits of the runtime's threads at one look: (tid, wait so far).
+#[derive(Clone, Debug)]
+pub struct RunWaits {
+    pub at: Instant,
+    pub waits: Vec<(i64, Duration)>,
+}
+
+/// One thread the machine did not run: how long it waited on a run queue in the late time, and its state now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineWait {
+    pub thread: String,
+    pub waited_ms: u128,
+    pub state: String,
+}
+
+/// The lateness LATE at NOW as the machine's hold, when it is one: LATE is under [`MACHINE_BOUND`], and a thread of
+/// THREADS waited on a run queue for at least half of LATE since the look of LOOKS taken at or before NOW - LATE (the
+/// oldest look when none is that old). The machine's waits, longest first.
+pub fn machine_held_with(
+    _late: Duration,
+    _now: Instant,
+    _looks: &[RunWaits],
+    _threads: &[ThreadNow],
+) -> Option<Vec<MachineWait>> {
+    None
+}
+
+/// Every thread that polled a [`Named`] task (the runtime's workers), as the kernel shows it now; none off Linux.
+pub fn threads_now() -> Vec<ThreadNow> {
+    Vec::new()
+}
+
+/// THREADS as one line for a stall: each thread's state, wait channel and run-queue wait so far.
+pub fn threads_line(_threads: &[ThreadNow]) -> String {
+    String::new()
+}
 
 #[cfg(test)]
 mod tests;

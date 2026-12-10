@@ -319,6 +319,9 @@ mod tests {
         assert_eq!(canary.now().state, State::Idle);
         canary.busy(0);
         drop(hold);
+        // the canary has not ticked since the hold ended: still late from it
+        assert_eq!(canary.now().state, State::Slow);
+        canary.tick();
         assert_eq!(canary.now().state, State::Busy);
     }
 
