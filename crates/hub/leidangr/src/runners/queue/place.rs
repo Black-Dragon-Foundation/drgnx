@@ -118,8 +118,11 @@ impl Queue {
             }
             // the hub's own producers (§2.1's sources), on the hub folder's file system
             if let Ok(df) = sleipnir::sync::guard::df(b, &self.exec_root) {
-                st.disk
-                    .run_sources(b, df, &forseti::disk::DiskRules::standard(), now);
+                // what runs is the job store's to say: a live job's folder is an active pin of the pass
+                let active: std::collections::BTreeSet<String> =
+                    st.store.live().into_iter().map(|j| j.id).collect();
+                let policy = st.disk.hub_policy(df.total, None);
+                st.disk.run_sources(b, df, &policy, &active, now);
             }
         }
         if queued.is_empty() {

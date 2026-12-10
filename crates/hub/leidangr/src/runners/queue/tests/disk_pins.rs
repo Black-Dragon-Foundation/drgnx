@@ -173,8 +173,9 @@ fn a_report_never_makes_an_order() {
             fs: vec![],
             ephemeral: false,
             hosted: false,
+            ..Default::default()
         };
-        frame(&q, "r1", Frame::Disk(rep), now);
+        frame(&q, "r1", Frame::Disk(Box::new(rep)), now);
         let evicts = frames_heard(&q, "r1", &mut heard, 1, "evict").await;
         assert!(evicts.is_empty(), "the hub ordered an eviction: {evicts:?}");
         assert!(q.core(|st| st.disk.open_orders().is_empty()));

@@ -291,6 +291,19 @@ pub trait Platform: Send + Sync {
     ) -> Vec<forseti::disk::FsReading> {
         Vec::new()
     }
+    /// What podman holds, as the JSON of `podman system df --format json` (read with a time limit); none where there is
+    /// no podman or it does not answer in time. A fake platform answers none: no test runs podman.
+    fn podman_df(&self, b: &saman::Blocking) -> Option<String> {
+        let out = crate::tool::limited(
+            b,
+            Path::new("podman"),
+            &["system", "df", "--format", "json"],
+            &[],
+            std::time::Duration::from_secs(10),
+        )
+        .ok()?;
+        String::from_utf8(out.stdout).ok()
+    }
     /// What kind of storage the runner works on (`runner.conf` `[disk] ephemeral` and `hosted`).
     fn storage(&self) -> Storage {
         Storage::default()

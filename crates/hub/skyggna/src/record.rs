@@ -34,10 +34,6 @@ use std::time::Duration;
 
 /// The largest capture of one stop, in bytes of JSON.
 pub const CAPTURE_MAX: usize = 64 * 1024;
-/// How long an ended run is kept.
-pub const RETENTION: Duration = Duration::from_secs(14 * 24 * 3600);
-/// The run files one project keeps at most, in bytes.
-pub const PROJECT_CAP: u64 = 2 * 1024 * 1024 * 1024;
 /// How often the batched hits go to the editors.
 pub const HITS_EVERY: Duration = Duration::from_millis(50);
 /// The largest file text `debug/run/stop` sends.
@@ -245,7 +241,6 @@ pub struct Opts {
     pub task_open: Arc<dyn Fn(String) -> super::BoxFut<'static, bool> + Send + Sync>,
     /// A run file's cap.
     pub file_cap: u64,
-    pub project_cap: u64,
     /// The runs' key (spec §19.2): the hub's is the user's keyring ([`super::runkey::os`]); by default one in
     /// memory, made on the first run (tests).
     pub key: Arc<dyn super::runkey::KeyStore>,
@@ -261,7 +256,6 @@ impl Opts {
             store: Arc::new(NoRecords),
             task_open: Arc::new(|_| Box::pin(async { false })),
             file_cap: runfile::CAP,
-            project_cap: PROJECT_CAP,
             key: Arc::new(super::runkey::Memory::default()),
         }
     }
@@ -853,10 +847,6 @@ impl Records {
         self.put(&l.meta);
         self.sink
             .broadcast("debug-run", run_event(&l.meta, "ended", None), None);
-        let me = self.clone();
-        crate::clock::spawn("debug:prune-runs", async move {
-            me.prune(crate::clock::wall_secs()).await;
-        });
     }
 
     fn publish(&self, run: &str, stop: Option<&RunStop>) {
@@ -1100,90 +1090,81 @@ impl Records {
             "source": {"path": path, "text": source, "not_what_ran": meta.unsaved.contains(&path)},
         }))
     }
+}
 
-    /// Runs past their time, and a project's oldest past its cap, removed with their snapshot refs: NOW in seconds
-    /// since the epoch. Live, pinned and open-task runs are kept.
-    pub async fn prune(self: &Arc<Self>, now: f64) -> Vec<String> {
+impl Records {
+    /// Run ID's record from disk, with its start opened (none: no such run, or no key to open it).
+    pub fn run_meta(&self, b: &saman::Blocking, id: &str) -> Option<RunMeta> {
+        self.read_meta(b, id).map(|m| self.opened(m))
+    }
+
+    /// Whether run ID is being recorded now.
+    pub fn is_recording(&self, id: &str) -> bool {
+        lock(&self.live).contains_key(id)
+    }
+
+    /// The ids of the runs the disk engine never plans (they are its active pins): a run being recorded, one whose end
+    /// was not recorded, a pinned one and one whose task is still open.
+    pub async fn kept_ids(self: &Arc<Self>) -> BTreeSet<String> {
         let me = self.clone();
         let Ok(all) = crate::clock::blocking(move |b| me.list(b, "")).await else {
-            return vec![];
+            return BTreeSet::new();
         };
         let live: BTreeSet<String> = lock(&self.live).keys().cloned().collect();
-        let tasks: BTreeSet<String> = all.iter().filter_map(|m| m.task.clone()).collect();
-        let mut open = BTreeSet::new();
-        for t in tasks {
+        let mut open_tasks = BTreeSet::new();
+        for t in all
+            .iter()
+            .filter_map(|m| m.task.clone())
+            .collect::<BTreeSet<_>>()
+        {
             if (self.opts.task_open)(t.clone()).await {
-                open.insert(t);
+                open_tasks.insert(t);
             }
         }
-        let keep = |m: &RunMeta| {
-            live.contains(&m.id)
-                || m.ended.is_none()
-                || m.pinned
-                || m.task.as_ref().is_some_and(|t| open.contains(t))
-        };
-        let mut gone = vec![];
-        let mut by_root: BTreeMap<String, Vec<&RunMeta>> = BTreeMap::new();
-        for m in &all {
-            if !keep(m) && m.ended.is_some_and(|e| now - e > RETENTION.as_secs_f64()) {
-                gone.push(m.id.clone());
-            } else {
-                by_root.entry(m.root.clone()).or_default().push(m);
-            }
-        }
-        for runs in by_root.values() {
-            let size = |m: &RunMeta| {
-                std::fs::metadata(self.file(&m.id, "drun")).map_or(m.size, |x| x.len())
-            };
-            let mut total: u64 = runs.iter().map(|m| size(m)).sum();
-            // newest first: the oldest are at the end
-            for m in runs.iter().rev() {
-                if total <= self.opts.project_cap {
-                    break;
-                }
-                if keep(m) {
-                    continue;
-                }
-                total = total.saturating_sub(size(m));
-                gone.push(m.id.clone());
-            }
-        }
-        let files: Vec<PathBuf> = gone
-            .iter()
-            .flat_map(|id| ["drun", "drun.idx", "json"].map(|ext| self.file(id, ext)))
-            .collect();
-        // the runs' files and their snapshot refs go, on a blocking thread
-        let kept: Vec<(String, RunSnapshot)> = gone
-            .iter()
-            .filter_map(|id| {
-                let meta = all.iter().find(|m| &m.id == id)?;
-                Some((id.clone(), meta.snapshot.clone()?))
+        all.iter()
+            .filter(|m| {
+                live.contains(&m.id)
+                    || m.ended.is_none()
+                    || m.pinned
+                    || m.task.as_ref().is_some_and(|t| open_tasks.contains(t))
             })
-            .collect();
-        annall::done(
-            crate::clock::blocking(move |b| {
-                for f in files {
-                    annall::done(std::fs::remove_file(f), "std::fs::remove_file");
-                }
-                for (id, s) in kept {
-                    annall::done(
-                        crate::timeline::snapshot::drop_kept(
-                            b,
-                            &s.checkpoints,
-                            &s.source,
-                            &format!("refs/drgnx/debug/{id}"),
-                        ),
-                        "crate::timeline::snapshot::drop_kept",
-                    );
-                }
-            })
-            .await,
-            "the runs' files removed",
-        );
-        for id in &gone {
-            self.opts.store.gone(id);
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// Run ID removed: its three files and its snapshot ref, the record told it is gone. The bytes the files held. The
+    /// disk engine decides which run goes ([`RunMeta`] says what keeps one); this is only the removal, which needs git
+    /// for the ref.
+    pub fn remove_run(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64> {
+        if !safe(id) {
+            return Err(villa::Error::refused(format!("{id:?} is not a run's name")));
         }
-        gone
+        let snapshot = self.read_meta(b, id).and_then(|m| m.snapshot);
+        let mut freed = 0;
+        for ext in ["drun", "drun.idx", "json"] {
+            let file = self.file(id, ext);
+            match std::fs::metadata(&file) {
+                Ok(m) => {
+                    freed += m.len();
+                    std::fs::remove_file(&file)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(s) = snapshot {
+            annall::done(
+                crate::timeline::snapshot::drop_kept(
+                    b,
+                    &s.checkpoints,
+                    &s.source,
+                    &format!("refs/drgnx/debug/{id}"),
+                ),
+                "crate::timeline::snapshot::drop_kept",
+            );
+        }
+        self.opts.store.gone(id);
+        Ok(freed)
     }
 }
 

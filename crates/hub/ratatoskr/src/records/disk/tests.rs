@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::runners::disk::{DiskRegister, DiskSource};
-use forseti::disk::{DiskRules, Evicted, ItemKind, Why};
+use forseti::disk::{Evicted, ItemKind};
 use sleipnir::sync::guard::{self, Df};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -35,14 +35,19 @@ fn low() -> Df {
 }
 
 fn run(b: &saman::Blocking, reg: &mut DiskRegister) -> Vec<Evicted> {
-    reg.run_sources(b, low(), &DiskRules::standard(), now())
+    pass(b, reg, low())
+}
+
+/// A pass of the hub's sources at DF, under the hub's own policy, with no job running.
+fn pass(b: &saman::Blocking, reg: &mut DiskRegister, df: Df) -> Vec<Evicted> {
+    let policy = reg.hub_policy(df.total, None);
+    reg.run_sources(b, df, &policy, &std::collections::BTreeSet::new(), now())
 }
 
 struct Fx {
     _tmp: tempfile::TempDir,
     hub: PathBuf,
     backup: PathBuf,
-    outside: PathBuf,
 }
 
 impl Fx {
@@ -50,15 +55,12 @@ impl Fx {
         let tmp = tempfile::tempdir().unwrap();
         let hub = tmp.path().join("state/hub");
         let backup = tmp.path().join("data/backup");
-        let outside = tmp.path().join("outside");
         std::fs::create_dir_all(&hub).unwrap();
         std::fs::create_dir_all(&backup).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
         Fx {
             _tmp: tmp,
             hub,
             backup,
-            outside,
         }
     }
 
@@ -122,180 +124,42 @@ fn backups_report_as_register_items_with_their_sizes() {
     .unwrap();
 }
 
-// [D] a temp state folder, the register with a source
+// [D] a temp state folder, the register with a source (runner disk spec §12): the engine reports the backups, with
+// their sizes, and never removes one at any free space (urdr's backup policy rotates them); the source itself refuses
 #[test]
-fn a_backup_older_than_3_days_goes_only_through_the_source() {
+fn the_engine_never_removes_a_backup() {
     saman::entry(|b| {
         let fx = Fx::new();
-        let old = fx.records_backup(b, "2026-11-01", 4 * DAY);
-        let young = fx.records_backup(b, "2026-11-24", 3600);
-        let mut reg = DiskRegister::new();
-        reg.add_source(Arc::new(fx.source()));
-        let done = run(b, &mut reg);
-        // below the stop floor every backup is planned (no `min-age` there); only the source removes one, and it keeps
-        // its newest
-        assert!(!old.exists(), "below the stop floor: removed");
-        assert!(young.exists(), "the source keeps its newest backup");
-        assert_eq!(done.len(), 2, "{done:?}");
-        assert_eq!(done[1].id, "records-backup/2026-11-24");
-        assert_eq!(done[1].refused.as_deref(), Some("records keeps it"));
-        assert_eq!(done[0].id, "records-backup/2026-11-01");
-        assert!(done[0].refused.is_none());
-        assert!(done[0].bytes >= 40_000, "the bytes freed are reported");
-        assert_eq!(done[0].why, Why::Floor);
-        // above the floor nothing goes
-        let old2 = fx.records_backup(b, "2026-11-02", 9 * DAY);
-        let high = Df {
-            total: 1000 * guard::GB,
-            avail: 500 * guard::GB,
-        };
-        assert!(
-            reg.run_sources(b, high, &DiskRules::standard(), now())
-                .is_empty()
-        );
-        assert!(old2.exists());
-    })
-    .unwrap();
-}
-
-// [D] a temp state folder, the register with a source (RF2)
-#[test]
-fn the_newest_two_nightlies_are_never_removed() {
-    saman::entry(|b| {
-        let fx = Fx::new();
-        let newest = fx.nightly(b, "20261110", 5 * DAY);
-        let second = fx.nightly(b, "20261109", 6 * DAY);
-        let third = fx.nightly(b, "20261108", 7 * DAY);
+        let old = fx.records_backup(b, "2026-11-01", 40 * DAY);
+        let nightly: Vec<PathBuf> = ["20261001", "20261002", "20261003"]
+            .iter()
+            .enumerate()
+            .map(|(n, d)| fx.nightly(b, d, (40 + n as u64) * DAY))
+            .collect();
         let src = fx.source();
-        assert!(src.live(b, "store-backup/work-20261110.db"));
-        assert!(src.live(b, "store-backup/work-20261109.db"));
-        assert!(!src.live(b, "store-backup/work-20261108.db"));
-        // the source's own refusal, whoever asks
-        let e = src.remove(b, "store-backup/work-20261110.db").unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
-        assert!(newest.exists());
+        assert!(src.reports_only());
+        for id in ["records-backup/2026-11-01", "store-backup/work-20261003.db"] {
+            let e = src.remove(b, id).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Refused, "{id}: {e}");
+        }
         let mut reg = DiskRegister::new();
         reg.add_source(Arc::new(src));
         let done = run(b, &mut reg);
-        assert!(newest.exists() && second.exists(), "the newest two stay");
-        assert!(!third.exists(), "the third goes");
-        let mut refused: Vec<&str> = done
-            .iter()
-            .filter(|e| e.refused.is_some())
-            .map(|e| e.id.as_str())
-            .collect();
-        refused.sort_unstable();
+        assert!(done.is_empty(), "below the stop floor too: {done:?}");
+        assert!(old.exists() && nightly.iter().all(|p| p.exists()));
+        let hub = reg.machine(crate::runners::disk::HUB_MACHINE).unwrap();
+        let mut ids: Vec<&str> = hub.items.keys().map(String::as_str).collect();
+        ids.sort_unstable();
         assert_eq!(
-            refused,
+            ids,
             [
-                "store-backup/work-20261109.db",
-                "store-backup/work-20261110.db"
-            ],
-            "both refusals are recorded by the register"
+                "records-backup/2026-11-01",
+                "store-backup/work-20261001.db",
+                "store-backup/work-20261002.db",
+                "store-backup/work-20261003.db"
+            ]
         );
-    })
-    .unwrap();
-}
-
-// [D] a temp state folder; the excise guard is process-wide (nextest runs each row in its own process)
-#[test]
-fn no_backup_is_removed_during_an_excise() {
-    saman::entry(|b| {
-        let fx = Fx::new();
-        fx.nightly(b, "20261110", 5 * DAY);
-        fx.nightly(b, "20261109", 6 * DAY);
-        let third = fx.nightly(b, "20261108", 7 * DAY);
-        let src = fx.source();
-        assert!(!src.live(b, "store-backup/work-20261108.db"));
-        let excise = crate::backup_timer::excising();
-        assert!(
-            src.live(b, "store-backup/work-20261108.db"),
-            "an excise runs"
-        );
-        assert_eq!(
-            src.remove(b, "store-backup/work-20261108.db")
-                .unwrap_err()
-                .kind(),
-            villa::Kind::Refused
-        );
-        assert!(third.exists());
-        drop(excise);
-        assert!(!src.live(b, "store-backup/work-20261108.db"));
-        assert!(src.remove(b, "store-backup/work-20261108.db").unwrap() >= 50_000);
-        assert!(!third.exists());
-    })
-    .unwrap();
-}
-
-// [D] a temp state folder: today's backup stays
-#[test]
-fn a_records_backup_made_today_is_live() {
-    saman::entry(|b| {
-        let fx = Fx::new();
-        let today = fx.records_backup(b, "2026-11-24", 600);
-        let old = fx.records_backup(b, "2026-11-01", 4 * DAY);
-        let src = fx.source();
-        assert!(src.live(b, "records-backup/2026-11-24"));
-        assert!(!src.live(b, "records-backup/2026-11-01"));
-        assert_eq!(
-            src.remove(b, "records-backup/2026-11-24")
-                .unwrap_err()
-                .kind(),
-            villa::Kind::Refused
-        );
-        assert!(today.exists());
-        assert!(src.remove(b, "records-backup/2026-11-01").unwrap() >= 40_000);
-        assert!(!old.exists());
-    })
-    .unwrap();
-}
-
-// [D] a temp state folder with links (RF2)
-#[test]
-fn a_link_out_of_the_root_is_never_followed() {
-    saman::entry(|b2| {
-        let fx = Fx::new();
-        let precious = fx.outside.join("precious.txt");
-        put(b2, &precious, 1000);
-        let inner = fx.outside.join("dir/inner.txt");
-        put(b2, &inner, 1000);
-        // a backup holding links out of the root: they are removed as links, never followed
-        let b = fx.records_backup(b2, "2026-11-01", 4 * DAY);
-        std::os::unix::fs::symlink(&precious, b.join("plans/link-to-file")).unwrap();
-        std::os::unix::fs::symlink(fx.outside.join("dir"), b.join("link-to-dir")).unwrap();
-        age(&b, 4 * DAY); // the links touched it
-        let src = fx.source();
-        src.remove(b2, "records-backup/2026-11-01").unwrap();
-        assert!(!b.exists(), "the backup is gone");
-        assert!(
-            precious.exists() && inner.exists(),
-            "what the links named is untouched"
-        );
-        // a backup that is itself a link out: not an item, and refused
-        let linked = fx.hub.join("records-backup/2026-11-02");
-        std::os::unix::fs::symlink(fx.outside.join("dir"), &linked).unwrap();
-        assert!(
-            src.items(b2, now())
-                .unwrap()
-                .iter()
-                .all(|i| i.id != "records-backup/2026-11-02"),
-            "a link is not an item"
-        );
-        let e = src.remove(b2, "records-backup/2026-11-02").unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
-        assert!(inner.exists());
-        // ids that climb out of the root, or name more than one component
-        for id in [
-            "records-backup/../../outside/precious.txt",
-            "records-backup/a/b",
-            "records-backup/",
-            "store-backup/../x",
-            "elsewhere/x",
-        ] {
-            let e = src.remove(b2, id).unwrap_err();
-            assert_eq!(e.kind(), villa::Kind::Refused, "{id}: {e}");
-        }
-        assert!(precious.exists());
+        assert!(hub.items.values().all(|i| i.bytes > 0));
     })
     .unwrap();
 }
@@ -417,7 +281,7 @@ fn a_recording_older_than_30_days_goes_through_the_source() {
             total: 1000 * guard::GB,
             avail: 500 * guard::GB,
         };
-        let done = reg.run_sources(b, high, &DiskRules::standard(), now());
+        let done = pass(b, &mut reg, high);
         assert!(!old.exists(), "unused 31 days: removed");
         assert!(mid.exists(), "10 days is not past the recording age");
         assert_eq!(done.len(), 1, "{done:?}");
@@ -535,6 +399,40 @@ fn the_recording_being_written_is_live() {
             villa::Kind::Refused
         );
         assert!(written.exists() && fresh.exists() && stale.exists());
+    })
+    .unwrap();
+}
+
+// [D] a temp git repository (RF2): a recording id names one folder of the root; one that climbs out, or a recording
+// that is itself a link, is refused and what it names is untouched
+#[test]
+fn a_recording_id_never_leaves_the_root() {
+    saman::entry(|b| {
+        let rx = Rx::new(b);
+        rx.recording(b, "2026-10-01-old", "complete", 40 * DAY);
+        let outside = rx.repo.join("precious");
+        put(b, &outside.join("keep.txt"), 100);
+        let linked = rx.root.join("2026-10-02-link");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        let src = rx.source(None);
+        assert!(
+            src.items(b, now())
+                .unwrap()
+                .iter()
+                .all(|i| i.id != "recording/2026-10-02-link"),
+            "a link is no recording"
+        );
+        for id in [
+            "recording/../precious",
+            "recording/a/b",
+            "recording/",
+            "elsewhere/x",
+            "recording/2026-10-02-link",
+        ] {
+            let e = src.remove(b, id).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Refused, "{id}: {e}");
+        }
+        assert!(outside.join("keep.txt").exists());
     })
     .unwrap();
 }

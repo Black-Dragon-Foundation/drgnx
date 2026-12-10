@@ -18,6 +18,7 @@
 
 pub mod ask;
 pub mod container;
+pub mod disk;
 pub mod ends;
 pub mod feed;
 mod finish;
@@ -786,11 +787,6 @@ fn mem_mib(size: &str) -> u64 {
     }
 }
 
-/// Finished job folders kept: the newest this many, and none older than [`KEEP_DAYS`] (the graph row stays).  A job
-/// that ended in the last [`KEEP_GRACE_S`] is never pruned, so its wake can still read the result.
-const KEEP_JOBS: usize = 200;
-const KEEP_DAYS: f64 = 14.0;
-const KEEP_GRACE_S: f64 = 3600.0;
 /// How long a stop waits for the job's end to be recorded.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 /// The job folder's file naming the `shared` runner the job ran on: its result is labelled and never counts for a gate.
@@ -1062,6 +1058,8 @@ impl Runner {
         let queue = owner.share();
         let inner = {
             queue.on_job_change(self.live.bus.clone());
+            // the job folders are items of the disk engine: it removes them by the policy's rules (`disk.kinds.job-folder`)
+            queue.add_disk_source(Arc::new(disk::ExecSource::new(root.clone())));
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
             #[cfg(target_os = "linux")]
             if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {

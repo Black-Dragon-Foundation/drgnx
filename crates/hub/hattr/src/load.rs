@@ -209,6 +209,8 @@ pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
             )
             .expect("a runtime setting defines");
     }
+    // the disk engine's settings (`disk.*`): one key each, read by the resolver of the hub's disk policy
+    crate::disk::define(&stack);
     // the editor's settings (`ui.zoom`, `font.*`): the shipped file's `[[setting]]` tables, the one data the editor
     // defines its own copy from. The hub is their one writer (`settings/set`); it reads none of them itself.
     skipan::define_shipped(&stack, super::DEFAULTS).expect("the shipped editor settings define");

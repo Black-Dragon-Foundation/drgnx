@@ -744,6 +744,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             crate::clock::blocking(move |b| {
                 crate::exec::ensure_open(b, &f);
                 crate::records::disk::add_sources(&f, &data);
+                crate::hub_disk::start(&f);
                 crate::streams::start(b, &f, &t);
             })
             .await,

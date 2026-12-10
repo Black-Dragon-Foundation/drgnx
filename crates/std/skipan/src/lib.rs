@@ -354,6 +354,17 @@ impl SettingsSnapshot {
         self.defs.keys().map(String::as_str)
     }
 
+    /// The ids of the projects that have a value at the `project` or the `project-local` level.
+    pub fn project_ids(&self) -> BTreeSet<String> {
+        self.entries
+            .keys()
+            .filter(|(_, level, tag)| {
+                matches!(level, Level::Project | Level::ProjectLocal) && !tag.is_empty()
+            })
+            .map(|(_, _, tag)| tag.clone())
+            .collect()
+    }
+
     /// How many times the settings changed before this snapshot.
     pub fn generation(&self) -> u64 {
         self.generation

@@ -2158,6 +2158,15 @@ pub async fn import_core(
         None
     } else {
         let dir = backup(hub, root, &found, now())?;
+        // the older backups go by urdr's one policy (the newest days and Sundays stay), never by the disk engine
+        let base = hub.join("records-backup");
+        let rotated = on_fs(move |b| {
+            urdr::graph::backup::rotate_dated(b, &base, urdr::graph::backup::Policy::default())
+        })
+        .await?;
+        if let Err(e) = rotated {
+            tracing::warn!("backup: the older backups were not rotated: {e}");
+        }
         if !fresh.is_empty() {
             backup_store(db, &dir).await?;
         }

@@ -897,6 +897,8 @@ impl<W: Write + 'static> Serve<W> {
             Frame::Key(k) => self.key(k),
             Frame::Pins { pins } => self.pins(pins),
             Frame::Evict { order, ids, why } => self.evict(order, ids, why),
+            Frame::DiskPolicy { hash, policy } => self.disk_policy_frame(&hash, &policy),
+            Frame::Reclaim { order, dry_run } => self.reclaim(order, dry_run),
             // a copy's frames ([`copies`]), else a frame this end does not take
             other => self.copy_frame(other),
         }

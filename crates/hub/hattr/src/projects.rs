@@ -244,6 +244,43 @@ fn every_runtime_setting_is_classified_once() {
     assert!(trust::trust_keys().all(|(k, _)| RUNTIME_NAMES.contains(&k)));
 }
 
+// a repository's file may only lower what the user's budget gives it (spec §5.4.1, Q6 b): `max-age` goes through, a share
+// and every key of the parent policy are skipped with one notice each
+#[test]
+fn a_repository_may_lower_max_age_but_not_set_share() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let a = work.path().join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        project_file(
+            b,
+            &a,
+            "[disk]\nshare = \"90%\"\ntotal = \"90%\"\n[disk.kinds.output]\nmax-age = \"7d\"\nshare = \"80%\"\n",
+        );
+        let (id, notices) = h.s.serve(b, &a).unwrap();
+        let snap = h.s.stack().snapshot();
+        let scope = skipan::Scope {
+            project: Some(id),
+            ..Default::default()
+        };
+        let read = |key: &str| snap.value_in(key, &scope).unwrap();
+        assert_eq!(read("disk.kinds.output.max-age"), serde_json::json!("7d"));
+        for key in ["disk.share", "disk.total", "disk.kinds.output.share"] {
+            assert!(read(key).is_null(), "{key} stands for the repository");
+        }
+        let texts: Vec<&str> = notices
+            .iter()
+            .map(|n| n["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts.len(), 3, "one notice per skipped key: {texts:?}");
+        for key in ["disk.share", "disk.total", "disk.kinds.output.share"] {
+            assert!(texts.iter().any(|t| t.contains(key)), "{key}: {texts:?}");
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn every_denied_key_is_on_norns_agent_deny_list() {
     for k in trust::denied_keys() {

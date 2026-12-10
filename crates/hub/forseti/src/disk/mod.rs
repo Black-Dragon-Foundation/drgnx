@@ -35,7 +35,7 @@ mod state_tests;
 #[cfg(test)]
 mod value_tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -126,13 +126,19 @@ pub enum ItemKind {
     Mirror,
     /// The files of one revision of a model.
     Model,
+    /// A recorded debugger run (its files and snapshot refs): the project owns it.
+    DebugRun,
+    /// A shadow repository of the step snapshots: its owner removes inside it; the engine reports its size.
+    ShadowRepo,
+    /// A vector cache of the search index: rows inside a store; the engine reports its file size.
+    VectorCache,
     /// A folder where items live that nothing registered: reported and kept.
     Unknown,
 }
 
 impl ItemKind {
     /// Every kind, in the order a report lists them.
-    pub const ALL: [ItemKind; 17] = [
+    pub const ALL: [ItemKind; 20] = [
         ItemKind::JobFolder,
         ItemKind::Output,
         ItemKind::Artifact,
@@ -149,6 +155,9 @@ impl ItemKind {
         ItemKind::Telemetry,
         ItemKind::Mirror,
         ItemKind::Model,
+        ItemKind::DebugRun,
+        ItemKind::ShadowRepo,
+        ItemKind::VectorCache,
         ItemKind::Unknown,
     ];
 
@@ -171,6 +180,9 @@ impl ItemKind {
             ItemKind::Telemetry => "telemetry",
             ItemKind::Mirror => "mirror",
             ItemKind::Model => "model",
+            ItemKind::DebugRun => "debug-run",
+            ItemKind::ShadowRepo => "shadow-repo",
+            ItemKind::VectorCache => "vector-cache",
             ItemKind::Unknown => "unknown",
         }
     }
@@ -194,9 +206,13 @@ pub enum KindRule {
 pub const fn rule_of(k: ItemKind) -> KindRule {
     match k {
         ItemKind::BuildDir | ItemKind::Output => KindRule::BuildAge,
-        ItemKind::StreamLog | ItemKind::Version => KindRule::Pinned,
+        ItemKind::StreamLog | ItemKind::Version | ItemKind::ShadowRepo | ItemKind::VectorCache => {
+            KindRule::Pinned
+        }
         ItemKind::Recording => KindRule::RecordingAge,
-        ItemKind::Telemetry | ItemKind::Mirror | ItemKind::Model => KindRule::OtherAge,
+        ItemKind::Telemetry | ItemKind::Mirror | ItemKind::Model | ItemKind::DebugRun => {
+            KindRule::OtherAge
+        }
         ItemKind::JobFolder
         | ItemKind::Artifact
         | ItemKind::Slot
@@ -437,6 +453,30 @@ pub struct DiskReport {
     /// A hosted CI machine: no user to ask, so a notice goes into the job's log.
     #[serde(default)]
     pub hosted: bool,
+    /// The number of this report on its runner: it grows with each one, across restarts. The hub drops a report
+    /// older than the last it kept (a late one never overwrites a newer view).
+    #[serde(default)]
+    pub round: u64,
+    /// The hash of the policy the runner keeps (empty: none from a hub yet): the hub sends its policy when it differs.
+    #[serde(default)]
+    pub policy_hash: String,
+    /// The runner's profile: the policy the hub resolves for its disk depends on it.
+    #[serde(default)]
+    pub profile: Option<crate::model::Profile>,
+    /// The state of each changed item, with its reason (`kept: in budget`, `doomed`, `held by a job`).
+    #[serde(default)]
+    pub states: BTreeMap<String, state::ItemState>,
+    /// What other programs hold on the disk (spec §5.5): listed, never planned.
+    #[serde(default)]
+    pub foreign: Vec<Foreign>,
+}
+
+/// Disk use that is not drgnx's, as a runner reads it: the container engine's total, a path of `disk.report-paths`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Foreign {
+    /// What it is (`podman images`, `/var/cache`).
+    pub what: String,
+    pub bytes: u64,
 }
 
 /// A gibibyte, as btrfs's levels count it.

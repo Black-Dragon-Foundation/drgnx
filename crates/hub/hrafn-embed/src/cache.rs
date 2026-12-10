@@ -42,6 +42,19 @@ pub fn model_dir(cache_root: &Path, spec: &ModelSpec) -> PathBuf {
     cache_root.join(format!("{}-{}", spec.id, &spec.revision[..12]))
 }
 
+/// The model a cache folder NAME (`<id>-<revision[..12]>`) holds the files of: its id, even when the id has dashes.
+pub fn model_of(name: &str) -> Option<&str> {
+    name.rsplit_once('-').map(|(id, _)| id)
+}
+
+/// Whether the cache folder NAME is a row of the pin table: a model and the revision the table pins now. A folder of
+/// another revision of a model is an old (or a newer, not yet pinned) one.
+pub fn is_pinned(name: &str) -> bool {
+    crate::models::MODELS
+        .iter()
+        .any(|m| format!("{}-{}", m.id, &m.revision[..12]) == name)
+}
+
 /// The hex sha256 of a file.
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;

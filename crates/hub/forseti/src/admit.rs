@@ -222,7 +222,10 @@ pub fn admit_with_need(
         0,
         &limits.disk,
     ) {
-        return Err(WaitReason::DiskLow);
+        return Err(WaitReason::DiskLow {
+            step: 0,
+            freeing: 0,
+        });
     }
     crate::io::fits(limits, &m.running, exp)
 }
@@ -517,9 +520,13 @@ mod tests {
             admit(&j, Priority::P3, &exp, &m, &b, &lim)
         };
         assert_eq!(at(100, 30, 0, 10), Ok(()));
-        assert_eq!(at(100, 30, 0, 11), Err(WaitReason::DiskLow));
+        let low = Err(WaitReason::DiskLow {
+            step: 0,
+            freeing: 0,
+        });
+        assert_eq!(at(100, 30, 0, 11), low);
         assert_eq!(at(4000, 30, 0, 10), Ok(()));
-        assert_eq!(at(100, 30, 1, 10), Err(WaitReason::DiskLow));
+        assert_eq!(at(100, 30, 1, 10), low);
     }
 
     #[test]

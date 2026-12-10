@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use super::policy::{DiskPolicy, KindPolicy, Style, class_of};
+use super::policy::{DiskPolicy, KindPolicy, Style, child_budgets, class_of};
 use super::value::{Entry, value};
 use super::{GB, ItemKind, names};
 
@@ -208,7 +208,16 @@ impl<'a> Cand<'a> {
         newest: &BTreeSet<&str>,
         now: u64,
     ) -> Cand<'a> {
-        let k = p.kind(e.item.kind);
+        let mut k = p.kind(e.item.kind);
+        // a project's child values of its kind (they lower the parent's: clamped when the policy was made)
+        if let Some(child) = p
+            .projects
+            .get(&e.item.owner)
+            .and_then(|c| c.kinds.get(&e.item.kind))
+        {
+            k.style = child.style;
+            k.max_age_s = child.max_age_s;
+        }
         let age = now.saturating_sub(e.item.last_used);
         let ratio = ratios.expected(e.item.kind, GB) as f64 / GB as f64;
         Cand {
@@ -299,6 +308,12 @@ struct Run<'p> {
     ours: u64,
     class_use: BTreeMap<ItemKind, u64>,
     kind_use: BTreeMap<ItemKind, u64>,
+    /// What each project (owner) uses of each class, by (class, owner).
+    owner_use: BTreeMap<(ItemKind, String), u64>,
+    /// What each project (owner) uses of each kind, by (kind, owner).
+    owner_kind_use: BTreeMap<(ItemKind, String), u64>,
+    /// Each project's child budget of each class, by (class, owner): the projects that claim a share of it.
+    child: BTreeMap<(ItemKind, String), u64>,
 }
 
 impl<'p> Run<'p> {
@@ -311,13 +326,59 @@ impl<'p> Run<'p> {
             ours: 0,
             class_use: BTreeMap::new(),
             kind_use: BTreeMap::new(),
+            owner_use: BTreeMap::new(),
+            owner_kind_use: BTreeMap::new(),
+            child: BTreeMap::new(),
         };
         for e in items.iter().filter(|e| e.item.kind != ItemKind::Unknown) {
+            let (kind, owner) = (e.item.kind, &e.item.owner);
             run.ours += e.item.bytes;
-            *run.class_use.entry(class_of(e.item.kind)).or_default() += e.item.bytes;
-            *run.kind_use.entry(e.item.kind).or_default() += e.item.bytes;
+            *run.class_use.entry(class_of(kind)).or_default() += e.item.bytes;
+            *run.kind_use.entry(kind).or_default() += e.item.bytes;
+            *run.owner_use
+                .entry((class_of(kind), owner.clone()))
+                .or_default() += e.item.bytes;
+            *run.owner_kind_use.entry((kind, owner.clone())).or_default() += e.item.bytes;
+        }
+        for class in ItemKind::ALL {
+            if class_of(class) != class || p.kind(class).share <= 0.0 {
+                continue;
+            }
+            let claims: BTreeMap<String, f64> = p
+                .projects
+                .iter()
+                .filter_map(|(name, c)| c.share.get(&class).map(|s| (name.clone(), *s)))
+                .collect();
+            if claims.is_empty() {
+                continue;
+            }
+            let unset_exist = run
+                .owner_use
+                .keys()
+                .any(|(k, owner)| *k == class && !claims.contains_key(owner));
+            let (each, _rest) = child_budgets(p.budget(class), &claims, unset_exist, p.unset_floor);
+            run.child
+                .extend(each.into_iter().map(|(owner, b)| ((class, owner), b)));
         }
         run
+    }
+
+    /// C's project uses more of C's class than its child budget (a project with no share of it has none).
+    fn over_child(&self, c: &Cand) -> bool {
+        let key = (class_of(c.kind()), c.e.item.owner.clone());
+        self.child
+            .get(&key)
+            .is_some_and(|b| self.owner_use.get(&key).copied().unwrap_or(0) > *b)
+    }
+
+    /// The items of the projects that are over their child budget, in the order of their kinds' styles.
+    fn over_children<'c, 'a>(&self, cands: &'c [Cand<'a>]) -> Vec<&'c Cand<'a>> {
+        ordered(
+            cands
+                .iter()
+                .filter(|c| c.steady() && self.open(c) && self.over_child(c))
+                .collect(),
+        )
     }
 
     fn full(&self) -> bool {
@@ -349,6 +410,14 @@ impl<'p> Run<'p> {
         *class = class.saturating_sub(bytes);
         let kind = self.kind_use.entry(c.kind()).or_default();
         *kind = kind.saturating_sub(bytes);
+        let owner = c.e.item.owner.clone();
+        let own_class = self
+            .owner_use
+            .entry((class_of(c.kind()), owner.clone()))
+            .or_default();
+        *own_class = own_class.saturating_sub(bytes);
+        let own_kind = self.owner_kind_use.entry((c.kind(), owner)).or_default();
+        *own_kind = own_kind.saturating_sub(bytes);
     }
 
     /// The classes over their share, the one with the most over first.
@@ -403,6 +472,17 @@ impl<'p> Run<'p> {
     /// Step 3: below `F_low`: cleans up to `F_high`.
     fn step3(&mut self, cands: &[Cand]) {
         let target = self.p.clean_to;
+        // the projects over their child budget of a class lose items first (spec §5.4.1), then the classes over theirs
+        for c in self.over_children(cands) {
+            if self.free >= target || self.full() {
+                return;
+            }
+            if self.over_child(c) && !self.under_reserve(c) {
+                let class = class_of(c.kind());
+                let rule = format!("disk.kinds.{}.share", class.name());
+                self.take(c, 3, Why::Budget(class), rule);
+            }
+        }
         for class in self.over_share() {
             let list: Vec<&Cand> = cands
                 .iter()
@@ -453,6 +533,37 @@ impl<'p> Run<'p> {
                 self.take(c, 4, Why::Budget(kind), rule);
             }
         }
+        // a project's own `max` of a kind binds the same way, for its items only (spec §5.4.1)
+        let p = self.p;
+        for (owner, child) in &p.projects {
+            for (kind, kp) in &child.kinds {
+                let Some(max) = kp.max else {
+                    continue;
+                };
+                let list: Vec<&Cand> = cands
+                    .iter()
+                    .filter(|c| {
+                        c.steady()
+                            && !c.newest
+                            && self.open(c)
+                            && c.kind() == *kind
+                            && c.e.item.owner == *owner
+                    })
+                    .collect();
+                for c in ordered(list) {
+                    let used = self
+                        .owner_kind_use
+                        .get(&(*kind, owner.clone()))
+                        .copied()
+                        .unwrap_or(0);
+                    if used <= max || self.full() {
+                        break;
+                    }
+                    let rule = format!("disk.kinds.{}.max", kind.name());
+                    self.take(c, 4, Why::Budget(*kind), rule);
+                }
+            }
+        }
     }
 
     /// Step 5: `total` over: the classes over their share first, never under the reserve.
@@ -462,6 +573,14 @@ impl<'p> Run<'p> {
             return;
         }
         let may = |run: &Run, c: &Cand| c.steady() && !c.newest && run.open(c);
+        for c in self.over_children(cands) {
+            if self.ours <= total || self.full() {
+                return;
+            }
+            if !c.newest && self.over_child(c) && !self.under_reserve(c) {
+                self.take(c, 5, Why::Total, "disk.total".into());
+            }
+        }
         for class in self.over_share() {
             let list: Vec<&Cand> = cands
                 .iter()

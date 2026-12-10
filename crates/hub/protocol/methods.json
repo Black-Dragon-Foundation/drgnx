@@ -45475,6 +45475,59 @@
     },
     {
       "classes": [
+        "user",
+        "agent"
+      ],
+      "doc": "why one item on a runner's disk is in its state: the state with its reason, the step and the setting that planned it, a refusal, and the settings that name it",
+      "name": "runners/disk/why",
+      "params": {
+        "$defs": {
+          "Id": {
+            "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+-]*$",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/disk/why`'s params: item ID on runner NAME.",
+        "properties": {
+          "id": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/$defs/Id"
+          }
+        },
+        "required": [
+          "name",
+          "id"
+        ],
+        "title": "DiskWhyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`runners/disk/why`'s answer: the lines that say why the item is in its state (its state with the reason, the step and\nrule that planned it, a refusal, the settings that matter).",
+        "properties": {
+          "lines": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "DiskWhy",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
         "user"
       ],
       "doc": "a container feature (sandbox, udmabuf, render, kvm) allowed or not on a runner, for one project's jobs; offered only while the runner is mine",

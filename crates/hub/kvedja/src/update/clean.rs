@@ -4,14 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use forseti::disk::ItemKind;
+use forseti::disk::plan::{Version, versions_to_drop};
+use forseti::disk::policy::hub_defaults;
+use urdr::graph::backup::Policy;
+
 use super::swap::Layout;
 
-/// Versions kept besides `current` and `previous`.
-pub const KEEP_VERSIONS: usize = 3;
-/// Backup sets (`backup/pre-<commit>/`) kept.
-pub const KEEP_BACKUP_SETS: usize = 3;
-/// The kept sets use at most this many bytes; the oldest kept set goes while they use more (the newest never goes).
-pub const BACKUP_CAP: u64 = 5 << 30;
 /// The file that says the old debris was removed.
 pub const DEBRIS_DONE: &str = ".debris-cleaned";
 
@@ -132,46 +131,39 @@ pub fn clean(
     say: &mut dyn FnMut(&str),
 ) -> villa::Result<Cleaned> {
     let mut out = Cleaned::default();
-    // versions: current, previous and the newest three others stay; a staging folder never does
-    let keep_ids: Vec<String> = [layout.current_id(), layout.previous_id()]
-        .into_iter()
-        .flatten()
-        .collect();
-    let mut others = 0;
+    // versions: the engine's version rule (`forseti::disk::plan::versions_to_drop`): the running one, every newer one
+    // and the previous one (the rollback target) stay; of the older ones the newest few stay. A staging folder never does.
+    let mut list = Vec::new();
     for dir in folders(&layout.versions(), |_| true) {
         let name = name_of(&dir);
         if name.ends_with(".new") {
             remove(&dir)?;
             continue;
         }
-        if keep_ids.contains(&name) {
-            continue;
-        }
-        others += 1;
-        if others > KEEP_VERSIONS {
+        let mtime = modified(&dir)
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let held = layout.previous_id().as_deref() == Some(name.as_str());
+        list.push(Version { name, mtime, held });
+    }
+    let keep_newest = hub_defaults()
+        .kinds
+        .get(&ItemKind::Version)
+        .and_then(|k| k.keep_newest)
+        .unwrap_or(4);
+    if let Some(running) = layout.current_id() {
+        for name in versions_to_drop(&list, &running, keep_newest) {
             say(&format!("removing the old version {name}"));
-            remove(&dir)?;
+            remove(&layout.versions().join(&name))?;
             out.versions.push(name);
         }
     }
-    // backup sets: the newest three stay, then the oldest of those goes while they use more than the cap
-    let sets = folders(&layout.backup_root(), |n| n.starts_with("pre-"));
-    let (kept, old) = sets.split_at(sets.len().min(KEEP_BACKUP_SETS));
-    for dir in old {
-        say(&format!("removing the old backup set {}", name_of(dir)));
-        remove(dir)?;
-        out.backup_sets.push(name_of(dir));
-    }
-    let mut kept: Vec<&PathBuf> = kept.iter().collect();
-    while kept.len() > 1 && kept.iter().map(|d| bytes_under(d)).sum::<u64>() > BACKUP_CAP {
-        let oldest = kept.pop().expect("more than one set");
-        say(&format!(
-            "removing the backup set {}: the sets use more than {} GiB",
-            name_of(oldest),
-            BACKUP_CAP >> 30
-        ));
-        remove(oldest)?;
-        out.backup_sets.push(name_of(oldest));
+    // backup sets: urdr's one rotation (the newest sets stay, the oldest goes while they use too much)
+    let removed = urdr::graph::backup::rotate_sets(b, &layout.backup_root(), Policy::default())
+        .map_err(|e| villa::Error::io(format!("{}: {e}", layout.backup_root().display())))?;
+    for dir in removed {
+        say(&format!("removed the old backup set {}", name_of(&dir)));
+        out.backup_sets.push(name_of(&dir));
     }
     // the old debris, listed and then removed, once
     let done = layout.root.join(DEBRIS_DONE);

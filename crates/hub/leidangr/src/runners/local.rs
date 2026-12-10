@@ -426,6 +426,7 @@ impl LocalRunner {
             fs: sleipnir::sync::fs::machine_readings(b, std::slice::from_ref(&self.root)),
             ephemeral: false,
             hosted: false,
+            ..Default::default()
         };
         Some((report, done))
     }
@@ -888,7 +889,10 @@ mod tests {
             disk.disk_free_gb = 10;
             assert_eq!(
                 admit_on(&job(), Priority::P3, &unknown(), &disk, &limits),
-                Err(WaitReason::DiskLow)
+                Err(WaitReason::DiskLow {
+                    step: 0,
+                    freeing: 0
+                })
             );
         })
         .unwrap();

@@ -8,6 +8,9 @@
 use super::*;
 use runstav::methods::runners as wire;
 
+/// How long the user's `reclaim` waits for the runner's plan.
+const RECLAIM_WAIT: Duration = Duration::from_secs(30);
+
 impl Queue {
     // checks and views
 
@@ -245,17 +248,33 @@ impl Queue {
             .await?
     }
 
-    /// The user's `runner reclaim`: MACHINE's items past their age and not pinned or in use, ordered removed (DRY_RUN:
-    /// only listed). What goes, in order.
+    /// The lines that say why item ID of MACHINE is in its state, at NOW.
+    pub async fn disk_why(&self, machine: &str, id: &str, now: u64) -> villa::Result<Vec<String>> {
+        let (machine, id) = (machine.to_string(), id.to_string());
+        self.ask_owner(move |_, _q, st| st.disk.why(&machine, &id, now))
+            .await?
+    }
+
+    /// The user's `runner reclaim`: MACHINE's runner plans it (DRY_RUN: only the plan, nothing removed) and answers.
+    /// What goes, in order.
     pub async fn disk_reclaim(
         &self,
         machine: &str,
         dry_run: bool,
-        now: u64,
-    ) -> villa::Result<Vec<forseti::disk::Evict>> {
-        let machine = machine.to_string();
-        self.ask_owner(move |_, q, st| q.disk_reclaim_in(st, &machine, dry_run, now))
-            .await?
+    ) -> villa::Result<Vec<forseti::disk::plan::Evict>> {
+        let name = machine.to_string();
+        let rx = self
+            .ask_owner(move |_, q, st| q.disk_reclaim_in(st, &name, dry_run))
+            .await??;
+        match crate::clock::timeout(RECLAIM_WAIT, rx).await {
+            Ok(Ok(plan)) => Ok(plan),
+            Ok(Err(_)) => Err(villa::Error::unavailable(format!(
+                "{machine} ended the link before it answered the reclaim"
+            ))),
+            Err(_) => Err(villa::Error::unavailable(format!(
+                "{machine} did not answer the reclaim in time"
+            ))),
+        }
     }
 
     /// The progress guard stopped job ID: a notice for the hub, told (the guard's task never waits for the owner).
@@ -268,6 +287,12 @@ impl Queue {
     pub fn set_guard_line(&self, id: &str, line: Option<String>) {
         let id = id.to_owned();
         self.tell_owner(move |_, q, st| q.set_guard_line_in(st, &id, line));
+    }
+
+    /// The hub's policy source: from now on a runner whose report names another policy hash than this source's for its
+    /// disk hears the source's policy (`disk-policy`). A registration at the hub's start, so a `tell`.
+    pub fn set_disk_policy(&self, f: super::disk::PolicyFn) {
+        self.tell_owner(move |_, q, st| q.set_disk_policy_in(st, f));
     }
 
     /// A hub-side producer's items join the disk register: a registration at the hub's start, so a `tell`.

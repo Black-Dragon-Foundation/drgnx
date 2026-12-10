@@ -1881,6 +1881,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/bench` | user | `{name: Id}` | `Runner` | yes |
 | `runners/check` | user | `{name: Id}` | `Runner` | yes |
 | `runners/disk` | user, agent | `{name?: Id}` | `{machines?: [MachineDisk]}` | no |
+| `runners/disk/why` | user, agent | `{id: string, name: Id}` | `{lines?: [string]}` | no |
 | `runners/feature` | user | `{feature: string, name: Id, on: boolean, project: string}` | `Runner` | yes |
 | `runners/graph` | user, agent | `{around?: string, at?: natnum, depth?: natnum}` | `{edges?: [GraphEdge], nodes?: [GraphNode]}` | no |
 | `runners/keys` | user | `{keys: RunnerKeys}` | `boolean` | no |
@@ -5893,6 +5894,11 @@ dry_run}` and `runners/pin {name, id, on}` are the user's alone. A pin on an `un
 refused; one on an item the hub hasn't heard of is not found. The CLI: `runner disk [NAME] [--json]` (per machine its
 free space, what drgnx keeps, the quota and btrfs's unallocated space; per kind its size and what may go; every item
 with its size and state), `runner reclaim NAME [--dry-run]`, `runner pin NAME ID on|off`.
+`runners/disk/why {name, id}` (the user and agents; CLI `runner disk-why NAME ID`) answers the lines of `DiskRegister::why`: the
+item's state with its reason, the step and rule that planned it, a refusal, and the policy notices that name its kind.
+The hub's own sources (job folders, models, debug runs; records and recordings report only) run through
+`DiskRegister::run_sources` under the machine `hub`; `ratatoskr::hub_disk` registers the settings policy and the sources
+at the hub's start, and backups are rotated by `urdr::graph::backup` only.
 
 Tests: `runners::disk::` [D] (reports, reclaim orders, pins, every eviction recorded, a source item removed only
 through its source after `live`, a report-only item never ordered); `runners::queue::tests::disk_pins` [D] (pins at a

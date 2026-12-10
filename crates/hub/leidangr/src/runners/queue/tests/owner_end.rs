@@ -729,6 +729,7 @@ fn the_disk_registers_rows_reach_jobs_db_on_a_flush() {
             fs: vec![],
             ephemeral: false,
             hosted: false,
+            ..Default::default()
         };
         q.hand(move |_, _, st| st.disk.report("desktop", &report, 1000));
         rt.block_on(q.flush());

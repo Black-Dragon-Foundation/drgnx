@@ -4,6 +4,7 @@ mod artifact_copies;
 mod canary_hold;
 mod cross_path;
 mod disk_pins;
+mod disk_policy;
 mod health_relink;
 mod health_unknown;
 mod jobs_end;
@@ -2842,6 +2843,7 @@ fn the_machine_block_shows_the_pool_and_the_ladder() {
                     fs: vec![],
                     ephemeral: false,
                     hosted: false,
+                    ..Default::default()
                 },
                 100,
             )
@@ -2939,15 +2941,26 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
         fs: vec![],
         ephemeral: false,
         hosted: false,
+        ..Default::default()
     };
     let now = 100 + 3 * day;
     let (high, low) = (report(500, vec![old]), report(50, vec![]));
-    let ordered = q.core(move |st| {
+    // the runner planned the order itself and answered it with its plan
+    q.core(move |st| {
         st.disk.report("r1", &high, now);
         st.disk.report("r1", &low, now);
-        st.disk.reclaim("r1", false, now).is_some()
+        let (n, _rx) = st.disk.ask_reclaim("r1", false);
+        st.disk.reclaimed(
+            n,
+            vec![forseti::disk::plan::Evict {
+                id: "build:old".into(),
+                step: 0,
+                why: forseti::disk::plan::Why::Ordered("reclaim".into()),
+                score: None,
+                rule: "reclaim".into(),
+            }],
+        );
     });
-    assert!(ordered, "the old build folder is past its age");
     q.graph_tick_on_owner(now);
     let g = q.graph_on_owner();
     let edge = |from: &str, rel: super::super::graph::Rel, to: &str| {

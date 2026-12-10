@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-pub const VERBS: [&str; 37] = [
+pub const VERBS: [&str; 39] = [
     "journal",
     "control",
     "count_events",
@@ -40,6 +40,8 @@ pub const VERBS: [&str; 37] = [
     "http",
     "expect_http",
     "file_grep",
+    "runner_listen",
+    "runner_accept",
 ];
 
 #[derive(Debug)]
@@ -477,6 +479,8 @@ mod tests {
 {"do": "db_digest", "capture": "d"}
 {"do": "journal", "conn": "u", "id": 3, "root": "$ROOT/p", "path": "n.txt", "at": 0, "inserted": "hello\n"}
 {"do": "control", "hub": "h", "method": "ping", "expect": {"result": {"pong": true}}}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 "#;
 
     /// A folder holding `REPLACED.md` stays as reference: its cases are not loaded (the whole folder, or the files its

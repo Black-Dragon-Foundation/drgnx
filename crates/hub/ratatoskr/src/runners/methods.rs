@@ -12,9 +12,9 @@ use runstav::methods::jobs_q::{
 };
 use runstav::methods::runners::{
     AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
-    DiskParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk, PinParams, ProbeParams,
-    Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner, Runners, SetParams,
-    TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
+    DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk,
+    PinParams, ProbeParams, Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner,
+    Runners, SetParams, TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
@@ -198,6 +198,18 @@ mod on {
         .unwrap();
     }
 
+    /// The folder of the runners a test plays (a test-hooks build with `DRGNX_TEST_RUNNER_LINK` set): the hub reaches
+    /// them by Unix sockets there, not by ssh.
+    #[cfg(feature = "test-hooks")]
+    fn played_dir() -> Option<PathBuf> {
+        std::env::var_os(crate::runners::played::LINK_VAR).map(PathBuf::from)
+    }
+
+    #[cfg(not(feature = "test-hooks"))]
+    fn played_dir() -> Option<PathBuf> {
+        None
+    }
+
     /// The hub's registry, made once at the hub's start ([`start`]).
     #[derive(Default)]
     pub struct Hub {
@@ -225,8 +237,13 @@ mod on {
             let boot_id = hub_boot_id(b);
             let settings = f.settings.clone();
             let pins = f.settings.clone();
+            let transport: Arc<dyn crate::runners::transport::Transport> = match played_dir() {
+                #[cfg(feature = "test-hooks")]
+                Some(dir) => Arc::new(crate::runners::played::Played::new(dir)),
+                _ => Arc::new(OpensshTransport::new(runtime_dir.clone())),
+            };
             let cfg = Cfg {
-                transport: Arc::new(OpensshTransport::new(runtime_dir.clone())),
+                transport,
                 store: Arc::new(UrdrStore(f.writer.db.clone())),
                 queue,
                 hub_id: "hub".into(),
@@ -320,6 +337,10 @@ mod on {
             else {
                 return;
             };
+            #[cfg(feature = "test-hooks")]
+            if let Some(dir) = played_dir() {
+                reg.seed_played(&dir).await;
+            }
             reg.connect_all().await;
             super::changed(&f).await;
             reg.redial_lost().await;
@@ -638,12 +659,25 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
     Ok(Disks { machines })
 }
 
+/// `runners/disk/why`: why one item is in its state.
+pub async fn disk_why(f: &Front, _: &Caller, p: DiskWhyParams) -> Result<DiskWhy, Error> {
+    let q = crate::exec::queue(f)?;
+    let lines = q
+        .disk_why(
+            p.name.as_str(),
+            p.id.as_str(),
+            crate::clock::wall_secs() as u64,
+        )
+        .await
+        .map_err(disk_error)?;
+    Ok(DiskWhy { lines })
+}
+
 /// `runners/reclaim`: a runner's items past their age, not pinned or in use, ordered removed (or listed, dry).
 pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaimed, Error> {
     let q = crate::exec::queue(f)?;
-    let now = crate::clock::wall_secs() as u64;
     let plan = q
-        .disk_reclaim(p.name.as_str(), p.dry_run, now)
+        .disk_reclaim(p.name.as_str(), p.dry_run)
         .await
         .map_err(disk_error)?;
     Ok(Reclaimed {

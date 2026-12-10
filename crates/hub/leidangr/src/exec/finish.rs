@@ -429,72 +429,6 @@ impl Inner {
         }
         annall::done(self.queue.release(id).await, "release");
         annall::done(self.events.send(JobEvent::Done(done)), "events send");
-        self.prune().await;
-    }
-
-    /// Remove the folders of jobs the store ended past the retention ([`KEEP_JOBS`], [`KEEP_DAYS`]), and those of jobs it
-    /// no longer holds (its own prune, or never entered) once they are past the grace; the graph row stays.
-    pub(super) async fn prune(&self) {
-        let root = self.root.clone();
-        // the folders and their ages, read on the blocking pool; the store is asked after, one job at a time
-        let Ok(entries) = crate::clock::blocking(move |_b| {
-            let Ok(rd) = std::fs::read_dir(&root) else {
-                return vec![];
-            };
-            rd.flatten()
-                .map(|e| {
-                    let modified = std::fs::metadata(e.path())
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|t| t.as_secs_f64());
-                    (
-                        e.file_name().to_string_lossy().into_owned(),
-                        e.path(),
-                        modified,
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .await
-        else {
-            return;
-        };
-        let now = now();
-        let mut done: Vec<(f64, PathBuf)> = vec![];
-        let mut gone: Vec<PathBuf> = vec![];
-        for (id, path, modified) in entries {
-            match self.queue.job(&id).await.ok().flatten() {
-                Some(j) => {
-                    if let Some(end) = j.phase.ended() {
-                        done.push((end.at as f64, path));
-                    }
-                }
-                // the store no longer holds it: what its folder keeps is nobody's
-                None => {
-                    let age = modified.map_or(0.0, |m| now - m);
-                    if age > KEEP_GRACE_S {
-                        gone.push(path);
-                    }
-                }
-            }
-        }
-        done.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (rank, (t, dir)) in done.into_iter().enumerate() {
-            let age = now - t;
-            if age > KEEP_GRACE_S && (rank >= KEEP_JOBS || age > KEEP_DAYS * 86400.0) {
-                gone.push(dir);
-            }
-        }
-        annall::done(
-            crate::clock::blocking(move |_b| {
-                for dir in gone {
-                    annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
-                }
-            })
-            .await,
-            "crate::clock::blocking",
-        );
     }
 
     pub(super) async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
@@ -809,8 +743,6 @@ impl Inner {
             me.clone().restore(alive).await;
             me.restored.send_replace(true);
             me.finish_unrecorded().await;
-            // the folders of jobs the store no longer holds: read from the store once the owner answers
-            me.prune().await;
         });
         // a podman client that died with the last hub leaves its container (and a networked job its sidecar): remove
         // those of this hub's label no running job owns, and the relay images of an older binary

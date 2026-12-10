@@ -142,10 +142,13 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
         _ => 0.0,
     };
     // a version goes by `versions_to_drop` (the running one, newer ones and held ones stay), never by value
+    // a shadow repository and a vector cache are reported only: their owners remove inside them
     let style = match k {
         ItemKind::StreamLog
         | ItemKind::RecordsBackup
         | ItemKind::StoreBackup
+        | ItemKind::ShadowRepo
+        | ItemKind::VectorCache
         | ItemKind::Version => Style::Never,
         _ => Style::Value,
     };
@@ -215,8 +218,53 @@ pub struct RawPolicy {
     pub check: Option<Check>,
     pub keep_uncollected_s: Option<u64>,
     pub max_folders: Option<u32>,
+    /// The part of a kind's budget kept for projects that set no share (0 to 1).
+    pub unset_floor: Option<f64>,
+    /// `disk.report-paths`.
+    pub report_paths: Vec<String>,
     pub kinds: BTreeMap<ItemKind, RawKind>,
     pub from: BTreeMap<String, String>,
+}
+
+/// The built-in values of the hub's own machine (its sources, spec §12): a finished job folder stays 14 days (a graph
+/// row of a job points to its log) and none goes within an hour of its end, so its wake can still read the result; a
+/// model revision that is not the newest and a debugger run go after 14 days unused; all debugger runs together keep at
+/// most 4 GB.
+pub fn hub_defaults() -> RawPolicy {
+    let mut raw = RawPolicy::default();
+    raw.kinds.insert(
+        ItemKind::JobFolder,
+        RawKind {
+            keep_s: Some(14 * DAY_S),
+            max_age_s: Some(14 * DAY_S),
+            min_age_s: Some(3600),
+            ..RawKind::default()
+        },
+    );
+    raw.kinds.insert(
+        ItemKind::Model,
+        RawKind {
+            max_age_s: Some(14 * DAY_S),
+            ..RawKind::default()
+        },
+    );
+    raw.kinds.insert(
+        ItemKind::DebugRun,
+        RawKind {
+            max: Some(Size::Bytes(4 * GB)),
+            max_age_s: Some(14 * DAY_S),
+            ..RawKind::default()
+        },
+    );
+    // the hub's install keeps its `previous` version and three more (a runner's bundles keep one)
+    raw.kinds.insert(
+        ItemKind::Version,
+        RawKind {
+            keep_newest: Some(4),
+            ..RawKind::default()
+        },
+    );
+    raw
 }
 
 /// The owner's caps (`runner.conf`), in bytes: they win over every setting, in the direction of more free space only.
@@ -267,11 +315,27 @@ pub struct DiskPolicy {
     pub max_folders: u32,
     pub kinds: BTreeMap<ItemKind, KindPolicy>,
     pub projects: BTreeMap<String, ChildPolicy>,
+    /// The part of a kind's budget kept for projects that set no share (`disk.unset-floor`, 0 to 1).
+    #[serde(default)]
+    pub unset_floor: f64,
+    /// Paths outside drgnx's folders that a report sizes and shows, never removes (`disk.report-paths`).
+    #[serde(default)]
+    pub report_paths: Vec<String>,
+    /// What the resolver changed or ignored, with the provenance of each setting (`runner disk why` shows it).
+    #[serde(default)]
+    pub notices: Vec<Notice>,
     /// A hash of every other field: the runner keys its stored policy by it.
     pub hash: String,
 }
 
 impl DiskPolicy {
+    /// The hash of every other field, set: call it after the last change of the policy.
+    pub fn seal(&mut self) {
+        self.hash = String::new();
+        let digest = Sha256::digest(format!("{self:?}").as_bytes());
+        self.hash = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    }
+
     /// Kind K's rules (the built-in ones when the policy holds none).
     pub fn kind(&self, k: ItemKind) -> KindPolicy {
         self.kinds
@@ -287,7 +351,7 @@ impl DiskPolicy {
 }
 
 /// A finding of the resolver: a setting the resolver changed, with where it came from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
     /// The setting's key (`disk.stop-floor`).
     pub key: String,
@@ -466,10 +530,12 @@ pub fn resolve(
         max_folders: parent.max_folders.unwrap_or(6),
         kinds,
         projects: BTreeMap::new(),
+        unset_floor: parent.unset_floor.unwrap_or(0.2),
+        report_paths: parent.report_paths.clone(),
+        notices: Vec::new(),
         hash: String::new(),
     };
-    let digest = Sha256::digest(format!("{policy:?}").as_bytes());
-    policy.hash = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    policy.seal();
     (policy, notices)
 }
 

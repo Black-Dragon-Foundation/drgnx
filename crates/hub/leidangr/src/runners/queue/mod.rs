@@ -1303,7 +1303,11 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::DrainWaits => "the machine is draining".into(),
         WaitReason::DesktopUnreachable { .. } => "its runner can't be reached".into(),
         WaitReason::SpillIn { minutes } => format!("may go to a runner in {minutes} min"),
-        WaitReason::DiskLow => "the disk is below its floor".into(),
+        WaitReason::DiskLow { step: 0, .. } => "the disk is below its floor".into(),
+        WaitReason::DiskLow { step, freeing } => format!(
+            "the disk is below its floor: step {step} of the disk pass is freeing {:.1} GB",
+            *freeing as f64 / 1e9
+        ),
         WaitReason::OnBattery => "this machine is on battery".into(),
         WaitReason::Pressure { what, value, limit } => {
             format!("{what} pressure is {value:.0} % (the limit is {limit:.0} %)")

@@ -340,7 +340,10 @@ impl<W: Write + 'static> Serve<W> {
             return self.send(&Frame::Refuse {
                 r: o.r,
                 why: "the disk guard is freeing space".into(),
-                reason: Some(forseti::WaitReason::DiskLow),
+                reason: Some(forseti::WaitReason::DiskLow {
+                    step: 0,
+                    freeing: 0,
+                }),
             });
         }
         let r = o.r.clone();

@@ -557,6 +557,15 @@ impl Register {
         })
     }
 
+    /// The number of the next `disk` report at NOW_MS (epoch milliseconds): above every one this register gave, a
+    /// restart included, and kept ([`next_round`]).
+    pub fn next_round(&mut self, b: &saman::Blocking, now_ms: u64) -> villa::Result<u64> {
+        self.change(b, |r| {
+            r.round = next_round(r.round, now_ms);
+            Ok(r.round)
+        })
+    }
+
     /// What removals really gave back, per kind, kept across restarts.
     pub fn ratios(&self) -> Ratios {
         self.ratios.clone()
@@ -779,6 +788,13 @@ impl Register {
             }
         }
     }
+}
+
+/// The number of the next `disk` report after LAST: it grows with each one, and a restarted runner starts above any it
+/// sent before (NOW_MS, the time in milliseconds, is the floor), so the hub never takes a new runner's report for an
+/// old one.
+pub fn next_round(last: u64, now_ms: u64) -> u64 {
+    if now_ms > last { now_ms } else { last + 1 }
 }
 
 /// Now in epoch seconds, on the installed clock.

@@ -603,6 +603,23 @@ pub struct Reclaimed {
     pub dry_run: bool,
 }
 
+/// `runners/disk/why`'s params: item ID on runner NAME.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskWhyParams {
+    pub name: Id,
+    pub id: Bounded<String, 512>,
+}
+
+/// `runners/disk/why`'s answer: the lines that say why the item is in its state (its state with the reason, the step and
+/// rule that planned it, a refusal, the settings that matter).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskWhy {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub lines: Vec<String>,
+}
+
 /// `runners/pin`'s params: item ID on runner NAME kept (ON) or let go.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1622,6 +1639,11 @@ pub(crate) fn methods() -> Vec<Method> {
             "runners/disk", RunnersDisk(DiskParams) -> Disks,
             classes: [User, Agent], writes: false,
             doc: "each runner's disk as it last reported it: free, total, what drgnx keeps, the owner's quota, btrfs's unallocated, the use per kind and every item with its state",
+        ),
+        method!(
+            "runners/disk/why", RunnersDiskWhy(DiskWhyParams) -> DiskWhy,
+            classes: [User, Agent], writes: false,
+            doc: "why one item on a runner's disk is in its state: the state with its reason, the step and the setting that planned it, a refusal, and the settings that name it",
         ),
         method!(
             "runners/reclaim", RunnersReclaim(ReclaimParams) -> Reclaimed,

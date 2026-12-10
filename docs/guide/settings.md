@@ -206,6 +206,34 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   **`text.gamma`** (default `1.0`, 0.5 to 3.0) and **`text.stem-darkening`** (default `false`) tune how heavy text
   looks. Each change applies at once: the glyphs are drawn again in every window.
 
+## The disk
+
+The `disk.*` keys set how much disk drgnx keeps on each machine and what goes first when space runs short (see
+[Runners](runners.md)). The hub resolves them and sends each runner its policy; the runner plans its own disk. Each key
+takes its value from its own level, so a machine file that sets `disk.total` leaves a `disk.kinds.output.style` of your
+user file alone.
+
+- **Floors.** `disk.stop-floor` (default 2 % of the disk, between 2 GB and 20 GB), `disk.clean-below` (8 %) and
+  `disk.clean-to` (`"+4%"`: `clean-below` plus 4 %). Floors out of order fall back to the built-in three, with a notice.
+- **Budget.** `disk.total` (`"auto"`: half of a dedicated runner's disk, a quarter of a workstation's), `disk.reserve`,
+  `disk.folder-cap`, `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
+  share), `disk.report-paths` (paths to size and show, never to remove).
+- **Pace.** `disk.max-removals`, `disk.max-pass`, `disk.pace-io`, `disk.pace-max`, `disk.idle-delay`,
+  `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time).
+- **Kinds.** `disk.kinds.<kind>.style` (`value`, `lru` or `never`), `.max`, `.max-age`, `.keep-newest`, `.keep`,
+  `.min-age`, `.half-life`, `.cost-prior`, and `.share` for the kinds that stand for a budget class. The kinds are the
+  ones `drgnx runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
+  `vector-cache`, ...).
+- **One machine.** `disk.machine` is a table by machine name; its keys are the ones above without `disk.`, and its
+  `kinds` table is `kinds.<kind>.<field>`. It wins over the global keys, for that machine only.
+- **A project's share.** In your project-local file, `disk.share` (every kind) or `disk.kinds.<kind>.share` gives the
+  project a child share of that kind's budget. A project whose files set none shares what is left. The kind's own key
+  wins over `disk.share` at one level.
+
+A repository's own settings file (`.drgnx/settings.toml`) may only **lower**: `max`, `max-age`, `keep-newest` and a
+`style` other than `never` of a kind. A value above yours is clamped to yours, and any other `disk.*` key there is
+ignored; each case is one notice that names the key and both places. No `disk.*` key can be changed by an agent.
+
 ## Moving from `settings.el`
 
 An earlier install kept its settings in `settings.el`. At its first start the hub converts that file to `settings.toml`

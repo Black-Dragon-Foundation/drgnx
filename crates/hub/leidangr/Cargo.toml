@@ -20,6 +20,7 @@ stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }  # runtime.db (the queue) and the writer of work.db (coord)
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings a job reads (containers' caps, providers)
+skipan = { path = "../../std/skipan", version = "0.1.0" }  # the snapshot the disk policy is resolved from
 kall = { path = "../kall", version = "0.1.0" }  # the editors' feed (exec-done, the keys' events)
 las = { path = "../las", version = "0.1.0" }  # the lock's launch plan and its protected paths
 kanna = { path = "../kanna", version = "0.1.0" }  # the browser's never-set a networked job's proxy judges by

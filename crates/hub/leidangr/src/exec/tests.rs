@@ -1549,51 +1549,6 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
     })
 }
 
-/// A job of CWD the store holds ended AGO seconds ago, on a runner (its folder made at its start).
-async fn ended_ago(r: &Runner, cwd: &Path, ago: u64) -> String {
-    let id = r.start(agents(cwd, "true")).await.unwrap();
-    let q = &r.inner.get().unwrap().queue;
-    q.ended_on_runner(&id, "r1", forseti::Verdict::Pass, now() as u64 - ago);
-    id
-}
-
-/// S7: finished job folders past the retention are removed (the newest kept, a fresh one never), running ones stay.
-#[test]
-fn finished_job_folders_past_the_retention_are_pruned() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        // no slot here: every job waits in the store until the test ends it, as a runner's verdict would
-        let r = plain(d.path(), 0);
-        let root = d.path().join("exec");
-        let mut old = vec![];
-        for i in 0..(KEEP_JOBS + 5) {
-            old.push(ended_ago(&r, d.path(), 7200 + i as u64).await);
-        }
-        let ancient = ended_ago(&r, d.path(), (KEEP_DAYS * 86400.0) as u64 + 100).await;
-        let fresh = ended_ago(&r, d.path(), 5).await;
-        // the job store's own prune took this one: its folder is nobody's, and old enough to go
-        let orphan = root.join("xorphan");
-        std::fs::create_dir_all(&orphan).unwrap();
-        std::fs::File::open(&orphan)
-            .unwrap()
-            .set_modified(skuld::host_now() - Duration::from_secs(7200))
-            .unwrap();
-        let running = r.start(agents(d.path(), "true")).await.unwrap();
-        r.inner.get().unwrap().prune().await;
-        let left: Vec<String> = std::fs::read_dir(&root)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(left.len(), KEEP_JOBS + 1, "{} left", left.len());
-        assert!(left.contains(&fresh) && left.contains(&running));
-        assert!(!left.contains(&ancient));
-        assert!(!left.contains(&"xorphan".to_string()));
-        assert!(!left.contains(&old[KEEP_JOBS + 4]));
-        assert!(left.contains(&old[0]));
-    })
-}
-
 /// A log with bytes that are not UTF-8 is read with replacement characters, never as nothing.
 #[test]
 fn a_log_that_is_not_text_is_read_with_replacements() {

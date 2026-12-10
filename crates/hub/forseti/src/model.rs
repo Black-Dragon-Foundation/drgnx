@@ -601,7 +601,14 @@ pub enum WaitReason {
     SpillIn {
         minutes: u32,
     },
-    DiskLow,
+    /// The disk is below its floor. A pass that frees space says which step it runs and how many bytes it frees (step 0:
+    /// no pass runs now).
+    DiskLow {
+        #[serde(default)]
+        step: u8,
+        #[serde(default)]
+        freeing: u64,
+    },
     OnBattery,
     Pressure {
         #[serde(deserialize_with = "pressure_name")]

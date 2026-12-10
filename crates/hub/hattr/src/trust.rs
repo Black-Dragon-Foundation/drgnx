@@ -340,5 +340,7 @@ pub fn rules() -> Vec<Rule> {
             Trust::InsideProject => Rule::InsideProject(k.to_string()),
             _ => Rule::Deny(k.to_string()),
         })
+        // the disk keys: a repository may only lower (`crate::disk`)
+        .chain(crate::disk::rules())
         .collect()
 }

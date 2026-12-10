@@ -1557,7 +1557,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn clean_keeps_current_previous_and_three_more_and_three_backup_sets() {
+fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
@@ -1575,17 +1575,43 @@ fn clean_keeps_current_previous_and_three_more_and_three_backup_sets() {
             said.push(l.to_string())
         })
         .unwrap();
-        // current v8, previous v7, and the three newest of the others: v6, v5, v4
+        // current v8, previous v7 (held), and of the older ones the newest four: v6, v5, v4, v3
         assert_eq!(
             names(&layout.versions()),
-            ["v4", "v5", "v6", "v7", "v8"].map(String::from)
+            ["v3", "v4", "v5", "v6", "v7", "v8"].map(String::from)
         );
-        assert_eq!(out.versions.len(), 3);
+        assert_eq!(out.versions.len(), 2);
         assert_eq!(
             names(&layout.backup_root()),
             ["pre-c6", "pre-c7", "pre-c8"].map(String::from)
         );
         assert!(said.iter().any(|l| l.contains("v1")), "{said:?}");
+    })
+    .unwrap();
+}
+
+/// [D] a temp install (runner disk spec §12): the versions go by `forseti`'s version rule, the one the runners' bundles
+/// follow: the running one, every newer one (an update about to serve) and the `previous` one stay; of the older ones
+/// the newest four stay (the hub keeps `previous` and three more). A staging folder goes.
+#[test]
+fn update_clean_uses_the_version_rule() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let layout = Layout::new(&d.path().join("data"));
+        for i in 1..=9u64 {
+            version_dir(b, &layout, &format!("v{i}"), i);
+        }
+        version_dir(b, &layout, "v10.new", 10);
+        // the rollback target is an older version than the newest four
+        swap(b, &layout, "v2").unwrap();
+        swap(b, &layout, "v8").unwrap();
+        let out = clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
+        // current v8; previous v2 (held); v9 is newer, so it stays; the older ones keep their newest four: v7 v6 v5 v4
+        assert_eq!(
+            names(&layout.versions()),
+            ["v2", "v4", "v5", "v6", "v7", "v8", "v9"].map(String::from)
+        );
+        assert_eq!(out.versions, ["v1", "v3"].map(String::from));
     })
     .unwrap();
 }

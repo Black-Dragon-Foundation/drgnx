@@ -21,12 +21,19 @@ pub struct Report {
     pub ms: f64,
 }
 
-/// How many dated copies rotation keeps.
+/// How many backups rotation keeps: the one policy of every backup that urdr rotates (runner disk spec §12). The
+/// nightly copies of `work.db` and the records backups (`records-backup/<date>`) keep the newest `daily` and the
+/// `weekly` newest Sundays; the update's backup sets (`backup/pre-<commit>/`) keep the newest `sets`, and the oldest of
+/// those goes while they use more than `max_bytes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
     pub daily: u32,
     /// The Sundays.
     pub weekly: u32,
+    /// The update's backup sets kept.
+    pub sets: u32,
+    /// What the kept update sets may use together; the newest set stays whatever its size.
+    pub max_bytes: u64,
 }
 
 impl Default for Policy {
@@ -34,6 +41,8 @@ impl Default for Policy {
         Policy {
             daily: 7,
             weekly: 4,
+            sets: 3,
+            max_bytes: 5 << 30,
         }
     }
 }
@@ -253,33 +262,148 @@ fn parse_name(name: &str) -> Option<(u32, bool)> {
     Some((n, (stund::days_from_civil(y, m, d) + 4).rem_euclid(7) == 0))
 }
 
-/// Keep POLICY's `work-YYYYMMDD.db` copies in DIR (made 0700), never touching other names; the files removed.
-/// Kept: the newest `daily` copies, and the newest `weekly` Sundays among the rest too.
-pub fn rotate(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
-    private_dir(dir)?;
-    let mut copies: Vec<(u32, bool, PathBuf)> = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if let Some((n, sunday)) = name.to_str().and_then(parse_name) {
-            copies.push((n, sunday, entry.path()));
-        }
+/// `YYYY-MM-DD` or `YYYY-MM-DD-N` (a second backup of a day) → (the date and N as a number, is a Sunday).
+fn parse_dated(name: &str) -> Option<(u64, bool)> {
+    let (date, seq) = match name.split('-').collect::<Vec<_>>().as_slice() {
+        [y, m, d] => (format!("{y}{m}{d}"), 0),
+        [y, m, d, n] => (
+            format!("{y}{m}{d}"),
+            n.parse::<u64>().ok().filter(|n| *n < 100)?,
+        ),
+        _ => return None,
+    };
+    let whole = name.split('-').take(3).map(str::len).collect::<Vec<_>>();
+    if whole != [4, 2, 2] {
+        return None;
     }
-    copies.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let (n, sunday) = parse_name(&format!("work-{date}.db"))?;
+    Some((u64::from(n) * 100 + seq, sunday))
+}
+
+/// The paths in ITEMS (newest first: their key, whether a Sunday) that POLICY does not keep: the newest `daily`, and the
+/// newest `weekly` Sundays among the rest too.
+fn unkept(mut items: Vec<(u64, bool, PathBuf)>, policy: Policy) -> Vec<PathBuf> {
+    items.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut sundays = 0;
-    let mut removed = Vec::new();
-    for (i, (_, sunday, path)) in copies.iter().enumerate() {
+    let mut out = Vec::new();
+    for (i, (_, sunday, path)) in items.into_iter().enumerate() {
         let mut keep = i < policy.daily as usize;
-        if *sunday {
+        if sunday {
             if sundays < policy.weekly {
                 keep = true;
             }
             sundays += 1;
         }
         if !keep {
-            std::fs::remove_file(path)?;
-            removed.push(path.clone());
+            out.push(path);
         }
+    }
+    out
+}
+
+/// Keep POLICY's `work-YYYYMMDD.db` copies in DIR (made 0700), never touching other names; the files removed.
+/// Kept: the newest `daily` copies, and the newest `weekly` Sundays among the rest too.
+pub fn rotate(dir: &Path, policy: Policy) -> std::io::Result<Vec<PathBuf>> {
+    private_dir(dir)?;
+    let mut copies: Vec<(u64, bool, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some((n, sunday)) = name.to_str().and_then(parse_name) {
+            copies.push((u64::from(n), sunday, entry.path()));
+        }
+    }
+    let removed = unkept(copies, policy);
+    for path in &removed {
+        std::fs::remove_file(path)?;
+    }
+    Ok(removed)
+}
+
+/// The entries of DIR; none for a folder that is not there.
+fn entries_of(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    match std::fs::read_dir(dir) {
+        Ok(rd) => rd.collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes the folder NAME of DIR whole (the engine's one removal, no link followed).
+fn remove_folder(b: &saman::Blocking, dir: &Path, path: &Path) -> std::io::Result<()> {
+    let name = path.file_name().unwrap_or_default();
+    eitri::remove_tree(b, dir, Path::new(name))
+}
+
+/// Keep POLICY's records backups in DIR (`<date>` and `<date>-<n>` folders, as `YYYY-MM-DD`): the same rule as
+/// [`rotate`]. Other names stay untouched. The folders removed.
+pub fn rotate_dated(
+    b: &saman::Blocking,
+    dir: &Path,
+    policy: Policy,
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut backups: Vec<(u64, bool, PathBuf)> = Vec::new();
+    for entry in entries_of(dir)? {
+        let name = entry.file_name();
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if let (true, Some((key, sunday))) = (is_dir, name.to_str().and_then(parse_dated)) {
+            backups.push((key, sunday, entry.path()));
+        }
+    }
+    let removed = unkept(backups, policy);
+    for path in &removed {
+        remove_folder(b, dir, path)?;
+    }
+    Ok(removed)
+}
+
+/// The bytes the files under PATH say they have (their length, no link followed).
+fn apparent_bytes(path: &Path) -> u64 {
+    let Ok(md) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !md.is_dir() {
+        return md.len();
+    }
+    entries_of(path)
+        .unwrap_or_default()
+        .iter()
+        .map(|e| apparent_bytes(&e.path()))
+        .sum()
+}
+
+/// Keep POLICY's update backup sets in DIR (`pre-<commit>` folders): the newest `sets` (by their time), then the oldest
+/// of those goes while they use more than `max_bytes` (the newest never goes). The folders removed.
+pub fn rotate_sets(
+    b: &saman::Blocking,
+    dir: &Path,
+    policy: Policy,
+) -> std::io::Result<Vec<PathBuf>> {
+    use std::os::unix::fs::MetadataExt;
+    // (time, path, bytes), newest first
+    let mut sets: Vec<(i64, PathBuf, u64)> = Vec::new();
+    for entry in entries_of(dir)? {
+        let is_set = entry.file_type().is_ok_and(|t| t.is_dir())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("pre-"));
+        if is_set && let Ok(md) = entry.metadata() {
+            let path = entry.path();
+            let bytes = apparent_bytes(&path);
+            sets.push((md.mtime(), path, bytes));
+        }
+    }
+    sets.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut removed: Vec<PathBuf> = Vec::new();
+    while sets.len() > policy.sets.max(1) as usize {
+        removed.extend(sets.pop().map(|s| s.1));
+    }
+    while sets.len() > 1 && sets.iter().map(|s| s.2).sum::<u64>() > policy.max_bytes {
+        removed.extend(sets.pop().map(|s| s.1));
+    }
+    for path in &removed {
+        remove_folder(b, dir, path)?;
     }
     Ok(removed)
 }
@@ -531,5 +655,101 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
         })
         .unwrap();
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The set DIR/NAME, a sparse file of BYTES apparent bytes inside, its folder time SECS seconds after a fixed start.
+    fn set(b: &saman::Blocking, dir: &Path, name: &str, bytes: u64, secs: u64) {
+        let d = dir.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        eitri::fs::append(b, d.join("t.db"), true)
+            .unwrap()
+            .set_len(bytes)
+            .unwrap();
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs);
+        std::fs::File::open(&d).unwrap().set_modified(when).unwrap();
+    }
+
+    /// [D] a temp folder (runner disk spec §12): one policy (7 daily, 4 weekly, 3 sets, 5 GiB) rotates the nightly
+    /// copies, the records backups (`<date>` folders, a second one of a day as `<date>-2`) and the update's sets; each
+    /// leaves the names that are not its own alone, and the newest set stays whatever its size.
+    #[test]
+    fn one_backup_policy_serves_nightly_records_and_update_sets() {
+        saman::entry(one_policy_serves_all).unwrap();
+    }
+
+    fn one_policy_serves_all(b: &saman::Blocking) {
+        let p = Policy::default();
+        assert_eq!((p.daily, p.weekly, p.sets, p.max_bytes), (7, 4, 3, 5 << 30));
+        let d = tempfile::tempdir().unwrap();
+        // 2026-10-01 is a Thursday: the Sundays are the 4th and the 11th
+        let nightly = d.path().join("nightly");
+        let records = d.path().join("records");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::create_dir_all(&nightly).unwrap();
+        for day in 1..=12u32 {
+            eitri::replace_file(b, &nightly.join(format!("work-202610{day:02}.db")), b"x").unwrap();
+            std::fs::create_dir_all(records.join(format!("2026-10-{day:02}"))).unwrap();
+        }
+        std::fs::create_dir_all(records.join("2026-10-12-2")).unwrap();
+        std::fs::create_dir_all(records.join("notes")).unwrap();
+        // the newest 7 days, plus the Sundays among the rest: the 4th and the 11th are within or newest; 6 down to 1 go
+        // but the 4th (a Sunday) stays
+        let gone_nightly = rotate(&nightly, p).unwrap();
+        assert_eq!(gone_nightly.len(), 4, "{gone_nightly:?}");
+        assert_eq!(
+            names_in(&nightly),
+            [
+                "work-20261004.db",
+                "work-20261006.db",
+                "work-20261007.db",
+                "work-20261008.db",
+                "work-20261009.db",
+                "work-20261010.db",
+                "work-20261011.db",
+                "work-20261012.db"
+            ]
+        );
+        let gone_records = rotate_dated(b, &records, p).unwrap();
+        assert_eq!(gone_records.len(), 5, "{gone_records:?}");
+        assert_eq!(
+            names_in(&records),
+            [
+                "2026-10-04",
+                "2026-10-07",
+                "2026-10-08",
+                "2026-10-09",
+                "2026-10-10",
+                "2026-10-11",
+                "2026-10-12",
+                "2026-10-12-2",
+                "notes"
+            ]
+        );
+        // the sets: the newest 3 stay; of those the oldest goes while they use over 5 GiB; a set alone over it stays
+        let sets = d.path().join("sets");
+        let gib = 1u64 << 30;
+        for (n, name) in ["pre-a", "pre-b", "pre-c", "pre-d", "pre-e"]
+            .iter()
+            .enumerate()
+        {
+            set(b, &sets, name, 2 * gib, n as u64 + 1);
+        }
+        std::fs::create_dir_all(sets.join("other")).unwrap();
+        let gone_sets = rotate_sets(b, &sets, p).unwrap();
+        assert_eq!(gone_sets.len(), 3, "{gone_sets:?}");
+        assert_eq!(names_in(&sets), ["other", "pre-d", "pre-e"]);
+        let alone = d.path().join("alone");
+        set(b, &alone, "pre-x", 6 * gib, 1);
+        assert!(rotate_sets(b, &alone, p).unwrap().is_empty());
+        assert_eq!(names_in(&alone), ["pre-x"]);
     }
 }
