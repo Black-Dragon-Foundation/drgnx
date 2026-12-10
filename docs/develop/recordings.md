@@ -191,7 +191,8 @@ gateway run for real; only the agent's process is the recording. The scratch dir
   unclaimed connection opens with, and (with `--strict`) recorded lines left unused when stdin closes are misses too.
   A SIGTERM ends the replay the same way: the hub ends a session by its process group (`draugr::kill_group`), stdin
   still open, so the strict check runs at a session's kill as well (SIGTERM is blocked and taken by one thread with
-  `sigwait`).
+  `sigwait`). One difference: at a SIGTERM, a hub notification left unread is not a miss. `agents/kill` queues
+  `session/cancel` on the connection and signals the group at once, so the notification can arrive after the signal.
 
 ## The scrub
 
@@ -434,7 +435,7 @@ milliseconds, the look moves off the reader thread.
   `agents::launch::tests::a_replayed_launch_sees_the_recording_and_its_scratch_dir`, `recording_cli::tests`.
 - `cargo test -p domr --test replay_strict` (pattern C: the test is the hub): `strict_fails_a_replay_that_left_recorded_lines_unused`,
   `without_strict_the_same_replay_ends_clean`, `a_sigterm_ends_the_replay_as_stdin_closing_does`,
-  `a_replay_under_another_root_sends_its_own_paths`.
+  `a_sigterm_does_not_count_the_hubs_notification_it_raced`, `a_replay_under_another_root_sends_its_own_paths`.
 - `test/unit/drgnx-record-cli-test.el` (`drgnx-record-cli/`): the lint fails on a planted key without printing it (needs
   `DRGNX_RATATOSKR_BIN`), `export-never-copies-the-bundle`, `export-keeps-the-manifests-roots-and-normalizes-the-streams`,
   `export-refuses-over-256-kib`, a live run, a refusing lint; `stop` and a failing lint; the repository's fixtures lint
