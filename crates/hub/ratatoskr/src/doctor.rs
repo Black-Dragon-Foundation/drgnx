@@ -10,7 +10,8 @@
 //! assets: [{asset, backend, installed, bytes, ...its check}], vendors, plan, more_gpus, on_battery, limits, settings_errors}),
 //! job_agents, exe_mode (`private-table`, `lock` or `direct`: how a file written and run is kept from ETXTBSY), sandbox: {backend, version, ok, reason, fix, landlock_abi, in_use, pins_note}}`.  `store` is the running hub's
 //! work.db: why it could not be made, its `instance` and (after a reset) what it was made again from; and from files
-//! (also with no hub, when work.db exists) `wal_bytes`, `last_backup`, `backup_ok`, `backup_age_s`, `deny_list:
+//! (also with no hub, when work.db exists) `nocow: [{file, path, nocow}]` (each derived store file that exists and its NOCOW
+//! flag: true or false on btrfs, null on a file system with no such flag), `wal_bytes`, `last_backup`, `backup_ok`, `backup_age_s`, `deny_list:
 //! {opted_in, warnings}` and `warnings` (a WAL above 64 MiB, a backup older than 48 h or
 //! one that failed its check, the opt-in file's problems).
 //! `gateway` is the running hub's (its `status`): `keys_held` names providers only,
@@ -468,6 +469,24 @@ fn now_secs() -> u64 {
 
 use stund::parse_rfc3339;
 
+/// Each derived store file under ENV that exists, and whether it has NOCOW (`chattr +C`): `true` or `false` on btrfs,
+/// `null` where the file system has no such flag. NOCOW is set when a derived store's file is made, so a file made before
+/// that stays copy-on-write (`false`) until the store is made again (`ratatoskr store reset`). Source and live stores keep
+/// copy-on-write and are not listed.
+fn derived_nocow(env: &Env) -> Vec<Value> {
+    let mut out = Vec::new();
+    for s in urdr::schema::all().filter(|s| s.class == urdr::schema::Class::Derived) {
+        for path in crate::update::plan::files_of(env, s) {
+            // a file that is not made yet has no flag to tell
+            let Ok(flag) = eitri::nocow_of(&path) else {
+                continue;
+            };
+            out.push(json!({"file": s.file, "path": path.display().to_string(), "nocow": flag}));
+        }
+    }
+    out
+}
+
 /// The store section's facts that live in files, and its warnings: the WAL's size, the newest dated copy, the
 /// personal-notes opt-in file (norn's deny-list as it loads now).  The section appears when the hub told its `store` or `work.db` exists.
 /// The FTS and integrity checks run on each nightly copy before it is kept (`backup_ok`); the live file is never
@@ -482,6 +501,7 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
         v["store"] = json!({});
     }
     let mut warnings: Vec<String> = Vec::new();
+    v["store"]["nocow"] = json!(derived_nocow(env));
     // the WAL
     if v["store"].get("wal_bytes").is_none() {
         let mut wal = work.as_os_str().to_owned();
@@ -1337,6 +1357,69 @@ mod tests {
             let empty = Env::new(&[("DRGNX_DATA_DIR", &path(&dir.path().join("none")))], 1000);
             store_files(&empty, &mut none, 0);
             assert!(none.get("store").is_none());
+        })
+        .unwrap();
+    }
+
+    /// `doctor` names the NOCOW flag of each derived store file: set on a store made by this binary, not set on one that an
+    /// older binary made (copy-on-write until the store is made again), nothing for a source store. The folder is the
+    /// test binary's own (the build's disk: btrfs on the desktop's check container, any file system elsewhere, where the
+    /// flag is `null`).
+    #[test]
+    fn the_store_section_tells_the_nocow_flag_of_each_derived_store_file() {
+        saman::entry(|b| {
+            let here = std::env::current_exe().unwrap();
+            let dir = tempfile::tempdir_in(here.parent().unwrap()).unwrap();
+            let path = |p: &Path| p.to_string_lossy().into_owned();
+            let (data, state) = (dir.path().join("d"), dir.path().join("s"));
+            std::fs::create_dir_all(&data).unwrap();
+            let env = Env::new(
+                &[
+                    ("DRGNX_DATA_DIR", &path(&data)),
+                    (stig::Xdg::State.var(), &path(&state)),
+                ],
+                1000,
+            );
+            eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
+            let code = paths::state_dir(&env).join("code");
+            std::fs::create_dir_all(&code).unwrap();
+            let install = urdr::schema::Install {
+                commit: "c0",
+                backup_root: data.join("scratch-backup"),
+                by: urdr::schema::By::HubStart,
+                log: urdr::schema::Log::default(),
+            };
+            // one made by this binary, one by an older one (plain, copy-on-write)
+            let (made, older) = (code.join("made.db"), code.join("older.db"));
+            let (conn, opened) =
+                urdr::schema::open(b, &hrafn::schema::SCHEMA_CHAIN, &made, &install).unwrap();
+            let _kept = conn.unwrap_or_else(|| panic!("{opened:?}"));
+            eitri::create_new(&older, 0o600).unwrap();
+            let probe = data.join("probe");
+            eitri::create_new(&probe, 0o600).unwrap();
+            let on_btrfs = eitri::nocow_of(&probe).unwrap().is_some();
+            let mut v = json!({});
+            store_files(&env, &mut v, 0);
+            let listed = v["store"]["nocow"].as_array().unwrap();
+            let flag_of = |p: &Path| {
+                listed
+                    .iter()
+                    .find(|e| e["path"] == path(p))
+                    .unwrap_or_else(|| panic!("{} not listed: {listed:?}", p.display()))["nocow"]
+                    .clone()
+            };
+            assert_eq!(
+                flag_of(&made),
+                if on_btrfs { json!(true) } else { json!(null) }
+            );
+            assert_eq!(
+                flag_of(&older),
+                if on_btrfs { json!(false) } else { json!(null) }
+            );
+            assert!(
+                listed.iter().all(|e| e["file"] != "work.db"),
+                "a source store is not listed: {listed:?}"
+            );
         })
         .unwrap();
     }
