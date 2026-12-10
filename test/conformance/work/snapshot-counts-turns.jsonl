@@ -1,4 +1,4 @@
-{"scenario": "work/snapshot-counts-turns", "requires": ["v1", "test-hooks"], "doc": "A turn shorter than the update throttle is over before any snapshot says busy; the snapshot says how many turns the session has started (turns), so an editor that shows no transcript of it still learns of the turn, once. Two such turns on the hub clock: idle with turns 1, then idle with turns 2, never busy between."}
+{"scenario": "work/snapshot-counts-turns", "requires": ["v1", "test-hooks"], "doc": "A turn shorter than the update throttle is over before any snapshot says busy; the snapshot says how many turns the session has started (turns), so an editor that shows no transcript of it still learns of the turn, once. Two such turns on the hub clock: idle with turns 1, then idle with turns 2, never busy between. Connection q shows the session (it asked for its entries), so it gets each snapshot at once: the row waits on q for the turn's end before it moves the clock, and never on wall time."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
@@ -9,20 +9,24 @@
 {"do": "connect", "conn": "q", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "q", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "q", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "q", "json": {"id": 2, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "q", "json": {"id": 2, "result": {"seq": "$number"}}}
 {"do": "send", "conn": "c", "json": {"id": 10, "method": "__test_advance", "params": {"ms": 100}}}
 {"do": "expect", "conn": "c", "json": {"id": 10, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "turns": 0}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 21, "method": "agents/send", "params": {"id": "$sid", "text": "hello"}}}
 {"do": "expect", "conn": "c", "json": {"id": 21, "result": true}}
-{"do": "expect_silent", "conn": "q", "for_ms": 1500}
+{"do": "expect", "conn": "q", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "turns": 1}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 31, "method": "__test_advance", "params": {"ms": 100}}}
 {"do": "expect", "conn": "c", "json": {"id": 31, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "turns": 1}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 22, "method": "agents/send", "params": {"id": "$sid", "text": "hello"}}}
 {"do": "expect", "conn": "c", "json": {"id": 22, "result": true}}
-{"do": "expect_silent", "conn": "q", "for_ms": 1500}
+{"do": "expect", "conn": "q", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "turns": 2}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 32, "method": "__test_advance", "params": {"ms": 100}}}
 {"do": "expect", "conn": "c", "json": {"id": 32, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "idle", "turns": 2}}}, "within_ms": 10000}
