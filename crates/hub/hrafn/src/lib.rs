@@ -18,6 +18,7 @@ pub mod freshness;
 pub mod graph;
 pub mod index;
 pub mod inline_scan;
+pub mod live;
 pub mod map;
 mod memo;
 pub mod ngram;

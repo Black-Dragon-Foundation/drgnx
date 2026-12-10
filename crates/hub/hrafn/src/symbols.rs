@@ -13,6 +13,7 @@
 //! - **Filters** (kinds, a path glob, the scope) run on the matched rows, of which at most [`FETCH`] are read.
 
 use crate::files::Glob;
+use crate::live::Live;
 use crate::query::{Scope, kind_rank, quoted, seen_through};
 use crate::store::{CodeStore, StoreError};
 use crate::tree::View;
@@ -179,10 +180,14 @@ struct Row {
     doc1: Option<String>,
     class: String,
     parse: String,
+    /// A definition of an owed file, parsed at the answer ([`crate::live`]): the innermost definition around it, computed
+    /// there (an index row has its container read by its parse key instead).
+    live: Option<Option<String>>,
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
+        live: None,
         id: r.get(0)?,
         name: r.get(1)?,
         kind: r.get(2)?,
@@ -325,8 +330,69 @@ fn class_rank(class: &str) -> u8 {
     }
 }
 
-/// The definitions F asks for, in VIEW.
+/// Whether the definition NAME is what F asks for under MODE (as the index matches: `exact` by equality, `prefix` and
+/// `contains` ignoring case, `regex` on the name).
+fn live_named(mode: Match, q: &str, re: Option<&regex::Regex>, name: &str) -> bool {
+    match mode {
+        Match::Exact => name == q,
+        Match::Prefix => name.to_lowercase().starts_with(&q.to_lowercase()),
+        Match::Contains => name.to_lowercase().contains(&q.to_lowercase()),
+        Match::Regex => re.is_some_and(|re| re.is_match(name)),
+        Match::Auto => false,
+    }
+}
+
+/// The definitions of the owed files LIVE read that MODE matches, as rows (no id, no parse key).
+fn live_rows(live: &Live, mode: Match, q: &str, re: Option<&regex::Regex>) -> Vec<Row> {
+    let mut out = Vec::new();
+    for f in &live.files {
+        for s in f
+            .symbols
+            .iter()
+            .filter(|s| live_named(mode, q, re, &s.name))
+        {
+            let container = f
+                .symbols
+                .iter()
+                .filter(|o| {
+                    o.start <= s.start && s.end <= o.end && o.end - o.start > s.end - s.start
+                })
+                .min_by_key(|o| o.end - o.start)
+                .map(|o| o.name.clone());
+            out.push(Row {
+                id: 0,
+                name: s.name.clone(),
+                kind: s.kind.clone(),
+                path: f.path.clone(),
+                blob: f.blob.clone(),
+                start: i64::from(s.start),
+                end: i64::from(s.end),
+                line_start: s.line_start,
+                line_end: s.line_end,
+                sig: s.sig.clone(),
+                doc1: s.doc1.clone(),
+                class: f.class.clone(),
+                parse: String::new(),
+                live: Some(container),
+            });
+        }
+    }
+    out
+}
+
+/// The definitions F asks for, in VIEW, from the index alone (an owed file is not in them).
 pub async fn find(store: &CodeStore, view: View, f: &Find) -> Result<Found, SymbolsError> {
+    find_in(store, view, f, &Live::default()).await
+}
+
+/// [`find`] closed at read time: the rows of the files LIVE holds are out of the answer, and the definitions LIVE parsed
+/// from the owed files are in it ([`crate::live`]).
+pub async fn find_in(
+    store: &CodeStore,
+    view: View,
+    f: &Find,
+    live: &Live,
+) -> Result<Found, SymbolsError> {
     let re = match f.mode {
         Match::Regex => Some(
             regex::RegexBuilder::new(&f.name)
@@ -339,31 +405,44 @@ pub async fn find(store: &CodeStore, view: View, f: &Find) -> Result<Found, Symb
     let glob = f.glob.as_deref().map(Glob::config);
     let f = f.clone();
     let v = view.tree();
+    let live = live.clone();
     let found = store
         .handle()
         .read(move |c| {
-            let keep = |rows: Vec<Row>| -> Vec<Row> {
+            // the index's rows of the files LIVE holds are out; the definitions LIVE parsed are in
+            let keep = |mode: Match, rows: Vec<Row>| -> Vec<Row> {
                 rows.into_iter()
+                    .filter(|r| !live.holds(&r.path))
+                    .chain(live_rows(&live, mode, &f.name, re.as_ref()))
                     .filter(|r| f.scope.admits(&r.class))
                     .filter(|r| f.kinds.is_empty() || f.kinds.contains(&r.kind))
                     .filter(|r| glob.as_ref().is_none_or(|g| g.matches(&r.path)))
                     .collect()
             };
             let (matched, mut got) = match f.mode {
-                Match::Exact => (Match::Exact, keep(exact(c, &f.name, v)?)),
-                Match::Prefix => (Match::Prefix, keep(prefix(c, &f.name, v)?)),
-                Match::Contains => (Match::Contains, keep(contains(c, &f.name, v)?)),
+                Match::Exact => (Match::Exact, keep(Match::Exact, exact(c, &f.name, v)?)),
+                Match::Prefix => (Match::Prefix, keep(Match::Prefix, prefix(c, &f.name, v)?)),
+                Match::Contains => (
+                    Match::Contains,
+                    keep(Match::Contains, contains(c, &f.name, v)?),
+                ),
                 Match::Regex => (
                     Match::Regex,
-                    keep(by_regex(c, re.as_ref().expect("compiled above"), v)?),
+                    keep(
+                        Match::Regex,
+                        by_regex(c, re.as_ref().expect("compiled above"), v)?,
+                    ),
                 ),
                 Match::Auto => {
-                    let mut out = (Match::Exact, keep(exact(c, &f.name, v)?));
+                    let mut out = (Match::Exact, keep(Match::Exact, exact(c, &f.name, v)?));
                     if out.1.is_empty() {
-                        out = (Match::Prefix, keep(prefix(c, &f.name, v)?));
+                        out = (Match::Prefix, keep(Match::Prefix, prefix(c, &f.name, v)?));
                     }
                     if out.1.is_empty() {
-                        out = (Match::Contains, keep(contains(c, &f.name, v)?));
+                        out = (
+                            Match::Contains,
+                            keep(Match::Contains, contains(c, &f.name, v)?),
+                        );
                     }
                     out
                 }
@@ -387,7 +466,10 @@ pub async fn find(store: &CodeStore, view: View, f: &Find) -> Result<Found, Symb
             got.truncate(f.k.max(1));
             let mut hits = Vec::with_capacity(got.len());
             for r in got {
-                let container = container(c, &r)?;
+                let container = match r.live.clone() {
+                    Some(known) => known,
+                    None => container(c, &r)?,
+                };
                 hits.push(SymbolHit {
                     path: r.path,
                     name: r.name,
@@ -476,9 +558,14 @@ pub fn outline_text(
     if lang == crate::Lang::Text {
         return None;
     }
-    let (_, mut symbols) =
+    let (_, symbols) =
         crate::chunk::chunk_file(b2, set, path, lang, false, text, crate::chunk::BUDGET);
-    // the index's order: by start, the longer first, else as found
+    Some((lang, entries_of(symbols)))
+}
+
+/// SYMBOLS of one parse as an outline: the index's order (by start, the longer first, else as found), each entry with the
+/// number of definitions around it.
+pub(crate) fn entries_of(mut symbols: Vec<crate::chunk::Symbol>) -> Vec<OutlineEntry> {
     symbols.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let all = symbols
         .into_iter()
@@ -496,12 +583,36 @@ pub fn outline_text(
             )
         })
         .collect();
-    Some((lang, nest(all)))
+    nest(all)
 }
 
 /// PATH's definitions in VIEW, in file order, each with the number of definitions around it. A file listed unparsed
 /// (a dot path, a secret name, a big or marked-generated file) is not indexed here.
 pub async fn outline(store: &CodeStore, view: View, path: &str) -> Result<Outline, SymbolsError> {
+    outline_in(store, view, path, &Live::default()).await
+}
+
+/// [`outline`] closed at read time: an owed file LIVE read is outlined from its bytes as they are on disk now; one it did
+/// not read is not indexed here yet ([`crate::live`]).
+pub async fn outline_in(
+    store: &CodeStore,
+    view: View,
+    path: &str,
+    live: &Live,
+) -> Result<Outline, SymbolsError> {
+    if let Some(file) = live.file(path) {
+        let epoch = store.handle().read(crate::snapshot::read_epoch).await?;
+        return Ok(Outline {
+            path: path.to_string(),
+            lang: file.lang.as_str().to_string(),
+            entries: entries_of(file.symbols.clone()),
+            blob: file.blob.clone(),
+            epoch,
+        });
+    }
+    if live.holds(path) {
+        return Err(SymbolsError::NotIndexed);
+    }
     let path = path.to_string();
     let v = view.tree();
     let out = store

@@ -9,9 +9,10 @@
 //!   `ln(1 + n)`, tests after code. By name only: same-named things elsewhere show up too.
 
 use crate::graph::{Graph, graph_of};
+use crate::live::Live;
 use crate::query::Scope;
 use crate::store::{CodeStore, StoreError};
-use crate::symbols::{Find, Match, OutlineEntry, SymbolHit, SymbolsError, entries, find};
+use crate::symbols::{Find, Match, OutlineEntry, SymbolHit, SymbolsError, entries, find_in};
 use crate::tree::View;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -269,8 +270,22 @@ pub async fn usages(
     scope: Scope,
     k: usize,
 ) -> Result<Usages, SymbolsError> {
+    usages_in(store, view, name, scope, k, &Live::default()).await
+}
+
+/// [`usages`] closed at read time: the files LIVE holds (owed, read or not) are out of the index's part of the answer,
+/// the definitions and the references LIVE parsed from the owed files are in it, first (they are the newest)
+/// ([`crate::live`]).
+pub async fn usages_in(
+    store: &CodeStore,
+    view: View,
+    name: &str,
+    scope: Scope,
+    k: usize,
+    live: &Live,
+) -> Result<Usages, SymbolsError> {
     let path = qualified(name);
-    let found = find(
+    let found = find_in(
         store,
         view,
         &Find {
@@ -282,6 +297,7 @@ pub async fn usages(
             // a common last segment (`main`, `new`) has many definitions: all a find reads, the path keeps its own
             k: if path.is_some() { QUALIFIED_DEFS } else { 20 },
         },
+        live,
     )
     .await?
     .hits;
@@ -313,6 +329,7 @@ pub async fn usages(
         Some((q, n)) => format!("{q}::{n}"),
         None => name.to_string(),
     };
+    let wanted = name.clone();
     let usages = store
         .handle()
         .read(move |c| {
@@ -396,5 +413,54 @@ pub async fn usages(
         })
         .await
         .map_err(StoreError::from)?;
+    let usages = if live.files.is_empty() && live.unread.is_empty() {
+        usages
+    } else {
+        let mut fresh = live_usages(live, &wanted, scope);
+        fresh.extend(usages.into_iter().filter(|u| !live.holds(&u.path)));
+        fresh.truncate(k.max(1));
+        fresh
+    };
     Ok(Usages { defined, usages })
+}
+
+/// Where the owed files LIVE parsed use NAME: one place for each file, its own definitions of NAME taken off the count, the
+/// definition around the first line as `enclosing`. Rank 0: the index's rank is of the graph the owed files are not in.
+fn live_usages(live: &Live, name: &str, scope: Scope) -> Vec<Usage> {
+    let mut out = Vec::new();
+    for f in live.files.iter().filter(|f| scope.admits(&f.class)) {
+        let Some(r) = f.refs.iter().find(|r| r.name == name) else {
+            continue;
+        };
+        let defs: Vec<&crate::chunk::Symbol> =
+            f.symbols.iter().filter(|s| s.name == name).collect();
+        let own: Vec<u32> = r
+            .lines
+            .iter()
+            .copied()
+            .filter(|l| !defs.iter().any(|d| d.line_start <= *l && *l <= d.line_end))
+            .collect();
+        let n = r.n.saturating_sub((r.lines.len() - own.len()) as u32);
+        if n == 0 {
+            continue;
+        }
+        let line = own.first().copied().unwrap_or(0);
+        let enclosing = f
+            .symbols
+            .iter()
+            .filter(|s| s.line_start <= line && line <= s.line_end)
+            .min_by_key(|s| s.line_end - s.line_start)
+            .map(|s| s.name.clone());
+        out.push(Usage {
+            rank: 0.0,
+            path: f.path.clone(),
+            line,
+            lines: own,
+            n,
+            enclosing,
+            class: f.class.clone(),
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
 }
