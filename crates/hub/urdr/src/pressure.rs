@@ -294,10 +294,13 @@ impl Gauge {
     /// - The way down is by commits only: `calm` commits in a row under the state's level step it down, to the highest
     ///   level those commits showed (`normal` when none showed one). A commit at the state's level starts the count again.
     pub fn observe(&mut self, now: Instant, event: Event) -> bool {
-        // the red stub: the new limits are not taken yet
+        // a test's: the gauge starts over under the new limits (no state, no smoothed time, no count)
         #[cfg(feature = "test-hooks")]
-        if let Event::JudgeBy(_limits) = event {
-            return false;
+        if let Event::JudgeBy(limits) = event {
+            let before = self.state;
+            *self = Gauge::new(limits);
+            self.seen_at = Some(now);
+            return before != self.state;
         }
         self.seen_at = Some(now);
         let before = self.state;
