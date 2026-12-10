@@ -135,12 +135,12 @@ pub struct Answer {
 /// Whether DIR is inside a folder FILE (the editor's `trusted-folders.eld`) trusts, HOME the user's home.  A missing
 /// file trusts nothing and says nothing; any other problem is in `problem` once per change of the file.
 impl Trust {
-    pub fn trusts(&self, file: &Path, home: &Path, dir: &Path) -> Answer {
-        let stamp = eitri::fs::metadata(file).and_then(|m| m.modified()).ok();
+    pub fn trusts(&self, b: &saman::Blocking, file: &Path, home: &Path, dir: &Path) -> Answer {
+        let stamp = eitri::fs::metadata(b, file).and_then(|m| m.modified()).ok();
         let mut files = saman::lock(&self.files);
         let fresh = files.get(file).is_some_and(|c| c.stamp == stamp);
         if !fresh {
-            let read = match eitri::fs::read(file) {
+            let read = match eitri::fs::read(b, file) {
                 Ok(bytes) => Trusted::parse(&bytes, home),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Trusted::default()),
                 Err(e) => Err(villa::Error::io(format!("cannot be read: {e}"))),

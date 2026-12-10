@@ -218,33 +218,36 @@ fn a_case_insensitive_query_keeps_the_kelvin_sign_and_long_s() {
 /// short for a gram narrows nothing.
 #[test]
 fn a_pattern_narrows_by_its_literals() {
-    let lang = hrafn::Lang::parse("rust");
-    let p = hrafn::structural::Pattern::new(
-        crate::set(),
-        lang,
-        "fn $NAME($$$ARGS) { foo_bar($A) }",
-        None,
-    )
+    saman::entry(|b| {
+        let lang = hrafn::Lang::parse("rust");
+        let p = hrafn::structural::Pattern::new(
+            crate::set(b),
+            lang,
+            "fn $NAME($$$ARGS) { foo_bar($A) }",
+            None,
+        )
+        .unwrap();
+        assert!(matches!(need_of_pattern(p.literals()), Need::All(g) if !g.is_empty()));
+        assert_eq!(
+            need_of_pattern(p.literals()),
+            Need::literal(b"foo_bar", true)
+        );
+        let p = hrafn::structural::Pattern::new(crate::set(b), lang, "$A + $B", None).unwrap();
+        assert_eq!(need_of_pattern(p.literals()), Need::Any);
+        let names = [
+            "alpha_one".to_string(),
+            "beta_two".to_string(),
+            "x".to_string(),
+        ];
+        assert_eq!(
+            need_of_pattern(&names),
+            Need::and(vec![
+                Need::literal(b"alpha_one", true),
+                Need::literal(b"beta_two", true)
+            ])
+        );
+    })
     .unwrap();
-    assert!(matches!(need_of_pattern(p.literals()), Need::All(g) if !g.is_empty()));
-    assert_eq!(
-        need_of_pattern(p.literals()),
-        Need::literal(b"foo_bar", true)
-    );
-    let p = hrafn::structural::Pattern::new(crate::set(), lang, "$A + $B", None).unwrap();
-    assert_eq!(need_of_pattern(p.literals()), Need::Any);
-    let names = [
-        "alpha_one".to_string(),
-        "beta_two".to_string(),
-        "x".to_string(),
-    ];
-    assert_eq!(
-        need_of_pattern(&names),
-        Need::and(vec![
-            Need::literal(b"alpha_one", true),
-            Need::literal(b"beta_two", true)
-        ])
-    );
 }
 
 fn q(pattern: &str) -> ExactQuery {

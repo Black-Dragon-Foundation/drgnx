@@ -83,7 +83,7 @@ async fn owe_and_pass(s: &CodeStore, view: View, path: &str, text: &str, passed:
         };
         let bytes = text.as_bytes().to_vec();
         let (chunks, symbols) =
-            crate::on_class(move |b| hrafn::index::built(b, crate::set(), &listed, &bytes)).await;
+            crate::on_class(move |b| hrafn::index::built(b, crate::set(b), &listed, &bytes)).await;
         s.write_file(view, row, chunks, symbols).await.unwrap();
     } else {
         s.apply(vec![Change::Saved {

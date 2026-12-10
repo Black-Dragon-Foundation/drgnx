@@ -311,7 +311,7 @@ fn export_branch_covers_that_tree() {
         let b_text = "(defun b-only-in-tree () 2)\n";
         let l = el("b.el", "b-tree");
         let (chunks, symbols) =
-            crate::on_class(move |b| hrafn::index::built(b, crate::set(), &l, b_text.as_bytes()))
+            crate::on_class(move |b| hrafn::index::built(b, crate::set(b), &l, b_text.as_bytes()))
                 .await;
         let b_keys: Vec<[u8; 32]> = chunks.iter().map(|c| c.key).collect();
         assert!(!b_keys.is_empty());

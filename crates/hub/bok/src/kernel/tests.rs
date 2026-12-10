@@ -89,7 +89,7 @@ async fn bind(folder: &Path, id: &str) -> Peer {
 async fn key_of(folder: &Path, id: &str) -> Key {
     let path = folder.join(format!("kernel-{id}.json"));
     skuld::wait_until_async("the connection file", 30, || async {
-        let v: Value = serde_json::from_slice(&eitri::fs::read(&path).ok()?).ok()?;
+        let v: Value = serde_json::from_slice(&eitri::fs::read_async(&path).await.ok()?).ok()?;
         Key::from_connection_file(v["key"].as_str()?)
     })
     .await
@@ -119,132 +119,147 @@ fn serve_ready(mut p: Peer, key: Key) -> crate::clock::Spawned<Peer> {
 
 #[test]
 fn a_kernel_that_exits_at_once_is_an_error_with_its_stderr_and_leaves_no_file() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let e = Kernel::start(
-            &spec("echo boom >&2; exit 3", Interrupt::Signal),
-            &folder,
-            "a",
-            d.path(),
-            quick(),
-        )
-        .await
-        .err()
-        .unwrap();
-        assert!(
-            e.message().contains("exited with 3") && e.message().contains("boom"),
-            "{e}"
-        );
-        assert!(
-            !folder.join("kernel-a.json").exists(),
-            "the connection file went with the kernel"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let e = Kernel::start(
+                &spec("echo boom >&2; exit 3", Interrupt::Signal),
+                &folder,
+                "a",
+                d.path(),
+                quick(),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(
+                e.message().contains("exited with 3") && e.message().contains("boom"),
+                "{e}"
+            );
+            assert!(
+                !folder.join("kernel-a.json").exists(),
+                "the connection file went with the kernel"
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_kernel_that_never_binds_is_killed_with_its_group_at_the_deadline() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let pidfile = d.path().join("pid");
-        let script = format!("echo $$ > {}; sleep 600 & wait", pidfile.display());
-        let t = Timeouts {
-            ready: Duration::from_millis(300),
-            ..quick()
-        };
-        let e = Kernel::start(&spec(&script, Interrupt::Signal), &folder, "b", d.path(), t)
-            .await
-            .err()
-            .unwrap();
-        assert!(e.message().contains("not ready within"), "{e}");
-        let pid: i32 = eitri::fs::read_to_string_async(&pidfile)
-            .await
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        skuld::wait_until("the group to go", 30, || (!group_alive(pid)).then_some(()));
-        assert!(!folder.join("kernel-b.json").exists());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let pidfile = d.path().join("pid");
+            let script = format!("echo $$ > {}; sleep 600 & wait", pidfile.display());
+            let t = Timeouts {
+                ready: Duration::from_millis(300),
+                ..quick()
+            };
+            let e = Kernel::start(&spec(&script, Interrupt::Signal), &folder, "b", d.path(), t)
+                .await
+                .err()
+                .unwrap();
+            assert!(e.message().contains("not ready within"), "{e}");
+            let pid: i32 = eitri::fs::read_to_string_async(&pidfile)
+                .await
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            skuld::wait_until("the group to go", 30, || (!group_alive(pid)).then_some(()));
+            assert!(!folder.join("kernel-b.json").exists());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_kernel_is_ready_when_it_answers_kernel_info_and_publishes_a_status() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let peer = bind(&folder, "c").await;
-        let serving = crate::clock::spawn_untracked(module_path!(), {
-            let folder = folder.clone();
-            async move { serve_ready(peer, key_of(&folder, "c").await).await.unwrap() }
-        });
-        let k = Kernel::start(
-            &spec("sleep 600", Interrupt::Signal),
-            &folder,
-            "c",
-            d.path(),
-            quick(),
-        )
-        .await
-        .unwrap();
-        assert!(group_alive(k.pid()));
-        let id = k
-            .request(Channel::Shell, "execute_request", json!({"code": "1+1"}))
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let peer = bind(&folder, "c").await;
+            let serving = crate::clock::spawn_untracked(module_path!(), {
+                let folder = folder.clone();
+                async move { serve_ready(peer, key_of(&folder, "c").await).await.unwrap() }
+            });
+            let k = Kernel::start(
+                &spec("sleep 600", Interrupt::Signal),
+                &folder,
+                "c",
+                d.path(),
+                quick(),
+            )
+            .await
             .unwrap();
-        assert!(id.starts_with(&k.session_id));
-        let exit = k.shutdown().await;
-        assert!(
-            exit.signal.is_some(),
-            "a kernel that ignores the request is killed after the grace: {exit:?}"
-        );
-        drop(serving);
-        assert!(!folder.join("kernel-c.json").exists());
+            assert!(group_alive(k.pid()));
+            let id = k
+                .request(Channel::Shell, "execute_request", json!({"code": "1+1"}))
+                .unwrap();
+            assert!(id.starts_with(&k.session_id));
+            let exit = k.shutdown().await;
+            assert!(
+                exit.signal.is_some(),
+                "a kernel that ignores the request is killed after the grace: {exit:?}"
+            );
+            drop(serving);
+            assert!(!folder.join("kernel-c.json").exists());
+        })
     })
+    .unwrap();
 }
 
 /// A status published before the hub's SUB took hold is lost (a slow joiner): the hub must ask again until one arrives, not stop at the reply.
 #[test]
 fn a_status_lost_before_the_subscription_took_hold_is_asked_for_again() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let mut peer = bind(&folder, "c").await;
-        let key = key_of_later(&folder, "c");
-        crate::clock::spawn_untracked(module_path!(), async move {
-            let key = key.await;
-            let mut first = true;
-            loop {
-                let f = frames(peer.shell.recv().await.unwrap());
-                let req = wire::decode(&key, &f).unwrap();
-                let mut rep =
-                    Message::request("kernel", "kernel_info_reply", json!({"status": "ok"}));
-                rep.parent = serde_json::to_value(&req.header).unwrap();
-                rep.idents = vec![f[0].clone()];
-                peer.shell.send(zmq(&key, &rep)).await.unwrap();
-                if !std::mem::take(&mut first) {
-                    let st =
-                        Message::request("kernel", "status", json!({"execution_state": "idle"}));
-                    peer.iopub.send(zmq(&key, &st)).await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let mut peer = bind(&folder, "c").await;
+            let key = key_of_later(&folder, "c");
+            crate::clock::spawn_untracked(module_path!(), async move {
+                let key = key.await;
+                let mut first = true;
+                loop {
+                    let f = frames(peer.shell.recv().await.unwrap());
+                    let req = wire::decode(&key, &f).unwrap();
+                    let mut rep =
+                        Message::request("kernel", "kernel_info_reply", json!({"status": "ok"}));
+                    rep.parent = serde_json::to_value(&req.header).unwrap();
+                    rep.idents = vec![f[0].clone()];
+                    peer.shell.send(zmq(&key, &rep)).await.unwrap();
+                    if !std::mem::take(&mut first) {
+                        let st = Message::request(
+                            "kernel",
+                            "status",
+                            json!({"execution_state": "idle"}),
+                        );
+                        peer.iopub.send(zmq(&key, &st)).await.unwrap();
+                    }
                 }
-            }
-        });
-        let t = Timeouts {
-            ready: Duration::from_secs(5),
-            ..quick()
-        };
-        let k = Kernel::start(
-            &spec("sleep 600", Interrupt::Signal),
-            &folder,
-            "c",
-            d.path(),
-            t,
-        )
-        .await
-        .expect("ready once a later status arrives");
-        k.shutdown().await;
+            });
+            let t = Timeouts {
+                ready: Duration::from_secs(5),
+                ..quick()
+            };
+            let k = Kernel::start(
+                &spec("sleep 600", Interrupt::Signal),
+                &folder,
+                "c",
+                d.path(),
+                t,
+            )
+            .await
+            .expect("ready once a later status arrives");
+            k.shutdown().await;
+        })
     })
+    .unwrap();
 }
 
 fn key_of_later(
@@ -257,114 +272,124 @@ fn key_of_later(
 
 #[test]
 fn a_kernel_killed_from_outside_is_reported_as_exited() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let peer = bind(&folder, "d").await;
-        let f2 = folder.clone();
-        crate::clock::spawn_untracked(module_path!(), async move {
-            serve_ready(peer, key_of(&f2, "d").await).await
-        });
-        let mut k = Kernel::start(
-            &spec("sleep 600", Interrupt::Signal),
-            &folder,
-            "d",
-            d.path(),
-            quick(),
-        )
-        .await
-        .unwrap();
-        // SAFETY: the group of the kernel this test started
-        unsafe { libc::kill(-k.pid(), libc::SIGKILL) };
-        loop {
-            match k.next().await {
-                KernelEvent::Exited(e) => {
-                    assert_eq!(e.signal, Some(libc::SIGKILL));
-                    break;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let peer = bind(&folder, "d").await;
+            let f2 = folder.clone();
+            crate::clock::spawn_untracked(module_path!(), async move {
+                serve_ready(peer, key_of(&f2, "d").await).await
+            });
+            let mut k = Kernel::start(
+                &spec("sleep 600", Interrupt::Signal),
+                &folder,
+                "d",
+                d.path(),
+                quick(),
+            )
+            .await
+            .unwrap();
+            // SAFETY: the group of the kernel this test started
+            unsafe { libc::kill(-k.pid(), libc::SIGKILL) };
+            loop {
+                match k.next().await {
+                    KernelEvent::Exited(e) => {
+                        assert_eq!(e.signal, Some(libc::SIGKILL));
+                        break;
+                    }
+                    KernelEvent::Message(..) => {}
+                    other => panic!("{other:?}"),
                 }
-                KernelEvent::Message(..) => {}
-                other => panic!("{other:?}"),
             }
-        }
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn interrupt_is_a_signal_to_the_group_or_a_control_message() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let marker = d.path().join("got-int");
-        let up = d.path().join("trap-set");
-        let script = format!(
-            "trap 'echo got > {}' INT; echo up > {}; while :; do sleep 0.05; done",
-            marker.display(),
-            up.display()
-        );
-        let peer = bind(&folder, "e").await;
-        let f2 = folder.clone();
-        crate::clock::spawn_untracked(module_path!(), async move {
-            serve_ready(peer, key_of(&f2, "e").await).await
-        });
-        let k = Kernel::start(
-            &spec(&script, Interrupt::Signal),
-            &folder,
-            "e",
-            d.path(),
-            quick(),
-        )
-        .await
-        .unwrap();
-        // ready does not mean the script got as far as its trap
-        skuld::wait_until("the script's trap", 30, || up.exists().then_some(()));
-        k.interrupt().unwrap();
-        skuld::wait_until("the kernel's SIGINT trap", 30, || {
-            marker.exists().then_some(())
-        });
-        k.kill().await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let marker = d.path().join("got-int");
+            let up = d.path().join("trap-set");
+            let script = format!(
+                "trap 'echo got > {}' INT; echo up > {}; while :; do sleep 0.05; done",
+                marker.display(),
+                up.display()
+            );
+            let peer = bind(&folder, "e").await;
+            let f2 = folder.clone();
+            crate::clock::spawn_untracked(module_path!(), async move {
+                serve_ready(peer, key_of(&f2, "e").await).await
+            });
+            let k = Kernel::start(
+                &spec(&script, Interrupt::Signal),
+                &folder,
+                "e",
+                d.path(),
+                quick(),
+            )
+            .await
+            .unwrap();
+            // ready does not mean the script got as far as its trap
+            skuld::wait_until("the script's trap", 30, || up.exists().then_some(()));
+            k.interrupt().unwrap();
+            skuld::wait_until("the kernel's SIGINT trap", 30, || {
+                marker.exists().then_some(())
+            });
+            k.kill().await;
 
-        // message mode: the request reaches control, nothing is signalled
-        let peer = bind(&folder, "f").await;
-        let f2 = folder.clone();
-        let key_task =
-            crate::clock::spawn_untracked(module_path!(), async move { key_of(&f2, "f").await });
-        let marker2 = d.path().join("got-int-2");
-        let script2 = format!(
-            "trap 'echo got > {}' INT; while :; do sleep 0.05; done",
-            marker2.display()
-        );
-        let f3 = folder.clone();
-        let start = crate::clock::spawn_untracked(module_path!(), {
-            let d = d.path().to_path_buf();
-            async move {
-                Kernel::start(&spec(&script2, Interrupt::Message), &f3, "f", &d, quick()).await
-            }
-        });
-        let key = key_task.await.unwrap();
-        let serving = serve_ready(peer, key.clone());
-        let k = start.await.unwrap().unwrap();
-        let mut p = {
-            // the ready loop ends with the next request; give the peer back by sending one that says so
-            k.request(Channel::Shell, "kernel_info_request", json!({"last": true}))
-                .unwrap();
-            serving.await.unwrap()
-        };
-        k.interrupt().unwrap();
-        let f = frames(p.control.recv().await.unwrap());
-        assert_eq!(
-            wire::decode(&key, &f).unwrap().header.msg_type,
-            "interrupt_request"
-        );
-        assert!(!marker2.exists(), "no signal was sent");
-        k.kill().await;
+            // message mode: the request reaches control, nothing is signalled
+            let peer = bind(&folder, "f").await;
+            let f2 = folder.clone();
+            let key_task =
+                crate::clock::spawn_untracked(
+                    module_path!(),
+                    async move { key_of(&f2, "f").await },
+                );
+            let marker2 = d.path().join("got-int-2");
+            let script2 = format!(
+                "trap 'echo got > {}' INT; while :; do sleep 0.05; done",
+                marker2.display()
+            );
+            let f3 = folder.clone();
+            let start = crate::clock::spawn_untracked(module_path!(), {
+                let d = d.path().to_path_buf();
+                async move {
+                    Kernel::start(&spec(&script2, Interrupt::Message), &f3, "f", &d, quick()).await
+                }
+            });
+            let key = key_task.await.unwrap();
+            let serving = serve_ready(peer, key.clone());
+            let k = start.await.unwrap().unwrap();
+            let mut p = {
+                // the ready loop ends with the next request; give the peer back by sending one that says so
+                k.request(Channel::Shell, "kernel_info_request", json!({"last": true}))
+                    .unwrap();
+                serving.await.unwrap()
+            };
+            k.interrupt().unwrap();
+            let f = frames(p.control.recv().await.unwrap());
+            assert_eq!(
+                wire::decode(&key, &f).unwrap().header.msg_type,
+                "interrupt_request"
+            );
+            assert!(!marker2.exists(), "no signal was sent");
+            k.kill().await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_kernel_that_floods_the_hub_is_killed() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
     let d = tmp();
-    let folder = private_folder(&d.path().join("s")).unwrap();
+    let folder = private_folder(b, &d.path().join("s")).unwrap();
     let mut peer = bind(&folder, "g").await;
     let key = {
         let f2 = folder.clone();
@@ -435,6 +460,7 @@ fn a_kernel_that_floods_the_hub_is_killed() {
     };
     let _only_when_used_elsewhere = &key;
 })
+}).unwrap();
 }
 
 fn plan(enforced: las::Enforced) -> las::LaunchPlan {
@@ -469,38 +495,41 @@ fn a_sealed_session_refuses_a_kernel_and_an_ordinary_one_does_not() {
 
 #[test]
 fn a_start_that_is_dropped_part_way_kills_the_kernel_it_began() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let pidfile = d.path().join("pid");
-        let script = format!("echo $$ > {}; sleep 600 & wait", pidfile.display());
-        let (folder2, cwd) = (folder.clone(), d.path().to_path_buf());
-        let start = crate::clock::spawn_untracked(module_path!(), async move {
-            Kernel::start(
-                &spec(&script, Interrupt::Signal),
-                &folder2,
-                "x",
-                &cwd,
-                quick(),
-            )
-            .await
-        });
-        // the wait reads the file: on a blocking thread, not the runtime's
-        let pid: i32 = crate::clock::blocking(move |b| {
-            skuld::wait_until("the kernel's pid", 30, || {
-                eitri::fs::read_to_string(b, &pidfile)
-                    .ok()?
-                    .trim()
-                    .parse()
-                    .ok()
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b2, &d.path().join("s")).unwrap();
+            let pidfile = d.path().join("pid");
+            let script = format!("echo $$ > {}; sleep 600 & wait", pidfile.display());
+            let (folder2, cwd) = (folder.clone(), d.path().to_path_buf());
+            let start = crate::clock::spawn_untracked(module_path!(), async move {
+                Kernel::start(
+                    &spec(&script, Interrupt::Signal),
+                    &folder2,
+                    "x",
+                    &cwd,
+                    quick(),
+                )
+                .await
+            });
+            // the wait reads the file: on a blocking thread, not the runtime's
+            let pid: i32 = crate::clock::blocking(move |b| {
+                skuld::wait_until("the kernel's pid", 30, || {
+                    eitri::fs::read_to_string(b, &pidfile)
+                        .ok()?
+                        .trim()
+                        .parse()
+                        .ok()
+                })
             })
+            .await
+            .unwrap();
+            start.abort();
+            annall::done(start.await, "tests");
+            skuld::wait_until("the group to go", 30, || (!group_alive(pid)).then_some(()));
         })
-        .await
-        .unwrap();
-        start.abort();
-        annall::done(start.await, "tests");
-        skuld::wait_until("the group to go", 30, || (!group_alive(pid)).then_some(()));
     })
+    .unwrap();
 }
 
 #[test]
@@ -508,9 +537,13 @@ fn start_checks_the_private_folder_itself() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tmp();
         let folder = d.path().join("loose");
-        eitri::fs::create_dir(&folder).unwrap();
-        eitri::fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        eitri::fs::create_dir_async(&folder).await.unwrap();
+        eitri::fs::set_permissions_async(
+            &folder,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .await
+        .unwrap();
         let e = Kernel::start(
             &spec("sleep 600", Interrupt::Signal),
             &folder,
@@ -527,56 +560,59 @@ fn start_checks_the_private_folder_itself() {
 
 #[test]
 fn workers_a_kernel_forked_go_with_it_and_nothing_is_signalled_after_it_is_gone() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let workers = d.path().join("worker");
-        let peer = bind(&folder, "w").await;
-        let f2 = folder.clone();
-        crate::clock::spawn_untracked(module_path!(), async move {
-            serve_ready(peer, key_of(&f2, "w").await).await
-        });
-        let script = format!(
-            "sleep 600 & echo $! > {}; exec sleep 600",
-            workers.display()
-        );
-        let mut k = Kernel::start(
-            &spec(&script, Interrupt::Signal),
-            &folder,
-            "w",
-            d.path(),
-            quick(),
-        )
-        .await
-        .unwrap();
-        // the wait reads the file: on a blocking thread, not the runtime's
-        let worker: i32 = crate::clock::blocking(move |b| {
-            skuld::wait_until("the worker's pid", 30, || {
-                eitri::fs::read_to_string(b, &workers)
-                    .ok()?
-                    .trim()
-                    .parse()
-                    .ok()
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b2, &d.path().join("s")).unwrap();
+            let workers = d.path().join("worker");
+            let peer = bind(&folder, "w").await;
+            let f2 = folder.clone();
+            crate::clock::spawn_untracked(module_path!(), async move {
+                serve_ready(peer, key_of(&f2, "w").await).await
+            });
+            let script = format!(
+                "sleep 600 & echo $! > {}; exec sleep 600",
+                workers.display()
+            );
+            let mut k = Kernel::start(
+                &spec(&script, Interrupt::Signal),
+                &folder,
+                "w",
+                d.path(),
+                quick(),
+            )
+            .await
+            .unwrap();
+            // the wait reads the file: on a blocking thread, not the runtime's
+            let worker: i32 = crate::clock::blocking(move |b| {
+                skuld::wait_until("the worker's pid", 30, || {
+                    eitri::fs::read_to_string(b, &workers)
+                        .ok()?
+                        .trim()
+                        .parse()
+                        .ok()
+                })
             })
-        })
-        .await
-        .unwrap();
-        // only the leader dies (not its group)
-        // SAFETY: the process this test started
-        unsafe { libc::kill(k.pid(), libc::SIGKILL) };
-        loop {
-            if let KernelEvent::Exited(_) = k.next().await {
-                break;
+            .await
+            .unwrap();
+            // only the leader dies (not its group)
+            // SAFETY: the process this test started
+            unsafe { libc::kill(k.pid(), libc::SIGKILL) };
+            loop {
+                if let KernelEvent::Exited(_) = k.next().await {
+                    break;
+                }
             }
-        }
-        skuld::wait_until("the forked worker to go", 30, || {
-            (!draugr::alive(worker)).then_some(())
-        });
-        assert!(
-            k.interrupt().is_err(),
-            "no signal goes to a group whose leader is gone"
-        );
+            skuld::wait_until("the forked worker to go", 30, || {
+                (!draugr::alive(worker)).then_some(())
+            });
+            assert!(
+                k.interrupt().is_err(),
+                "no signal goes to a group whose leader is gone"
+            );
+        })
     })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
@@ -604,31 +640,34 @@ fn a_wait_for_an_exit_that_never_comes_ends_at_its_bound_on_the_virtual_clock() 
 
 #[test]
 fn kill_and_the_wait_after_a_kill_are_bounded_by_exited_within() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let peer = bind(&folder, "bw").await;
-        let f2 = folder.clone();
-        crate::clock::spawn_untracked(module_path!(), async move {
-            serve_ready(peer, key_of(&f2, "bw").await).await
-        });
-        let k = Kernel::start(
-            &spec("sleep 600", Interrupt::Signal),
-            &folder,
-            "bw",
-            d.path(),
-            quick(),
-        )
-        .await
-        .unwrap();
-        let before = BOUNDED_WAITS.load(std::sync::atomic::Ordering::SeqCst);
-        let exit = k.kill().await;
-        assert!(exit.signal.is_some());
-        assert!(
-            BOUNDED_WAITS.load(std::sync::atomic::Ordering::SeqCst) > before,
-            "the wait went through exited_within"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let peer = bind(&folder, "bw").await;
+            let f2 = folder.clone();
+            crate::clock::spawn_untracked(module_path!(), async move {
+                serve_ready(peer, key_of(&f2, "bw").await).await
+            });
+            let k = Kernel::start(
+                &spec("sleep 600", Interrupt::Signal),
+                &folder,
+                "bw",
+                d.path(),
+                quick(),
+            )
+            .await
+            .unwrap();
+            let before = BOUNDED_WAITS.load(std::sync::atomic::Ordering::SeqCst);
+            let exit = k.kill().await;
+            assert!(exit.signal.is_some());
+            assert!(
+                BOUNDED_WAITS.load(std::sync::atomic::Ordering::SeqCst) > before,
+                "the wait went through exited_within"
+            );
+        })
     })
+    .unwrap();
 }
 
 // ----- the transport: ipc first, tcp for a kernel that cannot (design §5.2) -----
@@ -660,117 +699,129 @@ async fn transports(log: &Path) -> Vec<String> {
 
 #[test]
 fn a_kernel_that_refuses_ipc_is_started_once_more_over_tcp_and_the_error_names_both() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let log = d.path().join("log");
-        let e = Kernel::start(
-            &recording(&log, Transport::Ipc, "echo no ipc >&2; exit 3"),
-            &folder,
-            "a",
-            d.path(),
-            quick(),
-        )
-        .await
-        .err()
-        .unwrap();
-        assert_eq!(
-            transports(&log).await,
-            ["ipc", "tcp"],
-            "one try each, in that order"
-        );
-        assert!(
-            e.message().contains("over ipc")
-                && e.message().contains("over tcp")
-                && e.message().contains("no ipc"),
-            "{e}"
-        );
-        assert!(!folder.join("kernel-a.json").exists());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let log = d.path().join("log");
+            let e = Kernel::start(
+                &recording(&log, Transport::Ipc, "echo no ipc >&2; exit 3"),
+                &folder,
+                "a",
+                d.path(),
+                quick(),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(
+                transports(&log).await,
+                ["ipc", "tcp"],
+                "one try each, in that order"
+            );
+            assert!(
+                e.message().contains("over ipc")
+                    && e.message().contains("over tcp")
+                    && e.message().contains("no ipc"),
+                "{e}"
+            );
+            assert!(!folder.join("kernel-a.json").exists());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_kernelspec_that_says_tcp_is_tried_over_tcp_only() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let log = d.path().join("log");
-        let e = Kernel::start(
-            &recording(&log, Transport::Tcp, "exit 3"),
-            &folder,
-            "a",
-            d.path(),
-            quick(),
-        )
-        .await
-        .err()
-        .unwrap();
-        assert_eq!(transports(&log).await, ["tcp"]);
-        assert!(!e.message().contains("over ipc"), "{e}");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let log = d.path().join("log");
+            let e = Kernel::start(
+                &recording(&log, Transport::Tcp, "exit 3"),
+                &folder,
+                "a",
+                d.path(),
+                quick(),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(transports(&log).await, ["tcp"]);
+            assert!(!e.message().contains("over ipc"), "{e}");
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_kernel_that_started_and_was_not_ready_is_not_tried_over_tcp() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        // a kernel that made no refusal (it is alive, only silent) has nothing to do with the transport
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let log = d.path().join("log");
-        let t = Timeouts {
-            ready: Duration::from_millis(300),
-            ..quick()
-        };
-        let e = Kernel::start(
-            &recording(&log, Transport::Ipc, "sleep 600 & wait"),
-            &folder,
-            "a",
-            d.path(),
-            t,
-        )
-        .await
-        .err()
-        .unwrap();
-        assert_eq!(transports(&log).await, ["ipc"]);
-        assert!(e.message().contains("not ready within"), "{e}");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            // a kernel that made no refusal (it is alive, only silent) has nothing to do with the transport
+            let d = tmp();
+            let folder = private_folder(b, &d.path().join("s")).unwrap();
+            let log = d.path().join("log");
+            let t = Timeouts {
+                ready: Duration::from_millis(300),
+                ..quick()
+            };
+            let e = Kernel::start(
+                &recording(&log, Transport::Ipc, "sleep 600 & wait"),
+                &folder,
+                "a",
+                d.path(),
+                t,
+            )
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(transports(&log).await, ["ipc"]);
+            assert!(e.message().contains("not ready within"), "{e}");
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_listener_that_is_not_the_kernels_is_an_error_naming_the_port_and_is_never_connected_to() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let d = tmp();
-        let folder = private_folder(&d.path().join("s")).unwrap();
-        let block = saman::blocking::FS
-            .run("bok-test-claim", |b| stofn::ports::machine().claim(b))
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let d = tmp();
+            let folder = private_folder(b2, &d.path().join("s")).unwrap();
+            let block = saman::blocking::FS
+                .run("bok-test-claim", |b| stofn::ports::machine().claim(b))
+                .await
+                .unwrap()
+                .unwrap();
+            let port = block.ports()[0];
+            // a stranger (this process, not the kernel's group) listens on the shell port before the kernel does
+            let stranger = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+            stranger.set_nonblocking(true).unwrap();
+            let log = d.path().join("log");
+            let e = Kernel::start_on(
+                &recording(&log, Transport::Tcp, "sleep 600 & wait"),
+                &folder,
+                "a",
+                d.path(),
+                quick(),
+                Some(block),
+            )
             .await
-            .unwrap()
+            .err()
             .unwrap();
-        let port = block.ports()[0];
-        // a stranger (this process, not the kernel's group) listens on the shell port before the kernel does
-        let stranger = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-        stranger.set_nonblocking(true).unwrap();
-        let log = d.path().join("log");
-        let e = Kernel::start_on(
-            &recording(&log, Transport::Tcp, "sleep 600 & wait"),
-            &folder,
-            "a",
-            d.path(),
-            quick(),
-            Some(block),
-        )
-        .await
-        .err()
-        .unwrap();
-        assert!(
-            e.message().contains(&format!("port {port}"))
-                && e.message().contains("not the session's"),
-            "{e}"
-        );
-        assert!(
-            matches!(stranger.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
-            "the hub never connected to a port that is not the kernel's"
-        );
-        assert!(!folder.join("kernel-a.json").exists());
+            assert!(
+                e.message().contains(&format!("port {port}"))
+                    && e.message().contains("not the session's"),
+                "{e}"
+            );
+            assert!(
+                matches!(stranger.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+                "the hub never connected to a port that is not the kernel's"
+            );
+            assert!(!folder.join("kernel-a.json").exists());
+        })
     })
+    .unwrap();
 }

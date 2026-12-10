@@ -98,7 +98,7 @@ async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
     let (l2, bytes) = (l.clone(), text.as_bytes().to_vec());
     let (chunks, symbols) =
-        crate::on_class(move |b| hrafn::index::built(b, crate::set(), &l2, &bytes)).await;
+        crate::on_class(move |b| hrafn::index::built(b, crate::set(b), &l2, &bytes)).await;
     let row = FileRow {
         path: path.into(),
         blob: Some(l.blob),
@@ -355,19 +355,19 @@ fn a_text_outlines_as_the_indexed_file() {
     saman::block_on_current(async {
         let (_d, s, _t) = store().await;
         let indexed = outline(&s, View::Base, "src/a.rs").await.unwrap();
-        let (lang, entries) = crate::on_class(|b| outline_text(b, crate::set(), "src/a.rs", RS))
+        let (lang, entries) = crate::on_class(|b| outline_text(b, crate::set(b), "src/a.rs", RS))
             .await
             .expect("rust has definitions");
         assert_eq!((lang.as_str(), &entries), ("rust", &indexed.entries));
         let edited = format!("{RS}\nfn later() {{}}\n");
         let (_, more) =
-            crate::on_class(move |b| outline_text(b, crate::set(), "src/a.rs", &edited))
+            crate::on_class(move |b| outline_text(b, crate::set(b), "src/a.rs", &edited))
                 .await
                 .unwrap();
         assert_eq!(more.len(), entries.len() + 1);
         assert_eq!((more[5].name.as_str(), more[5].depth), ("later", 0));
         assert!(
-            crate::on_class(|b| outline_text(b, crate::set(), "notes.txt", "just words\n"))
+            crate::on_class(|b| outline_text(b, crate::set(b), "notes.txt", "just words\n"))
                 .await
                 .is_none()
         );
@@ -478,7 +478,7 @@ fn a_markdown_files_outline_is_its_headings() {
         );
         assert_eq!(o.entries[1].sig, "## Task 1: one");
         // an editor's buffer outlines the same
-        let (_, text) = crate::on_class(|b| outline_text(b, crate::set(), "docs/plan.md", MD))
+        let (_, text) = crate::on_class(|b| outline_text(b, crate::set(b), "docs/plan.md", MD))
             .await
             .expect("markdown has headings");
         assert_eq!(text, o.entries);
@@ -530,7 +530,7 @@ fn a_setext_heading_counts_too() {
     saman::entry(|b| {
         let text = "Title\n=====\n\nPara.\n\nPart\n----\n\ntext\n\n---\n\nafter the rule\n";
         let (lang, entries) =
-            outline_text(b, crate::set(), "notes.md", text).expect("markdown has headings");
+            outline_text(b, crate::set(b), "notes.md", text).expect("markdown has headings");
         assert_eq!(lang.as_str(), "markdown");
         assert_eq!(
             shape(&entries),

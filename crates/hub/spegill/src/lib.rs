@@ -204,9 +204,9 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
 /// The hub's stop (it blocks: off the runtime): a recording's writer thread ends after the lines sent so far, joined, so
 /// the files are whole; a replay's LLM replayer process is killed and its status read. Nothing to do for a plain run,
 /// and a second stop finds nothing.
-pub fn stop() {
+pub fn stop(b: &saman::Blocking) {
     match MODE.get() {
-        Some(Mode::Record(r)) => r.finish(),
+        Some(Mode::Record(r)) => r.finish(b),
         Some(Mode::Replay(r)) => {
             if let Some(reaper) = lock(&r.child).take() {
                 // a replayer that ended before the stop was waited for already: its pid is free, nothing is signalled
@@ -215,7 +215,7 @@ pub fn stop() {
                     let pid = i32::try_from(reaper.pid).unwrap_or(-1);
                     annall::done(draugr::reap::RealSignaller.kill(pid, SIGKILL), "recording");
                 }
-                if saman::join(reaper.thread).is_err() {
+                if saman::join(b, reaper.thread).is_err() {
                     tracing::error!("the replayer's reaper thread ended in a panic");
                 }
             }
@@ -362,10 +362,10 @@ fn replayer(
             .unwrap_or("/tmp"),
     )
     .join("replay");
-    eitri::fs::create_dir_all(&scratch)
+    eitri::fs::create_dir_all(b, &scratch)
         .map_err(|e| format!("cannot make {}: {e}", scratch.display()))?;
     annall::done(
-        eitri::fs::remove_dir_all(scratch.join("claims")),
+        eitri::fs::remove_dir_all(b, scratch.join("claims")),
         "std::fs::remove_dir_all",
     );
     let speed = var(env, "DRGNX_REPLAY_SPEED").unwrap_or("0");
@@ -459,7 +459,7 @@ impl Recorder {
                 dir.display()
             ));
         }
-        eitri::fs::create_dir_all(dir)
+        eitri::fs::create_dir_all(b, dir)
             .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         let build = if cfg!(feature = "test-hooks") {
             "test"
@@ -482,12 +482,12 @@ impl Recorder {
 
     /// The writer ends after every line sent before this, and is joined: the end marker is the last line it reads, and
     /// the recorder's sender goes (what writes after it goes nowhere).
-    fn finish(&self) {
+    fn finish(&self, b: &saman::Blocking) {
         if let Some(tx) = lock(&self.lines).take() {
             annall::done(tx.send(Out::End), "lines send");
         }
         if let Some(writer) = lock(&self.writer).take()
-            && saman::join(writer).is_err()
+            && saman::join(b, writer).is_err()
         {
             tracing::error!("the recording's writer thread ended in a panic");
         }
@@ -585,7 +585,10 @@ fn write_lines(b: &saman::Blocking, dir: &Path, rx: &mpsc::Receiver<Out>) {
         if !files.contains_key(&stream) {
             let path = dir.join(&stream);
             if let Some(parent) = path.parent() {
-                annall::done(eitri::fs::create_dir_all(parent), "std::fs::create_dir_all");
+                annall::done(
+                    eitri::fs::create_dir_all(b, parent),
+                    "std::fs::create_dir_all",
+                );
             }
             match eitri::fs::append(b, &path, true) {
                 Ok(f) => {
@@ -902,12 +905,12 @@ impl AcpTap {
         let seq = self.rec.next_seq();
         let rel = format!("effects/{}-{seq}", self.n);
         let out = self.rec.dir.join(&rel);
-        if let Err(e) = eitri::fs::create_dir_all(&out) {
+        if let Err(e) = eitri::fs::create_dir_all(b, &out) {
             tracing::error!("the recording cannot write {rel}: {e}");
         }
         let scrub = lock(&self.rec.scrub).clone();
         for f in &changed {
-            let Ok(bytes) = eitri::fs::read(tree.cwd.join(f)) else {
+            let Ok(bytes) = eitri::fs::read(b, tree.cwd.join(f)) else {
                 continue;
             };
             let bytes = match std::str::from_utf8(&bytes) {
@@ -916,7 +919,7 @@ impl AcpTap {
             };
             let to = out.join("files").join(f);
             if let Some(p) = to.parent() {
-                annall::done(eitri::fs::create_dir_all(p), "std::fs::create_dir_all");
+                annall::done(eitri::fs::create_dir_all(b, p), "std::fs::create_dir_all");
             }
             if let Err(e) = eitri::fs::write(b, &to, bytes) {
                 tracing::error!("the recording cannot write {}: {e}", to.display());
@@ -1087,12 +1090,12 @@ fn scan(
             .filter(|n| !n.is_empty())
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .collect(),
-        None => walk(cwd),
+        None => walk(b2, cwd),
     };
     let files = names
         .into_iter()
         .filter_map(|n| {
-            let m = eitri::fs::symlink_metadata(cwd.join(&n)).ok()?;
+            let m = eitri::fs::symlink_metadata(b2, cwd.join(&n)).ok()?;
             m.is_file().then(|| (n, (m.len(), m.modified().ok())))
         })
         .collect();
@@ -1103,11 +1106,11 @@ fn scan(
 }
 
 /// Every file under ROOT but `.git`'s, relative, at most [`WALK_MAX`].
-fn walk(root: &Path) -> Vec<String> {
+fn walk(b: &saman::Blocking, root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        for e in eitri::fs::read_dir(&d).into_iter().flatten().flatten() {
+        for e in eitri::fs::read_dir(b, &d).into_iter().flatten().flatten() {
             if out.len() >= WALK_MAX {
                 return out;
             }
@@ -1144,9 +1147,9 @@ mod tests {
     }
 
     /// The next line the recording's writer gets on RX: its stream and text (a manifest is passed over).
-    fn next_line(rx: &mpsc::Receiver<Out>) -> (String, String) {
+    fn next_line(b: &saman::Blocking, rx: &mpsc::Receiver<Out>) -> (String, String) {
         loop {
-            match saman::recv(&rx).expect("the line is written") {
+            match saman::recv(b, rx).expect("the line is written") {
                 Out::Line(stream, text) => return (stream, text),
                 Out::Manifest(_) => {}
                 Out::End => panic!("the recording ended before the line"),
@@ -1191,25 +1194,28 @@ mod tests {
     // Pattern D (pure): a chunk handed over before any head is timed from the send, not from the handling.
     #[test]
     fn a_first_chunk_is_timed_from_the_send() {
-        let (tx, rx) = mpsc::channel();
-        let r = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
-        let sent = crate::clock::tap_now() + std::time::Duration::from_millis(700);
-        let mut x = r.begin(Sent {
-            provider: "p",
-            session: None,
-            path: "/v1/messages",
-            attempt: 1,
-            of: 1,
-            headers: Vec::new(),
-            body: b"{}",
-            client: None,
-            at: sent,
-        });
-        x.chunk(sent + std::time::Duration::from_millis(250), b"data");
-        x.end(sent + std::time::Duration::from_millis(300), End::Complete);
-        let (_, text) = next_line(&rx);
-        let line: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(line["response"]["chunks"][0][0], 250, "{line}");
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let r = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
+            let sent = crate::clock::tap_now() + std::time::Duration::from_millis(700);
+            let mut x = r.begin(Sent {
+                provider: "p",
+                session: None,
+                path: "/v1/messages",
+                attempt: 1,
+                of: 1,
+                headers: Vec::new(),
+                body: b"{}",
+                client: None,
+                at: sent,
+            });
+            x.chunk(sent + std::time::Duration::from_millis(250), b"data");
+            x.end(sent + std::time::Duration::from_millis(300), End::Complete);
+            let (_, text) = next_line(b, &rx);
+            let line: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(line["response"]["chunks"][0][0], 250, "{line}");
+        })
+        .unwrap();
     }
 
     // Pattern D (pure): an exchange line keeps the times the gateway handed over (its send, the head, a chunk), however
@@ -1217,33 +1223,36 @@ mod tests {
     // would read about zero.
     #[test]
     fn an_exchange_keeps_the_times_it_was_sent_with() {
-        let (tx, rx) = mpsc::channel();
-        let r = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
-        let sent = crate::clock::tap_now() + std::time::Duration::from_millis(700);
-        let mut x = r.begin(Sent {
-            provider: "p",
-            session: None,
-            path: "/v1/messages",
-            attempt: 1,
-            of: 1,
-            headers: Vec::new(),
-            body: b"{}",
-            client: None,
-            at: sent,
-        });
-        x.head(
-            sent + std::time::Duration::from_millis(1000),
-            200,
-            &http::HeaderMap::new(),
-        );
-        x.chunk(sent + std::time::Duration::from_millis(1300), b"data");
-        x.end(sent + std::time::Duration::from_millis(1400), End::Complete);
-        let (stream, text) = next_line(&rx);
-        assert_eq!(stream, "llm.jsonl");
-        let line: Value = serde_json::from_str(&text).unwrap();
-        assert!(line["t_ms"].as_u64().unwrap() >= 700, "{line}");
-        assert_eq!(line["response"]["head_ms"], 1000, "{line}");
-        assert_eq!(line["response"]["chunks"][0][0], 300, "{line}");
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let r = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
+            let sent = crate::clock::tap_now() + std::time::Duration::from_millis(700);
+            let mut x = r.begin(Sent {
+                provider: "p",
+                session: None,
+                path: "/v1/messages",
+                attempt: 1,
+                of: 1,
+                headers: Vec::new(),
+                body: b"{}",
+                client: None,
+                at: sent,
+            });
+            x.head(
+                sent + std::time::Duration::from_millis(1000),
+                200,
+                &http::HeaderMap::new(),
+            );
+            x.chunk(sent + std::time::Duration::from_millis(1300), b"data");
+            x.end(sent + std::time::Duration::from_millis(1400), End::Complete);
+            let (stream, text) = next_line(b, &rx);
+            assert_eq!(stream, "llm.jsonl");
+            let line: Value = serde_json::from_str(&text).unwrap();
+            assert!(line["t_ms"].as_u64().unwrap() >= 700, "{line}");
+            assert_eq!(line["response"]["head_ms"], 1000, "{line}");
+            assert_eq!(line["response"]["chunks"][0][0], 300, "{line}");
+        })
+        .unwrap();
     }
 
     // Doc B §1.3 (pure): a gateway Codex session's `authenticate` carries the session's gateway token in
@@ -1281,7 +1290,7 @@ mod tests {
                 &line.to_string(),
                 crate::clock::real_now(),
             );
-            let (stream, text) = next_line(&rx);
+            let (stream, text) = next_line(b, &rx);
             assert_eq!(stream, "acp/1.jsonl");
             assert!(!text.contains(token), "{text}");
             let got: Value = serde_json::from_str(&text).unwrap();

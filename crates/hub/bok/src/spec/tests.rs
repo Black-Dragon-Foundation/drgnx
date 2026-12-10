@@ -4,7 +4,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use super::*;
 
 fn put(b: &saman::Blocking, dir: &Path, name: &str, json: &str) {
-    eitri::fs::create_dir_all(dir.join(name)).unwrap();
+    eitri::fs::create_dir_all(b, dir.join(name)).unwrap();
     eitri::fs::write(b, dir.join(name).join("kernel.json"), json).unwrap();
 }
 
@@ -88,16 +88,16 @@ fn a_bad_kernelspec_is_skipped_not_fatal() {
     put(b, d, ".hidden", PY);
     put(b, d, "has space", PY);
     eitri::fs::write(b, d.join("a-file"), "x").unwrap();
-    eitri::fs::create_dir_all(d.join("no-json")).unwrap();
+    eitri::fs::create_dir_all(b, d.join("no-json")).unwrap();
     put(b,
         d,
         "huge",
         &format!("{PY}{}", " ".repeat(MAX_SPEC_BYTES as usize)),
     );
     // a kernel.json that is a link out of the folder is not followed
-    eitri::fs::create_dir_all(d.join("linked")).unwrap();
+    eitri::fs::create_dir_all(b, d.join("linked")).unwrap();
     eitri::fs::write(b, t.path().join("elsewhere.json"), PY).unwrap();
-    eitri::fs::symlink(
+    eitri::fs::symlink(b,
         t.path().join("elsewhere.json"),
         d.join("linked/kernel.json"),
     )
@@ -180,23 +180,28 @@ fn the_private_folder_is_made_0700_and_a_loose_or_foreign_one_is_refused() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
         let p = t.path().join("session");
-        let made = private_folder(&p).unwrap();
-        assert_eq!(eitri::fs::metadata(&made).unwrap().mode() & 0o777, 0o700);
+        let made = private_folder(b, &p).unwrap();
+        assert_eq!(eitri::fs::metadata(b, &made).unwrap().mode() & 0o777, 0o700);
         assert!(
-            private_folder(&p).is_ok(),
+            private_folder(b, &p).is_ok(),
             "an existing good folder is fine"
         );
-        eitri::fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(private_folder(&p).unwrap_err().message().contains("0700"));
-        eitri::fs::set_permissions(&p, fs::Permissions::from_mode(0o770)).unwrap();
-        assert!(private_folder(&p).is_err());
+        eitri::fs::set_permissions(b, &p, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            private_folder(b, &p)
+                .unwrap_err()
+                .message()
+                .contains("0700")
+        );
+        eitri::fs::set_permissions(b, &p, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(private_folder(b, &p).is_err());
         // a link is refused even when it points at a good folder
         let good = t.path().join("good");
-        private_folder(&good).unwrap();
+        private_folder(b, &good).unwrap();
         let link = t.path().join("link");
-        eitri::fs::symlink(&good, &link).unwrap();
+        eitri::fs::symlink(b, &good, &link).unwrap();
         assert!(
-            private_folder(&link)
+            private_folder(b, &link)
                 .unwrap_err()
                 .message()
                 .contains("link")
@@ -204,7 +209,7 @@ fn the_private_folder_is_made_0700_and_a_loose_or_foreign_one_is_refused() {
         // a file is refused
         let f = t.path().join("file");
         eitri::fs::write(b, &f, "").unwrap();
-        assert!(private_folder(&f).is_err());
+        assert!(private_folder(b, &f).is_err());
     })
     .unwrap();
 }
@@ -249,12 +254,15 @@ fn a_kernelspec_names_its_transport_ipc_unless_it_says_it_cannot() {
 fn a_tcp_connection_file_names_loopback_and_its_five_ports_and_goes_with_the_connection() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        let folder = private_folder(&t.path().join("s")).unwrap();
+        let folder = private_folder(b, &t.path().join("s")).unwrap();
         let ports = [47001, 47002, 47003, 47004, 47005];
         let c = Connection::create_tcp(b, &folder, "k1", "python3", ports).unwrap();
-        assert_eq!(eitri::fs::metadata(&c.path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            eitri::fs::metadata(b, &c.path).unwrap().mode() & 0o777,
+            0o600
+        );
         let v: serde_json::Value =
-            serde_json::from_slice(&eitri::fs::read(&c.path).unwrap()).unwrap();
+            serde_json::from_slice(&eitri::fs::read(b, &c.path).unwrap()).unwrap();
         assert_eq!(v["transport"], "tcp");
         assert_eq!(v["ip"], "127.0.0.1", "loopback only, never a wildcard");
         for (ch, port) in CHANNELS.iter().zip(ports) {
@@ -266,7 +274,7 @@ fn a_tcp_connection_file_names_loopback_and_its_five_ports_and_goes_with_the_con
         // a file that exists is never overwritten, as for ipc
         assert!(Connection::create_tcp(b, &folder, "k1", "p", ports).is_err());
         let path = c.path.clone();
-        drop(c);
+        c.end(b);
         assert!(!path.exists());
     })
     .unwrap();
@@ -276,13 +284,13 @@ fn a_tcp_connection_file_names_loopback_and_its_five_ports_and_goes_with_the_con
 fn a_connection_file_is_0600_ipc_holds_the_key_and_goes_with_the_connection() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        let folder = private_folder(&t.path().join("s")).unwrap();
+        let folder = private_folder(b, &t.path().join("s")).unwrap();
         let c = Connection::create(b, &folder, "k1", "python3").unwrap();
-        let meta = eitri::fs::metadata(&c.path).unwrap();
+        let meta = eitri::fs::metadata(b, &c.path).unwrap();
         assert_eq!(meta.mode() & 0o777, 0o600);
         assert_eq!(c.path, folder.join("kernel-k1.json"));
         let v: serde_json::Value =
-            serde_json::from_slice(&eitri::fs::read(&c.path).unwrap()).unwrap();
+            serde_json::from_slice(&eitri::fs::read(b, &c.path).unwrap()).unwrap();
         assert_eq!(v["transport"], "ipc");
         assert_eq!(v["ip"], c.prefix.to_str().unwrap());
         assert!(c.prefix.starts_with(&folder));
@@ -300,8 +308,8 @@ fn a_connection_file_is_0600_ipc_holds_the_key_and_goes_with_the_connection() {
         );
         assert!(c.socket("nope").is_none());
         let path = c.path.clone();
-        drop(c);
-        assert!(!path.exists(), "the file goes when the connection does");
+        c.end(b);
+        assert!(!path.exists(), "the file goes when the connection ends");
     })
     .unwrap();
 }
@@ -310,13 +318,13 @@ fn a_connection_file_is_0600_ipc_holds_the_key_and_goes_with_the_connection() {
 fn the_ipc_socket_files_a_kernel_left_go_with_the_connection() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        let folder = private_folder(&t.path().join("s")).unwrap();
+        let folder = private_folder(b, &t.path().join("s")).unwrap();
         let c = Connection::create(b, &folder, "k1", "python3").unwrap();
         let socks: Vec<PathBuf> = CHANNELS.iter().filter_map(|ch| c.socket(ch)).collect();
         for s in &socks {
             eitri::fs::write(b, s, b"").unwrap();
         }
-        drop(c);
+        c.end(b);
         assert!(socks.iter().all(|s| !s.exists()), "a socket file is left");
     })
     .unwrap();
@@ -326,16 +334,16 @@ fn the_ipc_socket_files_a_kernel_left_go_with_the_connection() {
 fn a_connection_file_is_never_overwritten_and_each_has_its_own_key() {
     saman::entry(|b2| {
         let t = tempfile::tempdir().unwrap();
-        let folder = private_folder(&t.path().join("s")).unwrap();
+        let folder = private_folder(b2, &t.path().join("s")).unwrap();
         let a = Connection::create(b2, &folder, "k1", "p").unwrap();
-        let before = eitri::fs::read(&a.path).unwrap();
+        let before = eitri::fs::read(b2, &a.path).unwrap();
         assert!(
             Connection::create(b2, &folder, "k1", "p").is_err(),
             "O_EXCL"
         );
-        assert_eq!(eitri::fs::read(&a.path).unwrap(), before);
+        assert_eq!(eitri::fs::read(b2, &a.path).unwrap(), before);
         // a planted link at the name is not followed
-        eitri::fs::symlink(t.path().join("victim"), folder.join("kernel-k2.json")).unwrap();
+        eitri::fs::symlink(b2, t.path().join("victim"), folder.join("kernel-k2.json")).unwrap();
         assert!(Connection::create(b2, &folder, "k2", "p").is_err());
         assert!(!t.path().join("victim").exists());
         let b = Connection::create(b2, &folder, "k3", "p").unwrap();
@@ -348,7 +356,7 @@ fn a_connection_file_is_never_overwritten_and_each_has_its_own_key() {
 fn an_id_that_would_escape_or_a_path_too_long_for_a_socket_is_refused() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        let folder = private_folder(&t.path().join("s")).unwrap();
+        let folder = private_folder(b, &t.path().join("s")).unwrap();
         for id in ["", "../x", "a/b", "a b", ".."] {
             assert!(Connection::create(b, &folder, id, "p").is_err(), "{id:?}");
         }
@@ -363,15 +371,15 @@ fn an_id_that_would_escape_or_a_path_too_long_for_a_socket_is_refused() {
 fn the_sweep_removes_only_connection_files_of_kernels_that_are_gone() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        let folder = private_folder(&t.path().join("s")).unwrap();
+        let folder = private_folder(b, &t.path().join("s")).unwrap();
         let live = Connection::create(b, &folder, "live", "p").unwrap();
         let dead = folder.join("kernel-dead.json");
         eitri::fs::write(b, &dead, "{}").unwrap();
         let other = folder.join("notes.txt");
         eitri::fs::write(b, &other, "keep").unwrap();
         let dir = folder.join("kernel-dir.json");
-        eitri::fs::create_dir(&dir).unwrap();
-        assert_eq!(sweep(&folder, std::slice::from_ref(&live.path)), 1);
+        eitri::fs::create_dir(b, &dir).unwrap();
+        assert_eq!(sweep(b, &folder, std::slice::from_ref(&live.path)), 1);
         assert!(live.path.exists() && !dead.exists() && other.exists() && dir.exists());
     })
     .unwrap();
@@ -384,14 +392,16 @@ fn a_kernelspec_writable_by_others_is_not_trusted_and_a_fifo_for_kernel_json_is_
         let d = t.path();
         put(b, d, "ok", PY);
         put(b, d, "dir-open", PY);
-        eitri::fs::set_permissions(d.join("dir-open"), fs::Permissions::from_mode(0o777)).unwrap();
+        eitri::fs::set_permissions(b, d.join("dir-open"), fs::Permissions::from_mode(0o777))
+            .unwrap();
         put(b, d, "file-open", PY);
         eitri::fs::set_permissions(
+            b,
             d.join("file-open/kernel.json"),
             fs::Permissions::from_mode(0o666),
         )
         .unwrap();
-        eitri::fs::create_dir_all(d.join("fifo")).unwrap();
+        eitri::fs::create_dir_all(b, d.join("fifo")).unwrap();
         mkfifo(&d.join("fifo/kernel.json"));
         let names: Vec<_> = discover(b, &[d.to_path_buf()])
             .into_iter()
@@ -443,12 +453,13 @@ fn a_skipped_kernelspec_says_why() {
         put(b, d, "ok", PY);
         put(b, d, "open", PY);
         eitri::fs::set_permissions(
+            b,
             d.join("open/kernel.json"),
             fs::Permissions::from_mode(0o666),
         )
         .unwrap();
         put(b, d, "broken", "{");
-        eitri::fs::create_dir_all(d.join("empty")).unwrap();
+        eitri::fs::create_dir_all(b, d.join("empty")).unwrap();
         let (specs, skipped) = discover_with_skips(b, &[d.to_path_buf()]);
         assert_eq!(
             specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
@@ -490,7 +501,7 @@ fn kernel_json_is_opened_without_waiting_on_a_fifo_and_without_following_a_link(
         let real = t.path().join("real.json");
         eitri::fs::write(b, &real, PY).unwrap();
         let link = t.path().join("link.json");
-        eitri::fs::symlink(&real, &link).unwrap();
+        eitri::fs::symlink(b, &real, &link).unwrap();
         assert!(open_spec_file(b, &link).is_err());
         assert!(open_spec_file(b, &real).is_ok());
     })

@@ -117,8 +117,8 @@ impl Roots {
 
     /// Every session file under the roots (never through a link): Claude's `projects/*/*.jsonl`, Gemini's
     /// `tmp/*/chats/session-*.json{l,}`, Codex's `sessions/YYYY/MM/DD/rollout-*.jsonl` and `archived_sessions/*.jsonl`.
-    pub fn files(&self) -> Vec<Found> {
-        let mut out = self.walk(&mut Walk::default()).fresh;
+    pub fn files(&self, b: &saman::Blocking) -> Vec<Found> {
+        let mut out = self.walk(b, &mut Walk::default()).fresh;
         out.sort_by_key(|f| std::cmp::Reverse(f.mtime));
         out
     }
@@ -126,7 +126,7 @@ impl Roots {
     /// The walk W remembers: a leaf folder W has read is taken as it was unless the OS named it (`Walk::touch`), and
     /// every folder is read by a walk that follows `Walk::default()` (the start, or events lost).  The folders'
     /// listing is always read, so a new folder is found.  Only the folders read are in `fresh`.
-    pub fn walk(&self, w: &mut Walk) -> Walked {
+    pub fn walk(&self, b: &saman::Blocking, w: &mut Walk) -> Walked {
         let now = crate::clock::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as i64);
@@ -136,15 +136,15 @@ impl Roots {
         };
         let mut out = Walked::default();
         let mut leaf = |dir: &Path, p: Provider, want: &dyn Fn(&str) -> bool| {
-            leaf_in(dir, p, want, w, &ctx, &mut out)
+            leaf_in(b, dir, p, want, w, &ctx, &mut out)
         };
         if let Some(r) = &self.claude {
-            for d in dirs_in(&r.join("projects")) {
+            for d in dirs_in(b, &r.join("projects")) {
                 leaf(&d, Provider::Claude, &|n| n.ends_with(".jsonl"));
             }
         }
         if let Some(r) = &self.gemini {
-            for d in dirs_in(&r.join("tmp")) {
+            for d in dirs_in(b, &r.join("tmp")) {
                 leaf(&d.join("chats"), Provider::Gemini, &|n| {
                     n.starts_with("session-") && (n.ends_with(".jsonl") || n.ends_with(".json"))
                 });
@@ -152,9 +152,9 @@ impl Roots {
         }
         if let Some(r) = &self.codex {
             let rollout = |n: &str| n.starts_with("rollout-") && n.ends_with(".jsonl");
-            for y in dirs_in(&r.join("sessions")) {
-                for m in dirs_in(&y) {
-                    for d in dirs_in(&m) {
+            for y in dirs_in(b, &r.join("sessions")) {
+                for m in dirs_in(b, &y) {
+                    for d in dirs_in(b, &m) {
                         leaf(&d, Provider::Codex, &rollout);
                     }
                 }
@@ -201,6 +201,7 @@ struct Ctx {
 }
 
 fn leaf_in(
+    b: &saman::Blocking,
     dir: &Path,
     p: Provider,
     want: &dyn Fn(&str) -> bool,
@@ -208,7 +209,7 @@ fn leaf_in(
     ctx: &Ctx,
     out: &mut Walked,
 ) {
-    if eitri::fs::metadata(dir).is_err() {
+    if eitri::fs::metadata(b, dir).is_err() {
         w.dirs.remove(dir);
         return;
     }
@@ -218,7 +219,7 @@ fn leaf_in(
     }
     out.read.insert(dir.to_path_buf());
     let before = out.fresh.len();
-    files_in(dir, p, want, &mut out.fresh);
+    files_in(b, dir, p, want, &mut out.fresh);
     if let Some(c) = ctx.cutoff {
         let mut i = before;
         while i < out.fresh.len() {
@@ -240,8 +241,8 @@ fn parent_of(path: &str) -> PathBuf {
 }
 
 /// The folders in DIR (not links).
-fn dirs_in(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = eitri::fs::read_dir(dir) else {
+fn dirs_in(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
     rd.flatten()
@@ -250,8 +251,14 @@ fn dirs_in(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn files_in(dir: &Path, p: Provider, want: impl Fn(&str) -> bool, out: &mut Vec<Found>) {
-    let Ok(rd) = eitri::fs::read_dir(dir) else {
+fn files_in(
+    b: &saman::Blocking,
+    dir: &Path,
+    p: Provider,
+    want: impl Fn(&str) -> bool,
+    out: &mut Vec<Found>,
+) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
@@ -309,9 +316,9 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));
 
 /// The index at DB_PATH and its side files, deleted by the schema manager (the file is derived: it is read again from
 /// the transcripts when it is on). The one place that deletes them.
-fn remove_index(db_path: &Path) {
+fn remove_index(b: &saman::Blocking, db_path: &Path) {
     annall::done(
-        urdr::schema::remove_derived(&SCHEMA_CHAIN, db_path),
+        urdr::schema::remove_derived(b, &SCHEMA_CHAIN, db_path),
         "urdr::schema::remove_derived",
     );
 }
@@ -319,7 +326,7 @@ fn remove_index(db_path: &Path) {
 /// The index at PATH, made with mode 0600 when missing (and set back to it when it is not).
 pub fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Connection> {
     if let Some(dir) = path.parent() {
-        eitri::fs::create_dir_all(dir)
+        eitri::fs::create_dir_all(b, dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     }
     let f = eitri::open_append(b, path, Some(0o600))
@@ -432,14 +439,14 @@ impl History {
 
     /// Past sessions turned off (`agents.history`): nothing is read any more, and the index at DB_PATH is
     /// deleted with what it holds. A scan that runs meanwhile ends with nothing kept (it sees the epoch moved).
-    pub fn off(&self, db_path: &Path) {
+    pub fn off(&self, b: &saman::Blocking, db_path: &Path) {
         {
             let mut c = lock(&self.cfg);
             c.db_epoch += 1;
             c.walk_epoch += 1;
             c.roots = None;
         }
-        remove_index(db_path);
+        remove_index(b, db_path);
         lock(&self.list).clear();
     }
 
@@ -533,7 +540,7 @@ impl History {
                 *lock(&self.list) = list;
             } else if c.roots.is_none() {
                 // turned off while this scan ran: the file it made is not kept
-                remove_index(&db_path);
+                remove_index(b, &db_path);
             }
         }
         Ok((n, changed))
@@ -581,7 +588,7 @@ impl History {
             *known = Some(k);
         }
         let known_map = known.as_mut().expect("loaded above");
-        let walked = roots.walk(walk);
+        let walked = roots.walk(b, walk);
         let found = &walked.fresh;
         let todo: Vec<&Found> = found
             .iter()

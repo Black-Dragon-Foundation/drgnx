@@ -34,7 +34,7 @@ fn remember_knows_a_root_through_a_symlink(b) {
     let d = tempfile::tempdir().unwrap();
     let real = folder(b, &d.path().join("real"));
     let link = d.path().join("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    eitri::fs::symlink(b, &real, &link).unwrap();
     let recent = Recent::at(d.path().join("state").join("recent.toml"));
     recent.remember(b, &link).unwrap();
     recent.remember(b, &real).unwrap();
@@ -81,7 +81,7 @@ fn two_opens_at_once_both_land(b) {
         })
         .collect();
     for t in threads {
-        t.join().unwrap().unwrap();
+        saman::join(b, t).unwrap().unwrap();
     }
     let mut got = recent.list(b).unwrap();
     got.sort();

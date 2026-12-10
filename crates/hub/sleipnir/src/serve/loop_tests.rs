@@ -233,7 +233,7 @@ fn gated(
 /// Waits until the gate hears the call NAME.
 fn heard(b: &saman::Blocking, said: &Receiver<&'static str>, name: &str) {
     let begun = stund::real::instant();
-    while let Ok(n) = saman::recv_timeout(b, &said, WAIT.saturating_sub(begun.elapsed())) {
+    while let Ok(n) = saman::recv_timeout(b, said, WAIT.saturating_sub(begun.elapsed())) {
         if n == name {
             return;
         }

@@ -33,10 +33,10 @@ pub struct Secret(pub [u8; 32]);
 
 impl Secret {
     /// 32 fresh bytes from the kernel.
-    pub fn new() -> std::io::Result<Secret> {
+    pub fn new(b2: &saman::Blocking) -> std::io::Result<Secret> {
         use std::io::Read;
         let mut b = [0u8; 32];
-        eitri::fs::open("/dev/urandom")?.read_exact(&mut b)?;
+        eitri::fs::open(b2, "/dev/urandom")?.read_exact(&mut b)?;
         Ok(Secret(b))
     }
 
@@ -409,27 +409,30 @@ mod tests {
 
     #[test]
     fn the_secret_is_never_shown_and_the_memory_mark_is_a_share_of_the_cap() {
-        let s = Secret([0xab; 32]);
-        assert_eq!(format!("{s:?}"), "Secret(…)");
-        assert!(!format!("{:?}", Some(&s)).contains("ab"));
-        assert_eq!(
-            s.endpoint(9222),
-            format!("ws://127.0.0.1:9222/devtools/browser/{}", "ab".repeat(32))
-        );
-        assert_ne!(Secret::new().unwrap(), Secret::new().unwrap());
-        assert_eq!(memory_bytes("4G"), Some(4 << 30));
-        assert_eq!(memory_bytes("512M"), Some(512 << 20));
-        assert_eq!(memory_bytes("1000"), Some(1000));
-        for bad in ["", "0", "4 G", "G", "4X", "-1G"] {
-            assert_eq!(memory_bytes(bad), None, "{bad}");
-        }
-        assert_eq!(high_mark(4 << 30, 75), 3 << 30);
-        assert_eq!(high_mark(u64::MAX, 100), u64::MAX);
-        assert_eq!(
-            high_events("low 0\nhigh 7\nmax 2\noom 0\noom_kill 0\n"),
-            Some(7)
-        );
-        assert_eq!(high_events("max 2\n"), None);
+        saman::entry(|b| {
+            let s = Secret([0xab; 32]);
+            assert_eq!(format!("{s:?}"), "Secret(…)");
+            assert!(!format!("{:?}", Some(&s)).contains("ab"));
+            assert_eq!(
+                s.endpoint(9222),
+                format!("ws://127.0.0.1:9222/devtools/browser/{}", "ab".repeat(32))
+            );
+            assert_ne!(Secret::new(b).unwrap(), Secret::new(b).unwrap());
+            assert_eq!(memory_bytes("4G"), Some(4 << 30));
+            assert_eq!(memory_bytes("512M"), Some(512 << 20));
+            assert_eq!(memory_bytes("1000"), Some(1000));
+            for bad in ["", "0", "4 G", "G", "4X", "-1G"] {
+                assert_eq!(memory_bytes(bad), None, "{bad}");
+            }
+            assert_eq!(high_mark(4 << 30, 75), 3 << 30);
+            assert_eq!(high_mark(u64::MAX, 100), u64::MAX);
+            assert_eq!(
+                high_events("low 0\nhigh 7\nmax 2\noom 0\noom_kill 0\n"),
+                Some(7)
+            );
+            assert_eq!(high_events("max 2\n"), None);
+        })
+        .unwrap();
     }
 
     /// The watch stops the browser each time the cgroup's `high` count rises, and ends with its cgroup.
@@ -507,7 +510,7 @@ mod tests {
             assert_eq!(stops.load(Ordering::SeqCst), after_first);
             until(after_first + 1).await;
             // the cgroup goes: the watch ends
-            eitri::fs::remove_file(&file).unwrap();
+            eitri::fs::remove_file_async(&file).await.unwrap();
             stund::real::timeout(Duration::from_secs(10), watch)
                 .await
                 .expect("the watch ended")

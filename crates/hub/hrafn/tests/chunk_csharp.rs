@@ -34,7 +34,7 @@ fn csharp_symbols_types_members_and_namespaces() {
         let text = fixture(b, "Cache.cs");
         let (_, symbols) = chunk_file(
             b,
-            crate::set(),
+            crate::set(b),
             "Cache.cs",
             Lang::Csharp,
             false,
@@ -77,7 +77,7 @@ fn csharp_symbols_types_members_and_namespaces() {
 fn csharp_references_are_calls_constructions_and_bases() {
     saman::entry(|b| {
     let text = "class B : Base, IFoo<int>, System.IDisposable, System.IEquatable<B> {\n  void F() {\n    Bee(1);\n    obj.Cee();\n    Dee<int>(3);\n    var e = new Eff(2);\n    var g = new Gen<int>();\n    var s = new System.Text.StringBuilder();\n    var l = new System.Collections.Generic.List<int>();\n  }\n}\n";
-    let (_, _, refs) = chunk_file_refs(b, crate::set(), "a.cs", Lang::Csharp, false, text, BUDGET);
+    let (_, _, refs) = chunk_file_refs(b, crate::set(b), "a.cs", Lang::Csharp, false, text, BUDGET);
     let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
     names.sort();
     assert_eq!(
@@ -105,7 +105,7 @@ fn csharp_chunks_and_their_vector_keys_stay_as_designed() {
         let text = fixture(b2, "Cache.cs");
         let (chunks, symbols) = chunk_file(
             b2,
-            crate::set(),
+            crate::set(b2),
             "Cache.cs",
             Lang::Csharp,
             false,

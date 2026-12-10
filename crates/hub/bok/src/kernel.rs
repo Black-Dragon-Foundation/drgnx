@@ -117,8 +117,8 @@ pub fn refuse_when_sealed(plan: &las::LaunchPlan) -> Result<(), Refusal> {
 pub struct Kernel {
     pub name: String,
     session: Session,
-    /// Its drop deletes the connection file.
-    _conn: Connection,
+    /// Its end deletes the connection file (`shutdown` and `kill` end it; a drop leaves the file to the sweep).
+    conn: Option<Connection>,
     /// The loopback ports a tcp kernel was given: held while it lives, given back with it.
     _block: Option<Block>,
     pid: i32,
@@ -135,11 +135,11 @@ fn random_hex(n: usize) -> villa::Result<String> {
 }
 
 /// Whether PATH is a socket we own (the kernel binds its sockets itself; the hub never connects to anything else).
-fn is_our_socket(path: &Path) -> bool {
+fn is_our_socket(b: &saman::Blocking, path: &Path) -> bool {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     // SAFETY: geteuid has no preconditions.
     let me = unsafe { libc::geteuid() };
-    eitri::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket() && m.uid() == me)
+    eitri::fs::symlink_metadata(b, path).is_ok_and(|m| m.file_type().is_socket() && m.uid() == me)
 }
 
 /// How long to wait for a killed kernel's process to be reaped.
@@ -241,7 +241,10 @@ impl Kernel {
     ) -> Result<Kernel, Fail> {
         use std::os::unix::process::ExitStatusExt;
         // the folder is checked here, not trusted from the caller: a kernel's sockets and key live in it
-        let folder = private_folder(folder)?;
+        let checked = folder.to_path_buf();
+        let folder = saman::blocking::FS
+            .run("bok-private-folder", move |b| private_folder(b, &checked))
+            .await??;
         let folder = folder.as_path();
         let session_id = random_hex(8)?;
         let identity = format!("drgnx-{}", random_hex(8)?);
@@ -278,15 +281,16 @@ impl Kernel {
             }
         };
         let argv = spec.argv_for(&conn.path);
-        let program = argv
-            .first()
-            .ok_or_else(|| villa::Error::invalid("the kernelspec has no command"))?;
+        let Some(program) = argv.first() else {
+            conn.end_async().await;
+            return Err(villa::Error::invalid("the kernelspec has no command").into());
+        };
         let runtime_dir: &OsStr = folder.as_os_str();
         let mut set: Vec<(&str, &OsStr)> = vec![("JUPYTER_RUNTIME_DIR", runtime_dir)];
         for (k, v) in &spec.env {
             set.push((k.as_str(), OsStr::new(v.as_str())));
         }
-        let mut child = draugr::spawn(draugr::Spec {
+        let spawned = draugr::spawn(draugr::Spec {
             program: PathBuf::from(program),
             args: argv[1..].iter().map(Into::into).collect(),
             env: draugr::env::build(ENV_ALLOW, &["LC_"], &set),
@@ -295,8 +299,16 @@ impl Kernel {
             pass_fds: Vec::new(),
             new_session: false,
         })
-        .await
-        .map_err(|e| villa::Error::unavailable(format!("cannot start {program}: {e}")))?;
+        .await;
+        let mut child = match spawned {
+            Ok(c) => c,
+            Err(e) => {
+                conn.end_async().await;
+                return Err(
+                    villa::Error::unavailable(format!("cannot start {program}: {e}")).into(),
+                );
+            }
+        };
         let pid = child.id();
         // from here the kernel is ours to end: a start dropped part way (the caller gave up) takes it down
         let mut guard = Spawned(Some(pid));
@@ -346,7 +358,7 @@ impl Kernel {
                 Ok(Kernel {
                     name: spec.name.clone(),
                     session,
-                    _conn: conn,
+                    conn: Some(conn),
                     _block: block,
                     pid,
                     exit,
@@ -357,10 +369,12 @@ impl Kernel {
             }
             Ok(Err(e)) => {
                 kill_group_now(pid);
+                conn.end_async().await;
                 Err(e)
             }
             Err(_) => {
                 kill_group_now(pid);
+                conn.end_async().await;
                 Err(villa::Error::timeout(format!(
                     "the kernel {} was not ready within {} s",
                     spec.name,
@@ -445,7 +459,20 @@ impl Kernel {
     }
 
     /// End the kernel: ask it to shut down, give it the grace, then kill its group. The connection file goes with `self`.
-    pub async fn shutdown(self) -> Exit {
+    pub async fn shutdown(mut self) -> Exit {
+        let exit = self.shutdown_process().await;
+        self.end_connection().await;
+        exit
+    }
+
+    /// The connection file and the ipc socket files removed.
+    async fn end_connection(&mut self) {
+        if let Some(c) = self.conn.take() {
+            c.end_async().await;
+        }
+    }
+
+    async fn shutdown_process(&self) -> Exit {
         let mut exit = self.exit.clone();
         if let Some(e) = exit.borrow().clone() {
             return e;
@@ -481,11 +508,13 @@ impl Kernel {
     }
 
     /// Kill the group now and wait for the process.
-    pub async fn kill(self) -> Exit {
+    pub async fn kill(mut self) -> Exit {
         if self.exit.borrow().is_none() {
             kill_group_now(self.pid);
         }
-        self.bounded_exit().await
+        let exit = self.bounded_exit().await;
+        self.end_connection().await;
+        exit
     }
 }
 
@@ -563,9 +592,20 @@ async fn wait_endpoints(
     let mut lease = stund::Lease::new("the kernel's listeners", Duration::from_millis(25), within);
     loop {
         let all = match conn.ports {
-            None => ["shell", "iopub", "stdin", "control"]
-                .iter()
-                .all(|c| conn.socket(c).is_some_and(|p| is_our_socket(&p))),
+            None => {
+                let paths: Vec<Option<PathBuf>> = ["shell", "iopub", "stdin", "control"]
+                    .iter()
+                    .map(|c| conn.socket(c))
+                    .collect();
+                saman::blocking::FS
+                    .run("bok-endpoints", move |b| {
+                        paths
+                            .iter()
+                            .all(|p| p.as_deref().is_some_and(|p| is_our_socket(b, p)))
+                    })
+                    .await
+                    .map_err(Fail::from)?
+            }
             Some(ports) => tcp_listeners_are_the_kernels(ports, pid).await?,
         };
         if all {
