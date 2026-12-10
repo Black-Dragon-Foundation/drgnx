@@ -728,15 +728,20 @@ fn only_regular_notebook_files_ending_in_ipynb_are_opened() {
         // an open that waits or reads for ever would hang these: they are asked on a thread with a deadline
         let slot = Arc::new(Mutex::new(None));
         let s2 = slot.clone();
-        let (a, b) = (fifo.clone(), zero.clone());
+        let (fa, fz) = (fifo.clone(), zero.clone());
         saman::spawn_thread("ratatoskr:tests", move |b| {
-            *saman::lock(&s2) = Some((read_notebook(b, &a), read_notebook(b, &b)))
+            *saman::lock(&s2) = Some((read_notebook(b, &fa), read_notebook(b, &fz)))
         })
         .unwrap();
         let (f, z) = skuld::wait_until("the reads", 30, || saman::lock(&slot).take());
         assert!(f.unwrap_err().message().contains("not a regular file"));
         assert!(z.unwrap_err().message().contains("not a regular file"));
-        assert!(read_notebook(&w.path).is_ok());
+        let path = w.path.clone();
+        let read = saman::blocking::FS
+            .run("bok-test-read", move |b| read_notebook(b, &path).is_ok())
+            .await
+            .unwrap();
+        assert!(read);
         let e = w
             .hub
             .open(7, &w.d.path().join("notes.json"), Some("{}".into()))

@@ -245,8 +245,17 @@ impl Kernel {
         let folder = folder.as_path();
         let session_id = random_hex(8)?;
         let identity = format!("drgnx-{}", random_hex(8)?);
+        // the connection file is written on the FS class: this is async code
+        let at = (folder.to_path_buf(), id.to_string(), spec.name.clone());
         let (conn, block) = match wire {
-            Wire::Ipc => (Connection::create(folder, id, &spec.name)?, None),
+            Wire::Ipc => {
+                let conn = saman::blocking::FS
+                    .run("bok-connection", move |b| {
+                        Connection::create(b, &at.0, &at.1, &at.2)
+                    })
+                    .await??;
+                (conn, None)
+            }
             Wire::Tcp(claimed) => {
                 // ports nobody else on this machine holds (`debug::ports`' machine-wide locks); each is checked to be the
                 // kernel's own before the hub connects to it
@@ -260,10 +269,12 @@ impl Kernel {
                 };
                 let p = block.ports();
                 let ports = [p[0], p[1], p[2], p[3], p[4]];
-                (
-                    Connection::create_tcp(folder, id, &spec.name, ports)?,
-                    Some(block),
-                )
+                let conn = saman::blocking::FS
+                    .run("bok-connection", move |b| {
+                        Connection::create_tcp(b, &at.0, &at.1, &at.2, ports)
+                    })
+                    .await??;
+                (conn, Some(block))
             }
         };
         let argv = spec.argv_for(&conn.path);

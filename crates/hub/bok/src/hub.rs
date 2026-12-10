@@ -438,7 +438,15 @@ impl Notebooks {
         if let Some(c) = cells {
             book.sync(c);
         }
-        book.save()
+        // rendered under the lock, written on the FS class with the lock still held: two saves keep their order
+        let (path, text) = book.rendered();
+        saman::blocking::FS
+            .run("bok-save", move |b| {
+                crate::book::write_text(b, &path, &text)
+            })
+            .await??;
+        drop(book);
+        Ok(())
     }
 
     /// The tail of one cell, from what the hub holds.

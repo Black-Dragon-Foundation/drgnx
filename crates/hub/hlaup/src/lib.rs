@@ -105,8 +105,13 @@ impl Hlaup {
     /// F's result, F run with descriptors no other thread's fork can copy: in [`Mode::PrivateTable`] on a thread of
     /// its own with its own file table, which starts with only 0, 1 and 2: F opens what it uses; in [`Mode::Lock`]
     /// here with every [`Hlaup::spawn`] held off until F returns; in [`Mode::Direct`] here.  A descriptor F leaves open
-    /// is closed when the thread ends (private table); in lock mode it is no longer protected once F returns.
-    pub fn private_fds<T: Send>(&self, f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+    /// is closed when the thread ends (private table); in lock mode it is no longer protected once F returns.  It blocks
+    /// (a join, a lock wait), and F gets the token of the thread it runs on.
+    pub fn private_fds<T: Send>(
+        &self,
+        b: &saman::Blocking,
+        f: impl FnOnce(&saman::Blocking) -> T + Send,
+    ) -> std::io::Result<T> {
         match self.mode {
             #[cfg(target_os = "linux")]
             Mode::PrivateTable => std::thread::scope(|s| {
@@ -121,16 +126,17 @@ impl Hlaup {
                     if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } != 0 {
                         return Err(std::io::Error::last_os_error());
                     }
-                    Ok(f())
+                    // the thread of its own has no runtime: its own token
+                    saman::entry(f).map_err(|e| std::io::Error::other(e.to_string()))
                 })
                 .join()
                 .unwrap_or_else(|p| std::panic::resume_unwind(p))
             }),
             Mode::Lock => {
                 let _held = self.forks.read().unwrap_or_else(|e| e.into_inner());
-                Ok(f())
+                Ok(f(b))
             }
-            _ => Ok(f()),
+            _ => Ok(f(b)),
         }
     }
 
@@ -153,7 +159,7 @@ impl Hlaup {
         contents: impl AsRef<[u8]>,
     ) -> std::io::Result<()> {
         let contents = contents.as_ref();
-        let made = self.private_fds(|| {
+        let made = self.private_fds(b, |_b| {
             if let Err(e) = std::fs::remove_file(path)
                 && e.kind() != std::io::ErrorKind::NotFound
             {
@@ -176,7 +182,7 @@ impl Hlaup {
     /// FROM copied to TO as `std::fs::copy` does (mode included), TO's write descriptor never in a table another fork
     /// copies.
     pub fn copy(&self, b: &saman::Blocking, from: &Path, to: &Path) -> std::io::Result<u64> {
-        let made = self.private_fds(|| std::fs::copy(from, to))?;
+        let made = self.private_fds(b, |_b| std::fs::copy(from, to))?;
         let n = made?;
         if self.mode == Mode::Lock {
             wait_unshared(b, to)?;
@@ -186,8 +192,11 @@ impl Hlaup {
 }
 
 /// [`Hlaup::private_fds`] of this process's owner.
-pub fn private_fds<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
-    process().private_fds(f)
+pub fn private_fds<T: Send>(
+    b: &saman::Blocking,
+    f: impl FnOnce(&saman::Blocking) -> T + Send,
+) -> std::io::Result<T> {
+    process().private_fds(b, f)
 }
 
 /// [`Hlaup::spawn`] of this process's owner.
@@ -295,10 +304,13 @@ mod tests {
         let fd = file.as_raw_fd();
         // SAFETY: F_GETFD only reads the descriptor's flags
         let open = move || unsafe { libc::fcntl(fd, libc::F_GETFD) } != -1;
-        assert!(
-            !Hlaup::new(Mode::PrivateTable).private_fds(open).unwrap(),
-            "descriptor {fd} is open in the private table"
-        );
+        let in_private = saman::entry(|b| {
+            Hlaup::new(Mode::PrivateTable)
+                .private_fds(b, |_b| open())
+                .unwrap()
+        })
+        .unwrap();
+        assert!(!in_private, "descriptor {fd} is open in the private table");
         assert!(open(), "descriptor {fd} is still open here");
     }
 

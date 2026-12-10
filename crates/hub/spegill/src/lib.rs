@@ -157,7 +157,10 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
         }
         (None, Some(dir)) => {
             let dir = PathBuf::from(dir);
-            rec::read_manifest(&dir)?;
+            let d = dir.clone();
+            crate::clock::blocking(move |b| rec::read_manifest(b, &d))
+                .await
+                .map_err(|e| villa::Error::invalid(format!("the manifest was not read: {e}")))??;
             let (d, e) = (dir.clone(), env.clone());
             let (port, mock, scratch, child) = crate::clock::blocking(move |_b| replayer(&d, &e))
                 .await

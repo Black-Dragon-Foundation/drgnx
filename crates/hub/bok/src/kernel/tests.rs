@@ -741,7 +741,11 @@ fn a_listener_that_is_not_the_kernels_is_an_error_naming_the_port_and_is_never_c
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tmp();
         let folder = private_folder(&d.path().join("s")).unwrap();
-        let block = stofn::ports::machine().claim().unwrap();
+        let block = saman::blocking::FS
+            .run("bok-test-claim", |b| stofn::ports::machine().claim(b))
+            .await
+            .unwrap()
+            .unwrap();
         let port = block.ports()[0];
         // a stranger (this process, not the kernel's group) listens on the shell port before the kernel does
         let stranger = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();

@@ -218,7 +218,7 @@ pub(crate) async fn install_with(
     let (partial2, dir2, rel2) = (partial.clone(), dir.clone(), binary_rel.clone());
     on_pool(move |b| {
         // the browser is run from these files: their write descriptors kept out of the hub's other forks (hlaup)
-        hlaup::private_fds(|| unpack(&zip_path, &partial2, limits))
+        hlaup::private_fds(b, |b| unpack(b, &zip_path, &partial2, limits))
             .map_err(|e| io_err(&partial2, e))??;
         fs::remove_file(&zip_path).map_err(|e| io_err(&zip_path, e))?;
         finish(b, &partial2, &dir2, &rel2, &file)

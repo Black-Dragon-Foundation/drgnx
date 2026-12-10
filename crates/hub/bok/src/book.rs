@@ -345,29 +345,36 @@ impl Book {
     /// Write the notebook to its file by a temporary file and a rename.
     pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         let text = self.render();
-        let dir = self
-            .path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let name = self
-            .path
-            .file_name()
-            .ok_or_else(|| villa::Error::invalid("the notebook has no file name"))?;
-        let d = rustix::fs::open(
-            dir,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::DIRECTORY
-                | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-        let mode = std::fs::metadata(&self.path)
-            .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
-            .unwrap_or(0o644);
-        eitri::write_regular(b, d.as_fd(), Path::new(name), text.as_bytes(), mode)
-            .map_err(|e| villa::Error::io(format!("{}: {e}", self.path.display())))
+        write_text(b, &self.path, &text)
     }
+
+    /// What [`Book::save`] writes, and where: the rendered text and the file.  An async caller renders under its lock
+    /// and writes with [`write_text`] on the FS class.
+    pub fn rendered(&mut self) -> (PathBuf, String) {
+        (self.path.clone(), self.render())
+    }
+}
+
+/// TEXT written to the notebook file PATH by a temporary file and a rename, its mode kept.
+pub fn write_text(b: &saman::Blocking, path: &Path, text: &str) -> villa::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| villa::Error::invalid("the notebook has no file name"))?;
+    let d = rustix::fs::open(
+        dir,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+    let mode = std::fs::metadata(path)
+        .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777)
+        .unwrap_or(0o644);
+    eitri::write_regular(b, d.as_fd(), Path::new(name), text.as_bytes(), mode)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
 }
 
 #[cfg(test)]
