@@ -68,7 +68,7 @@ impl Pty {
             stderr: draugr::Redirect::To(slave),
             ..draugr::Opts::default()
         };
-        let child = draugr::spawn_std(&spec, &opts)?;
+        let child = draugr::spawn_std(b, &spec, &opts)?;
         set_nonblocking(b, &master)?;
         Ok(Pty { master, child })
     }

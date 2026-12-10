@@ -56,7 +56,7 @@ pub fn launch(
         pass_listeners: true,
         ..draugr::Opts::default()
     };
-    let mut child = draugr::spawn_std(&spec, &opts)?;
+    let mut child = draugr::spawn_std(b2, &spec, &opts)?;
     let pid = child.id();
     // read before the reaper runs: an exited child stays a zombie (and readable) until it is waited for
     let start = reserve::start_time(b2, pid).unwrap_or(0);

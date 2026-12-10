@@ -572,55 +572,67 @@ mod tests {
 
     #[test]
     fn a_root_derives_every_hub_directory() {
-        let root = tempfile::tempdir().unwrap();
-        let base = Env::new(&[(HOME, "/hm/u"), ("PATH", "/bin"), ("LANG", "C")], 4242);
-        let env = rooted(root.path(), &base).unwrap();
-        assert_eq!(env.home(), Some("/hm/u"));
-        assert_eq!(env.get("PATH"), Some("/bin"));
-        assert_eq!(env.get("RATATOSKR_SUPERVISOR"), Some("none"));
-        for (what, dir) in [
-            ("data", data_dir(&env)),
-            ("config", config_dir(&env)),
-            ("state", state_dir(&env)),
-            ("cache", cache_dir(&env)),
-            ("socket", socket_path(&env)),
-        ] {
-            assert!(dir.starts_with(root.path()), "{what}: {}", dir.display());
-        }
-        let run = root.path().join("run");
-        assert_eq!(env.get(Xdg::Runtime.var()), run.to_str());
-        assert_eq!(
-            std::fs::metadata(&run).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        assert!(
-            Path::new(env.get("TMPDIR").unwrap()).starts_with(root.path()),
-            "the temp dir is the root's"
-        );
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let base = Env::new(&[(HOME, "/hm/u"), ("PATH", "/bin"), ("LANG", "C")], 4242);
+            let env = rooted(b, root.path(), &base).unwrap();
+            assert_eq!(env.home(), Some("/hm/u"));
+            assert_eq!(env.get("PATH"), Some("/bin"));
+            assert_eq!(env.get("RATATOSKR_SUPERVISOR"), Some("none"));
+            for (what, dir) in [
+                ("data", data_dir(&env)),
+                ("config", config_dir(&env)),
+                ("state", state_dir(&env)),
+                ("cache", cache_dir(&env)),
+                ("socket", socket_path(&env)),
+            ] {
+                assert!(dir.starts_with(root.path()), "{what}: {}", dir.display());
+            }
+            let run = root.path().join("run");
+            assert_eq!(env.get(Xdg::Runtime.var()), run.to_str());
+            assert_eq!(
+                std::fs::metadata(&run).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert!(
+                Path::new(env.get("TMPDIR").unwrap()).starts_with(root.path()),
+                "the temp dir is the root's"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_root_keeps_the_callers_mise_folder() {
-        let root = tempfile::tempdir().unwrap();
-        let moved = Env::new(&[(HOME, "/hm/u"), (Xdg::Data.var(), "/d")], 1);
-        let env = rooted(root.path(), &moved).unwrap();
-        assert_eq!(env.get("MISE_DATA_DIR"), Some("/d/mise"));
-        let set = Env::new(&[(HOME, "/hm/u"), ("MISE_DATA_DIR", "/m")], 1);
-        let root2 = tempfile::tempdir().unwrap();
-        let env = rooted(root2.path(), &set).unwrap();
-        assert_eq!(env.get("MISE_DATA_DIR"), Some("/m"));
-        let plain = Env::new(&[(HOME, "/hm/u")], 1);
-        let root3 = tempfile::tempdir().unwrap();
-        let env = rooted(root3.path(), &plain).unwrap();
-        assert_eq!(env.get("MISE_DATA_DIR"), Some("/hm/u/.local/share/mise"));
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let moved = Env::new(&[(HOME, "/hm/u"), (Xdg::Data.var(), "/d")], 1);
+            let env = rooted(b, root.path(), &moved).unwrap();
+            assert_eq!(env.get("MISE_DATA_DIR"), Some("/d/mise"));
+            let set = Env::new(&[(HOME, "/hm/u"), ("MISE_DATA_DIR", "/m")], 1);
+            let root2 = tempfile::tempdir().unwrap();
+            let env = rooted(b, root2.path(), &set).unwrap();
+            assert_eq!(env.get("MISE_DATA_DIR"), Some("/m"));
+            let plain = Env::new(&[(HOME, "/hm/u")], 1);
+            let root3 = tempfile::tempdir().unwrap();
+            let env = rooted(b, root3.path(), &plain).unwrap();
+            assert_eq!(env.get("MISE_DATA_DIR"), Some("/hm/u/.local/share/mise"));
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_root_too_deep_for_a_socket_is_refused() {
-        let deep = PathBuf::from(format!("/{}", "r".repeat(119)));
-        let base = Env::new(&[(HOME, "/hm/u")], 1);
-        assert!(matches!(rooted(&deep, &base), Err(PathError::TooLong(_))));
-        assert!(!deep.exists(), "nothing was made for a refused root");
+        saman::entry(|b| {
+            let deep = PathBuf::from(format!("/{}", "r".repeat(119)));
+            let base = Env::new(&[(HOME, "/hm/u")], 1);
+            assert!(matches!(
+                rooted(b, &deep, &base),
+                Err(PathError::TooLong(_))
+            ));
+            assert!(!deep.exists(), "nothing was made for a refused root");
+        })
+        .unwrap();
     }
 
     /// An agent session's sockets are in `s/SID/`, within 103 bytes.
@@ -701,39 +713,43 @@ mod tests {
 
     #[test]
     fn make_session_dir_makes_each_level_private_and_refuses_a_link() {
-        let root = tempfile::tempdir().unwrap();
-        let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777;
-        let run = root.path().join("run");
-        let env = Env::new(
-            &[
-                (HOME, "/hm/u"),
-                (Xdg::Runtime.var(), run.to_str().unwrap()),
-                ("DRGNX_DATA_DIR", "/srv/a"),
-            ],
-            4242,
-        );
-        std::fs::create_dir(&run).unwrap();
-        let socket = socket_path(&env);
-        let made = make_session_dir(&env, &socket, "s1").unwrap();
-        assert_eq!(made, run.join("drgnx/s/s1"));
-        for d in [run.join("drgnx"), run.join("drgnx/s"), made.clone()] {
-            assert_eq!(mode(&d), 0o700, "{d:?}");
-        }
-        // again: the same, fine
-        assert_eq!(make_session_dir(&env, &socket, "s1").unwrap(), made);
-        // a session dir that is a link (to the backend's dir, say) is refused and not followed
-        let backend = run.join("drgnx/hub-x.d");
-        std::fs::create_dir(&backend).unwrap();
-        std::os::unix::fs::symlink(&backend, run.join("drgnx/s/s2")).unwrap();
-        assert!(make_session_dir(&env, &socket, "s2").is_err());
-        // and so is s/ itself as a link
-        std::fs::remove_dir_all(run.join("drgnx/s")).unwrap();
-        std::os::unix::fs::symlink(&backend, run.join("drgnx/s")).unwrap();
-        assert!(make_session_dir(&env, &socket, "s3").is_err());
-        assert!(!backend.join("s3").exists());
-        // a bad name is refused before anything is made
-        let e = make_session_dir(&env, &socket, "../x").unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mode =
+                |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777;
+            let run = root.path().join("run");
+            let env = Env::new(
+                &[
+                    (HOME, "/hm/u"),
+                    (Xdg::Runtime.var(), run.to_str().unwrap()),
+                    ("DRGNX_DATA_DIR", "/srv/a"),
+                ],
+                4242,
+            );
+            std::fs::create_dir(&run).unwrap();
+            let socket = socket_path(&env);
+            let made = make_session_dir(b, &env, &socket, "s1").unwrap();
+            assert_eq!(made, run.join("drgnx/s/s1"));
+            for d in [run.join("drgnx"), run.join("drgnx/s"), made.clone()] {
+                assert_eq!(mode(&d), 0o700, "{d:?}");
+            }
+            // again: the same, fine
+            assert_eq!(make_session_dir(b, &env, &socket, "s1").unwrap(), made);
+            // a session dir that is a link (to the backend's dir, say) is refused and not followed
+            let backend = run.join("drgnx/hub-x.d");
+            std::fs::create_dir(&backend).unwrap();
+            std::os::unix::fs::symlink(&backend, run.join("drgnx/s/s2")).unwrap();
+            assert!(make_session_dir(b, &env, &socket, "s2").is_err());
+            // and so is s/ itself as a link
+            std::fs::remove_dir_all(run.join("drgnx/s")).unwrap();
+            std::os::unix::fs::symlink(&backend, run.join("drgnx/s")).unwrap();
+            assert!(make_session_dir(b, &env, &socket, "s3").is_err());
+            assert!(!backend.join("s3").exists());
+            // a bad name is refused before anything is made
+            let e = make_session_dir(b, &env, &socket, "../x").unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -744,14 +760,14 @@ mod tests {
                 |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777;
             // made 0700, parents too
             let d = root.path().join("a/b");
-            private_dir(&d).unwrap();
+            private_dir(b, &d).unwrap();
             assert!(d.is_dir());
             assert_eq!(mode(&d), 0o700);
             // a directory of another mode is made 0700
             let open = root.path().join("open");
             std::fs::create_dir(&open).unwrap();
             std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
-            private_dir(&open).unwrap();
+            private_dir(b, &open).unwrap();
             assert_eq!(mode(&open), 0o700);
             // a link to a directory is refused, and what it points at is not chmodded
             let target = root.path().join("target");
@@ -759,44 +775,47 @@ mod tests {
             std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
             let link = root.path().join("link");
             std::os::unix::fs::symlink(&target, &link).unwrap();
-            assert!(private_dir(&link).is_err());
+            assert!(private_dir(b, &link).is_err());
             assert_eq!(mode(&target), 0o755);
             // a dangling link is refused and not followed
             let dangling = root.path().join("dangling");
             std::os::unix::fs::symlink(root.path().join("nowhere"), &dangling).unwrap();
-            assert!(private_dir(&dangling).is_err());
+            assert!(private_dir(b, &dangling).is_err());
             assert!(!root.path().join("nowhere").exists());
             // a file is refused
             let file = root.path().join("file");
             crate::testfs::write(b, &file, "").unwrap();
-            assert!(private_dir(&file).is_err());
+            assert!(private_dir(b, &file).is_err());
         })
         .unwrap();
     }
 
     #[test]
     fn private_dir_refuses_another_users_directory() {
-        // review M14: only root can make one here (the container's root job)
-        if !rustix::process::geteuid().is_root() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let theirs = root.path().join("theirs");
-        std::fs::create_dir(&theirs).unwrap();
-        std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::os::unix::fs::chown(&theirs, Some(65534), Some(65534)).unwrap();
-        let e = private_dir(&theirs).unwrap_err();
-        assert!(e.to_string().ends_with("belongs to another user"), "{e}");
-        // and it is not chmodded
-        assert_eq!(
-            std::fs::metadata(&theirs).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
+        saman::entry(|b| {
+            // review M14: only root can make one here (the container's root job)
+            if !rustix::process::geteuid().is_root() {
+                return;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let theirs = root.path().join("theirs");
+            std::fs::create_dir(&theirs).unwrap();
+            std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::chown(&theirs, Some(65534), Some(65534)).unwrap();
+            let e = private_dir(b, &theirs).unwrap_err();
+            assert!(e.to_string().ends_with("belongs to another user"), "{e}");
+            // and it is not chmodded
+            assert_eq!(
+                std::fs::metadata(&theirs).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+        })
+        .unwrap();
     }
 
     /// The refusal's text, or "ok".
-    fn judged(dir: &Path) -> String {
-        match trusted_dir(dir) {
+    fn judged(b: &saman::Blocking, dir: &Path) -> String {
+        match trusted_dir(b, dir) {
             Ok(_) => "ok".into(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => format!("missing: {e}"),
             Err(e) => {
@@ -811,7 +830,7 @@ mod tests {
         saman::entry(|b| {
             let root = tempfile::tempdir().unwrap();
             let d = root.path().join("drgnx");
-            assert!(judged(&d).starts_with("missing: "), "{}", judged(&d));
+            assert!(judged(b, &d).starts_with("missing: "), "{}", judged(b, &d));
             std::fs::create_dir(&d).unwrap();
             for (mode, ok) in [
                 (0o700, true),
@@ -822,7 +841,7 @@ mod tests {
                 (0o701, false),
             ] {
                 std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
-                let got = judged(&d);
+                let got = judged(b, &d);
                 if ok {
                     assert_eq!(got, "ok", "mode {mode:o}");
                 } else {
@@ -839,16 +858,16 @@ mod tests {
             let link = root.path().join("link");
             std::os::unix::fs::symlink(&d, &link).unwrap();
             assert!(
-                judged(&link).ends_with("is not a directory"),
+                judged(b, &link).ends_with("is not a directory"),
                 "{}",
-                judged(&link)
+                judged(b, &link)
             );
             let file = root.path().join("file");
             crate::testfs::write(b, &file, "").unwrap();
             assert!(
-                judged(&file).ends_with("is not a directory"),
+                judged(b, &file).ends_with("is not a directory"),
                 "{}",
-                judged(&file)
+                judged(b, &file)
             );
             // another user's (only root can make one here)
             if rustix::process::geteuid().is_root() {
@@ -857,9 +876,9 @@ mod tests {
                 std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o700)).unwrap();
                 std::os::unix::fs::chown(&theirs, Some(65534), Some(65534)).unwrap();
                 assert!(
-                    judged(&theirs).ends_with("belongs to another user"),
+                    judged(b, &theirs).ends_with("belongs to another user"),
                     "{}",
-                    judged(&theirs)
+                    judged(b, &theirs)
                 );
             }
         })
@@ -873,32 +892,34 @@ mod tests {
             let d = root.path().join("drgnx");
             std::fs::create_dir(&d).unwrap();
             std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let fd = trusted_dir(&d).unwrap();
+            let fd = trusted_dir(b, &d).unwrap();
             crate::testfs::write(b, d.join("hub-x.cap"), "c").unwrap();
             let mut text = String::new();
             std::io::Read::read_to_string(
-                &mut open_in_trusted(&fd, Path::new("hub-x.cap")).unwrap(),
+                &mut open_in_trusted(b, &fd, Path::new("hub-x.cap")).unwrap(),
                 &mut text,
             )
             .unwrap();
             assert_eq!(text, "c");
-            assert!(owned_in_trusted(&fd, Path::new("hub-x.cap")).is_ok());
+            assert!(owned_in_trusted(b, &fd, Path::new("hub-x.cap")).is_ok());
             // not there
-            let missing = open_in_trusted(&fd, Path::new("nope")).unwrap_err();
+            let missing = open_in_trusted(b, &fd, Path::new("nope")).unwrap_err();
             assert_eq!(missing.kind(), io::ErrorKind::NotFound);
             assert_eq!(
-                owned_in_trusted(&fd, Path::new("nope")).unwrap_err().kind(),
+                owned_in_trusted(b, &fd, Path::new("nope"))
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::NotFound
             );
             // a link to a file elsewhere is not followed
             let outside = root.path().join("outside");
             crate::testfs::write(b, &outside, "secret").unwrap();
             std::os::unix::fs::symlink(&outside, d.join("hub-y.cap")).unwrap();
-            assert!(open_in_trusted(&fd, Path::new("hub-y.cap")).is_err());
+            assert!(open_in_trusted(b, &fd, Path::new("hub-y.cap")).is_err());
             // a directory is no file
             std::fs::create_dir(d.join("sub")).unwrap();
             assert!(
-                open_in_trusted(&fd, Path::new("sub"))
+                open_in_trusted(b, &fd, Path::new("sub"))
                     .unwrap_err()
                     .to_string()
                     .ends_with("is not a file")
@@ -906,8 +927,8 @@ mod tests {
             if rustix::process::geteuid().is_root() {
                 std::os::unix::fs::chown(d.join("hub-x.cap"), Some(65534), Some(65534)).unwrap();
                 for e in [
-                    open_in_trusted(&fd, Path::new("hub-x.cap")).unwrap_err(),
-                    owned_in_trusted(&fd, Path::new("hub-x.cap")).unwrap_err(),
+                    open_in_trusted(b, &fd, Path::new("hub-x.cap")).unwrap_err(),
+                    owned_in_trusted(b, &fd, Path::new("hub-x.cap")).unwrap_err(),
                 ] {
                     assert!(e.to_string().ends_with("belongs to another user"), "{e}");
                 }

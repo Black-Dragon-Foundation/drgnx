@@ -103,7 +103,7 @@ fn main() {
         Some("hf") => hf(b, &args[1..]),
         Some("embed") => embed(b, &args[1..]),
         Some("http-serve") => http_serve(&args[1..]),
-        Some("cdp-drive") => cdp_drive(&args[1..]),
+        Some("cdp-drive") => cdp_drive(b, &args[1..]),
         Some("dbus-proxy") => dbus_proxy(b, &args[1..]),
         _ => die(
             "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|gemini [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",
@@ -1595,7 +1595,7 @@ fn page_title(text: &str) -> Option<&str> {
         .map(str::trim)
 }
 
-fn cdp_drive(urls: &[String]) {
+fn cdp_drive(b: &saman::Blocking, urls: &[String]) {
     if urls.is_empty() {
         die("usage: cdp-drive URL...");
     }
@@ -1606,6 +1606,7 @@ fn cdp_drive(urls: &[String]) {
         .arg("--output-dir")
         .arg(&snaps)
         .spawn(
+            b,
             stofn::proc::Io::Pipe,
             stofn::proc::Io::Pipe,
             stofn::proc::Io::Inherit,

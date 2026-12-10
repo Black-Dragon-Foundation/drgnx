@@ -54,7 +54,7 @@ fn replay_ended(b: &saman::Blocking, strict: bool, term: bool) -> (Option<i32>, 
     if strict {
         cmd.arg("--strict");
     }
-    let mut child = cmd.spawn(Io::Pipe, Io::Pipe, Io::Null).unwrap();
+    let mut child = cmd.spawn(b, Io::Pipe, Io::Pipe, Io::Null).unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let sends = [
@@ -115,7 +115,7 @@ fn a_replay_under_another_root_sends_its_own_paths() {
         ])
         .arg("--misses")
         .arg(root.path().join("scratch/misses.jsonl"))
-        .spawn(Io::Pipe, Io::Pipe, Io::Null)
+        .spawn(b, Io::Pipe, Io::Pipe, Io::Null)
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());

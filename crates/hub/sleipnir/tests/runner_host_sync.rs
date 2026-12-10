@@ -498,6 +498,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
                 url.as_ref(),
             ];
             let mut child = support::start(
+                b,
                 &support::spec(sleipnir_bin(), &args, &extra),
                 true,
                 draugr::Redirect::Null,

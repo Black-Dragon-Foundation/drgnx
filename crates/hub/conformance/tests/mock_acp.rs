@@ -21,12 +21,12 @@ struct Acp {
 }
 
 impl Acp {
-    fn start(extra: &[&str]) -> Acp {
-        Acp::start_env(extra, &[])
+    fn start(b: &saman::Blocking, extra: &[&str]) -> Acp {
+        Acp::start_env(b, extra, &[])
     }
 
     /// As `start`, with ENV set and the lock variables it does not set unset.
-    fn start_env(extra: &[&str], env: &[(&str, &str)]) -> Acp {
+    fn start_env(b2: &saman::Blocking, extra: &[&str], env: &[(&str, &str)]) -> Acp {
         let mut cmd = Command::new(MOCK);
         for v in ["CODEX_CONFIG", "INITIAL_AGENT_MODE"] {
             cmd.env_remove(v);
@@ -35,7 +35,7 @@ impl Acp {
             .envs(env.iter().copied())
             .arg("acp")
             .args(extra)
-            .spawn(Io::Pipe, Io::Pipe, Io::Pipe)
+            .spawn(b2, Io::Pipe, Io::Pipe, Io::Pipe)
             .unwrap();
         let out = child.stdout.take().unwrap();
         let (tx, rx) = channel();
@@ -181,7 +181,7 @@ fn capabilities_differ_by_personality() {
             ("codex", false, vec!["close", "fork", "list", "resume"]),
             ("gemini", true, vec![]),
         ] {
-            let mut a = Acp::start(&["--as", who]);
+            let mut a = Acp::start(b, &["--as", who]);
             let r = a.init(b);
             let caps = &r["result"]["agentCapabilities"];
             assert_eq!(caps["loadSession"], load, "{who}");
@@ -203,7 +203,7 @@ fn capabilities_differ_by_personality() {
 fn gemini_has_no_fork_list_resume_or_close() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(&["--as", "gemini"]);
+        let mut a = Acp::start(b, &["--as", "gemini"]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         for m in [
@@ -254,7 +254,7 @@ fn dsh_boots_only_on_a_patch_list() {
     )
     .unwrap();
     let log = d.path().join("log");
-    let mut a = Acp::start(&[
+    let mut a = Acp::start(b, &[
         "--as",
         "dsh",
         "--log",
@@ -288,7 +288,7 @@ fn gemini_loads_or_drops_its_admin_policy() {
         let file = d.path().join(format!("{name}.toml"));
         let log = d.path().join(format!("{name}.log"));
         eitri::fs::write(b, &file, text).unwrap();
-        let mut a = Acp::start(&[
+        let mut a = Acp::start(b, &[
             "--as",
             "gemini",
             "--log",
@@ -337,7 +337,7 @@ fn gemini_fork_reports_its_admin_policy() {
     let report = |extra: &[&str], file: &std::path::Path, offered: bool| {
         let mut args = vec!["--as", "gemini", "--admin-policy", file.to_str().unwrap()];
         args.extend_from_slice(extra);
-        let mut a = Acp::start(&args);
+        let mut a = Acp::start(b, &args);
         let r = if offered {
             a.call(b, "initialize", offer.clone())
         } else {
@@ -375,7 +375,7 @@ fn a_fork_with_before_tool_asks_the_adapter_site_first() {
     let order = |extra: &[&str]| {
         let mut args = vec!["--as", "claude"];
         args.extend_from_slice(extra);
-        let mut a = Acp::start(&args);
+        let mut a = Acp::start(b, &args);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.prompt(b,
@@ -421,7 +421,7 @@ fn kimi_reports_its_modes_and_switches() {
         let opened = |extra: &[&str]| {
             let mut args = vec!["--as", "kimi"];
             args.extend_from_slice(extra);
-            let mut a = Acp::start(&args);
+            let mut a = Acp::start(b, &args);
             a.init(b);
             let r = a.call(b, "session/new", json!({"cwd": d.path(), "mcpServers": []}));
             (a, r)
@@ -461,7 +461,7 @@ fn claude_logs_its_options_and_sends_usage_and_a_rate_limit() {
     saman::entry(|b| {
     let d = dir();
     let log = d.path().join("log");
-    let mut a = Acp::start(&["--as", "claude", "--log", log.to_str().unwrap()]);
+    let mut a = Acp::start(b, &["--as", "claude", "--log", log.to_str().unwrap()]);
     a.init(b);
     let sid = a.new_session(b,
         d.path().to_str().unwrap(),
@@ -488,16 +488,19 @@ fn codex_logs_its_lock_and_sends_usage_and_a_window() {
     saman::entry(|b| {
         let d = dir();
         let log = d.path().join("log");
-        let mut a = Acp::start(&[
-            "--as",
-            "codex",
-            "--log",
-            log.to_str().unwrap(),
-            "-c",
-            "approval_policy=never",
-            "-c",
-            "model=x",
-        ]);
+        let mut a = Acp::start(
+            b,
+            &[
+                "--as",
+                "codex",
+                "--log",
+                log.to_str().unwrap(),
+                "-c",
+                "approval_policy=never",
+                "-c",
+                "model=x",
+            ],
+        );
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.prompt(b, &sid, "hi");
@@ -535,7 +538,7 @@ fn codex_reports_its_mode_as_codex_acp_picks_it() {
                 .map(|m| ("INITIAL_AGENT_MODE", m))
                 .into_iter()
                 .collect();
-            let mut a = Acp::start_env(&["--as", "codex"], &env);
+            let mut a = Acp::start_env(b, &["--as", "codex"], &env);
             a.init(b);
             let r = a.call(b, "session/new", json!({"cwd": d.path(), "mcpServers": []}));
             let modes = &r["result"]["modes"];
@@ -575,6 +578,7 @@ fn codex_refuses_the_retired_untrusted_policy() {
     saman::entry(|b| {
         let d = dir();
         let mut a = Acp::start_env(
+            b,
             &["--as", "codex"],
             &[("CODEX_CONFIG", r#"{"approval_policy":"untrusted"}"#)],
         );
@@ -592,7 +596,7 @@ fn codex_refuses_the_retired_untrusted_policy() {
 
 fn fork_at(b: &saman::Blocking, who: &str, msg: &str) -> Value {
     let d = dir();
-    let mut a = Acp::start(&["--as", who]);
+    let mut a = Acp::start(b, &["--as", who]);
     a.init(b);
     let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
     a.prompt(b, &sid, "one");
@@ -627,7 +631,7 @@ fn tool_words_read_edit_exec() {
     saman::entry(|b| {
         let d = dir();
         eitri::fs::write(b, d.path().join("f.txt"), "content here\n").unwrap();
-        let mut a = Acp::start(&["--as", "claude"]);
+        let mut a = Acp::start(b, &["--as", "claude"]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.prompt(
@@ -665,7 +669,7 @@ fn tool_words_read_edit_exec() {
 fn ask_permission_says_the_option_it_got() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(&["--as", "codex"]);
+        let mut a = Acp::start(b, &["--as", "codex"]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.allow = "reject_once";
@@ -692,7 +696,7 @@ const MCP: &str = r#"while read l; do case "$l" in *tools/call*) echo '{"jsonrpc
 fn call_and_decide_go_through_the_mcp_bridge() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(&["--as", "gemini"]);
+        let mut a = Acp::start(b, &["--as", "gemini"]);
         a.init(b);
         let sid = a.new_session(b,
         d.path().to_str().unwrap(),
@@ -731,7 +735,7 @@ fn commit_commits_in_the_cwd() {
         };
         git(&["init", "-q"]);
         eitri::fs::write(b, p.join("a.txt"), "x").unwrap();
-        let mut a = Acp::start(&["--as", "claude"]);
+        let mut a = Acp::start(b, &["--as", "claude"]);
         a.init(b);
         let sid = a.new_session(b, p.to_str().unwrap(), json!({}));
         a.prompt(b, &sid, "commit agent work");
@@ -749,7 +753,7 @@ fn commit_commits_in_the_cwd() {
 fn sleep_loop_asks_for_the_sleep_and_a_refusal_ends_it() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(&["--as", "codex"]);
+        let mut a = Acp::start(b, &["--as", "codex"]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.allow = "reject_once";
@@ -775,7 +779,7 @@ fn sleep_loop_asks_for_the_sleep_and_a_refusal_ends_it() {
 fn silent_runs_until_cancelled() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(&["--as", "claude"]);
+        let mut a = Acp::start(b, &["--as", "claude"]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.next += 1;
@@ -806,7 +810,7 @@ fn silent_runs_until_cancelled() {
 fn crash_exits_three() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(&["--as", "claude"]);
+        let mut a = Acp::start(b, &["--as", "claude"]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.next += 1;
@@ -832,7 +836,7 @@ fn a_script_gives_each_turn_its_line() {
             "tool:exec echo first\n\ntool:exec echo second\n",
         )
         .unwrap();
-        let mut a = Acp::start(&["--as", "gemini", "--script", script.to_str().unwrap()]);
+        let mut a = Acp::start(b, &["--as", "gemini", "--script", script.to_str().unwrap()]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.prompt(b, &sid, "ignored");
@@ -874,7 +878,7 @@ fn llm_gets_one_request_per_turn() {
                 "--log",
                 llm_log.to_str().unwrap(),
             ])
-            .spawn(Io::Null, Io::Pipe, Io::Inherit)
+            .spawn(b, Io::Null, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut line = String::new();
         BufReader::new(llm.stdout.as_mut().unwrap())
@@ -886,7 +890,7 @@ fn llm_gets_one_request_per_turn() {
             .unwrap()
             .to_string();
         let url = format!("http://127.0.0.1:{port}/v1/messages");
-        let mut a = Acp::start(&["--as", "claude", "--llm", &url]);
+        let mut a = Acp::start(b, &["--as", "claude", "--llm", &url]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         a.prompt(b, &sid, "one");
@@ -906,7 +910,7 @@ fn llm_gets_one_request_per_turn() {
 fn editing(b: &saman::Blocking, who: &str, text: &str) -> (tempfile::TempDir, Acp, String) {
     let d = dir();
     eitri::fs::write(b, d.path().join("a.txt"), text).unwrap();
-    let mut a = Acp::start(&["--as", who]);
+    let mut a = Acp::start(b, &["--as", who]);
     a.init(b);
     let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
     (d, a, sid)
@@ -1114,7 +1118,7 @@ fn claude_resume_needs_the_conversation_where_claude_code_reads_it() {
         let env = [("CLAUDE_CONFIG_DIR", config.to_str().unwrap())];
         let params = |cwd: &str, sid: &str| json!({"sessionId": sid, "cwd": cwd, "mcpServers": []});
 
-        let mut a = Acp::start_env(&["--as", "claude"], &env);
+        let mut a = Acp::start_env(b, &["--as", "claude"], &env);
         a.init(b);
         // no file: not found (-32002), not a fresh session
         let r = a.call(b, "session/resume", params(cwd, id));
@@ -1148,6 +1152,7 @@ fn claude_resume_is_logged_with_its_cwd() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         eitri::fs::write(b, &file, "{}\n").unwrap();
         let mut a = Acp::start_env(
+            b,
             &["--as", "claude", "--log", log.to_str().unwrap()],
             &[("CLAUDE_CONFIG_DIR", config.to_str().unwrap())],
         );
@@ -1215,7 +1220,7 @@ impl Acp {
 
 fn v2_session(b: &saman::Blocking, extra: &[&str]) -> (Acp, String, tempfile::TempDir) {
     let d = dir();
-    let mut a = Acp::start(&[&["--as", "claude"][..], extra].concat());
+    let mut a = Acp::start(b, &[&["--as", "claude"][..], extra].concat());
     let r = a.init_v2(b);
     assert_eq!(r["result"]["protocolVersion"], 2, "{r}");
     let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
@@ -1226,14 +1231,14 @@ fn v2_session(b: &saman::Blocking, extra: &[&str]) -> (Acp, String, tempfile::Te
 fn v2_is_answered_to_claude_and_codex_only() {
     saman::entry(|b| {
         for who in ["claude", "codex"] {
-            let mut a = Acp::start(&["--as", who]);
+            let mut a = Acp::start(b, &["--as", who]);
             let r = a.init_v2(b);
             assert_eq!(r["result"]["protocolVersion"], 2, "{who}");
             assert!(r["result"]["capabilities"]["session"].is_object(), "{who}");
             assert!(r["result"].get("agentCapabilities").is_none(), "{who}");
         }
         for who in ["gemini", "kimi", "dsh"] {
-            let mut a = Acp::start(&["--as", who]);
+            let mut a = Acp::start(b, &["--as", who]);
             let r = a.init_v2(b);
             assert_eq!(
                 r["result"]["protocolVersion"], 1,
@@ -1242,7 +1247,7 @@ fn v2_is_answered_to_claude_and_codex_only() {
             assert!(r["result"]["agentCapabilities"].is_object(), "{who}");
         }
         // a v1 client of the same mock gets v1
-        let mut a = Acp::start(&["--as", "claude"]);
+        let mut a = Acp::start(b, &["--as", "claude"]);
         assert_eq!(a.init(b)["result"]["protocolVersion"], 1);
     })
     .unwrap();
@@ -1379,13 +1384,13 @@ fn v2_resume_sends_the_snapshot_first() {
         let state = dir();
         let work = dir();
         let args = ["--state", state.path().to_str().unwrap()];
-        let mut a = Acp::start(&[&["--as", "claude"][..], &args[..]].concat());
+        let mut a = Acp::start(b2, &[&["--as", "claude"][..], &args[..]].concat());
         a.init_v2(b2);
         let sid = a.new_session(b2, work.path().to_str().unwrap(), json!({}));
         a.turn(b2, &sid, "bg:shell t1 sleep 5");
         drop(a);
         // a second process: the session is read from the state folder, and what it ran is told again before the answer
-        let mut b = Acp::start(&[&["--as", "claude"][..], &args[..]].concat());
+        let mut b = Acp::start(b2, &[&["--as", "claude"][..], &args[..]].concat());
         b.init_v2(b2);
         b.seen.clear();
         let r = b.call(
@@ -1416,7 +1421,7 @@ fn exits_silently(a: &mut Acp) -> bool {
 #[test]
 fn v2_init_error_refuses_only_the_v2_ask() {
     saman::entry(|b| {
-        let mut a = Acp::start(&["--as", "claude", "--v2-init-error"]);
+        let mut a = Acp::start(b, &["--as", "claude", "--v2-init-error"]);
         let r = a.init_v2(b);
         assert_eq!(r["error"]["code"], -32602, "{r}");
         // the same connection is then asked as v1, and answers
@@ -1428,11 +1433,11 @@ fn v2_init_error_refuses_only_the_v2_ask() {
 #[test]
 fn v2_init_exit_ends_the_agent_at_the_v2_ask_only() {
     saman::entry(|b2| {
-    let mut a = Acp::start(&["--as", "claude", "--v2-init-exit"]);
+    let mut a = Acp::start(b2, &["--as", "claude", "--v2-init-exit"]);
     a.write(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": 2, "info": {"name": "t", "version": "1"}, "capabilities": {}}}));
     assert!(exits_silently(&mut a), "it exits without answering");
-    let mut b = Acp::start(&["--as", "claude", "--v2-init-exit"]);
+    let mut b = Acp::start(b2, &["--as", "claude", "--v2-init-exit"]);
     assert_eq!(
         b.init(b2)["result"]["protocolVersion"],
         1,
@@ -1447,7 +1452,7 @@ fn exit_on_init_counts_its_attempts() {
     let d = dir();
     let log = d.path().join("attempts.log");
     for _ in 0..3 {
-        let mut a = Acp::start(&["--as", "claude", "--exit-on-init", log.to_str().unwrap()]);
+        let mut a = Acp::start(b, &["--as", "claude", "--exit-on-init", log.to_str().unwrap()]);
         a.write(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}));
         assert!(exits_silently(&mut a));
     }
@@ -1465,7 +1470,7 @@ fn exit_on_init_counts_its_attempts() {
 #[test]
 fn agy_initializes_as_the_antigravity_server() {
     saman::entry(|b2| {
-        let mut a = Acp::start(&["--as", "agy"]);
+        let mut a = Acp::start(b2, &["--as", "agy"]);
         let r = a.init(b2);
         let res = &r["result"];
         assert_eq!(res["protocolVersion"], 1);
@@ -1499,7 +1504,7 @@ fn agy_initializes_as_the_antigravity_server() {
         got.sort();
         assert_eq!(got, ["close", "list", "resume"]);
         // `--no-resume`: an agy that can load a session and not resume it
-        let mut b = Acp::start(&["--as", "agy", "--no-resume"]);
+        let mut b = Acp::start(b2, &["--as", "agy", "--no-resume"]);
         let r = b.init(b2);
         assert!(
             r["result"]["agentCapabilities"]["sessionCapabilities"]
@@ -1515,7 +1520,7 @@ fn agy_initializes_as_the_antigravity_server() {
 fn agy_opens_with_its_modes_models_and_session_options() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(&["--as", "agy"]);
+        let mut a = Acp::start(b, &["--as", "agy"]);
         a.init(b);
         let r = a.call(b, "session/new", json!({"cwd": d.path(), "mcpServers": []}));
         let res = &r["result"];
@@ -1567,7 +1572,7 @@ fn agy_opens_with_its_modes_models_and_session_options() {
 fn agy_words_send_every_update_kind_of_acp_v1_and_one_it_does_not_know() {
     saman::entry(|b| {
         let d = dir();
-        let mut a = Acp::start(&["--as", "agy"]);
+        let mut a = Acp::start(b, &["--as", "agy"]);
         a.init(b);
         let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
         let program = [
@@ -1658,17 +1663,20 @@ fn agy_logs_the_flags_it_started_with_and_replays_a_loaded_session() {
         let (log, state) = (d.path().join("log"), d.path().join("state"));
         let work = d.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
-        let mut a = Acp::start(&[
-            "--as",
-            "agy",
-            "--no-resume",
-            "--state",
-            state.to_str().unwrap(),
-            "--log",
-            log.to_str().unwrap(),
-            "--add-dir",
-            "/x",
-        ]);
+        let mut a = Acp::start(
+            b2,
+            &[
+                "--as",
+                "agy",
+                "--no-resume",
+                "--state",
+                state.to_str().unwrap(),
+                "--log",
+                log.to_str().unwrap(),
+                "--add-dir",
+                "/x",
+            ],
+        );
         a.init(b2);
         let sid = a.new_session(b2, work.to_str().unwrap(), json!({}));
         a.prompt(b2, &sid, "hello");
@@ -1684,13 +1692,16 @@ fn agy_logs_the_flags_it_started_with_and_replays_a_loaded_session() {
         );
         drop(a);
         // a second process loads the session the first one left: its history is replayed as updates before the answer
-        let mut b = Acp::start(&[
-            "--as",
-            "agy",
-            "--no-resume",
-            "--state",
-            state.to_str().unwrap(),
-        ]);
+        let mut b = Acp::start(
+            b2,
+            &[
+                "--as",
+                "agy",
+                "--no-resume",
+                "--state",
+                state.to_str().unwrap(),
+            ],
+        );
         b.init(b2);
         let r = b.call(
             b2,
@@ -1723,7 +1734,7 @@ fn agy_logs_the_flags_it_started_with_and_replays_a_loaded_session() {
 fn agy_ends_an_open_tool_call_when_the_turn_is_cancelled() {
     saman::entry(|b| {
     let d = dir();
-    let mut a = Acp::start(&["--as", "agy"]);
+    let mut a = Acp::start(b, &["--as", "agy"]);
     a.init(b);
     let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
     a.next += 1;

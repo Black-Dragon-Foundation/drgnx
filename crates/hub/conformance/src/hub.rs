@@ -395,6 +395,7 @@ impl Hub {
             .envs(&vars)
             .current_dir(r)
             .spawn(
+                b,
                 Io::Null,
                 Io::file(std::os::fd::OwnedFd::from(
                     out.try_clone().map_err(|e| e.to_string())?,
@@ -779,7 +780,7 @@ impl Conn {
             .arg(&copy)
             .args(["connect-as", "--socket"])
             .arg(path)
-            .spawn(Io::Pipe, Io::Pipe, Io::Inherit)
+            .spawn(b, Io::Pipe, Io::Pipe, Io::Inherit)
             .map_err(|e| format!("cannot start connect-as: {e}"))?;
         let writer = child.stdin.take().expect("piped");
         let reader = child.stdout.take().expect("piped");

@@ -215,12 +215,12 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
         let env = fx.env();
         let ctx = context_for(&env, Some(&fx.p("bin/ratatoskr")));
         let socket = paths::socket_path(&env);
-        let session = paths::make_session_dir(&env, &socket, "0123456789ab").unwrap();
+        let session = paths::make_session_dir(b, &env, &socket, "0123456789ab").unwrap();
         eitri::fs::write(b, session.join(paths::SESSION_HUB_SOCKET), "").unwrap();
         let stem = socket.file_stem().unwrap().to_string_lossy().into_owned();
         let backend_dir = socket.parent().unwrap().join(format!("{stem}.d"));
         let backend = backend_dir.join("backend.sock");
-        paths::private_dir(&backend_dir).unwrap();
+        paths::private_dir(b, &backend_dir).unwrap();
         eitri::fs::write(b, &backend, "").unwrap();
         assert!(!session.join("backend.sock").exists());
         assert!(!backend.starts_with(&session) && !session.starts_with(&backend_dir));
@@ -431,8 +431,9 @@ fn lock_files_are_written_bound_or_refused() {
             (run.join("lock/policy.toml"), b"a = 1\n".to_vec()),
             (etc.clone(), b"b = 2\n".to_vec()),
         ];
-        let scratch = crate::scratch_dir(&env, "S2").unwrap();
+        let scratch = crate::scratch_dir(b2, &env, "S2").unwrap();
         let built = session_spec(
+            b2,
             crate::On {
                 b: b2,
                 tier: Tier::Full,
@@ -462,6 +463,7 @@ fn lock_files_are_written_bound_or_refused() {
             "b = 2\n"
         );
         let refused = session_spec(
+            b2,
             crate::On {
                 b: b2,
                 tier: Tier::Reduced,
@@ -502,13 +504,14 @@ fn the_keychain_bus_is_the_sessions_secrets_socket() {
             browser: None,
             resume: None,
         };
-        let scratch = crate::scratch_dir(&env, "S3").unwrap();
+        let scratch = crate::scratch_dir(b, &env, "S3").unwrap();
         let socket = run.join(paths::SESSION_SECRETS_SOCKET);
         let address = format!("unix:path={}", socket.display());
         let built = |secrets_bus: bool| {
             let mut plan = browser_plan(vec![]);
             plan.secrets_bus = secrets_bus;
             session_spec(
+                b,
                 crate::On {
                     b,
                     tier: Tier::Full,
@@ -572,9 +575,10 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
             resume: None,
         };
         let plan = browser_plan(vec![]);
-        let scratch = crate::scratch_dir(&env, "S4").unwrap();
+        let scratch = crate::scratch_dir(b, &env, "S4").unwrap();
         for target in [Target::LinuxBwrap, Target::Macos] {
             let built = session_spec(
+                b,
                 crate::On {
                     b,
                     tier: Tier::Full,
@@ -697,8 +701,9 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
             browser: None,
             resume: None,
         };
-        let scratch = crate::scratch_dir(&env, "S5").unwrap();
+        let scratch = crate::scratch_dir(b2, &env, "S5").unwrap();
         let built = session_spec(
+            b2,
             crate::On {
                 b: b2,
                 tier: Tier::Full,
@@ -779,8 +784,9 @@ fn browser_spec_shape() {
             ("SOCK".into(), "/run/user/1000/x".into()),
             ("KEPT".into(), "1".into()),
         ]);
-        let scratch = crate::scratch_dir(&env, "S1").unwrap();
+        let scratch = crate::scratch_dir(b2, &env, "S1").unwrap();
         let built = session_spec(
+            b2,
             crate::On {
                 b: b2,
                 tier: Tier::Full,

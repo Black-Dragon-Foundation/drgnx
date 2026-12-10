@@ -1058,7 +1058,7 @@ impl LaunchPlan {
             return Ok(());
         };
         std::fs::create_dir_all(home)?;
-        runstav::paths::private_dir(home)?;
+        runstav::paths::private_dir(b, home)?;
         for (path, _) in self.ro_files.iter().filter(|(p, _)| p.starts_with(home)) {
             if path.symlink_metadata().is_err() {
                 eitri::fs::write(b, path, b"")?;

@@ -1374,7 +1374,7 @@ impl Agent {
                         .arg("-c")
                         .arg(cmd)
                         .current_dir(&cwd)
-                        .spawn(Io::Null, Io::Null, Io::Null)
+                        .spawn(b2, Io::Null, Io::Null, Io::Null)
                         .ok();
                     let mut cancelled = false;
                     while let Some(c) = child.as_mut() {
@@ -1397,7 +1397,12 @@ impl Agent {
                 }
             }
             "decide" => {
-                let r = self.mcp(sid, "record_decision", &json!({"text": rest}).to_string());
+                let r = self.mcp(
+                    b2,
+                    sid,
+                    "record_decision",
+                    &json!({"text": rest}).to_string(),
+                );
                 self.say(sid, turn, &format!("call: {r}"));
             }
             "commit" => {
@@ -1471,14 +1476,14 @@ impl Agent {
                 let tool = head[7..].to_owned();
                 let args = if rest.is_empty() { "{}" } else { rest }.to_owned();
                 let spec = self.sessions[sid].mcp.first().cloned();
-                crate::go(move |_b| {
-                    mcp_call(spec.as_ref(), &tool, &args);
+                crate::go(move |b| {
+                    mcp_call(b, spec.as_ref(), &tool, &args);
                 });
                 self.say(sid, turn, "call: started, not waited for");
             }
             _ if head.starts_with("call:") => {
                 let tool = &head[5..];
-                let r = self.mcp(sid, tool, if rest.is_empty() { "{}" } else { rest });
+                let r = self.mcp(b2, sid, tool, if rest.is_empty() { "{}" } else { rest });
                 // a call that records a conclusion is also a tool call of the turn, as the agents show it: the hub
                 // finds the step the conclusion was recorded in from it
                 if matches!(tool, "record_decision" | "note_add") {
@@ -1719,13 +1724,13 @@ impl Agent {
     }
 
     /// Call `tool` on the first stdio server of the session's `mcpServers`; its text, or why not.
-    fn mcp(&mut self, sid: &str, tool: &str, args: &str) -> String {
-        mcp_call(self.sessions[sid].mcp.first(), tool, args)
+    fn mcp(&mut self, b: &saman::Blocking, sid: &str, tool: &str, args: &str) -> String {
+        mcp_call(b, self.sessions[sid].mcp.first(), tool, args)
     }
 }
 
 /// Call `tool` with ARGS (JSON text) on the stdio MCP server SPEC (an `mcpServers` entry); its text, or why not.
-fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
+fn mcp_call(b2: &saman::Blocking, spec: Option<&Value>, tool: &str, args: &str) -> String {
     let Some(spec) = spec else {
         return "no mcpServers".into();
     };
@@ -1743,7 +1748,7 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
             cmd.env(n, v);
         }
     }
-    let Ok(mut child) = cmd.spawn(Io::Pipe, Io::Pipe, Io::Null) else {
+    let Ok(mut child) = cmd.spawn(b2, Io::Pipe, Io::Pipe, Io::Null) else {
         return "cannot start the MCP server".into();
     };
     let mut stdin = child.stdin.take().unwrap();

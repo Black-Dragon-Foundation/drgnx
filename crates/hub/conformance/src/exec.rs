@@ -1152,7 +1152,7 @@ impl Runner<'_> {
                 .env_clear()
                 .envs(env)
                 .current_dir(root.path())
-                .spawn(Io::Null, log(&out_path)?, log(&err_path)?)
+                .spawn(b, Io::Null, log(&out_path)?, log(&err_path)?)
                 .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
             children.push((child, out_path, err_path));
         }
@@ -1316,7 +1316,7 @@ impl Runner<'_> {
         };
         let mut child = Command::new(prog)
             .args(rest)
-            .spawn(Io::Null, stdout, stderr)
+            .spawn(b, Io::Null, stdout, stderr)
             .map_err(|e| format!("cannot start {prog}: {e}"))?;
         if let (Some((regex, cap)), Some(out)) = (grab, child.stdout.take()) {
             match crate::http::wait_capture(out, &regex, Duration::from_secs(5)) {
@@ -2481,7 +2481,7 @@ impl Runner<'_> {
             None => Io::Null,
         };
         let child = cmd
-            .spawn(Io::Pipe, Io::Pipe, stderr)
+            .spawn(b, Io::Pipe, Io::Pipe, stderr)
             .map_err(|e| format!("cannot start {prog}: {e}"))?;
         self.conns.insert(name, Conn::from_child(child)?);
         Ok(())

@@ -103,7 +103,7 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     );
     spec.cwd = Some(ws);
     spec.env.retain(|(k, _)| k != "CARGO_BUILD_JOBS");
-    let mut build = support::start(&spec, false, draugr::Redirect::Null, draugr::Redirect::Null);
+    let mut build = support::start(b, &spec, false, draugr::Redirect::Null, draugr::Redirect::Null);
 
     wait_started(&gate, 1, &mut build);
     assert_eq!(started(&gate), 1, "no token: one build script at a time");

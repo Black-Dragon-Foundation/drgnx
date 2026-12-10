@@ -107,7 +107,7 @@ fn resolve_in(
                 ),
             });
         }
-        let text = version_output(&path);
+        let text = version_output(b, &path);
         let kind = if text
             .as_deref()
             .is_some_and(|t| t.contains("HeadlessChrome"))
@@ -184,11 +184,12 @@ fn usable(roots: &Roots, path: &Path) -> Option<PathBuf> {
 }
 
 /// The first line `PROGRAM --version` prints, or none (it did not run, or took too long).  Its environment is empty.
-fn version_output(program: &Path) -> Option<String> {
+fn version_output(b: &saman::Blocking, program: &Path) -> Option<String> {
     let mut child = crate::proc::Command::new(program)
         .arg("--version")
         .env_clear()
         .spawn(
+            b,
             crate::proc::Io::Null,
             crate::proc::Io::Pipe,
             crate::proc::Io::Null,

@@ -321,20 +321,23 @@ mod tests {
 
     #[test]
     fn a_piped_child_answers_over_its_pipes_and_dies_with_its_handle() {
-        saman::block_on_current(async {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut c = Command::new("cat").spawn_piped().unwrap();
-            let (mut w, mut r) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
-            w.write_all(b"ping").await.unwrap();
-            let mut got = [0u8; 4];
-            r.read_exact(&mut got).await.unwrap();
-            assert_eq!(&got, b"ping");
-            c.kill().await.unwrap();
-            // killed: its output ends
-            let mut rest = Vec::new();
-            r.read_to_end(&mut rest).await.unwrap();
-            assert!(rest.is_empty());
-        });
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut c = Command::new("cat").spawn_piped(b).unwrap();
+                let (mut w, mut r) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
+                w.write_all(b"ping").await.unwrap();
+                let mut got = [0u8; 4];
+                r.read_exact(&mut got).await.unwrap();
+                assert_eq!(&got, b"ping");
+                c.kill().await.unwrap();
+                // killed: its output ends
+                let mut rest = Vec::new();
+                r.read_to_end(&mut rest).await.unwrap();
+                assert!(rest.is_empty());
+            });
+        })
+        .unwrap();
     }
 
     #[test]

@@ -267,7 +267,7 @@ fn watch(
     ) {
         annall::eline!("sleipnir job-exec: the disk start record: {e}");
     }
-    let started = draugr::spawn_std(&job, &opts);
+    let started = draugr::spawn_std(b, &job, &opts);
     // our ends of the log's pipe closed: only the job holds them now
     drop((job, opts));
     let mut child = match started {

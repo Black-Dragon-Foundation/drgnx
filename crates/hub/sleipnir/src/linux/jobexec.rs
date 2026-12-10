@@ -270,7 +270,7 @@ impl Helper {
             ..draugr::Opts::default()
         };
         let mut child =
-            draugr::spawn_std(&spec, &opts).map_err(|e| format!("the job helper: {e}"))?;
+            draugr::spawn_std(b, &spec, &opts).map_err(|e| format!("the job helper: {e}"))?;
         let mut line = String::new();
         let read = child
             .stdout
@@ -416,7 +416,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             stderr: draugr::Redirect::Inherit,
             ..draugr::Opts::default()
         };
-        match draugr::spawn_std(&job, &opts) {
+        match draugr::spawn_std(b, &job, &opts) {
             Err(e) => seen.setup = Some(format!("{}: {e}", spec.argv[0])),
             Ok(mut child) => loop {
                 match child.try_wait() {

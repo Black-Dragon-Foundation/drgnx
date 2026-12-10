@@ -523,7 +523,7 @@ impl Replay {
                 let tool = line.msg["tool"].as_str().unwrap_or_default();
                 let args = self.to_live(&line.msg["args"]).to_string();
                 // the recorded call's text is not compared: only that the server was called
-                drop(super::mcp_call(self.mcp.as_ref(), tool, &args));
+                drop(super::mcp_call(b, self.mcp.as_ref(), tool, &args));
             }
             "effect" => self.effect(b, line),
             "llm" => self.resend(b, line),

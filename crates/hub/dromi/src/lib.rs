@@ -1209,7 +1209,7 @@ fn login_grants(
     scratch: &Path,
     target: gleipnir::Target,
 ) -> Result<LoginGrants, Refusal> {
-    let mut g = login_grants_base(dir, shape, scratch, target)?;
+    let mut g = login_grants_base(b, dir, shape, scratch, target)?;
     if let Some(r) = &shape.resume {
         resume_grant(b, r, dir, shape, scratch, target, &mut g).map_err(|e| Refusal {
             rule: Rule::Setup,
@@ -1302,7 +1302,7 @@ fn resume_grant(
     let bwrap = target == gleipnir::Target::LinuxBwrap;
     let made = |p: &Path| -> villa::Result<()> {
         if let Some(parent) = p.parent() {
-            paths::private_dir(parent)
+            paths::private_dir(b, parent)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", parent.display())))?;
         }
         Ok(())
@@ -1401,6 +1401,7 @@ fn user_login_bind(
 
 /// [`login_grants`] before a resumed session's file.
 fn login_grants_base(
+    b: &saman::Blocking,
     dir: &Path,
     shape: &SessionShape,
     scratch: &Path,
@@ -1424,7 +1425,7 @@ fn login_grants_base(
             });
         }
         let root = scratch.join("home");
-        paths::private_dir(&root).map_err(|e| Refusal {
+        paths::private_dir(b, &root).map_err(|e| Refusal {
             rule: Rule::Setup,
             path: Some(root.clone()),
             message: format!("{}: {e}", root.display()),
@@ -1465,7 +1466,7 @@ fn login_grants_base(
             }
             LoginUse::Own if target == gleipnir::Target::LinuxBwrap => {
                 let own = scratch.join("login").join(name);
-                paths::private_dir(&own).map_err(|e| Refusal {
+                paths::private_dir(b, &own).map_err(|e| Refusal {
                     rule: Rule::Setup,
                     path: Some(own.clone()),
                     message: format!("{}: {e}", own.display()),
@@ -1504,7 +1505,7 @@ fn login_grants_base(
         return Ok(g);
     }
     let own = scratch.join("claude-project");
-    paths::private_dir(&own).map_err(|e| Refusal {
+    paths::private_dir(b, &own).map_err(|e| Refusal {
         rule: Rule::Setup,
         path: Some(own.clone()),
         message: format!("{}: {e}", own.display()),
@@ -1578,7 +1579,7 @@ fn lock_files(
     };
     let write = |path: &Path, bytes: &[u8]| -> Result<(), Refusal> {
         if let Some(parent) = path.parent() {
-            paths::private_dir(parent)
+            paths::private_dir(b, parent)
                 .map_err(|e| setup(parent, format!("{}: {e}", parent.display())))?;
         }
         let tmp = path.with_extension("tmp");
@@ -1648,6 +1649,7 @@ pub struct On<'a> {
 /// its secret, set by the hub alone (the lock's and an editor's are dropped); no `WAYLAND_DISPLAY`, `DISPLAY`,
 /// `XDG_RUNTIME_DIR` nor `/run/user` path; and `Spec.browser` (`--headless-shell` or `--full`, `--max-message N`).
 pub fn session_spec(
+    b3: &saman::Blocking,
     on: On<'_>,
     env: &Env,
     ctx: &Context,
@@ -1672,10 +1674,10 @@ pub fn session_spec(
         .first()
         .ok_or_else(|| malformed("the profile has no command".into()))?;
     // made here: a new session's id has no MCP session or agent socket yet, and `run`'s source must exist
-    let run = paths::make_session_dir(env, &paths::socket_path(env), &shape.sid)
+    let run = paths::make_session_dir(b3, env, &paths::socket_path(env), &shape.sid)
         .map_err(|e| malformed(format!("session dir: {e}")))?;
     let tmp = scratch.join("tmp");
-    paths::private_dir(&tmp).map_err(|e| malformed(format!("{}: {e}", tmp.display())))?;
+    paths::private_dir(b3, &tmp).map_err(|e| malformed(format!("{}: {e}", tmp.display())))?;
     let mut write = shape.write.clone();
     let mut read = shape.read.clone();
     // What the CLI uses of its own login dir, for it alone (`login_grants`); never the dir itself, never the home.

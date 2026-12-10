@@ -70,12 +70,17 @@ mod sync {
     }
 
     impl Link {
-        fn open(sha: &str, size: usize) -> Link {
+        fn open(b: &saman::Blocking, sha: &str, size: usize) -> Link {
             let c = ssh(&format!(
                 "{BIN} sync-bundle --root {ROOT} --repo r --sha256 {sha} --size {size}"
             ));
-            let mut child =
-                support::start(&c, true, draugr::Redirect::Pipe, draugr::Redirect::Inherit);
+            let mut child = support::start(
+                b,
+                &c,
+                true,
+                draugr::Redirect::Pipe,
+                draugr::Redirect::Inherit,
+            );
             let to = child.stdin.take().unwrap();
             let from = BufReader::new(child.stdout.take().unwrap());
             Link { child, to, from }
@@ -148,14 +153,14 @@ mod sync {
                 .collect();
             let cut = b.len() * 2 / 5;
 
-            let mut first = Link::open(&sha, b.len());
+            let mut first = Link::open(b2, &sha, b.len());
             assert_eq!(first.next(), Some(0));
             assert_eq!(first.send(0, &b[..cut]), cut);
             // the link drops: the ssh client dies with the receiver mid-bundle
             first.child.kill().unwrap();
             first.child.wait().unwrap();
 
-            let mut second = Link::open(&sha, b.len());
+            let mut second = Link::open(b2, &sha, b.len());
             let resumed = second.next().unwrap();
             assert_eq!(resumed, cut, "the runner kept what it had announced");
             second.send(resumed, &b[resumed..]);

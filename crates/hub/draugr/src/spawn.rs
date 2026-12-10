@@ -1367,7 +1367,8 @@ mod tests {
                 o.stderr = to.clone();
                 o.stdin = Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
             });
-            let mut child = spawn_std(&sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
+            let mut child =
+                spawn_std(b, &sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
             assert!(child.wait().unwrap().success());
             let text = eitri::read_string(b, &dir.path().join("log"), 1 << 20).unwrap();
             assert!(text.contains("std-child"), "{text}");

@@ -135,7 +135,7 @@ fn a_killed_writer_reopens_with_whole_events_only() {
             pass_fds: Vec::new(),
             new_session: false,
         };
-        let mut child = draugr::spawn::spawn_std(&spec, &draugr::spawn::Opts::default())
+        let mut child = draugr::spawn::spawn_std(b, &spec, &draugr::spawn::Opts::default())
             .expect("start the child");
         let out = child.stdout.take().expect("a piped stdout");
         let mut ready = false;

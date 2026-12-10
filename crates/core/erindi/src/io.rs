@@ -209,11 +209,12 @@ impl Io {
         let stuck = self.opts.stuck;
         let opened = async move {
             let path = socket.clone();
-            let cap =
-                match saman::spawn_blocking("erindi:cap", move |_b| conn::read_cap(&path)).await {
-                    Ok(r) => r?,
-                    Err(_) => return Err(DialFailure::Eof),
-                };
+            let cap = match saman::spawn_blocking("erindi:cap", move |b| conn::read_cap(b, &path))
+                .await
+            {
+                Ok(r) => r?,
+                Err(_) => return Err(DialFailure::Eof),
+            };
             let stream = conn::connect(&socket, stuck).await?;
             Ok((stream, cap))
         };

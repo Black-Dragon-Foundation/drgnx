@@ -508,6 +508,7 @@ mod tests {
                 .arg("60")
                 .current_dir(dir.path())
                 .spawn(
+                    b,
                     crate::proc::Io::Inherit,
                     crate::proc::Io::Inherit,
                     crate::proc::Io::Inherit,

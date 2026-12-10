@@ -18,7 +18,7 @@ use std::time::Duration;
 mod support;
 
 /// Starts this test binary as child ENTRY with ENV.
-fn child(entry: &str, env: &[(&str, &str)]) -> Child {
+fn child(b: &saman::Blocking, entry: &str, env: &[(&str, &str)]) -> Child {
     let extra: Vec<(&str, &std::ffi::OsStr)> = env
         .iter()
         .map(|(k, v)| (*k, std::ffi::OsStr::new(*v)))
@@ -29,6 +29,7 @@ fn child(entry: &str, env: &[(&str, &str)]) -> Child {
         &extra,
     );
     support::start(
+        b,
         &spec,
         false,
         draugr::Redirect::Inherit,
@@ -134,6 +135,7 @@ fn two_admissions_in_one_second_cannot_both_fit() {
         let dir = d.path().to_str().unwrap().to_string();
         let f = |n: &str| d.path().join(n);
         let mut a = child(
+            b2,
             "child_admits",
             &[
                 ("SLEIPNIR_ADMIT_DIR", &dir),
@@ -142,6 +144,7 @@ fn two_admissions_in_one_second_cannot_both_fit() {
         );
         skuld::wait_until("a inside the lock", 60, || exists(&f("sched-a.inside")));
         let mut b = child(
+            b2,
             "child_admits",
             &[
                 ("SLEIPNIR_ADMIT_DIR", &dir),
@@ -199,6 +202,7 @@ fn a_dead_pids_reservation_is_ignored() {
         let rs = Reservations::at(d.path());
         // a real process that parks on its stdin
         let mut p = support::start(
+            b,
             &support::spec("cat", &[] as &[&str], &[]),
             true,
             draugr::Redirect::Inherit,
@@ -1266,6 +1270,7 @@ fn a_container_job_lands_in_its_slice() {
         .into();
         args.extend(argv);
         let mut scope = support::start(
+            b,
             &support::spec("systemd-run", &args, &[]),
             false,
             draugr::Redirect::Inherit,
@@ -1492,6 +1497,7 @@ fn a_job_survives_its_starter() {
         let s = spec("v1", &j, vec!["sh".into(), "-c".into(), wait]);
         s.write(b, &j.dir).unwrap();
         let mut starter = child(
+            b,
             "child_starts_a_job",
             &[("SLEIPNIR_STARTER_DIR", j.dir.to_str().unwrap())],
         );

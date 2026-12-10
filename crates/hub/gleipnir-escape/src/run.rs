@@ -915,7 +915,7 @@ fn drive(
 ) -> villa::Result<Driven> {
     use std::os::unix::process::ExitStatusExt;
     // its stdin is closed, its stdout and stderr are pipes this function reads
-    let mut child = draugr::spawn_std(&cmd.spec, &cmd.opts)
+    let mut child = draugr::spawn_std(b2, &cmd.spec, &cmd.opts)
         .map_err(|e| villa::Error::invalid(format!("cannot start {:?}: {e}", cmd.spec.program)))?;
     let (tx, rx) = mpsc::channel::<String>();
     let out = child.stdout.take().expect("piped");

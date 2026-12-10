@@ -140,11 +140,12 @@ struct Helper {
 }
 
 impl Helper {
-    fn start(dir: &Path, extra: &[&str]) -> Helper {
+    fn start(b: &saman::Blocking, dir: &Path, extra: &[&str]) -> Helper {
         let mut args: Vec<&std::ffi::OsStr> =
             vec!["job-helper".as_ref(), "--dir".as_ref(), dir.as_ref()];
         args.extend(extra.iter().map(|a| std::ffi::OsStr::new(*a)));
         let mut child = support::start(
+            b,
             &support::spec(sleipnir_bin(), &args, &[]),
             true,
             draugr::Redirect::Pipe,
@@ -185,8 +186,9 @@ fn helper_is_not_dumpable() {
         spec("dump1", &a.dir, vec!["true".into()], HelperSpec::default())
             .write(b, &a.dir)
             .unwrap();
-        let h = Helper::start(&a.dir, &[]);
+        let h = Helper::start(b, &a.dir, &[]);
         let mut plain = support::start(
+            b,
             &support::spec("sleep", &["600"], &[]),
             false,
             draugr::Redirect::Inherit,
@@ -473,7 +475,7 @@ mod relay_keys {
         spec(id, &a.dir, vec!["true".into()], h)
             .write(b, &a.dir)
             .unwrap();
-        let helper = Helper::start(&a.dir, &["--key-wait-s", "3"]);
+        let helper = Helper::start(b, &a.dir, &["--key-wait-s", "3"]);
         let value = secret();
         keys::hand(&a.dir.join(keys::HELPER_SOCK), names[0], value.as_bytes()).unwrap();
         (a, helper, value)
@@ -587,7 +589,7 @@ mod relay_keys {
             "the key is in podman's argv"
         );
         let name = format!("{PREFIX}rk1");
-        let mut run = support::start(
+        let mut run = support::start(b,
             &support::spec("podman", &argv, &[]),
             false,
             draugr::Redirect::Null,
