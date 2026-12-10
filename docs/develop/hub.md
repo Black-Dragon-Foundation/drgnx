@@ -416,6 +416,11 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   refusals. Every signal, the `0` probes included, goes through a `Signaller`; the tests of the guards use a spy
   that sends nothing, so a broken guard turns a test red instead of signalling `-1`.
 
+  **At the hub's stop** the rows' writer follows the hub's own children (not a job's process) for 1 s. A child still
+  live after that gets `kill_group` (SIGTERM, SIGKILL after 1 s) for all such children at once, so the drain is 2 s at
+  most, whatever a child does with SIGTERM, and well inside a 5 s bound on the whole stop. The log names each such child
+  (pid and command line).
+
   **The window left open:** the recorded group died, the leader's pid was then reused by a process that made its
   own group (pgid = that pid) and exited while members of its group lived on, all between the crash and the next
   start. Rule 6 would then kill that unrelated group. It needs a pid reuse plus a leader that exits before its
