@@ -150,10 +150,6 @@ impl Rule for Paths {
         _tree: &Tree<'_>,
     ) -> Outcome {
         let lines = Lines::new(text);
-        // STUB (red run): no rule yet
-        if !lines.text().is_empty() {
-            return Outcome::Skip;
-        }
         match d.code.as_str() {
             "clippy::disallowed_methods" => banned(d, file, &lines),
             "clippy::needless_borrow" => borrowed(d, file, &lines),

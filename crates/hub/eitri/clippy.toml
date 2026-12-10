@@ -23,6 +23,9 @@ disallowed-methods = [
     { path = "tokio::runtime::Builder::new_multi_thread", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)", allow-invalid = true },
     { path = "tokio::runtime::Builder::new_current_thread", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)", allow-invalid = true },
     { path = "std::sync::Mutex::lock", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::thread::JoinHandle::join", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
 ]
 disallowed-types = [
     { path = "std::time::Instant", reason = "time: through stund (docs/develop/standards/time.md)" },

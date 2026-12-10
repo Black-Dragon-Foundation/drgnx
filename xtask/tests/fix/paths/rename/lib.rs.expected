@@ -56,6 +56,6 @@ pub fn waits(h: JoinHandle<u8>, rx: &Receiver<u8>, own: Receiver<u8>) {
 }
 
 // a banned function that is not called is left for a hand fix
-pub fn value() -> fn(&std::path::Path) -> std::io::Result<std::fs::Metadata> {
+pub fn value() -> fn(String) -> std::io::Result<std::fs::Metadata> {
     std::fs::metadata
 }

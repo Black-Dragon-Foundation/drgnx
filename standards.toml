@@ -195,6 +195,24 @@ clippy = [
     "std::fs::File::create",
     "std::fs::rename",
     "std::fs::OpenOptions::open",
+    # the blocking calls of `std::fs` (lint E, docs/develop/standards/files.md): each has a token form in `eitri::fs`
+    "std::fs::read",
+    "std::fs::read_dir",
+    "std::fs::read_link",
+    "std::fs::metadata",
+    "std::fs::symlink_metadata",
+    "std::fs::exists",
+    "std::fs::canonicalize",
+    "std::fs::copy",
+    "std::fs::hard_link",
+    "std::os::unix::fs::symlink",
+    "std::fs::set_permissions",
+    "std::fs::create_dir",
+    "std::fs::create_dir_all",
+    "std::fs::remove_file",
+    "std::fs::remove_dir",
+    "std::fs::remove_dir_all",
+    "std::fs::File::open",
 ]
 scan = ["no-tree-walk"]
 conformance = "crates/hub/eitri/tests/conformance.rs"
@@ -205,6 +223,20 @@ owner = "draugr"
 co_owners = ["hlaup"]
 clippy = ["std::process::Command::new", "tokio::process::Command::new"]
 conformance = "crates/hub/draugr/tests/conformance.rs"
+
+# Sockets: a connect or a bind that blocks its thread takes the token; the session socket (remove, bind, chmod) is one call.
+[[standard]]
+id = "sockets"
+owner = "stofn"
+# the two crates under stofn that bind or connect (a test of eitri's socket rename, draugr's own sockets): they cannot call it
+co_owners = ["eitri", "draugr"]
+clippy = [
+    "std::os::unix::net::UnixListener::bind",
+    "std::os::unix::net::UnixStream::connect",
+    "std::net::TcpStream::connect",
+    "std::net::TcpStream::connect_timeout",
+]
+conformance = "crates/hub/stofn/tests/conformance.rs"
 
 [[standard]]
 id = "concurrency"
@@ -219,6 +251,10 @@ clippy = [
     "tokio::runtime::Builder::new_multi_thread",
     "tokio::runtime::Builder::new_current_thread",
     "std::sync::Mutex::lock",
+    # the waits of `std` that block (lint E): `saman::join`, `saman::recv` and `saman::recv_timeout` take the token
+    "std::thread::JoinHandle::join",
+    "std::sync::mpsc::Receiver::recv",
+    "std::sync::mpsc::Receiver::recv_timeout",
 ]
 # `no-runtime-under-token`: a function that takes `&saman::Blocking` starts no runtime on its caller's thread (a
 # `block_on` there panics when the caller is under one); its async work goes through `saman::apart`, the only form
