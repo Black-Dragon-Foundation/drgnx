@@ -9,6 +9,8 @@
 //! - `write`: writes by a temporary file and a rename, never through a link (`write_regular` beneath a directory fd,
 //!   `replace_file` at an absolute path: the files standard's way to replace a file, docs/develop/standards/files.md);
 //!   a leaf removed or made a link at the parent's held fd.
+//! - `cow`: NOCOW (`chattr +C`) on btrfs, set on a file just made empty (`create_new_nocow`) and read back
+//!   (`nocow_of`); no other file system has the flag, and nothing is set there.
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
 //!   removal of a whole tree beneath a root (`remove_tree`): every cleanup uses these two (runner disk spec §12).
 //! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange` as callers outside see them: each takes
@@ -21,6 +23,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+mod cow;
 pub mod fs;
 mod open;
 mod read;
@@ -29,6 +32,7 @@ mod tree;
 mod trusted;
 mod write;
 
+pub use cow::nocow_of;
 pub use open::{Kind, Meta, Pinned, open_beneath, stat_beneath, stat_in};
 pub use read::{read_file, read_regular_meta, read_string, read_under, read_under_string};
 pub use token::{
@@ -40,9 +44,9 @@ pub use trusted::{
     TrustedProgram, pin_system_owned_file, root_only_file, system_owned_file, trusted_program,
 };
 pub use write::{
-    create_exclusive, create_new, open_append, open_existing, open_following, open_lock, open_read,
-    rename_dir, rename_file, rename_socket, replace_file, replace_file_mode, replace_via,
-    symlink_beneath, write_in_place, write_regular,
+    create_exclusive, create_new, create_new_nocow, open_append, open_existing, open_following,
+    open_lock, open_read, rename_dir, rename_file, rename_socket, replace_file, replace_file_mode,
+    replace_via, symlink_beneath, write_in_place, write_regular,
 };
 
 /// The most a read of a small file may hold (`/proc` and `/sys` figures, state records, scripts): 16 MiB.

@@ -1,0 +1,84 @@
+//! NOCOW on the files of a derived store (the user, 2026-12-10: `+C` on the stores that can be made again, copy-on-write
+//! and its checksums for the source and live stores). The folder is the build's (`CARGO_TARGET_TMPDIR`: btrfs on the
+//! desktop's check container, whatever the file system there is on another machine). `eitri::nocow_of` says `Some(flag)`
+//! on btrfs and `None` on a file system with no such flag, and the tests say what each file must say there.
+
+use crate::common::*;
+use std::path::{Path, PathBuf};
+use urdr::schema::{By, Class, open};
+
+fn dir() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
+fn side(db: &Path, ext: &str) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push(ext);
+    PathBuf::from(name)
+}
+
+/// What a file must say: the flag on btrfs (WANT), nothing elsewhere. The file system is read off a plain file there.
+fn must_say(want: bool, probe: &Path) -> Option<bool> {
+    eitri::nocow_of(probe).unwrap().map(|_| want)
+}
+
+#[test]
+fn a_derived_store_is_made_nocow_with_its_side_files_and_a_source_store_is_not() {
+    saman::entry(|b| {
+        let dir = dir();
+        let probe = dir.path().join("probe");
+        eitri::create_new(&probe, 0o600).unwrap();
+        for (class, nocow) in [(Class::Derived, true), (Class::Source, false)] {
+            let folder = dir.path().join(format!("{class:?}"));
+            std::fs::create_dir(&folder).unwrap();
+            let s = t(class);
+            let path = path_in(&folder);
+            let (conn, opened) = open(b, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
+            let conn = conn.unwrap_or_else(|| panic!("{opened:?}"));
+            // a write, so that the WAL and the shared-memory file are there while the store is open
+            conn.execute("insert into a(x) values (1)", []).unwrap();
+            for file in [path.clone(), side(&path, "-wal"), side(&path, "-shm")] {
+                assert!(file.exists(), "{}", file.display());
+                assert_eq!(
+                    eitri::nocow_of(&file).unwrap(),
+                    must_say(nocow, &probe),
+                    "{class:?}: {}",
+                    file.display()
+                );
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_kept_derived_store_keeps_its_file_and_its_side_files_get_the_flag() {
+    saman::entry(|b| {
+        let dir = dir();
+        let probe = dir.path().join("probe");
+        eitri::create_new(&probe, 0o600).unwrap();
+        let s = t(Class::Derived);
+        let path = path_in(dir.path());
+        // a file made by an older binary: current, plain, copy-on-write, no side files
+        file_at(&path, 3);
+        let (conn, opened) = open(b, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
+        let conn = conn.unwrap_or_else(|| panic!("{opened:?}"));
+        conn.execute("insert into a(x) values (1)", []).unwrap();
+        // the store that exists keeps its state until it is made again; its side files are new
+        assert_eq!(
+            eitri::nocow_of(&path).unwrap(),
+            must_say(false, &probe),
+            "the kept file"
+        );
+        for ext in ["-wal", "-shm"] {
+            let file = side(&path, ext);
+            assert_eq!(
+                eitri::nocow_of(&file).unwrap(),
+                must_say(true, &probe),
+                "{}",
+                file.display()
+            );
+        }
+    })
+    .unwrap();
+}
