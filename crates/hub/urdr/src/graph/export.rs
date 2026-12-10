@@ -220,8 +220,8 @@ impl Lines {
         Ok(())
     }
 
-    fn finish(self) -> Result<u64, String> {
-        eitri::replace_file(&self.path, &self.buf).map_err(|e| e.to_string())?;
+    fn finish(self, b: &saman::Blocking) -> Result<u64, String> {
+        eitri::replace_file(b, &self.path, &self.buf).map_err(|e| e.to_string())?;
         Ok(self.count)
     }
 }
@@ -270,6 +270,7 @@ fn replaceable(path: &Path) -> Result<(), String> {
 }
 
 fn export_sync(
+    b2: &saman::Blocking,
     conn: &rusqlite::Connection,
     dir: &Path,
     opts: &Opts,
@@ -341,7 +342,7 @@ fn export_sync(
             ids.insert(ent.n, ent.id);
         }
     }
-    report.entities = ents.finish()?;
+    report.entities = ents.finish(b2)?;
     // ALLOW is asked for the entities not exported too (parsed, retired): what it refuses keeps its txs out below.
     {
         let mut stmt = read
@@ -417,7 +418,7 @@ fn export_sync(
     for l in &links {
         out.put(l)?;
     }
-    report.links = out.finish()?;
+    report.links = out.finish(b2)?;
 
     // The tx log (append-only).
     let mut out = Lines::create(&tmp, "tx.jsonl").map_err(io)?;
@@ -456,7 +457,7 @@ fn export_sync(
             out.put(&row)?;
         }
     }
-    report.txs = out.finish()?;
+    report.txs = out.finish(b2)?;
 
     if opts.history {
         let mut out = Lines::create(&tmp, "history.jsonl").map_err(io)?;
@@ -491,7 +492,7 @@ fn export_sync(
                 out.put(&row.map_err(sql)?)?;
             }
         }
-        out.finish()?;
+        out.finish(b2)?;
     }
 
     if opts.with_activity {
@@ -529,7 +530,7 @@ fn export_sync(
         for s in &stats {
             out.put(s)?;
         }
-        out.finish()?;
+        out.finish(b2)?;
     }
     drop(read);
 
@@ -537,10 +538,10 @@ fn export_sync(
     discard_dir(&old);
     let had = dir.exists();
     if had {
-        eitri::rename_dir(dir, &old).map_err(|e| e.to_string())?;
+        eitri::rename_dir(b2, dir, &old).map_err(|e| e.to_string())?;
     }
-    if let Err(e) = eitri::rename_dir(&tmp, dir) {
-        if had && let Err(back) = eitri::rename_dir(&old, dir) {
+    if let Err(e) = eitri::rename_dir(b2, &tmp, dir) {
+        if had && let Err(back) = eitri::rename_dir(b2, &old, dir) {
             tracing::warn!(error = %back, "the older export could not be put back");
         }
         return Err(e.to_string());
@@ -557,7 +558,7 @@ fn export_sync(
 pub async fn export(pool: &ReadPool, dir: PathBuf, opts: Opts, allow: Allow) -> Report {
     let target = dir.clone();
     let done = pool
-        .with(move |conn| export_sync(conn, &target, &opts, &allow))
+        .with(move |b, conn| export_sync(b, conn, &target, &opts, &allow))
         .await;
     match done {
         Ok(Ok(report)) => report,
@@ -953,8 +954,9 @@ mod tests {
         (a, b, c)
     }
 
-    fn lines(dir: &Path, name: &str) -> Vec<String> {
-        eitri::read_string(&dir.join(name), crate::graph::READ_CAP)
+    async fn lines(dir: &Path, name: &str) -> Vec<String> {
+        eitri::read_string_async(&dir.join(name), crate::graph::READ_CAP)
+            .await
             .unwrap()
             .lines()
             .map(String::from)
@@ -971,7 +973,7 @@ mod tests {
             let r = export(&d.pool, one.clone(), Opts::default(), all()).await;
             assert_eq!(r.error, None);
             export(&d.pool, two.clone(), Opts::default(), all()).await;
-            let ents = lines(&one, "entities.jsonl");
+            let ents = lines(&one, "entities.jsonl").await;
             assert_eq!(ents.len(), 3, "the parsed entity is not exported");
             let ids: Vec<String> = ents
                 .iter()
@@ -987,9 +989,9 @@ mod tests {
                 ents[0].starts_with(r#"{"id":"note:c","kind":"note","project":null,"title":"C""#)
             );
             for f in ["entities.jsonl", "links.jsonl"] {
-                assert_eq!(lines(&one, f), lines(&two, f));
+                assert_eq!(lines(&one, f).await, lines(&two, f).await);
             }
-            let links = lines(&one, "links.jsonl");
+            let links = lines(&one, "links.jsonl").await;
             assert_eq!(links.len(), 2);
             assert!(
                 links[0].contains(r#""src":"note:c""#) && links[1].contains(r#""src":"task:a""#)
@@ -1000,7 +1002,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(mode.mode() & 0o777, 0o700);
             assert_eq!((r.entities, r.links), (3, 2));
-            assert_eq!(r.txs, lines(&one, "tx.jsonl").len() as u64);
+            assert_eq!(r.txs, lines(&one, "tx.jsonl").await.len() as u64);
         })
     }
 
@@ -1011,19 +1013,19 @@ mod tests {
             let (a, _, _) = seed(&d).await;
             let dir = d.root.join("export").join("e");
             export(&d.pool, dir.clone(), Opts::default(), all()).await;
-            let before = lines(&dir, "entities.jsonl");
-            let links_before = lines(&dir, "links.jsonl");
+            let before = lines(&dir, "entities.jsonl").await;
+            let links_before = lines(&dir, "links.jsonl").await;
             retitle(&d.h, a, "A, renamed").await;
             let r = export(&d.pool, dir.clone(), Opts::default(), all()).await;
             assert_eq!(r.error, None);
-            let after = lines(&dir, "entities.jsonl");
+            let after = lines(&dir, "entities.jsonl").await;
             assert_eq!(before.len(), after.len());
             let changed: Vec<usize> = (0..before.len())
                 .filter(|&i| before[i] != after[i])
                 .collect();
             assert_eq!(changed.len(), 1);
             assert!(after[changed[0]].contains("A, renamed"));
-            assert_eq!(links_before, lines(&dir, "links.jsonl"));
+            assert_eq!(links_before, lines(&dir, "links.jsonl").await);
             assert!(!tmp_of(&dir).exists());
         })
     }
@@ -1045,11 +1047,13 @@ mod tests {
             export(&d.pool, plain.clone(), Opts::default(), all()).await;
             assert!(
                 !lines(&plain, "entities.jsonl")
+                    .await
                     .iter()
                     .any(|l| l.contains("session:s1"))
             );
             assert!(
                 !lines(&plain, "links.jsonl")
+                    .await
                     .iter()
                     .any(|l| l.contains("touched"))
             );
@@ -1062,15 +1066,17 @@ mod tests {
             export(&d.pool, full.clone(), opts, all()).await;
             assert!(
                 lines(&full, "entities.jsonl")
+                    .await
                     .iter()
                     .any(|l| l.contains("session:s1"))
             );
             assert!(
                 lines(&full, "links.jsonl")
+                    .await
                     .iter()
                     .any(|l| l.contains("touched"))
             );
-            assert_eq!(lines(&full, "link_stat.jsonl").len(), 1);
+            assert_eq!(lines(&full, "link_stat.jsonl").await.len(), 1);
         })
     }
 
@@ -1091,7 +1097,7 @@ mod tests {
             assert_eq!(r.entities, 2);
             for f in ["entities.jsonl", "links.jsonl", "history.jsonl"] {
                 assert!(
-                    !lines(&dir, f).iter().any(|l| l.contains("note:c")),
+                    !lines(&dir, f).await.iter().any(|l| l.contains("note:c")),
                     "{f} leaked the denied entity"
                 );
             }
@@ -1134,7 +1140,7 @@ mod tests {
             let dir = d.root.join("export").join("e");
             let r = export(&d.pool, dir.clone(), Opts::default(), deny).await;
             assert_eq!(r.error, None);
-            let txs = lines(&dir, "tx.jsonl");
+            let txs = lines(&dir, "tx.jsonl").await;
             assert!(
                 !txs.iter().any(|l| l.contains("CANARY-door5")),
                 "the denied entity's tx note left the store"
@@ -1144,7 +1150,7 @@ mod tests {
             // Unfiltered, every tx is there.
             let all_dir = d.root.join("export").join("all");
             let r = export(&d.pool, all_dir.clone(), Opts::default(), all()).await;
-            assert!(lines(&all_dir, "tx.jsonl").len() > txs.len());
+            assert!(lines(&all_dir, "tx.jsonl").await.len() > txs.len());
             assert_eq!(r.error, None);
         })
     }
@@ -1156,7 +1162,7 @@ mod tests {
             seed(&d).await;
             let dir = d.root.join("export").join("e");
             export(&d.pool, dir.clone(), Opts::default(), all()).await;
-            let good = lines(&dir, "entities.jsonl");
+            let good = lines(&dir, "entities.jsonl").await;
             let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let boom: Allow = Arc::new(move |_| {
                 if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
@@ -1167,7 +1173,7 @@ mod tests {
             let r = export(&d.pool, dir.clone(), Opts::default(), boom.clone()).await;
             assert!(r.error.is_some());
             assert_eq!(
-                lines(&dir, "entities.jsonl"),
+                lines(&dir, "entities.jsonl").await,
                 good,
                 "the earlier export is intact"
             );
@@ -1200,13 +1206,19 @@ mod tests {
             std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o755)).unwrap();
             let repo = work.join("repo");
             std::fs::create_dir_all(repo.join("src")).unwrap();
-            eitri::replace_file(&repo.join("README.md"), b"mine").unwrap();
-            eitri::replace_file(&repo.join("entities.jsonl"), b"not an export's alone").unwrap();
+            eitri::replace_file_async(&repo.join("README.md"), b"mine")
+                .await
+                .unwrap();
+            eitri::replace_file_async(&repo.join("entities.jsonl"), b"not an export's alone")
+                .await
+                .unwrap();
             let r = export(&d.pool, repo.clone(), Opts::default(), all()).await;
             let e = r.error.expect("refused");
             assert!(e.contains("replaces only an earlier export"), "{e}");
             assert_eq!(
-                eitri::read_string(&repo.join("README.md"), crate::graph::READ_CAP).unwrap(),
+                eitri::read_string_async(&repo.join("README.md"), crate::graph::READ_CAP)
+                    .await
+                    .unwrap(),
                 "mine"
             );
             assert!(repo.join("src").is_dir());
@@ -1214,10 +1226,14 @@ mod tests {
             let mode = std::fs::metadata(&work).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o755, "an existing parent keeps its mode");
             // A file at DIR, and foreign files at DIR.tmp or DIR.old, are refused alike.
-            eitri::replace_file(&work.join("plain"), b"mine").unwrap();
+            eitri::replace_file_async(&work.join("plain"), b"mine")
+                .await
+                .unwrap();
             for (name, side) in [("t", "t.tmp"), ("o", "o.old")] {
                 std::fs::create_dir(work.join(side)).unwrap();
-                eitri::replace_file(&work.join(side).join("keep"), b"mine").unwrap();
+                eitri::replace_file_async(&work.join(side).join("keep"), b"mine")
+                    .await
+                    .unwrap();
                 let r = export(&d.pool, work.join(name), Opts::default(), all()).await;
                 assert!(r.error.is_some(), "{side}");
                 assert!(work.join(side).join("keep").exists(), "{side}");
@@ -1227,7 +1243,9 @@ mod tests {
             let e = r.error.expect("a file is refused");
             assert!(e.contains("is not a folder"), "{e}");
             assert_eq!(
-                eitri::read_string(&work.join("plain"), crate::graph::READ_CAP).unwrap(),
+                eitri::read_string_async(&work.join("plain"), crate::graph::READ_CAP)
+                    .await
+                    .unwrap(),
                 "mine"
             );
             // An empty folder and an earlier export are replaced; the export's own folder is 0700.
@@ -1237,7 +1255,7 @@ mod tests {
                 let r = export(&d.pool, fresh.clone(), Opts::default(), all()).await;
                 assert_eq!(r.error, None);
             }
-            assert_eq!(lines(&fresh, "entities.jsonl").len(), 3);
+            assert_eq!(lines(&fresh, "entities.jsonl").await.len(), 3);
             let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700);
             assert_eq!(
@@ -1249,7 +1267,7 @@ mod tests {
 
     async fn ents_of(d: &Db) -> Vec<(String, String, Option<String>, Value, i64)> {
         d.pool
-            .with(|c| {
+            .with(|_b, c| {
                 let mut s = c
                     .prepare(&format!("select {COLS} from entity order by id"))
                     .unwrap();
@@ -1267,7 +1285,7 @@ mod tests {
 
     async fn links_of(d: &Db) -> Vec<(String, String, String)> {
         d.pool
-            .with(|c| {
+            .with(|_b, c| {
                 let mut s = c
                     .prepare(
                         "select s.id, l.kind, t.id from link l join entity s on s.n = l.src \
@@ -1309,7 +1327,7 @@ mod tests {
             assert_eq!(want, ents_of(&b).await);
             let hist: i64 = b
                 .pool
-                .with(|c| {
+                .with(|_b, c| {
                     c.query_row("select count(*) from entity_hist", [], |r| r.get(0))
                         .unwrap()
                 })
@@ -1319,7 +1337,7 @@ mod tests {
             // The imported txs are real versions.
             let imported: i64 = b
                 .pool
-                .with(|c| {
+                .with(|_b, c| {
                     c.query_row(
                         "select count(*) from tx where actor = 'import' and tool = 'import' and imported = 0",
                         [],
@@ -1375,7 +1393,7 @@ mod tests {
             let again = b2.root.join("export").join("again");
             export(&b2.pool, again.clone(), Opts::default(), all()).await;
             for f in ["entities.jsonl", "links.jsonl"] {
-                assert_eq!(lines(&dir, f), lines(&again, f));
+                assert_eq!(lines(&dir, f).await, lines(&again, f).await);
             }
         })
     }

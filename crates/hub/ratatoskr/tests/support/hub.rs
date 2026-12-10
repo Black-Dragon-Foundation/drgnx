@@ -109,7 +109,13 @@ pub struct Hub {
 
 impl Hub {
     /// The hub run from the binary at BIN (a copy the test may replace: an update), its stderr in `hub-N.err`.
-    pub fn start_from(bin: &Path, root: &Root, n: usize, extra: &[&str]) -> Hub {
+    pub fn start_from(
+        b2: &saman::Blocking,
+        bin: &Path,
+        root: &Root,
+        n: usize,
+        extra: &[&str],
+    ) -> Hub {
         let stderr = root.dir.path().join(format!("hub-{n}.err"));
         let mut child = Command::new(bin)
             .args([
@@ -123,9 +129,10 @@ impl Hub {
             .envs(root.vars())
             .current_dir(root.dir.path())
             .spawn(
+                b2,
                 Io::Null,
                 Io::Null,
-                Io::file(eitri::open_append(&stderr, Some(0o666)).unwrap()),
+                Io::file(eitri::open_append(b2, &stderr, Some(0o666)).unwrap()),
             )
             .unwrap();
         let pid = child.id();

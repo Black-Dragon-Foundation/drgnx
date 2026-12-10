@@ -16,7 +16,7 @@ fn main() {
 
 #[cfg(feature = "ghostty")]
 fn main() {
-    match serve() {
+    saman::entry(|b| match serve(b) {
         Ok((code, signal)) => std::process::exit(code.unwrap_or(128 + signal.unwrap_or(0))),
         Err(e) => {
             let said = match e.detail() {
@@ -28,11 +28,12 @@ fn main() {
             }
             std::process::exit(1);
         }
-    }
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
 }
 
 #[cfg(feature = "ghostty")]
-fn serve() -> villa::Result<glugg::run::Exit> {
+fn serve(b: &saman::Blocking) -> villa::Result<glugg::run::Exit> {
     use glugg::{pty, worker};
 
     let level = match std::env::var("DRGNX_TERM_LOG").as_deref() {
@@ -91,12 +92,12 @@ fn serve() -> villa::Result<glugg::run::Exit> {
         .map_err(|e| villa::Error::from(e).with_detail(socket.clone()))?;
     let env: Vec<(String, String)> = std::env::vars().collect();
     let size = pty::winsize(opts.cols, opts.rows, opts.cell_px);
-    let pty = pty::Pty::spawn(program, rest, &dir, &env, size)
+    let pty = pty::Pty::spawn(b, program, rest, &dir, &env, size)
         .map_err(|e| villa::Error::from(e).with_detail(program.clone()))?;
     // the canvases beside the socket, in the user's own term directory: `<id>.img/`
     opts.img_dir = Some(std::path::Path::new(&socket).with_extension("img"));
-    let worker = worker::Worker::new(&opts)?;
-    let exit = glugg::run::run(worker, pty, None, Some(listener)).map_err(villa::Error::from);
+    let worker = worker::Worker::new(b, &opts)?;
+    let exit = glugg::run::run(b, worker, pty, None, Some(listener)).map_err(villa::Error::from);
     glugg::removed(std::fs::remove_file(&socket), "the worker's socket");
     exit
 }

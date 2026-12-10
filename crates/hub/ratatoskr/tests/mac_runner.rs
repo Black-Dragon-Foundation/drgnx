@@ -138,7 +138,7 @@ struct Hub {
 }
 
 impl Hub {
-    fn new(dir: &Path) -> Hub {
+    fn new(b: &saman::Blocking, dir: &Path) -> Hub {
         let bundle = std::env::var("DRGNX_TEST_MAC_BUNDLE")
             .expect("DRGNX_TEST_MAC_BUNDLE: the lane sets it");
         let bundles = dir.join("bundles");
@@ -149,7 +149,7 @@ impl Hub {
         let (q, events) = Queue::for_test(QueueCfg {
             hub_id: "hub-mac-ci".into(),
             exec_root: dir.join("exec"),
-            local: LocalRunner::new(Admission::Fixed(1), dir),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("runtime.db"),
         });
         let reg = Registry::new(Cfg {
@@ -405,7 +405,7 @@ mod mac_runner {
             saman::block_on_current(async move {
                 let dir = tempfile::tempdir().unwrap();
                 let root = root(b, "e2e");
-                let mut hub = Hub::new(dir.path());
+                let mut hub = Hub::new(b, dir.path());
                 let view = hub.add("mac", &root).await;
                 assert!(view.to_string().contains("macos"), "{view}");
                 assert!(!sh(b, &format!("ls '{root}/bin'")).is_empty());
@@ -448,7 +448,7 @@ mod mac_runner {
             saman::block_on_current(async move {
                 let dir = tempfile::tempdir().unwrap();
                 let root = root(b, "oom");
-                let mut hub = Hub::new(dir.path());
+                let mut hub = Hub::new(b, dir.path());
                 hub.add("mac", &root).await;
                 let (work, blobs) = project(b, dir.path());
                 let hog = |pre: &str| {
@@ -475,7 +475,7 @@ mod mac_runner {
         saman::entry(|b| saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let root = root(b, "link");
-            let mut hub = Hub::new(dir.path());
+            let mut hub = Hub::new(b, dir.path());
             hub.add("mac", &root).await;
             let (work, blobs) = project(b, dir.path());
             // the job runs until the row writes `go` into its TMPDIR (a job writes nothing else of its attempt folder)
@@ -542,7 +542,7 @@ mod mac_runner {
             saman::block_on_current(async move {
                 let dir = tempfile::tempdir().unwrap();
                 let root = root(b, "net");
-                let mut hub = Hub::new(dir.path());
+                let mut hub = Hub::new(b, dir.path());
                 hub.add("mac", &root).await;
                 let (work, blobs) = project(b, dir.path());
                 // a /bin/sh here-document in a job that doesn't write its tree: bash 3.2 makes it in /tmp (the build addition's

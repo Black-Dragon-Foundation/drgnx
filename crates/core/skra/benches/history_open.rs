@@ -22,7 +22,7 @@ fn scene_run(b: &saman::Blocking) -> ExitCode {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return fail(format!("cannot make {}: {e}", dir.display()));
     }
-    let result = run(&dir);
+    let result = run(b, &dir);
     let removed = eitri::open_path(b, &dir, eitri::Kind::Dir).and_then(|d| {
         let fd = std::os::fd::AsFd::as_fd(&d.fd);
         eitri::remove_beneath(b, fd, Path::new("doc.txt"))?;
@@ -37,15 +37,15 @@ fn scene_run(b: &saman::Blocking) -> ExitCode {
     }
 }
 
-fn run(dir: &Path) -> Result<(), String> {
-    let s = scene::prepare(dir, 100 << 20, 200_000).map_err(|e| e.to_string())?;
+fn run(b: &saman::Blocking, dir: &Path) -> Result<(), String> {
+    let s = scene::prepare(b, dir, 100 << 20, 200_000).map_err(|e| e.to_string())?;
     let mut worst = 0.0f64;
     let mut sum_plain = 0.0;
     let mut sum_logged = 0.0;
     let t0 = stund::real::Instant::now();
     let now = move || t0.elapsed().as_secs_f64();
     for rep in 0..5 {
-        let (plain, logged) = scene::rep(&s, rep, &now).map_err(|e| e.to_string())?;
+        let (plain, logged) = scene::rep(b, &s, rep, &now).map_err(|e| e.to_string())?;
         worst = worst.max(logged - plain);
         sum_plain += plain;
         sum_logged += logged;
@@ -65,7 +65,7 @@ fn run(dir: &Path) -> Result<(), String> {
         .nth(1)
         .unwrap_or_else(|| "target/vag/history_open.json".into());
     report
-        .write_json(&out)
+        .write_json(b, &out)
         .map_err(|e| format!("cannot write {out}: {e}"))
 }
 

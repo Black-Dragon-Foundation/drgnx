@@ -82,11 +82,12 @@ pub fn git(
                 .env("GIT_TERMINAL_PROMPT", "0");
         }
     }
-    run(cmd, root, stdin, deadline, cancel)
+    run(b, cmd, root, stdin, deadline, cancel)
 }
 
 /// CMD in ROOT: see [`git`].
 pub fn run(
+    b: &saman::Blocking,
     mut cmd: crate::proc::Command,
     root: &Path,
     stdin: Option<&[u8]>,
@@ -100,7 +101,7 @@ pub fn run(
     cmd.current_dir(root);
     let feed = if stdin.is_some() { Io::Pipe } else { Io::Null };
     let mut child = cmd
-        .spawn(feed, Io::Pipe, Io::Pipe)
+        .spawn(b, feed, Io::Pipe, Io::Pipe)
         .map_err(|e| villa::Error::io(format!("git: {e}")))?;
     let pid = child.id();
     if let (Some(text), Some(mut w)) = (stdin, child.stdin.take()) {

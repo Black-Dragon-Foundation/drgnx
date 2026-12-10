@@ -55,13 +55,13 @@ pub(crate) fn read_line(
 
 /// SOCKET's directory, checked ([`paths::trusted_dir`]): every client path goes through it before it reads, connects
 /// to or signals anything (a `/tmp` fallback directory could be another user's).
-pub fn trusted(socket: &Path) -> std::io::Result<OwnedFd> {
-    paths::trusted_dir(socket.parent().unwrap_or(Path::new("/")))
+pub fn trusted(b: &saman::Blocking, socket: &Path) -> std::io::Result<OwnedFd> {
+    paths::trusted_dir(b, socket.parent().unwrap_or(Path::new("/")))
 }
 
 /// Why SOCKET's directory is refused, when it is there and fails the check (a missing one is no hub: none).
-pub fn refused(socket: &Path) -> Option<String> {
-    match trusted(socket) {
+pub fn refused(b: &saman::Blocking, socket: &Path) -> Option<String> {
+    match trusted(b, socket) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(e.to_string()),
         _ => None,
     }
@@ -72,9 +72,9 @@ fn name_of(socket: &Path) -> &Path {
     Path::new(socket.file_name().unwrap_or_default())
 }
 
-pub fn connect(socket: &Path, within: Duration) -> villa::Result<UnixStream> {
-    let dir = trusted(socket).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    match paths::owned_in_trusted(&dir, name_of(socket)) {
+pub fn connect(b: &saman::Blocking, socket: &Path, within: Duration) -> villa::Result<UnixStream> {
+    let dir = trusted(b, socket).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    match paths::owned_in_trusted(b, &dir, name_of(socket)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(e.to_string()));
         }
@@ -88,9 +88,9 @@ pub fn connect(socket: &Path, within: Duration) -> villa::Result<UnixStream> {
 }
 
 /// Does a hub answer `ping` on SOCKET?  Its pid.  (A v1 hub sends its challenge first; a v0 hub answers at once.)
-pub fn ping(socket: &Path, within: Duration) -> Option<u32> {
+pub fn ping(b: &saman::Blocking, socket: &Path, within: Duration) -> Option<u32> {
     let deadline = eykt::clock::real_now() + within;
-    let mut s = connect(socket, within).ok()?;
+    let mut s = connect(b, socket, within).ok()?;
     s.write_all(b"{\"id\":0,\"method\":\"ping\"}\n").ok()?;
     let mut r = BufReader::new(s);
     for _ in 0..4 {
@@ -107,9 +107,9 @@ pub fn ping(socket: &Path, within: Duration) -> Option<u32> {
 
 /// A v0 line to a Lisp hub, which serves it without a hello: METHOD with no params.  Whether it answered.  The
 /// connection stays until the answer is read: a Lisp hub that finds its client gone does not carry out a `shutdown`.
-pub fn v0_call(socket: &Path, method: &str) -> bool {
+pub fn v0_call(b: &saman::Blocking, socket: &Path, method: &str) -> bool {
     let deadline = eykt::clock::real_now() + Duration::from_secs(2);
-    let Ok(mut s) = connect(socket, Duration::from_secs(2)) else {
+    let Ok(mut s) = connect(b, socket, Duration::from_secs(2)) else {
         return false;
     };
     let line = json!({"id": 1, "method": method}).to_string();
@@ -127,19 +127,20 @@ pub fn v0_call(socket: &Path, method: &str) -> bool {
 
 impl Client {
     /// A user connection to the hub at ENV's socket.  Errors say what failed (no cap, no socket, a wrong proof).
-    pub fn user(env: &Env, within: Duration) -> villa::Result<Client> {
+    pub fn user(b: &saman::Blocking, env: &Env, within: Duration) -> villa::Result<Client> {
         let socket = paths::socket_path(env);
-        Client::user_at(&socket, within)
+        Client::user_at(b, &socket, within)
     }
 
-    pub fn user_at(socket: &Path, within: Duration) -> villa::Result<Client> {
+    pub fn user_at(b: &saman::Blocking, socket: &Path, within: Duration) -> villa::Result<Client> {
         let deadline = eykt::clock::real_now() + within;
         let cap_file: PathBuf = paths::cap_path(socket);
-        let dir = trusted(socket)?;
-        let cap = paths::open_in_trusted(&dir, name_of(&cap_file))
+        let dir = trusted(b, socket)?;
+        let cap = paths::open_in_trusted(b, &dir, name_of(&cap_file))
             .and_then(|f| Cap::read_from(f, &cap_file))
             .map_err(|e| villa::Error::invalid(format!("cap {}: {e}", cap_file.display())))?;
-        let stream = connect(socket, within).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let stream =
+            connect(b, socket, within).map_err(|e| villa::Error::invalid(e.to_string()))?;
         let writer = stream.try_clone()?;
         let mut reader = BufReader::new(stream);
         // the challenge is the first line
@@ -338,28 +339,28 @@ mod tests {
             private(&dir);
             let (socket, taken) = stub(b, &dir, None);
             // a private directory: served
-            assert_eq!(ping(&socket, Duration::from_secs(2)), Some(7));
-            assert!(v0_call(&socket, "ping"));
-            let mut c = Client::user_at(&socket, Duration::from_secs(2)).unwrap();
+            assert_eq!(ping(b, &socket, Duration::from_secs(2)), Some(7));
+            assert!(v0_call(b, &socket, "ping"));
+            let mut c = Client::user_at(b, &socket, Duration::from_secs(2)).unwrap();
             assert_eq!(
                 c.call("status", json!({}), Duration::from_secs(2)).unwrap()["pid"],
                 7
             );
-            assert_eq!(refused(&socket), None);
+            assert_eq!(refused(b, &socket), None);
             let own = std::cell::Cell::new(0);
             let before = taken_by_the_code(&socket, &taken, &own);
             // open to others: each path refuses and nothing connects
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(ping(&socket, Duration::from_secs(2)), None);
-            assert!(!v0_call(&socket, "shutdown"));
-            let e = Client::user_at(&socket, Duration::from_secs(2))
+            assert_eq!(ping(b, &socket, Duration::from_secs(2)), None);
+            assert!(!v0_call(b, &socket, "shutdown"));
+            let e = Client::user_at(b, &socket, Duration::from_secs(2))
                 .err()
                 .unwrap();
             assert!(
                 e.message().contains("is open to other users (mode 755"),
                 "{e}"
             );
-            assert!(refused(&socket).is_some_and(|r| r.contains("open to other users")));
+            assert!(refused(b, &socket).is_some_and(|r| r.contains("open to other users")));
             assert_eq!(
                 taken_by_the_code(&socket, &taken, &own),
                 before,
@@ -370,22 +371,22 @@ mod tests {
             let link = root.path().join("link");
             std::os::unix::fs::symlink(&dir, &link).unwrap();
             let via = link.join("hub-x.sock");
-            assert_eq!(ping(&via, Duration::from_secs(2)), None);
+            assert_eq!(ping(b, &via, Duration::from_secs(2)), None);
             assert!(
-                Client::user_at(&via, Duration::from_secs(2))
+                Client::user_at(b, &via, Duration::from_secs(2))
                     .err()
                     .unwrap()
                     .message()
                     .contains("is not a directory")
             );
             // a missing directory is no hub, not a refusal
-            assert_eq!(refused(&root.path().join("gone/hub-x.sock")), None);
+            assert_eq!(refused(b, &root.path().join("gone/hub-x.sock")), None);
             // a socket of another user's in a private directory (only root can make one here): not connected to
             if rustix::process::geteuid().is_root() {
                 let before = taken_by_the_code(&socket, &taken, &own);
                 std::os::unix::fs::lchown(&socket, Some(65534), Some(65534)).unwrap();
-                assert_eq!(ping(&socket, Duration::from_secs(2)), None);
-                let e = Client::user_at(&socket, Duration::from_secs(2))
+                assert_eq!(ping(b, &socket, Duration::from_secs(2)), None);
+                let e = Client::user_at(b, &socket, Duration::from_secs(2))
                     .err()
                     .unwrap();
                 assert!(e.message().ends_with("belongs to another user"), "{e}");
@@ -408,7 +409,7 @@ mod tests {
             eitri::fs::write(b, &elsewhere, "ab".repeat(32)).unwrap();
             std::fs::remove_file(dir.join("hub-x.cap")).unwrap();
             std::os::unix::fs::symlink(&elsewhere, dir.join("hub-x.cap")).unwrap();
-            assert!(Client::user_at(&socket, Duration::from_secs(2)).is_err());
+            assert!(Client::user_at(b, &socket, Duration::from_secs(2)).is_err());
             assert_eq!(
                 taken_by_the_code(&socket, &taken, &std::cell::Cell::new(0)),
                 0,
@@ -430,7 +431,7 @@ mod tests {
                 &dir,
                 Some("0000000000000000000000000000000000000000000000000000000000000000"),
             );
-            let e = Client::user_at(&socket, Duration::from_secs(2))
+            let e = Client::user_at(b, &socket, Duration::from_secs(2))
                 .err()
                 .unwrap();
             assert!(

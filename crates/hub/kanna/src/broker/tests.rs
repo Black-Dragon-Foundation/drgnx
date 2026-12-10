@@ -44,8 +44,8 @@ impl Fx {
             headless_shell: false,
             stop_grace: STOP_GRACE,
         };
-        saman::spawn_thread("ratatoskr:tests", move |_b| {
-            host::serve(&cfg, end.into(), ready_w.into())
+        saman::spawn_thread("ratatoskr:tests", move |b| {
+            host::serve(b, &cfg, end.into(), ready_w.into())
         })
         .unwrap();
         let mut line = String::new();

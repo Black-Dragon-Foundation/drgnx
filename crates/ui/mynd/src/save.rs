@@ -78,7 +78,7 @@ pub fn run(
     let task = pool.spawn("mynd-file-save", async move {
         let res: villa::Result<()> = async {
             let receipt = saman::blocking::FS
-                .run("mynd-file-save", move |_b| job.run())
+                .run("mynd-file-save", move |b| job.run(b))
                 .await??;
             store.saved(doc, receipt)
         }

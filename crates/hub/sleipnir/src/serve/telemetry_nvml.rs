@@ -135,7 +135,7 @@ impl Nvml {
 }
 
 impl GpuReader for Nvml {
-    fn read(&mut self) -> Option<GpuReading> {
+    fn read(&mut self, _b: &saman::Blocking) -> Option<GpuReading> {
         let (mut util, mut used, mut total, mut temp, mut power) =
             (None::<f64>, 0.0, None::<f64>, None::<f64>, None::<f64>);
         for &d in &self.devices {
@@ -252,31 +252,37 @@ mod tests {
     /// temperature, the memory and the power (milliwatts to watts) summed.
     #[test]
     fn two_cards_read_as_one_reading() {
-        let mut n = Nvml::with_api(api(), None).expect("two cards");
-        assert_eq!(
-            n.read(),
-            Some(GpuReading {
-                util: 55.0,
-                mem_mib: 4096.0,
-                mem_total_mib: Some(16_384.0),
-                temp_c: Some(66.0),
-                power_w: Some(250.5),
-            })
-        );
+        saman::entry(|b| {
+            let mut n = Nvml::with_api(api(), None).expect("two cards");
+            assert_eq!(
+                n.read(b),
+                Some(GpuReading {
+                    util: 55.0,
+                    mem_mib: 4096.0,
+                    mem_total_mib: Some(16_384.0),
+                    temp_c: Some(66.0),
+                    power_w: Some(250.5),
+                })
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure: a card that can't say its power (`NVML_ERROR_NOT_SUPPORTED`) has no power series, and the rest is
     /// there.
     #[test]
     fn what_a_card_cannot_say_has_no_series() {
-        let a = Api {
-            power: power_unsupported,
-            ..api()
-        };
-        let mut n = Nvml::with_api(a, None).expect("two cards");
-        let r = n.read().expect("a reading");
-        assert_eq!((r.util, r.power_w), (55.0, None));
-        assert_eq!(r.temp_c, Some(66.0));
+        saman::entry(|b| {
+            let a = Api {
+                power: power_unsupported,
+                ..api()
+            };
+            let mut n = Nvml::with_api(a, None).expect("two cards");
+            let r = n.read(b).expect("a reading");
+            assert_eq!((r.util, r.power_w), (55.0, None));
+            assert_eq!(r.temp_c, Some(66.0));
+        })
+        .unwrap();
     }
 
     /// [D] pure: a driver that does not start, or a machine with no card, is no reader.

@@ -451,7 +451,7 @@ fn handle(
     project: &Path,
     input: &Value,
 ) -> villa::Result<Done> {
-    let mut c = Client::user(env, HOOK_WAIT)?;
+    let mut c = Client::user(b, env, HOOK_WAIT)?;
     handle_with(b, &mut c, env, event, kind, project, input)
 }
 
@@ -735,7 +735,7 @@ pub(crate) fn record_payload(
     let folder = dir.join(word(kind));
     std::fs::create_dir_all(&folder)?;
     let mut n = 1u32;
-    while !eitri::create_new(&folder.join(format!(".{n:06}")), 0o600)
+    while !eitri::create_new(b, &folder.join(format!(".{n:06}")), 0o600)
         .map_err(|e| villa::Error::invalid(e.to_string()))?
     {
         n += 1;
@@ -938,7 +938,7 @@ pub(crate) fn run_setup(
 /// answer.
 fn code_roots(b: &saman::Blocking, env: &Env, project: &Path) -> Vec<Served> {
     let roots = match crate::supervise::ensure_quiet(b, env, crate::supervise::ENSURE_TIMEOUT) {
-        0 => Client::user(env, Duration::from_secs(5)).and_then(|mut c| roots_of(&mut c)),
+        0 => Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| roots_of(&mut c)),
         _ => Err(villa::Error::unavailable("the hub did not start")),
     };
     match roots {
@@ -1147,7 +1147,7 @@ mod tests {
             assert!(!text.contains("hunter2"), "{text}");
             let v: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(v["tool_input"]["env"]["PATH"], "/usr/bin");
-            let found = runstav::recording::lint_run(dir.path()).unwrap();
+            let found = runstav::recording::lint_run(b, dir.path()).unwrap();
             assert!(found.is_empty(), "{found:?}");
         })
         .unwrap();

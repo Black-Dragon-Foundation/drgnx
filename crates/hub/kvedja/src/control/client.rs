@@ -15,9 +15,14 @@ pub fn ctl_of(socket: &Path) -> PathBuf {
 
 /// METHOD asked on the control socket CTL, answered within WITHIN (sync: for the commands). An `Err` is a socket that is
 /// missing or refuses, no answer in time, or the hub's refusal of the method.
-pub fn ask(ctl: &Path, method: &str, within: Duration) -> villa::Result<Value> {
+pub fn ask(
+    b: &saman::Blocking,
+    ctl: &Path,
+    method: &str,
+    within: Duration,
+) -> villa::Result<Value> {
     let deadline = eykt::clock::real_now() + within;
-    let mut s = crate::client::connect(ctl, within)?;
+    let mut s = crate::client::connect(b, ctl, within)?;
     s.write_all(format!("{}\n", request_line(1, method)).as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", ctl.display())))?;
     let mut r = BufReader::new(s);
@@ -33,14 +38,19 @@ pub fn ask(ctl: &Path, method: &str, within: Duration) -> villa::Result<Value> {
 /// [`ask`] from a task: the call runs on a blocking thread, so the runtime that awaits it is never held.
 pub async fn ask_async(ctl: &Path, method: &str, within: Duration) -> villa::Result<Value> {
     let (ctl, method) = (ctl.to_path_buf(), method.to_owned());
-    eykt::clock::blocking(move |_b| ask(&ctl, &method, within)).await?
+    eykt::clock::blocking(move |b| ask(b, &ctl, &method, within)).await?
 }
 
 /// [`ask`] for a command that has a fallback: none when there is no control socket to ask (no hub, an older hub, a socket
 /// that refuses) or it does not answer in time.
-pub fn try_ask(socket: &Path, method: &str, within: Duration) -> Option<Value> {
+pub fn try_ask(
+    b: &saman::Blocking,
+    socket: &Path,
+    method: &str,
+    within: Duration,
+) -> Option<Value> {
     let ctl = ctl_of(socket);
-    match ask(&ctl, method, within) {
+    match ask(b, &ctl, method, within) {
         Ok(v) => Some(v),
         Err(e) => {
             tracing::debug!("the control socket {}: {e}", ctl.display());

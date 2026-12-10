@@ -14,7 +14,7 @@ impl Queue {
         self.watch.gate.enter();
         let mut t = Ticked::default();
         // what the jobs here use now, from their slices: admission's budget and eviction read it
-        self.count_local_use(st);
+        self.count_local_use(b, st);
         st.sync_inputs();
         for (job, attempt) in st.attempts.graces_due(now) {
             let effects = st.attempts.step(
@@ -95,7 +95,7 @@ impl Queue {
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
         let running = st.local_running(&eff);
-        for id in self.local.ladder(&running, st.last_local_start, now) {
+        for id in self.local.ladder(b, &running, st.last_local_start, now) {
             if !t.evict.contains(&id) {
                 t.evict.push(id);
             }
@@ -117,7 +117,7 @@ impl Queue {
                 }
             }
             // the hub's own producers (§2.1's sources), on the hub folder's file system
-            if let Ok(df) = sleipnir::sync::guard::df(&self.exec_root) {
+            if let Ok(df) = sleipnir::sync::guard::df(b, &self.exec_root) {
                 // what runs is the job store's to say: a live job's folder is an active pin of the pass
                 let active: std::collections::BTreeSet<String> =
                     st.store.live().into_iter().map(|j| j.id).collect();
@@ -164,7 +164,7 @@ impl Queue {
             &weights,
         );
         let by_id: HashMap<&JobId, &Job> = queued.iter().map(|j| (&j.id, j)).collect();
-        st.reservation = self.head_reservation(st, &order, &by_id, &eff, now);
+        st.reservation = self.head_reservation(b, st, &order, &by_id, &eff, now);
         for id in &order {
             let job = by_id[id];
             let e = eff.get(id).copied().unwrap_or(job.own);
@@ -352,6 +352,7 @@ impl Queue {
     /// probe (none when it admits by count), a runner's from its last `ready`; a runner that sent none isn't counted.
     fn head_reservation(
         &self,
+        b2: &saman::Blocking,
         st: &Core,
         order: &[JobId],
         by_id: &HashMap<&JobId, &Job>,
@@ -380,7 +381,7 @@ impl Queue {
                     let end = forseti::expected_end(rj.started, rj.expected.minutes * 60.0);
                     ends.insert(rj.id.clone(), end);
                 }
-                machines.extend(self.local.state(&running, st.last_local_start, now));
+                machines.extend(self.local.state(b2, &running, st.last_local_start, now));
             } else if let Some(rd) = st.runners.get(&c.name).and_then(|r| r.ready.as_ref()) {
                 let mut running = vec![];
                 for (id, o) in st.on.iter().filter(|(_, o)| o.machine == c.name) {
@@ -857,6 +858,7 @@ impl Queue {
                     let exp = st.expected_on(&job.spec, LOCAL);
                     let basis = st.basis_on(&job.spec, q.place.sizing.as_ref(), LOCAL);
                     match self.local.admit_with(
+                        b,
                         job,
                         eff,
                         &exp,

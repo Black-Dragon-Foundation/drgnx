@@ -113,7 +113,7 @@ async fn a_rows_job_on_r1(
     let (q, rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
-        local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
+        local: one_slot_runner(dir),
         store: dir.join("jobs.db"),
     });
     if restore {
@@ -282,7 +282,7 @@ fn learned_placement_comes_back_after_a_restart() {
             Queue::for_test(QueueCfg {
                 hub_id: "h".into(),
                 exec_root: dir.path().to_path_buf(),
-                local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir.path()),
+                local: one_slot_runner(dir.path()),
                 store: dir.path().join("jobs.db"),
             })
             .0
@@ -421,8 +421,8 @@ fn a_local_job_counts_what_its_slice_uses() {
         )
         .unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.read_local_use(Box::new(move |id| {
-            super::super::local::slice_used_mib(&manager, &crate::exec::unit::job_slice_name(id))
+        q.read_local_use(Box::new(move |b, id| {
+            super::super::local::slice_used_mib(b, &manager, &crate::exec::unit::job_slice_name(id))
         }));
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
@@ -536,7 +536,7 @@ fn an_unreadable_slice_counts_its_reserve_and_says_so_once() {
     saman::entry(|_| {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.read_local_use(Box::new(|_| None));
+        q.read_local_use(Box::new(|_, _| None));
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         q.tick(100);
         q.tick(101);
@@ -560,66 +560,69 @@ fn needing(id: &str, own: Priority, needs: &[&str]) -> Submit {
 // machine stays its own until it ends
 #[test]
 fn whole_machine_drains_and_waits_for_p1_p2() {
-    saman::entry(|_| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = Queue::for_test(QueueCfg {
-            hub_id: "h".into(),
-            exec_root: dir.path().to_path_buf(),
-            local: LocalRunner::new(super::super::local::Admission::Fixed(4), dir.path()),
-            store: dir.path().join("jobs.db"),
-        });
-        let ran = |q: &Queue, id: &str, at: u64| {
-            q.ended_on_owner(id, Exited::new(Verdict::Pass, 5.0), at);
-            q.release_on_owner(id);
-        };
-        q.submit_on_owner(here_job("w1", Priority::P3, 64), 100);
-        assert_eq!(q.tick(100).starts, vec!["w1".to_string()]);
-        let mut t = job("t", Priority::P3, 64);
-        t.spec.lane = forseti::Lane::Timing { pinned: None };
-        t.place.machine = Machine::Local;
-        q.submit_on_owner(t, 101);
-        q.submit_on_owner(here_job("p2", Priority::P2, 64), 101);
-        // P2 work goes first, and other work isn't held while the drain can't start
-        let started = q.tick(101).starts;
-        assert!(started.contains(&"p2".to_string()), "{started:?}");
-        assert_eq!(
-            q.row_on_owner("t").unwrap().waiting.as_deref(),
-            Some("behind priority 2 work")
-        );
-        q.submit_on_owner(here_job("w2", Priority::P3, 64), 102);
-        assert_eq!(q.tick(102).starts, vec!["w2".to_string()]);
-        // the P2 result is in: the drain starts, new work waits, and the run waits for the machine to empty
-        ran(&q, "p2", 110);
-        q.submit_on_owner(job("w3", Priority::P3, 64), 111);
-        assert!(q.tick(111).starts.is_empty());
-        // a job that may leave names the runners too: there are none
-        assert_eq!(
-            q.row_on_owner("w3").unwrap().waiting.as_deref(),
-            Some(DRAINING_NO_RUNNERS)
-        );
-        assert_eq!(
-            q.row_on_owner("t").unwrap().waiting.as_deref(),
-            Some("local: the machine is draining")
-        );
-        ran(&q, "w1", 120);
-        ran(&q, "w2", 121);
-        assert_eq!(q.tick(122).starts, vec!["t".to_string()]);
-        assert!(
-            q.tick(123).starts.is_empty(),
-            "the machine is the run's while it runs"
-        );
-        ran(&q, "t", 130);
-        assert_eq!(q.tick(131).starts, vec!["w3".to_string()]);
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = Queue::for_test(QueueCfg {
+                hub_id: "h".into(),
+                exec_root: dir.path().to_path_buf(),
+                local: LocalRunner::new(b, super::super::local::Admission::Fixed(4), dir.path()),
+                store: dir.path().join("jobs.db"),
+            });
+            let ran = |q: &Queue, id: &str, at: u64| {
+                q.ended_on_owner(id, Exited::new(Verdict::Pass, 5.0), at);
+                q.release_on_owner(id);
+            };
+            q.submit_on_owner(here_job("w1", Priority::P3, 64), 100);
+            assert_eq!(q.tick(100).starts, vec!["w1".to_string()]);
+            let mut t = job("t", Priority::P3, 64);
+            t.spec.lane = forseti::Lane::Timing { pinned: None };
+            t.place.machine = Machine::Local;
+            q.submit_on_owner(t, 101);
+            q.submit_on_owner(here_job("p2", Priority::P2, 64), 101);
+            // P2 work goes first, and other work isn't held while the drain can't start
+            let started = q.tick(101).starts;
+            assert!(started.contains(&"p2".to_string()), "{started:?}");
+            assert_eq!(
+                q.row_on_owner("t").unwrap().waiting.as_deref(),
+                Some("behind priority 2 work")
+            );
+            q.submit_on_owner(here_job("w2", Priority::P3, 64), 102);
+            assert_eq!(q.tick(102).starts, vec!["w2".to_string()]);
+            // the P2 result is in: the drain starts, new work waits, and the run waits for the machine to empty
+            ran(&q, "p2", 110);
+            q.submit_on_owner(job("w3", Priority::P3, 64), 111);
+            assert!(q.tick(111).starts.is_empty());
+            // a job that may leave names the runners too: there are none
+            assert_eq!(
+                q.row_on_owner("w3").unwrap().waiting.as_deref(),
+                Some(DRAINING_NO_RUNNERS)
+            );
+            assert_eq!(
+                q.row_on_owner("t").unwrap().waiting.as_deref(),
+                Some("local: the machine is draining")
+            );
+            ran(&q, "w1", 120);
+            ran(&q, "w2", 121);
+            assert_eq!(q.tick(122).starts, vec!["t".to_string()]);
+            assert!(
+                q.tick(123).starts.is_empty(),
+                "the machine is the run's while it runs"
+            );
+            ran(&q, "t", 130);
+            assert_eq!(q.tick(131).starts, vec!["w3".to_string()]);
+        })
+        .unwrap();
     })
     .unwrap();
 }
 
 /// A queue whose machine admits four jobs at once, and a whole-machine timing run T pinned to MACHINE.
-fn drain_queue(dir: &std::path::Path) -> TestQueue {
+fn drain_queue(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
     Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
-        local: LocalRunner::new(super::super::local::Admission::Fixed(4), dir),
+        local: LocalRunner::new(b, super::super::local::Admission::Fixed(4), dir),
         store: dir.join("jobs.db"),
     })
     .0
@@ -636,8 +639,9 @@ fn whole_run(machine: Machine) -> Submit {
 // given up, the run says so and admission there reopens; the drain starts again a bound later
 #[test]
 fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
+    saman::entry(|b| {
     let dir = tempfile::tempdir().unwrap();
-    let q = drain_queue(dir.path());
+    let q = drain_queue(b, dir.path());
     q.submit_on_owner(here_job("w1", Priority::P3, 64), 100);
     assert_eq!(q.tick(100).starts, vec!["w1".to_string()]);
     q.submit_on_owner(whole_run(Machine::Local), 100);
@@ -666,6 +670,7 @@ fn a_drain_that_cannot_finish_is_abandoned_and_says_so() {
         q.row_on_owner("w3").unwrap().waiting.as_deref(),
         Some(DRAINING_NO_RUNNERS)
     );
+}).unwrap();
 }
 
 /// What a job that may leave this machine waits on while it drains and no runner is added.
@@ -677,17 +682,20 @@ const DRAINING_NO_RUNNERS: &str =
 // on a runner requeued; other work runs on
 #[test]
 fn p5_upkeep_is_evicted_for_the_drain() {
-    let dir = tempfile::tempdir().unwrap();
-    let q = drain_queue(dir.path());
-    q.submit_on_owner(here_job("p5", Priority::P5, 64), 100);
-    q.submit_on_owner(here_job("w", Priority::P4, 64), 100);
-    assert_eq!(q.tick(100).starts.len(), 2);
-    q.submit_on_owner(whole_run(Machine::Local), 100);
-    assert!(q.tick(100).evict.is_empty());
-    let late = 100 + forseti::drain::DRAIN_EVICT_P5_S;
-    assert!(q.tick(late - 1).evict.is_empty(), "not before its time");
-    assert_eq!(q.tick(late).evict, vec!["p5".to_string()]);
-    assert!(q.tick(late + 1).evict.is_empty(), "once");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let q = drain_queue(b, dir.path());
+        q.submit_on_owner(here_job("p5", Priority::P5, 64), 100);
+        q.submit_on_owner(here_job("w", Priority::P4, 64), 100);
+        assert_eq!(q.tick(100).starts.len(), 2);
+        q.submit_on_owner(whole_run(Machine::Local), 100);
+        assert!(q.tick(100).evict.is_empty());
+        let late = 100 + forseti::drain::DRAIN_EVICT_P5_S;
+        assert!(q.tick(late - 1).evict.is_empty(), "not before its time");
+        assert_eq!(q.tick(late).evict, vec!["p5".to_string()]);
+        assert!(q.tick(late + 1).evict.is_empty(), "once");
+    })
+    .unwrap();
 }
 
 // [D] pure (a link fed by hand): the same on a runner: its P5 attempt is cancelled there and the job requeued,

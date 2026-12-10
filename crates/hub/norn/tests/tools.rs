@@ -45,7 +45,7 @@ impl World {
     fn new(b: &saman::Blocking, setup: &[&str]) -> World {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("work.db");
-        crate::seeded_work_db(&file, setup);
+        crate::seeded_work_db(b, &file, setup);
         let db = CoordDb::spawn(b, &file);
         let hub = Arc::new(CountingHub::default());
         let time = Arc::new(AtomicU64::new(1_000.5f64.to_bits()));
@@ -574,8 +574,8 @@ fn hello_cwd_must_be_inside_home() {
     .unwrap()
 }
 
-fn script(path: &Path, body: &str) {
-    hlaup::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+fn script(b: &saman::Blocking, path: &Path, body: &str) {
+    hlaup::write(b, path, format!("#!/bin/sh\n{body}\n")).unwrap();
 }
 
 /// git for the fixture itself: no overrides, `HOME` in the temporary root.
@@ -602,7 +602,7 @@ fn hello_git_read_runs_no_hook_or_fsmonitor() {
                 &root,
                 &["-c", "init.defaultBranch=main", "init", "-q", "repo"],
             );
-            crate::put_file(repo.join("a"), "a\n");
+            crate::put_file(b, repo.join("a"), "a\n");
             plain_git(&root, &repo, &["add", "a"]);
             plain_git(
                 &root,
@@ -626,12 +626,13 @@ fn hello_git_read_runs_no_hook_or_fsmonitor() {
                 "pre-auto-gc",
             ] {
                 script(
+                    b,
                     &repo.join(".git/hooks").join(hook),
                     &format!("echo {hook} >> '{c}'"),
                 );
             }
             let fsmon = root.join("fsmonitor");
-            script(&fsmon, &format!("echo fsmonitor >> '{c}'; exit 1"));
+            script(b, &fsmon, &format!("echo fsmonitor >> '{c}'; exit 1"));
             plain_git(
                 &root,
                 &repo,
@@ -652,7 +653,7 @@ fn hello_git_read_runs_no_hook_or_fsmonitor() {
             assert!(
                 !canary.exists(),
                 "a hook or the fsmonitor ran: {:?}",
-                eitri::read_string(&canary, 1 << 20)
+                eitri::read_string_async(&canary, 1 << 20).await
             );
             // the control: plain git runs the planted fsmonitor
             plain_git(&root, &repo, &["status", "--porcelain"]);
@@ -1202,7 +1203,7 @@ fn a_work_db_made_after_the_start_is_used_by_the_next_tool_call() {
                 call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
             assert!(error && text.contains("cannot open"), "{text}");
             std::fs::create_dir_all(&folder).unwrap();
-            crate::seeded_work_db(&file, &[]);
+            crate::seeded_work_db(b, &file, &[]);
             let (error, text) =
                 call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
             assert!(!error, "{text}");

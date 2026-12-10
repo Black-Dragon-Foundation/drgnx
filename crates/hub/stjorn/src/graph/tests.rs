@@ -30,7 +30,11 @@ async fn spawn_db(path: PathBuf) -> CoordDb {
 /// A store made whole by the schema, with two projects (their `n`).
 async fn fixture() -> (tempfile::TempDir, Writer, i64, i64) {
     let dir = tempfile::tempdir().unwrap();
-    norn::schema::make_file(&dir.path().join("work.db")).unwrap();
+    let file = dir.path().join("work.db");
+    crate::clock::blocking(move |b| norn::schema::make_file(b, &file))
+        .await
+        .unwrap()
+        .unwrap();
     let w = Writer {
         db: spawn_db(dir.path().join("work.db")).await,
         signals: Arc::default(),

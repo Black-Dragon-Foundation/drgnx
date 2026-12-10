@@ -163,7 +163,7 @@ pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> vill
 /// `version --manifest DIR`: write DIR/manifest.json from this binary's numbers and the files under `DIR/bin` and
 /// `DIR/bundle`. BUILD_ID is the binary's. Exit 0, or 1 with the reason.
 pub fn run_manifest(b: &saman::Blocking, dir: &Path, build_id: &str) -> i32 {
-    match manifest::Manifest::compute(dir, build_id).and_then(|m| m.write(b, dir)) {
+    match manifest::Manifest::compute(b, dir, build_id).and_then(|m| m.write(b, dir)) {
         Ok(()) => 0,
         Err(e) => {
             annall::err_line(&format!("ratatoskr version --manifest: {e}"));
@@ -212,13 +212,13 @@ pub trait Host {
     /// The running hub; none when no hub runs.
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow>;
     /// Whether the hub's lock stands free (no hub process holds it).
-    fn lock_free(&self) -> bool;
+    fn lock_free(&self, b: &saman::Blocking) -> bool;
     /// Take the hub's lock, once [`Host::lock_free`] saw it free, and keep it until the next [`Host::start`]: the update is
     /// the store files' one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a
     /// restore. [`Host::apply`] passes the held lock to the build's `store apply`.
-    fn hold_lock(&self) -> villa::Result<()>;
+    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()>;
     /// Ask the hub to stop and wait until it serves no more.
-    fn stop(&self) -> villa::Result<()>;
+    fn stop(&self, b: &saman::Blocking) -> villa::Result<()>;
     /// `ratatoskr ensure` through the stable path.
     fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()>;
     /// The new hub's `status` and `doctor`, against the PLAN.
@@ -418,7 +418,7 @@ pub fn run(
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
     }
     // step 1: one update at a time; the kernel drops the lock with the process
-    let _lock = match crate::lock::acquire(&layout.lock(), &crate::lock::System) {
+    let _lock = match crate::lock::acquire(b, &layout.lock(), &crate::lock::System) {
         Ok(l) => l,
         Err(crate::lock::LockError::Held) => {
             return refused(
@@ -606,7 +606,7 @@ fn forward(
     // from here the install changes: no more interrupts are taken
     // step 8: stop
     let was_running = host.hub(b).is_some();
-    if was_running && let Err(e) = host.stop() {
+    if was_running && let Err(e) = host.stop(b) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
     let after = After {
@@ -616,7 +616,7 @@ fn forward(
         commit: &commit,
         was_running,
     };
-    if !wait_lock_free(host) {
+    if !wait_lock_free(b, host) {
         return after.unwind(b, Step::Stop, 1, "the hub's lock is still held");
     }
     // step 9: back up, then let the new build open every file (a migration, or the rebuild the user accepted)
@@ -749,16 +749,16 @@ fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<Upd
 /// Wait until the hub's lock is free, then take it ([`Host::hold_lock`]; it stays held until the next `start`): `stop`
 /// returns when the hub serves no more, but the hub holds the lock while its store threads write what is queued, and a
 /// backup of a file that is still written is no backup. False when the lock does not come free, or cannot be taken.
-fn wait_lock_free(host: &dyn Host) -> bool {
+fn wait_lock_free(b: &saman::Blocking, host: &dyn Host) -> bool {
     let mut waited = Duration::ZERO;
-    while !host.lock_free() {
+    while !host.lock_free(b) {
         if waited >= LOCK_WAIT {
             return false;
         }
         host.pause(LOCK_LOOK);
         waited += LOCK_LOOK;
     }
-    match host.hold_lock() {
+    match host.hold_lock(b) {
         Ok(()) => true,
         Err(e) => {
             host.say(&format!("update: {e}"));
@@ -803,11 +803,11 @@ impl After<'_> {
             "update: the new build failed ({why}); rolling back"
         ));
         if host.hub(b).is_some()
-            && let Err(e) = host.stop()
+            && let Err(e) = host.stop(b)
         {
             host.say(&format!("WARNING: the new hub did not stop: {e}"));
         }
-        if !wait_lock_free(host) {
+        if !wait_lock_free(b, host) {
             return refused(
                 Step::RollBack,
                 1,
@@ -988,10 +988,10 @@ fn back(
         return end;
     }
     let was_running = host.hub(b).is_some();
-    if was_running && let Err(e) = host.stop() {
+    if was_running && let Err(e) = host.stop(b) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
-    if !wait_lock_free(host) {
+    if !wait_lock_free(b, host) {
         return refused(Step::Stop, 1, "the hub's lock is still held");
     }
     match restore_all(b, &plan, layout, &cur_m.commit) {

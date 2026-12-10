@@ -22,9 +22,9 @@ const CASES: &[Case] = &[
     ("prog config set --token ", &[]),
 ];
 
-fn write_script(dir: &std::path::Path, shell: Shell) -> String {
+fn write_script(b: &saman::Blocking, dir: &std::path::Path, shell: Shell) -> String {
     let path = dir.join("script");
-    eitri::replace_file(&path, heiti::script(&common::table(), shell).as_bytes()).unwrap();
+    eitri::replace_file(b, &path, heiti::script(&common::table(), shell).as_bytes()).unwrap();
     path.display().to_string()
 }
 
@@ -94,7 +94,7 @@ fn check(
     args: impl Fn(&str, &str) -> Vec<String>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let script = write_script(dir.path(), shell);
+    let script = write_script(b, dir.path(), shell);
     for (line, want) in CASES {
         let mut argv = args(&script, line);
         let driver = argv.pop().unwrap();
@@ -122,10 +122,13 @@ fn check(
 
 #[test]
 fn scripts_match_golden() {
-    let t = common::table();
-    common::golden("complete/prog.zsh", &heiti::script(&t, Shell::Zsh));
-    common::golden("complete/prog.bash", &heiti::script(&t, Shell::Bash));
-    common::golden("complete/prog.fish", &heiti::script(&t, Shell::Fish));
+    saman::entry(|b| {
+        let t = common::table();
+        common::golden(b, "complete/prog.zsh", &heiti::script(&t, Shell::Zsh));
+        common::golden(b, "complete/prog.bash", &heiti::script(&t, Shell::Bash));
+        common::golden(b, "complete/prog.fish", &heiti::script(&t, Shell::Fish));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -176,7 +179,7 @@ fn values_with_spaces_and_quotes_are_exact() {
     saman::entry(|b| {
         // the three awkward values come back from the fake hub and reach the shell as exactly the same words
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(dir.path(), Shell::Bash);
+        let script = write_script(b, dir.path(), Shell::Bash);
         let driver = bash_driver(&script, "prog jobs allow ");
         let (out, err) = common::run(
             b,

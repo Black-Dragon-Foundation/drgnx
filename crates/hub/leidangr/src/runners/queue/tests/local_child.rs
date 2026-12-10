@@ -30,7 +30,8 @@ fn bundle(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
 
 /// The lines of the marker (one per start of the child).
 fn starts(marker: &Path) -> Vec<String> {
-    eitri::read_string(marker, eitri::SMALL_FILE)
+    let marker = marker.to_path_buf();
+    crate::blocking(move |b| eitri::read_string(b, &marker, eitri::SMALL_FILE))
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -52,12 +53,14 @@ fn pid_of(line: &str) -> i32 {
 
 /// This process's thread names.
 fn threads() -> Vec<String> {
-    std::fs::read_dir("/proc/self/task")
-        .unwrap()
-        .flatten()
-        .filter_map(|t| eitri::read_string(&t.path().join("comm"), eitri::SMALL_FILE).ok())
-        .map(|n| n.trim().to_string())
-        .collect()
+    crate::blocking(|b| {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter_map(|t| eitri::read_string(b, &t.path().join("comm"), eitri::SMALL_FILE).ok())
+            .map(|n| n.trim().to_string())
+            .collect()
+    })
 }
 
 /// The beat the local runner's supervisor owns, found among the beats made since LISTEN.
@@ -87,7 +90,7 @@ fn the_local_runner_is_a_child_process() {
         let d = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(d.path(), None, true);
         let (bundles, marker) = bundle(d.path(), "exec cat > /dev/null");
-        here::start(
+        start_here(
             &q,
             here::Spec {
                 root: d.path().join("runner"),
@@ -135,7 +138,7 @@ fn a_killed_local_runner_comes_back() {
         let d = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(d.path(), None, true);
         let (bundles, marker) = bundle(d.path(), "exec cat > /dev/null");
-        here::start(
+        start_here(
             &q,
             here::Spec {
                 root: d.path().join("runner"),
@@ -163,7 +166,14 @@ fn a_killed_local_runner_comes_back() {
 
 /// Whether process PID runs (a zombie does not: it is dead and waits for its parent's wait).
 fn runs(pid: i32) -> bool {
-    eitri::read_string(Path::new(&format!("/proc/{pid}/stat")), eitri::SMALL_FILE).is_ok_and(|s| {
+    crate::blocking(move |b| {
+        eitri::read_string(
+            b,
+            Path::new(&format!("/proc/{pid}/stat")),
+            eitri::SMALL_FILE,
+        )
+    })
+    .is_ok_and(|s| {
         s.rsplit_once(')')
             .and_then(|(_, rest)| rest.split_whitespace().next().map(|st| st != "Z"))
             .unwrap_or(false)
@@ -178,7 +188,7 @@ fn the_queue_stop_ends_the_local_runner() {
         let d = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(d.path(), None, true);
         let (bundles, marker) = bundle(d.path(), "exec cat > /dev/null");
-        here::start(
+        start_here(
             &q,
             here::Spec {
                 root: d.path().join("runner"),
@@ -210,7 +220,7 @@ fn a_local_runner_that_keeps_crashing_stays_down() {
         let d = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(d.path(), None, true);
         let (bundles, marker) = bundle(d.path(), "exit 1");
-        here::start(
+        start_here(
             &q,
             here::Spec {
                 root: d.path().join("runner"),

@@ -414,61 +414,64 @@ fn dragging_a_canvas_shape_moves_its_layer_and_runs_move() {
 
 #[test]
 fn a_minimap_is_a_layer_of_bars_and_its_viewport() {
-    let (sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let text: String = (0..1000).map(|i| format!("line {i}\n")).collect();
-    let p = sb.home().join("map.txt");
-    eitri::replace_file(&p, text.as_bytes()).expect("the file");
-    let doc = docs.open_text(skjal::Document::open_file(&p, false).expect("open the file"));
-    let v = docs.open_view(&mut e, doc).expect("the view");
-    docs.register("map", move |ui, _| {
-        ui.stack(|ui| {
-            ui.view(v).width(Lp(800.0)).height(Lp(600.0));
-            ui.minimap(v);
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let text: String = (0..1000).map(|i| format!("line {i}\n")).collect();
+        let p = sb.home().join("map.txt");
+        eitri::replace_file(b, &p, text.as_bytes()).expect("the file");
+        let doc = docs.open_text(skjal::Document::open_file(b, &p, false).expect("open the file"));
+        let v = docs.open_view(&mut e, doc).expect("the view");
+        docs.register("map", move |ui, _| {
+            ui.stack(|ui| {
+                ui.view(v).width(Lp(800.0)).height(Lp(600.0));
+                ui.minimap(v);
+            });
+            Ok(())
         });
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "map", Args::new(), at(800.0, 600.0))
-        .expect("open");
-    let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let quads = |c: &glitnir::layer::LayerCommit| -> Vec<glitnir::geom::Rect> {
-        c.scene
+        let i = docs
+            .open(&mut e, "map", Args::new(), at(800.0, 600.0))
+            .expect("open");
+        let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let quads = |c: &glitnir::layer::LayerCommit| -> Vec<glitnir::geom::Rect> {
+            c.scene
+                .iter()
+                .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()))
+                .filter_map(|p| match p {
+                    Prim::Quad { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .collect()
+        };
+        let map = commits
             .iter()
-            .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()))
-            .filter_map(|p| match p {
-                Prim::Quad { rect, .. } => Some(*rect),
-                _ => None,
-            })
-            .collect()
-    };
-    let map = commits
-        .iter()
-        .filter(|c| c.kind == LayerKind::Floating)
-        .map(quads)
-        .max_by_key(Vec::len)
-        .unwrap_or_default();
-    let rows = (600.0 / mynd::spatial::MINIMAP_ROW) as usize;
-    assert_eq!(
-        map.len(),
-        rows + 1,
-        "the minimap is not a bar per row and the viewport"
-    );
-    let lh = w
-        .fonts
-        .metrics(stafr::Role::Code, &common::scale(1.0))
-        .line_height
-        .0;
-    let shown = (600 + lh - 1) / lh;
-    let band = map[map.len() - 1];
-    assert_eq!(
-        band.h,
-        shown * mynd::spatial::MINIMAP_ROW as i32,
-        "the viewport band is not the rows the view shows"
-    );
-    assert!(
-        map[0].x >= 800 - mynd::spatial::MINIMAP_W as i32,
-        "the minimap is not at the right edge"
-    );
+            .filter(|c| c.kind == LayerKind::Floating)
+            .map(quads)
+            .max_by_key(Vec::len)
+            .unwrap_or_default();
+        let rows = (600.0 / mynd::spatial::MINIMAP_ROW) as usize;
+        assert_eq!(
+            map.len(),
+            rows + 1,
+            "the minimap is not a bar per row and the viewport"
+        );
+        let lh = w
+            .fonts
+            .metrics(stafr::Role::Code, &common::scale(1.0))
+            .line_height
+            .0;
+        let shown = (600 + lh - 1) / lh;
+        let band = map[map.len() - 1];
+        assert_eq!(
+            band.h,
+            shown * mynd::spatial::MINIMAP_ROW as i32,
+            "the viewport band is not the rows the view shows"
+        );
+        assert!(
+            map[0].x >= 800 - mynd::spatial::MINIMAP_W as i32,
+            "the minimap is not at the right edge"
+        );
+    })
+    .unwrap();
 }

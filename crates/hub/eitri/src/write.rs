@@ -14,9 +14,8 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use crate::open::open_path;
-use crate::open::{checked_rel, invalid};
-use crate::{FsError, Kind, open_beneath};
+use crate::open::{checked_rel, invalid, open_beneath, open_path};
+use crate::{FsError, Kind};
 
 /// Writes `bytes` to `rel` beneath `dir` through a temporary file and a rename.
 ///
@@ -250,6 +249,19 @@ pub fn open_following(path: &Path) -> Result<std::fs::File, FsError> {
 /// `Ok(true)` when it was made, `Ok(false)` when the name was taken already (whatever it is: it is not touched).
 /// `mode` above 0o777 is refused.
 pub fn create_new(abs: &Path, mode: u32) -> Result<bool, FsError> {
+    create_new_with(abs, mode, false)
+}
+
+/// [`create_new`] for a file that is rewritten in place all day and that another program can make again (a derived
+/// store's database or its `-wal` and `-shm`): on btrfs the new, empty file gets NOCOW before anything is written to it
+/// (`chattr +C`: no copy-on-write, so no extents scattered by in-place writes; it also means no data checksums and no
+/// compression for the file). On any other file system the file is made as `create_new` makes it. An error of the flag
+/// leaves the file made (empty, copy-on-write): the caller tells it and goes on.
+pub fn create_new_nocow(abs: &Path, mode: u32) -> Result<bool, FsError> {
+    create_new_with(abs, mode, true)
+}
+
+fn create_new_with(abs: &Path, mode: u32, nocow: bool) -> Result<bool, FsError> {
     if mode & !0o777 != 0 {
         return Err(invalid("a mode beyond 0o777"));
     }
@@ -268,6 +280,9 @@ pub fn create_new(abs: &Path, mode: u32) -> Result<bool, FsError> {
         Ok(fd) => {
             // the umask may have narrowed the mode `openat` was given
             rustix::fs::fchmod(&fd, Mode::from_raw_mode(mode as RawMode))?;
+            if nocow {
+                crate::cow::set_nocow(fd.as_fd())?;
+            }
             Ok(true)
         }
         Err(Errno::EXIST) => Ok(false),

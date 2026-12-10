@@ -51,8 +51,8 @@ when = "language == rust && !readonly"
 fn profiles(b: &saman::Blocking, sb: &raun::Sandbox) -> Profiles {
     let dir = sb.home().join("keys");
     std::fs::create_dir_all(&dir).expect("a dir");
-    eitri::replace_file(&dir.join("emacs.toml"), EMACS.as_bytes()).expect("written");
-    eitri::replace_file(&dir.join("vscode.toml"), VSCODE.as_bytes()).expect("written");
+    eitri::replace_file(b, &dir.join("emacs.toml"), EMACS.as_bytes()).expect("written");
+    eitri::replace_file(b, &dir.join("vscode.toml"), VSCODE.as_bytes()).expect("written");
     let p = Profiles::load(b, &dir).expect("loads");
     assert!(p.problems.is_empty(), "{:?}", p.problems);
     p
@@ -254,12 +254,12 @@ fn a_bad_chord_or_binding_is_reported_and_the_rest_stands() {
     let sb = raun::Sandbox::new();
     let dir = sb.home().join("keys");
     std::fs::create_dir_all(&dir).expect("a dir");
-    eitri::replace_file(
+    eitri::replace_file(b,
         &dir.join("mixed.toml"),
         b"schema = 1\n\n[[bind]]\ncommand = \"good\"\nkeys = \"C-a\"\n\n[[bind]]\ncommand = \"bad-key\"\nkeys = \"C-nope-nope\"\n\n[[bind]]\ncommand = \"bad-when\"\nkeys = \"C-b\"\nwhen = \"a ==\"\n\n[[bind]]\ncommand = \"not-text\"\nkeys = 5\n",
     )
     .expect("written");
-    eitri::replace_file(
+    eitri::replace_file(b,
         &dir.join("broken.toml"),
         b"schema = 1\n[[bind]\ncommand = \"a\"\n",
     )

@@ -24,7 +24,13 @@ async fn peer() -> Peer {
         .tempdir_in("/tmp")
         .unwrap();
     let folder = private_folder(&dir.path().join("s")).unwrap();
-    let conn = Connection::create(&folder, "t", "python3").unwrap();
+    let conn = saman::blocking::FS
+        .run("bok-test-connection", move |b| {
+            Connection::create(b, &folder, "t", "python3")
+        })
+        .await
+        .unwrap()
+        .unwrap();
     let ep = |n| conn.endpoint(n);
     let (mut shell, mut iopub, mut stdin, mut control) = (
         RouterSocket::new(),

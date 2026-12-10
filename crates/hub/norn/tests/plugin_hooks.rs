@@ -42,7 +42,7 @@ impl HostIo for NoIo {
 }
 
 fn load(b: &saman::Blocking, host: &Host, name: &str) -> Arc<Plugin> {
-    let root = fixture(name).parent().unwrap().to_path_buf();
+    let root = fixture(b, name).parent().unwrap().to_path_buf();
     let i = scan(b, &root)
         .into_iter()
         .filter_map(Result::ok)

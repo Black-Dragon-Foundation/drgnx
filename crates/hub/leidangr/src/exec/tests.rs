@@ -11,6 +11,18 @@ mod log_push;
 mod rebuild;
 mod start_params;
 
+/// F with a blocking token: these rows run their sync helpers from inside their runtime, whose thread gets no token
+/// ([`crate::blocking`], a step on a thread of its own).
+fn on_thread<T: Send + 'static>(f: impl FnOnce(&saman::Blocking) -> T + Send + 'static) -> T {
+    blocking(f)
+}
+
+/// A stand-in program at PATH with the text SCRIPT (hlaup's write, on a thread of its own).
+fn script(path: &Path, script: impl Into<String>) {
+    let (path, script) = (path.to_path_buf(), script.into());
+    on_thread(move |b| hlaup::write(b, &path, script)).expect("the stand-in is written");
+}
+
 fn hooks() -> Hooks {
     Hooks {
         systemd: false,
@@ -411,7 +423,10 @@ fn exec_survives_a_hub_restart() {
         assert_eq!(
             (
                 i.queue.job(&id).await.unwrap().map(|j| j.phase.word()),
-                matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t)),
+                match (m.pid, m.start_time) {
+                    (Some(p), Some(t)) => unit::same_process_async(p, t).await,
+                    _ => false,
+                },
                 i.end(&id).await.is_some()
             ),
             (Some("running"), true, false)
@@ -875,6 +890,7 @@ fn a_user_jobs_base_environment_has_no_keys() {
 #[test]
 #[ignore = "needs bwrap (the real sandbox): a host with bwrap or the GitHub CI lane"]
 fn exec_runs_in_the_starters_sandbox() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         // The sandbox's helper is the process's own binary, here the test harness: the hub binary the same build made
         // (`<target>/<profile>/ratatoskr`, skuld::profile_dir) takes its place.
@@ -918,7 +934,7 @@ fn exec_runs_in_the_starters_sandbox() {
             std::env::remove_var(stig::SYSTEM_RUNTIME_VAR);
         }
         let env = runstav::paths::Env::process();
-        runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), "s1").unwrap();
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), "s1").unwrap();
         let r = open(d.path());
         let id = r
         .start(spec(
@@ -936,6 +952,7 @@ fn exec_runs_in_the_starters_sandbox() {
         assert!(lines.contains(&"denied-outside".to_string()), "{lines:?}");
         assert!(wt.join("inside").exists());
     })
+}).unwrap();
 }
 
 const REF: &str = "registry.example/tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -1018,16 +1035,15 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let fake = d.path().join("podman");
         let ran = d.path().join("ran");
-        hlaup::write(
-        &fake,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
+        script(
+            &fake,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
              \"cgroupManager\":\"cgroupfs\",\"cgroupControllers\":[\"cpu\",\"memory\",\"pids\"]}}}}'; exit 0; fi\n\
              echo \"$1\" >> {}\n",
-            ran.display()
-        ),
-    )
-    .unwrap();
+                ran.display()
+            ),
+        );
         let r = open_with(
             d.path(),
             Hooks {
@@ -1057,7 +1073,7 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
         let d = tempfile::tempdir().unwrap();
         let fake = d.path().join("podman");
         let ran = d.path().join("ran");
-        hlaup::write(
+        script(
             &fake,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
@@ -1065,8 +1081,7 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
                  echo \"$1\" >> {}\n",
                 ran.display()
             ),
-        )
-        .unwrap();
+        );
         let r = open_with(
             d.path(),
             Hooks {
@@ -1091,9 +1106,12 @@ fn a_container_job_runs_the_fixed_podman_line() {
         let d = tempfile::tempdir().unwrap();
         // a stand-in for podman: it enforces limits, the image is "present", and `run` prints the line it was given
         let fake = d.path().join("podman");
-        hlaup::write(&fake,
-        format!("#!/bin/sh\n{INFO_ENFORCES}if [ \"$1\" = image ]; then exit 0; fi\nprintf '%s\\n' \"$@\"\n"),
-    ).unwrap();
+        script(
+            &fake,
+            format!(
+                "#!/bin/sh\n{INFO_ENFORCES}if [ \"$1\" = image ]; then exit 0; fi\nprintf '%s\\n' \"$@\"\n"
+            ),
+        );
         let r = open_with(
             d.path(),
             Hooks {
@@ -1590,37 +1608,41 @@ fn a_tail_takes_no_slice_and_a_bounded_size() {
 /// N7: a re-attached job is waited on by the process's end, not by polling for it.
 #[test]
 fn waiting_for_a_process_ends_with_the_process() {
-    saman::block_on_current(async move {
-        let mut child = crate::proc::Command::new("sleep")
-            .arg("30")
-            .spawn(
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let mut child = crate::proc::Command::new("sleep")
+                .arg("30")
+                .spawn(
+                    b2,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap();
+            let pid = child.id() as i32;
+            let start = on_thread(move |b| draugr::start_time(b, pid)).unwrap();
+            let waiter = crate::clock::spawn_untracked(module_path!(), wait_gone(pid, start));
+            // The waiter runs, on this single-threaded runtime, as soon as this task waits, up to its first wait: the process's
+            // end (everything before that is synchronous). So after a yield it is waiting, and the process is alive.
+            tokio::task::yield_now().await;
+            assert!(!waiter.is_finished());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            // the deadlines here only bound a failure
+            stund::real::timeout(Duration::from_secs(30), waiter)
+                .await
+                .expect("the wait ended with the process")
+                .unwrap();
+            // a pid that is not that process (reused) is not waited on
+            stund::real::timeout(
+                Duration::from_secs(30),
+                wait_gone(std::process::id() as i32, 1),
             )
-            .unwrap();
-        let pid = child.id() as i32;
-        let start = draugr::start_time(pid).unwrap();
-        let waiter = crate::clock::spawn_untracked(module_path!(), wait_gone(pid, start));
-        // The waiter runs, on this single-threaded runtime, as soon as this task waits, up to its first wait: the process's
-        // end (everything before that is synchronous). So after a yield it is waiting, and the process is alive.
-        tokio::task::yield_now().await;
-        assert!(!waiter.is_finished());
-        child.kill().unwrap();
-        child.wait().unwrap();
-        // the deadlines here only bound a failure
-        stund::real::timeout(Duration::from_secs(30), waiter)
             .await
-            .expect("the wait ended with the process")
-            .unwrap();
-        // a pid that is not that process (reused) is not waited on
-        stund::real::timeout(
-            Duration::from_secs(30),
-            wait_gone(std::process::id() as i32, 1),
-        )
-        .await
-        .expect("a reused pid is gone at once");
+            .expect("a reused pid is gone at once");
+        })
     })
+    .unwrap();
 }
 
 // ---- networked container jobs: the relay sidecar (container-net, Task 8) ----
@@ -1638,17 +1660,23 @@ fn info_net(version: &str, rootless: bool) -> String {
 /// `run -i` sends its READY (from `D/ready`) and then reads until its stdin closes, or (with `D/die`) exits 4 at once;
 /// the job's `run` sleeps.  Answers the hooks with it and a relay binary folder.
 fn net_hooks(d: &Path, info: &str) -> Hooks {
+    let (d, info) = (d.to_path_buf(), info.to_string());
+    on_thread(move |b| net_hooks_on(b, &d, &info))
+}
+
+/// [`net_hooks`] on a thread that has the token.
+fn net_hooks_on(b: &saman::Blocking, d: &Path, info: &str) -> Hooks {
     let mut ready = Vec::new();
     ferja::frame::encode(&ferja::frame::Frame::ready(net::LISTEN), &mut ready);
-    hlaup::write(&d.join("ready"), ready).unwrap();
+    hlaup::write(b, &d.join("ready"), ready).unwrap();
     let px = d.join("px");
     std::fs::create_dir_all(&px).unwrap();
     for arch in ["amd64", "arm64"] {
-        hlaup::write(&ferja::image::binary_for(&px, arch), b"px").unwrap();
+        hlaup::write(b, &ferja::image::binary_for(&px, arch), b"px").unwrap();
     }
     let fake = d.join("podman");
     let d = d.display();
-    hlaup::write(
+    hlaup::write(b,
         &fake,
         format!(
             "#!/bin/sh\n{info}case \"$1\" in\n  image|import|rmi) exit 0 ;;\n  ps|images) echo '[]'; exit 0 ;;\n  rm) for a in \"$@\"; do n=$a; done; echo \"rm $n\" >> {d}/ran; exit 0 ;;\nesac\n\
@@ -1671,7 +1699,8 @@ fn net_spec(cwd: &Path) -> ExecSpec {
 }
 
 fn ran(d: &Path) -> Vec<String> {
-    eitri::read_string(&d.join("ran"), eitri::SMALL_FILE)
+    let file = d.join("ran");
+    on_thread(move |b| eitri::read_string(b, &file, eitri::SMALL_FILE))
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -1786,6 +1815,7 @@ fn a_refused_check_names_the_fix() {
 /// A job the last hub left running here: its row in the job store (running here, its process PID started at
 /// START_TIME, its relay's sidecar RELAY) and its folder. The store is ROOT's `runtime.db`, closed again.
 fn left_running(
+    b: &saman::Blocking,
     root: &Path,
     id: &str,
     relay: Option<&str>,
@@ -1793,7 +1823,7 @@ fn left_running(
     pid: i32,
     start_time: u64,
 ) {
-    left_starting(root, id, &[])
+    left_starting(b, root, id, &[])
         .launched_on_owner(
             id,
             crate::runners::job::Proc {
@@ -1812,13 +1842,18 @@ fn left_running(
 /// A server the last hub placed here and stopped before it kept the server's process (between the launch and its
 /// record): its row in the job store is `Starting` here, with KEYS, and it has its folder. The queue over ROOT's store,
 /// to go on with.
-fn left_starting(root: &Path, id: &str, keys: &[&str]) -> crate::runners::queue::TestQueue {
+fn left_starting(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+    keys: &[&str],
+) -> crate::runners::queue::TestQueue {
     let exec = root.join("exec");
     std::fs::create_dir_all(exec.join(id)).unwrap();
     let (q, _links) = Queue::for_test(QueueCfg {
         hub_id: "hub".into(),
         exec_root: exec.clone(),
-        local: LocalRunner::new(Admission::Fixed(1), &exec),
+        local: LocalRunner::new(b, Admission::Fixed(1), &exec),
         store: root.join("jobs.db"),
     });
     let mut s = spec(
@@ -1854,87 +1889,92 @@ fn left_starting(root: &Path, id: &str, keys: &[&str]) -> crate::runners::queue:
 /// `owner_end::a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart`).
 #[test]
 fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
-    use crate::runners::job::{Phase, Site};
-    let d = tempfile::tempdir().unwrap();
-    let sleeper = || {
-        crate::proc::Command::new("sleep")
-            .arg("30")
-            .spawn(
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-            )
-            .unwrap()
-    };
-    let (mut unit, mut keyed_unit) = (sleeper(), sleeper());
-    let pid = unit.id() as i32;
-    let start = draugr::start_time(pid).unwrap();
-    let kpid = keyed_unit.id() as i32;
-    let kstart = draugr::start_time(kpid).unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
-        drop(left_starting(d.path(), "xfound", &[]));
-        drop(left_starting(d.path(), "xkeyed", &["K"]));
-        drop(left_starting(d.path(), "xgone", &[]));
-        let r = open_with(
-            d.path(),
-            Hooks {
-                scope_of: Some(Arc::new(move |id| match id {
-                    "xfound" => Some((pid, start)),
-                    "xkeyed" => Some((kpid, kstart)),
-                    _ => None,
-                })),
-                ..hooks()
-            },
-        );
-        let keyed = ended(&r, "xkeyed").await;
-        assert_eq!(keyed.status, ExecStatus::Infra, "{keyed:?}");
+    saman::entry(|b| {
+        use crate::runners::job::{Phase, Site};
+        let d = tempfile::tempdir().unwrap();
+        let sleeper = || {
+            crate::proc::Command::new("sleep")
+                .arg("30")
+                .spawn(
+                    b,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap()
+        };
+        let (mut unit, mut keyed_unit) = (sleeper(), sleeper());
+        let pid = unit.id() as i32;
+        let start = draugr::start_time(b, pid).unwrap();
+        let kpid = keyed_unit.id() as i32;
+        let kstart = draugr::start_time(b, kpid).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            // this thread is the test's own (its runtime is entered here only): the token holds
+            drop(left_starting(b, d.path(), "xfound", &[]));
+            drop(left_starting(b, d.path(), "xkeyed", &["K"]));
+            drop(left_starting(b, d.path(), "xgone", &[]));
+            let r = open_with(
+                d.path(),
+                Hooks {
+                    scope_of: Some(Arc::new(move |id| match id {
+                        "xfound" => Some((pid, start)),
+                        "xkeyed" => Some((kpid, kstart)),
+                        _ => None,
+                    })),
+                    ..hooks()
+                },
+            );
+            let keyed = ended(&r, "xkeyed").await;
+            assert_eq!(keyed.status, ExecStatus::Infra, "{keyed:?}");
+            assert!(
+                end_text(&r, "xkeyed").await.contains("key socket"),
+                "the keyed restart's reason ({KEYED_RESTART}), never plain: {}",
+                end_text(&r, "xkeyed").await
+            );
+            assert_eq!(r.get("xfound").await.unwrap().status, ExecStatus::Running);
+            let found = r.queue().unwrap().job("xfound").await.unwrap().unwrap();
+            assert!(
+                matches!(
+                    found.phase,
+                    Phase::Running {
+                        site: Site::Local,
+                        attempt: 1
+                    }
+                ),
+                "adopted: {:?}",
+                found.phase
+            );
+            assert_eq!(
+                found.proc.map(|p| (p.pid, p.start_time)),
+                Some((pid, start)),
+                "its process is the store's"
+            );
+            let gone = ended(&r, "xgone").await;
+            assert_eq!(gone.status, ExecStatus::Infra, "{gone:?}");
+            // the store's end says why (`jobs why` renders the restart, not the verdict's words)
+            let kept = r.queue().unwrap().job("xgone").await.unwrap().unwrap();
+            let verdict = kept.phase.ended().map(|e| e.verdict.to_string());
+            assert!(
+                verdict
+                    .as_deref()
+                    .is_some_and(|v| v.contains("never started")),
+                "no unit: the server never started: {verdict:?}"
+            );
+        });
+        annall::done(unit.kill(), "tests");
+        annall::done(unit.wait(), "tests");
+        // the keyed unit leads its own process group (a child the test spawns through draugr has one): the restart ended
+        // that group by a signal before the job's end, and the wait collects it. A unit the restart missed would sleep its
+        // 30 s out and exit 0
+        use std::os::unix::process::ExitStatusExt;
+        let status = keyed_unit.wait().unwrap();
         assert!(
-            end_text(&r, "xkeyed").await.contains("key socket"),
-            "the keyed restart's reason ({KEYED_RESTART}), never plain: {}",
-            end_text(&r, "xkeyed").await
+            status.signal().is_some(),
+            "the keyed unit's process was ended by the restart: {status:?}"
         );
-        assert_eq!(r.get("xfound").await.unwrap().status, ExecStatus::Running);
-        let found = r.queue().unwrap().job("xfound").await.unwrap().unwrap();
-        assert!(
-            matches!(
-                found.phase,
-                Phase::Running {
-                    site: Site::Local,
-                    attempt: 1
-                }
-            ),
-            "adopted: {:?}",
-            found.phase
-        );
-        assert_eq!(
-            found.proc.map(|p| (p.pid, p.start_time)),
-            Some((pid, start)),
-            "its process is the store's"
-        );
-        let gone = ended(&r, "xgone").await;
-        assert_eq!(gone.status, ExecStatus::Infra, "{gone:?}");
-        // the store's end says why (`jobs why` renders the restart, not the verdict's words)
-        let kept = r.queue().unwrap().job("xgone").await.unwrap().unwrap();
-        let verdict = kept.phase.ended().map(|e| e.verdict.to_string());
-        assert!(
-            verdict
-                .as_deref()
-                .is_some_and(|v| v.contains("never started")),
-            "no unit: the server never started: {verdict:?}"
-        );
-    });
-    annall::done(unit.kill(), "tests");
-    annall::done(unit.wait(), "tests");
-    // the keyed unit leads its own process group (a child the test spawns through draugr has one): the restart ended
-    // that group by a signal before the job's end, and the wait collects it. A unit the restart missed would sleep its
-    // 30 s out and exit 0
-    use std::os::unix::process::ExitStatusExt;
-    let status = keyed_unit.wait().unwrap();
-    assert!(
-        status.signal().is_some(),
-        "the keyed unit's process was ended by the restart: {status:?}"
-    );
+    })
+    .unwrap();
 }
 
 /// A hub restart meets the store's three kinds of `proc`: one whose process lives is adopted, one whose process is gone
@@ -1942,60 +1982,65 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
 /// hub's.
 #[test]
 fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
-    let d = tempfile::tempdir().unwrap();
-    let mut alive = crate::proc::Command::new("sleep")
-        .arg("30")
-        .spawn(
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-        )
-        .unwrap();
-    // the keyed job's process is the restart's to kill (its keys were the last hub's): it is a process of its own, not
-    // the live job's
-    let mut keyed = crate::proc::Command::new("sleep")
-        .arg("30")
-        .spawn(
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-        )
-        .unwrap();
-    let pid = alive.id() as i32;
-    let start = draugr::start_time(pid).unwrap();
-    let (kpid, kstart) = (
-        keyed.id() as i32,
-        draugr::start_time(keyed.id() as i32).unwrap(),
-    );
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
-        left_running(d.path(), "xalive", None, false, pid, start);
-        left_running(d.path(), "xdead", None, false, pid, start + 1);
-        left_running(d.path(), "xkeyed", None, true, kpid, kstart);
-        let r = open(d.path());
-        assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
-        assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
-        // one restart story for a keyed job: the same reason as a keyed `Starting` one whose unit is found
-        assert!(
-            end_text(&r, "xkeyed").await.contains("key socket"),
-            "{}",
-            end_text(&r, "xkeyed").await
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut alive = crate::proc::Command::new("sleep")
+            .arg("30")
+            .spawn(
+                b,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
+        // the keyed job's process is the restart's to kill (its keys were the last hub's): it is a process of its own, not
+        // the live job's
+        let mut keyed = crate::proc::Command::new("sleep")
+            .arg("30")
+            .spawn(
+                b,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
+        let pid = alive.id() as i32;
+        let start = draugr::start_time(b, pid).unwrap();
+        let (kpid, kstart) = (
+            keyed.id() as i32,
+            draugr::start_time(b, keyed.id() as i32).unwrap(),
         );
-        assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
-        // the adopted job's group is the job store's again: the hub's writer records it, and its row goes when it ends
-        let mine = draugr::groups::live_of(draugr::groups::Owner::JobStore);
-        assert!(
-            mine.iter().any(|r| r.pid == Some(pid)),
-            "the adopted job is not registered as the job store's: {mine:?}"
-        );
-        // and the ended ones are not
-        assert!(mine.iter().all(|r| r.pid != Some(kpid)), "{mine:?}");
-    });
-    draugr::groups::forget(pid);
-    annall::done(alive.kill(), "tests");
-    annall::done(alive.wait(), "tests");
-    annall::done(keyed.kill(), "tests");
-    annall::done(keyed.wait(), "tests");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            left_running(b, d.path(), "xalive", None, false, pid, start);
+            left_running(b, d.path(), "xdead", None, false, pid, start + 1);
+            left_running(b, d.path(), "xkeyed", None, true, kpid, kstart);
+            let r = open(d.path());
+            assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
+            assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
+            // one restart story for a keyed job: the same reason as a keyed `Starting` one whose unit is found
+            assert!(
+                end_text(&r, "xkeyed").await.contains("key socket"),
+                "{}",
+                end_text(&r, "xkeyed").await
+            );
+            assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
+            // the adopted job's group is the job store's again: the hub's writer records it, and its row goes when it ends
+            let mine = draugr::groups::live_of(b, draugr::groups::Owner::JobStore);
+            assert!(
+                mine.iter().any(|r| r.pid == Some(pid)),
+                "the adopted job is not registered as the job store's: {mine:?}"
+            );
+            // and the ended ones are not
+            assert!(mine.iter().all(|r| r.pid != Some(kpid)), "{mine:?}");
+        });
+        draugr::groups::forget(pid);
+        annall::done(alive.kill(), "tests");
+        annall::done(alive.wait(), "tests");
+        annall::done(keyed.kill(), "tests");
+        annall::done(keyed.wait(), "tests");
+    })
+    .unwrap();
 }
 
 /// B3 (Review Focus 4): of two unended jobs, the one with a relay is ended `infra: proxy` with the restart reason and
@@ -2004,20 +2049,22 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
 fn reattach_ends_a_networked_job() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let hooks = net_hooks(d.path(), &info_net("5.4.2", true));
+        let hooks = net_hooks_on(b, d.path(), &info_net("5.4.2", true));
         let mut adopted = crate::proc::Command::new("sleep")
             .arg("30")
             .spawn(
+                b,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
             )
             .unwrap();
         let pid = adopted.id() as i32;
-        let start = draugr::start_time(pid).unwrap();
+        let start = draugr::start_time(b, pid).unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             left_running(
+                b,
                 d.path(),
                 "xnet",
                 Some("drgnx-px-00000000-xnet"),
@@ -2025,7 +2072,7 @@ fn reattach_ends_a_networked_job() {
                 pid,
                 start,
             );
-            left_running(d.path(), "xplain", None, false, pid, start);
+            left_running(b, d.path(), "xplain", None, false, pid, start);
             let r = Runner::default();
             r.open(b, d.path().join("exec"), hooks);
             let row = ended(&r, "xnet").await;
@@ -2088,11 +2135,8 @@ fn a_hub_with_no_jobs_folder_is_restored_at_once() {
 
 /// The rows a job's `summary.json` keeps, as JSON (`[{name, verdict, class?, symbols?}]`).
 fn result_rows(root: &Path, id: &str) -> Vec<serde_json::Value> {
-    let text = eitri::read_string(
-        &root.join("exec").join(id).join(RECORDED),
-        eitri::SMALL_FILE,
-    )
-    .unwrap();
+    let file = root.join("exec").join(id).join(RECORDED);
+    let text = on_thread(move |b| eitri::read_string(b, &file, eitri::SMALL_FILE)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["rows"].as_array().cloned().unwrap_or_default()
 }
@@ -2444,11 +2488,13 @@ fn a_tasks_jobs_are_its_evidence() {
 /// real one would have read from the key socket), and says whether its socket is there.
 fn fake_key(d: &Path, value: &str) -> PathBuf {
     let bin = d.join("fake-key");
-    let script = format!(
-        "#!/bin/sh\ntest -S \"$DRGNX_KEY_SOCK\" && echo socket-there\n\
-         while [ \"$1\" != -- ]; do shift; done; shift\nTOKEN='{value}' exec \"$@\"\n"
+    script(
+        &bin,
+        format!(
+            "#!/bin/sh\ntest -S \"$DRGNX_KEY_SOCK\" && echo socket-there\n\
+             while [ \"$1\" != -- ]; do shift; done; shift\nTOKEN='{value}' exec \"$@\"\n"
+        ),
     );
-    hlaup::write(&bin, script).unwrap();
     bin
 }
 
@@ -2548,14 +2594,13 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
             .await
             .unwrap();
         let rec = d.path().join("podman");
-        hlaup::write(
+        script(
             &rec,
             format!(
                 "#!/bin/sh\necho \"$*\" >> {0}/args\nexec {0}/podman-real \"$@\"\n",
                 d.path().display()
             ),
-        )
-        .unwrap();
+        );
         let px = h.px_dir.clone().unwrap();
         let r = open_with(d.path(), h);
         let keyed = || {

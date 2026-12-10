@@ -23,12 +23,12 @@ fn settings() -> Settings {
     s
 }
 
-fn put(path: &std::path::Path, text: &str) {
-    eitri::replace_file(path, text.as_bytes()).expect("the file is written");
+fn put(b: &saman::Blocking, path: &std::path::Path, text: &str) {
+    eitri::replace_file(b, path, text.as_bytes()).expect("the file is written");
 }
 
-fn text(path: &std::path::Path) -> String {
-    eitri::read_string(path, 1 << 20).expect("the file is read")
+fn text(b: &saman::Blocking, path: &std::path::Path) -> String {
+    eitri::read_string(b, path, 1 << 20).expect("the file is read")
 }
 
 fn user_file(sb: &raun::Sandbox) -> PathBuf {
@@ -47,7 +47,7 @@ fn provenance_names_file_and_line() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let path = user_file(&sb);
-    put(
+    put(b,
         &path,
         "# the user's settings\neditor.tab-width = 4\neditor.theme = \"dark\"\neditor.wrap = true\neditor.fonts = [\"a\", \"b\"]\n",
     );
@@ -499,8 +499,12 @@ fn project_files_are_read_per_project_and_project_local_wins() {
         let shared = root.join(".drgnx/settings.toml");
         let private = sb.home().join("config/projects/ab12/settings.toml");
         std::fs::create_dir_all(private.parent().expect("a parent")).expect("a dir");
-        put(&shared, "editor.theme = \"repo\"\neditor.tab-width = 2\n");
-        put(&private, "editor.theme = \"mine\"\n");
+        put(
+            b,
+            &shared,
+            "editor.theme = \"repo\"\neditor.tab-width = 2\n",
+        );
+        put(b, &private, "editor.theme = \"mine\"\n");
         let s = settings();
         s.attach_project(Level::Project, "ab12", &root, &shared)
             .expect("attaches");
@@ -542,11 +546,11 @@ fn project_files_are_read_per_project_and_project_local_wins() {
         s.set_scoped(b, "editor.wrap", json!(true), Level::ProjectLocal, "ab12")
             .expect("set");
         assert_eq!(
-            text(&private),
+            text(b, &private),
             "editor.theme = \"mine\"\neditor.wrap = true\n"
         );
         assert!(s.snapshot().get_in::<bool>("editor.wrap", &p).expect("get"));
-        put(&private, "editor.theme = \"changed\"\n");
+        put(b, &private, "editor.theme = \"changed\"\n");
         s.reload(b).expect("reloads");
         let keys: Vec<String> = changes.try_iter().map(|c| c.key).collect();
         assert!(keys.contains(&"editor.theme".to_string()), "{keys:?}");
@@ -566,7 +570,7 @@ fn reload_mid_command_sees_one_snapshot() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let path = user_file(&sb);
-        put(&path, "editor.tab-width = 4\n");
+        put(b, &path, "editor.tab-width = 4\n");
         let s = settings();
         s.attach(Level::User, &path).expect("attaches");
         s.reload(b).expect("reloads");
@@ -577,7 +581,7 @@ fn reload_mid_command_sees_one_snapshot() {
         assert_eq!(snap.get::<i64>("editor.tab-width").expect("get"), 4);
 
         // the file changes under it, and the settings reload; a `set` lands too
-        put(&path, "editor.tab-width = 2\neditor.theme = \"dark\"\n");
+        put(b, &path, "editor.tab-width = 2\neditor.theme = \"dark\"\n");
         s.reload(b).expect("reloads");
         s.set(b, "editor.wrap", json!(true), Level::Machine)
             .expect("set");
@@ -667,7 +671,7 @@ fn set_writes_atomically() {
 
     // a file that does not parse is not overwritten
     let broken = sb.home().join("broken.toml");
-    put(&broken, "editor.theme = \"dark\n");
+    put(b2, &broken, "editor.theme = \"dark\n");
     let b = settings();
     b.attach(Level::User, &broken).expect("attaches");
     assert_eq!(
@@ -676,7 +680,7 @@ fn set_writes_atomically() {
             .kind(),
         villa::Kind::Invalid
     );
-    assert_eq!(text(&broken), "editor.theme = \"dark\n");
+    assert_eq!(text(b2, &broken), "editor.theme = \"dark\n");
 }).unwrap();
 }
 
@@ -686,7 +690,7 @@ fn set_keeps_the_users_comments_order_and_other_keys() {
     let sb = raun::Sandbox::new();
     let path = user_file(&sb);
     let before = "# my settings, hand written\n\n[editor]\n# how wide a tab is\ntab-width = 4 # four, always\nwrap = true\n\n# the fonts\n[editor.extra]\nnote = \"kept\"\n";
-    put(&path, before);
+    put(b, &path, before);
     let s = settings();
     s.attach(Level::User, &path).expect("attaches");
     s.define("editor.extra.note", Kind::Str, json!(""))
@@ -699,20 +703,20 @@ fn set_keeps_the_users_comments_order_and_other_keys() {
     s.set(b, "editor.tab-width", json!(2), Level::User)
         .expect("set");
     assert_eq!(
-        text(&path),
+        text(b, &path),
         before.replace("tab-width = 4 # four", "tab-width = 2 # four")
     );
     // setting the value it has leaves the file byte for byte as it was
     s.set(b, "editor.extra.note", json!("kept"), Level::User)
         .expect("set");
     assert_eq!(
-        text(&path),
+        text(b, &path),
         before.replace("tab-width = 4 # four", "tab-width = 2 # four")
     );
     // a new key is added, and the lines of the others stay right
     s.set(b, "editor.theme", json!("dark"), Level::User)
         .expect("set");
-    let after = text(&path);
+    let after = text(b, &path);
     assert!(after.starts_with("# my settings, hand written\n\n[editor]\n# how wide a tab is\n"));
     assert!(
         after.contains("# the fonts\n[editor.extra]\nnote = \"kept\"\n"),
@@ -734,7 +738,7 @@ fn lines_are_right_inside_a_table() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let path = user_file(&sb);
-    put(
+    put(b,
         &path,
         "# a comment\n\n[editor]\ntab-width = 4\n\n# another\ntheme = \"dark\"\n\n[other]\nx = 1\n",
     );
@@ -758,6 +762,7 @@ fn a_bad_entry_is_reported_and_the_rest_stands() {
         let sb = raun::Sandbox::new();
         let path = user_file(&sb);
         put(
+            b,
             &path,
             "# user\neditor.tab-width = \"wide\"\neditor.unknown = 1\neditor.theme = \"dark\"\n",
         );
@@ -781,7 +786,7 @@ fn a_bad_entry_is_reported_and_the_rest_stands() {
         );
 
         // a file that does not parse keeps the level as it was
-        put(&path, "editor.theme = \"light\n");
+        put(b, &path, "editor.theme = \"light\n");
         let problems = s.reload(b).expect("reloads");
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("user.toml:1"), "{problems:?}");
@@ -811,14 +816,14 @@ fn the_size_and_depth_limits_hold() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let path = user_file(&sb);
-        put(&path, "editor.theme = \"dark\"\n");
+        put(b, &path, "editor.theme = \"dark\"\n");
         let s = settings();
         s.attach(Level::User, &path).expect("attaches");
         s.reload(b).expect("reloads");
 
         // over 1 MiB: refused, and the level stays as it was
         let big = format!("editor.theme = \"big\"\n# {}\n", "x".repeat((1 << 20) + 16));
-        put(&path, &big);
+        put(b, &path, &big);
         let problems = s.reload(b).expect("reloads");
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
@@ -826,6 +831,7 @@ fn the_size_and_depth_limits_hold() {
         // deeper than 32 tables: one problem names it, the rest of the file stands
         let deep: Vec<String> = (0..40).map(|i| format!("k{i}")).collect();
         put(
+            b,
             &path,
             &format!("editor.theme = \"deep\"\n\n[{}]\nx = 1\n", deep.join(".")),
         );
@@ -859,7 +865,7 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let path = user_file(&sb);
-    put(
+    put(b,
         &path,
         "[agents]\nname = \"x\"\nprofiles = { claude = { command = \"claude\", args = [\"-p\"] } }\n",
     );
@@ -937,7 +943,7 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
 
     // a file's refused entry is a problem with file:line, and that one entry falls back: the default for a strict
     // setting, the last good value for a last-good one
-    put(
+    put(b,
         &path,
         "[agents]\nname = \"y\"\nlast-good = { a = { command = \"a\" } }\n",
     );
@@ -949,7 +955,7 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
             .expect("value"),
         good
     );
-    put(
+    put(b,
         &path,
         "[agents]\nname = \"z\"\nprofiles = { a = { oops = 1 } }\nlast-good = { a = { oops = 1 } }\n",
     );
@@ -984,8 +990,9 @@ fn a_union_list_joins_the_levels_and_remove_drops_an_item() {
         let sb = raun::Sandbox::new();
         let user = user_file(&sb);
         let machine = sb.home().join("machine.toml");
-        put(&user, "search.ignore = [\"target\", \"dist\"]\n");
+        put(b, &user, "search.ignore = [\"target\", \"dist\"]\n");
         put(
+            b,
             &machine,
             "search.ignore = [\"node_modules\", \"dist\"]\nsearch.ignore-remove = [\"target\"]\n",
         );
@@ -1055,7 +1062,7 @@ fn a_union_list_joins_the_levels_and_remove_drops_an_item() {
         // `set` keeps the `-remove` key beside it
         s.set(b, "search.ignore", json!(["a", "b"]), Level::Machine)
             .expect("set");
-        assert!(text(&machine).contains("search.ignore-remove = [\"target\"]"));
+        assert!(text(b, &machine).contains("search.ignore-remove = [\"target\"]"));
     })
     .unwrap();
 }
@@ -1070,11 +1077,12 @@ fn a_denied_key_is_skipped_in_a_project_file_and_refused_by_set() {
         let private = sb.home().join("config/projects/ab12/settings.toml");
         std::fs::create_dir_all(private.parent().expect("a parent")).expect("a dir");
         put(
+            b,
             &shared,
             "# the repo\neditor.tab-width = 2\neditor.theme = \"repo\"\n",
         );
         let user = user_file(&sb);
-        put(&user, "editor.theme = \"mine\"\n");
+        put(b, &user, "editor.theme = \"mine\"\n");
         let s = settings();
         s.attach(Level::User, &user).expect("attaches");
         s.attach_project(Level::Project, "ab12", &root, &shared)
@@ -1109,14 +1117,14 @@ fn a_denied_key_is_skipped_in_a_project_file_and_refused_by_set() {
         assert_eq!(snap.get_in::<i64>("editor.tab-width", &p).expect("get"), 2);
 
         // `set` at the repository's level is refused, with nothing written; at project-local it is allowed
-        let before = text(&shared);
+        let before = text(b, &shared);
         assert_eq!(
             s.set_scoped(b, "editor.theme", json!("x"), Level::Project, "ab12")
                 .expect_err("denied")
                 .kind(),
             villa::Kind::Refused
         );
-        assert_eq!(text(&shared), before);
+        assert_eq!(text(b, &shared), before);
         s.set_scoped(
             b,
             "editor.theme",
@@ -1134,7 +1142,7 @@ fn a_denied_key_is_skipped_in_a_project_file_and_refused_by_set() {
         // an allowed key at the restricted level is written as usual
         s.set_scoped(b, "editor.wrap", json!(true), Level::Project, "ab12")
             .expect("allowed");
-        assert!(text(&shared).contains("editor.wrap = true"));
+        assert!(text(b, &shared).contains("editor.wrap = true"));
     })
     .unwrap();
 }
@@ -1150,7 +1158,7 @@ fn a_path_that_leaves_the_project_is_skipped() {
     std::fs::create_dir_all(&outside).expect("a dir");
     std::os::unix::fs::symlink(&outside, root.join("link")).expect("a link");
     let shared = root.join(".drgnx/settings.toml");
-    put(
+    put(b,
         &shared,
         "[paths]\nin = \"src/new/deeper\"\nup = \"../outside\"\nabs = \"/etc\"\nlinked = \"link/x\"\nsneaky = \"src/../../outside\"\nfine = [\"src\", \"./src/a/../b\"]\nmixed = [\"src\", \"../x\"]\n",
     );
@@ -1218,7 +1226,7 @@ fn an_extension_cannot_set_a_file_level() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let path = user_file(&sb);
-        put(&path, "editor.theme = \"dark\"\n");
+        put(b, &path, "editor.theme = \"dark\"\n");
         let s = settings();
         s.attach(Level::User, &path).expect("attaches");
         s.reload(b).expect("reloads");
@@ -1250,12 +1258,12 @@ fn a_levels_own_reader_checks_the_file_before_it_is_read_or_edited() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let path = user_file(&sb);
-        put(&path, "editor.theme = \"dark\"\n");
+        put(b, &path, "editor.theme = \"dark\"\n");
         let s = settings();
         s.attach(Level::User, &path).expect("attaches");
         s.read_files_with(
             Level::User,
-            Arc::new(|p| {
+            Arc::new(|_b, p| {
                 Err(villa::Error::refused(format!(
                     "{} is not safe",
                     p.display()
@@ -1270,7 +1278,7 @@ fn a_levels_own_reader_checks_the_file_before_it_is_read_or_edited() {
             .set(b, "editor.theme", json!("night"), Level::User)
             .expect_err("a file the reader refuses is not edited");
         assert_eq!(e.kind(), villa::Kind::Refused);
-        assert_eq!(text(&path), "editor.theme = \"dark\"\n");
+        assert_eq!(text(b, &path), "editor.theme = \"dark\"\n");
     })
     .unwrap();
 }
@@ -1308,7 +1316,7 @@ fn a_key_no_definition_names_is_a_problem_unless_unknown_keys_are_skipped() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let path = user_file(&sb);
-        put(&path, "editor.theme = \"dark\"\nother.thing = 3\n");
+        put(b, &path, "editor.theme = \"dark\"\nother.thing = 3\n");
         let s = settings();
         s.attach(Level::User, &path).expect("attaches");
         assert_eq!(s.reload(b).expect("reloads").len(), 1);
@@ -1326,7 +1334,7 @@ fn a_seeded_value_stands_for_a_last_good_key_whose_entry_is_bad() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let path = user_file(&sb);
-        put(&path, "editor.pins = \"not a table\"\n");
+        put(b, &path, "editor.pins = \"not a table\"\n");
         let s = Settings::new();
         s.define_with(
             "editor.pins",

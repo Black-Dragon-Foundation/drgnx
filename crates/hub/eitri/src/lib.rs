@@ -2,6 +2,10 @@
 //!
 //! Generic: no drgnx type and no drgnx path. Used by gleipnir and draugr, and later by the file service.
 //!
+//! Every call here blocks its thread, so each takes saman's `&Blocking` token first (docs/develop/standards/
+//! concurrency.md, "The `&Blocking` token"), and each has an async form (`<name>_async`) that copies its arguments and
+//! runs the call on saman's `FS` blocking class. The calls are defined in this file, beside their async forms; the
+//! modules hold the work:
 //! - `open`: `open_path` and `open_beneath`, which refuse a link in any component and return the fd they checked;
 //!   `stat_beneath` and `stat_in`, the status of a file resolved the same way.
 //! - `read`: bounded reads of regular files only (a FIFO is never read): `read_regular` beneath a directory fd,
@@ -9,18 +13,24 @@
 //! - `write`: writes by a temporary file and a rename, never through a link (`write_regular` beneath a directory fd,
 //!   `replace_file` at an absolute path: the files standard's way to replace a file, docs/develop/standards/files.md);
 //!   a leaf removed or made a link at the parent's held fd.
+//! - `cow`: NOCOW (`chattr +C`) on btrfs, set on a file just made empty (`create_new_nocow`) and read back
+//!   (`nocow_of`); no other file system has the flag, and nothing is set there.
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
 //!   removal of a whole tree beneath a root (`remove_tree`): every cleanup uses these two (runner disk spec §12).
-//! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange` as callers outside see them: each takes
-//!   saman's `&Blocking` token, and each has an async form (`<name>_async`) that runs it on saman's `FS` class. The
-//!   `fs` module's calls do the same.
+//! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange`, with their async forms. The `fs` module's
+//!   calls (the `io::Result` shape) take the token too.
 //! - `trusted`: a program that only root can change, found by fixed candidates and never through `PATH`; and
 //!   `root_only_file`, the same checks for a data file without the execute bit.
 
 use std::fmt;
+use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::path::{Path, PathBuf};
 
+use saman::Blocking;
+
+mod cow;
 pub mod fs;
 mod open;
 mod read;
@@ -29,24 +39,483 @@ mod tree;
 mod trusted;
 mod write;
 
-pub use open::{Kind, Meta, Pinned, open_beneath, stat_beneath, stat_in};
-pub use read::{read_file, read_regular_meta, read_string, read_under, read_under_string};
+pub use open::{Kind, Meta, Pinned};
 pub use token::{
     exchange, exchange_async, open_path, open_path_async, read_regular, read_regular_async,
     remove_beneath, remove_beneath_async,
 };
-pub use tree::{TreeSize, remove_tree, tree_blocks};
-pub use trusted::{
-    TrustedProgram, pin_system_owned_file, root_only_file, system_owned_file, trusted_program,
-};
-pub use write::{
-    create_exclusive, create_new, open_append, open_existing, open_following, open_lock, open_read,
-    rename_dir, rename_file, rename_socket, replace_file, replace_file_mode, replace_via,
-    symlink_beneath, write_in_place, write_regular,
-};
+pub use tree::TreeSize;
+pub use trusted::TrustedProgram;
+
+use token::on_fs;
 
 /// The most a read of a small file may hold (`/proc` and `/sys` figures, state records, scripts): 16 MiB.
 pub const SMALL_FILE: u64 = 16 << 20;
+
+// ---- reads (the module `read`)
+
+/// The regular file at the absolute path ABS, at most CAP bytes: no link in any component is followed.
+pub fn read_file(_b: &Blocking, abs: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+    read::read_file(abs, cap)
+}
+
+/// [`read_file`] for an async caller.
+pub async fn read_file_async(abs: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-read-file", move |b| read_file(b, &abs, cap)).await
+}
+
+/// [`read_file`] as text: bytes that are not UTF-8 are an `Io` error of kind `InvalidData`.
+pub fn read_string(_b: &Blocking, abs: &Path, cap: u64) -> Result<String, FsError> {
+    read::read_string(abs, cap)
+}
+
+/// [`read_string`] for an async caller.
+pub async fn read_string_async(abs: &Path, cap: u64) -> Result<String, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-read-string", move |b| read_string(b, &abs, cap)).await
+}
+
+/// [`read_regular`] with the file's status before the first byte and after the last, as the reading fd gave them.
+pub fn read_regular_meta(
+    _b: &Blocking,
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    cap: u64,
+) -> Result<(Vec<u8>, Meta, Meta), FsError> {
+    read::read_regular_meta(dir, rel, cap)
+}
+
+/// [`read_regular_meta`] for an async caller: DIR is duplicated for the blocking thread.
+pub async fn read_regular_meta_async(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    cap: u64,
+) -> Result<(Vec<u8>, Meta, Meta), FsError> {
+    let (dir, rel) = (dir.try_clone_to_owned()?, rel.to_path_buf());
+    on_fs("eitri-read-regular-meta", move |b| {
+        read_regular_meta(b, dir.as_fd(), &rel, cap)
+    })
+    .await
+}
+
+/// The file at PATH inside the kernel pseudo-filesystem ROOT (`/sys`, `/proc`): the kernel's links are resolved, and a
+/// path that resolves outside ROOT is `Escapes`. Never for a hub file. It takes no token and has no async form: the
+/// kernel answers a read of `/proc` or `/sys` from memory, and waits on no disk.
+pub fn read_under(root: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+    read::read_under(root, path, cap)
+}
+
+/// [`read_under`] as text: bytes that are not UTF-8 are an `Io` error of kind `InvalidData`.
+pub fn read_under_string(root: &Path, path: &Path, cap: u64) -> Result<String, FsError> {
+    read::read_under_string(root, path, cap)
+}
+
+// ---- opens (the modules `open` and `write`)
+
+/// REL beneath DIR opened without following a link in any component and never outside DIR; KIND is checked on the fd.
+pub fn open_beneath(
+    _b: &Blocking,
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    kind: Kind,
+) -> Result<Pinned, FsError> {
+    open::open_beneath(dir, rel, kind)
+}
+
+/// [`open_beneath`] for an async caller: DIR is duplicated for the blocking thread.
+pub async fn open_beneath_async(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    kind: Kind,
+) -> Result<Pinned, FsError> {
+    let (dir, rel) = (dir.try_clone_to_owned()?, rel.to_path_buf());
+    on_fs("eitri-open-beneath", move |b| {
+        open_beneath(b, dir.as_fd(), &rel, kind)
+    })
+    .await
+}
+
+/// The regular file at the absolute path ABS opened for reading: a link at ABS is `Link`, anything else that is not a
+/// regular file `NotRegular`.
+pub fn open_read(_b: &Blocking, abs: &Path) -> Result<File, FsError> {
+    write::open_read(abs)
+}
+
+/// [`open_read`] for an async caller.
+pub async fn open_read_async(abs: &Path) -> Result<File, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-open-read", move |b| open_read(b, &abs)).await
+}
+
+/// The file at PATH opened for reading without waiting, following links: for a file the user links on purpose. The
+/// caller checks what it opened.
+pub fn open_following(_b: &Blocking, path: &Path) -> Result<File, FsError> {
+    write::open_following(path)
+}
+
+/// [`open_following`] for an async caller.
+pub async fn open_following_async(path: &Path) -> Result<File, FsError> {
+    let path = path.to_path_buf();
+    on_fs("eitri-open-following", move |b| open_following(b, &path)).await
+}
+
+/// The existing regular file at the absolute path ABS opened for writing in place (no link followed).
+pub fn open_existing(_b: &Blocking, abs: &Path) -> Result<File, FsError> {
+    write::open_existing(abs)
+}
+
+/// [`open_existing`] for an async caller.
+pub async fn open_existing_async(abs: &Path) -> Result<File, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-open-existing", move |b| open_existing(b, &abs)).await
+}
+
+/// The regular file at the absolute path ABS opened for reading and writing, made with MODE when absent, never
+/// truncated: the file a process holds a lock on.
+pub fn open_lock(_b: &Blocking, abs: &Path, mode: u32) -> Result<File, FsError> {
+    write::open_lock(abs, mode)
+}
+
+/// [`open_lock`] for an async caller.
+pub async fn open_lock_async(abs: &Path, mode: u32) -> Result<File, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-open-lock", move |b| open_lock(b, &abs, mode)).await
+}
+
+/// The regular file at the absolute path ABS opened for appending, made with CREATE as its mode when absent and CREATE
+/// is given; never truncated.
+pub fn open_append(_b: &Blocking, abs: &Path, create: Option<u32>) -> Result<File, FsError> {
+    write::open_append(abs, create)
+}
+
+/// [`open_append`] for an async caller.
+pub async fn open_append_async(abs: &Path, create: Option<u32>) -> Result<File, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-open-append", move |b| open_append(b, &abs, create)).await
+}
+
+/// The regular file at the absolute path ABS made with MODE and opened for writing; a name that exists, a link
+/// included, is `Io` of kind `AlreadyExists`.
+pub fn create_exclusive(_b: &Blocking, abs: &Path, mode: u32) -> Result<File, FsError> {
+    write::create_exclusive(abs, mode)
+}
+
+/// [`create_exclusive`] for an async caller.
+pub async fn create_exclusive_async(abs: &Path, mode: u32) -> Result<File, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-create-exclusive", move |b| {
+        create_exclusive(b, &abs, mode)
+    })
+    .await
+}
+
+/// The empty regular file at the absolute path ABS made with exactly MODE: `Ok(false)` when the name was taken.
+pub fn create_new(_b: &Blocking, abs: &Path, mode: u32) -> Result<bool, FsError> {
+    write::create_new(abs, mode)
+}
+
+/// [`create_new`] for an async caller.
+pub async fn create_new_async(abs: &Path, mode: u32) -> Result<bool, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-create-new", move |b| create_new(b, &abs, mode)).await
+}
+
+/// [`create_new`] for a file that is rewritten in place all day and that another program can make again (a derived
+/// store's database or its `-wal` and `-shm`): on btrfs the new, empty file gets NOCOW before anything is written to it
+/// (`chattr +C`: no copy-on-write, so no extents scattered by in-place writes; no data checksums and no compression
+/// for the file). On any other file system the file is made as `create_new` makes it. An error of the flag leaves the
+/// file made (empty, copy-on-write): the caller tells it and goes on.
+pub fn create_new_nocow(_b: &Blocking, abs: &Path, mode: u32) -> Result<bool, FsError> {
+    write::create_new_nocow(abs, mode)
+}
+
+/// [`create_new_nocow`] for an async caller.
+pub async fn create_new_nocow_async(abs: &Path, mode: u32) -> Result<bool, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-create-new-nocow", move |b| {
+        create_new_nocow(b, &abs, mode)
+    })
+    .await
+}
+
+/// Whether the regular file at the absolute path ABS has NOCOW: `Ok(Some(flag))` on btrfs, `Ok(None)` on a file system
+/// that has no such flag (or on macOS). A link in any component is refused; a name that is not there is an `Io` error
+/// (`NotFound`).
+pub fn nocow_of(_b: &Blocking, abs: &Path) -> Result<Option<bool>, FsError> {
+    cow::nocow_of(abs)
+}
+
+/// [`nocow_of`] for an async caller.
+pub async fn nocow_of_async(abs: &Path) -> Result<Option<bool>, FsError> {
+    let abs = abs.to_path_buf();
+    on_fs("eitri-nocow-of", move |b| nocow_of(b, &abs)).await
+}
+
+// ---- status (the modules `open` and `tree`)
+
+/// The status of REL beneath DIR, resolved as [`open_beneath`] resolves it; the file is never opened.
+pub fn stat_beneath(_b: &Blocking, dir: BorrowedFd<'_>, rel: &Path) -> Result<Meta, FsError> {
+    open::stat_beneath(dir, rel)
+}
+
+/// [`stat_beneath`] for an async caller: DIR is duplicated for the blocking thread.
+pub async fn stat_beneath_async(dir: BorrowedFd<'_>, rel: &Path) -> Result<Meta, FsError> {
+    let (dir, rel) = (dir.try_clone_to_owned()?, rel.to_path_buf());
+    on_fs("eitri-stat-beneath", move |b| {
+        stat_beneath(b, dir.as_fd(), &rel)
+    })
+    .await
+}
+
+/// The status of NAME, one component, in DIR (the link itself never followed: a link is `Link`).
+pub fn stat_in(_b: &Blocking, dir: BorrowedFd<'_>, name: &Path) -> Result<Meta, FsError> {
+    open::stat_in(dir, name)
+}
+
+/// [`stat_in`] for an async caller: DIR is duplicated for the blocking thread.
+pub async fn stat_in_async(dir: BorrowedFd<'_>, name: &Path) -> Result<Meta, FsError> {
+    let (dir, name) = (dir.try_clone_to_owned()?, name.to_path_buf());
+    on_fs("eitri-stat-in", move |b| stat_in(b, dir.as_fd(), &name)).await
+}
+
+/// The blocks the tree at ROOT holds, in bytes; no link followed. OUT_OF_TIME is asked between entries and ends the
+/// walk early, incomplete.
+pub fn tree_blocks(
+    _b: &Blocking,
+    root: &Path,
+    out_of_time: &dyn Fn() -> bool,
+) -> io::Result<TreeSize> {
+    tree::tree_blocks(root, out_of_time)
+}
+
+/// [`tree_blocks`] for an async caller: OUT_OF_TIME goes to the blocking thread.
+pub async fn tree_blocks_async(
+    root: &Path,
+    out_of_time: impl Fn() -> bool + Send + 'static,
+) -> io::Result<TreeSize> {
+    let root = root.to_path_buf();
+    on_fs("eitri-tree-blocks", move |b| {
+        tree_blocks(b, &root, &out_of_time)
+    })
+    .await
+}
+
+// ---- writes (the modules `write` and `tree`)
+
+/// BYTES to REL beneath DIR through a temporary file and a rename, with MODE: a link at REL is replaced, never followed.
+pub fn write_regular(
+    _b: &Blocking,
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<(), FsError> {
+    write::write_regular(dir, rel, bytes, mode)
+}
+
+/// [`write_regular`] for an async caller: DIR is duplicated for the blocking thread.
+pub async fn write_regular_async(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<(), FsError> {
+    let (dir, rel, bytes) = (dir.try_clone_to_owned()?, rel.to_path_buf(), bytes.to_vec());
+    on_fs("eitri-write-regular", move |b| {
+        write_regular(b, dir.as_fd(), &rel, &bytes, mode)
+    })
+    .await
+}
+
+/// The file at the absolute path ABS replaced with BYTES (the files standard's way): a link at ABS is replaced, never
+/// followed, and a reader sees the old bytes or the new ones. An existing file keeps its permission bits.
+pub fn replace_file(_b: &Blocking, abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    write::replace_file(abs, bytes)
+}
+
+/// [`replace_file`] for an async caller.
+pub async fn replace_file_async(abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let (abs, bytes) = (abs.to_path_buf(), bytes.to_vec());
+    on_fs("eitri-replace-file", move |b| replace_file(b, &abs, &bytes)).await
+}
+
+/// [`replace_file`] for a file others must not read: the new file has exactly MODE (less the umask).
+pub fn replace_file_mode(
+    _b: &Blocking,
+    abs: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<(), FsError> {
+    write::replace_file_mode(abs, bytes, mode)
+}
+
+/// [`replace_file_mode`] for an async caller.
+pub async fn replace_file_mode_async(abs: &Path, bytes: &[u8], mode: u32) -> Result<(), FsError> {
+    let (abs, bytes) = (abs.to_path_buf(), bytes.to_vec());
+    on_fs("eitri-replace-file-mode", move |b| {
+        replace_file_mode(b, &abs, &bytes, mode)
+    })
+    .await
+}
+
+/// The file at DEST replaced with BYTES through the temporary file TMP the caller names (its name is a protocol).
+pub fn replace_via(_b: &Blocking, tmp: &Path, dest: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    write::replace_via(tmp, dest, bytes)
+}
+
+/// [`replace_via`] for an async caller.
+pub async fn replace_via_async(tmp: &Path, dest: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let (tmp, dest, bytes) = (tmp.to_path_buf(), dest.to_path_buf(), bytes.to_vec());
+    on_fs("eitri-replace-via", move |b| {
+        replace_via(b, &tmp, &dest, &bytes)
+    })
+    .await
+}
+
+/// BYTES written into the existing regular file at the absolute path ABS where it stands (its inode and its locks
+/// stay): for a control file such as a cgroup's.
+pub fn write_in_place(_b: &Blocking, abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    write::write_in_place(abs, bytes)
+}
+
+/// [`write_in_place`] for an async caller.
+pub async fn write_in_place_async(abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let (abs, bytes) = (abs.to_path_buf(), bytes.to_vec());
+    on_fs("eitri-write-in-place", move |b| {
+        write_in_place(b, &abs, &bytes)
+    })
+    .await
+}
+
+/// REL beneath DIR made a link holding the bytes TARGET, never resolved; an old link or regular file there is replaced.
+pub fn symlink_beneath(
+    _b: &Blocking,
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    target: &[u8],
+) -> Result<(), FsError> {
+    write::symlink_beneath(dir, rel, target)
+}
+
+/// [`symlink_beneath`] for an async caller: DIR is duplicated for the blocking thread.
+pub async fn symlink_beneath_async(
+    dir: BorrowedFd<'_>,
+    rel: &Path,
+    target: &[u8],
+) -> Result<(), FsError> {
+    let (dir, rel, target) = (
+        dir.try_clone_to_owned()?,
+        rel.to_path_buf(),
+        target.to_vec(),
+    );
+    on_fs("eitri-symlink-beneath", move |b| {
+        symlink_beneath(b, dir.as_fd(), &rel, &target)
+    })
+    .await
+}
+
+/// The directory FROM renamed to TO (absolute paths, no link in either parent; FROM itself a directory).
+pub fn rename_dir(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {
+    write::rename_dir(from, to)
+}
+
+/// [`rename_dir`] for an async caller.
+pub async fn rename_dir_async(from: &Path, to: &Path) -> Result<(), FsError> {
+    let (from, to) = (from.to_path_buf(), to.to_path_buf());
+    on_fs("eitri-rename-dir", move |b| rename_dir(b, &from, &to)).await
+}
+
+/// The regular file FROM renamed to TO (absolute paths, no link in either parent; FROM itself a regular file).
+pub fn rename_file(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {
+    write::rename_file(from, to)
+}
+
+/// [`rename_file`] for an async caller.
+pub async fn rename_file_async(from: &Path, to: &Path) -> Result<(), FsError> {
+    let (from, to) = (from.to_path_buf(), to.to_path_buf());
+    on_fs("eitri-rename-file", move |b| rename_file(b, &from, &to)).await
+}
+
+/// The unix socket FROM renamed to TO (absolute paths, no link in either parent; FROM itself a socket).
+pub fn rename_socket(_b: &Blocking, from: &Path, to: &Path) -> Result<(), FsError> {
+    write::rename_socket(from, to)
+}
+
+/// [`rename_socket`] for an async caller.
+pub async fn rename_socket_async(from: &Path, to: &Path) -> Result<(), FsError> {
+    let (from, to) = (from.to_path_buf(), to.to_path_buf());
+    on_fs("eitri-rename-socket", move |b| rename_socket(b, &from, &to)).await
+}
+
+/// `ROOT/REL` removed whole: each folder on the way opened without following a link, and below it a link removed as a
+/// link.
+pub fn remove_tree(_b: &Blocking, root: &Path, rel: &Path) -> io::Result<()> {
+    tree::remove_tree(root, rel)
+}
+
+/// [`remove_tree`] for an async caller.
+pub async fn remove_tree_async(root: &Path, rel: &Path) -> io::Result<()> {
+    let (root, rel) = (root.to_path_buf(), rel.to_path_buf());
+    on_fs("eitri-remove-tree", move |b| remove_tree(b, &root, &rel)).await
+}
+
+// ---- checks (the module `trusted`)
+
+/// The first of CANDIDATES that only root can change, and the identity it was checked under; never found through
+/// `PATH`.
+pub fn trusted_program(_b: &Blocking, candidates: &[&Path]) -> Result<TrustedProgram, FsError> {
+    trusted::trusted_program(candidates)
+}
+
+/// [`trusted_program`] for an async caller.
+pub async fn trusted_program_async(candidates: &[&Path]) -> Result<TrustedProgram, FsError> {
+    let owned: Vec<PathBuf> = candidates.iter().map(|p| p.to_path_buf()).collect();
+    on_fs("eitri-trusted-program", move |b| {
+        let refs: Vec<&Path> = owned.iter().map(PathBuf::as_path).collect();
+        trusted_program(b, &refs)
+    })
+    .await
+}
+
+/// A file only root can change, with no execute bit asked (the checks of [`trusted_program`]).
+pub fn root_only_file(_b: &Blocking, path: &Path) -> Result<(), FsError> {
+    trusted::root_only_file(path)
+}
+
+/// [`root_only_file`] for an async caller.
+pub async fn root_only_file_async(path: &Path) -> Result<(), FsError> {
+    let path = path.to_path_buf();
+    on_fs("eitri-root-only-file", move |b| root_only_file(b, &path)).await
+}
+
+/// [`root_only_file`] with the owners widened to root or a system account (a uid of at most MAX_UID).
+pub fn system_owned_file(_b: &Blocking, path: &Path, max_uid: u32) -> Result<(), FsError> {
+    trusted::system_owned_file(path, max_uid)
+}
+
+/// [`system_owned_file`] for an async caller.
+pub async fn system_owned_file_async(path: &Path, max_uid: u32) -> Result<(), FsError> {
+    let path = path.to_path_buf();
+    on_fs("eitri-system-owned-file", move |b| {
+        system_owned_file(b, &path, max_uid)
+    })
+    .await
+}
+
+/// [`system_owned_file`], and the fd it checked: the caller uses that fd, never the path again.
+pub fn pin_system_owned_file(_b: &Blocking, path: &Path, max_uid: u32) -> Result<Pinned, FsError> {
+    trusted::pin_system_owned_file(path, max_uid)
+}
+
+/// [`pin_system_owned_file`] for an async caller.
+pub async fn pin_system_owned_file_async(path: &Path, max_uid: u32) -> Result<Pinned, FsError> {
+    let path = path.to_path_buf();
+    on_fs("eitri-pin-system-owned-file", move |b| {
+        pin_system_owned_file(b, &path, max_uid)
+    })
+    .await
+}
 
 /// Why an eitri call refused or failed. Nothing here is ever retried by resolving the path another way.
 #[derive(Debug)]

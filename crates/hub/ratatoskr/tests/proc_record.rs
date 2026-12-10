@@ -141,9 +141,9 @@ fn a_childs_row_is_there_while_it_runs_and_goes_when_it_ends() {
             assert_eq!(
                 written,
                 (
-                    i64::try_from(start_time(pid).unwrap()).unwrap(),
+                    i64::try_from(start_time(b, pid).unwrap()).unwrap(),
                     pid,
-                    boot_id().unwrap()
+                    boot_id(b).unwrap()
                 ),
                 "the row names the process by pid, start time, group and boot"
             );
@@ -310,10 +310,13 @@ fn the_job_store_ends_the_job_rows_it_does_not_adopt() {
             until_rows(&db, &mut rec.synced, |r| r == both).await;
             reap_recorded(&db).await.unwrap();
             assert_eq!(rows(&db).await, both, "a restart leaves both job rows");
-            let a_start = start_time(ap).unwrap();
-            let ended = end_unadopted_jobs(&db, &move |pid, start| pid == ap && start == a_start)
-                .await
-                .unwrap();
+            let a_start = start_time(b, ap).unwrap();
+            let ended = end_unadopted_jobs(
+                &db,
+                std::sync::Arc::new(move |_b, pid, start| pid == ap && start == a_start),
+            )
+            .await
+            .unwrap();
             assert_eq!(ended, 1, "one group was killed");
             left.wait().await.unwrap();
             assert!(!group_exists(lp), "the job nobody adopted is gone");
@@ -331,79 +334,82 @@ fn the_job_store_ends_the_job_rows_it_does_not_adopt() {
 
 #[test]
 fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
-    saman::block_on_current(async {
-        // a group of the test's parent stands for a child
-        // SAFETY: getppid(2) has no memory effects.
-        let group = unsafe { libc::getppid() };
-        let changes = draugr::groups::subscribe();
-        let beat = saman::beat::Beat::new("proc-record-test", &["write"], LIMIT, false);
-        let (tx, mut synced) = watch::channel(0);
-        let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        let hold = Arc::new(AtomicBool::new(true));
-        let seen: Arc<std::sync::Mutex<Vec<Delta>>> = Arc::default();
-        let write = {
-            let (entered, release, hold, seen) =
-                (entered.clone(), release.clone(), hold.clone(), seen.clone());
-            move |d: Delta| {
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            // a group of the test's parent stands for a child
+            // SAFETY: getppid(2) has no memory effects.
+            let group = unsafe { libc::getppid() };
+            let changes = draugr::groups::subscribe();
+            let beat = saman::beat::Beat::new("proc-record-test", &["write"], LIMIT, false);
+            let (tx, mut synced) = watch::channel(0);
+            let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            let hold = Arc::new(AtomicBool::new(true));
+            let seen: Arc<std::sync::Mutex<Vec<Delta>>> = Arc::default();
+            let write = {
                 let (entered, release, hold, seen) =
                     (entered.clone(), release.clone(), hold.clone(), seen.clone());
-                async move {
-                    saman::lock(&seen).push(d);
-                    if hold.swap(false, Ordering::SeqCst) {
-                        entered.notify_one();
-                        release.notified().await;
+                move |d: Delta| {
+                    let (entered, release, hold, seen) =
+                        (entered.clone(), release.clone(), hold.clone(), seen.clone());
+                    async move {
+                        saman::lock(&seen).push(d);
+                        if hold.swap(false, Ordering::SeqCst) {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                        Ok(())
                     }
-                    Ok(())
                 }
-            }
-        };
-        let (_stop, stop_rx) = oneshot::channel();
-        let writer = run(changes, beat.clone(), tx, stop_rx, write);
-        let body = async {
-            draugr::groups::register(group, Owner::Hub);
-            timeout(LIMIT, entered.notified())
+            };
+            let (_stop, stop_rx) = oneshot::channel();
+            let writer = run(changes, beat.clone(), tx, stop_rx, write);
+            let body = async {
+                draugr::groups::register(b2, group, Owner::Hub);
+                timeout(LIMIT, entered.notified())
+                    .await
+                    .expect("the writer never took the first change");
+                let (b, state) = (beat.now(), beat.now().state);
+                assert_eq!(
+                    (state, b.label),
+                    (State::Busy, "write"),
+                    "a held write is a beat the control thread reads"
+                );
+                // the spawn path: many registers and forgets while the writer is held; none may wait for it
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                let t = saman::spawn_thread("proc-record-test-spawns", move |b| {
+                    for _ in 0..5000 {
+                        draugr::groups::register(b, group, Owner::Hub);
+                        draugr::groups::forget(group);
+                    }
+                    done_tx.send(()).unwrap();
+                })
+                .unwrap();
+                done_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("a spawn waited for the held writer");
+                t.join().unwrap();
+                release.notify_one();
+                // the writer catches up: the last delta takes the group's row away again
+                timeout(LIMIT, async {
+                    loop {
+                        let last = saman::lock(&seen).last().cloned();
+                        if last.is_some_and(|d| d.add.is_empty() && !d.remove.is_empty()) {
+                            return;
+                        }
+                        synced.changed().await.expect("the writer ended");
+                    }
+                })
                 .await
-                .expect("the writer never took the first change");
-            let (b, state) = (beat.now(), beat.now().state);
-            assert_eq!(
-                (state, b.label),
-                (State::Busy, "write"),
-                "a held write is a beat the control thread reads"
-            );
-            // the spawn path: many registers and forgets while the writer is held; none may wait for it
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let t = saman::spawn_thread("proc-record-test-spawns", move |_b| {
-                for _ in 0..5000 {
-                    draugr::groups::register(group, Owner::Hub);
-                    draugr::groups::forget(group);
-                }
-                done_tx.send(()).unwrap();
-            })
-            .unwrap();
-            done_rx
-                .recv_timeout(Duration::from_secs(5))
-                .expect("a spawn waited for the held writer");
-            t.join().unwrap();
-            release.notify_one();
-            // the writer catches up: the last delta takes the group's row away again
-            timeout(LIMIT, async {
-                loop {
-                    let last = saman::lock(&seen).last().cloned();
-                    if last.is_some_and(|d| d.add.is_empty() && !d.remove.is_empty()) {
-                        return;
-                    }
-                    synced.changed().await.expect("the writer ended");
-                }
-            })
-            .await
-            .expect("the writer did not catch up");
-            assert_eq!(beat.now().state, State::Idle);
-        };
-        tokio::select! {
-            () = writer => panic!("the writer ended"),
-            () = body => {}
-        }
+                .expect("the writer did not catch up");
+                assert_eq!(beat.now().state, State::Idle);
+            };
+            tokio::select! {
+                () = writer => panic!("the writer ended"),
+                () = body => {}
+            }
+        })
     })
+    .unwrap();
 }
 
 /// The drill's hub: only when the parent test says so (`DRILL_DIR`). It records one child, tells its pid and waits to be
@@ -422,7 +428,7 @@ fn drill_hub() {
             let child = spawn(sleeper()).await.unwrap();
             let pid = child.id();
             until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
-            hlaup::write(&dir.join("child.pid"), pid.to_string()).unwrap();
+            hlaup::write(b, &dir.join("child.pid"), pid.to_string()).unwrap();
             // killed by the parent test; a parent that died closes this stdin, which ends the drill too
             let mut stdin = tokio::io::stdin();
             let mut one = [0u8; 1];
@@ -550,7 +556,7 @@ fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
     saman::entry(|b| {
         use crate::support::{FAILED_AFTER, Hub, Root};
         let root = Root::new(b);
-        let mut hub = Hub::start_with(&root, 1, &["--test-owned-child"]);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-owned-child"]);
         let socket = root.socket();
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub.wait_ready(b, &socket)))
             .is_err()
@@ -598,8 +604,8 @@ fn a_row_of_a_reused_pid_is_never_killed() {
         let _g = Group(pid);
         // the row says another start time: the pid now names another process than the one recorded
         let (st, boot) = (
-            i64::try_from(start_time(pid).unwrap() + 1).unwrap(),
-            boot_id().unwrap(),
+            i64::try_from(start_time(b, pid).unwrap() + 1).unwrap(),
+            boot_id(b).unwrap(),
         );
         db.write(move |c| {
             Ok(c.execute(

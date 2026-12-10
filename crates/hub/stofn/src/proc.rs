@@ -225,7 +225,13 @@ impl Command {
     /// Start the child and give it back (a `std` child: its pipes are the std ones), in a process group of its own, for
     /// a child the caller waits on, feeds or ends itself (`draugr::spawn_std`). STDIN, STDOUT and STDERR say where its
     /// streams go. Nothing ends the child but the caller.
-    pub fn spawn(&mut self, stdin: Io, stdout: Io, stderr: Io) -> io::Result<std::process::Child> {
+    pub fn spawn(
+        &mut self,
+        b: &saman::Blocking,
+        stdin: Io,
+        stdout: Io,
+        stderr: Io,
+    ) -> io::Result<std::process::Child> {
         let mut spec = draugr::Spec {
             program: self.program.clone().into(),
             args: self.args.clone(),
@@ -244,13 +250,13 @@ impl Command {
             spec.stdin_null = false;
             opts.stdin = Some(fd);
         }
-        draugr::spawn_std(&spec, &opts)
+        draugr::spawn_std(b, &spec, &opts)
     }
 
     /// Start the child with its stdin and stdout as async pipes (its stderr is ours): for a child that is a control
     /// channel (an `ssh`), inside a runtime. It is killed when the [`Piped`] is dropped.
-    pub fn spawn_piped(&mut self) -> io::Result<Piped> {
-        let mut child = self.spawn(Io::Pipe, Io::Pipe, Io::Inherit)?;
+    pub fn spawn_piped(&mut self, b: &saman::Blocking) -> io::Result<Piped> {
+        let mut child = self.spawn(b, Io::Pipe, Io::Pipe, Io::Inherit)?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(io::Error::other("the child has no pipes"));
         };
@@ -315,20 +321,23 @@ mod tests {
 
     #[test]
     fn a_piped_child_answers_over_its_pipes_and_dies_with_its_handle() {
-        saman::block_on_current(async {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut c = Command::new("cat").spawn_piped().unwrap();
-            let (mut w, mut r) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
-            w.write_all(b"ping").await.unwrap();
-            let mut got = [0u8; 4];
-            r.read_exact(&mut got).await.unwrap();
-            assert_eq!(&got, b"ping");
-            c.kill().await.unwrap();
-            // killed: its output ends
-            let mut rest = Vec::new();
-            r.read_to_end(&mut rest).await.unwrap();
-            assert!(rest.is_empty());
-        });
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut c = Command::new("cat").spawn_piped(b).unwrap();
+                let (mut w, mut r) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
+                w.write_all(b"ping").await.unwrap();
+                let mut got = [0u8; 4];
+                r.read_exact(&mut got).await.unwrap();
+                assert_eq!(&got, b"ping");
+                c.kill().await.unwrap();
+                // killed: its output ends
+                let mut rest = Vec::new();
+                r.read_to_end(&mut rest).await.unwrap();
+                assert!(rest.is_empty());
+            });
+        })
+        .unwrap();
     }
 
     #[test]

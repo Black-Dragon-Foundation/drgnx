@@ -11,8 +11,8 @@ use crate::rope::Rope;
 
 impl Buffer {
     /// Opens the regular file at the absolute path `path` as a mapped base. The base stays mapped.
-    pub fn open_mapped(path: &Path) -> villa::Result<Buffer> {
-        let orig = Arc::new(Original::open(path)?);
+    pub fn open_mapped(b: &saman::Blocking, path: &Path) -> villa::Result<Buffer> {
+        let orig = Arc::new(Original::open(b, path)?);
         Ok(Buffer::from_rope(Rope::from_original(orig)?))
     }
 

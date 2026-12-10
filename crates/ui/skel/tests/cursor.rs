@@ -109,8 +109,8 @@ fn wait_event(shell: &mut WaylandShell, kind: Kind) -> Record {
 }
 
 /// A shell on a fresh recorder with one window that has its first configure, the keyboard focus and the pointer.
-fn setup(profile: &str) -> (Recorder, WaylandShell, u64) {
-    theme_dir();
+fn setup(b: &saman::Blocking, profile: &str) -> (Recorder, WaylandShell, u64) {
+    theme_dir(b);
     let rec = Recorder::start(profile);
     let mut shell = rec.open();
     let id = shell
@@ -144,7 +144,7 @@ fn xcursor_image(size: u32) -> Vec<u8> {
 
 /// A theme `nhtest` with `left_ptr` and `xterm` at 24 and 48 pixels, and `XCURSOR_PATH` pointing at it.  Set once,
 /// before any test starts a thread of its own.
-fn theme_dir() {
+fn theme_dir(b: &saman::Blocking) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let root =
@@ -171,7 +171,7 @@ fn theme_dir() {
             file.extend(chunk);
         }
         for name in ["left_ptr", "xterm"] {
-            eitri::replace_file(&cursors.join(name), &file).unwrap();
+            eitri::replace_file(b, &cursors.join(name), &file).unwrap();
         }
         // SAFETY: `Once` runs this before any test touches the environment or starts a thread.
         unsafe { std::env::set_var("XCURSOR_PATH", &root) };
@@ -212,51 +212,57 @@ mod cursor {
 
     #[test]
     fn theme_fallback_without_cursor_shape() {
-        let (rec, mut shell, id) = setup("no-cursor-shape");
-        assert_eq!(shell.caps().cursor_shape, 0);
-        shell.set_cursor_theme("nhtest", 24).unwrap();
-        shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
-        wait_reply(&rec, r#"{"cmd":"log","since":1}"#, |_| {
-            !cursor_commits(&rec).is_empty()
-        });
-        // the theme size times the scale (1): a 24 px buffer at scale 1
-        assert_eq!(
-            cursor_commits(&rec),
-            [(24, 1)],
-            "{}",
-            rec.control(r#"{"cmd":"log","since":1}"#)
-        );
-        let log = rec.control(r#"{"cmd":"input_log","since":1}"#);
-        assert!(
-            log.contains(r#""req":"set_cursor""#) && !log.contains(r#""surface":null"#),
-            "no cursor surface in {log}"
-        );
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b, "no-cursor-shape");
+            assert_eq!(shell.caps().cursor_shape, 0);
+            shell.set_cursor_theme("nhtest", 24).unwrap();
+            shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
+            wait_reply(&rec, r#"{"cmd":"log","since":1}"#, |_| {
+                !cursor_commits(&rec).is_empty()
+            });
+            // the theme size times the scale (1): a 24 px buffer at scale 1
+            assert_eq!(
+                cursor_commits(&rec),
+                [(24, 1)],
+                "{}",
+                rec.control(r#"{"cmd":"log","since":1}"#)
+            );
+            let log = rec.control(r#"{"cmd":"input_log","since":1}"#);
+            assert!(
+                log.contains(r#""req":"set_cursor""#) && !log.contains(r#""surface":null"#),
+                "no cursor surface in {log}"
+            );
 
-        // a scale change loads the theme again at the new size
-        rec.control(r#"{"cmd":"scale","value120":240}"#);
-        wait_event(&mut shell, Kind::Scale);
-        shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
-        wait_reply(&rec, r#"{"cmd":"log","since":1}"#, |_| {
-            cursor_commits(&rec).len() > 1
-        });
-        assert_eq!(cursor_commits(&rec), [(24, 1), (48, 2)]);
+            // a scale change loads the theme again at the new size
+            rec.control(r#"{"cmd":"scale","value120":240}"#);
+            wait_event(&mut shell, Kind::Scale);
+            shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
+            wait_reply(&rec, r#"{"cmd":"log","since":1}"#, |_| {
+                cursor_commits(&rec).len() > 1
+            });
+            assert_eq!(cursor_commits(&rec), [(24, 1), (48, 2)]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn hidden_pointer_has_no_cursor_surface() {
-        let (rec, mut shell, id) = setup("mutter");
-        shell.set_cursor(id, NHSHELL_CURSOR_HIDDEN).unwrap();
-        let log = wait_reply(&rec, r#"{"cmd":"input_log","since":1}"#, |l| {
-            l.contains(r#""surface":null"#)
-        });
-        assert!(
-            log.contains(r#""req":"set_cursor""#) && log.contains(r#""surface":null"#),
-            "no hidden cursor in {log}"
-        );
-        shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
-        let log = wait_reply(&rec, r#"{"cmd":"input_log","since":1}"#, |l| {
-            l.contains(r#""shape":"text""#)
-        });
-        assert!(log.contains(r#""shape":"text""#), "no shape in {log}");
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b, "mutter");
+            shell.set_cursor(id, NHSHELL_CURSOR_HIDDEN).unwrap();
+            let log = wait_reply(&rec, r#"{"cmd":"input_log","since":1}"#, |l| {
+                l.contains(r#""surface":null"#)
+            });
+            assert!(
+                log.contains(r#""req":"set_cursor""#) && log.contains(r#""surface":null"#),
+                "no hidden cursor in {log}"
+            );
+            shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
+            let log = wait_reply(&rec, r#"{"cmd":"input_log","since":1}"#, |l| {
+                l.contains(r#""shape":"text""#)
+            });
+            assert!(log.contains(r#""shape":"text""#), "no shape in {log}");
+        })
+        .unwrap();
     }
 }

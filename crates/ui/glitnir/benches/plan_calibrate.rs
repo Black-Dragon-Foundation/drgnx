@@ -51,7 +51,8 @@ fn main() -> ExitCode {
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .is_ok()
-        && report.write_json(&out).is_ok();
+        // the bench's own thread, which no runtime owns: the write takes the blocking token
+        && saman::entry(|b| report.write_json(b, &out)).is_ok_and(|r| r.is_ok());
     if !written {
         lines.push(format!("plan_calibrate: cannot write {out}"));
     }

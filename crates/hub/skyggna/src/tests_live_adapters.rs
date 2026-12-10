@@ -157,8 +157,13 @@ impl Terminals for Procs {
                 cmd.current_dir(cwd);
             }
             let io = crate::proc::Io::Inherit;
-            let c = cmd
-                .spawn(io.clone(), io.clone(), io)
+            let spawned = saman::blocking::FS
+                .run("tests-spawn", move |b| {
+                    cmd.spawn(b, io.clone(), io.clone(), io)
+                })
+                .await
+                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let c = spawned
                 .map_err(|e| format!("{program}: {e}"))
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let pid = i64::from(c.id());
@@ -805,6 +810,7 @@ fn debugpy_runs_the_scenario_with_a_subprocess_child() {
 #[test]
 #[ignore = "live: debugpy and gdb in the adapter image, with ptrace (see the module's doc)"]
 fn debugpy_attaches_to_a_pid_and_stop_leaves_it_running() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
     let dir = live_dir("pya");
     let file = write(
@@ -819,13 +825,14 @@ fn debugpy_attaches_to_a_pid_and_stop_leaves_it_running() {
     let prog = crate::proc::Command::new(&py)
         .arg(&file)
         .current_dir(&dir)
-        .spawn(crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
+        .spawn(b, crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
         .unwrap();
     crate::clock::sleep(Duration::from_millis(500)).await;
     let config = json!({"type": "debugpy", "request": "attach", "name": "pya", "processId": prog.id(),
                         "justMyCode": true});
     attach("debugpy", python(), &dir, prog, config, &file, 4).await;
 })
+}).unwrap();
 }
 
 const GO: &str = "package main
@@ -967,6 +974,7 @@ fn lldb_dap_runs_the_scenario_in_a_terminal() {
 #[test]
 #[ignore = "live: lldb-dap and clang in the adapter image, with ptrace (see the module's doc)"]
 fn lldb_dap_attaches_to_a_pid_and_stop_leaves_it_running() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
     let dir = live_dir("ca");
     let file = write(
@@ -978,7 +986,7 @@ fn lldb_dap_attaches_to_a_pid_and_stop_leaves_it_running() {
     run(&dir, "clang", &["-g", "-O0", "-o", "loop", "loop.c"]).await;
     let prog = crate::proc::Command::new(dir.join("loop"))
         .current_dir(&dir)
-        .spawn(crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
+        .spawn(b, crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
         .unwrap();
     crate::clock::sleep(Duration::from_millis(300)).await;
     let config = json!({"type": "lldb-dap", "request": "attach", "name": "ca", "pid": prog.id(),
@@ -994,6 +1002,7 @@ fn lldb_dap_attaches_to_a_pid_and_stop_leaves_it_running() {
     )
     .await;
 })
+}).unwrap();
 }
 
 const JS: &str = "function add(a, b) {
@@ -1580,6 +1589,7 @@ fn heap_graph_codelldb() {
 #[test]
 #[ignore = "live: js-debug and node in the adapter image"]
 fn js_debug_detach_leaves_no_hidden_map() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
     let dir = live_dir("heap-js-detach");
     let out = dir.join("symbols.txt");
@@ -1595,7 +1605,7 @@ fn js_debug_detach_leaves_no_hidden_map() {
         .arg(&file)
         .arg(&out)
         .current_dir(&dir)
-        .spawn(crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
+        .spawn(b, crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
         .unwrap();
     crate::clock::sleep(Duration::from_millis(800)).await;
     let ev = Arc::new(Events::default());
@@ -1676,6 +1686,7 @@ fn js_debug_detach_leaves_no_hidden_map() {
         "the program still sees the map: {after:?}"
     );
 })
+}).unwrap();
 }
 
 /// An open heap graph is read again at each new stop and sent as `debug-heap` to the editor that opened it: a's value

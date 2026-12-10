@@ -143,12 +143,12 @@ fn name_of(p: &Path) -> &Path {
 
 /// The cap beside SOCKET, read through the socket's folder once that folder is trusted (a real folder of this user's with
 /// no access for others) and the socket is this user's. Blocking: the caller runs it off the executor's threads.
-pub(crate) fn read_cap(socket: &Path) -> Result<Cap, DialFailure> {
-    let dir = paths::trusted_dir(socket.parent().unwrap_or(Path::new("/")))
+pub(crate) fn read_cap(b: &saman::Blocking, socket: &Path) -> Result<Cap, DialFailure> {
+    let dir = paths::trusted_dir(b, socket.parent().unwrap_or(Path::new("/")))
         .map_err(|e| io_failure(&e))?;
-    paths::owned_in_trusted(&dir, name_of(socket)).map_err(|e| io_failure(&e))?;
+    paths::owned_in_trusted(b, &dir, name_of(socket)).map_err(|e| io_failure(&e))?;
     let cap_file: PathBuf = paths::cap_path(socket);
-    let file = paths::open_in_trusted(&dir, name_of(&cap_file)).map_err(|e| io_failure(&e))?;
+    let file = paths::open_in_trusted(b, &dir, name_of(&cap_file)).map_err(|e| io_failure(&e))?;
     Cap::read_from(file, &cap_file).map_err(|e| io_failure(&e))
 }
 

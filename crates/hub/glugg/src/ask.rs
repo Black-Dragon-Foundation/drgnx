@@ -34,7 +34,7 @@ impl Asker {
 
     /// Ask the editor whether the program may read the clipboard (PRIMARY when `primary`), waiting for the hub's
     /// answer: the text it may read, or `None` (denied, timed out on the hub's clock, or the hub is gone).
-    pub fn ask(&mut self, primary: bool) -> Option<String> {
+    pub fn ask(&mut self, _b: &saman::Blocking, primary: bool) -> Option<String> {
         let req = self.next;
         self.next += 1;
         let mut line = serde_json::to_vec(&Out::ClipboardRead { req, primary }).ok()?;

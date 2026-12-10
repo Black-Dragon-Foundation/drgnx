@@ -60,7 +60,12 @@ fn damaged(dir: &Path, why: &str) -> villa::Error {
 
 /// The log's own events as they would be if the `.new` files of segments `news` took the place of the segment files: what a
 /// compaction or rewrite that crashed would have committed. Reads only.
-fn events_with_new(dir: &Path, last: u32, news: &[u32]) -> villa::Result<Vec<Arc<Event>>> {
+fn events_with_new(
+    b: &saman::Blocking,
+    dir: &Path,
+    last: u32,
+    news: &[u32],
+) -> villa::Result<Vec<Arc<Event>>> {
     let mut events: Vec<Arc<Event>> = Vec::new();
     for n in numbers(dir)?.into_iter().filter(|n| *n <= last) {
         let name = if news.contains(&n) {
@@ -68,7 +73,7 @@ fn events_with_new(dir: &Path, last: u32, news: &[u32]) -> villa::Result<Vec<Arc
         } else {
             seg_name(n)
         };
-        for item in Segment::reader(dir, &name, 0) {
+        for item in Segment::reader(b, dir, &name, 0) {
             match item?.1 {
                 Record::Event(ev) => events.push(Arc::new(ev)),
                 Record::Snapshot(_) => events.clear(),
@@ -168,7 +173,7 @@ impl Log {
     ) -> villa::Result<Log> {
         let news = new_files(dir)?;
         if !news.is_empty() {
-            let candidate = events_with_new(dir, committed.0, &news)?;
+            let candidate = events_with_new(b, dir, committed.0, &news)?;
             let take_new = new_holds(&candidate)?;
             for n in &news {
                 if take_new {
@@ -194,10 +199,10 @@ impl Log {
         for n in nums.iter().filter(|n| **n > committed.0) {
             std::fs::remove_file(dir.join(seg_name(*n)))?;
         }
-        log.cut_to_commit()?;
+        log.cut_to_commit(b)?;
         let kept: Vec<u32> = nums.into_iter().filter(|n| *n <= committed.0).collect();
         for n in &kept {
-            log.read_segment(*n)?;
+            log.read_segment(b, *n)?;
         }
         // a compaction that the crash stopped before it removed the segments its snapshot replaces
         if let Some(first) = log.segs.first().map(|m| m.num) {
@@ -209,7 +214,7 @@ impl Log {
     }
 
     /// The active segment's file as the last commit holds it: the bytes after it are cut.
-    fn cut_to_commit(&self) -> villa::Result<()> {
+    fn cut_to_commit(&self, b: &saman::Blocking) -> villa::Result<()> {
         let path = self.dir.join(seg_name(self.committed.0));
         let len = match std::fs::metadata(&path) {
             Ok(m) => m.len(),
@@ -220,17 +225,17 @@ impl Log {
             return Err(damaged(&self.dir, "a segment is shorter than its commit"));
         }
         if len > self.committed.1 {
-            let f = eitri::open_append(&path, Some(0o600))?;
+            let f = eitri::open_append(b, &path, Some(0o600))?;
             f.set_len(self.committed.1)?;
             f.sync_data()?;
         }
         Ok(())
     }
 
-    fn read_segment(&mut self, n: u32) -> villa::Result<()> {
+    fn read_segment(&mut self, b: &saman::Blocking, n: u32) -> villa::Result<()> {
         let name = seg_name(n);
         let len = std::fs::metadata(self.dir.join(&name))?.len();
-        let mut records = Segment::reader(&self.dir, &name, 0);
+        let mut records = Segment::reader(b, &self.dir, &name, 0);
         let mut count = 0u32;
         for item in records.by_ref() {
             match item? {
@@ -264,16 +269,16 @@ impl Log {
     }
 
     /// Opens the active segment (making the folder) when it is not open.
-    fn ensure(&mut self) -> villa::Result<()> {
+    fn ensure(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         if self.active.is_none() {
             std::fs::create_dir_all(&self.dir)?;
-            self.active = Some(Segment::open(&self.dir, &seg_name(self.active_num))?);
+            self.active = Some(Segment::open(b, &self.dir, &seg_name(self.active_num))?);
         }
         Ok(())
     }
 
     /// Drops what a write staged and no commit holds: the segments after the commit's, and the bytes after its length.
-    fn discard_staged(&mut self) -> villa::Result<()> {
+    fn discard_staged(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         self.active = None;
         for n in numbers(&self.dir)?
             .into_iter()
@@ -282,7 +287,7 @@ impl Log {
             std::fs::remove_file(self.dir.join(seg_name(n)))?;
         }
         self.active_num = self.committed.0;
-        self.cut_to_commit()?;
+        self.cut_to_commit(b)?;
         self.dirty = false;
         Ok(())
     }
@@ -293,13 +298,14 @@ impl Log {
     /// staged first (a test's `fail_after_first` makes it stop after its first event, with that event on disk).
     pub(crate) fn write(
         &mut self,
+        b: &saman::Blocking,
         evs: &[Arc<Event>],
         fail_after_first: bool,
     ) -> villa::Result<Written> {
         if self.dirty {
-            self.discard_staged()?;
+            self.discard_staged(b)?;
         }
-        self.ensure()?;
+        self.ensure(b)?;
         self.dirty = true;
         let full = self
             .segs
@@ -307,7 +313,7 @@ impl Log {
             .is_some_and(|m| m.num == self.active_num && m.count >= self.seg_max);
         if full {
             self.active_num += 1;
-            self.active = Some(Segment::open(&self.dir, &seg_name(self.active_num))?);
+            self.active = Some(Segment::open(b, &self.dir, &seg_name(self.active_num))?);
         }
         let Some(seg) = self.active.as_ref() else {
             return Err(villa::Error::internal("the active segment is not open"));
@@ -425,7 +431,7 @@ impl Log {
             let name = seg_name(m.num);
             let mut out = Vec::new();
             let mut any = false;
-            for item in Segment::reader(&self.dir, &name, 0) {
+            for item in Segment::reader(b, &self.dir, &name, 0) {
                 let (_, mut rec) = item?;
                 let what = f(&mut rec);
                 let mut payload = Vec::new();
@@ -519,7 +525,11 @@ impl Log {
 
     /// Where each document's first event is in the files as `p` will leave them (its new files read where there are any),
     /// for the index: `(doc, events, segment, offset)`.
-    pub(crate) fn index_after(&self, p: &Prepared) -> villa::Result<Vec<(DocId, u32, u32, u64)>> {
+    pub(crate) fn index_after(
+        &self,
+        b: &saman::Blocking,
+        p: &Prepared,
+    ) -> villa::Result<Vec<(DocId, u32, u32, u64)>> {
         let mut docs: Vec<(DocId, u32, u32, u64)> = Vec::new();
         for m in &p.segs {
             let name = if p.renames.contains(&m.num) {
@@ -527,7 +537,7 @@ impl Log {
             } else {
                 seg_name(m.num)
             };
-            for item in Segment::reader(&self.dir, &name, 0) {
+            for item in Segment::reader(b, &self.dir, &name, 0) {
                 let (off, rec) = item?;
                 if let Record::Event(ev) = rec
                     && let Some(doc) = crate::doc_of(&ev.op)

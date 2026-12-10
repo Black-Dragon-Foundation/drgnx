@@ -38,8 +38,8 @@ fn frame_done() -> Record {
 }
 
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
-fn shown(size: (i32, i32)) -> App {
-    let mut app = App::new().unwrap();
+fn shown(b: &saman::Blocking, size: (i32, i32)) -> App {
+    let mut app = App::new(b).unwrap();
     app.add_window(W, size, 120);
     assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
     assert!(app.commit().is_some(), "the first frame");
@@ -65,26 +65,29 @@ fn damage(f: &Frame) -> Vec<Rect> {
 
 #[test]
 fn a_resize_redraws_the_cards_at_the_new_size() {
-    let mut app = shown((1440, 900));
-    assert_eq!(
-        app.step(configure(2, (1000, 700))).unwrap(),
-        Changed::Redraw
-    );
-    app.commit().expect("a frame for the new size");
-    let cards = app.cards(W);
-    // at 1000 px both docks fold (the fold table): the editor and the right dock's strip are left
-    assert_eq!(cards.len(), 2, "the editor and the agent's strip");
-    // the right card's right edge is a gap from the window's new right edge
-    let right = cards[1];
-    assert_eq!(right.x.0 + right.w.0, 1000.0 - 6.0);
-    assert_eq!(app.commits, 2, "one frame for the resize");
-    assert!(app.commit().is_none());
+    saman::entry(|b| {
+        let mut app = shown(b, (1440, 900));
+        assert_eq!(
+            app.step(configure(2, (1000, 700))).unwrap(),
+            Changed::Redraw
+        );
+        app.commit().expect("a frame for the new size");
+        let cards = app.cards(W);
+        // at 1000 px both docks fold (the fold table): the editor and the right dock's strip are left
+        assert_eq!(cards.len(), 2, "the editor and the agent's strip");
+        // the right card's right edge is a gap from the window's new right edge
+        let right = cards[1];
+        assert_eq!(right.x.0 + right.w.0, 1000.0 - 6.0);
+        assert_eq!(app.commits, 2, "one frame for the resize");
+        assert!(app.commit().is_none());
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_theme_change_redraws_the_live_window_at_once() {
     saman::entry(|b| {
-        let mut app = shown((1440, 900));
+        let mut app = shown(b, (1440, 900));
         app.settings()
             .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
             .unwrap();
@@ -118,32 +121,35 @@ fn a_theme_change_redraws_the_live_window_at_once() {
 
 #[test]
 fn an_unchanged_window_commits_no_frame() {
-    let mut app = shown((1440, 900));
-    assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
-    assert!(app.commit().is_none());
-    // the next real change (the title: a project opens) damages its own bounds, not the whole window
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("orchard");
-    std::fs::create_dir(&project).unwrap();
-    assert_eq!(app.open_path(&project).unwrap(), Changed::Redraw);
-    let f = app.commit().expect("a frame for the new title");
-    let damage = &damage(&f);
-    assert!(!damage.is_empty(), "the title changed: no damage");
-    let title_h = theme("dark")
-        .metric(Token::TitleH)
-        .to_px(&Scale::default())
-        .0;
-    for r in damage {
-        assert!(
-            r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
-            "damage {r:?} is outside the title row"
-        );
-    }
+    saman::entry(|b| {
+        let mut app = shown(b, (1440, 900));
+        assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+        assert!(app.commit().is_none());
+        // the next real change (the title: a project opens) damages its own bounds, not the whole window
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("orchard");
+        std::fs::create_dir(&project).unwrap();
+        assert_eq!(app.open_path(&project).unwrap(), Changed::Redraw);
+        let f = app.commit().expect("a frame for the new title");
+        let damage = &damage(&f);
+        assert!(!damage.is_empty(), "the title changed: no damage");
+        let title_h = theme("dark")
+            .metric(Token::TitleH)
+            .to_px(&Scale::default())
+            .0;
+        for r in damage {
+            assert!(
+                r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
+                "damage {r:?} is outside the title row"
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// The scene `drgnx scene window-dark` draws at scale M: its pixels.
-fn scene_px(m: u32) -> Vec<u32> {
-    drgnx::scene::render("window-dark", m, None).unwrap().px
+fn scene_px(b: &saman::Blocking, m: u32) -> Vec<u32> {
+    drgnx::scene::render(b, "window-dark", m, None).unwrap().px
 }
 
 mod live_frame_path {
@@ -285,85 +291,93 @@ mod live_frame_path {
 
     #[test]
     fn the_live_frame_path_shows_three_cards_on_the_gap() {
-        let dark = theme("dark");
-        let (panel, gap) = (
-            dark.colour(Token::Panel).to_argb(),
-            dark.colour(Token::Gap).to_argb(),
-        );
-        for m in [1u32, 2] {
-            let s = Scale {
-                output: m as f32,
-                ..Scale::default()
-            };
-            let (w, h) = (1440 * m as i32, 900 * m as i32);
-            let (_, px) = live(m, None);
-            assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
-            let at = |x: i64, y: i64| px[(y * i64::from(w) + x) as usize];
-            // the cards of the scene (the same documents draw the live window)
-            let facts = drgnx::scene::render("window-dark", m, None).unwrap().facts;
-            let all = facts["cards"].as_array().unwrap();
-            assert_eq!(all.len(), 3, "s{m}: three cards");
-            let n = |c: &serde_json::Value, k: &str| c[k].as_i64().unwrap();
-            for c in all {
-                let (x, y, cw, ch) = (n(c, "x"), n(c, "y"), n(c, "w"), n(c, "h"));
-                // a card's lower part holds nothing but its surface
-                assert_eq!(
-                    at(x + cw / 2, y + ch - 24),
-                    panel,
-                    "s{m}: card {}'s surface is not the panel colour",
-                    c["name"]
+        saman::entry(|b| {
+            let dark = theme("dark");
+            let (panel, gap) = (
+                dark.colour(Token::Panel).to_argb(),
+                dark.colour(Token::Gap).to_argb(),
+            );
+            for m in [1u32, 2] {
+                let s = Scale {
+                    output: m as f32,
+                    ..Scale::default()
+                };
+                let (w, h) = (1440 * m as i32, 900 * m as i32);
+                let (_, px) = live(m, None);
+                assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
+                let at = |x: i64, y: i64| px[(y * i64::from(w) + x) as usize];
+                // the cards of the scene (the same documents draw the live window)
+                let facts = drgnx::scene::render(b, "window-dark", m, None)
+                    .unwrap()
+                    .facts;
+                let all = facts["cards"].as_array().unwrap();
+                assert_eq!(all.len(), 3, "s{m}: three cards");
+                let n = |c: &serde_json::Value, k: &str| c[k].as_i64().unwrap();
+                for c in all {
+                    let (x, y, cw, ch) = (n(c, "x"), n(c, "y"), n(c, "w"), n(c, "h"));
+                    // a card's lower part holds nothing but its surface
+                    assert_eq!(
+                        at(x + cw / 2, y + ch - 24),
+                        panel,
+                        "s{m}: card {}'s surface is not the panel colour",
+                        c["name"]
+                    );
+                    // the corner is rounded (radius 10 lp): its outermost pixel is not the card's
+                    assert_ne!(
+                        at(x, y),
+                        panel,
+                        "s{m}: card {}'s corner is square",
+                        c["name"]
+                    );
+                }
+                // between the cards: not a card (the gap, under the cards' soft shadow)
+                let (ex, ed) = (&all[0], &all[1]);
+                assert_eq!(ex["name"], "explorer");
+                let right = n(ex, "x") + n(ex, "w");
+                let mid = (
+                    right + (n(ed, "x") - right) / 2,
+                    n(ex, "y") + n(ex, "h") / 2,
                 );
-                // the corner is rounded (radius 10 lp): its outermost pixel is not the card's
-                assert_ne!(
-                    at(x, y),
-                    panel,
-                    "s{m}: card {}'s corner is square",
-                    c["name"]
+                assert_ne!(at(mid.0, mid.1), panel, "s{m}: no gap between the cards");
+                // the title row between the project's name and the search box, far from the cards' shadows: the gap colour
+                let title_h = dark.metric(Token::TitleH).to_px(&s).0;
+                assert_eq!(
+                    at(i64::from(330 * m), i64::from(title_h / 2)),
+                    gap,
+                    "s{m}: the title row is not on the gap"
                 );
             }
-            // between the cards: not a card (the gap, under the cards' soft shadow)
-            let (ex, ed) = (&all[0], &all[1]);
-            assert_eq!(ex["name"], "explorer");
-            let right = n(ex, "x") + n(ex, "w");
-            let mid = (
-                right + (n(ed, "x") - right) / 2,
-                n(ex, "y") + n(ex, "h") / 2,
-            );
-            assert_ne!(at(mid.0, mid.1), panel, "s{m}: no gap between the cards");
-            // the title row between the project's name and the search box, far from the cards' shadows: the gap colour
-            let title_h = dark.metric(Token::TitleH).to_px(&s).0;
-            assert_eq!(
-                at(i64::from(330 * m), i64::from(title_h / 2)),
-                gap,
-                "s{m}: the title row is not on the gap"
-            );
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_live_frame_path_equals_the_scene() {
-        for m in [1u32, 2] {
-            let (_, px) = live(m, None);
-            let scene = scene_px(m);
-            assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
-            // all but the status bar: its hub segment tells the live link's state (the editor dials a hub that is not
-            // there); the scene's editor has no link
-            let s = Scale {
-                output: m as f32,
-                ..Scale::default()
-            };
-            let status_h = kvardi::Lp(24.0).to_px(&s).0 as usize;
-            let above = px.len() - 1440 * m as usize * status_h;
-            let diff = px[..above]
-                .iter()
-                .zip(&scene[..above])
-                .filter(|(a, b)| a != b)
-                .count();
-            assert_eq!(
-                diff, 0,
-                "s{m}: {diff} pixels of the live window differ from the scene"
-            );
-        }
+        saman::entry(|b2| {
+            for m in [1u32, 2] {
+                let (_, px) = live(m, None);
+                let scene = scene_px(b2, m);
+                assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
+                // all but the status bar: its hub segment tells the live link's state (the editor dials a hub that is not
+                // there); the scene's editor has no link
+                let s = Scale {
+                    output: m as f32,
+                    ..Scale::default()
+                };
+                let status_h = kvardi::Lp(24.0).to_px(&s).0 as usize;
+                let above = px.len() - 1440 * m as usize * status_h;
+                let diff = px[..above]
+                    .iter()
+                    .zip(&scene[..above])
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(
+                    diff, 0,
+                    "s{m}: {diff} pixels of the live window differ from the scene"
+                );
+            }
+        })
+        .unwrap();
     }
 
     #[test]

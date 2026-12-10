@@ -255,17 +255,20 @@ fn a_grant_is_one_regular_file_under_its_root() {
         let h = Home::new();
         let p = h.claude(b, "5f0c", "count the apples");
         let root = h.home.join(".claude");
-        assert_eq!(checked_file(&root, &p).unwrap(), p.canonicalize().unwrap());
+        assert_eq!(
+            checked_file(b, &root, &p).unwrap(),
+            p.canonicalize().unwrap()
+        );
         // a link to it, a folder, a file outside the root
         let link = p.with_file_name("link.jsonl");
         std::os::unix::fs::symlink(&p, &link).unwrap();
-        assert!(checked_file(&root, &link).is_err());
-        assert!(checked_file(&root, p.parent().unwrap()).is_err());
+        assert!(checked_file(b, &root, &link).is_err());
+        assert!(checked_file(b, &root, p.parent().unwrap()).is_err());
         let out = h.write(b, "elsewhere/x.jsonl", "{}\n");
-        assert!(checked_file(&root, &out).is_err());
+        assert!(checked_file(b, &root, &out).is_err());
         let dotted = root.join("projects/-w-orchard/../-w-orchard/5f0c.jsonl");
         assert!(
-            checked_file(&root, &dotted).is_err(),
+            checked_file(b, &root, &dotted).is_err(),
             "a path with .. is not its true name"
         );
     })
@@ -284,19 +287,19 @@ fn a_link_above_the_root_is_the_machines_and_one_below_it_is_refused() {
         let via_link = linked.join(p.strip_prefix(&h.home).unwrap());
         let real = p.canonicalize().unwrap();
         assert_eq!(
-            checked_file(&linked.join(".claude"), &via_link),
+            checked_file(b, &linked.join(".claude"), &via_link),
             Ok(real.clone())
         );
         assert_eq!(
-            checked_file(&h.home.join(".claude"), &via_link),
+            checked_file(b, &h.home.join(".claude"), &via_link),
             Ok(real.clone())
         );
-        assert_eq!(checked_file(&linked.join(".claude"), &p), Ok(real));
+        assert_eq!(checked_file(b, &linked.join(".claude"), &p), Ok(real));
         // a folder below the root that is a link to another folder of the root
         let root = h.home.join(".claude");
         std::os::unix::fs::symlink(p.parent().unwrap(), root.join("projects/-w-elsewhere"))
             .unwrap();
-        assert!(checked_file(&root, &root.join("projects/-w-elsewhere/5f0c.jsonl")).is_err());
+        assert!(checked_file(b, &root, &root.join("projects/-w-elsewhere/5f0c.jsonl")).is_err());
     })
     .unwrap();
 }
@@ -370,7 +373,7 @@ fn an_unchanged_scan_opens_no_file_and_writes_nothing() {
         // the index's mtime moved into the past, so a write would show without waiting for a clock tick
         let past = std::fs::metadata(&db).unwrap().modified().unwrap()
             - std::time::Duration::from_secs(3600);
-        eitri::open_existing(&db)
+        eitri::open_existing(b, &db)
             .map_err(std::io::Error::from)
             .unwrap()
             .set_modified(past)
@@ -409,7 +412,7 @@ fn a_session_older_than_the_cap_is_neither_listed_nor_searchable() {
             // from the file's own mtime (just made), so no clock is read
             let t = std::fs::metadata(p).unwrap().modified().unwrap()
                 - std::time::Duration::from_secs(days * 86_400);
-            eitri::open_existing(p)
+            eitri::open_existing(b, p)
                 .map_err(std::io::Error::from)
                 .unwrap()
                 .set_modified(t)

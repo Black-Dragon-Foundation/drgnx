@@ -182,7 +182,7 @@ impl Platform for Fake {
             island: None,
         })
     }
-    fn limits(&self, profile: Profile) -> Limits {
+    fn limits(&self, _b: &saman::Blocking, profile: Profile) -> Limits {
         // the start gap lets a real machine's memory show after a start; the fake's shows none, so it has no gap, and a
         // test with several jobs in a row never waits for one in real time
         Limits {
@@ -190,7 +190,7 @@ impl Platform for Fake {
             ..Limits::for_profile(profile, 32_768, 8)
         }
     }
-    fn boot_id(&self) -> String {
+    fn boot_id(&self, _b: &saman::Blocking) -> String {
         self.boot_id.clone()
     }
     fn contract(&self, _b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
@@ -220,10 +220,10 @@ impl Platform for Fake {
         self.at("reservations");
         Reservations::at(&self.runtime)
     }
-    fn start_time(&self, _pid: u32) -> io::Result<u64> {
+    fn start_time(&self, _b: &saman::Blocking, _pid: u32) -> io::Result<u64> {
         Ok(7)
     }
-    fn current_mib(&self, _job: &str) -> Option<u64> {
+    fn current_mib(&self, _b: &saman::Blocking, _job: &str) -> Option<u64> {
         Some(10)
     }
     fn list_units(
@@ -238,7 +238,7 @@ impl Platform for Fake {
             .clone()
             .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
     }
-    fn launch(&self, _b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
+    fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         self.at("launch");
         let unit = format!("fake-{}", req.meta.r.job);
         {
@@ -250,6 +250,7 @@ impl Platform for Fake {
         }
         // what job-exec would leave: its log and its result
         eitri::replace_file(
+            b,
             std::path::Path::new(&req.dir.join(LOG)),
             b"hello from the fake\n",
         )
@@ -283,7 +284,7 @@ impl Platform for Fake {
             disturbed: false,
             log: String::new(),
         }
-        .write(&req.dir)
+        .write(b, &req.dir)
         .map_err(|e| villa::Error::io(e.to_string()))?;
         saman::lock(&self.up).insert(unit.clone());
         Ok((unit, 4242))
@@ -327,7 +328,7 @@ impl Platform for Fake {
     fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
         Err(io::ErrorKind::NotFound.into())
     }
-    fn island_check(&self, _island: &str) -> villa::Result<()> {
+    fn island_check(&self, _b: &saman::Blocking, _island: &str) -> villa::Result<()> {
         Ok(())
     }
     fn island(&self, _b: &saman::Blocking, on: Option<&str>) -> villa::Result<()> {
@@ -354,7 +355,7 @@ impl Platform for Fake {
     fn pressure(&self) -> Option<Level> {
         *saman::lock(&self.pressure)
     }
-    fn df(&self, _root: &Path) -> io::Result<Df> {
+    fn df(&self, _b: &saman::Blocking, _root: &Path) -> io::Result<Df> {
         let mut c = saman::lock(&self.calls);
         let avail = if c.disk_free.len() > 1 {
             c.disk_free.pop_front()
@@ -366,7 +367,7 @@ impl Platform for Fake {
             avail: avail.unwrap_or(500 * GB),
         })
     }
-    fn btrfs_unallocated(&self, _root: &Path) -> Option<u64> {
+    fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {
         Some(3 * GB)
     }
     fn disk_quota_gb(&self) -> Option<u64> {

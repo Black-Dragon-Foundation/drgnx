@@ -170,25 +170,29 @@ mod tests {
     /// sees a whole key).
     #[test]
     fn every_case_in_the_shared_table() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/secret-cases.json");
-        let table: Value = serde_json::from_str(&crate::testfs::read(path).unwrap()).unwrap();
-        let mut wrong = Vec::new();
-        let cases = table["cases"].as_array().unwrap();
-        for case in cases {
-            let text = match &case["text"] {
-                Value::String(s) => s.clone(),
-                Value::Array(parts) => parts.iter().map(|p| p.as_str().unwrap()).collect(),
-                other => panic!("text: {other}"),
-            };
-            let want = case["rule"].as_str();
-            let got = looks_like_secret(&text);
-            if got != want {
-                wrong.push(format!("{}: want {want:?}, got {got:?}", case["name"]));
+        saman::entry(|b| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../test/fixtures/secret-cases.json");
+            let table: Value =
+                serde_json::from_str(&crate::testfs::read(b, path).unwrap()).unwrap();
+            let mut wrong = Vec::new();
+            let cases = table["cases"].as_array().unwrap();
+            for case in cases {
+                let text = match &case["text"] {
+                    Value::String(s) => s.clone(),
+                    Value::Array(parts) => parts.iter().map(|p| p.as_str().unwrap()).collect(),
+                    other => panic!("text: {other}"),
+                };
+                let want = case["rule"].as_str();
+                let got = looks_like_secret(&text);
+                if got != want {
+                    wrong.push(format!("{}: want {want:?}, got {got:?}", case["name"]));
+                }
             }
-        }
-        assert!(cases.len() > 30);
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+            assert!(cases.len() > 30);
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        })
+        .unwrap();
     }
 
     #[test]

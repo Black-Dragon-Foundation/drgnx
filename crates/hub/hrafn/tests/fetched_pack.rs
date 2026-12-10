@@ -67,7 +67,7 @@ fn csharp_lib() -> (PathBuf, String) {
     (e.lib, e.sha256)
 }
 
-fn fetched() -> Fetched {
+fn fetched(b: &saman::Blocking) -> Fetched {
     let (lib, sha256) = csharp_lib();
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
     let m = skald::builtin::get("csharp").unwrap();
@@ -80,8 +80,8 @@ fn fetched() -> Fetched {
         },
         init: Init::from_manifest(
             m,
-            eitri::read_string(&pack.join("queries/chunks.scm"), 4 << 20).unwrap(),
-            Some(eitri::read_string(&pack.join("queries/tags.scm"), 4 << 20).unwrap()),
+            eitri::read_string(b, &pack.join("queries/chunks.scm"), 4 << 20).unwrap(),
+            Some(eitri::read_string(b, &pack.join("queries/tags.scm"), 4 << 20).unwrap()),
         ),
         // no built-in language has it: the file is `Text` until a fetched pack claims it
         extensions: vec!["xcs".into()],
@@ -102,8 +102,8 @@ fn fetched_packs_of_two_sets_do_not_meet() {
     saman::entry(|b| {
         use hrafn::chunk::worker::WorkerError;
         let (text, path) = ("class C { void M() {} }\n", "src/C.xcs");
-        let live = ParserSet::build(grammars(), vec![fetched()], Arc::new(InProcess));
-        let ended = ParserSet::build(grammars(), vec![fetched()], Arc::new(Refuses));
+        let live = ParserSet::build(grammars(), vec![fetched(b)], Arc::new(InProcess));
+        let ended = ParserSet::build(grammars(), vec![fetched(b)], Arc::new(Refuses));
         let chunk = |set: &ParserSet| {
             set.fetched("csharpx")
                 .expect("the set holds the pack")
@@ -140,7 +140,7 @@ fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cann
         let stamp0 = bare.stamp().to_owned();
 
         // with the pack: the worker's chunks, symbols and references, the same a built-in C# file gives
-        let set = ParserSet::build(grammars(), vec![fetched()], Arc::new(InProcess));
+        let set = ParserSet::build(grammars(), vec![fetched(b)], Arc::new(InProcess));
         assert_eq!(set.claims(path).map(|p| p.pack()), Some("csharpx"));
         assert!(set.claims("src/other.rs").is_none());
         let (chunks, symbols, _) = chunk_file_refs(b, &set, path, Lang::Text, false, text, BUDGET);
@@ -188,7 +188,7 @@ fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cann
         assert_ne!(stamp0, set.stamp());
 
         // a worker that cannot run: the file is text again, said once per set with the reason
-        let refused = ParserSet::build(grammars(), vec![fetched()], Arc::new(Refuses));
+        let refused = ParserSet::build(grammars(), vec![fetched(b)], Arc::new(Refuses));
         let (chunks, symbols, _) =
             chunk_file_refs(b, &refused, path, Lang::Text, false, text, BUDGET);
         assert!(symbols.is_empty());

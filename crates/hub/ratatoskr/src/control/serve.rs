@@ -164,9 +164,9 @@ pub(super) fn start(
         last_count: None,
         test_panic: test_panic.clone(),
     };
-    saman::spawn_thread("hub-control", move |_b| {
+    saman::spawn_thread("hub-control", move |b| {
         let _beat = own.guard();
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || server.run()));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || server.run(b)));
         if ran.is_err() {
             // a hub with no control plane is not one to keep: the service manager starts a new one
             std::process::exit(PANIC_EXIT);
@@ -225,7 +225,7 @@ struct Server {
 }
 
 impl Server {
-    fn run(mut self) {
+    fn run(mut self, b: &saman::Blocking) {
         loop {
             self.own.tick();
             if self.test_panic.load(Ordering::SeqCst) {
@@ -234,9 +234,9 @@ impl Server {
             self.wait();
             self.accept();
             self.serve_clients();
-            self.look();
+            self.look(b);
             self.count_fds();
-            self.stopping();
+            self.stopping(b);
         }
     }
 
@@ -456,7 +456,7 @@ impl Server {
     }
 
     /// The watchdog's look, and what it says to do.
-    fn look(&mut self) {
+    fn look(&mut self, b: &saman::Blocking) {
         let beats = self.beats_now();
         let acts = self.watch.look(stund::real::instant(), &beats);
         for act in acts {
@@ -493,7 +493,7 @@ impl Server {
                 Act::ForcedEnd(exit) => {
                     self.log
                         .error("the stall lasts: launchd has no watchdog, so the hub ends and restarts".into());
-                    forced::end(&self.drains, exit == crate::Exit::Restart, &self.log);
+                    forced::end(b, &self.drains, exit == crate::Exit::Restart, &self.log);
                 }
             }
         }
@@ -535,7 +535,7 @@ impl Server {
     }
 
     /// The stop's clock: the service manager is told, and a stop that does not end in time is forced.
-    fn stopping(&mut self) {
+    fn stopping(&mut self, b: &saman::Blocking) {
         while let Ok(d) = self.drain_rx.try_recv() {
             self.drains.push(d);
         }
@@ -561,10 +561,10 @@ impl Server {
                 .error(format!("the forced end is asked for: {record}"));
             self.hangs
                 .stall(format!("stall at unix {}\n{record}\n", wall_secs()));
-            forced::end(&self.drains, restart, &self.log);
+            forced::end(b, &self.drains, restart, &self.log);
         }
         if now.saturating_duration_since(begun) >= forced::STOP_WITHIN {
-            forced::end(&self.drains, restart, &self.log);
+            forced::end(b, &self.drains, restart, &self.log);
         }
     }
 }

@@ -101,7 +101,7 @@ fn rig(b2: &saman::Blocking, flags: &[&str]) -> Rig {
         .arg("--log")
         .arg(&log)
         .args(flags)
-        .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
+        .spawn(b2, Io::Inherit, Io::Pipe, Io::Inherit)
         .unwrap();
     let mut lines = BufReader::new(mock.stdout.take().unwrap()).lines();
     let first = lines.next().unwrap().unwrap();
@@ -443,7 +443,7 @@ fn mirror_setting_used() {
 fn import_dir_counts_as_ready() {
     saman::entry(|b| {
         let r = rig(b, &[]);
-        cache::import(r.spec, r.served.path(), &r.dir()).unwrap();
+        cache::import(b, r.spec, r.served.path(), &r.dir()).unwrap();
         assert_eq!(r.state(), ModelState::Ready);
     })
     .unwrap();
@@ -648,7 +648,7 @@ fn no_download_on_an_idle_path() {
                 .unwrap();
             assert!(st.success(), "git {args:?}");
         }
-        let mut hub = support::Hub::start(&root, 1);
+        let mut hub = support::Hub::start(b, &root, 1);
         let socket = root.socket();
         hub.wait_ready(b, &socket);
         let mut c = support::Client::open(&socket);
@@ -695,7 +695,7 @@ fn an_install_end_reopens_the_open_projects() {
             .arg("hf")
             .arg("--dir")
             .arg(&served)
-            .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
+            .spawn(b, Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut lines = BufReader::new(mock.stdout.take().unwrap()).lines();
         let first = lines.next().unwrap().unwrap();
@@ -734,7 +734,7 @@ fn an_install_end_reopens_the_open_projects() {
                 .unwrap();
             assert!(st.success(), "git {args:?}");
         }
-        let mut hub = support::Hub::start(&root, 1);
+        let mut hub = support::Hub::start(b, &root, 1);
         let socket = root.socket();
         hub.wait_ready(b, &socket);
         let mut c = support::Client::open(&socket);
@@ -821,7 +821,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
         )
         .unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let mut hub = support::Hub::start(&root, 1);
+        let mut hub = support::Hub::start(b, &root, 1);
         let socket = root.socket();
         hub.wait_ready(b, &socket);
         let mut c = support::Client::open(&socket);

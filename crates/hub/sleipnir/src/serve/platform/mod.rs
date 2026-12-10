@@ -34,10 +34,10 @@ pub use linux::LinuxPlatform;
 pub(in crate::serve) use linux::{job_caps, mount_of, net_helper, unallocated};
 
 /// This machine's own platform for CFG (its binary, [`super::Config::exe_path`]).
-pub fn native(cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
+pub fn native(b: &saman::Blocking, cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
     let exe = cfg.exe_path()?;
     #[cfg(target_os = "linux")]
-    let platform = LinuxPlatform::new(cfg, &exe)?;
+    let platform = LinuxPlatform::new(b, cfg, &exe)?;
     #[cfg(target_os = "macos")]
     let platform = DarwinPlatform::new(cfg, &exe)?;
     Ok(Box::new(platform))
@@ -186,9 +186,9 @@ pub trait Platform: Send + Sync {
     /// The machine as `forseti` reads it at NOW (the other schedulers' live reservations included).
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState>;
     /// The admission limits of PROFILE on this machine.
-    fn limits(&self, profile: Profile) -> Limits;
+    fn limits(&self, b: &saman::Blocking, profile: Profile) -> Limits;
     /// This boot (empty when it can't be read).
-    fn boot_id(&self) -> String;
+    fn boot_id(&self, b: &saman::Blocking) -> String;
     /// The runner contract: the facts, or every item missing with its fix.
     fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>>;
     /// Whether attempts outlive the link (Linux: linger).
@@ -199,9 +199,9 @@ pub trait Platform: Send + Sync {
     /// The reservations between schedulers on this machine.
     fn reservations(&self) -> Reservations;
     /// The start time of process PID, as the reservations compare it.
-    fn start_time(&self, pid: u32) -> io::Result<u64>;
+    fn start_time(&self, b: &saman::Blocking, pid: u32) -> io::Result<u64>;
     /// Job ID's memory in use, MiB, where it can be read.
-    fn current_mib(&self, id: &str) -> Option<u64>;
+    fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64>;
     /// Starts the attempt (its `job.json` written, job-exec running past this `serve`): the name the attempt runs
     /// under (its unit) and job-exec's pid (0 when unknown).
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)>;
@@ -265,7 +265,7 @@ pub trait Platform: Send + Sync {
     }
     /// Whether ISLAND (`--island`) may be this machine's timing island: whole L3 groups. A platform without a timing
     /// lane refuses any.
-    fn island_check(&self, island: &str) -> villa::Result<()> {
+    fn island_check(&self, _b: &saman::Blocking, island: &str) -> villa::Result<()> {
         Err(villa::Error::unavailable(format!(
             "this platform has no timing lane (--island {island})"
         )))
@@ -275,11 +275,11 @@ pub trait Platform: Send + Sync {
         Ok(())
     }
     /// The runner folder ROOT's filesystem, as the disk guard reads it (`statvfs`).
-    fn df(&self, root: &Path) -> io::Result<crate::sync::guard::Df> {
-        crate::sync::guard::df(root)
+    fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df> {
+        crate::sync::guard::df(b, root)
     }
     /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
-    fn btrfs_unallocated(&self, _root: &Path) -> Option<u64> {
+    fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {
         None
     }
     /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the

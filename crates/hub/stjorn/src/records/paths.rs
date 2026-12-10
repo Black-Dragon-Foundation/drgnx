@@ -82,7 +82,12 @@ pub(crate) fn planning_path(root: &Path, rel: &str, kind: RecordKind) -> Result<
 
 /// TEXT as the new file PATH: its folders made, the file created with `create_new` (it fails on anything already
 /// there, a link planted since the check included), its folder under ROOT as the real filesystem has it.
-pub(crate) fn create_new_file(root: &Path, path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn create_new_file(
+    b: &saman::Blocking,
+    root: &Path,
+    path: &Path,
+    text: &str,
+) -> Result<(), String> {
     let dir = path.parent().ok_or("no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (real_dir, real_root) = (dir.canonicalize(), root.canonicalize());
@@ -90,7 +95,7 @@ pub(crate) fn create_new_file(root: &Path, path: &Path, text: &str) -> Result<()
         (Ok(d), Ok(r)) if d.starts_with(&r) => {}
         _ => return Err(format!("{} is not under {}", dir.display(), root.display())),
     }
-    let mut f = eitri::create_exclusive(path, 0o666)
+    let mut f = eitri::create_exclusive(b, path, 0o666)
         .map_err(std::io::Error::from)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     f.write_all(text.as_bytes())
@@ -146,7 +151,7 @@ mod tests {
             let file = planning_path(r, "docs/specs/r/race.md", spec).unwrap();
             eitri::fs::write(b, r.join("elsewhere/target.md"), "keep").unwrap();
             std::os::unix::fs::symlink(r.join("elsewhere/target.md"), &file).unwrap();
-            assert!(create_new_file(r, &file, "text").is_err());
+            assert!(create_new_file(b, r, &file, "text").is_err());
             assert_eq!(
                 eitri::fs::read_to_string(b, r.join("elsewhere/target.md")).unwrap(),
                 "keep"

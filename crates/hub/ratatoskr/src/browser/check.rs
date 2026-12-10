@@ -152,10 +152,20 @@ async fn attempt(
 
     let env = front.shell_env.paths_env();
     let sid = format!("check-{}", &secret.hex()[..8]);
-    let dir = paths::make_session_dir(&env, &paths::socket_path(&env), &sid)
-        .map_err(|e| format!("the check's session directory: {e}"))?;
+    let (made_env, made_sid) = (env.clone(), sid.clone());
+    let dir = crate::clock::blocking(move |b| {
+        paths::make_session_dir(b, &made_env, &paths::socket_path(&made_env), &made_sid)
+    })
+    .await
+    .map_err(|e| format!("the check's session directory: {e}"))?
+    .map_err(|e| format!("the check's session directory: {e}"))?;
     let result = session(front, &env, &sid, &dir, shape, secret, pid).await;
-    let scratch = launch::scratch_dir(&env, &sid).ok();
+    let (scratch_env, scratch_sid) = (env.clone(), sid.clone());
+    let scratch =
+        crate::clock::blocking(move |b| launch::scratch_dir(b, &scratch_env, &scratch_sid).ok())
+            .await
+            .ok()
+            .flatten();
     annall::done(
         crate::clock::blocking(move |_b| {
             annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");

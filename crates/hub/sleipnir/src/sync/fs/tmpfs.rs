@@ -20,16 +20,19 @@ mod tests {
     /// [D] a tmpfs is memory: flagged, its use is `total - free`, and the disk levels never judge it.
     #[test]
     fn tmpfs_counts_as_memory() {
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let mounts = super::super::parse_mountinfo(MOUNTINFO);
-        let mut m = Machine::new();
-        m.statv = vec![("/dev/shm".into(), statv(16, 1))];
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/dev/shm/x"), &mounts, ctx).unwrap();
-            assert!(r.memory && r.adapter);
-            // nearly full, yet not a disk alarm
-            assert_eq!(r.level(&DiskRules::standard()), FsLevel::Ok);
-        });
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let mounts = super::super::parse_mountinfo(MOUNTINFO);
+            let mut m = Machine::new();
+            m.statv = vec![("/dev/shm".into(), statv(16, 1))];
+            m.ctx(&roots, |ctx| {
+                let r = super::super::read(b, Path::new("/dev/shm/x"), &mounts, ctx).unwrap();
+                assert!(r.memory && r.adapter);
+                // nearly full, yet not a disk alarm
+                assert_eq!(r.level(&DiskRules::standard()), FsLevel::Ok);
+            });
+        })
+        .unwrap();
     }
 }

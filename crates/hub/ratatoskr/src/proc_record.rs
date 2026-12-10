@@ -113,7 +113,12 @@ pub async fn run<W, F>(
                     loop {
                         sync(&mut written, &beat, &mut write).await;
                         // a job's process outlives the hub: only the hub's own children are waited for
-                        if draugr::groups::live_of(Owner::Hub).is_empty() ||changes.changed().await.is_err() {
+                        let none_live = crate::clock::blocking(move |b| {
+                            draugr::groups::live_of(b, Owner::Hub).is_empty()
+                        })
+                        .await
+                        .unwrap_or(true);
+                        if none_live || changes.changed().await.is_err() {
                             return;
                         }
                     }
@@ -122,12 +127,22 @@ pub async fn run<W, F>(
                 if drained.is_err() {
                     // a child that did not end in its share of the stop: SIGTERM to its group, SIGKILL after KILL_AFTER
                     // (one stop for every child at once), so the whole drain is TERM_AFTER + KILL_AFTER at most
-                    let pids: Vec<i32> = draugr::groups::live_of(Owner::Hub)
-                        .iter()
-                        .filter_map(|r| r.pid)
-                        .collect();
+                    let (pids, still): (Vec<i32>, String) = crate::clock::blocking(move |b| {
+                        let pids: Vec<i32> = draugr::groups::live_of(b, Owner::Hub)
+                            .iter()
+                            .filter_map(|r| r.pid)
+                            .collect();
+                        let still = pids
+                            .iter()
+                            .map(|p| describe(b, *p))
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        (pids, still)
+                    })
+                    .await
+                    .unwrap_or_default();
                     tracing::warn!(
-                        still = pids.iter().map(|p| describe(*p)).collect::<Vec<_>>().join("; "),
+                        still,
                         "a child of the hub still ran at its stop: its group is ended"
                     );
                     let ending: Vec<_> = pids
@@ -151,10 +166,14 @@ pub async fn run<W, F>(
 }
 
 /// A child for the log: its pid and the start of its command line (empty when `/proc` does not say).
-fn describe(pid: i32) -> String {
-    let cmd = eitri::read_file(std::path::Path::new(&format!("/proc/{pid}/cmdline")), 256)
-        .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
-        .unwrap_or_default();
+fn describe(b2: &saman::Blocking, pid: i32) -> String {
+    let cmd = eitri::read_file(
+        b2,
+        std::path::Path::new(&format!("/proc/{pid}/cmdline")),
+        256,
+    )
+    .map(|b| String::from_utf8_lossy(&b).replace('\0', " "))
+    .unwrap_or_default();
     format!("pid {pid} {}", cmd.trim())
 }
 
@@ -165,7 +184,10 @@ where
     W: FnMut(Delta) -> F,
     F: Future<Output = villa::Result<()>>,
 {
-    let delta = diff(written, &draugr::groups::live_all());
+    let live = crate::clock::blocking(draugr::groups::live_all)
+        .await
+        .unwrap_or_default();
+    let delta = diff(written, &live);
     if delta.add.is_empty() && delta.remove.is_empty() {
         return;
     }
@@ -234,18 +256,22 @@ pub fn start(db: urdr::Handle) -> Recorder {
     }
 }
 
+/// Whether the job process of a pid and start time was adopted (it reads the live groups from files, so it takes a token).
+pub type Adopted = std::sync::Arc<dyn Fn(&saman::Blocking, i32, u64) -> bool + Send + Sync>;
+
 /// The job store, at start, after it adopted the jobs it could: every `job` row it did not adopt (ADOPTED says, by pid and
 /// start time) is ended (its group killed if it still lives) and its row goes. The rows of the adopted stay: their
 /// groups are registered again by the adoption, and the writer makes each row again and removes it when the job ends. How
 /// many groups were killed.
-pub async fn end_unadopted_jobs(
-    db: &urdr::Handle,
-    adopted: &(dyn Fn(i32, u64) -> bool + Sync),
-) -> villa::Result<usize> {
+pub async fn end_unadopted_jobs(db: &urdr::Handle, adopted: Adopted) -> villa::Result<usize> {
     let rows = read_rows(db, true).await?;
-    let (mine, left): (Vec<_>, Vec<_>) = rows
-        .into_iter()
-        .partition(|r| matches!((r.pid, r.start_time), (Some(p), Some(s)) if adopted(p, s)));
+    // ADOPTED reads the live groups from files: on the FS class, a row at a time
+    let (mine, left): (Vec<_>, Vec<_>) = crate::clock::blocking(move |b| {
+        rows.into_iter()
+            .partition(|r| matches!((r.pid, r.start_time), (Some(p), Some(s)) if adopted(b, p, s)))
+    })
+    .await
+    .map_err(|e| villa::Error::invalid(format!("the adopted jobs were not read: {e}")))?;
     let killed = reap_and_log(&left, "ended a job process nobody adopted").await;
     let gone: Vec<(Option<i32>, Option<i64>)> = left
         .iter()

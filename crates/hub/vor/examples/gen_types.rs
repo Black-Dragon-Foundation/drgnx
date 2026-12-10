@@ -22,11 +22,12 @@ struct Gen {
 }
 
 fn main() {
+    saman::entry(|b| {
     let path = std::env::args()
         .nth(1)
         .expect("usage: gen_types SCHEMA.json");
     let schema: Value = serde_json::from_str(
-        &eitri::read_string(&std::path::absolute(&path).unwrap(), 16 << 20).unwrap(),
+        &eitri::read_string(b, &std::path::absolute(&path).unwrap(), 16 << 20).unwrap(),
     )
     .unwrap();
     let defs = schema["definitions"].as_object().unwrap().clone();
@@ -143,6 +144,7 @@ fn main() {
         Some(other) => panic!("no part {other}: requests or events"),
     };
     annall::cli_out(part.trim_end_matches('\n')).unwrap();
+}).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// What `src/types/requests.rs` and `src/types/events.rs` start with.

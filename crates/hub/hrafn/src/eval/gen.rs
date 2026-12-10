@@ -317,7 +317,7 @@ fn rows_of(
 
 /// ROWS as JSON lines, one file per half: `DIR/dev.jsonl` and `DIR/test.jsonl`. The files are the frozen sets:
 /// they are never overwritten.
-pub fn write_sets(dir: &Path, rows: &[EvalRow]) -> io::Result<()> {
+pub fn write_sets(b: &saman::Blocking, dir: &Path, rows: &[EvalRow]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     for half in ["dev", "test"] {
         let path = dir.join(format!("{half}.jsonl"));
@@ -328,13 +328,13 @@ pub fn write_sets(dir: &Path, rows: &[EvalRow]) -> io::Result<()> {
         }
         let frozen =
             |e: String| io::Error::other(format!("{}: {e} (the sets are frozen)", path.display()));
-        if !eitri::create_new(&path, 0o666).map_err(|e| frozen(e.to_string()))? {
+        if !eitri::create_new(b, &path, 0o666).map_err(|e| frozen(e.to_string()))? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{}: it exists (the sets are frozen)", path.display()),
             ));
         }
-        eitri::replace_file(&path, text.as_bytes()).map_err(io::Error::other)?;
+        eitri::replace_file(b, &path, text.as_bytes()).map_err(io::Error::other)?;
     }
     Ok(())
 }

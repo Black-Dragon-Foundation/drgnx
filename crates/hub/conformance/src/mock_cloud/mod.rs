@@ -877,7 +877,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) {
         b,
         one("--hub"),
         podman,
-        crate::open_log(args),
+        crate::open_log(b, args),
     )));
     if let Some(pid) = one("--parent").and_then(|p| p.parse::<i32>().ok()) {
         let st = st.clone();

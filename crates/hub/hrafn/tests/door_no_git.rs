@@ -20,15 +20,15 @@ fn touched_tree_seeds_without_git_cli() {
         let t = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let r = t.path();
         git(r, &["init", "-q", "-b", "main"]);
-        eitri::replace_file(&r.join("a.rs"), b"fn a() {}\n").unwrap();
-        eitri::replace_file(&r.join("b.rs"), b"fn b() {}\n").unwrap();
+        eitri::replace_file(b2, &r.join("a.rs"), b"fn a() {}\n").unwrap();
+        eitri::replace_file(b2, &r.join("b.rs"), b"fn b() {}\n").unwrap();
         git(r, &["add", "-A"]);
         git(r, &["commit", "-q", "-m", "one"]);
         let c1 = git(r, &["rev-parse", "HEAD"]);
-        eitri::replace_file(&r.join("b.rs"), b"fn b2() {}\n").unwrap();
+        eitri::replace_file(b2, &r.join("b.rs"), b"fn b2() {}\n").unwrap();
         git(r, &["commit", "-q", "-am", "two"]);
         let c2 = git(r, &["rev-parse", "HEAD"]);
-        eitri::replace_file(&r.join("u.rs"), b"fn u() {}\n").unwrap();
+        eitri::replace_file(b2, &r.join("u.rs"), b"fn u() {}\n").unwrap();
 
         let empty = tempfile::tempdir().unwrap();
         // SAFETY: this binary has one test; nothing else reads the environment while it runs.

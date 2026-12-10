@@ -155,9 +155,9 @@ async fn start_on(b: &saman::Blocking, name: &str, market: Market) -> Machine {
     let rt = runtime.path();
     let known_hosts =
         ssh_config::write_in(b, rt, name, "known_hosts", &pin::known_hosts(&host, &keys)).unwrap();
-    let agent = Agent::start(rt).unwrap();
+    let agent = Agent::start(b, rt).unwrap();
     let key = UserKey::generate();
-    agent.add(&key, Duration::from_secs(3600)).unwrap();
+    agent.add(b, &key, Duration::from_secs(3600)).unwrap();
     let cert = ca.sign(&key.public(), &principal, Duration::from_secs(3600));
     let certificate = ssh_config::write_in(b, rt, name, "id-cert.pub", &cert.to_openssh()).unwrap();
     let identity_file = ssh_config::write_in(
@@ -337,7 +337,7 @@ impl Machine {
                 "{root}/bin/test/sleipnir serve --root {root} --prefix fl{hub} --hub-id {hub} --profile dedicated \
                  --watchdog {wd}"
             ))
-            .spawn_piped()
+            .spawn_piped(b)
             .expect("ssh");
         let control = Channel::new(
             Box::new(child.stdin.take().unwrap()),
@@ -485,6 +485,7 @@ mod cloud {
 
     /// A queue on DIR whose one local slot is taken, so a requeued job has nowhere else to go.
     fn queue(
+        b: &saman::Blocking,
         dir: &Path,
         hub: &str,
     ) -> (
@@ -494,7 +495,7 @@ mod cloud {
         let (q, events) = Queue::for_test(QueueCfg {
             hub_id: hub.into(),
             exec_root: dir.to_path_buf(),
-            local: LocalRunner::new(Admission::Fixed(1), dir),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
             store: dir.join("runtime.db"),
         });
         q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -653,7 +654,7 @@ mod cloud {
                 let img = m.base_image(b);
                 let w = m.watchdog(b, &root, DESIGN);
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events) = queue(dir.path(), hub);
+                let (q, mut events) = queue(b, dir.path(), hub);
                 let _ssh = attach(b, &q, &m, &root, hub, &w.dir, &img);
                 q.submit_on_owner(parked("xcspot", &img), now());
                 let mut outcomes = vec![];
@@ -766,7 +767,7 @@ mod cloud {
                 let bw = busy.watchdog(b, &busy_root, DESIGN);
 
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events) = queue(dir.path(), hub);
+                let (q, mut events) = queue(b, dir.path(), hub);
                 let mut ssh = attach(b, &q, &busy, &busy_root, hub, &bw.dir, &img);
                 q.submit_on_owner(parked("xcbusy", &img), now());
                 let mut outcomes = vec![];

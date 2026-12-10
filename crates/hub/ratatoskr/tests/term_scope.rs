@@ -79,8 +79,8 @@ fn a_hub_that_opens_one_terminal() {
     })
 }
 
-fn the_record(dir: &Path) -> Record {
-    let mut all = registry::read_all(&dir.join("term"));
+fn the_record(b: &saman::Blocking, dir: &Path) -> Record {
+    let mut all = registry::read_all(b, &dir.join("term"));
     assert_eq!(all.len(), 1, "one terminal recorded: {all:?}");
     all.remove(0)
 }
@@ -134,7 +134,7 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
             let id = skuld::wait_until("the first hub's terminal", WAIT, || {
                 eitri::fs::read_to_string(b, dir.join("ready")).ok()
             });
-            let before = the_record(&dir);
+            let before = the_record(b, &dir);
             assert_eq!(before.id, id);
             let shell = before.shell_pid.expect("the shell's pid is recorded");
 

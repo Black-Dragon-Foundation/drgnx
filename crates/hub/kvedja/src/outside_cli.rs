@@ -142,7 +142,9 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: OutsideCommand) -> i32 {
     if hub != 0 {
         return hub;
     }
-    match Client::user(env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, CALL)) {
+    match Client::user(b, env, Duration::from_secs(5))
+        .and_then(|mut c| c.call(method, params, CALL))
+    {
         Ok(a) => {
             if cmd.json {
                 annall::out_line(&a.to_string());

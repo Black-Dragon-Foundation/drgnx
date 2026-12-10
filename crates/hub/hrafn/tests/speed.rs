@@ -433,7 +433,9 @@ async fn row(b: &Budget) {
     for k in 0..ROUNDS {
         let rel = format!("edit_{k}.txt");
         let body = format!("fresh edit marker_{k}_zq\n");
-        eitri::replace_file(&r.root.join(&rel), body.as_bytes()).unwrap();
+        eitri::replace_file_async(&r.root.join(&rel), body.as_bytes())
+            .await
+            .unwrap();
         crate::gitfx::git(&r.root, &["add", "-f", &rel]);
         let query = q(&format!("marker_{k}_zq"), false, 10);
         let began = stund::real::instant();

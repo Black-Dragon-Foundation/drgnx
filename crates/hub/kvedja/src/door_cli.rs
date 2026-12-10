@@ -1202,7 +1202,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: DoorCommand) -> i32 {
     if hub != 0 {
         return hub;
     }
-    let mut client = match Client::user(env, Duration::from_secs(5)) {
+    let mut client = match Client::user(b, env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => {
             annall::err_line(&format!("ratatoskr: {e}"));

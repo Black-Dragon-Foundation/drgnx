@@ -156,51 +156,54 @@ fn answers_carry_their_epoch_and_blob() {
 /// the migrations).
 #[test]
 fn only_the_snapshot_owner_writes_the_corpus() {
-    const TABLES: [&str; 8] = [
-        "file",
-        "tree",
-        "chunk",
-        "chunk_fts",
-        "symbol",
-        "symbol_fts",
-        "ref",
-        "path_key",
-    ];
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found = Vec::new();
-    let mut stack = vec![src.clone()];
-    while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            let name = p.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
-            if !name.ends_with(".rs") || name == "snapshot.rs" || name == "schema.rs" {
-                continue;
-            }
-            let text = eitri::read_string(&p, 1 << 20).unwrap().to_lowercase();
-            let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            for t in TABLES {
-                for verb in [
-                    format!("insert into {t}("),
-                    format!("insert into {t} "),
-                    format!("insert or ignore into {t}("),
-                    format!("insert or replace into {t}("),
-                    format!("update {t} set"),
-                    format!("delete from {t} "),
-                    format!("delete from {t}\""),
-                ] {
-                    if flat.contains(&verb) {
-                        found.push(format!("{name}: {verb}"));
+    saman::entry(|b| {
+        const TABLES: [&str; 8] = [
+            "file",
+            "tree",
+            "chunk",
+            "chunk_fts",
+            "symbol",
+            "symbol_fts",
+            "ref",
+            "path_key",
+        ];
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut stack = vec![src.clone()];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let name = p.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name == "snapshot.rs" || name == "schema.rs" {
+                    continue;
+                }
+                let text = eitri::read_string(b, &p, 1 << 20).unwrap().to_lowercase();
+                let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                for t in TABLES {
+                    for verb in [
+                        format!("insert into {t}("),
+                        format!("insert into {t} "),
+                        format!("insert or ignore into {t}("),
+                        format!("insert or replace into {t}("),
+                        format!("update {t} set"),
+                        format!("delete from {t} "),
+                        format!("delete from {t}\""),
+                    ] {
+                        if flat.contains(&verb) {
+                            found.push(format!("{name}: {verb}"));
+                        }
                     }
                 }
             }
         }
-    }
-    assert!(
-        found.is_empty(),
-        "corpus writes outside snapshot.rs: {found:#?}"
-    );
+        assert!(
+            found.is_empty(),
+            "corpus writes outside snapshot.rs: {found:#?}"
+        );
+    })
+    .unwrap();
 }

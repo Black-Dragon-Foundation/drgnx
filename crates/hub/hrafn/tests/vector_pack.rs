@@ -126,14 +126,21 @@ async fn rows_of(c: &VectorCache, keys: &[(KeyKind, [u8; 32])]) -> Vec<(KeyKind,
     out
 }
 
+/// [`write_pack`] for an async test, on [`crate::on_class`].
+async fn write_pack_on(
+    out: &Path,
+    header: PackHeader,
+    rows: Vec<(KeyKind, QuantRow)>,
+) -> Result<[u8; 32], hrafn::StoreError> {
+    let out = out.to_path_buf();
+    crate::on_class(move |b| write_pack(b, &out, &header, rows.into_iter())).await
+}
+
 async fn pack_of(fx: &Fx, out: &Path, created_at: i64) -> [u8; 32] {
     let keys = export_keys(&fx.s, ExportScope::AllTrees).await.unwrap();
-    write_pack(
-        out,
-        &header(created_at),
-        rows_of(&fx.c, &keys).await.into_iter(),
-    )
-    .unwrap()
+    write_pack_on(out, header(created_at), rows_of(&fx.c, &keys).await)
+        .await
+        .unwrap()
 }
 
 fn sha_of(p: &Path) -> [u8; 32] {
@@ -230,11 +237,15 @@ fn unknown_format_is_refused() {
         let keys = export_keys(&fx.s, ExportScope::AllTrees).await.unwrap();
         let mut h = header(1);
         h.format = PACK_FORMAT + 1;
-        write_pack(&out, &h, rows_of(&fx.c, &keys).await.into_iter()).unwrap();
+        write_pack_on(&out, h, rows_of(&fx.c, &keys).await)
+            .await
+            .unwrap();
         let err = read_pack(&out).err().expect("refused").to_string();
         assert!(err.contains("format"), "{err}");
         let junk = fx.dir.path().join("junk");
-        eitri::replace_file(&junk, b"not a database at all, just text").unwrap();
+        eitri::replace_file_async(&junk, b"not a database at all, just text")
+            .await
+            .unwrap();
         assert!(read_pack(&junk).is_err());
         assert!(read_pack(&fx.dir.path().join("missing.pack")).is_err());
     })

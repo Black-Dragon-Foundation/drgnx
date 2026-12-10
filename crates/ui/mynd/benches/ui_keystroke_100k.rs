@@ -23,14 +23,19 @@ const ME: WriterId = WriterId([1; 16]);
 const BG: u32 = 0xff20_2020;
 
 fn main() -> ExitCode {
+    // the bench's own thread, which no runtime owns: it takes the blocking token
+    saman::entry(run).expect("main takes the blocking token")
+}
+
+fn run(tk: &saman::Blocking) -> ExitCode {
     let (sb, mut e) = common::engine();
     let mut w = common::win("dark");
     let mut docs = Documents::new();
     let mut lua = Lua::new(&mut e, &mut docs, Trust::User).expect("the Luau state");
     let p = sb.home().join("big.txt");
     let text: String = (0..LINES).map(|i| format!("line {i}\n")).collect();
-    eitri::replace_file(&p, text.as_bytes()).expect("write the file");
-    let doc = docs.open_text(Document::open_file(&p, false).expect("open the file"));
+    eitri::replace_file(tk, &p, text.as_bytes()).expect("write the file");
+    let doc = docs.open_text(Document::open_file(tk, &p, false).expect("open the file"));
     let v = docs.open_view(&mut e, doc).expect("the view");
     docs.register("editor", move |ui, _| {
         ui.view(v).width(Lp(1920.0)).height(Lp(1056.0));
@@ -39,7 +44,7 @@ fn main() -> ExitCode {
     let editor = docs
         .open(&mut e, "editor", Args::new(), common::at(1920.0, 1056.0))
         .expect("open the editor");
-    let bar = common::status_bar(&mut lua, &mut docs, &mut e, 1920.0, 1080.0);
+    let bar = common::status_bar(tk, &mut lua, &mut docs, &mut e, 1920.0, 1080.0);
     let roots = [editor, bar];
     let start = docs
         .text_doc(doc, |d| d.buffer().line_chars(20))
@@ -75,6 +80,7 @@ fn main() -> ExitCode {
     for k in 0..WARM + KEYS {
         let (commits, took) = common::ms(|| {
             docs.edit(
+                tk,
                 &mut e,
                 v,
                 ME,
@@ -115,5 +121,5 @@ fn main() -> ExitCode {
     b.bar("damage_rows", tallest / lh, 1.0);
     b.bar("raster_p99_ms", common::p99(&mut raster), 0.3);
     b.bar("bookkeeping_share", books / (work + books).max(1.0), 0.3);
-    b.finish()
+    b.finish(tk)
 }

@@ -29,6 +29,11 @@ A file that changed after the snapshot is searched in the bytes it has now. Past
 rest are named in `changed since the index read them, past the read budget, not searched`, and the answer is not
 complete.
 
+`outline`, `symbols` and `find_usages` do the same for a file that was saved and is not parsed yet: they parse it from
+its bytes as they are on disk at that moment, so its definitions are in the answer at the lines they have now. At most
+32 such files and 150 ms of parsing go into one answer; a file past that is left out of the answer, and the lag
+`saved files are not parsed yet` names it.
+
 ## Narrowing a search: globs and git scopes
 
 `search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one

@@ -54,7 +54,11 @@ impl Lock {
 /// The lock the parent of this process holds for it, as descriptor FD (a [`Lock::share`] given to the child): FD must be
 /// the open file at PATH, and a process must hold its `flock`. Else the reason. The descriptor is only closed when it is
 /// dropped, never unlocked: the lock stays the parent's.
-pub fn inherited(path: &Path, fd: i32) -> villa::Result<std::os::fd::OwnedFd> {
+pub fn inherited(
+    b2: &saman::Blocking,
+    path: &Path,
+    fd: i32,
+) -> villa::Result<std::os::fd::OwnedFd> {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::fs::MetadataExt;
     // SAFETY: FD is a number the parent said it passed; it is checked to be open before it is owned, and nothing else in
@@ -81,7 +85,7 @@ pub fn inherited(path: &Path, fd: i32) -> villa::Result<std::os::fd::OwnedFd> {
             "descriptor {fd} is not the hub's lock file"
         )));
     }
-    match holder(path, &System) {
+    match holder(b2, path, &System) {
         Ok(Holder::Ratatoskr { .. }) => {}
         Ok(_) => return Err(villa::Error::invalid("nothing holds the hub's lock")),
         Err(e) => {
@@ -173,6 +177,7 @@ pub fn judge_lisp_lock(pid: Option<u32>, age: Duration, procs: &impl Procs) -> L
 /// started by a restart (`RATATOSKR_RESTARTED`) waits for the lock its predecessor let go of with its exec.  Any other
 /// answer comes at once.
 pub fn acquire_retrying(
+    b: &saman::Blocking,
     path: &Path,
     procs: &impl Procs,
     tries: u32,
@@ -180,7 +185,7 @@ pub fn acquire_retrying(
 ) -> Result<Lock, LockError> {
     let mut left = tries;
     loop {
-        match acquire(path, procs) {
+        match acquire(b, path, procs) {
             Err(LockError::Held) if left > 0 => {
                 left -= 1;
                 pause();
@@ -191,7 +196,7 @@ pub fn acquire_retrying(
 }
 
 /// Take the lock at PATH (`hub-HASH.sock.lock`), first judging a Lisp hub's lock directory there.
-pub fn acquire(path: &Path, procs: &impl Procs) -> Result<Lock, LockError> {
+pub fn acquire(b: &saman::Blocking, path: &Path, procs: &impl Procs) -> Result<Lock, LockError> {
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && meta.is_dir()
     {
@@ -217,7 +222,7 @@ pub fn acquire(path: &Path, procs: &impl Procs) -> Result<Lock, LockError> {
             }
         }
     }
-    let mut file = eitri::open_lock(path, 0o600).map_err(|e| match e {
+    let mut file = eitri::open_lock(b, path, 0o600).map_err(|e| match e {
         // a Lisp hub made its directory since the check above
         eitri::FsError::NotRegular => LockError::LispHub { pid: None },
         e => LockError::Io(e.into()),
@@ -230,7 +235,7 @@ pub fn acquire(path: &Path, procs: &impl Procs) -> Result<Lock, LockError> {
     let me = std::process::id();
     let started = i32::try_from(me)
         .ok()
-        .and_then(|p| draugr::start_time(p).ok())
+        .and_then(|p| draugr::start_time(b, p).ok())
         .unwrap_or(0);
     file.set_len(0)
         .and_then(|()| file.write_all(format!("{me} {started}\n").as_bytes()))
@@ -276,8 +281,8 @@ pub fn lisp_dir(path: &Path, procs: &impl Procs) -> Option<(Option<u32>, LispLoc
 /// there: nobody), and the file is read through it, never through a link, and only when it is this user's.  A
 /// Ratatoskr's file is probed with `flock(LOCK_EX|LOCK_NB)`: it succeeding means nobody holds it (released again at
 /// by an explicit unlock), so a stale file naming a live pid is no holder at all.
-pub fn holder(path: &Path, procs: &impl Procs) -> io::Result<Holder> {
-    let dir = match runstav::paths::trusted_dir(path.parent().unwrap_or(Path::new("/"))) {
+pub fn holder(b: &saman::Blocking, path: &Path, procs: &impl Procs) -> io::Result<Holder> {
+    let dir = match runstav::paths::trusted_dir(b, path.parent().unwrap_or(Path::new("/"))) {
         Ok(d) => d,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Holder::Nobody),
         Err(e) => return Err(e),
@@ -289,7 +294,7 @@ pub fn holder(path: &Path, procs: &impl Procs) -> io::Result<Holder> {
         });
     }
     let name = Path::new(path.file_name().unwrap_or_default());
-    let mut file = match runstav::paths::open_in_trusted(&dir, name) {
+    let mut file = match runstav::paths::open_in_trusted(b, &dir, name) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Holder::Nobody),
         Err(e) => return Err(e),
@@ -513,17 +518,17 @@ mod tests {
             // a socket directory is private (the holder refuses one that is not)
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
             let path = dir.path().join("hub-x.sock.lock");
-            assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
+            assert_eq!(holder(b, &path, &Fake(vec![])).unwrap(), Holder::Nobody);
             // a file naming a live pid that nobody holds: no holder
             eitri::fs::write(b, &path, "100 7\n").unwrap();
             assert_eq!(
-                holder(&path, &Fake(vec![(100, false)])).unwrap(),
+                holder(b, &path, &Fake(vec![(100, false)])).unwrap(),
                 Holder::Nobody
             );
             // held: the file's pid and start time
-            let held = acquire(&path, &Fake(vec![])).unwrap();
+            let held = acquire(b, &path, &Fake(vec![])).unwrap();
             let me = std::process::id();
-            match holder(&path, &Fake(vec![])).unwrap() {
+            match holder(b, &path, &Fake(vec![])).unwrap() {
                 Holder::Ratatoskr {
                     pid: Some(p),
                     start: Some(_),
@@ -533,7 +538,7 @@ mod tests {
             }
             // marked: still held, by the same pid, now stopping
             held.mark_stopping().unwrap();
-            match holder(&path, &Fake(vec![])).unwrap() {
+            match holder(b, &path, &Fake(vec![])).unwrap() {
                 Holder::Ratatoskr {
                     pid: Some(p),
                     start: Some(_),
@@ -543,105 +548,112 @@ mod tests {
             }
             drop(held);
             // the probe released what it took: the lock can be taken
-            drop(acquire(&path, &Fake(vec![])).unwrap());
+            drop(acquire(b, &path, &Fake(vec![])).unwrap());
             std::fs::remove_file(&path).unwrap();
             // a Lisp directory: respected while its hub lives, else nobody
             std::fs::create_dir(&path).unwrap();
             eitri::fs::write(b, path.join("pid"), "100").unwrap();
             assert_eq!(
-                holder(&path, &Fake(vec![(100, true)])).unwrap(),
+                holder(b, &path, &Fake(vec![(100, true)])).unwrap(),
                 Holder::Lisp { pid: Some(100) }
             );
-            assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
+            assert_eq!(holder(b, &path, &Fake(vec![])).unwrap(), Holder::Nobody);
         })
         .unwrap();
     }
 
     #[test]
     fn a_dropped_lock_is_free_while_a_child_is_between_fork_and_exec() {
-        // A child forked by any thread of this process shares the lock's open file until its exec closes it (macOS
-        // CI: another test's `pre_exec` child kept a dropped lock held, and `restore-pre7` saw a running hub). The
-        // child here stops between its fork and its exec until the test lets it go.
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.path().join("hub-x.sock.lock");
-        let held = acquire(&path, &Fake(vec![])).unwrap();
-        // two pipes: the child says it has forked on READY, and waits on GO before its exec
-        let (mut ready, mut go) = ([0 as libc::c_int; 2], [0 as libc::c_int; 2]);
-        // SAFETY: pipe(2) fills the two-element arrays
-        assert_eq!(unsafe { libc::pipe(ready.as_mut_ptr()) }, 0);
-        assert_eq!(unsafe { libc::pipe(go.as_mut_ptr()) }, 0);
-        let (ready_w, go_r) = (ready[1], go[0]);
-        // SAFETY: fork(2); the child calls only write(2), read(2) and _exit(2), all async-signal-safe, and never returns
-        let child = unsafe { libc::fork() };
-        assert!(child >= 0);
-        if child == 0 {
-            // SAFETY: only write(2), read(2) and _exit(2) on descriptors this process holds
-            unsafe {
-                let mut b = [0u8; 1];
-                libc::write(ready_w, b.as_ptr().cast(), 1);
-                libc::read(go_r, b.as_mut_ptr().cast(), 1);
-                libc::_exit(0);
+        saman::entry(|b2| {
+            // A child forked by any thread of this process shares the lock's open file until its exec closes it (macOS
+            // CI: another test's `pre_exec` child kept a dropped lock held, and `restore-pre7` saw a running hub). The
+            // child here stops between its fork and its exec until the test lets it go.
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let path = dir.path().join("hub-x.sock.lock");
+            let held = acquire(b2, &path, &Fake(vec![])).unwrap();
+            // two pipes: the child says it has forked on READY, and waits on GO before its exec
+            let (mut ready, mut go) = ([0 as libc::c_int; 2], [0 as libc::c_int; 2]);
+            // SAFETY: pipe(2) fills the two-element arrays
+            assert_eq!(unsafe { libc::pipe(ready.as_mut_ptr()) }, 0);
+            assert_eq!(unsafe { libc::pipe(go.as_mut_ptr()) }, 0);
+            let (ready_w, go_r) = (ready[1], go[0]);
+            // SAFETY: fork(2); the child calls only write(2), read(2) and _exit(2), all async-signal-safe, and never returns
+            let child = unsafe { libc::fork() };
+            assert!(child >= 0);
+            if child == 0 {
+                // SAFETY: only write(2), read(2) and _exit(2) on descriptors this process holds
+                unsafe {
+                    let mut b = [0u8; 1];
+                    libc::write(ready_w, b.as_ptr().cast(), 1);
+                    libc::read(go_r, b.as_mut_ptr().cast(), 1);
+                    libc::_exit(0);
+                }
             }
-        }
-        let mut b = [0u8; 1];
-        // SAFETY: a read of one byte into B from the pipe made above
-        assert_eq!(unsafe { libc::read(ready[0], b.as_mut_ptr().cast(), 1) }, 1);
-        drop(held);
-        assert_eq!(holder(&path, &Fake(vec![])).unwrap(), Holder::Nobody);
-        drop(acquire(&path, &Fake(vec![])).unwrap());
-        // SAFETY: a write of one byte to the pipe made above, then closing the four ends
-        unsafe {
-            assert_eq!(libc::write(go[1], b.as_ptr().cast(), 1), 1);
-        }
-        let mut status = 0;
-        // SAFETY: waitpid(2) on the child forked above, once
-        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
-        for fd in ready.into_iter().chain(go) {
-            // SAFETY: each descriptor is one of the pipes' ends, closed once
-            unsafe { libc::close(fd) };
-        }
+            let mut b = [0u8; 1];
+            // SAFETY: a read of one byte into B from the pipe made above
+            assert_eq!(unsafe { libc::read(ready[0], b.as_mut_ptr().cast(), 1) }, 1);
+            drop(held);
+            assert_eq!(holder(b2, &path, &Fake(vec![])).unwrap(), Holder::Nobody);
+            drop(acquire(b2, &path, &Fake(vec![])).unwrap());
+            // SAFETY: a write of one byte to the pipe made above, then closing the four ends
+            unsafe {
+                assert_eq!(libc::write(go[1], b.as_ptr().cast(), 1), 1);
+            }
+            let mut status = 0;
+            // SAFETY: waitpid(2) on the child forked above, once
+            assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+            assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+            for fd in ready.into_iter().chain(go) {
+                // SAFETY: each descriptor is one of the pipes' ends, closed once
+                unsafe { libc::close(fd) };
+            }
+        })
+        .unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn signal_target_takes_the_listener_not_the_lock() {
-        // the listener is this process, on a socket it listens on
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.path().join("hub-x.sock");
-        let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let me = std::process::id();
-        let listener = stofn::peer::listener_of(&path).unwrap();
-        assert_eq!(listener.pid, me);
-        let start_of = |p: u32| {
-            i32::try_from(p)
-                .ok()
-                .and_then(|p| draugr::start_time(p).ok())
-        };
-        // a lock naming another live process with its true start time (pid 1: no child is forked here, see above):
-        // refused, naming both, and nothing is signalled
-        // (where pid 1's start time reads, its true one; else any)
-        let one = start_of(1).unwrap_or(1);
-        let e = signal_target(Some(1), Some(one), &listener, start_of).unwrap_err();
-        assert!(
-            e.message().contains(&format!("is pid {me}")) && e.message().contains("names pid 1"),
-            "{e}"
-        );
-        assert!(alive(1));
-        // the lock naming the listener with its start time: the target
-        let mine = start_of(me).unwrap();
-        assert_eq!(
-            signal_target(Some(me), Some(mine), &listener, start_of),
-            Ok(me)
-        );
-        // the listener's pid with another start time (a reused pid), or gone, or a lock that names nobody: refused
-        let e = signal_target(Some(me), Some(mine + 1), &listener, start_of).unwrap_err();
-        assert!(e.message().contains("(another process)"), "{e}");
-        assert!(signal_target(Some(me), Some(mine), &listener, |_| None).is_err());
-        assert!(signal_target(None, Some(mine), &listener, start_of).is_err());
-        assert!(signal_target(Some(me), None, &listener, start_of).is_err());
+        saman::entry(|b| {
+            // the listener is this process, on a socket it listens on
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let path = dir.path().join("hub-x.sock");
+            let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let me = std::process::id();
+            let listener = stofn::peer::listener_of(b, &path).unwrap();
+            assert_eq!(listener.pid, me);
+            let start_of = |p: u32| {
+                i32::try_from(p)
+                    .ok()
+                    .and_then(|p| draugr::start_time(b, p).ok())
+            };
+            // a lock naming another live process with its true start time (pid 1: no child is forked here, see above):
+            // refused, naming both, and nothing is signalled
+            // (where pid 1's start time reads, its true one; else any)
+            let one = start_of(1).unwrap_or(1);
+            let e = signal_target(Some(1), Some(one), &listener, start_of).unwrap_err();
+            assert!(
+                e.message().contains(&format!("is pid {me}"))
+                    && e.message().contains("names pid 1"),
+                "{e}"
+            );
+            assert!(alive(1));
+            // the lock naming the listener with its start time: the target
+            let mine = start_of(me).unwrap();
+            assert_eq!(
+                signal_target(Some(me), Some(mine), &listener, start_of),
+                Ok(me)
+            );
+            // the listener's pid with another start time (a reused pid), or gone, or a lock that names nobody: refused
+            let e = signal_target(Some(me), Some(mine + 1), &listener, start_of).unwrap_err();
+            assert!(e.message().contains("(another process)"), "{e}");
+            assert!(signal_target(Some(me), Some(mine), &listener, |_| None).is_err());
+            assert!(signal_target(None, Some(mine), &listener, start_of).is_err());
+            assert!(signal_target(Some(me), None, &listener, start_of).is_err());
+        })
+        .unwrap();
     }
 
     #[test]
@@ -653,15 +665,15 @@ mod tests {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
             let path = dir.join("hub-x.sock.lock");
             // held, in a private directory: the holder
-            let held = acquire(&path, &Fake(vec![])).unwrap();
+            let held = acquire(b, &path, &Fake(vec![])).unwrap();
             assert!(matches!(
-                holder(&path, &Fake(vec![])).unwrap(),
+                holder(b, &path, &Fake(vec![])).unwrap(),
                 Holder::Ratatoskr { pid: Some(_), .. }
             ));
             // a held lock whose text names pid 0: no process
             eitri::fs::write_in_place(b, &path, "0 5\n").unwrap();
             assert_eq!(
-                holder(&path, &Fake(vec![])).unwrap(),
+                holder(b, &path, &Fake(vec![])).unwrap(),
                 Holder::Ratatoskr {
                     pid: None,
                     start: Some(5),
@@ -670,7 +682,7 @@ mod tests {
             );
             // the same lock with the directory open to others: refused, never "held by" what the file names
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let e = holder(&path, &Fake(vec![])).unwrap_err();
+            let e = holder(b, &path, &Fake(vec![])).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
             assert!(e.to_string().contains("is open to other users"), "{e}");
             // a lock file that is a link is not followed (a private directory again)
@@ -680,10 +692,10 @@ mod tests {
             let elsewhere = root.path().join("elsewhere");
             eitri::fs::write(b, &elsewhere, "1 1\n").unwrap();
             std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-            assert!(holder(&path, &Fake(vec![])).is_err());
+            assert!(holder(b, &path, &Fake(vec![])).is_err());
             // no directory: nobody
             assert_eq!(
-                holder(&root.path().join("gone/hub-x.sock.lock"), &Fake(vec![])).unwrap(),
+                holder(b, &root.path().join("gone/hub-x.sock.lock"), &Fake(vec![])).unwrap(),
                 Holder::Nobody
             );
         })
@@ -694,29 +706,32 @@ mod tests {
     /// descriptor goes with the exec, an instant after which an `ensure` could take the lock first.
     #[test]
     fn a_restarted_hub_retries_a_held_lock_and_an_ordinary_start_does_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hub-r.sock.lock");
-        let mut held = Some(acquire(&path, &Fake(vec![])).unwrap());
-        // no retries: held at once
-        assert!(matches!(
-            acquire_retrying(&path, &Fake(vec![]), 0, || panic!("no retry asked")),
-            Err(LockError::Held)
-        ));
-        // retries: the holder lets go during the first pause (its exec), and the second try holds the lock
-        let mut pauses = 0;
-        let got = acquire_retrying(&path, &Fake(vec![]), 5, || {
-            pauses += 1;
-            held.take();
-        });
-        assert!(got.is_ok(), "the second try holds the lock");
-        assert_eq!(pauses, 1);
-        drop(got);
-        // a lock that stays held: the tries run out, and the error is the same
-        let _again = acquire(&path, &Fake(vec![])).unwrap();
-        let mut pauses = 0;
-        let got = acquire_retrying(&path, &Fake(vec![]), 3, || pauses += 1);
-        assert!(matches!(got, Err(LockError::Held)));
-        assert_eq!(pauses, 3);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("hub-r.sock.lock");
+            let mut held = Some(acquire(b, &path, &Fake(vec![])).unwrap());
+            // no retries: held at once
+            assert!(matches!(
+                acquire_retrying(b, &path, &Fake(vec![]), 0, || panic!("no retry asked")),
+                Err(LockError::Held)
+            ));
+            // retries: the holder lets go during the first pause (its exec), and the second try holds the lock
+            let mut pauses = 0;
+            let got = acquire_retrying(b, &path, &Fake(vec![]), 5, || {
+                pauses += 1;
+                held.take();
+            });
+            assert!(got.is_ok(), "the second try holds the lock");
+            assert_eq!(pauses, 1);
+            drop(got);
+            // a lock that stays held: the tries run out, and the error is the same
+            let _again = acquire(b, &path, &Fake(vec![])).unwrap();
+            let mut pauses = 0;
+            let got = acquire_retrying(b, &path, &Fake(vec![]), 3, || pauses += 1);
+            assert!(matches!(got, Err(LockError::Held)));
+            assert_eq!(pauses, 3);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -724,9 +739,9 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("hub-x.sock.lock");
-            let first = acquire(&path, &Fake(vec![])).unwrap();
+            let first = acquire(b, &path, &Fake(vec![])).unwrap();
             assert!(matches!(
-                acquire(&path, &Fake(vec![])),
+                acquire(b, &path, &Fake(vec![])),
                 Err(LockError::Held)
             ));
             assert_eq!(
@@ -735,7 +750,7 @@ mod tests {
             );
             drop(first);
             // released with the descriptor
-            let again = acquire(&path, &Fake(vec![])).unwrap();
+            let again = acquire(b, &path, &Fake(vec![])).unwrap();
             drop(again);
             std::fs::remove_file(&path).unwrap();
 
@@ -743,7 +758,7 @@ mod tests {
             std::fs::create_dir(&path).unwrap();
             eitri::fs::write(b, path.join("pid"), "100").unwrap();
             assert!(matches!(
-                acquire(&path, &Fake(vec![(100, true)])),
+                acquire(b, &path, &Fake(vec![(100, true)])),
                 Err(LockError::LispHub { pid: Some(100) })
             ));
             assert_eq!(
@@ -751,7 +766,7 @@ mod tests {
                 "100"
             );
             // its pid gone: taken over, the directory replaced by the lock file
-            let taken = acquire(&path, &Fake(vec![])).unwrap();
+            let taken = acquire(b, &path, &Fake(vec![])).unwrap();
             assert!(path.is_file());
             drop(taken);
             std::fs::remove_file(&path).unwrap();
@@ -759,7 +774,7 @@ mod tests {
             // a fresh directory with no pid yet: a Lisp hub being made
             std::fs::create_dir(&path).unwrap();
             assert!(matches!(
-                acquire(&path, &Fake(vec![])),
+                acquire(b, &path, &Fake(vec![])),
                 Err(LockError::LispHub { pid: None })
             ));
             assert!(path.is_dir());
@@ -769,7 +784,7 @@ mod tests {
             let target = dir.path().join("elsewhere");
             std::os::unix::fs::symlink(&target, &path).unwrap();
             assert!(matches!(
-                acquire(&path, &Fake(vec![])),
+                acquire(b, &path, &Fake(vec![])),
                 Err(LockError::Io(_))
             ));
             assert!(!target.exists());

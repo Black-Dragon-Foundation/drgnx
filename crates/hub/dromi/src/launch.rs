@@ -120,7 +120,14 @@ pub async fn spawn_plain(
     browser: Option<sandbox::BrowserShape>,
     resume: Option<crate::Grant>,
 ) -> Result<Launch, Refusal> {
-    let scratch = scratch_dir(env, sid)?;
+    // the scratch dir is made on the FS class, never this task's thread
+    let (made_in, made_for) = (env.clone(), sid.to_string());
+    let scratch = saman::blocking::FS
+        .run("dromi-scratch", move |b| {
+            scratch_dir(b, &made_in, &made_for)
+        })
+        .await
+        .map_err(|e| refusal(&format!("the scratch dir: {e}")))??;
     let shape = SessionShape {
         sid: sid.to_string(),
         cwd: scratch.clone(),
@@ -172,7 +179,7 @@ pub fn chat_launch(
     let dir = sandbox::true_name(project)
         .filter(|p| p.is_dir())
         .ok_or_else(|| setup(project, "the chat's project is not a folder"))?;
-    let scratch = scratch_dir(env, sid)?;
+    let scratch = scratch_dir(b, env, sid)?;
     let mut plan = plan.clone();
     plan.protected_ro.clear();
     let mut read = vec![dir.clone()];
@@ -287,13 +294,13 @@ fn launch_in(
     shape: &SessionShape,
 ) -> Result<Launch, Refusal> {
     let ctx = sandbox::context(env);
-    let scratch = scratch_dir(env, &shape.sid)?;
+    let scratch = scratch_dir(b, env, &shape.sid)?;
     let on = sandbox::On {
         b,
         tier: sb.tier(),
         target,
     };
-    let built = sandbox::session_spec(on, env, &ctx, plan, shape, &scratch)?;
+    let built = sandbox::session_spec(b, on, env, &ctx, plan, shape, &scratch)?;
     let valid = gleipnir::validate(built.spec, &ctx, target)?;
     // the program by the path the spec showed it at; its arguments as the plan has them
     let command = std::iter::once(built.program.as_os_str())

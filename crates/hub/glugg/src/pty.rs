@@ -25,6 +25,7 @@ pub fn winsize(cols: u16, rows: u16, cell: (u32, u32)) -> Winsize {
 impl Pty {
     /// Run PROGRAM with ARGS in DIR on a new PTY of SIZE, with exactly the environment ENV.
     pub fn spawn(
+        b: &saman::Blocking,
         program: &str,
         args: &[String],
         dir: &str,
@@ -67,8 +68,8 @@ impl Pty {
             stderr: draugr::Redirect::To(slave),
             ..draugr::Opts::default()
         };
-        let child = draugr::spawn_std(&spec, &opts)?;
-        set_nonblocking(&master)?;
+        let child = draugr::spawn_std(b, &spec, &opts)?;
+        set_nonblocking(b, &master)?;
         Ok(Pty { master, child })
     }
 
@@ -82,7 +83,7 @@ impl Pty {
 }
 
 /// FD's reads and writes no longer block.
-pub fn set_nonblocking(fd: impl AsFd) -> io::Result<()> {
+pub fn set_nonblocking(_b: &saman::Blocking, fd: impl AsFd) -> io::Result<()> {
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     let flags = fcntl_getfl(&fd)?;
     fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;

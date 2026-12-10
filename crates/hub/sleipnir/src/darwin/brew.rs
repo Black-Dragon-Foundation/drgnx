@@ -119,7 +119,7 @@ pub fn answer(args: &[String], prefix: &Path) -> Answer {
 
 /// Runs the shim for `brew ARGS` (the process was started as `brew`): prints its answer, or runs the real brew under
 /// [`PREFIX`] and names the shim if that fails. The exit code.
-pub fn run(args: &[String]) -> i32 {
+pub fn run(b: &saman::Blocking, args: &[String]) -> i32 {
     let prefix = Path::new(PREFIX);
     match answer(args, prefix) {
         Answer::Say(lines) => {
@@ -153,7 +153,7 @@ pub fn run(args: &[String]) -> i32 {
                         stderr: draugr::Redirect::Inherit,
                         ..draugr::Opts::default()
                     };
-                    draugr::spawn_std(&spec, &opts)
+                    draugr::spawn_std(b, &spec, &opts)
                 })
                 .and_then(|mut c| c.wait());
             match ran {
@@ -189,6 +189,7 @@ pub fn ensure_shim(b: &saman::Blocking, root: &Path, exe: &Path) -> villa::Resul
     // a link made beside the old one and renamed over it, so a job that runs `brew` meanwhile finds one or the other
     let pinned = eitri::open_path(b, &dir, eitri::Kind::Dir)?;
     eitri::symlink_beneath(
+        b,
         std::os::fd::AsFd::as_fd(&pinned.fd),
         Path::new("brew"),
         std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str()),

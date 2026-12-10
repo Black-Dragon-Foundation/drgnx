@@ -96,9 +96,9 @@ impl Fx {
     ) -> gleipnir::Spec {
         let env = self.env();
         let ctx = context_for(&env, None);
-        let scratch = scratch_dir(&env, &shape.sid).unwrap();
+        let scratch = scratch_dir(b, &env, &shape.sid).unwrap();
         let on = crate::On { b, tier, target };
-        let spec = session_spec(on, &env, &ctx, plan, shape, &scratch)
+        let spec = session_spec(b, on, &env, &ctx, plan, shape, &scratch)
             .unwrap()
             .spec;
         let valid = gleipnir::validate(spec, &ctx, target).unwrap();
@@ -377,8 +377,9 @@ fn a_gateway_session_gets_a_second_relay_to_its_gateway_socket() {
 
         let env = fx.env();
         let ctx = context_for(&env, None);
-        let scratch = scratch_dir(&env, "S1").unwrap();
+        let scratch = scratch_dir(b, &env, "S1").unwrap();
         let open = session_spec(
+            b,
             crate::On {
                 b,
                 tier: Tier::Reduced,
@@ -434,7 +435,7 @@ fn a_plain_chat_works_in_a_scratch_dir_with_no_home() {
     saman::entry(|b| {
         let fx = Fx::new();
         let env = fx.env();
-        let scratch = scratch_dir(&env, "C1").unwrap();
+        let scratch = scratch_dir(b, &env, "C1").unwrap();
         assert!(scratch.starts_with(fx.p("t")));
         let shape = SessionShape {
             sid: "C1".into(),
@@ -465,23 +466,26 @@ fn a_plain_chat_works_in_a_scratch_dir_with_no_home() {
 
 #[test]
 fn a_chat_is_not_a_worker_and_a_bad_session_id_is_refused() {
-    let fx = Fx::new();
-    let req = SandboxReq {
-        sid: "S1".into(),
-        worktree: fx.p("wt"),
-        read: vec![],
-        net: NetCell::ProviderOnly,
-        role: Role::Chat,
-    };
-    let refused = saman::Executor::new(1).unwrap().block_on(spawn(
-        &fx.env(),
-        &fx.plan(".claude"),
-        &req,
-        None,
-        None,
-    ));
-    assert!(refused.is_err());
-    assert!(scratch_dir(&fx.env(), "../x").is_err());
+    saman::entry(|b| {
+        let fx = Fx::new();
+        let req = SandboxReq {
+            sid: "S1".into(),
+            worktree: fx.p("wt"),
+            read: vec![],
+            net: NetCell::ProviderOnly,
+            role: Role::Chat,
+        };
+        let refused = saman::Executor::new(1).unwrap().block_on(spawn(
+            &fx.env(),
+            &fx.plan(".claude"),
+            &req,
+            None,
+            None,
+        ));
+        assert!(refused.is_err());
+        assert!(scratch_dir(b, &fx.env(), "../x").is_err());
+    })
+    .unwrap();
 }
 
 /// The editor's agents panel and review start a chat with the project as its cwd (with the trailing slash of
@@ -698,14 +702,14 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
             resume: None,
         };
         let plan = fx.plan(".claude");
-        let scratch = scratch_dir(&env, &shape.sid).unwrap();
+        let scratch = scratch_dir(b, &env, &shape.sid).unwrap();
         let build = |ctx: &gleipnir::Context| {
             let on = crate::On {
                 b,
                 tier: Tier::Reduced,
                 target: Target::LinuxReduced,
             };
-            let spec = session_spec(on, &env, ctx, &plan, &shape, &scratch)
+            let spec = session_spec(b, on, &env, ctx, &plan, &shape, &scratch)
                 .unwrap()
                 .spec;
             gleipnir::validate(spec, ctx, Target::LinuxReduced)
@@ -735,6 +739,7 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
         other.cwd = state.join("hub");
         assert!(
             session_spec(
+                b,
                 crate::On {
                     b,
                     tier: Tier::Reduced,
@@ -921,9 +926,9 @@ impl Tools {
         let mut plan = self.fx.plan(".claude");
         plan.argv = argv.iter().map(Into::into).collect();
         let shape = self.fx.shape(NetCell::ProviderOnly);
-        let scratch = scratch_dir(env, &shape.sid).unwrap();
+        let scratch = scratch_dir(b, env, &shape.sid).unwrap();
         let on = crate::On { b, tier, target };
-        let built = session_spec(on, env, &ctx, &plan, &shape, &scratch)?;
+        let built = session_spec(b, on, env, &ctx, &plan, &shape, &scratch)?;
         let valid = gleipnir::validate(built.spec, &ctx, target)?;
         Ok(crate::SessionSpec {
             spec: valid.spec().clone(),
@@ -1163,8 +1168,9 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
         assert!(!format!("{shape:?}").contains(&hex));
         let env = fx.env();
         let ctx = context_for(&env, None);
-        let scratch = scratch_dir(&env, "S1").unwrap();
+        let scratch = scratch_dir(b2, &env, "S1").unwrap();
         let built = session_spec(
+            b2,
             crate::On {
                 b: b2,
                 tier: Tier::Full,
@@ -1188,7 +1194,7 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
         assert!(b.host_args.iter().all(|a| !a.contains(&hex)));
         // the prepared launch's argv (bwrap's, the helper's): where this host has a full tier to prepare it on
         let helper = crate::helper_at(&std::env::current_exe().unwrap());
-        let Ok(sb) = Sandbox::detect(Tier::Full, helper, None) else {
+        let Ok(sb) = Sandbox::detect(b2, Tier::Full, helper, None) else {
             annall::err_line("no bubblewrap here: the argv half is the sandbox lane's");
             return;
         };

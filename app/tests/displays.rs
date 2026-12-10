@@ -276,29 +276,32 @@ fn configure(serial: u32) -> Record {
 
 #[test]
 fn a_scale_change_mid_frame_drops_the_stale_frame() {
-    let mut app = App::new().unwrap();
-    app.add_window(W, (1024, 768), 120);
-    assert_eq!(app.step(configure(1)).unwrap(), Changed::Redraw);
-    let frame = app.commit().unwrap();
-    assert!(!frame.is_stale(app.displays().generation(W)));
-    // the compositor changes the scale while that frame is on its way
-    assert_eq!(
-        app.step(rec(W, ShellEvent::Scale(ScaleEv { scale120: 180 })))
-            .unwrap(),
-        Changed::Redraw
-    );
-    assert!(
-        frame.is_stale(app.displays().generation(W)),
-        "the old frame is still current"
-    );
-    // the window's size in pixels follows the new scale
-    assert_eq!(app.size_px(W), Some((960, 720)));
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        assert_eq!(app.step(configure(1)).unwrap(), Changed::Redraw);
+        let frame = app.commit().unwrap();
+        assert!(!frame.is_stale(app.displays().generation(W)));
+        // the compositor changes the scale while that frame is on its way
+        assert_eq!(
+            app.step(rec(W, ShellEvent::Scale(ScaleEv { scale120: 180 })))
+                .unwrap(),
+            Changed::Redraw
+        );
+        assert!(
+            frame.is_stale(app.displays().generation(W)),
+            "the old frame is still current"
+        );
+        // the window's size in pixels follows the new scale
+        assert_eq!(app.size_px(W), Some((960, 720)));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_zoom_setting_change_applies_at_once() {
     saman::entry(|b| {
-        let mut app = App::new().unwrap();
+        let mut app = App::new(b).unwrap();
         app.add_window(W, (1024, 768), 120);
         app.step(configure(1)).unwrap();
         app.commit().unwrap();
@@ -323,7 +326,7 @@ fn a_zoom_setting_change_applies_at_once() {
 #[test]
 fn the_zoom_commands_change_the_levels_and_the_setting() {
     saman::entry(|b| {
-        let mut app = App::new().unwrap();
+        let mut app = App::new(b).unwrap();
         app.add_window(W, (1024, 768), 120);
         // a window's zoom is remembered for the display it is on: put it on one
         for r in [

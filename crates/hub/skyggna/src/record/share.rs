@@ -230,7 +230,7 @@ fn export(
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
     if let Some(s) = &meta.snapshot {
-        put(PACK, &pack(s)?).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        put(PACK, &pack(b, s)?).map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
     let comp = Zeroizing::new(zstd::bulk::compress(&raw, LEVEL)?);
     drop(Zeroizing::new(raw));
@@ -239,7 +239,7 @@ fn export(
     let tmp = to.with_extension("drgnx-tmp");
     // one a failed run left is gone first: the new one is made exclusively
     annall::done(std::fs::remove_file(&tmp), "remove_file");
-    let mut out = eitri::create_exclusive(&tmp, 0o666)
+    let mut out = eitri::create_exclusive(b, &tmp, 0o666)
         .map_err(std::io::Error::from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
     let mut write = || -> std::io::Result<u64> {
@@ -355,10 +355,15 @@ fn aad(i: usize, last: bool) -> Vec<u8> {
 }
 
 /// The snapshot's tree as a git pack (its objects, from the shadow repository).
-fn pack(s: &RunSnapshot) -> villa::Result<Vec<u8>> {
+fn pack(b: &saman::Blocking, s: &RunSnapshot) -> villa::Result<Vec<u8>> {
     let repo = crate::timeline::snapshot::repo_of(&s.checkpoints, &s.source);
-    let objects = git(&repo, &["rev-list", "--objects", &s.tree], None)?;
-    git(&repo, &["pack-objects", "--stdout", "-q"], Some(&objects))
+    let objects = git(b, &repo, &["rev-list", "--objects", &s.tree], None)?;
+    git(
+        b,
+        &repo,
+        &["pack-objects", "--stdout", "-q"],
+        Some(&objects),
+    )
 }
 
 /// PACK into SOURCE's shadow repository under CHECKPOINTS (checked by git's fsck), TREE kept as the ref NAME.
@@ -374,8 +379,13 @@ fn unpack(
         return Err(villa::Error::invalid("the sent run names no tree"));
     }
     let repo = crate::timeline::snapshot::ensure_repo(b2, checkpoints, source)?;
-    git(&repo, &["index-pack", "--strict", "--stdin"], Some(pack))?;
-    let kind = git(&repo, &["cat-file", "-t", tree], None)?;
+    git(
+        b2,
+        &repo,
+        &["index-pack", "--strict", "--stdin"],
+        Some(pack),
+    )?;
+    let kind = git(b2, &repo, &["cat-file", "-t", tree], None)?;
     if String::from_utf8_lossy(&kind).trim() != "tree" {
         return Err(villa::Error::invalid(
             "the sent run's snapshot is not a tree",
@@ -385,7 +395,12 @@ fn unpack(
 }
 
 /// GIT ARGS in REPO (the snapshots' environment: no user or system config), INPUT on its stdin: its output.
-fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> villa::Result<Vec<u8>> {
+fn git(
+    b2: &saman::Blocking,
+    repo: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> villa::Result<Vec<u8>> {
     let mut c = crate::proc::Command::new("git");
     c.env("GIT_DIR", repo)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -401,7 +416,7 @@ fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> villa::Result<Vec<u8
         crate::proc::Io::Null
     };
     let mut child = c
-        .spawn(stdin, crate::proc::Io::Pipe, crate::proc::Io::Pipe)
+        .spawn(b2, stdin, crate::proc::Io::Pipe, crate::proc::Io::Pipe)
         .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
     let feed = input.map(<[u8]>::to_vec);
     let stdin = child.stdin.take();

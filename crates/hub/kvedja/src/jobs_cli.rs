@@ -1340,7 +1340,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     if hub != 0 {
         return hub;
     }
-    let mut client = match Client::user(env, Duration::from_secs(5)) {
+    let mut client = match Client::user(b, env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => return fail("the hub", e),
     };

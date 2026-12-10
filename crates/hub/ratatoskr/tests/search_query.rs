@@ -135,7 +135,7 @@ fn settings(b: &saman::Blocking, root: &Root, body: &str) {
 }
 
 fn ready(b: &saman::Blocking, root: &Root, n: usize) -> (Hub, Client) {
-    let mut hub = Hub::start(root, n);
+    let mut hub = Hub::start(b, root, n);
     let socket = root.socket();
     hub.wait_ready(b, &socket);
     let mut c = Client::open(&socket);
@@ -361,7 +361,7 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
             hub.term();
             assert!(hub.wait_exit().success());
             assert!(!search_sock.exists(), "a stop unbinds the socket");
-            let mut second = Hub::start(&root, 2);
+            let mut second = Hub::start(b, &root, 2);
             second.wait_ready(b, &root.socket());
             skuld::wait_until(
                 "the session's search.sock is bound again",
@@ -581,7 +581,7 @@ fn plant_engine(b: &saman::Blocking, root: &Root) -> PathBuf {
     let gguf = hrafn_embed::default_gguf();
     let file = engine_install::gguf_path(&cache.join("models"), gguf);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    eitri::create_exclusive(&file, 0o666)
+    eitri::create_exclusive(b, &file, 0o666)
         .map_err(std::io::Error::from)
         .unwrap()
         .set_len(gguf.bytes)

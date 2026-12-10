@@ -109,27 +109,37 @@ pub fn set_cpus(
     if by_systemd {
         return Ok(());
     }
-    direct_cpus(manager, slice, cpus)
+    direct_cpus(b, manager, slice, cpus)
 }
 
 /// The direct write of [`set_cpus`].
-pub fn direct_cpus(manager: &Path, slice: &str, cpus: &str) -> villa::Result<()> {
+pub fn direct_cpus(
+    b: &saman::Blocking,
+    manager: &Path,
+    slice: &str,
+    cpus: &str,
+) -> villa::Result<()> {
     let path = super::probe::slice_path(slice);
     let mut dir = manager.to_path_buf();
     for part in path.components() {
         let control = dir.join("cgroup.subtree_control");
-        let has = eitri::read_string(std::path::Path::new(&control), eitri::SMALL_FILE)
+        let has = eitri::read_string(b, std::path::Path::new(&control), eitri::SMALL_FILE)
             .map_err(|e| villa::Error::io(format!("{}: {e}", control.display())))?;
         if !has.split_whitespace().any(|c| c == "cpuset") {
-            eitri::write_in_place(std::path::Path::new(&control), "+cpuset".as_bytes()).map_err(
-                |e| villa::Error::io(format!("enabling cpuset in {}: {e}", control.display())),
-            )?;
+            eitri::write_in_place(b, std::path::Path::new(&control), "+cpuset".as_bytes())
+                .map_err(|e| {
+                    villa::Error::io(format!("enabling cpuset in {}: {e}", control.display()))
+                })?;
         }
         dir.push(part);
     }
     let file = dir.join("cpuset.cpus");
-    eitri::write_in_place(std::path::Path::new(&file), format!("{cpus}\n").as_bytes())
-        .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))
+    eitri::write_in_place(
+        b,
+        std::path::Path::new(&file),
+        format!("{cpus}\n").as_bytes(),
+    )
+    .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))
 }
 
 /// The timing slice under ROOT, `<root>-timing.slice`, for ISLAND (a kernel CPU list: the runner profile's `island`).
@@ -194,14 +204,19 @@ pub enum Partition {
 
 /// Makes SLICE (under the user manager's cgroup MANAGER) an isolated partition, else a root one, else leaves it a
 /// member; a fallback is said once per runner (SAID).
-pub fn set_partition(manager: &Path, slice: &str, said: &AtomicBool) -> Partition {
+pub fn set_partition(
+    b: &saman::Blocking,
+    manager: &Path,
+    slice: &str,
+    said: &AtomicBool,
+) -> Partition {
     let file = manager
         .join(super::probe::slice_path(slice))
         .join("cpuset.cpus.partition");
     // the kernel takes a write it can't honour and reads back "<mode> invalid (why)"
     let takes = |mode: &str| {
-        eitri::write_in_place(std::path::Path::new(&file), AsRef::<[u8]>::as_ref(&mode)).is_ok()
-            && eitri::read_string(std::path::Path::new(&file), eitri::SMALL_FILE)
+        eitri::write_in_place(b, std::path::Path::new(&file), AsRef::<[u8]>::as_ref(&mode)).is_ok()
+            && eitri::read_string(b, std::path::Path::new(&file), eitri::SMALL_FILE)
                 .is_ok_and(|s| s.trim_start().starts_with(mode) && !s.contains("invalid"))
     };
     let p = if takes("isolated") {
@@ -211,6 +226,7 @@ pub fn set_partition(manager: &Path, slice: &str, said: &AtomicBool) -> Partitio
     } else {
         // a kernel that took neither mode may refuse this too; the slice is a member either way
         drop(eitri::write_in_place(
+            b,
             std::path::Path::new(&file),
             "member".as_bytes(),
         ));
@@ -228,12 +244,12 @@ pub fn set_partition(manager: &Path, slice: &str, said: &AtomicBool) -> Partitio
 
 /// Whether ISLAND (a CPU list) is whole L3 groups as CPU_DIR (`/sys/devices/system/cpu`) reads them: every CPU of an
 /// L3 group it touches is in it, so the island never shares a cache with the work.
-pub fn island_whole_l3(cpu_dir: &Path, island: &str) -> villa::Result<()> {
+pub fn island_whole_l3(b: &saman::Blocking, cpu_dir: &Path, island: &str) -> villa::Result<()> {
     let want = cpus_of(island)?;
     for cpu in &want {
         let file = cpu_dir.join(format!("cpu{cpu}/cache/index3/shared_cpu_list"));
         let text =
-            eitri::read_string(std::path::Path::new(&file), eitri::SMALL_FILE).map_err(|e| {
+            eitri::read_string(b, std::path::Path::new(&file), eitri::SMALL_FILE).map_err(|e| {
                 villa::Error::io(format!(
                     "the island's CPU {cpu}: its L3 group ({}): {e}",
                     file.display()
@@ -270,7 +286,7 @@ pub fn island_on(
     // work first, so the island is free before the timing job starts on it
     set_cpus(b, manager, &work, rest, by_systemd)?;
     set_cpus(b, manager, &timing, island, by_systemd)?;
-    Ok(Some(set_partition(manager, &timing, said)))
+    Ok(Some(set_partition(b, manager, &timing, said)))
 }
 
 #[cfg(test)]
@@ -298,45 +314,49 @@ mod tests {
     /// else `runner check` refuses it and names the group it splits
     #[test]
     fn an_island_that_splits_an_l3_is_refused() {
-        let d = tempfile::tempdir().unwrap();
-        for cpu in 0..24u32 {
-            let l3 = if cpu % 12 < 6 {
-                "0-5,12-17"
-            } else {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            for cpu in 0..24u32 {
+                let l3 = if cpu % 12 < 6 {
+                    "0-5,12-17"
+                } else {
+                    "6-11,18-23"
+                };
+                let dir = d.path().join(format!("cpu{cpu}/cache/index3"));
+                std::fs::create_dir_all(&dir).unwrap();
+                eitri::replace_file(
+                    b,
+                    std::path::Path::new(&dir.join("shared_cpu_list")),
+                    format!("{l3}\n").as_bytes(),
+                )
+                .unwrap();
+            }
+            island_whole_l3(b, d.path(), "0-5,12-17").unwrap();
+            island_whole_l3(b, d.path(), "6-11,18-23").unwrap();
+            let e = island_whole_l3(b, d.path(), "0-5").unwrap_err();
+            assert!(e.message().contains("0-5,12-17"), "{e}");
+            assert!(island_whole_l3(b, d.path(), "0-6,12-17").is_err());
+            assert!(island_whole_l3(b, d.path(), "0-5,12-x").is_err());
+            assert!(
+                island_whole_l3(b, d.path(), "30").is_err(),
+                "a CPU the machine hasn't"
+            );
+            assert_eq!(
+                timing_slice("drgnx-runner", "0-5,12-17").unwrap(),
+                "drgnx-runner-timing.slice"
+            );
+            assert!(timing_slice("drgnx-runner", "0-5;rm").is_err());
+            assert_eq!(
+                timing_job_slice("drgnx-runner", "a3f").unwrap(),
+                "drgnx-runner-timing-a3f.slice"
+            );
+            assert_eq!(
+                cpu_list(&[6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23]),
                 "6-11,18-23"
-            };
-            let dir = d.path().join(format!("cpu{cpu}/cache/index3"));
-            std::fs::create_dir_all(&dir).unwrap();
-            eitri::replace_file(
-                std::path::Path::new(&dir.join("shared_cpu_list")),
-                format!("{l3}\n").as_bytes(),
-            )
-            .unwrap();
-        }
-        island_whole_l3(d.path(), "0-5,12-17").unwrap();
-        island_whole_l3(d.path(), "6-11,18-23").unwrap();
-        let e = island_whole_l3(d.path(), "0-5").unwrap_err();
-        assert!(e.message().contains("0-5,12-17"), "{e}");
-        assert!(island_whole_l3(d.path(), "0-6,12-17").is_err());
-        assert!(island_whole_l3(d.path(), "0-5,12-x").is_err());
-        assert!(
-            island_whole_l3(d.path(), "30").is_err(),
-            "a CPU the machine hasn't"
-        );
-        assert_eq!(
-            timing_slice("drgnx-runner", "0-5,12-17").unwrap(),
-            "drgnx-runner-timing.slice"
-        );
-        assert!(timing_slice("drgnx-runner", "0-5;rm").is_err());
-        assert_eq!(
-            timing_job_slice("drgnx-runner", "a3f").unwrap(),
-            "drgnx-runner-timing-a3f.slice"
-        );
-        assert_eq!(
-            cpu_list(&[6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23]),
-            "6-11,18-23"
-        );
-        assert_eq!(cpu_list(&[0, 2, 3]), "0,2-3");
+            );
+            assert_eq!(cpu_list(&[0, 2, 3]), "0,2-3");
+        })
+        .unwrap();
     }
 
     /// [D] pure (design §0.3 R4, a fixture cgroup tree): the timing slice becomes an isolated partition where the
@@ -344,94 +364,107 @@ mod tests {
     /// with `AllowedCPUs` only, and the runner says so once
     #[test]
     fn partition_falls_back_and_says_once() {
-        let d = tempfile::tempdir().unwrap();
-        let said = AtomicBool::new(false);
-        let at = |s: &str| d.path().join(super::super::probe::slice_path(s));
-        std::fs::create_dir_all(at("t-timing.slice")).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&at("t-timing.slice").join("cpuset.cpus.partition")),
-            "member\n".as_bytes(),
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let said = AtomicBool::new(false);
+            let at = |s: &str| d.path().join(super::super::probe::slice_path(s));
+            std::fs::create_dir_all(at("t-timing.slice")).unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&at("t-timing.slice").join("cpuset.cpus.partition")),
+                "member\n".as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(
+                set_partition(b, d.path(), "t-timing.slice", &said),
+                Partition::Isolated
+            );
+            assert!(!said.load(Ordering::Relaxed));
+            // a directory where the file is: no write takes
+            std::fs::create_dir_all(at("u-timing.slice").join("cpuset.cpus.partition")).unwrap();
+            assert_eq!(
+                set_partition(b, d.path(), "u-timing.slice", &said),
+                Partition::Member
+            );
+            assert!(said.load(Ordering::Relaxed), "said");
+            assert_eq!(
+                set_partition(b, d.path(), "u-timing.slice", &said),
+                Partition::Member
+            );
+        })
         .unwrap();
-        assert_eq!(
-            set_partition(d.path(), "t-timing.slice", &said),
-            Partition::Isolated
-        );
-        assert!(!said.load(Ordering::Relaxed));
-        // a directory where the file is: no write takes
-        std::fs::create_dir_all(at("u-timing.slice").join("cpuset.cpus.partition")).unwrap();
-        assert_eq!(
-            set_partition(d.path(), "u-timing.slice", &said),
-            Partition::Member
-        );
-        assert!(said.load(Ordering::Relaxed), "said");
-        assert_eq!(
-            set_partition(d.path(), "u-timing.slice", &said),
-            Partition::Member
-        );
     }
 
     /// [D] The direct write enables cpuset down to the slice's parent and writes its cpus, on a fixture tree.
     #[test]
     fn the_direct_cpuset_write_enables_the_path() {
-        let d = tempfile::tempdir().unwrap();
-        let m = d.path();
-        let work = m.join("t.slice/t-work.slice");
-        std::fs::create_dir_all(&work).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&m.join("cgroup.subtree_control")),
-            "cpuset cpu io memory pids\n".as_bytes(),
-        )
-        .unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&m.join("t.slice/cgroup.subtree_control")),
-            "cpu memory pids\n".as_bytes(),
-        )
-        .unwrap();
-        // a cgroup's control files are there from the start: the write only changes one in place
-        eitri::replace_file(
-            std::path::Path::new(&work.join("cpuset.cpus")),
-            "".as_bytes(),
-        )
-        .unwrap();
-        direct_cpus(m, "t-work.slice", "2-3").unwrap();
-        // a real cgroup file takes "+cpuset" as an edit; the fixture file just holds what was written
-        assert_eq!(
-            eitri::read_string(
-                std::path::Path::new(&m.join("t.slice/cgroup.subtree_control")),
-                eitri::SMALL_FILE
-            )
-            .unwrap(),
-            "+cpuset"
-        );
-        assert_eq!(
-            eitri::read_string(
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let m = d.path();
+            let work = m.join("t.slice/t-work.slice");
+            std::fs::create_dir_all(&work).unwrap();
+            eitri::replace_file(
+                b,
                 std::path::Path::new(&m.join("cgroup.subtree_control")),
-                eitri::SMALL_FILE
+                "cpuset cpu io memory pids\n".as_bytes(),
             )
-            .unwrap(),
-            "cpuset cpu io memory pids\n"
-        );
-        assert_eq!(
-            eitri::read_string(
+            .unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&m.join("t.slice/cgroup.subtree_control")),
+                "cpu memory pids\n".as_bytes(),
+            )
+            .unwrap();
+            // a cgroup's control files are there from the start: the write only changes one in place
+            eitri::replace_file(
+                b,
                 std::path::Path::new(&work.join("cpuset.cpus")),
-                eitri::SMALL_FILE
+                "".as_bytes(),
             )
-            .unwrap(),
-            "2-3\n"
-        );
-        assert_eq!(
-            job_slice("drgnx-runner", "a3f").unwrap(),
-            "drgnx-runner-work-a3f.slice"
-        );
-        for (r, i) in [
-            ("", "a"),
-            ("x", "a-b"),
-            ("-x", "a"),
-            ("x y", "a"),
-            ("x", ""),
-        ] {
-            assert!(job_slice(r, i).is_err(), "{r:?} {i:?}");
-        }
+            .unwrap();
+            direct_cpus(b, m, "t-work.slice", "2-3").unwrap();
+            // a real cgroup file takes "+cpuset" as an edit; the fixture file just holds what was written
+            assert_eq!(
+                eitri::read_string(
+                    b,
+                    std::path::Path::new(&m.join("t.slice/cgroup.subtree_control")),
+                    eitri::SMALL_FILE
+                )
+                .unwrap(),
+                "+cpuset"
+            );
+            assert_eq!(
+                eitri::read_string(
+                    b,
+                    std::path::Path::new(&m.join("cgroup.subtree_control")),
+                    eitri::SMALL_FILE
+                )
+                .unwrap(),
+                "cpuset cpu io memory pids\n"
+            );
+            assert_eq!(
+                eitri::read_string(
+                    b,
+                    std::path::Path::new(&work.join("cpuset.cpus")),
+                    eitri::SMALL_FILE
+                )
+                .unwrap(),
+                "2-3\n"
+            );
+            assert_eq!(
+                job_slice("drgnx-runner", "a3f").unwrap(),
+                "drgnx-runner-work-a3f.slice"
+            );
+            for (r, i) in [
+                ("", "a"),
+                ("x", "a-b"),
+                ("-x", "a"),
+                ("x y", "a"),
+                ("x", ""),
+            ] {
+                assert!(job_slice(r, i).is_err(), "{r:?} {i:?}");
+            }
+        })
+        .unwrap();
     }
 }

@@ -95,8 +95,8 @@ impl RealHost<'_> {
         }
     }
 
-    fn status(&self) -> Option<HubStatus> {
-        let mut c = Client::user(self.env, Duration::from_secs(2)).ok()?;
+    fn status(&self, b: &saman::Blocking) -> Option<HubStatus> {
+        let mut c = Client::user(b, self.env, Duration::from_secs(2)).ok()?;
         let v = c.call("status", json!({}), CALL).ok()?;
         serde_json::from_value(v).ok()
     }
@@ -155,7 +155,7 @@ impl Host for RealHost<'_> {
             .map_err(|e| villa::Error::invalid(format!("store plan: {e}")))?;
         // the new version takes room too
         let data = paths::data_dir(self.env);
-        if super::plan::free_bytes(&data) < plan.backup_bytes.saturating_add(extra_bytes) {
+        if super::plan::free_bytes(b, &data) < plan.backup_bytes.saturating_add(extra_bytes) {
             plan.enough_space = false;
         }
         Ok(plan)
@@ -202,28 +202,28 @@ impl Host for RealHost<'_> {
         serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("store apply: {e}")))
     }
 
-    fn hold_lock(&self) -> villa::Result<()> {
+    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()> {
         let path = paths::lock_path(&paths::socket_path(self.env));
-        let lock = crate::lock::acquire(&path, &crate::lock::System)
+        let lock = crate::lock::acquire(b, &path, &crate::lock::System)
             .map_err(|e| villa::Error::invalid(format!("the hub's lock cannot be taken: {e:?}")))?;
         *saman::lock(&self.held) = Some(lock);
         Ok(())
     }
 
-    fn hub(&self, _b: &saman::Blocking) -> Option<HubNow> {
-        hub_from(self.status(), self.lock_free())
+    fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
+        hub_from(self.status(b), self.lock_free(b))
     }
 
-    fn lock_free(&self) -> bool {
+    fn lock_free(&self, b: &saman::Blocking) -> bool {
         let lock = paths::lock_path(&paths::socket_path(self.env));
         matches!(
-            crate::lock::holder(&lock, &crate::lock::System),
+            crate::lock::holder(b, &lock, &crate::lock::System),
             Ok(crate::lock::Holder::Nobody)
         )
     }
 
-    fn stop(&self) -> villa::Result<()> {
-        match crate::supervise::stop(self.env, crate::supervise::STOP_TIMEOUT) {
+    fn stop(&self, b: &saman::Blocking) -> villa::Result<()> {
+        match crate::supervise::stop(b, self.env, crate::supervise::STOP_TIMEOUT) {
             0 => Ok(()),
             n => Err(villa::Error::invalid(format!("stop exited {n}"))),
         }
@@ -250,12 +250,12 @@ impl Host for RealHost<'_> {
 
     fn check(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         _layout: &Layout,
         plan: &StorePlan,
     ) -> villa::Result<Checked> {
         let st = self
-            .status()
+            .status(b)
             .ok_or_else(|| villa::Error::not_found("the hub does not answer"))?;
         let commit = st.runtime.map(|r| r.commit).unwrap_or_default();
         let mut surprises = Vec::new();

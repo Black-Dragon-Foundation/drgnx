@@ -238,7 +238,7 @@ mod tests {
                     "{table} insert into event(at, kind) values (1, 'a'), (2, 'b');"
                 ))
                 .unwrap();
-            eitri::rename_file(&next, &path).unwrap();
+            eitri::rename_file_async(&next, &path).await.unwrap();
             assert_eq!(w.last_event_id().await.unwrap(), 2);
         })
     }

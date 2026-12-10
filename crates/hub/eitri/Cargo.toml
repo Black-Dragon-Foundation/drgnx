@@ -23,6 +23,8 @@ libc.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 stund.workspace = true
+# the token's call rule: a crate-root call without the token does not compile (tests/ui.rs)
+trybuild.workspace = true
 
 [lints]
 workspace = true

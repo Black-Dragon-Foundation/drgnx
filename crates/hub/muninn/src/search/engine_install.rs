@@ -64,7 +64,7 @@ pub async fn import(
     let (asset, from, dir) = (*asset, from.to_path_buf(), dir.to_path_buf());
     crate::clock::blocking(move |b| {
         for f in &files {
-            super::install::place(&from, &dir, f)?;
+            super::install::place(b, &from, &dir, f)?;
         }
         unpack(b, &asset, &dir).map_err(|e| super::install::ImportError::Io(format!("{e:?}")))
     })
@@ -147,9 +147,9 @@ fn unpack(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Result<PathBu
     let unpack_one = |file: &str| {
         let path = dir.join(file);
         if file.ends_with(".zip") {
-            stofn::unpack::unpack(&path, &staging, limits)
+            stofn::unpack::unpack(b, &path, &staging, limits)
         } else {
-            stofn::unpack::unpack_tgz(&path, &staging, limits, None)
+            stofn::unpack::unpack_tgz(b, &path, &staging, limits, None)
         }
         .map_err(|e| format!("{file}: {e}"))
     };

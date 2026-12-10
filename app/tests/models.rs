@@ -326,52 +326,59 @@ fn a_notice_posted_from_a_pool_task_shows_at_the_next_frame() {
 /// The index's read model is a cell of the UI thread: the pool's tasks post their reads, and no lock guards the value.
 #[test]
 fn an_older_index_read_is_dropped_on_the_ui_thread() {
-    let src = eitri::read_string(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/index.rs"),
-        4 << 20,
-    )
-    .expect("the index's source");
-    for banned in ["Mutex", "RwLock", "saman::lock"] {
-        assert!(!src.contains(banned), "app::index holds a lock: {banned}");
-    }
-    let (_sb, mut e) = engine();
-    let held = drgnx::index::Held::new(&mut e);
-    let at = |v: u64| straumr::Cursor {
-        store: straumr::StoreId::from("hrafn-state/abc"),
-        instance_id: "i1".into(),
-        version: v,
-    };
-    let read = |files: u64, v: u64| drgnx::index::View {
-        root: "/r".into(),
-        state: runstav::methods::search::IndexState::Idle,
-        files,
-        chunks: 0,
-        version: Some(at(v)),
-    };
-    // two reads posted out of order: the newer one stays
-    assert!(held.accept(&mut e, read(7, 7)));
-    assert!(!held.accept(&mut e, read(3, 3)));
-    assert_eq!(held.get(&e).expect("a read").files, 7);
+    saman::entry(|b| {
+        let src = eitri::read_string(
+            b,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/index.rs"),
+            4 << 20,
+        )
+        .expect("the index's source");
+        for banned in ["Mutex", "RwLock", "saman::lock"] {
+            assert!(!src.contains(banned), "app::index holds a lock: {banned}");
+        }
+        let (_sb, mut e) = engine();
+        let held = drgnx::index::Held::new(&mut e);
+        let at = |v: u64| straumr::Cursor {
+            store: straumr::StoreId::from("hrafn-state/abc"),
+            instance_id: "i1".into(),
+            version: v,
+        };
+        let read = |files: u64, v: u64| drgnx::index::View {
+            root: "/r".into(),
+            state: runstav::methods::search::IndexState::Idle,
+            files,
+            chunks: 0,
+            version: Some(at(v)),
+        };
+        // two reads posted out of order: the newer one stays
+        assert!(held.accept(&mut e, read(7, 7)));
+        assert!(!held.accept(&mut e, read(3, 3)));
+        assert_eq!(held.get(&e).expect("a read").files, 7);
+    })
+    .unwrap();
 }
 
 /// The notices have one store (`tidindi::Notices`): no model of a notice itself exists in the app, only the window's row.
 #[test]
 fn notices_have_one_store() {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src];
-    let mut found = Vec::new();
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).expect("a folder") {
-            let path = entry.expect("an entry").path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                let text = eitri::read_string(&path, 4 << 20).expect("a source");
-                if text.contains("pub struct Notice {") || text.contains("pub struct Notice{") {
-                    found.push(path.display().to_string());
+    saman::entry(|b| {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src];
+        let mut found = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("a folder") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = eitri::read_string(b, &path, 4 << 20).expect("a source");
+                    if text.contains("pub struct Notice {") || text.contains("pub struct Notice{") {
+                        found.push(path.display().to_string());
+                    }
                 }
             }
         }
-    }
-    assert!(found.is_empty(), "a second store of the notices: {found:?}");
+        assert!(found.is_empty(), "a second store of the notices: {found:?}");
+    })
+    .unwrap();
 }

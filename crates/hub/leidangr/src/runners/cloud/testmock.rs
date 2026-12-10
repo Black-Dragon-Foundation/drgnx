@@ -23,7 +23,7 @@ impl Drop for Mock {
 }
 
 impl Mock {
-    pub fn start() -> Mock {
+    pub fn start(b: &saman::Blocking) -> Mock {
         use std::io::BufRead;
         let mut child =
             crate::proc::Command::new(skuld::workspace_bin_built("domr", "ratatoskr-mock", None))
@@ -38,6 +38,7 @@ impl Mock {
                 .arg("--parent")
                 .arg(std::process::id().to_string())
                 .spawn(
+                    b,
                     crate::proc::Io::Null,
                     crate::proc::Io::Pipe,
                     crate::proc::Io::Inherit,

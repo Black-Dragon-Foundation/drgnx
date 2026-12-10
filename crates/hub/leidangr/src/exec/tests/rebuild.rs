@@ -77,7 +77,7 @@ fn a_submit_cut_short_by_a_panic_is_not_entered_and_runs_once_when_asked_again()
         assert!(kept.is_some(), "the job is in the store");
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Done, "{row:?}");
-        let lines = eitri::read_string(&ran, 4096).unwrap();
+        let lines = eitri::read_string_async(&ran, 4096).await.unwrap();
         assert_eq!(lines.lines().count(), 1, "it ran once: {lines:?}");
     })
 }

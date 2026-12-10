@@ -146,7 +146,7 @@ fn plugin_in(
     dir: &std::path::Path,
     extra: Option<&str>,
 ) -> Plugin {
-    let from = fixture("http-ability");
+    let from = fixture(b, "http-ability");
     let root = match extra {
         None => from.parent().unwrap().to_path_buf(),
         Some(extra) => {

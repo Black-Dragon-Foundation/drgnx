@@ -729,7 +729,7 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
             );
             assert!(r.is_ok(), "{level}: {r:?}");
             assert_eq!(r.unwrap(), config.join(file));
-            let text = eitri::read_string(&config.join(file), 1 << 20).unwrap_or_default();
+            let text = eitri::read_string(b, &config.join(file), 1 << 20).unwrap_or_default();
             assert!(text.contains("only-user-closes = true"), "{level}: {text}");
         }
         // `graph settings only-user-closes on` writes the user's file the same way
@@ -740,7 +740,7 @@ fn a_set_on_a_fresh_install_makes_the_config_folder() {
         s.open(fresh.clone(), db2);
         let r = s.set_only_user_closes(b, true, None);
         assert!(r.is_ok(), "{r:?}");
-        let text = eitri::read_string(&fresh.join(load::FILE), 1 << 20).unwrap_or_default();
+        let text = eitri::read_string(b, &fresh.join(load::FILE), 1 << 20).unwrap_or_default();
         assert!(text.contains("only-user-closes = true"), "{text}");
     })
     .unwrap();
@@ -769,7 +769,7 @@ fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
             .unwrap();
         assert_eq!(file, config.join(load::FILE));
         saman::block_on_current(s.refresh());
-        let text = eitri::read_string(&file, 1 << 20).unwrap_or_default();
+        let text = eitri::read_string(b, &file, 1 << 20).unwrap_or_default();
         // the file keeps the key as a table (`[ui]`, `zoom = 1.5`)
         assert!(text.contains("zoom = 1.5"), "{text}");
         assert_eq!(version(), before + 1, "one change of `settings`");

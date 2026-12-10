@@ -149,7 +149,7 @@ impl Queue {
 
     /// `jobs/status`'s machine block at NOW.
     pub async fn machine_block(&self, now: u64) -> villa::Result<Vec<wire::MachineLine>> {
-        self.ask_owner(move |_, q, st| q.machine_block_in(st, now))
+        self.ask_owner(move |b, q, st| q.machine_block_in(b, st, now))
             .await
     }
 
@@ -431,7 +431,7 @@ impl Queue {
 
     /// This machine's job slots, `(all, free)`.
     pub async fn local_slots(&self) -> villa::Result<(usize, usize)> {
-        self.ask_owner(|_, q, st| q.local_slots_in(st)).await
+        self.ask_owner(|b, q, st| q.local_slots_in(b, st)).await
     }
 
     /// Whether a tick has work.

@@ -41,7 +41,7 @@ pub fn alive(b: &saman::Blocking, rec: &Record) -> bool {
     {
         return false;
     }
-    crate::exec::unit::same_process(rec.pid, rec.start_time)
+    crate::exec::unit::same_process(b, rec.pid, rec.start_time)
 }
 
 /// The scope's full unit name (`systemctl` reads a bare name as a `.service`).

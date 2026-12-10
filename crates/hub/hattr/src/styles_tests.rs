@@ -23,7 +23,7 @@ fn file(name: &str, text: &str) -> String {
 fn the_shipped_ste100_style_is_prose_only_and_small() {
     saman::entry(|b| {
         let empty = folder(b, &[]);
-        let s = styles::resolve_in(empty.path(), "ste100").unwrap();
+        let s = styles::resolve_in(b, empty.path(), "ste100").unwrap();
         assert_eq!(s.name, "ste100");
         assert!(s.description.contains("ASD-STE100"), "{}", s.description);
         let head: String = s.text.lines().take(6).collect::<Vec<_>>().join("\n");
@@ -40,7 +40,7 @@ fn the_shipped_ste100_style_is_prose_only_and_small() {
 fn an_unknown_style_is_refused_with_the_names_that_exist() {
     saman::entry(|b| {
         let dir = folder(b, &[("mine.md", &file("mine", "Write short."))]);
-        let why = styles::resolve_in(dir.path(), "nope").unwrap_err();
+        let why = styles::resolve_in(b, dir.path(), "nope").unwrap_err();
         let why = why.message();
         assert!(why.contains("\"nope\""), "{why}");
         assert!(why.contains("mine, ste100"), "{why}");
@@ -73,7 +73,7 @@ fn the_names_are_the_shipped_and_the_users_each_once() {
 fn a_users_file_replaces_the_shipped_style_of_its_name() {
     saman::entry(|b| {
         let dir = folder(b, &[("ste100.md", &file("ste100", "My own words."))]);
-        let s = styles::resolve_in(dir.path(), "ste100").unwrap();
+        let s = styles::resolve_in(b, dir.path(), "ste100").unwrap();
         assert_eq!(s.text, "My own words.");
     })
     .unwrap();
@@ -124,29 +124,34 @@ fn a_style_name_is_a_plain_word() {
     }
 }
 
-// [D] pure: `ai.writing-style` is none by default, takes the name of a style that exists, and refuses another name with
-// the names that exist; the value reads back as it was set
+// [D] pure: `ai.writing-style` is none by default and decodes any name (decoding reads no folder); the check of the
+// name refuses one that no style has, with the names that exist; the value reads back as it was set
 #[test]
-fn the_setting_takes_a_name_that_exists() {
-    let root = tempfile::tempdir().unwrap();
-    stig::init_for_test(root.path());
-    let mut v = defaults().values.clone();
-    assert_eq!(v.ai_writing_style, "");
-    assert_eq!(overrides::to_json("ai.writing-style", &v), Some(json!("")));
-    overrides::from_json("ai.writing-style", &json!("ste100"), &mut v).unwrap();
-    assert_eq!(v.ai_writing_style, "ste100");
-    assert_eq!(
-        overrides::to_json("ai.writing-style", &v),
-        Some(json!("ste100"))
-    );
-    let before = v.clone();
-    let why = overrides::from_json("ai.writing-style", &json!("nope"), &mut v).unwrap_err();
-    assert!(why.message.contains("ste100"), "{why:?}");
-    assert_eq!(v, before, "a refused value changes nothing");
-    overrides::from_json("ai.writing-style", &json!(""), &mut v).unwrap();
-    assert_eq!(v.ai_writing_style, "");
-    assert!(overrides::from_json("ai.writing-style", &json!(3), &mut v).is_err());
-    stig::reset_for_test();
+fn the_setting_decodes_any_name_and_the_check_refuses_an_unknown_one() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        stig::init_for_test(root.path());
+        let mut v = defaults().values.clone();
+        assert_eq!(v.ai_writing_style, "");
+        assert_eq!(overrides::to_json("ai.writing-style", &v), Some(json!("")));
+        overrides::from_json("ai.writing-style", &json!("ste100"), &mut v).unwrap();
+        assert_eq!(v.ai_writing_style, "ste100");
+        assert_eq!(
+            overrides::to_json("ai.writing-style", &v),
+            Some(json!("ste100"))
+        );
+        overrides::from_json("ai.writing-style", &json!("nope"), &mut v).unwrap();
+        assert_eq!(v.ai_writing_style, "nope");
+        let why = check_style(b, "nope").unwrap_err();
+        assert!(why.message().contains("ste100"), "{why:?}");
+        assert!(check_style(b, "ste100").is_ok());
+        assert!(check_style(b, "").is_ok());
+        overrides::from_json("ai.writing-style", &json!(""), &mut v).unwrap();
+        assert_eq!(v.ai_writing_style, "");
+        assert!(overrides::from_json("ai.writing-style", &json!(3), &mut v).is_err());
+        stig::reset_for_test();
+    })
+    .unwrap();
 }
 
 // [D] pure: the setting accepts a style the user added as a file in the config folder's `styles` folder
@@ -161,13 +166,97 @@ fn the_setting_takes_a_style_the_user_added() {
         let mut v = defaults().values.clone();
         overrides::from_json("ai.writing-style", &json!("mine"), &mut v).unwrap();
         assert_eq!(
-            styles::of_setting("mine").unwrap().map(|s| s.text),
+            styles::of_setting(b, "mine").unwrap().map(|s| s.text),
             Some("Be brief.".to_string())
         );
-        assert_eq!(styles::of_setting("").unwrap(), None);
+        assert_eq!(styles::of_setting(b, "").unwrap(), None);
         stig::reset_for_test();
     })
     .unwrap();
+}
+
+// [D] pure: a settings file that names no style has a problem of that file at the line of the setting, with the names
+// that exist; a file that names a style has none
+#[test]
+fn a_file_that_names_no_style_has_a_problem_at_its_line() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        stig::init_for_test(root.path());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(load::FILE);
+        let put = |text: &str| {
+            eitri::fs::write(b, &file, text).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        put("# mine\nai.writing-style = \"nope\"\n");
+        let l = Settings::load(b, dir.path(), &Kv::default());
+        let style: Vec<_> = l
+            .problems
+            .iter()
+            .filter(|p| p.setting == Some(STYLE_KEY))
+            .collect();
+        assert_eq!(style.len(), 1, "{:?}", l.problems);
+        assert_eq!(style[0].line, Some(2), "{:?}", style[0]);
+        assert!(style[0].text.contains(load::FILE), "{}", style[0].text);
+        assert!(style[0].text.contains("ste100"), "{}", style[0].text);
+        put("ai.writing-style = \"ste100\"\n");
+        let l = Settings::load(b, dir.path(), &Kv::default());
+        assert_eq!(l.problems, [], "a style that exists is no problem");
+        assert_eq!(l.values.ai_writing_style, "ste100");
+        stig::reset_for_test();
+    })
+    .unwrap();
+}
+
+// [D] pure: `settings/set` refuses a style name that names no style, and takes one that exists
+#[test]
+fn a_set_refuses_a_name_that_no_style_has() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        stig::init_for_test(root.path());
+        let dir = tempfile::tempdir().unwrap();
+        let db_dir = tempfile::tempdir().unwrap();
+        let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
+        let s = Settings::new();
+        s.open(dir.path().to_path_buf(), db);
+        let e = s
+            .set_level(b, STYLE_KEY, json!("nope"), "user", None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("ste100"), "{e}");
+        s.set_level(b, STYLE_KEY, json!("ste100"), "user", None)
+            .unwrap();
+        stig::reset_for_test();
+    })
+    .unwrap();
+}
+
+// [D] pure: `config/settings` refuses a style name that names no style, with its path, and keeps nothing
+#[test]
+fn an_override_refuses_a_name_that_no_style_has() {
+    let root = tempfile::tempdir().unwrap();
+    stig::init_for_test(root.path());
+    saman::block_on_current(async move {
+        let s = Settings::new();
+        let set = |v: serde_json::Value| overrides::Override {
+            name: STYLE_KEY.into(),
+            value: v,
+            source: "user".into(),
+        };
+        let e = s
+            .set_overrides(None, vec![set(json!("nope"))])
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(e.path.as_deref(), Some("overrides[0].value"));
+        assert!(e.message.contains("ste100"), "{e:?}");
+        assert!(s.global_overrides().is_empty(), "nothing was kept");
+        s.set_overrides(None, vec![set(json!("ste100"))])
+            .await
+            .unwrap();
+    });
+    stig::reset_for_test();
 }
 
 // [D] pure: a project may set the style (its own file and an override), and a repository may too: it chooses among

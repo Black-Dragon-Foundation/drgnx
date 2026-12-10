@@ -43,7 +43,7 @@ pub fn spec<S: AsRef<OsStr>>(
 }
 
 /// SPEC started as a std child: stdin a pipe when STDIN, stdout and stderr as OUT and ERR say.
-pub fn start(spec: &Spec, stdin: bool, out: Redirect, err: Redirect) -> Child {
+pub fn start(b: &saman::Blocking, spec: &Spec, stdin: bool, out: Redirect, err: Redirect) -> Child {
     let mut spec = spec.clone();
     spec.stdin_null = !stdin;
     let opts = Opts {
@@ -51,7 +51,7 @@ pub fn start(spec: &Spec, stdin: bool, out: Redirect, err: Redirect) -> Child {
         stderr: err,
         ..Opts::default()
     };
-    draugr::spawn_std(&spec, &opts).unwrap_or_else(|e| panic!("{}: {e}", spec.program.display()))
+    draugr::spawn_std(b, &spec, &opts).unwrap_or_else(|e| panic!("{}: {e}", spec.program.display()))
 }
 
 /// SPEC run to its end: its status, its stdout and the tail of its stderr.

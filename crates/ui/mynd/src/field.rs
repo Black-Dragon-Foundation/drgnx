@@ -25,12 +25,18 @@ impl Documents {
 
     /// Text input for window WINDOW's focused field: a preedit is kept aside, a commit is written to the field's
     /// state, a surrounding delete removes chars around the cursor.
-    pub fn text_input(&mut self, e: &mut Engine, window: u64, ev: TextEv) -> Handled {
+    pub fn text_input(
+        &mut self,
+        b2: &saman::Blocking,
+        e: &mut Engine,
+        window: u64,
+        ev: TextEv,
+    ) -> Handled {
         let Some(b) = self.focused(window) else {
             return Handled::No;
         };
         let Some(state) = self.field_state(b) else {
-            return self.view_text_input(e, b, ev);
+            return self.view_text_input(b2, e, b, ev);
         };
         match ev {
             TextEv::Preedit(p) if p.is_empty() => {
@@ -57,12 +63,18 @@ impl Documents {
     }
 
     /// A field key on field B: Backspace deletes the char before the cursor.
-    pub(crate) fn field_key(&mut self, e: &mut Engine, b: BlockId, k: Named) -> bool {
+    pub(crate) fn field_key(
+        &mut self,
+        b2: &saman::Blocking,
+        e: &mut Engine,
+        b: BlockId,
+        k: Named,
+    ) -> bool {
         if k != Named::Backspace {
             return false;
         }
         let Some(state) = self.field_state(b) else {
-            return self.view_backspace(e, b);
+            return self.view_backspace(b2, e, b);
         };
         let mut s = e.peek(state);
         s.pop();

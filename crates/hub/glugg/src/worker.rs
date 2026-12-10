@@ -105,7 +105,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn new(opts: &Opts) -> villa::Result<Worker> {
+    pub fn new(b: &saman::Blocking, opts: &Opts) -> villa::Result<Worker> {
         let mut engine = Engine::new(
             opts.cols,
             opts.rows,
@@ -114,7 +114,7 @@ impl Worker {
             opts.scrollback_bytes,
         )?;
         engine.sink().clipboard_write = opts.clipboard_write;
-        let mut gallery = Gallery::new(opts.img_dir.clone());
+        let mut gallery = Gallery::new(b, opts.img_dir.clone());
         gallery.apply(&mut engine);
         Ok(Worker {
             engine,
@@ -187,8 +187,8 @@ impl Worker {
     }
 
     /// The program's output arrived at NOW.
-    pub fn output(&mut self, bytes: &[u8], now: Ms) {
-        self.gallery.output(bytes, &mut self.engine);
+    pub fn output(&mut self, b: &saman::Blocking, bytes: &[u8], now: Ms) {
+        self.gallery.output(b, bytes, &mut self.engine);
         self.clock.output(now);
         self.effects(now);
     }
@@ -204,8 +204,8 @@ impl Worker {
     }
 
     /// Take the image helper's finished work at NOW (BLOCK: wait for the next result, for tests).
-    pub fn images(&mut self, now: Ms, block: bool) {
-        if self.gallery.collect(&mut self.engine, block) {
+    pub fn images(&mut self, b: &saman::Blocking, now: Ms, block: bool) {
+        if self.gallery.collect(b, &mut self.engine, block) {
             self.clock.output(now);
             self.effects(now);
         }
@@ -257,7 +257,7 @@ impl Worker {
     }
 
     /// A message from the hub at NOW.
-    pub fn handle(&mut self, msg: In, now: Ms) {
+    pub fn handle(&mut self, b2: &saman::Blocking, msg: In, now: Ms) {
         match msg {
             In::Attach {
                 view,
@@ -346,7 +346,7 @@ impl Worker {
             }
             In::Status { req } => self.out.push(Out::Status {
                 req,
-                running: self.marks.running(self.shell_pid),
+                running: self.marks.running(b2, self.shell_pid),
                 cwd: self.engine.pwd(),
                 title: self.engine.title(),
                 shell_pid: self.shell_pid,

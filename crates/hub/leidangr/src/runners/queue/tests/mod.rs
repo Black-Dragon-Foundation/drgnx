@@ -66,13 +66,27 @@ fn test_queue_unrestored(
     let (q, rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
-        local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
+        local: one_slot_runner(dir),
         store: dir.join("jobs.db"),
     });
     if busy {
         q.adopt_on_owner("xbusy", Priority::P1, 100);
     }
     (q, rx)
+}
+
+/// This machine's runner with one slot over DIR. The helpers here are called from sync tests and from inside a test's
+/// runtime alike: its open is a step on a thread of its own ([`crate::blocking`]).
+fn one_slot_runner(dir: &std::path::Path) -> LocalRunner {
+    let at = dir.to_path_buf();
+    crate::blocking(move |b| LocalRunner::new(b, super::super::local::Admission::Fixed(1), &at))
+}
+
+/// [`crate::runners::here::start`] as a step on a thread of its own (the test's runtime is the step's, so the
+/// supervisor starts there).
+fn start_here(q: &Arc<Queue>, spec: crate::runners::here::Spec) -> villa::Result<()> {
+    let q = Arc::clone(q);
+    crate::blocking(move |b| crate::runners::here::start(b, &q, spec))
 }
 
 fn remote(name: &str, grace_s: u64) -> RemoteRunner {

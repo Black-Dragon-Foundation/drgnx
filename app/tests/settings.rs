@@ -63,11 +63,12 @@ async fn woken(app: &App) {
 /// Waits for the hub link to tell the UI thread that the settings changed (the hub's state may come first). Every message
 /// on the way is handled as the run loop handles it. One bound for the whole wait: a link that never says it fails the
 /// test in seconds.
-async fn settings_told(app: &mut App) {
+/// B is the test thread's token: the wait runs under `block_on` on that thread, as the UI thread's loop would.
+async fn settings_told(b: &saman::Blocking, app: &mut App) {
     stund::timeout(std::time::Duration::from_secs(10), async {
         loop {
             woken(app).await;
-            let (_, msgs) = app.poll_hub_told().unwrap();
+            let (_, msgs) = app.poll_hub_told(b).unwrap();
             if msgs.contains(&Msg::Settings) {
                 return;
             }
@@ -136,11 +137,11 @@ fn a_settings_bus_change_reloads_at_once(b) {
     // the hub wrote the user's file, and says so on the bus: one change, one layout
     eitri::fs::write(b, dir.path().join("settings.toml"), "font.code.size = 15.0\n").unwrap();
     stub.push(&change(1));
-    rt.block_on(settings_told(&mut app));
+    rt.block_on(settings_told(b, &mut app));
     assert_eq!(app.fonts().generation(), 1, "one announcement, one new generation");
     assert_eq!(app.fonts().settings().get(Role::Code).size.0, 15.0);
     // nothing more is waiting
-    assert_eq!(app.poll_hub().unwrap(), Changed::Nothing);
+    assert_eq!(app.poll_hub(b).unwrap(), Changed::Nothing);
     (stub, app, rt)
 }
 
@@ -164,13 +165,13 @@ fn a_zoom_change_goes_through_settings_set(b) {
     // the hub wrote it and announced it: the zoom shows
     eitri::fs::write(b, dir.path().join("settings.toml"), format!("ui.zoom = {asked}\n")).unwrap();
     stub.push(&change(1));
-    rt.block_on(settings_told(&mut app));
+    rt.block_on(settings_told(b, &mut app));
     assert_eq!(f64::from(app.displays().scale(W).unwrap().app), asked);
     (stub, app, rt)
 }
 
 fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved(b) {
-    let mut app = App::new().unwrap();
+    let mut app = App::new(b).unwrap();
     app.add_window(W, (1024, 768), 120);
     assert_eq!(app.notices().len(), 0);
     assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
@@ -186,7 +187,7 @@ fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved(b) {
 }
 
 fn the_shipped_keys_hold_the_zoom_range_of_the_look(b) {
-    let app = App::new().unwrap();
+    let app = App::new(b).unwrap();
     let s = app.settings();
     let (lo, hi) = kvardi::Level::App.range();
     assert_eq!(s.get::<f64>("ui.zoom").unwrap(), 1.0);

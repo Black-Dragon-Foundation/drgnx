@@ -174,7 +174,7 @@ pub async fn start(
     let (tx, rx) = mpsc::channel(64);
     let handle = Arc::new(spawn_proxy(cfg, tx, redirect));
     let socket = dir.join(runstav::paths::SESSION_WEB_SOCKET);
-    let listener = stofn::socket::bind_socket(&socket)?;
+    let listener = stofn::socket::bind_socket_async(&socket).await?;
     let at = socket.clone();
     let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&at))
         .await

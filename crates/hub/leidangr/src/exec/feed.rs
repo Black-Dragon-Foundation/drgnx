@@ -526,7 +526,7 @@ mod tests {
             let feed = LogFeed::default();
             let log = dir.path().join("log");
             append(b, &log, &lines(82));
-            hlaup::write(&dir.path().join("log.first"), "4096").unwrap();
+            hlaup::write(b, &dir.path().join("log.first"), "4096").unwrap();
             let p = Probe::new(false);
             let s = feed
                 .subscribe(Follow::new(b, 1, "j1", &log, 0), None, p.sink())

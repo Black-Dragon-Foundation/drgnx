@@ -38,10 +38,10 @@ pub fn path(root: &Path, rel: &[u8]) -> PathBuf {
     root.join(OsStr::from_bytes(rel))
 }
 
-pub fn write(root: &Path, rel: &[u8], bytes: &[u8]) {
+pub fn write(b: &saman::Blocking, root: &Path, rel: &[u8], bytes: &[u8]) {
     let p = path(root, rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&bytes)).unwrap();
+    eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&bytes)).unwrap();
 }
 
 /// A repository at `dir/repo` with `files` committed; returns its path and the commit.
@@ -50,7 +50,7 @@ pub fn repo(b: &saman::Blocking, dir: &Path, files: &[(&[u8], &[u8])]) -> (PathB
     fs::create_dir_all(&repo).unwrap();
     user_git(b, &repo, &["init", "-q"]);
     for (rel, bytes) in files {
-        write(&repo, rel, bytes);
+        write(b, &repo, rel, bytes);
     }
     user_git(b, &repo, &["add", "-A"]);
     user_git(b, &repo, &["commit", "-qm", "one"]);
@@ -77,7 +77,7 @@ pub struct DirBlobs {
 }
 
 impl DirBlobs {
-    pub fn of(dir: &Path, repo: &Path, inputs: &Inputs) -> DirBlobs {
+    pub fn of(b: &saman::Blocking, dir: &Path, repo: &Path, inputs: &Inputs) -> DirBlobs {
         fs::create_dir_all(dir).unwrap();
         for e in inputs.manifest.iter().chain(&inputs.extras) {
             if let Entry::File {
@@ -92,6 +92,7 @@ impl DirBlobs {
                     fs::read(&src).unwrap()
                 };
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&dir.join(hex(sha256))),
                     AsRef::<[u8]>::as_ref(&bytes),
                 )
@@ -145,9 +146,10 @@ pub fn tree(root: &Path) -> BTreeMap<Vec<u8>, String> {
 }
 
 /// A script at `at` that appends `name` to `marker` when anything runs it.
-pub fn marker_script(at: &Path, marker: &Path, name: &str) {
+pub fn marker_script(b: &saman::Blocking, at: &Path, marker: &Path, name: &str) {
     fs::create_dir_all(at.parent().unwrap()).unwrap();
     hlaup::write(
+        b,
         at,
         format!("#!/bin/sh\necho {name} >> '{}'\n", marker.display()),
     )

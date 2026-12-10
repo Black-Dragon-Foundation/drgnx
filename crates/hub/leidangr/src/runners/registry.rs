@@ -2344,14 +2344,21 @@ mod tests {
         gate: Option<Arc<tokio::sync::Semaphore>>,
     ) -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        if let Some(bytes) = sleipnir {
-            hub_bundle(dir.path(), bytes);
-        }
+        let (at, bytes) = (dir.path().to_path_buf(), sleipnir.map(<[u8]>::to_vec));
+        let local = saman::blocking::FS
+            .run("leidangr-test-rig", move |b| {
+                if let Some(bytes) = bytes {
+                    hub_bundle(b, &at, &bytes);
+                }
+                LocalRunner::new(b, Admission::Fixed(1), &at)
+            })
+            .await
+            .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
         let (q, mut links) = Queue::for_test(QueueCfg {
             hub_id: "h".into(),
             exec_root: dir.path().join("exec"),
-            local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+            local,
             store: dir.path().join("jobs.db"),
         });
         // the registry asks the owner thread, which holds every message until its restore has run
@@ -2411,9 +2418,9 @@ mod tests {
     }
 
     /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
-    fn hub_bundle(bundles: &std::path::Path, bytes: &[u8]) {
+    fn hub_bundle(b: &saman::Blocking, bundles: &std::path::Path, bytes: &[u8]) {
         std::fs::create_dir_all(bundles.join("x86_64")).unwrap();
-        eitri::replace_file(&bundles.join("x86_64/sleipnir"), bytes).unwrap();
+        eitri::replace_file(b, &bundles.join("x86_64/sleipnir"), bytes).unwrap();
     }
 
     /// The program each `serve` the rig started ran from (its argv's first word), in order.
@@ -2477,10 +2484,11 @@ mod tests {
         let r = rig_gated(Some(&sleipnir[..]), None, Some(gate)).await;
         with_choices(&r).await;
         for file in ["drgnx-key", "drgnx-px-x86_64-linux-musl"] {
-            eitri::replace_file(
+            eitri::replace_file_async(
                 &r._dir.path().join("x86_64").join(file),
                 &vec![1u8; 1_000_000],
             )
+            .await
             .unwrap();
         }
         r
@@ -2762,7 +2770,13 @@ mod tests {
             r.reg.connect(&rec).await.unwrap();
             until_ready(&r.q).await;
             // the hub is upgraded under it: a new bundle where its was
-            hub_bundle(r._dir.path(), b"newer");
+            let at = r._dir.path().to_path_buf();
+            saman::blocking::FS
+                .run("leidangr-test-bundle", move |b| {
+                    hub_bundle(b, &at, b"newer")
+                })
+                .await
+                .unwrap();
             let ticks = ticking(&r.q);
             let row = r.reg.upgrade("r1").await;
             ticks.abort();

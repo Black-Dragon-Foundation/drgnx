@@ -275,8 +275,8 @@ fn mtime_of(m: &std::fs::Metadata) -> i64 {
 }
 
 /// PATH opened read-only, never through a link.
-fn open_ro(path: &Path) -> std::io::Result<std::fs::File> {
-    eitri::open_read(path).map_err(std::io::Error::from)
+fn open_ro(b: &saman::Blocking, path: &Path) -> std::io::Result<std::fs::File> {
+    eitri::open_read(b, path).map_err(std::io::Error::from)
 }
 
 const SCHEMA: &str = "
@@ -322,7 +322,7 @@ pub fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Connection> {
         std::fs::create_dir_all(dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     }
-    let f = eitri::open_append(path, Some(0o600))
+    let f = eitri::open_append(b, path, Some(0o600))
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     f.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
@@ -648,7 +648,7 @@ impl History {
             let mut rd = reader.unwrap_or_else(|| Reader::new(f.provider));
             self.reads
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if let Err(e) = read_into(&mut rd, f) {
+            if let Err(e) = read_into(b, &mut rd, f) {
                 tracing::debug!("past sessions: {}: {e}", f.path.display());
                 continue;
             }
@@ -802,8 +802,8 @@ fn drop_session(tx: &Connection, key: &str) -> villa::Result<()> {
 }
 
 /// F's bytes from RD's offset on, fed to RD (an old Gemini `.json` file whole).
-fn read_into(rd: &mut Reader, f: &Found) -> std::io::Result<()> {
-    let mut file = open_ro(&f.path)?;
+fn read_into(b: &saman::Blocking, rd: &mut Reader, f: &Found) -> std::io::Result<()> {
+    let mut file = open_ro(b, &f.path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }

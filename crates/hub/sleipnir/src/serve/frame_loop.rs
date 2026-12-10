@@ -12,13 +12,16 @@ use stund::Instant;
 /// `serve`'s own log (serve frame loop design, item 6): `<ROOT>/log/serve-<day>.jsonl` (0700 folder, 0600 files, the
 /// newest 7 kept), and its `eline!` lines go there from now on (and to stderr through the log's worker, so a hub's
 /// pipe that does not drain holds no thread). Held until `serve` ends.
-pub fn start_log(root: &std::path::Path) -> villa::Result<annall::daily::Guard> {
+pub fn start_log(
+    b: &saman::Blocking,
+    root: &std::path::Path,
+) -> villa::Result<annall::daily::Guard> {
     use std::os::unix::fs::PermissionsExt;
     let dir = root.join("log");
     let io = |e: std::io::Error| villa::Error::io(format!("{}: {e}", dir.display()));
     std::fs::create_dir_all(&dir).map_err(io)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
-    let guard = annall::daily::init_named(&dir, "serve").map_err(io)?;
+    let guard = annall::daily::init_named(b, &dir, "serve").map_err(io)?;
     annall::daily::route_lines();
     Ok(guard)
 }
@@ -30,7 +33,7 @@ pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(
     input: R,
     output: W,
 ) -> i32 {
-    run_on(b, cfg, input, output, platform::native)
+    run_on(b, cfg, input, output, |c| platform::native(b, c))
 }
 
 /// [`run`] on the platform MAKE builds for the config (the machine's own: [`platform::native`]). The loop writes to
@@ -173,7 +176,7 @@ mod tests {
     fn serve_lines_reach_its_log() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let guard = start_log(d.path()).unwrap();
+            let guard = start_log(b, d.path()).unwrap();
             annall::eline!("sleipnir serve: a line for the log");
             drop(guard);
             let log = d.path().join("log");

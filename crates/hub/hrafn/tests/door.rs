@@ -26,19 +26,19 @@ fn tmp() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
-fn write(root: &Path, files: &[(&str, &str)]) {
+fn write(b: &saman::Blocking, root: &Path, files: &[(&str, &str)]) {
     for (p, c) in files {
         let f = root.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        eitri::replace_file(&f, c.as_bytes()).unwrap();
+        eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
 }
 
 /// Set every file's mtime back to a fixed past time, so the index written after it is not racy (file times sit on 1 ms ticks).
-fn backdate(root: &Path, paths: &[&str]) {
+fn backdate(b: &saman::Blocking, root: &Path, paths: &[&str]) {
     let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     for p in paths {
-        let f = eitri::open_lock(&root.join(p), 0o600).unwrap();
+        let f = eitri::open_lock(b, &root.join(p), 0o600).unwrap();
         f.set_modified(then).unwrap();
     }
 }
@@ -76,7 +76,7 @@ fn head_reads_symref_and_detached() {
                 },
                 "{name}: unborn"
             );
-            write(r, &[("a.txt", "a\n")]);
+            write(b, r, &[("a.txt", "a\n")]);
             let c = commit(r, "one");
             assert_eq!(
                 d.head(b, r).unwrap(),
@@ -121,7 +121,7 @@ fn ls_tree_lists_blobs_and_skips_gitlinks() {
             let t = tmp();
             let r = t.path();
             init(r);
-            write(r, &[("a.txt", "a\n"), ("d/e/b.rs", "fn b() {}\n")]);
+            write(b, r, &[("a.txt", "a\n"), ("d/e/b.rs", "fn b() {}\n")]);
             std::os::unix::fs::symlink("a.txt", r.join("ln")).unwrap();
             git(r, &["add", "-A"]);
             add_gitlink(r, "sub");
@@ -155,6 +155,7 @@ fn gitlinks_and_renames_handled() {
             let r = t.path();
             init(r);
             write(
+                b,
                 r,
                 &[
                     ("a.txt", "same\n"),
@@ -166,7 +167,7 @@ fn gitlinks_and_renames_handled() {
             let a = out(r, &["rev-parse", "HEAD:a.txt"]);
             let b1 = out(r, &["rev-parse", "HEAD:d/b.txt"]);
             git(r, &["mv", "a.txt", "c.txt"]);
-            write(r, &[("d/b.txt", "two\n")]);
+            write(b, r, &[("d/b.txt", "two\n")]);
             git(r, &["add", "-A"]);
             add_gitlink(r, "sub");
             git(r, &["commit", "-q", "-m", "two"]);
@@ -218,6 +219,7 @@ fn stat_status_reports_dirty_and_untracked() {
             init(r);
             let files = ["a.txt", "b.txt", "c.txt", "e.txt", ".gitignore"];
             write(
+                b,
                 r,
                 &[
                     ("a.txt", "a\n"),
@@ -227,9 +229,10 @@ fn stat_status_reports_dirty_and_untracked() {
                     (".gitignore", "*.log\n"),
                 ],
             );
-            backdate(r, &files);
+            backdate(b, r, &files);
             commit(r, "one");
             write(
+                b,
                 r,
                 &[
                     ("a.txt", "a changed\n"),
@@ -239,14 +242,14 @@ fn stat_status_reports_dirty_and_untracked() {
                 ],
             );
             std::fs::remove_file(r.join("b.txt")).unwrap();
-            write(r, &[("c.txt", "c staged\n")]);
+            write(b, r, &[("c.txt", "c staged\n")]);
             git(r, &["add", "c.txt"]);
-            backdate(r, &["c.txt"]);
+            backdate(b, r, &["c.txt"]);
             // `c.txt` is staged with a backdated stat: only index-against-HEAD finds it; a re-add keeps the index stat right
             git(r, &["add", "c.txt"]);
             std::fs::create_dir(r.join("inner")).unwrap();
             init(&r.join("inner"));
-            write(r, &[("inner/z.txt", "z\n")]);
+            write(b, r, &[("inner/z.txt", "z\n")]);
             assert_eq!(
                 d.stat_status(b, r).unwrap(),
                 Status {
@@ -271,7 +274,7 @@ fn filtered_names_conversion_attributes() {
             let t = tmp();
             let r = t.path();
             init(r);
-            write(r, &[(".gitattributes", ATTRS)]);
+            write(b, r, &[(".gitattributes", ATTRS)]);
             let all = s(&[
                 "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "x.rs",
             ]);
@@ -286,9 +289,10 @@ fn filtered_names_conversion_attributes() {
 }
 
 /// A marker script: appends its name to `marker` and passes stdin through (a clean or smudge filter must answer).
-fn marker_script(dir: &Path, name: &str, marker: &Path) -> PathBuf {
+fn marker_script(b: &saman::Blocking, dir: &Path, name: &str, marker: &Path) -> PathBuf {
     let p = dir.join(name);
     hlaup::write(
+        b,
         &p,
         format!("#!/bin/sh\necho {name} >> '{}'\ncat\n", marker.display()),
     )
@@ -326,6 +330,7 @@ fn gix_door_runs_no_filters_or_hooks() {
         let r = r.as_path();
         init(r);
         write(
+            b,
             r,
             &[
                 (".gitattributes", "*.txt filter=mark\n"),
@@ -334,10 +339,10 @@ fn gix_door_runs_no_filters_or_hooks() {
             ],
         );
         commit(r, "one");
-        let clean = marker_script(&bin, "clean", &marker);
-        let smudge = marker_script(&bin, "smudge", &marker);
-        let process = marker_script(&bin, "process", &marker);
-        let fsmonitor = marker_script(&bin, "fsmonitor", &marker);
+        let clean = marker_script(b, &bin, "clean", &marker);
+        let smudge = marker_script(b, &bin, "smudge", &marker);
+        let process = marker_script(b, &bin, "process", &marker);
+        let fsmonitor = marker_script(b, &bin, "fsmonitor", &marker);
         for (k, v) in [
             ("filter.mark.clean", &clean),
             ("filter.mark.smudge", &smudge),
@@ -355,10 +360,10 @@ fn gix_door_runs_no_filters_or_hooks() {
             "pre-auto-gc",
             "fsmonitor-watchman",
         ] {
-            marker_script(&r.join(".git/hooks"), hook, &marker);
+            marker_script(b, &r.join(".git/hooks"), hook, &marker);
         }
         // a dirty, a new and a racy file, so a status or a refresh would have to read and filter them
-        write(r, &[("f.txt", "x dirty\n"), ("n.txt", "new\n")]);
+        write(b, r, &[("f.txt", "x dirty\n"), ("n.txt", "new\n")]);
         match std::fs::remove_file(&marker) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -387,7 +392,7 @@ fn gix_door_runs_no_filters_or_hooks() {
         assert!(
             !marker.exists(),
             "ran: {}",
-            eitri::read_string(&marker, 4 << 20).unwrap_or_default()
+            eitri::read_string(b, &marker, 4 << 20).unwrap_or_default()
         );
         assert_eq!(git_dir_snapshot(r), before, "the gitdir is unchanged");
         assert_eq!(std::fs::read(r.join(".git/index")).unwrap(), index_before);
@@ -416,6 +421,7 @@ fn raw_hash_equals_hash_object_no_filters() {
         git(r, &["config", "filter.up.clean", "tr a-z A-Z"]);
         git(r, &["config", "core.autocrlf", "false"]);
         write(
+            b2,
             r,
             &[
                 (

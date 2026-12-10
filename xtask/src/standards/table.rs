@@ -39,6 +39,7 @@ pub const SCAN_RULES: &[&str] = &[
     "no-poll",
     "no-ttl",
     "no-blocking-in-async",
+    "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
     "one-writer",

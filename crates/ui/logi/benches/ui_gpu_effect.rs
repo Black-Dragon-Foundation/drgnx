@@ -25,6 +25,11 @@ const W: i32 = 960;
 const H: i32 = 600;
 
 fn main() -> ExitCode {
+    // the bench's own thread, which no runtime owns: it takes the blocking token
+    saman::entry(run).expect("main takes the blocking token")
+}
+
+fn run(tk: &saman::Blocking) -> ExitCode {
     let mut b = common::Bench::new("ui_gpu_effect");
     let clock = stund::Manual::default();
     let pool = Arc::new(saman::Executor::new(2).expect("the work pool"));
@@ -75,7 +80,7 @@ fn main() -> ExitCode {
             // would see it ready a few frames later
             if !g.wait_ready(Duration::from_secs(60)) {
                 b.bar("no_device", 1.0, 0.0);
-                return b.finish();
+                return b.finish(tk);
             }
         }
         if unit == Unit::Gpu {
@@ -133,5 +138,5 @@ fn main() -> ExitCode {
         gone_after.map_or(f64::INFINITY, |d| d.as_secs_f64()),
         2.0 + FRAME.as_secs_f64(),
     );
-    b.finish()
+    b.finish(tk)
 }

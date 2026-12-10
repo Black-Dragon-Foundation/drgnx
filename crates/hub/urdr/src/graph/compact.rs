@@ -77,7 +77,7 @@ fn foldable(c: &Connection) -> rusqlite::Result<Vec<Stat>> {
 
 /// What a compaction would remove: counted on a read connection, nothing written.
 pub async fn dry_run(pool: &ReadPool) -> Result<Report, WriteError> {
-    pool.with(|c| -> rusqlite::Result<Report> {
+    pool.with(|_b, c| -> rusqlite::Result<Report> {
         let mut report = Report::default();
         let mut cursor = 0;
         loop {
@@ -149,7 +149,7 @@ pub async fn run(
     let mut cursor = 0;
     loop {
         let (ns, doomed) = pool
-            .with(move |c| -> rusqlite::Result<(Vec<i64>, Vec<Doomed>)> {
+            .with(move |_b, c| -> rusqlite::Result<(Vec<i64>, Vec<Doomed>)> {
                 let ns = parsed_with_history(c, cursor)?;
                 let doomed = match (ns.first(), ns.last()) {
                     (Some(&lo), Some(&hi)) => doomed_in(c, lo, hi)?,
@@ -172,7 +172,7 @@ pub async fn run(
             .await?;
     }
     loop {
-        let rows = pool.with(|c| foldable(c)).await.map_err(read)??;
+        let rows = pool.with(|_b, c| foldable(c)).await.map_err(read)??;
         if rows.is_empty() {
             break;
         }
@@ -269,7 +269,7 @@ mod tests {
 
     async fn count(pool: &ReadPool, sql: impl Into<String>) -> i64 {
         let sql = sql.into();
-        pool.with(move |c| c.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap())
+        pool.with(move |_b, c| c.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap())
             .await
             .unwrap()
     }

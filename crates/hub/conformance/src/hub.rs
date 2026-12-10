@@ -381,7 +381,7 @@ impl Hub {
             uid: unsafe { libc::geteuid() },
         };
         let log = r.join(format!("{}-{}.log", spec.name, spec.index));
-        let out = eitri::open_append(&log, Some(0o644))
+        let out = eitri::open_append(b, &log, Some(0o644))
             .map_err(|e| format!("cannot make the hub's log: {e}"))?;
         let child = Command::new(spec.bin)
             .args([
@@ -395,6 +395,7 @@ impl Hub {
             .envs(&vars)
             .current_dir(r)
             .spawn(
+                b,
                 Io::Null,
                 Io::file(std::os::fd::OwnedFd::from(
                     out.try_clone().map_err(|e| e.to_string())?,
@@ -760,7 +761,7 @@ impl Conn {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let copy = dir.join("connect-as");
         // run at once: copied through hlaup, never held open for writing by another thread's fork
-        hlaup::copy(&me, &copy)
+        hlaup::copy(b, &me, &copy)
             .map_err(|e| format!("cannot copy the harness for connect-as: {e}"))?;
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
@@ -784,7 +785,7 @@ impl Conn {
             .arg(&copy)
             .args(["connect-as", "--socket"])
             .arg(path)
-            .spawn(Io::Pipe, Io::Pipe, Io::Inherit)
+            .spawn(b, Io::Pipe, Io::Pipe, Io::Inherit)
             .map_err(|e| format!("cannot start connect-as: {e}"))?;
         let writer = child.stdin.take().expect("piped");
         let reader = child.stdout.take().expect("piped");
@@ -1270,7 +1271,7 @@ mod tests {
             let root = Root::new().unwrap();
             root.base_env(b, vec![]);
             let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
-            let text = eitri::read_string(&file, eitri::SMALL_FILE)
+            let text = eitri::read_string(b, &file, eitri::SMALL_FILE)
                 .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             for k in ["mem_some10", "cpu_some10", "io_full10"] {

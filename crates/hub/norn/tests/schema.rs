@@ -16,8 +16,9 @@ fn install(dir: &Path, by: By) -> Install {
     }
 }
 
-fn older_work_db(file: &Path) {
+fn older_work_db(b: &saman::Blocking, file: &Path) {
     crate::seeded_work_db(
+        b,
         file,
         &[
             "update kv set value = '19' where key = 'schema'",
@@ -37,7 +38,7 @@ fn an_older_work_db_is_refused_at_hub_start_and_left_as_it_was() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("work.db");
-        older_work_db(&file);
+        older_work_db(b, &file);
         let before = std::fs::read(&file).unwrap();
         let (conn, opened) = urdr::schema::open_with(
             b,
@@ -72,7 +73,7 @@ fn an_accepted_loss_backs_the_work_db_up_and_makes_it_again() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("work.db");
-        older_work_db(&file);
+        older_work_db(b2, &file);
         let (conn, opened) = urdr::schema::open_with(
             b2,
             &norn::schema::CHAIN,

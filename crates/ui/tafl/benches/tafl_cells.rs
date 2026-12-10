@@ -69,5 +69,5 @@ fn main() -> ExitCode {
     b.bar("bytes_per_cell", avg, 96.0);
     b.bar("bytes_per_cell_worst", worst, 160.0);
     b.metric("engine_bytes_per_cell", est);
-    b.finish()
+    saman::entry(|t| b.finish(t)).expect("main takes the blocking token")
 }

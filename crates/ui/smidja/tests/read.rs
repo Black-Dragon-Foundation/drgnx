@@ -78,85 +78,92 @@ fn closing_the_last_tab_of_a_group_is_a_gone_change() {
 /// `smidja` keeps no state: no lock, no cell, no static, no global in its sources.
 #[test]
 fn smidja_holds_no_state() {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(&src).expect("the sources") {
-        let path = entry.expect("an entry").path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
-        let text = eitri::read_string(&path, 4 << 20).expect("a source");
-        for (n, line) in text.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
-            for banned in [
-                "Mutex",
-                "RwLock",
-                "RefCell",
-                "Cell<",
-                "OnceLock",
-                "OnceCell",
-                "LazyLock",
-                "thread_local!",
-                "static ",
-                "AtomicU",
-                "AtomicI",
-                "AtomicBool",
-            ] {
-                // `&'static str` is a lifetime, not a static item
-                let hit = if banned == "static " {
-                    code.trim_start().starts_with("static ")
-                        || code.trim_start().starts_with("pub static ")
-                } else {
-                    code.contains(banned)
-                };
-                if hit {
-                    found.push(format!(
-                        "{}:{}: {}",
-                        path.file_name().and_then(|f| f.to_str()).unwrap_or("?"),
-                        n + 1,
-                        line.trim()
-                    ));
+    saman::entry(|b| {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&src).expect("the sources") {
+            let path = entry.expect("an entry").path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = eitri::read_string(b, &path, 4 << 20).expect("a source");
+            for (n, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                for banned in [
+                    "Mutex",
+                    "RwLock",
+                    "RefCell",
+                    "Cell<",
+                    "OnceLock",
+                    "OnceCell",
+                    "LazyLock",
+                    "thread_local!",
+                    "static ",
+                    "AtomicU",
+                    "AtomicI",
+                    "AtomicBool",
+                ] {
+                    // `&'static str` is a lifetime, not a static item
+                    let hit = if banned == "static " {
+                        code.trim_start().starts_with("static ")
+                            || code.trim_start().starts_with("pub static ")
+                    } else {
+                        code.contains(banned)
+                    };
+                    if hit {
+                        found.push(format!(
+                            "{}:{}: {}",
+                            path.file_name().and_then(|f| f.to_str()).unwrap_or("?"),
+                            n + 1,
+                            line.trim()
+                        ));
+                    }
                 }
             }
         }
-    }
-    assert!(
-        found.is_empty(),
-        "smidja holds state:\n{}",
-        found.join("\n")
-    );
+        assert!(
+            found.is_empty(),
+            "smidja holds state:\n{}",
+            found.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 /// The kit rule: `smidja`'s manifest names no editor crate and no store.
 #[test]
 fn smidja_has_no_editor_dependency() {
-    let manifest = eitri::read_string(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
-        1 << 20,
-    )
-    .expect("the manifest");
-    let deps: Vec<&str> = manifest
-        .split("[dependencies]")
-        .nth(1)
-        .and_then(|d| d.split("\n[").next())
-        .expect("a dependencies table")
-        .lines()
-        .filter_map(|l| l.split('=').next())
-        .map(str::trim)
-        .filter(|n| !n.is_empty() && !n.starts_with('#'))
-        .collect();
-    for editor in [
-        "sja",
-        "hlidskjalf",
-        "runstav",
-        "erindi",
-        "tafl",
-        "mynd",
-        "ratatoskr",
-    ] {
-        assert!(
-            !deps.contains(&editor),
-            "smidja depends on {editor}: {deps:?}"
-        );
-    }
+    saman::entry(|b| {
+        let manifest = eitri::read_string(
+            b,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+            1 << 20,
+        )
+        .expect("the manifest");
+        let deps: Vec<&str> = manifest
+            .split("[dependencies]")
+            .nth(1)
+            .and_then(|d| d.split("\n[").next())
+            .expect("a dependencies table")
+            .lines()
+            .filter_map(|l| l.split('=').next())
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && !n.starts_with('#'))
+            .collect();
+        for editor in [
+            "sja",
+            "hlidskjalf",
+            "runstav",
+            "erindi",
+            "tafl",
+            "mynd",
+            "ratatoskr",
+        ] {
+            assert!(
+                !deps.contains(&editor),
+                "smidja depends on {editor}: {deps:?}"
+            );
+        }
+    })
+    .unwrap();
 }

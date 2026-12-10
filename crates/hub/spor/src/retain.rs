@@ -197,7 +197,7 @@ pub fn compact_step(
         .logs
         .get(&s)
         .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-        .index_after(&prepared)?;
+        .index_after(b, &prepared)?;
     let committed = prepared.committed();
     let rewrite = StreamEvent::Rewrite(RewriteWrite {
         seals,

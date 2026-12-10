@@ -20,14 +20,19 @@ const KEYS: usize = 1_000;
 const ME: WriterId = WriterId([1; 16]);
 
 fn main() -> ExitCode {
+    // the bench's own thread, which no runtime owns: it takes the blocking token
+    saman::entry(run).expect("main takes the blocking token")
+}
+
+fn run(tk: &saman::Blocking) -> ExitCode {
     let (sb, mut e) = common::engine();
     let mut w = common::win("dark");
     let mut docs = Documents::new();
     docs.set_user_writer(ME);
     let p = sb.home().join("lines.txt");
     let text: String = (0..LINES).map(|i| format!("line {i}\n")).collect();
-    eitri::replace_file(&p, text.as_bytes()).expect("write the file");
-    let doc = docs.open_text(Document::open_file(&p, false).expect("open the file"));
+    eitri::replace_file(tk, &p, text.as_bytes()).expect("write the file");
+    let doc = docs.open_text(Document::open_file(tk, &p, false).expect("open the file"));
     let v = docs.open_view(&mut e, doc).expect("the view");
     let lh = w
         .fonts
@@ -67,7 +72,7 @@ fn main() -> ExitCode {
     for k in 0..WARM + KEYS {
         let before = e.stats().mark_passes;
         let (commits, took) = common::ms(|| {
-            docs.text_input(&mut e, 1, TextEv::Commit("x".into()));
+            docs.text_input(tk, &mut e, 1, TextEv::Commit("x".into()));
             common::frame(&mut docs, &mut e, &mut w, 1.0, &[i])
         });
         let passes = e.stats().mark_passes - before;
@@ -90,5 +95,5 @@ fn main() -> ExitCode {
     b.bar("no_marking_pass", f64::from(u8::from(passes_min == 0)), 0.0);
     b.bar("ui_work_p99_ms", common::p99(&mut ui), 2.0);
     b.bar("damaged_rows", rows_max, CURSORS as f64);
-    b.finish()
+    b.finish(tk)
 }

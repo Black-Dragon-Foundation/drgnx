@@ -16,7 +16,7 @@ const PUSH_EVERY: Duration = Duration::from_secs(1);
 impl<W: Write + 'static> Serve<W> {
     /// Starts the sampler's thread, once, on a platform that has the files to read; the frames it makes come back to
     /// the loop as events.
-    pub(super) fn telemetry_start(&mut self) {
+    pub(super) fn telemetry_start(&mut self, b: &saman::Blocking) {
         if self.telemetry.is_some() {
             return;
         }
@@ -26,7 +26,7 @@ impl<W: Write + 'static> Serve<W> {
         let Some((roots, gpu)) = self.platform.telemetry_source() else {
             return;
         };
-        let rates = rates_in(&self.cfg.root);
+        let rates = rates_in(b, &self.cfg.root);
         let engine = Engine::new(roots, rates, &self.cfg.root.join("telemetry"), gpu);
         let emit = move |f: Frame| drop(events.send(Event::Telemetry(f)));
         match telemetry::spawn(engine, emit) {
@@ -104,8 +104,8 @@ impl<W: Write + 'static> Serve<W> {
             "telemetry",
             None,
             move |b| {
-                let rates = rates_in(&ctx.cfg.root);
-                let jobs = work::running_of(&started, |id| ctx.platform.current_mib(id));
+                let rates = rates_in(b, &ctx.cfg.root);
+                let jobs = work::running_of(&started, |id| ctx.platform.current_mib(b, id));
                 let mut targets = Vec::new();
                 let mut slots: BTreeMap<String, Vec<String>> = BTreeMap::new();
                 for m in &started {
@@ -151,8 +151,9 @@ impl<W: Write + 'static> Serve<W> {
 }
 
 /// The rates in ROOT's `runner.conf` now (its `[telemetry]` table; the defaults without one).
-fn rates_in(root: &std::path::Path) -> Rates {
+fn rates_in(b: &saman::Blocking, root: &std::path::Path) -> Rates {
     eitri::read_string(
+        b,
         std::path::Path::new(&root.join("runner.conf")),
         eitri::SMALL_FILE,
     )

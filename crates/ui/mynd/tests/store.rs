@@ -31,10 +31,10 @@ fn ins(at: usize, s: &str) -> Edit {
 }
 
 /// A document over a file NAME holding TEXT in HOME, with its journal under HOME's `journal`.
-fn file_doc(home: &Path, name: &str, text: &str) -> (Document, PathBuf) {
+fn file_doc(b: &saman::Blocking, home: &Path, name: &str, text: &str) -> (Document, PathBuf) {
     let p = home.join(name);
-    eitri::replace_file(&p, text.as_bytes()).expect("write the file");
-    let d = Document::open_file(&p, false)
+    eitri::replace_file(b, &p, text.as_bytes()).expect("write the file");
+    let d = Document::open_file(b, &p, false)
         .expect("open the file")
         .with_journal_root(home.join("journal"));
     (d, p)
@@ -59,118 +59,133 @@ fn text_of(store: &DocStore, doc: DocId) -> String {
 
 #[test]
 fn the_store_and_its_documents_are_send_and_sync() {
-    fn shared<T: Send + Sync + 'static>() {}
-    shared::<skjal::Docs>();
-    shared::<DocStore>();
-    let s = DocStore::new();
-    let id = s.open(Document::untitled(DocId(1)));
-    let v = std::thread::scope(|t| {
-        t.spawn(|| s.edit(id, EXT, ins(0, "x")))
-            .join()
-            .expect("the thread")
+    saman::entry(|_b| {
+        fn shared<T: Send + Sync + 'static>() {}
+        shared::<skjal::Docs>();
+        shared::<DocStore>();
+        let s = DocStore::new();
+        let id = s.open(Document::untitled(DocId(1)));
+        let v = std::thread::scope(|t| {
+            // the other thread is a plain thread: it takes its own token
+            t.spawn(|| saman::entry(|b| s.edit(b, id, EXT, ins(0, "x"))))
+                .join()
+                .expect("the thread")
+        })
+        .expect("the thread takes the token")
+        .expect("an edit from another thread");
+        assert_eq!(v, 1, "the first edit is not version 1");
+        assert_eq!(text_of(&s, id), "x", "the other thread's edit did not land");
     })
-    .expect("an edit from another thread");
-    assert_eq!(v, 1, "the first edit is not version 1");
-    assert_eq!(text_of(&s, id), "x", "the other thread's edit did not land");
+    .unwrap();
 }
 
 #[test]
 fn an_extension_thread_and_the_ui_thread_edit_at_once() {
-    const N: usize = 100;
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let (d, _) = file_doc(sb.home(), "a.txt", "");
-    let doc = docs.open_text(d);
-    let v = docs.open_view(&mut e, doc).expect("the view");
-    let store = docs.store();
-    let (theirs, mine) = std::thread::scope(|t| {
-        let h = t.spawn(|| {
-            (0..N)
-                .map(|_| {
-                    store
-                        .edit(doc, EXT, ins(0, "e"))
-                        .expect("the extension's edit")
+    saman::entry(|b| {
+        const N: usize = 100;
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let (d, _) = file_doc(b, sb.home(), "a.txt", "");
+        let doc = docs.open_text(d);
+        let v = docs.open_view(&mut e, doc).expect("the view");
+        let store = docs.store();
+        let (theirs, mine) = std::thread::scope(|t| {
+            let h = t.spawn(|| {
+                // the extension's thread is a plain thread: it takes its own token
+                saman::entry(|b| {
+                    (0..N)
+                        .map(|_| {
+                            store
+                                .edit(b, doc, EXT, ins(0, "e"))
+                                .expect("the extension's edit")
+                        })
+                        .collect::<Vec<u64>>()
                 })
-                .collect::<Vec<u64>>()
+                .expect("the extension's thread takes the token")
+            });
+            let mine: Vec<u64> = (0..N)
+                .map(|_| {
+                    docs.edit(b, &mut e, v, ME, ins(0, "u"))
+                        .expect("the user's edit")
+                })
+                .collect();
+            (h.join().expect("the extension's thread"), mine)
         });
-        let mine: Vec<u64> = (0..N)
-            .map(|_| {
-                docs.edit(&mut e, v, ME, ins(0, "u"))
-                    .expect("the user's edit")
-            })
-            .collect();
-        (h.join().expect("the extension's thread"), mine)
-    });
-    for side in [&theirs, &mine] {
-        assert!(
-            side.windows(2).all(|w| w[0] < w[1]),
-            "one side's versions are not strictly ordered: {side:?}"
+        for side in [&theirs, &mine] {
+            assert!(
+                side.windows(2).all(|w| w[0] < w[1]),
+                "one side's versions are not strictly ordered: {side:?}"
+            );
+        }
+        let all: BTreeSet<u64> = theirs.iter().chain(&mine).copied().collect();
+        assert_eq!(
+            all,
+            (1..=(2 * N) as u64).collect(),
+            "the versions are not one each, 1 to {}",
+            2 * N
         );
-    }
-    let all: BTreeSet<u64> = theirs.iter().chain(&mine).copied().collect();
-    assert_eq!(
-        all,
-        (1..=(2 * N) as u64).collect(),
-        "the versions are not one each, 1 to {}",
-        2 * N
-    );
-    let text = text_of(&store, doc);
-    assert_eq!(
-        (text.matches('e').count(), text.matches('u').count()),
-        (N, N),
-        "an edit was lost"
-    );
-    docs.follow(&mut e);
-    let seen = version_of(&mut e, v);
-    assert_eq!(
-        seen,
-        (2 * N) as u64,
-        "the UI did not see both writers' edits through the bus"
-    );
-    assert_eq!(docs.edits_written(), (2 * N) as u64);
+        let text = text_of(&store, doc);
+        assert_eq!(
+            (text.matches('e').count(), text.matches('u').count()),
+            (N, N),
+            "an edit was lost"
+        );
+        docs.follow(&mut e);
+        let seen = version_of(&mut e, v);
+        assert_eq!(
+            seen,
+            (2 * N) as u64,
+            "the UI did not see both writers' edits through the bus"
+        );
+        assert_eq!(docs.edits_written(), (2 * N) as u64);
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_slow_follower_on_a_ring_of_two_ends_with_the_right_text() {
-    let (sb, mut e) = engine();
-    let limits = straumr::Limits {
-        max_changes: 2,
-        ..straumr::Limits::default()
-    };
-    let mut docs = Documents::with_store(DocStore::with_limits(limits));
-    let (d, _) = file_doc(sb.home(), "slow.txt", "");
-    let doc = docs.open_text(d);
-    let v = docs.open_view(&mut e, doc).expect("the view");
-    let mut w = common::win("dark");
-    docs.register("slow", move |ui, _| {
-        ui.view(v)
-            .width(kvardi::Lp(400.0))
-            .height(kvardi::Lp(100.0));
-        Ok(())
-    });
-    let i = docs
-        .open(&mut e, "slow", mynd::Args::new(), common::at(400.0, 100.0))
-        .expect("open");
-    common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let store = docs.store();
-    for n in 0..10 {
-        store
-            .edit(doc, EXT, ins(n, &n.to_string()))
-            .expect("the extension's edit");
-    }
-    common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let seen = version_of(&mut e, v);
-    assert_eq!(
-        seen, 10,
-        "the follower did not catch up to the store's version"
-    );
-    let b = docs.find(docs.root(i).expect("the root"), "view")[0];
-    let rows = docs.view_rows(b);
-    assert_eq!(
-        rows.first().map(|r| r.1.as_str()),
-        Some("0123456789"),
-        "the follower's view does not show every edit"
-    );
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let limits = straumr::Limits {
+            max_changes: 2,
+            ..straumr::Limits::default()
+        };
+        let mut docs = Documents::with_store(DocStore::with_limits(limits));
+        let (d, _) = file_doc(b2, sb.home(), "slow.txt", "");
+        let doc = docs.open_text(d);
+        let v = docs.open_view(&mut e, doc).expect("the view");
+        let mut w = common::win("dark");
+        docs.register("slow", move |ui, _| {
+            ui.view(v)
+                .width(kvardi::Lp(400.0))
+                .height(kvardi::Lp(100.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "slow", mynd::Args::new(), common::at(400.0, 100.0))
+            .expect("open");
+        common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let store = docs.store();
+        for n in 0..10 {
+            store
+                .edit(b2, doc, EXT, ins(n, &n.to_string()))
+                .expect("the extension's edit");
+        }
+        common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let seen = version_of(&mut e, v);
+        assert_eq!(
+            seen, 10,
+            "the follower did not catch up to the store's version"
+        );
+        let b = docs.find(docs.root(i).expect("the root"), "view")[0];
+        let rows = docs.view_rows(b);
+        assert_eq!(
+            rows.first().map(|r| r.1.as_str()),
+            Some("0123456789"),
+            "the follower's view does not show every edit"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -178,17 +193,19 @@ fn an_extension_edit_while_a_save_runs_is_replayed_once_after_a_restart() {
     saman::entry(|b| {
         let (sb, _e) = engine();
         let store = DocStore::new();
-        let (d, path) = file_doc(sb.home(), "s.txt", "hello\n");
+        let (d, path) = file_doc(b, sb.home(), "s.txt", "hello\n");
         let doc = store.open(d);
-        store.edit(doc, ME, ins(0, "a ")).expect("the user's edit");
+        store
+            .edit(b, doc, ME, ins(0, "a "))
+            .expect("the user's edit");
         let job = store.save_job(doc).expect("the save's job");
         store
-            .edit(doc, EXT, ins(0, "b "))
+            .edit(b, doc, EXT, ins(0, "b "))
             .expect("the extension's edit while the save runs");
-        let receipt = job.run().expect("the file write");
+        let receipt = job.run(b).expect("the file write");
         store.saved(doc, receipt).expect("the save point");
         assert_eq!(
-            eitri::read_string(&path, 1 << 20).expect("read the file"),
+            eitri::read_string(b, &path, 1 << 20).expect("read the file"),
             "a hello\n",
             "the file does not hold the text the job took"
         );
@@ -208,66 +225,75 @@ fn an_extension_edit_while_a_save_runs_is_replayed_once_after_a_restart() {
 
 #[test]
 fn an_extension_edit_and_a_user_edit_go_through_the_one_writer() {
-    let (sb, mut e) = engine();
-    let mut docs = Documents::new();
-    let (d, _) = file_doc(sb.home(), "a.txt", "hello\n");
-    let doc = docs.open_text(d);
-    let v = docs.open_view(&mut e, doc).expect("open the view");
-    let version = |e: &mut tafl::Engine| version_of(e, v);
-    let v0 = version(&mut e);
-    let n = docs.view_number(v);
-    // the extension host's own handle (sattr's `set_surface`), used from the extension's side
-    let mut s: Box<dyn Surface> = Box::new(docs.store());
-    s.edit(doc.0, EXT, 0, 0, "ext ".into())
-        .expect("the extension's edit");
-    assert_eq!(
-        s.text(doc.0, 0, 100).expect("the text"),
-        "ext hello\n",
-        "the extension's edit did not land"
-    );
-    assert_eq!(
-        s.projection(n, 0..1).expect("the rows"),
-        "ext hello\n",
-        "the view does not show the extension's edit"
-    );
-    docs.follow(&mut e);
-    assert_eq!(
-        docs.edits_written(),
-        1,
-        "the extension's edit went around the one writer"
-    );
-    let v1 = version(&mut e);
-    assert!(
-        v1 > v0,
-        "the extension's edit did not bump the view's version"
-    );
-    docs.edit(&mut e, v, ME, ins(0, "me "))
-        .expect("the user's edit");
-    assert_eq!(
-        docs.edits_written(),
-        2,
-        "the user's edit went around the one writer"
-    );
-    assert!(
-        version(&mut e) > v1,
-        "the user's edit did not bump the view's version"
-    );
-    assert_eq!(s.text(doc.0, 0, 100).expect("the text"), "me ext hello\n");
-    let writers = s.writers(doc.0).expect("the writers");
-    assert!(
-        writers.contains(&EXT) && writers.contains(&ME),
-        "the writers are {writers:?}, not the extension and the user"
-    );
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let (d, _) = file_doc(b, sb.home(), "a.txt", "hello\n");
+        let doc = docs.open_text(d);
+        let v = docs.open_view(&mut e, doc).expect("open the view");
+        let version = |e: &mut tafl::Engine| version_of(e, v);
+        let v0 = version(&mut e);
+        let n = docs.view_number(v);
+        // the extension host's own handle (sattr's `set_surface`), used from the extension's side
+        let mut s: Box<dyn Surface> = Box::new(docs.store());
+        s.edit(b, doc.0, EXT, 0, 0, "ext ".into())
+            .expect("the extension's edit");
+        assert_eq!(
+            s.text(doc.0, 0, 100).expect("the text"),
+            "ext hello\n",
+            "the extension's edit did not land"
+        );
+        assert_eq!(
+            s.projection(n, 0..1).expect("the rows"),
+            "ext hello\n",
+            "the view does not show the extension's edit"
+        );
+        docs.follow(&mut e);
+        assert_eq!(
+            docs.edits_written(),
+            1,
+            "the extension's edit went around the one writer"
+        );
+        let v1 = version(&mut e);
+        assert!(
+            v1 > v0,
+            "the extension's edit did not bump the view's version"
+        );
+        docs.edit(b, &mut e, v, ME, ins(0, "me "))
+            .expect("the user's edit");
+        assert_eq!(
+            docs.edits_written(),
+            2,
+            "the user's edit went around the one writer"
+        );
+        assert!(
+            version(&mut e) > v1,
+            "the user's edit did not bump the view's version"
+        );
+        assert_eq!(s.text(doc.0, 0, 100).expect("the text"), "me ext hello\n");
+        let writers = s.writers(doc.0).expect("the writers");
+        assert!(
+            writers.contains(&EXT) && writers.contains(&ME),
+            "the writers are {writers:?}, not the extension and the user"
+        );
+    })
+    .unwrap();
 }
 
 /// Writer BY's edits OPS (each at a place clamped to the text then) in DOC of STORE: their versions.
-fn edits(store: &DocStore, doc: DocId, by: WriterId, ops: &[(usize, String)]) -> Vec<u64> {
+fn edits(
+    b: &saman::Blocking,
+    store: &DocStore,
+    doc: DocId,
+    by: WriterId,
+    ops: &[(usize, String)],
+) -> Vec<u64> {
     ops.iter()
         .map(|(at, s)| {
             // the text only grows, so a place read now is still inside it when the edit lands
             let len = text_of(store, doc).chars().count();
             store
-                .edit(doc, by, ins((*at).min(len), s))
+                .edit(b, doc, by, ins((*at).min(len), s))
                 .expect("the edit")
         })
         .collect()
@@ -284,11 +310,16 @@ proptest! {
     ) {
         let sb = raun::Sandbox::new();
         let store = DocStore::new();
-        let (d, path) = file_doc(sb.home(), "p.txt", "start\n");
+        // each thread here is a plain thread: it takes its own token
+        let (d, path) = saman::entry(|tok| file_doc(tok, sb.home(), "p.txt", "start\n"))
+            .expect("the test thread takes the token");
         let doc = store.open(d);
         let (va, vb) = std::thread::scope(|t| {
-            let h = t.spawn(|| edits(&store, doc, EXT, &b));
-            (edits(&store, doc, ME, &a), h.join().expect("the other thread"))
+            let h = t.spawn(|| saman::entry(|tok| edits(tok, &store, doc, EXT, &b)));
+            (
+                saman::entry(|tok| edits(tok, &store, doc, ME, &a)).expect("a token"),
+                h.join().expect("the other thread").expect("a token"),
+            )
         });
         prop_assert!(va.windows(2).all(|w| w[0] < w[1]), "one thread's versions go back: {:?}", va);
         prop_assert!(vb.windows(2).all(|w| w[0] < w[1]), "one thread's versions go back: {:?}", vb);

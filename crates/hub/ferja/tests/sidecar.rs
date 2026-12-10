@@ -599,10 +599,11 @@ fn the_sidecar_has_no_core_dump() {
     saman::block_on_current(async {
         let mut px = Px::start(&[]).await;
         let pid = px.child.id();
-        let limits = eitri::read_string(
+        let limits = eitri::read_string_async(
             std::path::Path::new(&format!("/proc/{pid}/limits")),
             1 << 20,
         )
+        .await
         .unwrap_or_default();
         let core = limits
             .lines()

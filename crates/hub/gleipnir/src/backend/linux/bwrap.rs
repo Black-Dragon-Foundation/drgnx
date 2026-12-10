@@ -20,19 +20,22 @@ pub const CANDIDATES: &[&str] = &["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bi
 pub const VERSION_DEADLINE: Duration = Duration::from_secs(2);
 
 /// bwrap from [`CANDIDATES`]: the first root-owned one, at or above [`crate::bwrap::FLOOR`].
-pub fn find() -> Result<(TrustedProgram, (u32, u32, u32)), Refusal> {
+pub fn find(b: &saman::Blocking) -> Result<(TrustedProgram, (u32, u32, u32)), Refusal> {
     let candidates: Vec<&Path> = CANDIDATES.iter().map(Path::new).collect();
-    find_in(&candidates)
+    find_in(b, &candidates)
 }
 
 /// The bwrap the check reports: the first root-owned candidate (or `only`) and the version it prints, whatever the
 /// version is (the floor is [`find`]'s to enforce). `None` when none is root-owned or its version is unreadable.
-pub fn probe(only: Option<&Path>) -> Option<(std::path::PathBuf, (u32, u32, u32))> {
+pub fn probe(
+    b: &saman::Blocking,
+    only: Option<&Path>,
+) -> Option<(std::path::PathBuf, (u32, u32, u32))> {
     let all: Vec<&Path> = match only {
         Some(p) => vec![p],
         None => CANDIDATES.iter().map(Path::new).collect(),
     };
-    let prog = trusted_program(&all).ok()?;
+    let prog = trusted_program(b, &all).ok()?;
     let out = version_output(&prog.path, VERSION_DEADLINE).ok()?;
     let version = crate::bwrap::parse_version(&out).ok()?;
     Some((prog.path, version))
@@ -40,16 +43,20 @@ pub fn probe(only: Option<&Path>) -> Option<(std::path::PathBuf, (u32, u32, u32)
 
 /// The first of `candidates` that only root can change (`eitri::trusted_program`), run with `--version` within
 /// [`VERSION_DEADLINE`] and accepted only at or above the floor.
-pub fn find_in(candidates: &[&Path]) -> Result<(TrustedProgram, (u32, u32, u32)), Refusal> {
-    find_with(candidates, VERSION_DEADLINE)
+pub fn find_in(
+    b: &saman::Blocking,
+    candidates: &[&Path],
+) -> Result<(TrustedProgram, (u32, u32, u32)), Refusal> {
+    find_with(b, candidates, VERSION_DEADLINE)
 }
 
 fn find_with(
+    b: &saman::Blocking,
     candidates: &[&Path],
     deadline: Duration,
 ) -> Result<(TrustedProgram, (u32, u32, u32)), Refusal> {
     let names: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
-    let prog = trusted_program(candidates).map_err(|e| {
+    let prog = trusted_program(b, candidates).map_err(|e| {
         malformed(format!(
             "no bubblewrap only root can change among {}: {e}",
             names.join(", ")
@@ -205,11 +212,11 @@ pub fn open_sources(
         private_roots(&dests)?
     };
     // the resolver's file is opened and checked once here, and bound by that fd: not trusted, not bound
-    let layout = host_layout();
+    let layout = host_layout(b);
     let (resolver, resolver_fd) = match layout
         .resolver
         .as_deref()
-        .map(|r| eitri::pin_system_owned_file(r, sys_uid_max()).map(|pinned| pinned.fd))
+        .map(|r| eitri::pin_system_owned_file(b, r, sys_uid_max(b)).map(|pinned| pinned.fd))
     {
         Some(Ok(fd)) => (layout.resolver.clone(), Some(fd)),
         _ => (None, None),
@@ -334,9 +341,9 @@ const LOGIN_DEFS_CAP: u64 = 1 << 20;
 
 /// The highest uid of a system account on this host: from `/etc/login.defs` (`parse_uid_boundary`); root alone (0)
 /// when the file does not read.
-fn sys_uid_max() -> u32 {
+fn sys_uid_max(b: &saman::Blocking) -> u32 {
     parse_uid_boundary(
-        eitri::read_string(Path::new("/etc/login.defs"), LOGIN_DEFS_CAP)
+        eitri::read_string(b, Path::new("/etc/login.defs"), LOGIN_DEFS_CAP)
             .ok()
             .as_deref(),
     )
@@ -372,7 +379,7 @@ fn parse_uid_boundary(text: Option<&str>) -> u32 {
 /// `/run`, a regular file only root or a system account can change (systemd-resolved's stub is its own), in
 /// directories of root or system accounts, none group- or world-writable and no link on the path (a file a user could
 /// swap is never bound, GL-T7-4).
-pub fn host_layout() -> HostLayout {
+pub fn host_layout(b: &saman::Blocking) -> HostLayout {
     let usr_links = USR_MERGED
         .iter()
         .copied()
@@ -380,7 +387,7 @@ pub fn host_layout() -> HostLayout {
         .collect();
     let resolver = fs::canonicalize("/etc/resolv.conf")
         .ok()
-        .filter(|r| resolver_bindable(r) && eitri::system_owned_file(r, sys_uid_max()).is_ok());
+        .filter(|r| resolver_bindable(r) && eitri::system_owned_file(b, r, sys_uid_max(b)).is_ok());
     HostLayout {
         usr_links,
         resolver,
@@ -393,11 +400,11 @@ pub fn host_layout() -> HostLayout {
 /// is a bindable, system-owned file (a runner whose resolver is systemd-resolved's stub), else none.  The tests that
 /// count an invocation's fds add it, so they hold on every host.
 #[cfg(test)]
-pub(crate) fn host_resolver_fds() -> usize {
+pub(crate) fn host_resolver_fds(b: &saman::Blocking) -> usize {
     usize::from(
-        host_layout()
+        host_layout(b)
             .resolver
-            .is_some_and(|r| eitri::pin_system_owned_file(&r, sys_uid_max()).is_ok()),
+            .is_some_and(|r| eitri::pin_system_owned_file(b, &r, sys_uid_max(b)).is_ok()),
     )
 }
 
@@ -428,58 +435,64 @@ mod tests {
     /// link to a directory is not followed), and the directory the bind lands in is left out.
     #[test]
     fn a_private_root_puts_each_entry_back_and_never_follows_a_link() {
-        let (dir, _) = script("true");
-        let root = fs::canonicalize(dir.path()).unwrap();
-        eitri::replace_file(&root.join("a"), b"x").unwrap();
-        fs::create_dir(root.join("d")).unwrap();
-        fs::create_dir(root.join("codex")).unwrap();
-        eitri::replace_file(&root.join("codex/own.toml"), b"x").unwrap();
-        std::os::unix::fs::symlink("../nowhere", root.join("l")).unwrap();
-        std::os::unix::fs::symlink("d", root.join("ld")).unwrap();
-        let missing = root.join("codex/requirements.toml");
-        let got = root_entries(&root, &[&missing]).unwrap();
-        let os = std::ffi::OsString::from;
-        assert_eq!(
-            got,
-            vec![
-                RootEntry::Bind { name: os("a") },
-                RootEntry::Bind { name: os("d") },
-                RootEntry::Link {
-                    name: os("l"),
-                    target: "../nowhere".into()
-                },
-                RootEntry::Link {
-                    name: os("ld"),
-                    target: "d".into()
-                },
-                RootEntry::Bind { name: os("prog") },
-            ]
-        );
+        saman::entry(|b| {
+            let (dir, _) = script(b, "true");
+            let root = fs::canonicalize(dir.path()).unwrap();
+            eitri::replace_file(b, &root.join("a"), b"x").unwrap();
+            fs::create_dir(root.join("d")).unwrap();
+            fs::create_dir(root.join("codex")).unwrap();
+            eitri::replace_file(b, &root.join("codex/own.toml"), b"x").unwrap();
+            std::os::unix::fs::symlink("../nowhere", root.join("l")).unwrap();
+            std::os::unix::fs::symlink("d", root.join("ld")).unwrap();
+            let missing = root.join("codex/requirements.toml");
+            let got = root_entries(&root, &[&missing]).unwrap();
+            let os = std::ffi::OsString::from;
+            assert_eq!(
+                got,
+                vec![
+                    RootEntry::Bind { name: os("a") },
+                    RootEntry::Bind { name: os("d") },
+                    RootEntry::Link {
+                        name: os("l"),
+                        target: "../nowhere".into()
+                    },
+                    RootEntry::Link {
+                        name: os("ld"),
+                        target: "d".into()
+                    },
+                    RootEntry::Bind { name: os("prog") },
+                ]
+            );
+        })
+        .unwrap();
     }
 
     /// The fail-closed case: an entry that is not a file, a directory or a link (a FIFO, a socket) refuses the whole
     /// root, naming the entry; there is no partial `/etc`.
     #[test]
     fn a_private_root_with_an_entry_that_cannot_be_put_back_is_refused() {
-        let (dir, _) = script("true");
-        let root = fs::canonicalize(dir.path()).unwrap();
-        let fifo = std::ffi::CString::new(root.join("pipe").to_str().unwrap()).unwrap();
-        // SAFETY: a valid NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        let missing = root.join("x/y");
-        let e = root_entries(&root, &[&missing]).unwrap_err();
-        assert!(
-            e.message.contains("pipe") && e.message.contains("cannot be put back"),
-            "{}",
-            e.message
-        );
-        let _sock = std::os::unix::net::UnixListener::bind(root.join("sock")).unwrap();
-        fs::remove_file(root.join("pipe")).unwrap();
-        let e = root_entries(&root, &[&missing]).unwrap_err();
-        assert!(e.message.contains("sock"), "{}", e.message);
-        // an unreadable root is refused too
-        let e = root_entries(&root.join("nope"), &[&missing]).unwrap_err();
-        assert!(e.message.contains("cannot be put back"), "{}", e.message);
+        saman::entry(|b| {
+            let (dir, _) = script(b, "true");
+            let root = fs::canonicalize(dir.path()).unwrap();
+            let fifo = std::ffi::CString::new(root.join("pipe").to_str().unwrap()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            let missing = root.join("x/y");
+            let e = root_entries(&root, &[&missing]).unwrap_err();
+            assert!(
+                e.message.contains("pipe") && e.message.contains("cannot be put back"),
+                "{}",
+                e.message
+            );
+            let _sock = std::os::unix::net::UnixListener::bind(root.join("sock")).unwrap();
+            fs::remove_file(root.join("pipe")).unwrap();
+            let e = root_entries(&root, &[&missing]).unwrap_err();
+            assert!(e.message.contains("sock"), "{}", e.message);
+            // an unreadable root is refused too
+            let e = root_entries(&root.join("nope"), &[&missing]).unwrap_err();
+            assert!(e.message.contains("cannot be put back"), "{}", e.message);
+        })
+        .unwrap();
     }
 
     /// Only a bind at a path the host lacks makes a root private; the host's real `/etc` is listed as it is.
@@ -523,10 +536,10 @@ mod tests {
     }
 
     /// An executable shell script `body` in a fresh dir (kept alive by the returned guard).
-    fn script(body: &str) -> (tempfile::TempDir, PathBuf) {
+    fn script(b: &saman::Blocking, body: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::Builder::new().prefix("glp-").tempdir().unwrap();
         let p = dir.path().join("prog");
-        eitri::replace_file(&p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
+        eitri::replace_file(b, &p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         (dir, p)
     }
@@ -535,17 +548,20 @@ mod tests {
     /// pipe is read without blocking), never as a hang or a read error; ordinary output and a hang are as before.
     #[test]
     fn version_output_never_blocks_on_a_pipe_a_child_holds() {
-        let (_d, p) = script("sleep 5 &\nexit 0");
-        let out =
-            version_output(&p, Duration::from_secs(10)).expect("an empty answer, not an error");
-        assert_eq!(out, "");
-        let (_d, p) = script("echo bubblewrap 0.12.0");
-        assert_eq!(
-            version_output(&p, Duration::from_secs(10)).unwrap(),
-            "bubblewrap 0.12.0\n"
-        );
-        let (_d, p) = script("exec sleep 5");
-        assert!(version_output(&p, Duration::from_millis(200)).is_err());
+        saman::entry(|b| {
+            let (_d, p) = script(b, "sleep 5 &\nexit 0");
+            let out =
+                version_output(&p, Duration::from_secs(10)).expect("an empty answer, not an error");
+            assert_eq!(out, "");
+            let (_d, p) = script(b, "echo bubblewrap 0.12.0");
+            assert_eq!(
+                version_output(&p, Duration::from_secs(10)).unwrap(),
+                "bubblewrap 0.12.0\n"
+            );
+            let (_d, p) = script(b, "exec sleep 5");
+            assert!(version_output(&p, Duration::from_millis(200)).is_err());
+        })
+        .unwrap();
     }
 
     /// A tree under /tmp/glp-XXXXXX: `home/u` (the user's home) with `proj` (the task folder: `.env`, `cache/`) and
@@ -557,7 +573,7 @@ mod tests {
     }
 
     impl Fx {
-        fn new() -> Fx {
+        fn new(b2: &saman::Blocking) -> Fx {
             let dir = tempfile::Builder::new().prefix("glp-").tempdir().unwrap();
             let b = fs::canonicalize(dir.path()).unwrap();
             for d in [
@@ -572,7 +588,7 @@ mod tests {
                 fs::create_dir_all(b.join(d)).unwrap();
             }
             for f in ["home/u/proj/.env", "rt/s/S1/proxy.sock", "bin/ratatoskr"] {
-                eitri::replace_file(&b.join(f), b"x").unwrap();
+                eitri::replace_file(b2, &b.join(f), b"x").unwrap();
             }
             Fx { _dir: dir, b }
         }
@@ -665,7 +681,7 @@ mod tests {
     #[test]
     fn sources_are_opened_once_and_passed_by_fd() {
         saman::entry(|b| {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let valid = fx.valid();
             let opened = open_sources(b, &valid, &fx.helper()).expect("opens");
             let want = [
@@ -690,7 +706,7 @@ mod tests {
             // The write is swapped for a link to the canary after the open: the fd still holds the original.
             let task = fx.p("home/u/proj");
             let before = id(&task);
-            eitri::rename_dir(&task, &fx.p("home/u/proj.old")).unwrap();
+            eitri::rename_dir(b, &task, &fx.p("home/u/proj.old")).unwrap();
             std::os::unix::fs::symlink(fx.p("canary"), &task).unwrap();
             let w = opened.mounts().iter().find(|m| m.source == task).unwrap();
             assert_eq!(fd_id(&w.fd), before);
@@ -704,7 +720,7 @@ mod tests {
             allowed.extend(USR_MERGED.iter().map(|x| format!("/{x}")));
             allowed.extend(["/usr".into(), "/dev/null".into()]);
             allowed.extend(
-                host_layout()
+                host_layout(b)
                     .resolver
                     .map(|r| r.to_str().unwrap().to_owned()),
             );
@@ -742,10 +758,10 @@ mod tests {
     #[test]
     fn a_link_swapped_in_before_the_open_is_refused() {
         saman::entry(|b| {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let valid = fx.valid();
             let task = fx.p("home/u/proj");
-            eitri::rename_dir(&task, &fx.p("home/u/proj.old")).unwrap();
+            eitri::rename_dir(b, &task, &fx.p("home/u/proj.old")).unwrap();
             std::os::unix::fs::symlink(fx.p("canary"), &task).unwrap();
             let r = open_sources(b, &valid, &fx.helper()).expect_err("a link");
             assert_eq!(r.rule, Rule::NotCanonical, "{}", r.message);
@@ -759,7 +775,7 @@ mod tests {
     #[test]
     fn never_binds_run_user_or_home() {
         saman::entry(|b| {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let home = fx.p("home/u");
             for bad in [home.clone(), fx.p("home"), PathBuf::from("/run/user")] {
                 let mut s = fx.spec();
@@ -807,7 +823,7 @@ mod tests {
     #[test]
     fn hide_kind_by_lstat() {
         saman::entry(|b| {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let valid = fx.valid();
             let (argv, _) = argv(&valid, open_sources(b, &valid, &fx.helper()).unwrap(), &[]);
             let opts = options(&strings(&argv)).join(" ");
@@ -835,7 +851,7 @@ mod tests {
     #[test]
     fn kinds_are_checked() {
         saman::entry(|b| {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let mut s = fx.spec();
             s.home.as_mut().unwrap().source = fx.p("home/u/proj/.env");
             let r = open_sources(
@@ -866,76 +882,83 @@ mod tests {
     }
 
     /// A fake bwrap that would leave a marker if run; owned by a user, so it is never run.
-    fn fake(dir: &Path, name: &str, body: &str) -> PathBuf {
+    fn fake(b: &saman::Blocking, dir: &Path, name: &str, body: &str) -> PathBuf {
         let d = dir.join(name);
         fs::create_dir(&d).unwrap();
         let p = d.join("bwrap");
-        eitri::replace_file(&p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
+        eitri::replace_file(b, &p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
 
     #[test]
     fn find_refuses_a_user_owned_bwrap() {
-        // As root, under root-owned /var/lib so only the file's owner is wrong; otherwise a temp dir of the user's.
-        let base = if is_root() { "/var/lib" } else { "/tmp" };
-        let dir = tempfile::Builder::new()
-            .prefix("glp-")
-            .tempdir_in(base)
-            .unwrap();
-        let marker = dir.path().join("ran");
-        let p = fake(
-            dir.path(),
-            "u",
-            &format!(
-                "/usr/bin/touch {}; echo bubblewrap 0.12.0",
-                marker.display()
-            ),
-        );
-        if is_root() {
-            std::os::unix::fs::chown(&p, Some(65534), Some(65534)).unwrap();
-        }
-        let r = find_in(&[p.as_path()]).expect_err("user-owned");
-        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-        assert!(r.message.contains(p.to_str().unwrap()), "{}", r.message);
-        if is_root() {
-            assert!(r.message.contains("not owned by root"), "{}", r.message);
-        }
-        assert!(!marker.exists(), "the untrusted bwrap was run");
+        saman::entry(|b| {
+            // As root, under root-owned /var/lib so only the file's owner is wrong; otherwise a temp dir of the user's.
+            let base = if is_root() { "/var/lib" } else { "/tmp" };
+            let dir = tempfile::Builder::new()
+                .prefix("glp-")
+                .tempdir_in(base)
+                .unwrap();
+            let marker = dir.path().join("ran");
+            let p = fake(
+                b,
+                dir.path(),
+                "u",
+                &format!(
+                    "/usr/bin/touch {}; echo bubblewrap 0.12.0",
+                    marker.display()
+                ),
+            );
+            if is_root() {
+                std::os::unix::fs::chown(&p, Some(65534), Some(65534)).unwrap();
+            }
+            let r = find_in(b, &[p.as_path()]).expect_err("user-owned");
+            assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+            assert!(r.message.contains(p.to_str().unwrap()), "{}", r.message);
+            if is_root() {
+                assert!(r.message.contains("not owned by root"), "{}", r.message);
+            }
+            assert!(!marker.exists(), "the untrusted bwrap was run");
+        })
+        .unwrap();
     }
 
     /// Root-owned fake bwraps (needs uid 0, as in the container): the floor, garbage output and a hang are each
     /// refused; 0.12.0 is accepted with its path.
     #[test]
     fn find_applies_the_floor_and_the_deadline() {
-        if !is_root() {
-            annall::cli_err("skipped: needs uid 0 for root-owned fixtures").unwrap();
-            return;
-        }
-        let dir = tempfile::Builder::new()
-            .prefix("glp-")
-            .tempdir_in("/var/lib")
-            .unwrap();
-        let old = fake(dir.path(), "old", "echo bubblewrap 0.11.1");
-        let new = fake(dir.path(), "new", "echo bubblewrap 0.12.0");
-        let junk = fake(dir.path(), "junk", "echo bwrap version 12");
-        let fails = fake(dir.path(), "fails", "echo bubblewrap 0.12.0; exit 1");
-        let hang = fake(dir.path(), "hang", "exec /usr/bin/sleep 30");
+        saman::entry(|b| {
+            if !is_root() {
+                annall::cli_err("skipped: needs uid 0 for root-owned fixtures").unwrap();
+                return;
+            }
+            let dir = tempfile::Builder::new()
+                .prefix("glp-")
+                .tempdir_in("/var/lib")
+                .unwrap();
+            let old = fake(b, dir.path(), "old", "echo bubblewrap 0.11.1");
+            let new = fake(b, dir.path(), "new", "echo bubblewrap 0.12.0");
+            let junk = fake(b, dir.path(), "junk", "echo bwrap version 12");
+            let fails = fake(b, dir.path(), "fails", "echo bubblewrap 0.12.0; exit 1");
+            let hang = fake(b, dir.path(), "hang", "exec /usr/bin/sleep 30");
 
-        let r = find_in(&[old.as_path()]).expect_err("below the floor");
-        assert!(r.message.contains("CVE-2026-87766"), "{}", r.message);
-        let (prog, v) = find_in(&[Path::new("/nonexistent/bwrap"), new.as_path()]).unwrap();
-        assert_eq!((prog.path, v), (new.clone(), (0, 12, 0)));
-        assert_eq!(
-            find_in(&[junk.as_path()]).unwrap_err().rule,
-            Rule::Malformed
-        );
-        assert_eq!(
-            find_in(&[fails.as_path()]).unwrap_err().rule,
-            Rule::Malformed
-        );
-        let r = find_with(&[hang.as_path()], Duration::from_millis(300)).expect_err("hangs");
-        assert!(r.message.contains("--version"), "{}", r.message);
+            let r = find_in(b, &[old.as_path()]).expect_err("below the floor");
+            assert!(r.message.contains("CVE-2026-87766"), "{}", r.message);
+            let (prog, v) = find_in(b, &[Path::new("/nonexistent/bwrap"), new.as_path()]).unwrap();
+            assert_eq!((prog.path, v), (new.clone(), (0, 12, 0)));
+            assert_eq!(
+                find_in(b, &[junk.as_path()]).unwrap_err().rule,
+                Rule::Malformed
+            );
+            assert_eq!(
+                find_in(b, &[fails.as_path()]).unwrap_err().rule,
+                Rule::Malformed
+            );
+            let r = find_with(b, &[hang.as_path()], Duration::from_millis(300)).expect_err("hangs");
+            assert!(r.message.contains("--version"), "{}", r.message);
+        })
+        .unwrap();
     }
 
     /// The layout is the host's: a merged-/usr dir is listed exactly when it is a link, and the resolver's file only
@@ -943,28 +966,31 @@ mod tests {
     /// of the same owners that nobody else can write (systemd-resolved's stub is `systemd-resolve`'s).
     #[test]
     fn host_layout_reads_the_host() {
-        let layout = host_layout();
-        for x in USR_MERGED {
-            let link =
-                fs::symlink_metadata(format!("/{x}")).is_ok_and(|m| m.file_type().is_symlink());
-            assert_eq!(layout.usr_links.contains(x), link, "/{x}");
-        }
-        let real = fs::canonicalize("/etc/resolv.conf").ok();
-        let trusted = real.as_deref().is_some_and(|r| {
-            resolver_bindable(r) && eitri::system_owned_file(r, sys_uid_max()).is_ok()
-        });
-        match &layout.resolver {
-            Some(r) => {
-                assert_eq!(real.as_ref(), Some(r));
-                assert!(trusted, "{r:?}");
-                assert!(
-                    r.starts_with("/run/") && !r.starts_with("/run/user"),
-                    "{r:?}"
-                );
-                assert!(fs::metadata(r).unwrap().is_file(), "{r:?}");
+        saman::entry(|b| {
+            let layout = host_layout(b);
+            for x in USR_MERGED {
+                let link =
+                    fs::symlink_metadata(format!("/{x}")).is_ok_and(|m| m.file_type().is_symlink());
+                assert_eq!(layout.usr_links.contains(x), link, "/{x}");
             }
-            None => assert!(!trusted, "{real:?} should have been bound"),
-        }
+            let real = fs::canonicalize("/etc/resolv.conf").ok();
+            let trusted = real.as_deref().is_some_and(|r| {
+                resolver_bindable(r) && eitri::system_owned_file(b, r, sys_uid_max(b)).is_ok()
+            });
+            match &layout.resolver {
+                Some(r) => {
+                    assert_eq!(real.as_ref(), Some(r));
+                    assert!(trusted, "{r:?}");
+                    assert!(
+                        r.starts_with("/run/") && !r.starts_with("/run/user"),
+                        "{r:?}"
+                    );
+                    assert!(fs::metadata(r).unwrap().is_file(), "{r:?}");
+                }
+                None => assert!(!trusted, "{real:?} should have been bound"),
+            }
+        })
+        .unwrap();
     }
 
     #[test]
@@ -999,7 +1025,7 @@ mod tests {
     #[test]
     fn helper_is_bound_read_only_inside() {
         saman::entry(|b| {
-            let fx = Fx::new();
+            let fx = Fx::new(b);
             let opened = open_sources(b, &fx.valid(), &fx.helper()).unwrap();
             assert_eq!(opened.helper().mode, Mode::Ro);
             assert_eq!(opened.helper().dest, Path::new(HELPER_INSIDE));

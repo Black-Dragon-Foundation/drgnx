@@ -101,10 +101,11 @@ fn serve(stream: UnixStream) {
     }
 }
 
-fn wrapper(dir: &Path) -> PathBuf {
+fn wrapper(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let path = dir.join("scripted-hub.sh");
     let exe = std::env::current_exe().unwrap();
     hlaup::write(
+        b,
         &path,
         format!(
             "#!/bin/sh\nRTSK_SCRIPTED_HUB=1 exec '{}' --exact scripted_hub --nocapture\n",
@@ -148,7 +149,7 @@ const PING_ROW: &str = r#"{"scenario": "ok/ping", "requires": ["v1"], "doc": "a 
 fn a_scenario_against_a_scripted_hub() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let hub = wrapper(dir.path());
+        let hub = wrapper(b, dir.path());
         let good = dir.path().join("good");
         rows(b, &good, &[("ok/ping.jsonl", PING_ROW)]);
         let (out, code) = run(b, &hub, &good);
@@ -215,7 +216,7 @@ const FILES_ROW: &str = r#"{"scenario": "ok/files-and-eof", "requires": ["v1"], 
 fn file_globs_contains_and_a_send_with_eof() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let hub = wrapper(dir.path());
+        let hub = wrapper(b, dir.path());
         let good = dir.path().join("good");
         rows(
             b,
@@ -257,7 +258,7 @@ const TASK15_ROW: &str = r#"{"scenario": "ok/task15-verbs", "requires": ["v1"], 
 fn repeat_pause_lacks_and_sqlite_queries() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let hub = wrapper(dir.path());
+        let hub = wrapper(b, dir.path());
         let good = dir.path().join("good");
         rows(
             b,
@@ -308,7 +309,7 @@ const USER_ROW: &str = r#"{"scenario": "hello/user-connect", "requires": ["v1"],
 fn a_user_connect_on_a_v1_target_does_the_hello() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let hub = wrapper(dir.path());
+        let hub = wrapper(b, dir.path());
         // the hub challenges, the harness answers with a proof the scripted hub checks on its own; the first line the
         // test sees after the connect is the ping answer, not the challenge
         let rows_dir = dir.path().join("rows");
@@ -341,7 +342,7 @@ fn registry(b: &saman::Blocking, dir: &Path, methods: Value) -> PathBuf {
 fn bad_params_sends_empty_and_a_wrong_type_to_every_method_with_required_params() {
     saman::entry(|b| {
     let dir = tempfile::tempdir().unwrap();
-    let hub = wrapper(dir.path());
+    let hub = wrapper(b, dir.path());
     let need = json!({"name": "t/need", "params": {"type": "object", "required": ["a"],
                       "properties": {"a": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"type": "string"}}}});
     let none = json!({"name": "t/none", "params": {"type": "object"}});
@@ -394,7 +395,7 @@ const MATRIX_ROW: &str = r#"{"scenario": "class/m", "requires": ["v1"], "doc": "
 fn class_matrix_calls_every_method_from_every_class_and_the_ending_ones_last() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let hub = wrapper(dir.path());
+        let hub = wrapper(b, dir.path());
         let table = |name: &str, t: Value| {
             let path = dir.path().join(name);
             eitri::fs::write(b, &path, t.to_string()).unwrap();

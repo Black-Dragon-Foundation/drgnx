@@ -27,7 +27,7 @@ fn spec(id: &str) -> &'static ModelSpec {
 }
 
 /// A small model of our own, for the cache's flows: its sums are computed, so a test can break them.
-fn tiny(dir: &Path) -> ModelSpec {
+fn tiny(b: &saman::Blocking, dir: &Path) -> ModelSpec {
     let mut files = Vec::new();
     for (name, body) in [
         ("config.json", "{}"),
@@ -35,7 +35,7 @@ fn tiny(dir: &Path) -> ModelSpec {
     ] {
         let path = dir.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        eitri::replace_file(&path, body.as_bytes()).unwrap();
+        eitri::replace_file(b, &path, body.as_bytes()).unwrap();
         let sha256: &'static str = cache::sha256_file(&path).unwrap().leak();
         files.push(ModelFile {
             name,
@@ -115,57 +115,65 @@ fn tables_name_no_onnx_or_gguf() {
 // test-pattern: D (pure). CI fetches the volume from this list (.github/ci/models.sh), so it is the table, line for line.
 #[test]
 fn the_ci_model_list_is_the_table() {
-    let list = eitri::read_string(
-        &fs::canonicalize(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/ci/models.txt"),
+    saman::entry(|b| {
+        let list = eitri::read_string(
+            b,
+            &fs::canonicalize(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/ci/models.txt"),
+            )
+            .unwrap(),
+            1 << 20,
         )
-        .unwrap(),
-        1 << 20,
-    )
+        .unwrap();
+        let listed: Vec<&str> = list
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+            .collect();
+        let table: Vec<String> = MODELS
+            .iter()
+            .flat_map(|m| {
+                m.files
+                    .iter()
+                    .map(|f| format!("{} {} {} {} {}", m.id, m.repo, m.revision, f.name, f.sha256))
+            })
+            .collect();
+        assert_eq!(listed, table);
+    })
     .unwrap();
-    let listed: Vec<&str> = list
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
-        .collect();
-    let table: Vec<String> = MODELS
-        .iter()
-        .flat_map(|m| {
-            m.files
-                .iter()
-                .map(|f| format!("{} {} {} {} {}", m.id, m.repo, m.revision, f.name, f.sha256))
-        })
-        .collect();
-    assert_eq!(listed, table);
 }
 
 // test-pattern: D (pure). The pack's `test-models` fetch reads this list (the `files` preset: `URL SHA256 NAME`), so it is
 // the table too, line for line: each file's Hugging Face URL at its pinned revision, its sum, and `ID/FILE` as its name.
 #[test]
 fn models_files_equals_models_table() {
-    let list = eitri::read_string(
-        &fs::canonicalize(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/ci/models.files"),
+    saman::entry(|b| {
+        let list = eitri::read_string(
+            b,
+            &fs::canonicalize(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/ci/models.files"),
+            )
+            .unwrap(),
+            1 << 20,
         )
-        .unwrap(),
-        1 << 20,
-    )
-    .unwrap();
-    let listed: Vec<&str> = list
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
-        .collect();
-    let table: Vec<String> = MODELS
-        .iter()
-        .flat_map(|m| {
-            m.files.iter().map(|f| {
-                format!(
-                    "https://huggingface.co/{}/resolve/{}/{} {} {}/{}",
-                    m.repo, m.revision, f.name, f.sha256, m.id, f.name
-                )
+        .unwrap();
+        let listed: Vec<&str> = list
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+            .collect();
+        let table: Vec<String> = MODELS
+            .iter()
+            .flat_map(|m| {
+                m.files.iter().map(|f| {
+                    format!(
+                        "https://huggingface.co/{}/resolve/{}/{} {} {}/{}",
+                        m.repo, m.revision, f.name, f.sha256, m.id, f.name
+                    )
+                })
             })
-        })
-        .collect();
-    assert_eq!(listed, table);
+            .collect();
+        assert_eq!(listed, table);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -319,8 +327,9 @@ fn never_pads() {
 
 #[test]
 fn corrupt_file_refuses_load() {
+    saman::entry(|b| {
     let dir = tempfile::tempdir().unwrap();
-    let spec = tiny(dir.path());
+    let spec = tiny(b, dir.path());
     assert_eq!(cache::state(&spec, dir.path()), ModelState::Ready);
     cache::verify(&spec, dir.path()).unwrap();
 
@@ -328,7 +337,7 @@ fn corrupt_file_refuses_load() {
     let path = dir.path().join("sub/data.bin");
     let mut body = fs::read(&path).unwrap();
     body[0] ^= 1;
-    eitri::replace_file(&path, &body).unwrap();
+    eitri::replace_file(b, &path, &body).unwrap();
     assert_eq!(
         cache::state(&spec, dir.path()),
         ModelState::Corrupt {
@@ -339,51 +348,59 @@ fn corrupt_file_refuses_load() {
         matches!(cache::verify(&spec, dir.path()), Err(CacheError::Corrupt(f)) if f == "sub/data.bin")
     );
 
-    eitri::replace_file(&path, b"short").unwrap();
+    eitri::replace_file(b, &path, b"short").unwrap();
     assert_eq!(
         cache::state(&spec, dir.path()),
         ModelState::Corrupt {
             file: "sub/data.bin".into()
         }
     );
+}).unwrap();
 }
 
 #[test]
 fn partial_and_missing_are_told_apart() {
-    let dir = tempfile::tempdir().unwrap();
-    let spec = tiny(dir.path());
-    let empty = tempfile::tempdir().unwrap();
-    assert_eq!(cache::state(&spec, empty.path()), ModelState::Missing);
-    fs::remove_file(dir.path().join("sub/data.bin")).unwrap();
-    eitri::replace_file(&dir.path().join("sub/data.bin.part"), b"some").unwrap();
-    let total = download_bytes(&spec);
-    assert_eq!(
-        cache::state(&spec, dir.path()),
-        ModelState::Partial { have: 2 + 4, total }
-    );
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = tiny(b, dir.path());
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(cache::state(&spec, empty.path()), ModelState::Missing);
+        fs::remove_file(dir.path().join("sub/data.bin")).unwrap();
+        eitri::replace_file(b, &dir.path().join("sub/data.bin.part"), b"some").unwrap();
+        let total = download_bytes(&spec);
+        assert_eq!(
+            cache::state(&spec, dir.path()),
+            ModelState::Partial { have: 2 + 4, total }
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn import_verifies_sums() {
-    let source = tempfile::tempdir().unwrap();
-    let spec = tiny(source.path());
-    let root = tempfile::tempdir().unwrap();
-    let dir = cache::model_dir(root.path(), &spec);
-    assert!(dir.ends_with("tiny-0123456789ab"));
-    cache::import(&spec, source.path(), &dir).unwrap();
-    assert_eq!(cache::state(&spec, &dir), ModelState::Ready);
+    saman::entry(|b| {
+        let source = tempfile::tempdir().unwrap();
+        let spec = tiny(b, source.path());
+        let root = tempfile::tempdir().unwrap();
+        let dir = cache::model_dir(root.path(), &spec);
+        assert!(dir.ends_with("tiny-0123456789ab"));
+        cache::import(b, &spec, source.path(), &dir).unwrap();
+        assert_eq!(cache::state(&spec, &dir), ModelState::Ready);
 
-    // a bad source: nothing lands under a real name
-    eitri::replace_file(
-        &source.path().join("sub/data.bin"),
-        b"some bytes of a m0del",
-    )
+        // a bad source: nothing lands under a real name
+        eitri::replace_file(
+            b,
+            &source.path().join("sub/data.bin"),
+            b"some bytes of a m0del",
+        )
+        .unwrap();
+        let other = root.path().join("other");
+        assert!(matches!(
+            cache::import(b, &spec, source.path(), &other),
+            Err(CacheError::Corrupt(_))
+        ));
+        assert!(!other.join("sub/data.bin").exists() && !other.join("sub/data.bin.part").exists());
+        assert!(!matches!(cache::state(&spec, &other), ModelState::Ready));
+    })
     .unwrap();
-    let other = root.path().join("other");
-    assert!(matches!(
-        cache::import(&spec, source.path(), &other),
-        Err(CacheError::Corrupt(_))
-    ));
-    assert!(!other.join("sub/data.bin").exists() && !other.join("sub/data.bin.part").exists());
-    assert!(!matches!(cache::state(&spec, &other), ModelState::Ready));
 }

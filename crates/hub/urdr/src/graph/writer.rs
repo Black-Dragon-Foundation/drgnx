@@ -543,9 +543,13 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// The write connection: a missing file is made 0600 first; WAL, `synchronous`, `secure_delete=ON`, busy timeout.
-fn open_conn(path: &Path, synchronous_full: bool) -> Result<Connection, String> {
+fn open_conn(
+    b: &saman::Blocking,
+    path: &Path,
+    synchronous_full: bool,
+) -> Result<Connection, String> {
     // a taken name is fine: the file exists already
-    eitri::create_new(path, 0o600).map_err(|e| e.to_string())?;
+    eitri::create_new(b, path, 0o600).map_err(|e| e.to_string())?;
     let s = |e: rusqlite::Error| e.to_string();
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(s)?;
@@ -708,7 +712,7 @@ impl State {
     fn open(&mut self, b: &saman::Blocking) {
         self.conn = None;
         self.hooked = false;
-        let outcome = match open_conn(&self.path, self.opts.synchronous_full) {
+        let outcome = match open_conn(b, &self.path, self.opts.synchronous_full) {
             Err(e) => {
                 self.id = None;
                 OpenOutcome::NotReady(format!("{}: cannot open: {e}", self.path.display()))
@@ -2079,10 +2083,11 @@ pub(crate) mod tests {
             for suffix in ["", "-wal", "-shm"] {
                 // a suffix with no file (no -wal after a checkpoint) is not an error here
                 if dir.path().join(format!("work.db{suffix}")).exists() {
-                    eitri::rename_file(
+                    eitri::rename_file_async(
                         &dir.path().join(format!("work.db{suffix}")),
                         &dir.path().join(format!("old.db{suffix}")),
                     )
+                    .await
                     .unwrap();
                 }
             }

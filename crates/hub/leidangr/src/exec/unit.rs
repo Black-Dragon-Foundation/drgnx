@@ -233,7 +233,7 @@ pub fn scope_leader(b: &saman::Blocking, id: &str) -> Option<(i32, u64)> {
     }
     let scope =
         crate::runners::local::job_slice_dir(b, id).join(format!("{}.scope", unit_name(id)));
-    leader_in(&scope)
+    leader_in(b, &scope)
 }
 
 /// See the Linux one: no scope elsewhere.
@@ -244,18 +244,28 @@ pub fn scope_leader(_id: &str) -> Option<(i32, u64)> {
 
 /// The process of the cgroup folder DIR (its `cgroup.procs`) that started first, with its start time: a scope's
 /// wrapper shell, which starts before everything it runs. None: no folder, or no process in it.
-pub fn leader_in(dir: &Path) -> Option<(i32, u64)> {
-    let procs = eitri::read_string(&dir.join("cgroup.procs"), eitri::SMALL_FILE).ok()?;
+pub fn leader_in(b: &saman::Blocking, dir: &Path) -> Option<(i32, u64)> {
+    let procs = eitri::read_string(b, &dir.join("cgroup.procs"), eitri::SMALL_FILE).ok()?;
     procs
         .split_whitespace()
         .filter_map(|p| p.parse::<i32>().ok())
-        .filter_map(|p| draugr::start_time(p).ok().map(|t| (p, t)))
+        .filter_map(|p| draugr::start_time(b, p).ok().map(|t| (p, t)))
         .min_by_key(|&(_, t)| t)
 }
 
 /// Whether PID is still the process that started at START_TIME (a reused pid is not).
-pub fn same_process(pid: i32, start_time: u64) -> bool {
-    draugr::alive(pid) && draugr::start_time(pid).is_ok_and(|t| t == start_time)
+pub fn same_process(b: &saman::Blocking, pid: i32, start_time: u64) -> bool {
+    draugr::alive(pid) && draugr::start_time(b, pid).is_ok_and(|t| t == start_time)
+}
+
+/// [`same_process`] from async code: the read runs on the FS class (a failed hand-off is "not the same").
+pub async fn same_process_async(pid: i32, start_time: u64) -> bool {
+    saman::blocking::FS
+        .run("leidangr-same-process", move |b| {
+            same_process(b, pid, start_time)
+        })
+        .await
+        .unwrap_or(false)
 }
 
 /// The exit code the wrapper wrote, if it got that far.

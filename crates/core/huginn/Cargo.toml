@@ -16,6 +16,7 @@ serde = { workspace = true, optional = true }
 [dev-dependencies]
 stund.workspace = true
 eitri.workspace = true
+saman.workspace = true  # the tests take the blocking token for their file reads
 annall.workspace = true
 insta.workspace = true
 proptest.workspace = true

@@ -346,7 +346,10 @@ uninterruptible sleep (`D`) in a filesystem, page or block wait channel (`saman:
 - the canaries' beats read `slow` (`Beat::now`, from the kernel at read time), so the control watch makes no dump, no held
   ping and no hang count.
 A wait past the bound, or one worker held by anything else (a lock, a computation, an unknown wait), is a stall as before.
-The sync call that waits is still a defect of its owner: the line names the task.
+The sync call that waits is still a defect of its owner: the line names the task. A worker in a lock's `futex` wait is a
+stall too, also when the lock's holder waits on the disk: the rule reads the held worker, never the holder. So a lock that
+workers read is never held across a file operation, on any thread (the session table: `Sessions::unbind_all`, run by the
+stop on the main thread, which the watchdog does not see, removes its sockets after the table's look).
 
 **A runtime the machine did not run is the machine's load, and it is never silent.** On a loaded machine the hub's threads
 can wait to run for a few hundred ms, and every canary is late with no worker in a poll. At each look the stall thread

@@ -1096,7 +1096,7 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
         annall::err_line(&format!("ratatoskr runner: {e}"));
         1
     };
-    let mut c = match Client::user(env, Duration::from_secs(5)) {
+    let mut c = match Client::user(b, env, Duration::from_secs(5)) {
         Ok(c) => c,
         Err(e) => return fail(e),
     };
@@ -1240,7 +1240,8 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     if hub != 0 {
         return hub;
     }
-    match Client::user(env, Duration::from_secs(5)).and_then(|mut c| c.call(method, params, within))
+    match Client::user(b, env, Duration::from_secs(5))
+        .and_then(|mut c| c.call(method, params, within))
     {
         Ok(a) => {
             // the graph's chains and holders are lines of words

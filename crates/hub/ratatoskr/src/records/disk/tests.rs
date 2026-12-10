@@ -297,7 +297,7 @@ fn a_pinned_recording_is_never_removed() {
     saman::entry(|b| {
         let rx = Rx::new(b);
         let d = rx.recording(b, "2026-10-01-old", "complete", 40 * DAY);
-        set_pin(&rx.pins, "2026-10-01-old", true).unwrap();
+        set_pin(b, &rx.pins, "2026-10-01-old", true).unwrap();
         let src = rx.source(None);
         assert!(src.live(b, "recording/2026-10-01-old"));
         assert_eq!(
@@ -313,7 +313,7 @@ fn a_pinned_recording_is_never_removed() {
         assert_eq!(done.len(), 1);
         assert!(done[0].refused.is_some(), "the refusal is recorded");
         // let go: it is past its age and clean, so it goes
-        set_pin(&rx.pins, "2026-10-01-old", false).unwrap();
+        set_pin(b, &rx.pins, "2026-10-01-old", false).unwrap();
         assert!(!rx.source(None).live(b, "recording/2026-10-01-old"));
         let done = run(b, &mut reg);
         assert!(!d.exists());
@@ -444,7 +444,7 @@ fn recordings_list_with_their_state() {
         let rx = Rx::new(b);
         rx.recording(b, "2026-10-01-old", "complete", 40 * DAY);
         rx.recording(b, "2026-11-10-mid", "complete", 10 * DAY);
-        set_pin(&rx.pins, "2026-11-10-mid", true).unwrap();
+        set_pin(b, &rx.pins, "2026-11-10-mid", true).unwrap();
         let rows = rx.source(None).list(b, now()).unwrap();
         let got: Vec<(&str, &str, &str)> = rows
             .iter()

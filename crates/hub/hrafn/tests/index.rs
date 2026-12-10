@@ -798,15 +798,31 @@ mod fresh {
     }
 
     /// Under the temp dir's real path: a root with a link in its path is refused (macOS's /var is one).
-    fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
+    fn repo(b: &saman::Blocking, files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         git(dir.path(), &["init", "-q"]);
         for (p, c) in files {
-            eitri::replace_file(&dir.path().join(p), c.as_bytes()).unwrap();
+            eitri::replace_file(b, &dir.path().join(p), c.as_bytes()).unwrap();
         }
         git(dir.path(), &["add", "-A"]);
         git(dir.path(), &["commit", "-q", "-m", "one"]);
         dir
+    }
+
+    /// [`repo`] for an async test, on [`crate::on_class`].
+    async fn repo_async(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let files: Vec<(String, String)> = files
+            .iter()
+            .map(|(p, c)| (p.to_string(), c.to_string()))
+            .collect();
+        crate::on_class(move |b| {
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, c)| (p.as_str(), c.as_str()))
+                .collect();
+            repo(b, &files)
+        })
+        .await
     }
 
     /// The listing of DIR, on the blocking class.
@@ -827,15 +843,16 @@ mod fresh {
     #[test]
     fn uncommitted_edit_counts() {
         saman::block_on_current(async {
-            let d = repo(&[("a.el", A)]);
+            let d = repo_async(&[("a.el", A)]).await;
             let s = store().await;
             let first = listed(d.path(), &Config::default()).await;
             index(&s, d.path(), &first).await;
 
-            eitri::replace_file(
+            eitri::replace_file_async(
                 &d.path().join("a.el"),
                 format!("{A}(defun a-three () 3)\n").as_bytes(),
             )
+            .await
             .unwrap();
             let edited = listed(d.path(), &Config::default()).await;
             assert_ne!(
@@ -879,7 +896,7 @@ mod fresh {
             for (p, c) in &refs {
                 let f = dir.path().join(p);
                 std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-                eitri::replace_file(&f, c.as_bytes()).unwrap();
+                eitri::replace_file_async(&f, c.as_bytes()).await.unwrap();
             }
             git(dir.path(), &["add", "-A"]);
             git(dir.path(), &["commit", "-q", "-m", "one"]);
@@ -940,7 +957,7 @@ mod fresh {
     #[test]
     fn excluded_only_commit_is_not_stale() {
         saman::block_on_current(async {
-            let d = repo(&[("a.el", A), ("notes.txt", "one\n")]);
+            let d = repo_async(&[("a.el", A), ("notes.txt", "one\n")]).await;
             let config = Config {
                 user: hrafn::rules::RuleSet {
                     ignore: vec!["*.txt".into()],
@@ -951,7 +968,9 @@ mod fresh {
             let s = store().await;
             index(&s, d.path(), &listed(d.path(), &config).await).await;
 
-            eitri::replace_file(&d.path().join("notes.txt"), b"two\n").unwrap();
+            eitri::replace_file_async(&d.path().join("notes.txt"), b"two\n")
+                .await
+                .unwrap();
             git(d.path(), &["commit", "-q", "-am", "notes only"]);
             let now = listed(d.path(), &config).await;
             assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
@@ -963,7 +982,7 @@ mod fresh {
     #[test]
     fn no_watches_falls_back_to_the_hash_diff() {
         saman::block_on_current(async {
-            let d = repo(&[("a.el", A), ("b.el", B)]);
+            let d = repo_async(&[("a.el", A), ("b.el", B)]).await;
             let s = store().await;
             index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
             assert!(
@@ -973,7 +992,9 @@ mod fresh {
                     .is_empty()
             );
 
-            eitri::replace_file(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n").unwrap();
+            eitri::replace_file_async(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n")
+                .await
+                .unwrap();
             std::fs::remove_file(d.path().join("a.el")).unwrap();
             let now = listed(d.path(), &Config::default()).await;
             let changes = diff(&s, &now, 1000).await.unwrap();

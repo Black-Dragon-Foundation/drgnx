@@ -93,12 +93,17 @@ impl Store {
 
     /// Append ENTRIES (index, entry), redacted.  A batch after the first starts on a line of its own (a blank line
     /// between batches, which [`Store::load`] skips), so a line a hub left torn when it died never swallows the next.
-    pub fn append(&self, sid: &str, entries: &[(u64, Entry)]) -> std::io::Result<()> {
+    pub fn append(
+        &self,
+        b: &saman::Blocking,
+        sid: &str,
+        entries: &[(u64, Entry)],
+    ) -> std::io::Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
         self.ensure()?;
-        let mut f = eitri::open_append(&self.file(sid, "jsonl"), Some(0o600))
+        let mut f = eitri::open_append(b, &self.file(sid, "jsonl"), Some(0o600))
             .map_err(std::io::Error::from)?;
         let mut buf = String::new();
         if f.metadata()?.len() > 0 {
@@ -185,6 +190,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let s = Store::new(dir.path());
             s.append(
+                b,
                 "a1",
                 &[
                     (0, entry(EntryType::User, &format!("here: {}", key()))),
@@ -218,13 +224,13 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let s = Store::new(dir.path());
-            s.append("a1", &[(0, entry(EntryType::User, "first"))])
+            s.append(b, "a1", &[(0, entry(EntryType::User, "first"))])
                 .unwrap();
             let path = dir.path().join("transcripts/a1.jsonl");
-            let mut f = eitri::open_append(&path, Some(0o600)).unwrap();
+            let mut f = eitri::open_append(b, &path, Some(0o600)).unwrap();
             f.write_all(b"{\"n\": 1, \"entry\": {\"ty").unwrap();
             drop(f);
-            s.append("a1", &[(1, entry(EntryType::Agent, "second"))])
+            s.append(b, "a1", &[(1, entry(EntryType::Agent, "second"))])
                 .unwrap();
             let back = s.load(b, "a1");
             assert_eq!(

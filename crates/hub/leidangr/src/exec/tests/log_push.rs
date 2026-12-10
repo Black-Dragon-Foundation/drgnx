@@ -98,7 +98,8 @@ fn a_keyed_local_jobs_log_is_pushed_redacted() {
         let (text, end) = until_end(&mut rx, |so_far| {
             if so_far.contains(&format!("out={mask}.")) {
                 // the job still runs: the end is not sent yet
-                hlaup::write(&go, "go").unwrap();
+                let go = go.clone();
+                super::on_thread(move |b| hlaup::write(b, &go, "go")).unwrap();
             }
         })
         .await;

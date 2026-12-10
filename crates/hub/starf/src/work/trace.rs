@@ -338,7 +338,8 @@ pub trait Probe {
     /// P's true name (links followed), or `None` when it does not exist.
     fn real(&mut self, p: &Path) -> Option<PathBuf>;
     /// Of PATHS (true names under ROOT), those git ignores.
-    fn ignored(&mut self, root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf>;
+    fn ignored(&mut self, b: &saman::Blocking, root: &Path, paths: &[PathBuf])
+    -> BTreeSet<PathBuf>;
 }
 
 /// Where opens are kept: under one of `roots`, never under one of `never`.
@@ -396,7 +397,12 @@ fn clean(p: &Path) -> PathBuf {
 
 /// What SEEN keeps under RULES, as presence (`opened`, no line): each path by its true name, under a root and
 /// nowhere it never is, not git-ignored; a missing one is dropped (a write is looked at now, at its step's close).
-pub fn touches(seen: &Seen, rules: &Rules, probe: &mut impl Probe) -> Vec<Touch> {
+pub fn touches(
+    b: &saman::Blocking,
+    seen: &Seen,
+    rules: &Rules,
+    probe: &mut impl Probe,
+) -> Vec<Touch> {
     let mut kept: BTreeMap<PathBuf, Mode> = BTreeMap::new();
     let mut by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     let all = seen
@@ -422,7 +428,7 @@ pub fn touches(seen: &Seen, rules: &Rules, probe: &mut impl Probe) -> Vec<Touch>
         *m = (*m).max(mode);
     }
     for (root, paths) in by_root {
-        for p in probe.ignored(&root, &paths) {
+        for p in probe.ignored(b, &root, &paths) {
             kept.remove(&p);
         }
     }

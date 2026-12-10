@@ -247,7 +247,13 @@ pub const READ_EVERY_S: u64 = 60;
 
 /// A reading at AT of the job's SLICE (its cgroup folder) and LOGS, after PREV. A slice that can't be read counts a
 /// whole core since PREV and no IO: an unknown is never idle, so such a job can only go silent.
-pub fn read(at: Duration, slice: Option<&Path>, logs: &[PathBuf], prev: &Reading) -> Reading {
+pub fn read(
+    b: &saman::Blocking,
+    at: Duration,
+    slice: Option<&Path>,
+    logs: &[PathBuf],
+    prev: &Reading,
+) -> Reading {
     let log_bytes = logs
         .iter()
         .map(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
@@ -255,7 +261,7 @@ pub fn read(at: Duration, slice: Option<&Path>, logs: &[PathBuf], prev: &Reading
     // no cgroups to read without the probe (Android): every slice is one that can't be read
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let stat = slice.map(|p| {
-        CgroupStat::read(p).map(|s| (s.cpu_usec, s.io_bytes, s.current, s.limit, s.max_events))
+        CgroupStat::read(b, p).map(|s| (s.cpu_usec, s.io_bytes, s.current, s.limit, s.max_events))
     });
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let stat: Option<io::Result<(u64, u64, u64, u64, u64)>> =
@@ -304,13 +310,14 @@ pub fn stuck_report(
     );
     let (mut procs, mut containers) = (vec![], vec![]);
     if let Some(s) = slice {
-        walk(s, &mut procs, &mut containers);
+        walk(b2, s, &mut procs, &mut containers);
     }
     t.push_str("\n== processes (pid state cpu_s name)\n");
     // /proc counts in USER_HZ, 100 on every Linux the runner supports
     let tick = 100.0;
     for pid in &procs {
         let stat = eitri::read_string(
+            b2,
             std::path::Path::new(&format!("/proc/{pid}/stat")),
             eitri::SMALL_FILE,
         )
@@ -358,6 +365,7 @@ pub fn stuck_report(
     if let Some(s) = slice {
         t.push_str(
             &eitri::read_string(
+                b2,
                 std::path::Path::new(&s.join("memory.events")),
                 eitri::SMALL_FILE,
             )
@@ -365,6 +373,7 @@ pub fn stuck_report(
         );
     }
     eitri::replace_file(
+        b2,
         std::path::Path::new(&dir.join(STUCK)),
         AsRef::<[u8]>::as_ref(&t),
     )
@@ -372,8 +381,9 @@ pub fn stuck_report(
 }
 
 /// The pids under cgroup DIR, and the containers (podman's `libpod-<id>.scope`).
-fn walk(dir: &Path, procs: &mut Vec<u32>, containers: &mut Vec<String>) {
+fn walk(b: &saman::Blocking, dir: &Path, procs: &mut Vec<u32>, containers: &mut Vec<String>) {
     if let Ok(t) = eitri::read_string(
+        b,
         std::path::Path::new(&dir.join("cgroup.procs")),
         eitri::SMALL_FILE,
     ) {
@@ -397,7 +407,7 @@ fn walk(dir: &Path, procs: &mut Vec<u32>, containers: &mut Vec<String>) {
         {
             containers.push(id.to_string());
         }
-        walk(&s, procs, containers);
+        walk(b, &s, procs, containers);
     }
 }
 
@@ -633,73 +643,78 @@ mod tests {
     /// a busy core (an unknown is never idle), so it can only go silent.
     #[test]
     fn a_host_reads_the_slice_and_its_logs() {
-        assert_eq!(period_s(&limits()), 60);
-        let short = GuardLimits {
-            stall_s: 20,
-            silent_s: 40,
-            ..limits()
-        };
-        assert_eq!(period_s(&short), 5);
-        let tiny = GuardLimits {
-            stall_s: 2,
-            silent_s: 4,
-            ..limits()
-        };
-        assert_eq!(period_s(&tiny), 1);
+        saman::entry(|b2| {
+            assert_eq!(period_s(&limits()), 60);
+            let short = GuardLimits {
+                stall_s: 20,
+                silent_s: 40,
+                ..limits()
+            };
+            assert_eq!(period_s(&short), 5);
+            let tiny = GuardLimits {
+                stall_s: 2,
+                silent_s: 4,
+                ..limits()
+            };
+            assert_eq!(period_s(&tiny), 1);
 
-        let d = tempfile::tempdir().unwrap();
-        let slice = d.path().join("slice");
-        std::fs::create_dir_all(&slice).unwrap();
-        for (f, s) in [
-            ("memory.current", "1048576\n"),
-            ("memory.max", "2097152\n"),
-            ("memory.events", "low 0\nhigh 0\nmax 7\noom 0\noom_kill 0\n"),
-            ("cpu.stat", "usage_usec 5000000\n"),
-            (
-                "io.stat",
-                "8:0 rbytes=10 wbytes=20 rios=1 wios=1 dbytes=0 dios=0\n",
-            ),
-        ] {
-            eitri::replace_file(
-                std::path::Path::new(&slice.join(f)),
-                AsRef::<[u8]>::as_ref(&s),
-            )
-            .unwrap();
-        }
-        let (a, b) = (d.path().join("a.log"), d.path().join("b.log"));
-        eitri::replace_file(std::path::Path::new(&a), "12345".as_bytes()).unwrap();
-        eitri::replace_file(std::path::Path::new(&b), "678".as_bytes()).unwrap();
-        let prev = Reading {
-            at: Duration::from_secs(60),
-            cpu_usec: 1,
-            ..Reading::default()
-        };
-        let logs = [a, b, d.path().join("none.log")];
-        let r = read(Duration::from_secs(120), Some(&slice), &logs, &prev);
-        assert_eq!(
-            r,
-            Reading {
-                at: Duration::from_secs(120),
-                log_bytes: 8,
-                cpu_usec: 5_000_000,
-                io_bytes: 30,
-                rows: 0,
-                mem_current: 1_048_576,
-                mem_max: 2_097_152,
-                max_events: 7,
+            let d = tempfile::tempdir().unwrap();
+            let slice = d.path().join("slice");
+            std::fs::create_dir_all(&slice).unwrap();
+            for (f, s) in [
+                ("memory.current", "1048576\n"),
+                ("memory.max", "2097152\n"),
+                ("memory.events", "low 0\nhigh 0\nmax 7\noom 0\noom_kill 0\n"),
+                ("cpu.stat", "usage_usec 5000000\n"),
+                (
+                    "io.stat",
+                    "8:0 rbytes=10 wbytes=20 rios=1 wios=1 dbytes=0 dios=0\n",
+                ),
+            ] {
+                eitri::replace_file(
+                    b2,
+                    std::path::Path::new(&slice.join(f)),
+                    AsRef::<[u8]>::as_ref(&s),
+                )
+                .unwrap();
             }
-        );
-        let unread = read(
-            Duration::from_secs(120),
-            Some(&d.path().join("gone")),
-            &logs,
-            &prev,
-        );
-        assert_eq!((unread.cpu_usec, unread.io_bytes), (60_000_001, 0));
-        assert_eq!(
-            read(Duration::from_secs(120), None, &logs, &prev).cpu_usec,
-            60_000_001
-        );
+            let (a, b) = (d.path().join("a.log"), d.path().join("b.log"));
+            eitri::replace_file(b2, std::path::Path::new(&a), "12345".as_bytes()).unwrap();
+            eitri::replace_file(b2, std::path::Path::new(&b), "678".as_bytes()).unwrap();
+            let prev = Reading {
+                at: Duration::from_secs(60),
+                cpu_usec: 1,
+                ..Reading::default()
+            };
+            let logs = [a, b, d.path().join("none.log")];
+            let r = read(b2, Duration::from_secs(120), Some(&slice), &logs, &prev);
+            assert_eq!(
+                r,
+                Reading {
+                    at: Duration::from_secs(120),
+                    log_bytes: 8,
+                    cpu_usec: 5_000_000,
+                    io_bytes: 30,
+                    rows: 0,
+                    mem_current: 1_048_576,
+                    mem_max: 2_097_152,
+                    max_events: 7,
+                }
+            );
+            let unread = read(
+                b2,
+                Duration::from_secs(120),
+                Some(&d.path().join("gone")),
+                &logs,
+                &prev,
+            );
+            assert_eq!((unread.cpu_usec, unread.io_bytes), (60_000_001, 0));
+            assert_eq!(
+                read(b2, Duration::from_secs(120), None, &logs, &prev).cpu_usec,
+                60_000_001
+            );
+        })
+        .unwrap();
     }
 
     /// [D] `stuck.txt`: the rule, the slice's processes with their state and CPU, each container's `podman top`, the
@@ -712,24 +727,28 @@ mod tests {
             let svc = slice.join("job.service");
             std::fs::create_dir_all(&svc).unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&svc.join("cgroup.procs")),
                 format!("{}\n", std::process::id()).as_bytes(),
             )
             .unwrap();
             eitri::replace_file(
+                b,
                 std::path::Path::new(&slice.join("memory.events")),
                 "oom 0\noom_kill 0\n".as_bytes(),
             )
             .unwrap();
             let log = d.path().join("job.log");
             let lines: String = (1..=100).map(|i| format!("line {i}\n")).collect();
-            eitri::replace_file(std::path::Path::new(&log), AsRef::<[u8]>::as_ref(&lines)).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&log), AsRef::<[u8]>::as_ref(&lines))
+                .unwrap();
             let stop = Stop {
                 rule: Rule::Stall,
                 minutes: 20,
             };
             stuck_report(b, d.path(), &stop, Some(&slice), &log).unwrap();
             let t = eitri::read_string(
+                b,
                 std::path::Path::new(&d.path().join(STUCK)),
                 eitri::SMALL_FILE,
             )

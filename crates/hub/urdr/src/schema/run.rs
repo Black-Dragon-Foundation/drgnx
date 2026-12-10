@@ -40,13 +40,55 @@ fn settle(conn: &Connection, cfg: Cfg) -> Result<()> {
     Ok(())
 }
 
+/// The empty file at PATH, made with MODE. A [`Class::Derived`] store's file is made NOCOW on btrfs (`eitri`'s one call
+/// for it; the flag is only ever set on a file that holds nothing): it can be made again from its source, so it gives up
+/// the checksums and the compression that copy-on-write brings for the extents that its in-place writes would scatter
+/// (docs/develop/store.md, "Copy-on-write"). A source or live store keeps copy-on-write. The flag refused (a read-only
+/// mount, a missing right) does not stop the store: the file is made, copy-on-write, and the log says it.
+fn create_empty(b: &saman::Blocking, s: &Schema, path: &Path, mode: u32) -> Result<()> {
+    if s.class != Class::Derived {
+        eitri::create_new(b, path, mode)?;
+        return Ok(());
+    }
+    match eitri::create_new_nocow(b, path, mode) {
+        Ok(_) => Ok(()),
+        Err(e) if path.exists() => {
+            tracing::warn!(file = s.file, path = %path.display(), "NOCOW was refused for a derived store file: {e}");
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The `-wal` and `-shm` of a derived store at PATH, empty and NOCOW when they are not there (SQLite makes them at the
+/// first write, plain, and makes them again after the last connection closed: a copy-on-write WAL is the file that
+/// the in-place writes scatter most). An empty WAL or shared-memory file is what SQLite starts from. A file that is
+/// there is left as it is. Nothing for a source or live store. A file that could not be made is told in the log and
+/// SQLite makes it, as before.
+fn nocow_side_files(b: &saman::Blocking, s: &Schema, path: &Path, mode: u32) {
+    if s.class != Class::Derived {
+        return;
+    }
+    for ext in ["-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(ext);
+        let name = std::path::PathBuf::from(name);
+        if let Err(e) = eitri::create_new_nocow(b, &name, mode)
+            && !name.exists()
+        {
+            tracing::warn!(file = s.file, path = %name.display(), "a derived store's side file was not made: {e}");
+        }
+    }
+}
+
 /// The file at PATH made whole at the target. A file another opener made first is opened as it is (`Error::Refused` from
 /// the manager means "not empty").
-fn make_file(s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
+fn make_file(b: &saman::Blocking, s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
     if !path.exists() {
         // a taken name is fine: another opener made it first
-        eitri::create_new(path, cfg.file_mode)?;
+        create_empty(b, s, path, cfg.file_mode)?;
     }
+    nocow_side_files(b, s, path, cfg.file_mode);
     let mut conn = rw_conn(path, cfg.busy)?;
     settle(&conn, cfg)?;
     make_on(&mut conn, s)?;
@@ -75,19 +117,23 @@ pub(super) fn open_with(
             cfg,
         };
         let done = match decision {
-            Decision::Make => match make_file(s, path, cfg) {
+            Decision::Make => match make_file(b, s, path, cfg) {
                 Ok(conn) => (Some(conn), Opened::Fresh),
                 Err(Error::Refused(_)) if attempt == 0 => continue,
                 Err(e) => return Err(e),
             },
             Decision::Keep => {
+                nocow_side_files(b, s, path, cfg.file_mode);
                 // `synchronous` is a setting of the connection, not of the file: a kept file gets the owner's too
                 let conn = rw_conn(path, cfg.busy)?;
                 settle(&conn, cfg)?;
                 (Some(conn), Opened::Current)
             }
             Decision::Refuse { found, why } => (None, Opened::Refused { found, why }),
-            Decision::Migrate { from } => migrate(b, &c, from)?,
+            Decision::Migrate { from } => {
+                nocow_side_files(b, s, path, cfg.file_mode);
+                migrate(b, &c, from)?
+            }
             Decision::Rebuild {
                 from,
                 why,
@@ -125,7 +171,7 @@ pub(super) fn reset(
     let probe = policy::probe(s, path)?;
     let (from, aside) = match &probe {
         Probe::Missing | Probe::Empty => {
-            let conn = make_file(s, path, cfg)?;
+            let conn = make_file(b, s, path, cfg)?;
             return Ok((conn, Opened::Fresh));
         }
         Probe::Found { number, .. } => (*number, false),
@@ -408,7 +454,7 @@ fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
             _ => {}
         }
     }
-    let conn = make_file(s, path, cfg)?;
+    let conn = make_file(b, s, path, cfg)?;
     let note = serde_json::json!({
         "from": from,
         "why": format!("{why:?}"),

@@ -185,29 +185,33 @@ mod tests {
     /// file of a linked worktree, at or above the path; a folder in none has none.
     #[test]
     fn git_above_finds_the_work_tree_a_path_is_in() {
-        let d = tempfile::tempdir().unwrap();
-        let clean = d.path().join("clean/deep/er");
-        fs::create_dir_all(&clean).unwrap();
-        assert_eq!(git_above(&clean), None);
-        let tree = d.path().join("tree");
-        let inside = tree.join("a/b");
-        fs::create_dir_all(tree.join(".git")).unwrap();
-        fs::create_dir_all(&inside).unwrap();
-        assert_eq!(git_above(&inside), Some(tree.clone()));
-        assert_eq!(git_above(&tree), Some(tree.clone()), "the work tree itself");
-        // a linked worktree has a `.git` file
-        let linked = d.path().join("linked");
-        fs::create_dir_all(linked.join("x")).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&linked.join(".git")),
-            "gitdir: /elsewhere\n".as_bytes(),
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let clean = d.path().join("clean/deep/er");
+            fs::create_dir_all(&clean).unwrap();
+            assert_eq!(git_above(&clean), None);
+            let tree = d.path().join("tree");
+            let inside = tree.join("a/b");
+            fs::create_dir_all(tree.join(".git")).unwrap();
+            fs::create_dir_all(&inside).unwrap();
+            assert_eq!(git_above(&inside), Some(tree.clone()));
+            assert_eq!(git_above(&tree), Some(tree.clone()), "the work tree itself");
+            // a linked worktree has a `.git` file
+            let linked = d.path().join("linked");
+            fs::create_dir_all(linked.join("x")).unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&linked.join(".git")),
+                "gitdir: /elsewhere\n".as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(git_above(&linked.join("x")), Some(linked));
+            // the nearest one
+            let nested = tree.join("a/inner");
+            fs::create_dir_all(nested.join(".git")).unwrap();
+            fs::create_dir_all(nested.join("c")).unwrap();
+            assert_eq!(git_above(&nested.join("c")), Some(nested));
+        })
         .unwrap();
-        assert_eq!(git_above(&linked.join("x")), Some(linked));
-        // the nearest one
-        let nested = tree.join("a/inner");
-        fs::create_dir_all(nested.join(".git")).unwrap();
-        fs::create_dir_all(nested.join("c")).unwrap();
-        assert_eq!(git_above(&nested.join("c")), Some(nested));
     }
 }

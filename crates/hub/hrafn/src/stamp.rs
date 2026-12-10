@@ -20,16 +20,16 @@ pub struct Stamp {
 
 /// The gitdir of the checkout at ROOT, and the common gitdir (the same for the main checkout). A `.git` file names its
 /// gitdir (`gitdir: PATH`); a linked tree's gitdir holds a `commondir` file.
-pub fn gitdirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
+pub fn gitdirs(b: &saman::Blocking, root: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot = root.join(".git");
     let gitdir = if dot.is_dir() {
         dot
     } else {
-        let s = eitri::read_string(&dot, crate::proc::TEXT_CAP).ok()?;
+        let s = eitri::read_string(b, &dot, crate::proc::TEXT_CAP).ok()?;
         let p = PathBuf::from(s.trim().strip_prefix("gitdir:")?.trim());
         if p.is_absolute() { p } else { root.join(p) }
     };
-    let common = match eitri::read_string(&gitdir.join("commondir"), crate::proc::TEXT_CAP) {
+    let common = match eitri::read_string(b, &gitdir.join("commondir"), crate::proc::TEXT_CAP) {
         Ok(c) => {
             let p = PathBuf::from(c.trim());
             if p.is_absolute() { p } else { gitdir.join(p) }
@@ -40,10 +40,10 @@ pub fn gitdirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// The stamp of GITDIR (its COMMON gitdir holds the refs).
-pub fn read(common: &Path, gitdir: &Path) -> Stamp {
+pub fn read(b: &saman::Blocking, common: &Path, gitdir: &Path) -> Stamp {
     use std::os::unix::fs::MetadataExt;
     Stamp {
-        head: crate::watch::head_commit(common, gitdir),
+        head: crate::watch::head_commit(b, common, gitdir),
         index: std::fs::metadata(gitdir.join("index")).ok().map(|m| {
             format!(
                 "{}:{}:{}",
@@ -56,9 +56,9 @@ pub fn read(common: &Path, gitdir: &Path) -> Stamp {
 }
 
 /// The stamp of the checkout at ROOT; the empty stamp when ROOT is no checkout.
-pub fn of_root(root: &Path) -> Stamp {
-    match gitdirs(root) {
-        Some((gitdir, common)) => read(&common, &gitdir),
+pub fn of_root(b: &saman::Blocking, root: &Path) -> Stamp {
+    match gitdirs(b, root) {
+        Some((gitdir, common)) => read(b, &common, &gitdir),
         None => Stamp::default(),
     }
 }

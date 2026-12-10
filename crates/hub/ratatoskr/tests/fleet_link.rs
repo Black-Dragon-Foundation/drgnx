@@ -145,7 +145,7 @@ mod ssh_config {
                     .arg("-D")
                     .arg("-a")
                     .arg(&sock)
-                    .spawn(Io::Inherit, Io::Null, Io::Inherit)
+                    .spawn(b, Io::Inherit, Io::Null, Io::Inherit)
                     .unwrap();
                 skuld::wait_until("the agent's socket", 30, || sock.exists().then_some(()));
 
@@ -250,7 +250,7 @@ mod ssh_config {
                 );
                 // the user's own ssh opens the forward before its session starts
                 let mut plain = h.plain_ssh(&["echo ready; exec cat"]);
-                let mut child = plain.spawn(Io::Pipe, Io::Pipe, Io::Inherit).unwrap();
+                let mut child = plain.spawn(b, Io::Pipe, Io::Pipe, Io::Inherit).unwrap();
                 let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
                 let mut s = String::new();
                 out.read_line(&mut s).unwrap();
@@ -434,7 +434,7 @@ exec sleep 600
                 let fake = tempfile::tempdir().unwrap();
                 let bin = fake.path().join("bin");
                 std::fs::create_dir_all(&bin).unwrap();
-                hlaup::write(&bin.join("ssh"), waiting_ssh(fake.path())).unwrap();
+                hlaup::write(b, &bin.join("ssh"), waiting_ssh(fake.path())).unwrap();
                 let old = std::env::var_os("PATH").unwrap_or_default();
                 let mut path = std::ffi::OsString::from(&bin);
                 path.push(":");

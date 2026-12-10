@@ -131,7 +131,7 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     let digest =
         on_r1(b, "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'");
     let image = format!("registry.fedoraproject.org/fedora@{digest}");
-    let mut hub = Hub::start_from(&bin, &root, 1, &[]);
+    let mut hub = Hub::start_from(b, &bin, &root, 1, &[]);
     hub.wait_ready(b, &root.socket());
     let top = root.dir.path();
     ok(b,

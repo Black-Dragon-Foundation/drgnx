@@ -130,6 +130,7 @@ fn relay(
 
 /// The browser host for `kind`, through the recording relay: the host process, the broker's end of the stream.
 fn start_host(
+    b: &saman::Blocking,
     kind: &Kind,
     rec: &Recording,
 ) -> (std::process::Child, std::os::unix::net::UnixStream) {
@@ -184,7 +185,7 @@ fn start_host(
         stderr: draugr::Redirect::Inherit,
         ..draugr::Opts::default()
     };
-    let child = draugr::spawn_std(&spec, &opts).expect("ratatoskr browser-host");
+    let child = draugr::spawn_std(b, &spec, &opts).expect("ratatoskr browser-host");
     drop(spec);
     let mut line = String::new();
     ready_r.read_to_string(&mut line).unwrap();
@@ -215,10 +216,10 @@ async fn tcp_front(sock: PathBuf) -> u16 {
 }
 
 /// `ratatoskr-mock http-serve 0 TEXT`: the process and its port.
-fn http_serve(text: &str) -> (std::process::Child, u16) {
+fn http_serve(b: &saman::Blocking, text: &str) -> (std::process::Child, u16) {
     let mut c = Command::new(mock())
         .args(["http-serve", "0", text])
-        .spawn(Io::Null, Io::Pipe, Io::Inherit)
+        .spawn(b, Io::Null, Io::Pipe, Io::Inherit)
         .unwrap();
     let mut out = std::io::BufReader::new(c.stdout.take().unwrap());
     let mut line = String::new();
@@ -400,9 +401,9 @@ fn run(b: &saman::Blocking, kind: &Kind) {
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("cdp.sock");
     let rec: Recording = Arc::default();
-    let (mut host, broker_end) = start_host(kind, &rec);
+    let (mut host, broker_end) = start_host(b, kind, &rec);
     let text = format!("{}-page", kind.name);
-    let (mut site, site_port) = http_serve(&text);
+    let (mut site, site_port) = http_serve(b, &text);
     let rt = saman::Executor::new(2).unwrap();
     let product = rt.drive(async {
         let secret = Secret::new().unwrap();

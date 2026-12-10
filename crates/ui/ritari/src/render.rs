@@ -15,7 +15,7 @@ use smithay::utils::{Rectangle, Transform};
 use std::io::Write;
 
 /// `{"cmd":"snapshot","path":P,"format":"bgra|png"}`: replies `{"ok":true,"w":W,"h":H}`.
-pub fn snapshot(state: &mut State, req: &Value) -> Value {
+pub fn snapshot(b: &saman::Blocking, state: &mut State, req: &Value) -> Value {
     let Some(path) = req.get("path").and_then(Value::as_str) else {
         return err("\"path\" is required");
     };
@@ -26,9 +26,9 @@ pub fn snapshot(state: &mut State, req: &Value) -> Value {
     };
     let result = render(state, |w, h, stride, data| {
         if png {
-            write_png(path, w, h, stride, data)
+            write_png(b, path, w, h, stride, data)
         } else {
-            write_bgra(path, w, h, stride, data)
+            write_bgra(b, path, w, h, stride, data)
         }
     });
     match result {
@@ -88,21 +88,35 @@ fn render<T>(
     Ok((w as u32, h as u32, write(w as u32, h as u32, stride, data)))
 }
 
-fn write_bgra(path: &str, w: u32, h: u32, stride: usize, data: &[u8]) -> Result<(), String> {
+fn write_bgra(
+    b: &saman::Blocking,
+    path: &str,
+    w: u32,
+    h: u32,
+    stride: usize,
+    data: &[u8],
+) -> Result<(), String> {
     let row = w as usize * 4;
     let path = std::path::Path::new(path);
     if stride == row {
         // rows follow each other: the image is written as it is, with no copy of its 20 MB
-        return eitri::replace_file(path, &data[..row * h as usize]).map_err(|e| e.to_string());
+        return eitri::replace_file(b, path, &data[..row * h as usize]).map_err(|e| e.to_string());
     }
     let mut out = Vec::with_capacity(row * h as usize);
     for y in 0..h as usize {
         out.extend_from_slice(&data[y * stride..y * stride + row]);
     }
-    eitri::replace_file(path, &out).map_err(|e| e.to_string())
+    eitri::replace_file(b, path, &out).map_err(|e| e.to_string())
 }
 
-fn write_png(path: &str, w: u32, h: u32, stride: usize, data: &[u8]) -> Result<(), String> {
+fn write_png(
+    b: &saman::Blocking,
+    path: &str,
+    w: u32,
+    h: u32,
+    stride: usize,
+    data: &[u8],
+) -> Result<(), String> {
     let mut png_bytes = Vec::new();
     let mut enc = png::Encoder::new(&mut png_bytes, w, h);
     enc.set_color(png::ColorType::Rgba);
@@ -129,5 +143,5 @@ fn write_png(path: &str, w: u32, h: u32, stride: usize, data: &[u8]) -> Result<(
     }
     stream.finish().map_err(|e| e.to_string())?;
     drop(writer);
-    eitri::replace_file(std::path::Path::new(path), &png_bytes).map_err(|e| e.to_string())
+    eitri::replace_file(b, std::path::Path::new(path), &png_bytes).map_err(|e| e.to_string())
 }

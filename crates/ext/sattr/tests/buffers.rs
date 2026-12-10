@@ -91,6 +91,7 @@ impl Surface for Owner {
 
     fn edit(
         &mut self,
+        b: &saman::Blocking,
         doc: u64,
         by: WriterId,
         at: usize,
@@ -99,7 +100,7 @@ impl Surface for Owner {
     ) -> villa::Result<()> {
         let mut s = saman::lock(&self.0);
         let id = doc_id(&s, doc)?;
-        s.docs.get_mut(id)?.edit(by, Edit { at, del, ins })
+        s.docs.get_mut(id)?.edit(b, by, Edit { at, del, ins })
     }
 
     fn cursors(&self, view: u64) -> villa::Result<Vec<(usize, usize)>> {
@@ -116,9 +117,9 @@ impl Surface for Owner {
     }
 }
 
-fn file(sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
+fn file(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
     let p = sb.home().join(name);
-    let mut f = eitri::create_exclusive(&p, 0o600).expect("a file in the sandbox");
+    let mut f = eitri::create_exclusive(b, &p, 0o600).expect("a file in the sandbox");
     f.write_all(text.as_bytes()).expect("write");
     p
 }
@@ -132,24 +133,25 @@ fn editor_over(owner: &Owner) -> Arc<Mutex<sattr::editor::Editor>> {
 
 #[test]
 fn luau_edit_lands_as_an_event_by_the_extension_writer() {
-    let sb = raun::Sandbox::new();
-    let root = sb.home().join("journals");
-    let path = file(&sb, "a.txt", "hello");
-    let owner = Owner::default();
-    let api = editor_over(&owner);
-    let writer = WriterId([7; 16]);
-    saman::lock(&api).assign_extension_writer("shout", writer);
-    let d = Document::open_file(&path, false)
-        .expect("open")
-        .with_journal_root(root.clone());
-    let id = d.id;
-    let doc = owner.add_doc(d);
-    let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
-    host.exec(
-        common::user(),
-        "edit",
-        &format!(
-            "local ok, e = drgnx.buffers.edit({doc}, 5, 0, ' world')
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let path = file(b, &sb, "a.txt", "hello");
+        let owner = Owner::default();
+        let api = editor_over(&owner);
+        let writer = WriterId([7; 16]);
+        saman::lock(&api).assign_extension_writer("shout", writer);
+        let d = Document::open_file(b, &path, false)
+            .expect("open")
+            .with_journal_root(root.clone());
+        let id = d.id;
+        let doc = owner.add_doc(d);
+        let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
+        host.exec(
+            common::user(),
+            "edit",
+            &format!(
+                "local ok, e = drgnx.buffers.edit({doc}, 5, 0, ' world')
              assert(ok == true, e and e.message)
              local t = drgnx.buffers.text({doc}, 0, 100)
              assert(t == 'hello world', t)
@@ -157,46 +159,51 @@ fn luau_edit_lands_as_an_event_by_the_extension_writer() {
              assert(drgnx.buffers.language({doc}) == 'text')
              local ws = drgnx.buffers.writers({doc})
              assert(#ws == 1 and ws[1] == 'ext/shout', 'writers')"
-        ),
-    )
-    .unwrap_or_else(|e| panic!("the script: {e:?}"));
-    owner.sync(id);
-    let (events, _) = Journal::read_from(&root, id, JournalPos::default()).expect("reads");
-    assert_eq!(events.len(), 1, "one edit, one event");
-    assert_eq!(events[0].id.writer, writer, "by the extension's writer");
-    assert!(matches!(&events[0].op, Op::Insert { pos: 5, text, .. } if text == " world"));
+            ),
+        )
+        .unwrap_or_else(|e| panic!("the script: {e:?}"));
+        owner.sync(id);
+        let (events, _) = Journal::read_from(b, &root, id, JournalPos::default()).expect("reads");
+        assert_eq!(events.len(), 1, "one edit, one event");
+        assert_eq!(events[0].id.writer, writer, "by the extension's writer");
+        assert!(matches!(&events[0].op, Op::Insert { pos: 5, text, .. } if text == " world"));
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_extension_with_no_writer_from_the_registry_cannot_edit() {
-    let sb = raun::Sandbox::new();
-    let path = file(&sb, "a.txt", "hello");
-    let owner = Owner::default();
-    let api = editor_over(&owner);
-    let doc = owner.add_doc(Document::open_file(&path, false).expect("open"));
-    assert_eq!(saman::lock(&api).extension_writer("shout"), None);
-    let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
-    host.exec(
-        common::user(),
-        "no writer",
-        &format!(
-            "local ok, e = drgnx.buffers.edit({doc}, 0, 0, 'x')
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let owner = Owner::default();
+        let api = editor_over(&owner);
+        let doc = owner.add_doc(Document::open_file(b, &path, false).expect("open"));
+        assert_eq!(saman::lock(&api).extension_writer("shout"), None);
+        let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
+        host.exec(
+            common::user(),
+            "no writer",
+            &format!(
+                "local ok, e = drgnx.buffers.edit({doc}, 0, 0, 'x')
              assert(ok == nil and e.kind == 'unavailable', 'no writer yet')
              assert(drgnx.buffers.text({doc}, 0, 9) == 'hello', 'nothing changed')"
-        ),
-    )
-    .unwrap_or_else(|e| panic!("the script: {e:?}"));
-    saman::lock(&api).assign_extension_writer("shout", WriterId([9; 16]));
-    assert_eq!(
-        saman::lock(&api).extension_writer("shout"),
-        Some(WriterId([9; 16]))
-    );
-    host.exec(
-        common::user(),
-        "with a writer",
-        &format!("assert(drgnx.buffers.edit({doc}, 0, 0, 'x') == true)"),
-    )
-    .unwrap_or_else(|e| panic!("the script: {e:?}"));
+            ),
+        )
+        .unwrap_or_else(|e| panic!("the script: {e:?}"));
+        saman::lock(&api).assign_extension_writer("shout", WriterId([9; 16]));
+        assert_eq!(
+            saman::lock(&api).extension_writer("shout"),
+            Some(WriterId([9; 16]))
+        );
+        host.exec(
+            common::user(),
+            "with a writer",
+            &format!("assert(drgnx.buffers.edit({doc}, 0, 0, 'x') == true)"),
+        )
+        .unwrap_or_else(|e| panic!("the script: {e:?}"));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -214,20 +221,21 @@ fn an_editor_with_no_documents_answers_unavailable() {
 
 #[test]
 fn a_read_only_document_and_a_bad_range_are_refused_not_raised() {
-    let sb = raun::Sandbox::new();
-    let path = file(&sb, "a.txt", "hello");
-    let other = file(&sb, "b.txt", "abc");
-    let owner = Owner::default();
-    let api = editor_over(&owner);
-    saman::lock(&api).assign_extension_writer("shout", WriterId([7; 16]));
-    let ro = owner.add_doc(Document::open_file(&path, true).expect("open"));
-    let rw = owner.add_doc(Document::open_file(&other, false).expect("open"));
-    let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
-    host.exec(
-        common::user(),
-        "refused",
-        &format!(
-            "local ok, e = drgnx.buffers.edit({ro}, 0, 0, 'x')
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let other = file(b, &sb, "b.txt", "abc");
+        let owner = Owner::default();
+        let api = editor_over(&owner);
+        saman::lock(&api).assign_extension_writer("shout", WriterId([7; 16]));
+        let ro = owner.add_doc(Document::open_file(b, &path, true).expect("open"));
+        let rw = owner.add_doc(Document::open_file(b, &other, false).expect("open"));
+        let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
+        host.exec(
+            common::user(),
+            "refused",
+            &format!(
+                "local ok, e = drgnx.buffers.edit({ro}, 0, 0, 'x')
              assert(ok == nil and e.kind == 'refused', 'read-only')
              local ok2, e2 = drgnx.buffers.edit({rw}, 99, 0, 'x')
              assert(ok2 == nil and e2.kind == 'invalid', 'past the end')
@@ -237,41 +245,47 @@ fn a_read_only_document_and_a_bad_range_are_refused_not_raised() {
              assert(t2 == nil and e4.kind == 'invalid', 'too long')
              local l, e5 = drgnx.buffers.language(424242)
              assert(l == nil and e5.kind == 'not-found', 'no such document')"
-        ),
-    )
-    .unwrap_or_else(|e| panic!("the script: {e:?}"));
+            ),
+        )
+        .unwrap_or_else(|e| panic!("the script: {e:?}"));
+    })
+    .unwrap();
 }
 
 /// An insert is bounded like a read: over 1 Mi chars is refused as invalid, and the document is not touched.
 #[test]
 fn an_insert_of_more_than_the_read_limit_is_refused() {
-    let sb = raun::Sandbox::new();
-    let path = file(&sb, "a.txt", "hello");
-    let owner = Owner::default();
-    let api = editor_over(&owner);
-    saman::lock(&api).assign_extension_writer("shout", WriterId([7; 16]));
-    let doc = owner.add_doc(Document::open_file(&path, false).expect("open"));
-    let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
-    host.exec(
-        common::user(),
-        "too long",
-        &format!(
-            "local big = string.rep('x', 1048577)
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = file(b, &sb, "a.txt", "hello");
+        let owner = Owner::default();
+        let api = editor_over(&owner);
+        saman::lock(&api).assign_extension_writer("shout", WriterId([7; 16]));
+        let doc = owner.add_doc(Document::open_file(b, &path, false).expect("open"));
+        let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
+        host.exec(
+            common::user(),
+            "too long",
+            &format!(
+                "local big = string.rep('x', 1048577)
              local ok, e = drgnx.buffers.edit({doc}, 0, 0, big)
              assert(ok == nil and e.kind == 'invalid', 'over the limit')
              assert(drgnx.buffers.text({doc}, 0, 9) == 'hello', 'nothing changed')"
-        ),
-    )
-    .unwrap_or_else(|e| panic!("the script: {e:?}"));
+            ),
+        )
+        .unwrap_or_else(|e| panic!("the script: {e:?}"));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_view_answers_with_the_users_cursors_and_rows() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
-    let path = file(&sb, "a.txt", "one\ntwo\nthree\n");
+    let path = file(b, &sb, "a.txt", "one\ntwo\nthree\n");
     let owner = Owner::default();
     let api = editor_over(&owner);
-    let d = Document::open_file(&path, false).expect("open");
+    let d = Document::open_file(b, &path, false).expect("open");
     let id = d.id;
     owner.add_doc(d);
     let view = {
@@ -302,4 +316,5 @@ fn a_view_answers_with_the_users_cursors_and_rows() {
         ),
     )
     .unwrap_or_else(|e| panic!("the script: {e:?}"));
+}).unwrap();
 }

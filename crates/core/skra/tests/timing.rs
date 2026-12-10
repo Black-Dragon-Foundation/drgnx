@@ -39,77 +39,87 @@ fn p99(mut us: Vec<f64>) -> f64 {
 #[test]
 #[ignore = "K-perf: a timing bar"]
 fn append_p99_under_50us() {
-    let sb = raun::Sandbox::new();
-    let d = dir(&sb, "perf");
-    let seg = Segment::open(&d, "a.seg").expect("open");
-    let mut us = Vec::new();
-    for i in 0..20_000 {
-        let t = stund::real::Instant::now();
-        seg.append(&Record::Event(ev(i, "a typed character")))
-            .expect("append");
-        us.push(t.elapsed().as_secs_f64() * 1e6);
-        if i % 1_000 == 999 {
-            seg.sync().expect("sync");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let d = dir(&sb, "perf");
+        let seg = Segment::open(b, &d, "a.seg").expect("open");
+        let mut us = Vec::new();
+        for i in 0..20_000 {
+            let t = stund::real::Instant::now();
+            seg.append(&Record::Event(ev(i, "a typed character")))
+                .expect("append");
+            us.push(t.elapsed().as_secs_f64() * 1e6);
+            if i % 1_000 == 999 {
+                seg.sync().expect("sync");
+            }
         }
-    }
-    let p = p99(us);
-    assert!(p < 50.0, "append p99 is {p} us");
+        let p = p99(us);
+        assert!(p < 50.0, "append p99 is {p} us");
+    })
+    .unwrap();
 }
 
 #[test]
 fn append_never_waits_on_a_stalled_reader() {
-    let sb = raun::Sandbox::new();
-    let root = dir(&sb, "journals");
-    let j = Journal::open(&root, DocId(1)).expect("open");
-    let seg_path = root.join(format!("{:016x}", 1)).join("0000.seg");
-    // a reader that holds the file open and reads nothing
-    let held = eitri::open_read(&seg_path).expect("the reader's handle");
-    sb.advance(std::time::Duration::from_secs(2));
-    let mut us = Vec::with_capacity(10_000);
-    for i in 0..10_000 {
-        let t = stund::real::Instant::now();
-        j.append(&ev(i, "x")).expect("append");
-        us.push(t.elapsed().as_secs_f64() * 1e6);
-        if i % 1_000 == 999 {
-            j.sync().expect("sync");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = dir(&sb, "journals");
+        let j = Journal::open(b, &root, DocId(1)).expect("open");
+        let seg_path = root.join(format!("{:016x}", 1)).join("0000.seg");
+        // a reader that holds the file open and reads nothing
+        let held = eitri::open_read(b, &seg_path).expect("the reader's handle");
+        sb.advance(std::time::Duration::from_secs(2));
+        let mut us = Vec::with_capacity(10_000);
+        for i in 0..10_000 {
+            let t = stund::real::Instant::now();
+            j.append(b, &ev(i, "x")).expect("append");
+            us.push(t.elapsed().as_secs_f64() * 1e6);
+            if i % 1_000 == 999 {
+                j.sync().expect("sync");
+            }
         }
-    }
-    j.sync().expect("sync");
-    let p = p99(us);
-    assert!(p < 50.0, "append p99 is {p} us with a stalled reader");
-    let (events, pos) = Journal::read_from(&root, DocId(1), JournalPos::default()).expect("read");
-    assert_eq!(events.len(), 10_000, "a later read gets every event");
-    assert_eq!(pos, j.pos());
-    drop(held);
+        j.sync().expect("sync");
+        let p = p99(us);
+        assert!(p < 50.0, "append p99 is {p} us with a stalled reader");
+        let (events, pos) =
+            Journal::read_from(b, &root, DocId(1), JournalPos::default()).expect("read");
+        assert_eq!(events.len(), 10_000, "a later read gets every event");
+        assert_eq!(pos, j.pos());
+        drop(held);
+    })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "K-perf: a timing bar"]
 fn history_open_overhead_within_10ms_every_rep() {
-    let sb = raun::Sandbox::new();
-    let d = dir(&sb, "scene");
-    let s = scene::prepare(&d, 100 << 20, 200_000).expect("the scene");
-    let t0 = stund::real::Instant::now();
-    let now = move || t0.elapsed().as_secs_f64();
-    let mut diffs = Vec::new();
-    for rep in 0..5 {
-        let (plain, logged) = scene::rep(&s, rep, &now).expect("a rep");
-        diffs.push(logged - plain);
-    }
-    let worst = diffs.iter().copied().fold(f64::MIN, f64::max);
-    let mut metrics = std::collections::BTreeMap::new();
-    metrics.insert("overhead_max_s".to_string(), worst);
-    let report = vag::Report {
-        name: "history_open_overhead".into(),
-        commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),
-        machine: std::env::var("DRGNX_MACHINE").unwrap_or_else(|_| "unknown".into()),
-        metrics,
-    };
-    report
-        .write_json("target/vag/history_open_overhead.json")
-        .expect("the report");
-    assert!(
-        worst <= 0.010,
-        "the open costs {worst} s more than a plain one: {diffs:?}"
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let d = dir(&sb, "scene");
+        let s = scene::prepare(b, &d, 100 << 20, 200_000).expect("the scene");
+        let t0 = stund::real::Instant::now();
+        let now = move || t0.elapsed().as_secs_f64();
+        let mut diffs = Vec::new();
+        for rep in 0..5 {
+            let (plain, logged) = scene::rep(b, &s, rep, &now).expect("a rep");
+            diffs.push(logged - plain);
+        }
+        let worst = diffs.iter().copied().fold(f64::MIN, f64::max);
+        let mut metrics = std::collections::BTreeMap::new();
+        metrics.insert("overhead_max_s".to_string(), worst);
+        let report = vag::Report {
+            name: "history_open_overhead".into(),
+            commit: std::env::var("DRGNX_COMMIT").unwrap_or_else(|_| "unknown".into()),
+            machine: std::env::var("DRGNX_MACHINE").unwrap_or_else(|_| "unknown".into()),
+            metrics,
+        };
+        report
+            .write_json(b, "target/vag/history_open_overhead.json")
+            .expect("the report");
+        assert!(
+            worst <= 0.010,
+            "the open costs {worst} s more than a plain one: {diffs:?}"
+        );
+    })
+    .unwrap();
 }

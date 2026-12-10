@@ -85,7 +85,7 @@ impl Ctx {
         };
         // the slot instance and its build dir join the disk register, or are used again
         if let Some((_, n)) = meta.slot.as_deref().and_then(slot::split_instance) {
-            self.register_slot(&meta.spec, n);
+            self.register_slot(b, &meta.spec, n);
         }
         // work leaves the island before the timing job starts on it
         if let Some(on) = island
@@ -97,7 +97,7 @@ impl Ctx {
         let lent = src
             .as_ref()
             .ok()
-            .and_then(|s| self.lend(&dir, &meta, s, tree));
+            .and_then(|s| self.lend(b, &dir, &meta, s, tree));
         let pooled: Vec<(String, std::path::PathBuf)> = lent
             .iter()
             .flat_map(|p| p.leases.iter().map(|l| (l.output.clone(), l.path.clone())))
@@ -207,10 +207,10 @@ impl Ctx {
                 let at = now_s();
                 meta.unit = Some(unit.clone());
                 meta.started = Some(at);
-                if let Err(e) = attempts::write_meta(&dir, &meta) {
+                if let Err(e) = attempts::write_meta(b, &dir, &meta) {
                     annall::eline!("sleipnir serve: the attempt's record: {e}");
                 }
-                self.hand_reservation(&meta, pid);
+                self.hand_reservation(b, &meta, pid);
                 Launched::Ok {
                     unit,
                     at,
@@ -222,6 +222,7 @@ impl Ctx {
             }
             Err(why) => {
                 self.setup_failed(
+                    b,
                     &dir,
                     &meta,
                     &why.to_string(),
@@ -333,8 +334,8 @@ impl<W: Write + 'static> Serve<W> {
                 &calls::ATTEMPT,
                 "units-skip",
                 Some(key),
-                move |_b| {
-                    ctx.write_result(&dir, &meta, Verdict::Pass);
+                move |b| {
+                    ctx.write_result(b, &dir, &meta, Verdict::Pass);
                     // what the parked attempt held goes with its end
                     drop(prep);
                 },

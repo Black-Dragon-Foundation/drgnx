@@ -112,7 +112,7 @@ fn the_first_render_does_not_wait_for_its_cost_model() {
         );
         release.open();
         thread.join().expect("the model's thread ended");
-        app.poll_hub().unwrap();
+        app.poll_hub(b).unwrap();
         assert!(
             app.take_cost_model().is_some(),
             "the model never arrived as a message"

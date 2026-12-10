@@ -133,7 +133,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: &MachinesCommand) -> i32 {
     if hub != 0 {
         return hub;
     }
-    match Client::user(env, Duration::from_secs(5))
+    match Client::user(b, env, Duration::from_secs(5))
         .and_then(|mut c| c.call("machines/report", params, CALL))
     {
         Ok(a) => {

@@ -220,7 +220,7 @@ pub struct Lease {
 }
 
 /// The instances KEY's family has under ROOT, by number.
-pub fn instances(root: &Path, key: &SlotFamily) -> Vec<SlotInstance> {
+pub fn instances(b: &saman::Blocking, root: &Path, key: &SlotFamily) -> Vec<SlotInstance> {
     let family = key.id();
     let mut out: Vec<SlotInstance> = fs::read_dir(root.join("slots-git"))
         .map(|rd| {
@@ -233,6 +233,7 @@ pub fn instances(root: &Path, key: &SlotFamily) -> Vec<SlotInstance> {
                 .map(|(n, dir)| SlotInstance {
                     n,
                     worktree: eitri::read_string(
+                        b,
                         std::path::Path::new(&dir.join(WORKTREE)),
                         eitri::SMALL_FILE,
                     )
@@ -260,6 +261,7 @@ const WORKTREE: &str = "worktree";
 /// moves an instance to INPUTS under its update lock ([`hold`]). `None` when every instance is read at other inputs
 /// and the family is at its limit: the job waits and holds nothing (no folder is made for it).
 pub fn lease(
+    b: &saman::Blocking,
     root: &Path,
     key: &SlotFamily,
     inputs: &str,
@@ -267,15 +269,16 @@ pub fn lease(
     limit: u32,
     mut move_to: impl FnMut(&SlotPaths) -> Result<()>,
 ) -> Result<Option<Lease>> {
-    let all = instances(root, key);
+    let all = instances(b, root, key);
     let take =
         |n: u32, move_to: &mut dyn FnMut(&SlotPaths) -> Result<()>| -> Result<Option<Lease>> {
             let paths = paths(root, key, n);
-            let Some(held) = hold(&paths, inputs, || move_to(&paths))? else {
+            let Some(held) = hold(b, &paths, inputs, || move_to(&paths))? else {
                 return Ok(None);
             };
             if let Some(w) = worktree {
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&paths.git_dir.join(WORKTREE)),
                     AsRef::<[u8]>::as_ref(&w.as_os_str().as_bytes()),
                 )?;
@@ -284,7 +287,7 @@ pub fn lease(
         };
     // the same inputs share an instance
     for i in &all {
-        if holds(&paths(root, key, i.n).git_dir, inputs)
+        if holds(b, &paths(root, key, i.n).git_dir, inputs)
             && let Some(l) = take(i.n, &mut move_to)?
         {
             return Ok(Some(l));
@@ -295,7 +298,7 @@ pub fn lease(
         .iter()
         .filter(|i| {
             Locks::of(&paths(root, key, i.n))
-                .try_update()
+                .try_update(b)
                 .is_ok_and(|l| l.is_some())
         })
         .cloned()
@@ -386,15 +389,17 @@ pub fn update(
     let mut alternates = mirror.join("objects").into_os_string().into_vec();
     alternates.push(b'\n');
     eitri::replace_file(
+        b2,
         std::path::Path::new(&p.git_dir.join("objects/info/alternates")),
         AsRef::<[u8]>::as_ref(&alternates),
     )?;
     fs::create_dir_all(p.git_dir.join("info"))?;
     eitri::replace_file(
+        b2,
         std::path::Path::new(&p.git_dir.join("info/attributes")),
         AsRef::<[u8]>::as_ref(&ATTRIBUTES),
     )?;
-    touch(&p.git_dir.join("used"))?;
+    touch(b2, &p.git_dir.join("used"))?;
 
     // the wanted index: the commit, then the overlay's deletions and files, in a temporary index
     let next = p.git_dir.join("sleipnir-next.index");
@@ -549,10 +554,10 @@ pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, St
 
 /// A private copy of the slot at `dest` (which must not exist) for a job that writes the tree. Files keep their
 /// mode and mtime (the slot's target dir stays warm for the copy); links are copied as links, never followed.
-pub fn private_copy(p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
+pub fn private_copy(b: &saman::Blocking, p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
     fs::create_dir(dest)?;
     let mut plain = false;
-    copy_tree(&p.slot, dest, &mut plain)?;
+    copy_tree(b, &p.slot, dest, &mut plain)?;
     Ok(if plain {
         CopyKind::Plain
     } else {
@@ -560,14 +565,14 @@ pub fn private_copy(p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
     })
 }
 
-fn copy_tree(src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
+fn copy_tree(b: &saman::Blocking, src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
     for e in fs::read_dir(src)? {
         let e = e?;
         let ft = e.file_type()?;
         let (from, to) = (e.path(), dst.join(e.file_name()));
         if ft.is_dir() {
             fs::create_dir(&to)?;
-            copy_tree(&from, &to, plain)?;
+            copy_tree(b, &from, &to, plain)?;
         } else if ft.is_symlink() {
             symlink(fs::read_link(&from)?, &to)?;
         } else if ft.is_file() {
@@ -575,10 +580,10 @@ fn copy_tree(src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
             let meta = r.metadata()?;
             // a Mac clones by name (APFS `fclonefileat` makes the file), elsewhere into an open file (FICLONE)
             let w = if clone_new(&r, &to) {
-                eitri::open_existing(std::path::Path::new(&to))?
+                eitri::open_existing(b, std::path::Path::new(&to))?
             } else {
-                let mut w = eitri::create_exclusive(&to, 0o600)?;
-                if !clone(&w, &r) {
+                let mut w = eitri::create_exclusive(b, &to, 0o600)?;
+                if !clone(b, &w, &r) {
                     *plain = true;
                     io::copy(&mut r, &mut w)?;
                 }
@@ -601,7 +606,7 @@ fn copy_tree(src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn clone(to: &fs::File, from: &fs::File) -> bool {
+fn clone(_b: &saman::Blocking, to: &fs::File, from: &fs::File) -> bool {
     rustix::fs::ioctl_ficlone(to, from).is_ok()
 }
 
@@ -655,34 +660,34 @@ impl Locks {
     }
 
     /// Shared with other readers; waits for an update. Marks the slot used.
-    pub fn read(&self) -> Result<Held> {
+    pub fn read(&self, b: &saman::Blocking) -> Result<Held> {
         let held = self
-            .lock("slot.lock", FlockOperation::LockShared)?
+            .lock(b, "slot.lock", FlockOperation::LockShared)?
             .expect("a blocking lock");
-        touch(&self.git_dir.join("used"))?;
+        touch(b, &self.git_dir.join("used"))?;
         Ok(held)
     }
 
     /// Exclusive, or `None` at once while a reader or another update holds the slot.
-    pub fn try_update(&self) -> Result<Option<Held>> {
-        self.lock("slot.lock", FlockOperation::NonBlockingLockExclusive)
+    pub fn try_update(&self, b: &saman::Blocking) -> Result<Option<Held>> {
+        self.lock(b, "slot.lock", FlockOperation::NonBlockingLockExclusive)
     }
 
     /// Exclusive on the slot's target dir, for a job that builds into it.
-    pub fn target(&self) -> Result<Held> {
+    pub fn target(&self, b: &saman::Blocking) -> Result<Held> {
         Ok(self
-            .lock("target.lock", FlockOperation::LockExclusive)?
+            .lock(b, "target.lock", FlockOperation::LockExclusive)?
             .expect("a blocking lock"))
     }
 
     /// `target`, or `None` at once while another job holds it.
-    pub fn try_target(&self) -> Result<Option<Held>> {
-        self.lock("target.lock", FlockOperation::NonBlockingLockExclusive)
+    pub fn try_target(&self, b: &saman::Blocking) -> Result<Option<Held>> {
+        self.lock(b, "target.lock", FlockOperation::NonBlockingLockExclusive)
     }
 
-    fn lock(&self, name: &str, op: FlockOperation) -> Result<Option<Held>> {
+    fn lock(&self, b: &saman::Blocking, name: &str, op: FlockOperation) -> Result<Option<Held>> {
         fs::create_dir_all(&self.git_dir)?;
-        let file = eitri::open_lock(std::path::Path::new(&self.git_dir.join(name)), 0o666)?;
+        let file = eitri::open_lock(b, std::path::Path::new(&self.git_dir.join(name)), 0o666)?;
         match rustix::fs::flock(&file, op) {
             Ok(()) => Ok(Some(Held { _file: file })),
             Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
@@ -696,9 +701,10 @@ impl Locks {
 const INPUTS: &str = "inputs";
 
 /// Whether the slot whose git dir is GIT_DIR holds INPUTS (an empty key is never held).
-fn holds(git_dir: &Path, inputs: &str) -> bool {
+fn holds(b: &saman::Blocking, git_dir: &Path, inputs: &str) -> bool {
     !inputs.is_empty()
         && eitri::read_string(
+            b,
             std::path::Path::new(&git_dir.join(INPUTS)),
             eitri::SMALL_FILE,
         )
@@ -710,6 +716,7 @@ fn holds(git_dir: &Path, inputs: &str) -> bool {
 /// step, so between this answer and the job's end no process moves the slot: a move needs the update lock, which
 /// waits for no reader.
 pub fn hold(
+    b: &saman::Blocking,
     p: &SlotPaths,
     inputs: &str,
     mut move_to: impl FnMut() -> Result<()>,
@@ -719,22 +726,23 @@ pub fn hold(
     // a lock can't be turned from exclusive to shared in one step, so after a move the slot is read again; three
     // rounds only end without an answer when other processes keep moving it in between
     for _ in 0..3 {
-        let held = locks.read()?;
-        if holds(&p.git_dir, inputs) {
+        let held = locks.read(b)?;
+        if holds(b, &p.git_dir, inputs) {
             return Ok(Some(held));
         }
         drop(held);
         if readers {
             return Ok(None);
         }
-        match locks.try_update()? {
+        match locks.try_update(b)? {
             // a job reads it: at other inputs, unless it was moved to ours meanwhile (the next round sees)
             None => readers = true,
             Some(_update) => {
-                if !holds(&p.git_dir, inputs) {
+                if !holds(b, &p.git_dir, inputs) {
                     remove_if_there(&p.git_dir.join(INPUTS))?;
                     move_to()?;
                     eitri::replace_file(
+                        b,
                         std::path::Path::new(&p.git_dir.join(INPUTS)),
                         AsRef::<[u8]>::as_ref(&inputs),
                     )?;
@@ -749,10 +757,16 @@ pub fn hold(
 pub const JOB_HOLD: &str = "slot-hold";
 
 /// Writes DIR's [`JOB_HOLD`]: its job reads slot P at INPUTS.
-pub fn write_job_hold(dir: &Path, p: &SlotPaths, inputs: &str) -> io::Result<()> {
+pub fn write_job_hold(
+    b: &saman::Blocking,
+    dir: &Path,
+    p: &SlotPaths,
+    inputs: &str,
+) -> io::Result<()> {
     let mut body = format!("{inputs}\n").into_bytes();
     body.extend_from_slice(p.git_dir.as_os_str().as_bytes());
     eitri::replace_file(
+        b,
         std::path::Path::new(&dir.join(JOB_HOLD)),
         AsRef::<[u8]>::as_ref(&body),
     )
@@ -762,7 +776,7 @@ pub fn write_job_hold(dir: &Path, p: &SlotPaths, inputs: &str) -> io::Result<()>
 /// The read lock job-exec holds for its job's life, on the slot DIR's [`JOB_HOLD`] names (none named: `Ok(None)`). An
 /// error when the slot no longer holds the job's inputs (moved between `serve`'s checkout and this start: that `serve`
 /// is gone) or can't be locked: the job must not run.
-pub fn hold_for_job(dir: &Path) -> villa::Result<Option<Held>> {
+pub fn hold_for_job(b2: &saman::Blocking, dir: &Path) -> villa::Result<Option<Held>> {
     let body = match fs::read(dir.join(JOB_HOLD)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(villa::Error::io(format!("{JOB_HOLD}: {e}")).with_source(e)),
@@ -778,9 +792,9 @@ pub fn hold_for_job(dir: &Path) -> villa::Result<Option<Held>> {
     let held = Locks {
         git_dir: git_dir.to_path_buf(),
     }
-    .read()
+    .read(b2)
     .map_err(|e| villa::Error::conflict(format!("the checkout slot's read lock: {e}")))?;
-    if !holds(git_dir, inputs) {
+    if !holds(b2, git_dir, inputs) {
         return Err(villa::Error::conflict(
             "its checkout slot moved to other inputs before the job started",
         ));
@@ -791,6 +805,7 @@ pub fn hold_for_job(dir: &Path) -> villa::Result<Option<Held>> {
 /// Instance N of slot family KEY (its directories P, under REG's runner folder) in the disk register, used at NOW: on
 /// lease and on every use, so the guard ages it from its last job (`slot:<id>-<n>`).
 pub fn register(
+    b: &saman::Blocking,
     reg: &mut Register,
     p: &SlotPaths,
     key: &SlotFamily,
@@ -805,6 +820,7 @@ pub fn register(
         .map_err(|_| villa::Error::refused("a slot outside the runner folder"))?
         .to_path_buf();
     reg.add(
+        b,
         DiskItem {
             id: format!("slot:{id}"),
             kind: ItemKind::Slot,
@@ -827,7 +843,13 @@ pub fn register(
 /// and no file writable (its folders stay removable, so the attempt's cleanup needs no chmod). The job gets it as `GIT_DIR` (with `GIT_WORK_TREE` the slot), mounted
 /// read-only, so `git describe` and `git status` work and nothing a job does can change history. Through the alternates
 /// it can read every object of its project's mirror at its trust.
-pub fn git_ro(dest: &Path, p: &SlotPaths, mirror_git: &Path, commit: &str) -> Result<()> {
+pub fn git_ro(
+    b2: &saman::Blocking,
+    dest: &Path,
+    p: &SlotPaths,
+    mirror_git: &Path,
+    commit: &str,
+) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let oid_ok = matches!(commit.len(), 40 | 64)
         && commit
@@ -869,14 +891,18 @@ pub fn git_ro(dest: &Path, p: &SlotPaths, mirror_git: &Path, commit: &str) -> Re
         }
     }
     for (path, body) in files {
-        eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body))?;
+        eitri::replace_file(
+            b2,
+            std::path::Path::new(&path),
+            AsRef::<[u8]>::as_ref(&body),
+        )?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
     }
     Ok(())
 }
 
-fn touch(path: &Path) -> io::Result<()> {
-    let f = eitri::open_lock(std::path::Path::new(&path), 0o666)?;
+fn touch(b: &saman::Blocking, path: &Path) -> io::Result<()> {
+    let f = eitri::open_lock(b, std::path::Path::new(&path), 0o666)?;
     f.set_modified(stund::wall())
 }
 
@@ -911,7 +937,7 @@ mod tests {
     /// Captures `repo` and updates the slot `p` to it.
     fn sync(b: &saman::Blocking, t: &Path, repo: &Path, p: &SlotPaths) {
         let i = capture::capture(b, repo, &[]).unwrap();
-        let blobs = DirBlobs::of(&t.join("blobs"), repo, &i);
+        let blobs = DirBlobs::of(b, &t.join("blobs"), repo, &i);
         update(
             b,
             p,
@@ -926,8 +952,8 @@ mod tests {
         fs::symlink_metadata(p).unwrap().modified().unwrap()
     }
 
-    fn backdate(p: &Path, to: SystemTime) {
-        eitri::open_existing(std::path::Path::new(&p))
+    fn backdate(b: &saman::Blocking, p: &Path, to: SystemTime) {
+        eitri::open_existing(b, std::path::Path::new(&p))
             .unwrap()
             .set_modified(to)
             .unwrap();
@@ -945,19 +971,19 @@ mod tests {
                 (b"d", b"d\n"),
             ];
             let (repo, _) = testutil::repo(b, t.path(), &files);
-            write(&repo, b"b", b"b in the overlay\n");
-            write(&repo, b"x", b"untracked\n");
+            write(b, &repo, b"b", b"b in the overlay\n");
+            write(b, &repo, b"x", b"untracked\n");
             let p = paths(&t.path().join("runner"), &key("w"), 0);
             sync(b, t.path(), &repo, &p);
 
             let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
             for f in ["a", "b", "c", "d", "x"] {
-                backdate(&p.slot.join(f), old);
+                backdate(b, &p.slot.join(f), old);
             }
             // a new commit changes c; the overlay keeps b and x, adds y and deletes a
-            write(&repo, b"c", b"c committed again\n");
+            write(b, &repo, b"c", b"c committed again\n");
             user_git(b, &repo, &["commit", "-qm", "two", "c"]);
-            write(&repo, b"y", b"new in the overlay\n");
+            write(b, &repo, b"y", b"new in the overlay\n");
             fs::remove_file(repo.join("a")).unwrap();
             sync(b, t.path(), &repo, &p);
 
@@ -987,13 +1013,13 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n"), (b"d/b", b"b\n")]);
-            write(&repo, b"a", b"a in the overlay\n");
+            write(b, &repo, b"a", b"a in the overlay\n");
             let p = paths(&t.path().join("runner"), &key("w"), 0);
             sync(b, t.path(), &repo, &p);
             let one = tree_blobs(b, &p).unwrap();
             let names: Vec<&str> = one.iter().map(|(n, _)| n.as_str()).collect();
             assert_eq!(names, ["a", "d/b"]);
-            write(&repo, b"a", b"changed again\n");
+            write(b, &repo, b"a", b"changed again\n");
             sync(b, t.path(), &repo, &p);
             let two = tree_blobs(b, &p).unwrap();
             assert_ne!(one[0].1, two[0].1, "a's content changed: its blob id did");
@@ -1034,13 +1060,13 @@ mod tests {
                 .unwrap();
             symlink("a", repo.join("ln")).unwrap();
             testutil::commit_all(b, &repo, "two");
-            write(&repo, b"overlay", b"o\n");
+            write(b, &repo, b"overlay", b"o\n");
             let p = paths(&t.path().join("runner"), &key("w"), 0);
             sync(b, t.path(), &repo, &p);
 
             let dest = t.path().join("job/tree");
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            let kind = private_copy(&p, &dest).unwrap();
+            let kind = private_copy(b, &p, &dest).unwrap();
             assert!(matches!(kind, CopyKind::Reflink | CopyKind::Plain));
             assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
             for f in ["a", "sub/run.sh", "overlay"] {
@@ -1066,6 +1092,7 @@ mod tests {
             );
 
             eitri::replace_file(
+                b,
                 std::path::Path::new(&dest.join("a")),
                 b"the job wrote this\n",
             )
@@ -1076,7 +1103,7 @@ mod tests {
                 "a write into the copy never reaches the slot"
             );
             assert!(
-                private_copy(&p, &dest).is_err(),
+                private_copy(b, &p, &dest).is_err(),
                 "never a copy into an existing tree"
             );
         })
@@ -1095,16 +1122,16 @@ mod tests {
         sync(b, t, &repo, &p);
         let marker = t.join("marker");
         plant(&p, &marker);
-        write(&repo, b"a", b"a two\n");
-        write(&repo, b"c", b"c\n");
+        write(b, &repo, b"a", b"a two\n");
+        write(b, &repo, b"c", b"c\n");
         testutil::commit_all(b, &repo, "two");
-        write(&repo, b"dir/file", b"f in the overlay\n");
-        write(&repo, b"dir/new", b"new\n");
+        write(b, &repo, b"dir/file", b"f in the overlay\n");
+        write(b, &repo, b"dir/new", b"new\n");
         sync(b, t, &repo, &p);
         assert!(
             !marker.exists(),
             "a planted program ran: {:?}",
-            eitri::read_string(std::path::Path::new(&marker), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&marker), eitri::SMALL_FILE)
         );
         assert!(
             fs::symlink_metadata(p.slot.join(".git")).is_err(),
@@ -1134,7 +1161,7 @@ mod tests {
             plant_then_sync(b, t.path(), |p, marker| {
                 let git = plant_repo(b, &p.slot);
                 for h in HOOKS {
-                    marker_script(&git.join("hooks").join(h), marker, h);
+                    marker_script(b, &git.join("hooks").join(h), marker, h);
                 }
             });
         })
@@ -1149,7 +1176,7 @@ mod tests {
             plant_then_sync(b, t.path(), |p, marker| {
                 plant_repo(b, &p.slot);
                 let monitor = p.slot.join("monitor.sh");
-                marker_script(&monitor, marker, "fsmonitor");
+                marker_script(b, &monitor, marker, "fsmonitor");
                 user_git(
                     b,
                     &p.slot,
@@ -1169,7 +1196,7 @@ mod tests {
                 plant_repo(b, &p.slot);
                 let hooks = p.slot.join("evil-hooks");
                 for h in HOOKS {
-                    marker_script(&hooks.join(h), marker, h);
+                    marker_script(b, &hooks.join(h), marker, h);
                 }
                 user_git(
                     b,
@@ -1193,16 +1220,17 @@ mod tests {
             let mut before = None;
             let p = plant_then_sync(b, t.path(), |p, marker| {
                 for h in HOOKS {
-                    marker_script(&evil_git.join("hooks").join(h), marker, h);
+                    marker_script(b, &evil_git.join("hooks").join(h), marker, h);
                 }
                 let monitor = evil.join("monitor.sh");
-                marker_script(&monitor, marker, "fsmonitor");
+                marker_script(b, &monitor, marker, "fsmonitor");
                 user_git(
                     b,
                     &evil,
                     &["config", "core.fsmonitor", monitor.to_str().unwrap()],
                 );
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&p.slot.join(".git")),
                     format!("gitdir: {}\n", evil_git.display()).as_bytes(),
                 )
@@ -1232,7 +1260,7 @@ mod tests {
             let outside = t.path().join("outside");
             fs::create_dir(&outside).unwrap();
             let sentinel = t.path().join("sentinel");
-            eitri::replace_file(std::path::Path::new(&sentinel), b"keep\n").unwrap();
+            eitri::replace_file(b, std::path::Path::new(&sentinel), b"keep\n").unwrap();
             let p = plant_then_sync(b, t.path(), |p, _| {
                 fs::remove_dir_all(p.slot.join("dir")).unwrap();
                 symlink(&outside, p.slot.join("dir")).unwrap();
@@ -1322,31 +1350,34 @@ mod tests {
     // [D] pure (the guard's removal of slots: sync::guard's tests)
     #[test]
     fn a_slot_registers_on_lease_and_touches_on_use() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("runner");
-        let k = key("w");
-        let p = paths(&root, &k, 1);
-        let mut reg = Register::open(&root).unwrap();
-        register(&mut reg, &p, &k, 1, 100).unwrap();
-        register(&mut reg, &p, &k, 1, 500).unwrap();
-        let id = k.instance_id(1);
-        let (slot, rel) = reg.get(&format!("slot:{id}")).unwrap();
-        assert_eq!(
-            (slot.kind, slot.created, slot.last_used, slot.trust),
-            (ItemKind::Slot, 100, 500, JobTrust::Private)
-        );
-        assert_eq!(rel, Path::new("slots").join(&id));
-        // a slot owns its checkout only: build output is the job's declared outputs (Task 36), never a slot's folder, so
-        // there is no `build:<id>` item and no `slots-target` entry for the guard to age
-        assert!(
-            reg.get(&format!("build:{id}")).is_none(),
-            "{:?}",
-            reg.items()
-        );
-        assert_eq!(reg.items().len(), 1);
-        // a slot whose paths are not under the register's folder is refused
-        let elsewhere = paths(&t.path().join("other"), &k, 1);
-        assert!(register(&mut reg, &elsewhere, &k, 1, 600).is_err());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            let k = key("w");
+            let p = paths(&root, &k, 1);
+            let mut reg = Register::open(b, &root).unwrap();
+            register(b, &mut reg, &p, &k, 1, 100).unwrap();
+            register(b, &mut reg, &p, &k, 1, 500).unwrap();
+            let id = k.instance_id(1);
+            let (slot, rel) = reg.get(&format!("slot:{id}")).unwrap();
+            assert_eq!(
+                (slot.kind, slot.created, slot.last_used, slot.trust),
+                (ItemKind::Slot, 100, 500, JobTrust::Private)
+            );
+            assert_eq!(rel, Path::new("slots").join(&id));
+            // a slot owns its checkout only: build output is the job's declared outputs (Task 36), never a slot's folder, so
+            // there is no `build:<id>` item and no `slots-target` entry for the guard to age
+            assert!(
+                reg.get(&format!("build:{id}")).is_none(),
+                "{:?}",
+                reg.items()
+            );
+            assert_eq!(reg.items().len(), 1);
+            // a slot whose paths are not under the register's folder is refused
+            let elsewhere = paths(&t.path().join("other"), &k, 1);
+            assert!(register(b, &mut reg, &elsewhere, &k, 1, 600).is_err());
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -1387,36 +1418,44 @@ mod tests {
     // stray file or a folder that is no instance is none, and a root with no slots has none
     #[test]
     fn present_lists_the_slot_folders() {
-        let d = tempfile::tempdir().unwrap();
-        assert!(present(d.path()).is_empty());
-        let (a, a1, b) = (
-            paths(d.path(), &key("w"), 0),
-            paths(d.path(), &key("w"), 1),
-            paths(d.path(), &key("w2"), 0),
-        );
-        for p in [&b, &a1, &a] {
-            fs::create_dir_all(&p.slot).unwrap();
-        }
-        fs::create_dir_all(d.path().join("slots/not-an-instance")).unwrap();
-        eitri::replace_file(std::path::Path::new(&d.path().join("slots/stray")), b"").unwrap();
-        let mut want = vec![key("w").id(), key("w2").id()];
-        want.sort();
-        assert_eq!(present(d.path()), want);
+        saman::entry(|b2| {
+            let d = tempfile::tempdir().unwrap();
+            assert!(present(d.path()).is_empty());
+            let (a, a1, b) = (
+                paths(d.path(), &key("w"), 0),
+                paths(d.path(), &key("w"), 1),
+                paths(d.path(), &key("w2"), 0),
+            );
+            for p in [&b, &a1, &a] {
+                fs::create_dir_all(&p.slot).unwrap();
+            }
+            fs::create_dir_all(d.path().join("slots/not-an-instance")).unwrap();
+            eitri::replace_file(b2, std::path::Path::new(&d.path().join("slots/stray")), b"")
+                .unwrap();
+            let mut want = vec![key("w").id(), key("w2").id()];
+            want.sort();
+            assert_eq!(present(d.path()), want);
+        })
+        .unwrap();
     }
 
     fn lease_at(
+        b: &saman::Blocking,
         root: &Path,
         k: &SlotFamily,
         inputs: &str,
         worktree: Option<&str>,
         limit: u32,
     ) -> Option<Lease> {
-        lease(root, k, inputs, worktree.map(Path::new), limit, |_| Ok(())).unwrap()
+        lease(b, root, k, inputs, worktree.map(Path::new), limit, |_| {
+            Ok(())
+        })
+        .unwrap()
     }
 
     /// Makes instance P's `used` mark SECS past the epoch, so the order of use is the test's, not the clock's.
-    fn used_at(p: &SlotPaths, secs: u64) {
-        eitri::open_lock(std::path::Path::new(&p.git_dir.join("used")), 0o666)
+    fn used_at(b: &saman::Blocking, p: &SlotPaths, secs: u64) {
+        eitri::open_lock(b, std::path::Path::new(&p.git_dir.join("used")), 0o666)
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
@@ -1425,124 +1464,143 @@ mod tests {
     // [D] pure (a folder): jobs at one tree's inputs share one instance, each with its own read lock
     #[test]
     fn same_tree_shares_a_slot() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let a = lease_at(t.path(), &k, "i1", Some("/wt/a"), 4).expect("a free family leases");
-        let b = lease_at(t.path(), &k, "i1", Some("/wt/a"), 4).expect("the same inputs share");
-        assert_eq!((a.n, b.n), (0, 0));
-        assert_eq!(a.paths, b.paths);
-        assert!(
-            Locks::of(&a.paths).try_update().unwrap().is_none(),
-            "two readers hold it"
-        );
-        assert_eq!(instances(t.path(), &k).len(), 1);
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let a =
+                lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 4).expect("a free family leases");
+            let b =
+                lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 4).expect("the same inputs share");
+            assert_eq!((a.n, b.n), (0, 0));
+            assert_eq!(a.paths, b.paths);
+            assert!(
+                Locks::of(&a.paths).try_update(b2).unwrap().is_none(),
+                "two readers hold it"
+            );
+            assert_eq!(instances(b2, t.path(), &k).len(), 1);
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder) (RF4): another tree never moves a slot under a running job: it takes another instance
     #[test]
     fn another_tree_takes_another_slot() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let a = lease_at(t.path(), &k, "i1", Some("/wt/a"), 4).unwrap();
-        let b = lease_at(t.path(), &k, "i2", Some("/wt/b"), 4).expect("a free number");
-        assert_eq!((a.n, b.n), (0, 1));
-        assert_ne!(a.paths.slot, b.paths.slot);
-        assert_ne!(a.paths.target, b.paths.target, "each has its own build dir");
-        assert_eq!(
-            eitri::read_string(
-                std::path::Path::new(&a.paths.git_dir.join(INPUTS)),
-                eitri::SMALL_FILE
-            )
-            .unwrap(),
-            "i1",
-            "the first is still at its own inputs"
-        );
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let a = lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 4).unwrap();
+            let b = lease_at(b2, t.path(), &k, "i2", Some("/wt/b"), 4).expect("a free number");
+            assert_eq!((a.n, b.n), (0, 1));
+            assert_ne!(a.paths.slot, b.paths.slot);
+            assert_ne!(a.paths.target, b.paths.target, "each has its own build dir");
+            assert_eq!(
+                eitri::read_string(
+                    b2,
+                    std::path::Path::new(&a.paths.git_dir.join(INPUTS)),
+                    eitri::SMALL_FILE
+                )
+                .unwrap(),
+                "i1",
+                "the first is still at its own inputs"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): at the limit with every instance read at other inputs a job waits, holding nothing: no
     // folder, no lock; the moment a reader is gone it takes that instance
     #[test]
     fn past_the_limit_waits_as_state_holding_nothing() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let a = lease_at(t.path(), &k, "i1", Some("/wt/a"), 2).unwrap();
-        let b = lease_at(t.path(), &k, "i2", Some("/wt/b"), 2).unwrap();
-        assert!(lease_at(t.path(), &k, "i3", Some("/wt/c"), 2).is_none());
-        assert_eq!(
-            instances(t.path(), &k).len(),
-            2,
-            "no third instance was made"
-        );
-        assert_eq!(
-            fs::read_dir(t.path().join("slots-git")).unwrap().count(),
-            2,
-            "and no folder for the waiting job"
-        );
-        // the job it waits for: the first holder; nothing to wait for when its inputs are held or the limit is not met
-        let holders = [("j1", "i1"), ("j2", "i2"), ("j3", "i1")];
-        assert_eq!(wait_for(&holders, "i3", 2), Some("j1"));
-        assert_eq!(wait_for(&holders, "i2", 2), None, "its own inputs share");
-        assert_eq!(wait_for(&holders, "i3", 3), None, "a free number");
-        assert_eq!(wait_for(&[], "i3", 2), None);
-        drop(a);
-        let c = lease_at(t.path(), &k, "i3", Some("/wt/c"), 2).expect("the freed instance moves");
-        assert_eq!(c.n, 0);
-        drop(b);
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let a = lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 2).unwrap();
+            let b = lease_at(b2, t.path(), &k, "i2", Some("/wt/b"), 2).unwrap();
+            assert!(lease_at(b2, t.path(), &k, "i3", Some("/wt/c"), 2).is_none());
+            assert_eq!(
+                instances(b2, t.path(), &k).len(),
+                2,
+                "no third instance was made"
+            );
+            assert_eq!(
+                fs::read_dir(t.path().join("slots-git")).unwrap().count(),
+                2,
+                "and no folder for the waiting job"
+            );
+            // the job it waits for: the first holder; nothing to wait for when its inputs are held or the limit is not met
+            let holders = [("j1", "i1"), ("j2", "i2"), ("j3", "i1")];
+            assert_eq!(wait_for(&holders, "i3", 2), Some("j1"));
+            assert_eq!(wait_for(&holders, "i2", 2), None, "its own inputs share");
+            assert_eq!(wait_for(&holders, "i3", 3), None, "a free number");
+            assert_eq!(wait_for(&[], "i3", 2), None);
+            drop(a);
+            let c = lease_at(b2, t.path(), &k, "i3", Some("/wt/c"), 2)
+                .expect("the freed instance moves");
+            assert_eq!(c.n, 0);
+            drop(b);
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): a commit-only job (no worktree) takes the instance a worktree job left warm, not a new one
     #[test]
     fn a_commit_only_job_takes_the_warm_build_dir() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let warm = lease_at(t.path(), &k, "worktree-inputs", Some("/wt/a"), 4).unwrap();
-        let (n, target) = (warm.n, warm.paths.target.clone());
-        drop(warm);
-        let commit_only = lease_at(t.path(), &k, "commit-inputs", None, 4).unwrap();
-        assert_eq!(commit_only.n, n);
-        assert_eq!(commit_only.paths.target, target);
-        assert_eq!(instances(t.path(), &k).len(), 1);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let warm = lease_at(b, t.path(), &k, "worktree-inputs", Some("/wt/a"), 4).unwrap();
+            let (n, target) = (warm.n, warm.paths.target.clone());
+            drop(warm);
+            let commit_only = lease_at(b, t.path(), &k, "commit-inputs", None, 4).unwrap();
+            assert_eq!(commit_only.n, n);
+            assert_eq!(commit_only.paths.target, target);
+            assert_eq!(instances(b, t.path(), &k).len(), 1);
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): a worktree goes back to the instance it last used, its build dir warm, while another is
     // older: the one it left is not the least recently used
     #[test]
     fn a_worktree_returns_to_its_last_slot_instance() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let a = lease_at(t.path(), &k, "i1", Some("/wt/a"), 4).unwrap();
-        let b = lease_at(t.path(), &k, "i2", Some("/wt/b"), 4).unwrap();
-        assert_eq!((a.n, b.n), (0, 1));
-        let (pa, pb) = (a.paths.clone(), b.paths.clone());
-        drop((a, b));
-        // instance 0 is the older; /wt/b's is the more recent
-        used_at(&pa, 1000);
-        used_at(&pb, 2000);
-        let back = lease_at(t.path(), &k, "i3", Some("/wt/b"), 4).unwrap();
-        assert_eq!(back.n, 1, "not the least recently used one");
-        drop(back);
-        // pick_instance, alone: the worktree's own, else the least recently used (the lowest number among equals)
-        let free = [
-            SlotInstance {
-                n: 0,
-                worktree: Some("/wt/a".into()),
-                last_used: 50,
-            },
-            SlotInstance {
-                n: 1,
-                worktree: Some("/wt/b".into()),
-                last_used: 90,
-            },
-            SlotInstance {
-                n: 2,
-                worktree: None,
-                last_used: 50,
-            },
-        ];
-        assert_eq!(pick_instance(&free, Some(Path::new("/wt/b"))), Some(1));
-        assert_eq!(pick_instance(&free, Some(Path::new("/wt/zz"))), Some(0));
-        assert_eq!(pick_instance(&free, None), Some(0));
-        assert_eq!(pick_instance(&[], None), None);
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let a = lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 4).unwrap();
+            let b = lease_at(b2, t.path(), &k, "i2", Some("/wt/b"), 4).unwrap();
+            assert_eq!((a.n, b.n), (0, 1));
+            let (pa, pb) = (a.paths.clone(), b.paths.clone());
+            drop((a, b));
+            // instance 0 is the older; /wt/b's is the more recent
+            used_at(b2, &pa, 1000);
+            used_at(b2, &pb, 2000);
+            let back = lease_at(b2, t.path(), &k, "i3", Some("/wt/b"), 4).unwrap();
+            assert_eq!(back.n, 1, "not the least recently used one");
+            drop(back);
+            // pick_instance, alone: the worktree's own, else the least recently used (the lowest number among equals)
+            let free = [
+                SlotInstance {
+                    n: 0,
+                    worktree: Some("/wt/a".into()),
+                    last_used: 50,
+                },
+                SlotInstance {
+                    n: 1,
+                    worktree: Some("/wt/b".into()),
+                    last_used: 90,
+                },
+                SlotInstance {
+                    n: 2,
+                    worktree: None,
+                    last_used: 50,
+                },
+            ];
+            assert_eq!(pick_instance(&free, Some(Path::new("/wt/b"))), Some(1));
+            assert_eq!(pick_instance(&free, Some(Path::new("/wt/zz"))), Some(0));
+            assert_eq!(pick_instance(&free, None), Some(0));
+            assert_eq!(pick_instance(&[], None), None);
+        })
+        .unwrap();
     }
 
     // [D] pure (RF2, review S4.1): an instance's number comes from the disk the runner has left
@@ -1566,30 +1624,33 @@ mod tests {
     // [D] pure (a folder): a gate never leases an instance (or its build dir) an author's run has
     #[test]
     fn a_gate_never_leases_an_author_build_dir() {
-        let t = tempfile::tempdir().unwrap();
-        let author = key("w");
-        let gate = SlotFamily {
-            role: forseti::Role::Gate,
-            ..key("w")
-        };
-        assert_ne!(author.id(), gate.id());
-        let a = lease_at(t.path(), &author, "i1", Some("/wt/a"), 4).unwrap();
-        let g = lease_at(t.path(), &gate, "i1", Some("/wt/a"), 4).unwrap();
-        assert_ne!(a.paths.target, g.paths.target);
-        assert_ne!(a.paths.slot, g.paths.slot);
-        drop(a);
-        // even with the author's instance idle, and the same inputs, the gate has its own family
-        let g2 = lease_at(t.path(), &gate, "i1", Some("/wt/a"), 4).unwrap();
-        assert_eq!(g2.paths.target, g.paths.target);
-        assert_eq!(instances(t.path(), &author).len(), 1);
-        assert_eq!(instances(t.path(), &gate).len(), 1);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let author = key("w");
+            let gate = SlotFamily {
+                role: forseti::Role::Gate,
+                ..key("w")
+            };
+            assert_ne!(author.id(), gate.id());
+            let a = lease_at(b, t.path(), &author, "i1", Some("/wt/a"), 4).unwrap();
+            let g = lease_at(b, t.path(), &gate, "i1", Some("/wt/a"), 4).unwrap();
+            assert_ne!(a.paths.target, g.paths.target);
+            assert_ne!(a.paths.slot, g.paths.slot);
+            drop(a);
+            // even with the author's instance idle, and the same inputs, the gate has its own family
+            let g2 = lease_at(b, t.path(), &gate, "i1", Some("/wt/a"), 4).unwrap();
+            assert_eq!(g2.paths.target, g.paths.target);
+            assert_eq!(instances(b, t.path(), &author).len(), 1);
+            assert_eq!(instances(b, t.path(), &gate).len(), 1);
+        })
+        .unwrap();
     }
 
     /// A bare mirror of a repository with one commit tagged `v1` and one more commit on top, and the slot at the tip.
     fn mirror_and_slot(b: &saman::Blocking, t: &Path) -> (PathBuf, SlotPaths, String) {
         let (repo, _) = testutil::repo(b, t, &[(b"a", b"a\n")]);
         user_git(b, &repo, &["tag", "-a", "-m", "one", "v1"]);
-        write(&repo, b"b", b"b\n");
+        write(b, &repo, b"b", b"b\n");
         testutil::commit_all(b, &repo, "two");
         let mirror = t.join("mirror.git");
         user_git(
@@ -1620,7 +1681,7 @@ mod tests {
             let (mirror, p, tip) = mirror_and_slot(b, t.path());
             let dest = t.path().join("job/git");
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            git_ro(&dest, &p, &mirror, &tip).unwrap();
+            git_ro(b, &dest, &p, &mirror, &tip).unwrap();
             let ro = super::super::git::Git {
                 git_dir: dest.clone(),
                 work_tree: Some(p.slot.clone()),
@@ -1659,7 +1720,7 @@ mod tests {
             let (mirror, p, tip) = mirror_and_slot(b, t.path());
             let dest = t.path().join("job/git");
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            git_ro(&dest, &p, &mirror, &tip).unwrap();
+            git_ro(b, &dest, &p, &mirror, &tip).unwrap();
             let mut seen = 0;
             let mut stack = vec![dest.clone()];
             while let Some(d) = stack.pop() {
@@ -1677,11 +1738,12 @@ mod tests {
                 "HEAD, the index and the alternates at least: {seen}"
             );
             assert!(
-                git_ro(&dest, &p, &mirror, &tip).is_err(),
+                git_ro(b, &dest, &p, &mirror, &tip).is_err(),
                 "never over an existing folder"
             );
             // the mirror's objects only by alternates: the job's dir holds none of its own
             let alt = eitri::read_string(
+                b,
                 std::path::Path::new(&dest.join("objects/info/alternates")),
                 eitri::SMALL_FILE,
             )

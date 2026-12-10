@@ -260,7 +260,7 @@ impl Keymap {
         Ok(())
     }
 
-    fn persist(&self) -> villa::Result<()> {
+    fn persist(&self, b: &saman::Blocking) -> villa::Result<()> {
         let Some(file) = &self.user_file else {
             return Ok(());
         };
@@ -282,7 +282,7 @@ impl Keymap {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(villa::Error::from)?;
         }
-        eitri::replace_file(file, text.as_bytes()).map_err(|e| {
+        eitri::replace_file(b, file, text.as_bytes()).map_err(|e| {
             villa::Error::io(format!(
                 "The user's keys file {} could not be written.",
                 file.display()
@@ -320,6 +320,7 @@ impl Keymap {
     /// extension's request; the extension is not touched.
     pub fn rebind_by_user(
         &mut self,
+        b: &saman::Blocking,
         command: &str,
         from: &[KeyEvent],
         to: &str,
@@ -348,11 +349,16 @@ impl Keymap {
             when: when_text,
         });
         self.wanted[i].state = WantedState::Rebound(to);
-        self.persist()
+        self.persist(b)
     }
 
     /// The user unbinds an extension's chord: it sticks across reloads.
-    pub fn unbind_by_user(&mut self, command: &str, from: &[KeyEvent]) -> villa::Result<()> {
+    pub fn unbind_by_user(
+        &mut self,
+        b: &saman::Blocking,
+        command: &str,
+        from: &[KeyEvent],
+    ) -> villa::Result<()> {
         let i = self.wanted_index(command, from)?;
         self.drop_extension_binding(command, from);
         self.remove_user_binding(command, from);
@@ -366,7 +372,7 @@ impl Keymap {
                 .map_or(String::new(), |w| w.text().to_string()),
         });
         self.wanted[i].state = WantedState::Unbound;
-        self.persist()
+        self.persist(b)
     }
 
     /// The user's binding made by an earlier override of COMMAND on FROM goes, so a new decision replaces it.

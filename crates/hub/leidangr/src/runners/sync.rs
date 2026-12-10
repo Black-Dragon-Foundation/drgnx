@@ -339,6 +339,7 @@ impl Frozen {
     /// The inputs of every fetch artifact among USES (and, under each, the artifacts it uses), as [`Frozen::keep_fetch`].
     pub fn keep_fetches(
         &mut self,
+        b: &saman::Blocking,
         uses: &[forseti::ArtifactUse],
         listing: &[(String, String)],
         base: Option<Base>,
@@ -346,9 +347,9 @@ impl Frozen {
         for u in uses {
             let Some(spec) = &u.build else { continue };
             if let Some(keep) = &spec.derived.fetch {
-                self.keep_fetch(&u.key.0, listing, keep, base)?;
+                self.keep_fetch(b, &u.key.0, listing, keep, base)?;
             }
-            self.keep_fetches(&spec.artifacts, listing, base)?;
+            self.keep_fetches(b, &spec.artifacts, listing, base)?;
         }
         Ok(())
     }
@@ -357,6 +358,7 @@ impl Frozen {
     /// given): kept in `fetched`, so [`Frozen::for_fetch`] finds them.
     pub fn keep_fetch(
         &mut self,
+        b: &saman::Blocking,
         key: &str,
         listing: &[(String, String)],
         keep: &forseti::FetchKeep,
@@ -379,7 +381,7 @@ impl Frozen {
             })?;
             if !store.missing(&[EMPTY_SHA256]).is_empty() {
                 store
-                    .put(&EMPTY_SHA256, b"")
+                    .put(b, &EMPTY_SHA256, b"")
                     .map_err(|e| villa::Error::io(format!("the empty file's blob: {e}")))?;
             }
         }
@@ -493,7 +495,7 @@ pub fn freeze(
         let named = || String::from_utf8_lossy(path).escape_debug().to_string();
         let bytes = bytes.map_err(|e| villa::Error::io(format!("{}: {e}", named())))?;
         store
-            .put(sha256, &bytes)
+            .put(b, sha256, &bytes)
             .map_err(|_| {
                 format!(
                     "{}: it changed while it was read; start the job again",
@@ -534,7 +536,11 @@ const OVERLAY_FILE_BYTES: u64 = 4 << 20;
 
 /// The files under DIR (the project's `jobs-overlay` folder) frozen into the blob store BLOBS: regular files only (a
 /// link, a socket or a device is refused), sorted by their path under DIR.
-pub fn freeze_pack_overlay(dir: &Path, blobs: &Path) -> villa::Result<Vec<ManifestEntry>> {
+pub fn freeze_pack_overlay(
+    b2: &saman::Blocking,
+    dir: &Path,
+    blobs: &Path,
+) -> villa::Result<Vec<ManifestEntry>> {
     let store = sleipnir::sync::blobs::Store::open(blobs).map_err(|e| {
         villa::Error::invalid(format!("the hub's blob store {}: {e}", blobs.display()))
     })?;
@@ -569,7 +575,7 @@ pub fn freeze_pack_overlay(dir: &Path, blobs: &Path) -> villa::Result<Vec<Manife
                 .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
             let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
             store
-                .put(&sha, &bytes)
+                .put(b2, &sha, &bytes)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
             let rel = path.strip_prefix(dir).unwrap_or(&path);
             out.push(ManifestEntry::File {
@@ -673,7 +679,7 @@ pub fn base_file_entry(
         villa::Error::invalid(format!("the hub's blob store {}: {e}", blobs.display()))
     })?;
     store
-        .put(&sha, &bytes)
+        .put(b, &sha, &bytes)
         .map_err(|e| villa::Error::io(format!("{path}: {e}")))?;
     Ok(ManifestEntry::File {
         path: path.as_bytes().to_vec(),
@@ -1283,42 +1289,45 @@ mod tests {
     // artifact too, and a use that is no fetch keeps nothing; a fetch finds its own inputs, any other all of them
     #[test]
     fn the_inputs_of_every_fetch_among_the_uses_are_kept() {
-        let t = tempfile::tempdir().unwrap();
-        let listing = project();
-        let (fetch, other) = ('b'.to_string().repeat(64), 'a'.to_string().repeat(64));
-        let uses = [
-            built('a', None, vec![built('b', Some(keep()), vec![])]),
-            built('c', None, vec![]),
-        ];
-        for base in [None, Some(project())] {
-            let mut fz = frozen(Visibility::Private, 0);
-            fz.blobs = t.path().join("blobs");
-            let config = |p: &str| -> villa::Result<ManifestEntry> { Ok(file(p, 9)) };
-            let b = base.as_deref().map(|listing| Base {
-                listing,
-                config: &config,
-            });
-            fz.keep_fetches(&uses, &listing, b).unwrap();
-            let keys: Vec<&str> = fz.fetched.iter().map(|f| f.key.as_str()).collect();
-            assert_eq!(keys, [fetch.as_str()], "only the fetch is kept");
-            let kept = fz.for_fetch(&fetch);
-            let paths: Vec<String> = applied(&listing, &kept.manifest).into_keys().collect();
-            assert_eq!(
-                paths,
-                [
-                    ".cargo/config.toml",
-                    "Cargo.lock",
-                    "Cargo.toml",
-                    "src/lib.rs"
-                ],
-                "a fetch is given the files it names, never the whole tree"
-            );
-            assert!(kept.extras.is_empty());
-            assert!(
-                fz.for_fetch(&other).manifest == fz.manifest,
-                "a build that is no fetch is given every input"
-            );
-        }
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let listing = project();
+            let (fetch, other) = ('b'.to_string().repeat(64), 'a'.to_string().repeat(64));
+            let uses = [
+                built('a', None, vec![built('b', Some(keep()), vec![])]),
+                built('c', None, vec![]),
+            ];
+            for base in [None, Some(project())] {
+                let mut fz = frozen(Visibility::Private, 0);
+                fz.blobs = t.path().join("blobs");
+                let config = |p: &str| -> villa::Result<ManifestEntry> { Ok(file(p, 9)) };
+                let b = base.as_deref().map(|listing| Base {
+                    listing,
+                    config: &config,
+                });
+                fz.keep_fetches(b2, &uses, &listing, b).unwrap();
+                let keys: Vec<&str> = fz.fetched.iter().map(|f| f.key.as_str()).collect();
+                assert_eq!(keys, [fetch.as_str()], "only the fetch is kept");
+                let kept = fz.for_fetch(&fetch);
+                let paths: Vec<String> = applied(&listing, &kept.manifest).into_keys().collect();
+                assert_eq!(
+                    paths,
+                    [
+                        ".cargo/config.toml",
+                        "Cargo.lock",
+                        "Cargo.toml",
+                        "src/lib.rs"
+                    ],
+                    "a fetch is given the files it names, never the whole tree"
+                );
+                assert!(kept.extras.is_empty());
+                assert!(
+                    fz.for_fetch(&other).manifest == fz.manifest,
+                    "a build that is no fetch is given every input"
+                );
+            }
+        })
+        .unwrap();
     }
 
     // [D] pure (temp repos, real git): public needs both the project's word and the origin's refs

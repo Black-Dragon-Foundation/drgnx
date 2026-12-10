@@ -73,42 +73,45 @@ fn hits_of(text: &str, tables: &[&str]) -> Vec<String> {
 
 #[test]
 fn no_other_code_writes_graph_tables() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let graph = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join("graph");
-    let mut files = Vec::new();
-    rust_files(&crates, &mut files);
-    assert!(
-        files.len() > 10,
-        "found only {} Rust files: wrong root?",
-        files.len()
-    );
-    let mut bad = Vec::new();
-    for file in files {
-        let canon = file.canonicalize().unwrap_or(file.clone());
-        let in_graph = graph.canonicalize().is_ok_and(|g| canon.starts_with(g));
-        // Test fixtures (unit test modules, `tests/`, the fuzz harness) seed tables on purpose: only product code
-        // must go through the graph's writer.
-        let in_tests = canon
-            .components()
-            .any(|c| c.as_os_str() == "tests" || c.as_os_str() == "hrista")
-            || canon.file_name().is_some_and(|n| n == "tests.rs");
-        if in_graph || in_tests {
-            continue;
+    saman::entry(|b| {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let graph = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("graph");
+        let mut files = Vec::new();
+        rust_files(&crates, &mut files);
+        assert!(
+            files.len() > 10,
+            "found only {} Rust files: wrong root?",
+            files.len()
+        );
+        let mut bad = Vec::new();
+        for file in files {
+            let canon = file.canonicalize().unwrap_or(file.clone());
+            let in_graph = graph.canonicalize().is_ok_and(|g| canon.starts_with(g));
+            // Test fixtures (unit test modules, `tests/`, the fuzz harness) seed tables on purpose: only product code
+            // must go through the graph's writer.
+            let in_tests = canon
+                .components()
+                .any(|c| c.as_os_str() == "tests" || c.as_os_str() == "hrista")
+                || canon.file_name().is_some_and(|n| n == "tests.rs");
+            if in_graph || in_tests {
+                continue;
+            }
+            let Ok(text) = eitri::read_string(b, &file, 1 << 20) else {
+                continue;
+            };
+            for h in hits(non_test_code(&text)) {
+                bad.push(format!("{}: {h}", file.display()));
+            }
         }
-        let Ok(text) = eitri::read_string(&file, 1 << 20) else {
-            continue;
-        };
-        for h in hits(non_test_code(&text)) {
-            bad.push(format!("{}: {h}", file.display()));
-        }
-    }
-    assert!(
-        bad.is_empty(),
-        "graph tables written outside urdr/src/graph:\n{}",
-        bad.join("\n")
-    );
+        assert!(
+            bad.is_empty(),
+            "graph tables written outside urdr/src/graph:\n{}",
+            bad.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 /// The code before a file's first `#[cfg(test)]` (its unit tests sit at the end).
@@ -119,33 +122,36 @@ fn non_test_code(text: &str) -> &str {
 
 #[test]
 fn only_the_event_writer_inserts_events() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let writer = crates.join("norn/src/write/event.rs");
-    let writer = writer.canonicalize().unwrap_or(writer);
-    let mut files = Vec::new();
-    rust_files(&crates, &mut files);
-    let mut bad = Vec::new();
-    for file in files {
-        let canon = file.canonicalize().unwrap_or(file.clone());
-        let in_tests = canon.components().any(|c| c.as_os_str() == "tests")
-            || canon.file_name().is_some_and(|n| n == "tests.rs");
-        if canon == writer || in_tests {
-            continue;
-        }
-        let Ok(text) = eitri::read_string(&file, 1 << 20) else {
-            continue;
-        };
-        for h in hits_of(non_test_code(&text), &["event"]) {
-            if h.starts_with("insert") || h.starts_with("replace") {
-                bad.push(format!("{}: {h}", file.display()));
+    saman::entry(|b| {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let writer = crates.join("norn/src/write/event.rs");
+        let writer = writer.canonicalize().unwrap_or(writer);
+        let mut files = Vec::new();
+        rust_files(&crates, &mut files);
+        let mut bad = Vec::new();
+        for file in files {
+            let canon = file.canonicalize().unwrap_or(file.clone());
+            let in_tests = canon.components().any(|c| c.as_os_str() == "tests")
+                || canon.file_name().is_some_and(|n| n == "tests.rs");
+            if canon == writer || in_tests {
+                continue;
+            }
+            let Ok(text) = eitri::read_string(b, &file, 1 << 20) else {
+                continue;
+            };
+            for h in hits_of(non_test_code(&text), &["event"]) {
+                if h.starts_with("insert") || h.starts_with("replace") {
+                    bad.push(format!("{}: {h}", file.display()));
+                }
             }
         }
-    }
-    assert!(
-        bad.is_empty(),
-        "events inserted outside norn::write::event::event:\n{}",
-        bad.join("\n")
-    );
+        assert!(
+            bad.is_empty(),
+            "events inserted outside norn::write::event::event:\n{}",
+            bad.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 #[test]

@@ -188,7 +188,7 @@ pub(crate) async fn green(
             let mut fz = sync::freeze(b, &top, &[], Default::default(), false, &store)?;
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
-                fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
+                fz.pack_overlay = sync::freeze_pack_overlay(b, &dir, &store)?;
                 overlay_text = eitri::fs::read_to_string(b, dir.join("jobs.toml")).ok();
             }
             Ok((fz, overlay_text))
@@ -423,7 +423,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             let mut fz = sync::freeze(b, &top, &[], visibility, shared_overlay, &store)?;
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
-                fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
+                fz.pack_overlay = sync::freeze_pack_overlay(b, &dir, &store)?;
                 overlay_text = eitri::fs::read_to_string(b, dir.join("jobs.toml")).ok();
             }
             Ok((fz, overlay_text))
@@ -798,7 +798,7 @@ async fn keep_fetches_of(
                     config: &config,
                 });
                 for artifacts in &uses {
-                    kept.keep_fetches(artifacts, &listing, base)?;
+                    kept.keep_fetches(b, artifacts, &listing, base)?;
                 }
                 Ok(kept)
             },

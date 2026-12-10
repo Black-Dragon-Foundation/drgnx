@@ -112,7 +112,15 @@ impl Script {
 
 impl Prober for Script {
     fn run(&self, dir: &Path) -> BoxFut<'static, Outcome> {
-        let state = eitri::read_string(&dir.join("state"), eitri::SMALL_FILE).unwrap_or_default();
+        // the prober is called on the runtime: the stand-in reads its state file on a thread of its own, here, so the
+        // runs are counted in the order they start
+        let file = dir.join("state");
+        let state = saman::spawn_thread("skyggna:test-state", move |b| {
+            eitri::read_string(b, &file, eitri::SMALL_FILE).unwrap_or_default()
+        })
+        .expect("a test thread")
+        .join()
+        .expect("the test thread ended");
         let state = state.trim().to_owned();
         let n = {
             let mut r = saman::lock(&self.runs);

@@ -96,8 +96,8 @@ fn lock_dir(dir: &Path) -> villa::Result<()> {
 
 /// PATH (created open to every account, never through a link), locked exclusively without waiting; none when another
 /// process holds it or the file is not ours to open (another account's, made private: that block is passed over).
-fn lock(path: &Path) -> Option<File> {
-    let f = eitri::open_lock(path, 0o666).ok()?;
+fn lock(b: &saman::Blocking, path: &Path) -> Option<File> {
+    let f = eitri::open_lock(b, path, 0o666).ok()?;
     // the umask narrowed the mode: widen it (only ours can be changed, and only ours needs it)
     annall::done(
         f.set_permissions(std::fs::Permissions::from_mode(0o666)),
@@ -147,13 +147,13 @@ impl Blocks {
     }
 
     /// The first block no session holds whose ports are all free; an error naming the range when there is none.
-    pub fn claim(&self) -> villa::Result<Block> {
+    pub fn claim(&self, b: &saman::Blocking) -> villa::Result<Block> {
         lock_dir(&self.dir).map_err(|e| villa::Error::invalid(e.to_string()))?;
         let mut taken = saman::lock(&self.taken);
         let mut first = self.range.start;
         while first.saturating_add(self.len) <= self.range.end {
             if !taken.contains(&first)
-                && let Some(lock) = lock(&self.dir.join(format!("block-{first}")))
+                && let Some(lock) = lock(b, &self.dir.join(format!("block-{first}")))
                 && (first..first + self.len).all(self.probe)
             {
                 taken.insert(first);

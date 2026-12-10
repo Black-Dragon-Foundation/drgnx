@@ -282,9 +282,9 @@ pub(crate) fn render(rows: &[Listing], sizes: bool) -> String {
 pub fn run(b: &saman::Blocking, cmd: &RecordingCommand) -> i32 {
     let env = Env::process();
     match cmd {
-        RecordingCommand::Lint { dirs } => lint(dirs),
+        RecordingCommand::Lint { dirs } => lint(b, dirs),
         RecordingCommand::List { root, sizes, json } => list(b, root, *sizes, *json),
-        RecordingCommand::Pin { name, on } => pin(name, *on),
+        RecordingCommand::Pin { name, on } => pin(b, name, *on),
         RecordingCommand::Start { .. } => hub::start(b, &env, cmd),
         RecordingCommand::Stop { name } => hub::stop(b, &env, name),
         RecordingCommand::Export { name, to, hooks } => {
@@ -372,10 +372,10 @@ fn run_root(b: &saman::Blocking, run: &Path) -> villa::Result<PathBuf> {
     }
 }
 
-fn lint(dirs: &[PathBuf]) -> i32 {
+fn lint(b: &saman::Blocking, dirs: &[PathBuf]) -> i32 {
     let mut status = 0;
     for dir in dirs {
-        match runstav::recording::lint_run(dir) {
+        match runstav::recording::lint_run(b, dir) {
             Ok(findings) => {
                 for f in &findings {
                     annall::out_line(&format!("{}: {f}", dir.display()));
@@ -434,8 +434,8 @@ fn list(b: &saman::Blocking, root: &std::path::Path, sizes: bool, json: bool) ->
     }
 }
 
-fn pin(name: &str, on: bool) -> i32 {
-    match stjorn::records::disk::set_pin(&pins_file(), name, on) {
+fn pin(b: &saman::Blocking, name: &str, on: bool) -> i32 {
+    match stjorn::records::disk::set_pin(b, &pins_file(), name, on) {
         Ok(()) => 0,
         Err(e) => {
             annall::err_line(&format!("ratatoskr recording pin: {e}"));

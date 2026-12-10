@@ -109,8 +109,9 @@ mod tests {
     // [B] the mock models the fixture policy: a group made without the hub's tag would be refused
     #[test]
     fn the_rule_is_port_22_only_and_tagged() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
-            let m = Mock::start();
+            let m = Mock::start(b);
             let aws = m.aws();
             let id = ensure_rule(&aws).await.unwrap();
             assert!(id.starts_with("sg-"), "{id}");
@@ -142,5 +143,6 @@ mod tests {
                 "every call is one the mock knows"
             );
         })
+    }).unwrap();
     }
 }

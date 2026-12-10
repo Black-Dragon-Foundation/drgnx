@@ -13,9 +13,9 @@ use vefr::Edit;
 
 const ME: WriterId = WriterId([1; 16]);
 
-fn file(sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
+fn file(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
     let p = sb.home().join(name);
-    let mut f = eitri::create_exclusive(&p, 0o600).expect("a file in the sandbox");
+    let mut f = eitri::create_exclusive(b, &p, 0o600).expect("a file in the sandbox");
     f.write_all(text.as_bytes()).expect("write");
     p
 }
@@ -28,56 +28,59 @@ fn ins(at: usize, s: &str) -> Edit {
     }
 }
 
-fn events(root: &Path, doc: DocId) -> Vec<Event> {
-    Journal::read_from(root, doc, JournalPos::default())
+fn events(b: &saman::Blocking, root: &Path, doc: DocId) -> Vec<Event> {
+    Journal::read_from(b, root, doc, JournalPos::default())
         .expect("the journal reads")
         .0
 }
 
-fn open(path: &Path, root: &Path) -> Document {
-    Document::open_file(path, false)
+fn open(b: &saman::Blocking, path: &Path, root: &Path) -> Document {
+    Document::open_file(b, path, false)
         .expect("open")
         .with_journal_root(root.to_path_buf())
 }
 
 #[test]
 fn two_documents_of_one_writer_never_draw_the_same_number() {
-    let sb = raun::Sandbox::new();
-    let root = sb.home().join("journals");
-    let (a, b) = (file(&sb, "a.txt", "aa"), file(&sb, "b.txt", "bb"));
-    let (da, db) = (open(&a, &root), open(&b, &root));
-    let (ia, ib) = (da.id, db.id);
-    let mut docs = Docs::new();
-    docs.insert(da);
-    docs.insert(db);
-    docs.get_mut(ia)
-        .expect("a")
-        .edit(ME, ins(2, "1"))
-        .expect("edit a");
-    docs.get_mut(ib)
-        .expect("b")
-        .edit(ME, ins(2, "1"))
-        .expect("edit b");
-    docs.get_mut(ia)
-        .expect("a")
-        .edit(ME, ins(3, "2"))
-        .expect("edit a again");
-    for d in docs.iter() {
-        d.sync_journal().expect("sync");
-    }
-    let mut ids: Vec<EventId> = events(&root, ia)
-        .iter()
-        .chain(events(&root, ib).iter())
-        .map(|e| e.id)
-        .collect();
-    assert_eq!(ids.len(), 3);
-    ids.sort();
-    ids.dedup();
-    assert_eq!(
-        ids.len(),
-        3,
-        "the first edits of both documents have their own numbers: the hub keeps both"
-    );
+    saman::entry(|b2| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let (a, b) = (file(b2, &sb, "a.txt", "aa"), file(b2, &sb, "b.txt", "bb"));
+        let (da, db) = (open(b2, &a, &root), open(b2, &b, &root));
+        let (ia, ib) = (da.id, db.id);
+        let mut docs = Docs::new();
+        docs.insert(da);
+        docs.insert(db);
+        docs.get_mut(ia)
+            .expect("a")
+            .edit(b2, ME, ins(2, "1"))
+            .expect("edit a");
+        docs.get_mut(ib)
+            .expect("b")
+            .edit(b2, ME, ins(2, "1"))
+            .expect("edit b");
+        docs.get_mut(ia)
+            .expect("a")
+            .edit(b2, ME, ins(3, "2"))
+            .expect("edit a again");
+        for d in docs.iter() {
+            d.sync_journal().expect("sync");
+        }
+        let mut ids: Vec<EventId> = events(b2, &root, ia)
+            .iter()
+            .chain(events(b2, &root, ib).iter())
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids.len(), 3);
+        ids.sort();
+        ids.dedup();
+        assert_eq!(
+            ids.len(),
+            3,
+            "the first edits of both documents have their own numbers: the hub keeps both"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -85,30 +88,30 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let root = sb.home().join("journals");
-    let (a, c) = (file(&sb, "a.txt", "aa"), file(&sb, "c.txt", "cc"));
+    let (a, c) = (file(b, &sb, "a.txt", "aa"), file(b, &sb, "c.txt", "cc"));
     let (ia, ic) = (skra::doc_id_of(&a), skra::doc_id_of(&c));
     {
         let mut docs = Docs::new();
-        docs.insert(open(&a, &root));
-        docs.insert(open(&c, &root));
+        docs.insert(open(b, &a, &root));
+        docs.insert(open(b, &c, &root));
         for i in 0..5 {
             docs.get_mut(ic)
                 .expect("c")
-                .edit(ME, ins(2, &i.to_string()))
+                .edit(b, ME, ins(2, &i.to_string()))
                 .expect("edit c");
         }
         docs.get_mut(ia)
             .expect("a")
-            .edit(ME, ins(2, "x"))
+            .edit(b, ME, ins(2, "x"))
             .expect("edit a");
         for d in docs.iter() {
             d.sync_journal().expect("sync");
         }
     }
     // the process ended; the next one opens only document a
-    let top = events(&root, ic)
+    let top = events(b, &root, ic)
         .iter()
-        .chain(events(&root, ia).iter())
+        .chain(events(b, &root, ia).iter())
         .map(|e| e.id.seq)
         .max()
         .expect("events");
@@ -116,10 +119,10 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
     docs.insert(Document::restore(b, &root, ia, Some(&a)).expect("replays"));
     docs.get_mut(ia)
         .expect("a")
-        .edit(ME, ins(0, ">"))
+        .edit(b, ME, ins(0, ">"))
         .expect("edit after the restart");
     docs.get_mut(ia).expect("a").sync_journal().expect("sync");
-    let newest = events(&root, ia).last().expect("an event").id.seq;
+    let newest = events(b, &root, ia).last().expect("an event").id.seq;
     assert!(
         newest > top,
         "the new number {newest} is above every number the journals hold ({top}), also document c's"
@@ -129,30 +132,33 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
 
 #[test]
 fn the_floor_the_hub_names_raises_the_counter() {
-    let sb = raun::Sandbox::new();
-    let root = sb.home().join("journals");
-    let a = file(&sb, "a.txt", "aa");
-    let mut docs = Docs::new();
-    let id = {
-        let d = open(&a, &root);
-        let id = d.id;
-        docs.insert(d);
-        id
-    };
-    docs.seq_space().raise(ME, 50);
-    docs.get_mut(id)
-        .expect("a")
-        .edit(ME, ins(2, "x"))
-        .expect("edit");
-    docs.get_mut(id).expect("a").sync_journal().expect("sync");
-    let seq = events(&root, id)[0].id.seq;
-    assert!(seq >= 50, "the number {seq} is at or above the hub's floor");
-    assert_eq!(docs.seq_space().next(ME), seq + 1);
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let a = file(b, &sb, "a.txt", "aa");
+        let mut docs = Docs::new();
+        let id = {
+            let d = open(b, &a, &root);
+            let id = d.id;
+            docs.insert(d);
+            id
+        };
+        docs.seq_space().raise(ME, 50);
+        docs.get_mut(id)
+            .expect("a")
+            .edit(b, ME, ins(2, "x"))
+            .expect("edit");
+        docs.get_mut(id).expect("a").sync_journal().expect("sync");
+        let seq = events(b, &root, id)[0].id.seq;
+        assert!(seq >= 50, "the number {seq} is at or above the hub's floor");
+        assert_eq!(docs.seq_space().next(ME), seq + 1);
+    })
+    .unwrap();
 }
 
-fn ids_of_all(root: &Path, docs: &[DocId]) -> Vec<EventId> {
+fn ids_of_all(b: &saman::Blocking, root: &Path, docs: &[DocId]) -> Vec<EventId> {
     docs.iter()
-        .flat_map(|d| events(root, *d))
+        .flat_map(|d| events(b, root, *d))
         .map(|e| e.id)
         .collect()
 }
@@ -186,11 +192,11 @@ proptest::proptest! {
         saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
-        let paths: Vec<PathBuf> = (0..3).map(|i| file(&sb, &format!("{i}.txt"), "x")).collect();
+        let paths: Vec<PathBuf> = (0..3).map(|i| file(b, &sb, &format!("{i}.txt"), "x")).collect();
         let ids: Vec<DocId> = paths.iter().map(|p| skra::doc_id_of(p)).collect();
         let mut docs = Docs::new();
         for p in &paths {
-            docs.insert(open(p, &root));
+            docs.insert(open(b, p, &root));
         }
         let mut lens = [1usize; 3];
         for s in steps {
@@ -198,9 +204,9 @@ proptest::proptest! {
                 Step::Type(d, at, text) => {
                     let at = at % (lens[d] + 1);
                     lens[d] += text.chars().count();
-                    docs.get_mut(ids[d]).expect("doc").edit(ME, ins(at, &text)).expect("edit");
+                    docs.get_mut(ids[d]).expect("doc").edit(b, ME, ins(at, &text)).expect("edit");
                 }
-                Step::Save(d) => docs.get_mut(ids[d]).expect("doc").save().expect("saves"),
+                Step::Save(d) => docs.get_mut(ids[d]).expect("doc").save(b).expect("saves"),
                 Step::Restart => {
                     for d in docs.iter() {
                         d.sync_journal().expect("sync");
@@ -216,7 +222,7 @@ proptest::proptest! {
         for d in docs.iter() {
             d.sync_journal().expect("sync");
         }
-        let all = ids_of_all(&root, &ids);
+        let all = ids_of_all(b, &root, &ids);
         let mut sorted = all.clone();
         sorted.sort();
         sorted.dedup();

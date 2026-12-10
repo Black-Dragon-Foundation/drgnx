@@ -594,39 +594,43 @@ fn dropping_a_host_unloads_it_and_two_hosts_of_one_name_never_share_handles() {
 
 #[test]
 fn the_cap_is_the_hosts_limit_and_no_wit_function_can_change_it_or_install_anything() {
-    use sattr::luau::LuauHost;
-    let (api, _ex) = editor();
-    let tight = Limits {
-        handles: 2,
-        ..LIMITS
-    };
-    let h = LuauHost::new(&api, "tight", tight).expect("starts");
-    assert_eq!(
-        saman::lock(h.handles()).cap(),
-        2,
-        "the table is held to Limits.handles"
-    );
-    // the API an extension reaches has no function that touches limits, installs, or reads trust
-    let wit = eitri::read_string(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mal/drgnx.wit"),
-        1 << 20,
-    )
-    .expect("the WIT");
-    for word in [
-        "limit",
-        "handles",
-        "install",
-        "trust",
-        "grant",
-        "permission",
-    ] {
-        assert!(
-            !wit.lines()
-                .filter(|l| !l.trim_start().starts_with("//"))
-                .any(|l| l.to_lowercase().contains(word)),
-            "the API's WIT must not offer `{word}`"
+    saman::entry(|b| {
+        use sattr::luau::LuauHost;
+        let (api, _ex) = editor();
+        let tight = Limits {
+            handles: 2,
+            ..LIMITS
+        };
+        let h = LuauHost::new(&api, "tight", tight).expect("starts");
+        assert_eq!(
+            saman::lock(h.handles()).cap(),
+            2,
+            "the table is held to Limits.handles"
         );
-    }
+        // the API an extension reaches has no function that touches limits, installs, or reads trust
+        let wit = eitri::read_string(
+            b,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mal/drgnx.wit"),
+            1 << 20,
+        )
+        .expect("the WIT");
+        for word in [
+            "limit",
+            "handles",
+            "install",
+            "trust",
+            "grant",
+            "permission",
+        ] {
+            assert!(
+                !wit.lines()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .any(|l| l.to_lowercase().contains(word)),
+                "the API's WIT must not offer `{word}`"
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]

@@ -349,10 +349,10 @@ const PF_EXITING: u64 = 0x4;
 /// The process's threads that still run.  A joined thread is not among them, though its entry in `/proc/self/task`
 /// outlives the join for a moment: the kernel wakes the joiner from the thread's exit (clearing its tid) before it
 /// reaps it, and marks it exiting before that.
-pub fn live_threads() -> usize {
+pub fn live_threads(b: &saman::Blocking) -> usize {
     std::fs::read_dir("/proc/self/task")
         .unwrap()
-        .filter_map(|e| eitri::read_string(&e.ok()?.path().join("stat"), 1 << 16).ok())
+        .filter_map(|e| eitri::read_string(b, &e.ok()?.path().join("stat"), 1 << 16).ok())
         .filter(|stat| {
             // after the name's ")": state, ppid, pgrp, session, tty_nr, tpgid, flags
             let flags = stat

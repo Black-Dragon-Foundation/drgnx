@@ -65,48 +65,45 @@ fn stage(
     root: &Path,
     copy: &str,
     item: &str,
-    (project, variant, kind, key): (&str, Variant, &str, &ArtifactKey),
+    of: &export::Of<'_>,
 ) -> villa::Result<Staged> {
+    let export::Of {
+        project,
+        variant,
+        kind,
+        key,
+    } = *of;
     let dir = Store::at(root)
         .path(project, variant, kind, key)
         .ok_or_else(|| villa::Error::not_found(format!("the artifact {item} is gone")))?;
-    let mut reg = Register::open(root)?;
+    let mut reg = Register::open(b, root)?;
     let now = epoch_s();
-    export::hold(&mut reg, item, copy, now)?;
+    export::hold(b, &mut reg, item, copy, now)?;
     let made = if kind == "image" {
-        let rec: crate::artifact::image::Recorded =
-            eitri::read_string(&dir.join(crate::artifact::image::RECORD), eitri::SMALL_FILE)
-                .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
-                .and_then(|t| {
-                    serde_json::from_str(&t).map_err(|e| villa::Error::invalid(e.to_string()))
-                })?;
+        let rec: crate::artifact::image::Recorded = eitri::read_string(
+            b,
+            &dir.join(crate::artifact::image::RECORD),
+            eitri::SMALL_FILE,
+        )
+        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| villa::Error::invalid(e.to_string())))?;
         export::stage(
+            b,
             &mut reg,
-            project,
-            variant,
-            kind,
-            key,
+            of,
             &|at| crate::artifact::image::save(b, &rec.id, at),
             now,
         )
     } else {
-        export::stage(
-            &mut reg,
-            project,
-            variant,
-            kind,
-            key,
-            &|at| export::tar_into(&dir, at),
-            now,
-        )
+        export::stage(b, &mut reg, of, &|at| export::tar_into(b, &dir, at), now)
     };
     match made {
         Ok(s) => {
-            export::hold(&mut reg, &s.id, copy, now)?;
+            export::hold(b, &mut reg, &s.id, copy, now)?;
             Ok(s)
         }
         Err(e) => {
-            export::release(&mut reg, item, now)?;
+            export::release(b, &mut reg, item, now)?;
             Err(e)
         }
     }
@@ -114,16 +111,17 @@ fn stage(
 
 /// The import ending in ROOT: unpacked or loaded, checked, committed. The `imported` frame.
 fn finish(b: &saman::Blocking, root: &Path, copy: String, imp: Import) -> Frame {
-    let done = Register::open(root).and_then(|mut reg| {
+    let done = Register::open(b, root).and_then(|mut reg| {
         if imp.kind() == "image" {
             imp.finish_image(
+                b,
                 &mut reg,
                 &|at| crate::artifact::image::load(b, at),
                 epoch_s(),
             )
             .map(|id| crate::artifact::image::digest_of(&id))
         } else {
-            imp.finish(&mut reg, epoch_s())
+            imp.finish(b, &mut reg, epoch_s())
                 .and_then(|d| content_digest(&d))
         }
     });
@@ -157,7 +155,7 @@ fn take_chunk(
     if offset != imp.have() {
         return Chunked::Kept(imp);
     }
-    if let Err(e) = imp.write(offset, &bytes) {
+    if let Err(e) = imp.write(b, offset, &bytes) {
         return Chunked::Ended(Frame::Imported {
             copy,
             digest: None,
@@ -305,8 +303,14 @@ impl<W: Write + 'static> Serve<W> {
             "export-stage",
             Some(copy_key(&copy)),
             move |b| {
-                let staged = stage(b, &root, &c, &item, (&project, variant, &kind, &key))?;
-                let digest = Register::open(&root)
+                let of = export::Of {
+                    project: &project,
+                    variant,
+                    kind: &kind,
+                    key: &key,
+                };
+                let staged = stage(b, &root, &c, &item, &of)?;
+                let digest = Register::open(b, &root)
                     .ok()
                     .and_then(|reg| reg.digest_of(&item))
                     .unwrap_or_default();
@@ -345,10 +349,13 @@ impl<W: Write + 'static> Serve<W> {
             &calls::COPY,
             "export-end",
             None,
-            move |_b| match Register::open(&root) {
+            move |b| match Register::open(b, &root) {
                 Ok(mut reg) => {
-                    super::note("the export", export::release(&mut reg, &x.item, epoch_s()));
-                    export::unstage(&mut reg, &x.staged);
+                    super::note(
+                        "the export",
+                        export::release(b, &mut reg, &x.item, epoch_s()),
+                    );
+                    export::unstage(b, &mut reg, &x.staged);
                 }
                 Err(e) => annall::eline!("sleipnir serve: the export's end: {e}"),
             },

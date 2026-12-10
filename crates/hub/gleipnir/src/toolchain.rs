@@ -323,10 +323,10 @@ mod tests {
             fs::create_dir_all(self.p(rel)).unwrap();
             self.p(rel)
         }
-        fn file(&self, rel: &str, mode: u32) -> PathBuf {
+        fn file(&self, b: &saman::Blocking, rel: &str, mode: u32) -> PathBuf {
             let p = self.p(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
-            eitri::replace_file(&p, b"x").unwrap();
+            eitri::replace_file(b, &p, b"x").unwrap();
             fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
             p
         }
@@ -339,40 +339,47 @@ mod tests {
 
     #[test]
     fn roots_from_path() {
-        let f = fx();
-        f.file(".local/share/mise/installs/node/22.1/bin/node", 0o755);
-        f.file(".local/share/mise/installs/node/22.1/lib/x.js", 0o644);
-        f.dir(".cargo/bin");
-        f.dir(".rustup/toolchains/stable");
-        let py = f.file(".local/share/mise/installs/python/3.13/bin/python", 0o755);
-        f.link(".local/bin/python", &py);
-        let sync = f.file("dotfiles/sync.sh", 0o755);
-        f.link(".local/bin/sync", &sync);
-        f.file("dotfiles/id_ed25519", 0o755);
-        let r = roots(
-            &[
-                f.p(".local/share/mise/installs/node/22.1/bin"),
-                f.p(".cargo/bin"),
-                f.p(".local/bin"),
-                PathBuf::from("/usr/bin"),
-                PathBuf::from("relative/bin"),
-            ],
-            &f.home,
-            None,
-            &[],
-        );
-        assert_eq!(
-            r.dirs,
-            vec![
-                f.p(".cargo/bin"),
-                f.p(".local/bin"),
-                f.p(".local/share/mise/installs/node/22.1"),
-                f.p(".local/share/mise/installs/python/3.13"),
-                f.p(".rustup/toolchains"),
-            ]
-        );
-        // The dotfiles script alone is bound, never ~/dotfiles with the key beside it.
-        assert_eq!(r.files, vec![sync]);
+        saman::entry(|b| {
+            let f = fx();
+            f.file(b, ".local/share/mise/installs/node/22.1/bin/node", 0o755);
+            f.file(b, ".local/share/mise/installs/node/22.1/lib/x.js", 0o644);
+            f.dir(".cargo/bin");
+            f.dir(".rustup/toolchains/stable");
+            let py = f.file(
+                b,
+                ".local/share/mise/installs/python/3.13/bin/python",
+                0o755,
+            );
+            f.link(".local/bin/python", &py);
+            let sync = f.file(b, "dotfiles/sync.sh", 0o755);
+            f.link(".local/bin/sync", &sync);
+            f.file(b, "dotfiles/id_ed25519", 0o755);
+            let r = roots(
+                &[
+                    f.p(".local/share/mise/installs/node/22.1/bin"),
+                    f.p(".cargo/bin"),
+                    f.p(".local/bin"),
+                    PathBuf::from("/usr/bin"),
+                    PathBuf::from("relative/bin"),
+                ],
+                &f.home,
+                None,
+                &[],
+            );
+            assert_eq!(
+                r.dirs,
+                vec![
+                    f.p(".cargo/bin"),
+                    f.p(".local/bin"),
+                    f.p(".local/share/mise/installs/node/22.1"),
+                    f.p(".local/share/mise/installs/python/3.13"),
+                    f.p(".rustup/toolchains"),
+                ]
+            );
+            // The dotfiles script alone is bound, never ~/dotfiles with the key beside it.
+            assert_eq!(r.files, vec![sync]);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -385,229 +392,256 @@ mod tests {
 
     #[test]
     fn hide_credentials() {
-        let f = fx();
-        f.file(".cargo/bin/cargo", 0o755);
-        f.file(".cargo/credentials.toml", 0o600);
-        f.file(".npm-global/bin/tool", 0o755);
-        let npmrc = f.file(".npm-global/etc/npmrc", 0o600);
-        let r = roots(
-            &[f.p(".cargo/bin"), f.p(".npm-global/bin")],
-            &f.home,
-            None,
-            &[],
-        );
-        assert_eq!(r.dirs, vec![f.p(".cargo/bin"), f.p(".npm-global")]);
-        assert_eq!(hide_list(&r), vec![npmrc]);
+        saman::entry(|b| {
+            let f = fx();
+            f.file(b, ".cargo/bin/cargo", 0o755);
+            f.file(b, ".cargo/credentials.toml", 0o600);
+            f.file(b, ".npm-global/bin/tool", 0o755);
+            let npmrc = f.file(b, ".npm-global/etc/npmrc", 0o600);
+            let r = roots(
+                &[f.p(".cargo/bin"), f.p(".npm-global/bin")],
+                &f.home,
+                None,
+                &[],
+            );
+            assert_eq!(r.dirs, vec![f.p(".cargo/bin"), f.p(".npm-global")]);
+            assert_eq!(hide_list(&r), vec![npmrc]);
+        })
+        .unwrap();
     }
 
     /// GL-T3-3: a dot-named credential file nested in a root is hidden down to depth 3; deeper, a plain name away
     /// from its fixed place, or a dir walked through a link, is not.
     #[test]
     fn nested_dot_credentials_hidden_to_depth_3() {
-        let f = fx();
-        f.file(".local/share/mise/installs/node/22.1/bin/node", 0o755);
-        let n = ".local/share/mise/installs/node/22.1";
-        let d1 = f.file(&format!("{n}/.npmrc"), 0o600);
-        let d2 = f.file(&format!("{n}/lib/.pypirc"), 0o600);
-        let d3 = f.file(&format!("{n}/lib/node_modules/.env"), 0o600);
-        f.file(&format!("{n}/lib/node_modules/pkg/.npmrc"), 0o600); // depth 4
-        f.file(&format!("{n}/lib/node_modules/auth.json"), 0o644); // a plain name, not at its place
-        let fixed = f.file(&format!("{n}/auth.json"), 0o600);
-        let outside = f.file("elsewhere/deep/.netrc", 0o600);
-        f.link(&format!("{n}/lib/linked"), &f.p("elsewhere"));
-        let linked = f.file("other/.git-credentials", 0o600);
-        f.link(&format!("{n}/lib/.git-credentials"), &linked);
-        let r = roots(&[f.p(&format!("{n}/bin"))], &f.home, None, &[]);
-        assert_eq!(r.dirs, vec![f.p(n)]);
-        let mut want = vec![d1, d2, d3, fixed, linked];
-        want.sort();
-        assert_eq!(hide_list(&r), want);
-        assert!(!hide_list(&r).contains(&outside));
+        saman::entry(|b| {
+            let f = fx();
+            f.file(b, ".local/share/mise/installs/node/22.1/bin/node", 0o755);
+            let n = ".local/share/mise/installs/node/22.1";
+            let d1 = f.file(b, &format!("{n}/.npmrc"), 0o600);
+            let d2 = f.file(b, &format!("{n}/lib/.pypirc"), 0o600);
+            let d3 = f.file(b, &format!("{n}/lib/node_modules/.env"), 0o600);
+            f.file(b, &format!("{n}/lib/node_modules/pkg/.npmrc"), 0o600); // depth 4
+            f.file(b, &format!("{n}/lib/node_modules/auth.json"), 0o644); // a plain name, not at its place
+            let fixed = f.file(b, &format!("{n}/auth.json"), 0o600);
+            let outside = f.file(b, "elsewhere/deep/.netrc", 0o600);
+            f.link(&format!("{n}/lib/linked"), &f.p("elsewhere"));
+            let linked = f.file(b, "other/.git-credentials", 0o600);
+            f.link(&format!("{n}/lib/.git-credentials"), &linked);
+            let r = roots(&[f.p(&format!("{n}/bin"))], &f.home, None, &[]);
+            assert_eq!(r.dirs, vec![f.p(n)]);
+            let mut want = vec![d1, d2, d3, fixed, linked];
+            want.sort();
+            assert_eq!(hide_list(&r), want);
+            assert!(!hide_list(&r).contains(&outside));
+        })
+        .unwrap();
     }
 
     /// GL-T3-1: every root is checked by validation's read rules for the target; a refused one is dropped.
     #[test]
     fn readable_drops_what_validation_refuses() {
-        let f = fx();
-        f.file(".cargo/bin/cargo", 0o755);
-        f.file(".local/share/mise/installs/node/22.1/bin/node", 0o755);
-        f.file("state/drgnx/bin/x", 0o755);
-        let tool = f.file("state/drgnx/tool", 0o755);
-        let ok_tool = f.file("dotfiles/sync.sh", 0o755);
-        let r = Roots {
-            dirs: vec![
-                f.p(".cargo/bin"),
-                f.p(".local/share/mise/installs/node/22.1"),
-                f.p("state/drgnx/bin"),
-                f.p("gone"),
-            ],
-            files: vec![tool, ok_tool.clone()],
-        };
-        let ctx = Context {
-            home: f.home.clone(),
-            closed: vec![f.p("state/drgnx")],
-            ..Context::default()
-        };
-        for t in [Target::LinuxBwrap, Target::LinuxReduced, Target::Macos] {
-            let kept = readable(r.clone(), &ctx, t);
-            assert_eq!(
-                kept,
-                Roots {
-                    dirs: vec![
-                        f.p(".cargo/bin"),
-                        f.p(".local/share/mise/installs/node/22.1")
-                    ],
-                    files: vec![ok_tool.clone()],
-                },
-                "{t:?}"
-            );
-        }
-        // A context that is refused (a relative PATH entry) keeps nothing.
-        let bad = Context {
-            program_dirs: vec![".".into()],
-            ..ctx
-        };
-        assert_eq!(readable(r, &bad, Target::LinuxBwrap), Roots::default());
+        saman::entry(|b| {
+            let f = fx();
+            f.file(b, ".cargo/bin/cargo", 0o755);
+            f.file(b, ".local/share/mise/installs/node/22.1/bin/node", 0o755);
+            f.file(b, "state/drgnx/bin/x", 0o755);
+            let tool = f.file(b, "state/drgnx/tool", 0o755);
+            let ok_tool = f.file(b, "dotfiles/sync.sh", 0o755);
+            let r = Roots {
+                dirs: vec![
+                    f.p(".cargo/bin"),
+                    f.p(".local/share/mise/installs/node/22.1"),
+                    f.p("state/drgnx/bin"),
+                    f.p("gone"),
+                ],
+                files: vec![tool, ok_tool.clone()],
+            };
+            let ctx = Context {
+                home: f.home.clone(),
+                closed: vec![f.p("state/drgnx")],
+                ..Context::default()
+            };
+            for t in [Target::LinuxBwrap, Target::LinuxReduced, Target::Macos] {
+                let kept = readable(r.clone(), &ctx, t);
+                assert_eq!(
+                    kept,
+                    Roots {
+                        dirs: vec![
+                            f.p(".cargo/bin"),
+                            f.p(".local/share/mise/installs/node/22.1")
+                        ],
+                        files: vec![ok_tool.clone()],
+                    },
+                    "{t:?}"
+                );
+            }
+            // A context that is refused (a relative PATH entry) keeps nothing.
+            let bad = Context {
+                program_dirs: vec![".".into()],
+                ..ctx
+            };
+            assert_eq!(readable(r, &bad, Target::LinuxBwrap), Roots::default());
+        })
+        .unwrap();
     }
 
     #[test]
     fn never_home_or_local() {
-        let f = fx();
-        f.dir(".local/bin");
-        f.file("x", 0o755);
-        let r = roots(
-            &[
-                f.home.clone(),
-                f.p(".local"),
-                f.home.parent().unwrap().into(),
-            ],
-            &f.home,
-            None,
-            &[],
-        );
-        assert_eq!(r, Roots::default());
-        // A secret dir on PATH, and a link into one.
-        f.dir(".ssh/bin");
-        f.dir(".gnupg");
-        let r = roots(&[f.p(".ssh/bin"), f.p(".gnupg")], &f.home, None, &[]);
-        assert_eq!(r, Roots::default());
+        saman::entry(|b| {
+            let f = fx();
+            f.dir(".local/bin");
+            f.file(b, "x", 0o755);
+            let r = roots(
+                &[
+                    f.home.clone(),
+                    f.p(".local"),
+                    f.home.parent().unwrap().into(),
+                ],
+                &f.home,
+                None,
+                &[],
+            );
+            assert_eq!(r, Roots::default());
+            // A secret dir on PATH, and a link into one.
+            f.dir(".ssh/bin");
+            f.dir(".gnupg");
+            let r = roots(&[f.p(".ssh/bin"), f.p(".gnupg")], &f.home, None, &[]);
+            assert_eq!(r, Roots::default());
+        })
+        .unwrap();
     }
 
     #[test]
     fn link_to_secret_gives_nothing() {
-        let f = fx();
-        let netrc = f.file(".netrc", 0o755);
-        f.link(".local/bin/x", &netrc);
-        let key = f.file("dotfiles/.npmrc", 0o755);
-        f.link(".local/bin/y", &key);
-        let ssh = f.file(".ssh/id_ed25519", 0o755);
-        f.link(".local/bin/z", &ssh);
-        let data = f.file("dotfiles/notes.txt", 0o644);
-        f.link(".local/bin/w", &data);
-        let dir = f.dir("dotfiles/tools");
-        f.link(".local/bin/v", &dir);
-        let r = roots(&[f.p(".local/bin")], &f.home, None, &[]);
-        assert_eq!(r.files, Vec::<PathBuf>::new());
-        assert_eq!(r.dirs, vec![f.p(".local/bin")]);
+        saman::entry(|b| {
+            let f = fx();
+            let netrc = f.file(b, ".netrc", 0o755);
+            f.link(".local/bin/x", &netrc);
+            let key = f.file(b, "dotfiles/.npmrc", 0o755);
+            f.link(".local/bin/y", &key);
+            let ssh = f.file(b, ".ssh/id_ed25519", 0o755);
+            f.link(".local/bin/z", &ssh);
+            let data = f.file(b, "dotfiles/notes.txt", 0o644);
+            f.link(".local/bin/w", &data);
+            let dir = f.dir("dotfiles/tools");
+            f.link(".local/bin/v", &dir);
+            let r = roots(&[f.p(".local/bin")], &f.home, None, &[]);
+            assert_eq!(r.files, Vec::<PathBuf>::new());
+            assert_eq!(r.dirs, vec![f.p(".local/bin")]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn link_into_excluded_gives_nothing() {
-        let f = fx();
-        let bin = f.file(".local/share/drgnx/drgnx/bin/drgnx", 0o755);
-        f.link(".local/bin/drgnx", &bin);
-        let other = f.file("dotfiles/ok.sh", 0o755);
-        f.link(".local/bin/ok", &other);
-        let ex = f.p(".local/share/drgnx");
-        let r = roots(
-            &[f.p(".local/bin")],
-            &f.home,
-            None,
-            std::slice::from_ref(&ex),
-        );
-        assert_eq!(r.files, vec![other]);
-        // An excluded PATH dir gives nothing either.
-        let r = roots(&[f.p(".local/share/drgnx/drgnx/bin")], &f.home, None, &[ex]);
-        assert_eq!(r, Roots::default());
+        saman::entry(|b| {
+            let f = fx();
+            let bin = f.file(b, ".local/share/drgnx/drgnx/bin/drgnx", 0o755);
+            f.link(".local/bin/drgnx", &bin);
+            let other = f.file(b, "dotfiles/ok.sh", 0o755);
+            f.link(".local/bin/ok", &other);
+            let ex = f.p(".local/share/drgnx");
+            let r = roots(
+                &[f.p(".local/bin")],
+                &f.home,
+                None,
+                std::slice::from_ref(&ex),
+            );
+            assert_eq!(r.files, vec![other]);
+            // An excluded PATH dir gives nothing either.
+            let r = roots(&[f.p(".local/share/drgnx/drgnx/bin")], &f.home, None, &[ex]);
+            assert_eq!(r, Roots::default());
+        })
+        .unwrap();
     }
 
     #[test]
     fn config_dirs_dropped_unless_layout() {
-        let f = fx();
-        f.file(".config/emacs/bin/doom", 0o755);
-        f.file(".cache/tool/bin/x", 0o755);
-        f.file(".local/state/s/bin/x", 0o755);
-        f.file(".local/share/shims/x", 0o755);
-        f.file(".local/share/uv/tools/ruff/bin/ruff", 0o755);
-        f.file(".local/share/pipx/venvs/black/bin/black", 0o755);
-        let tool = f.file(".config/emacs/bin/runner", 0o755);
-        f.link(".local/bin/runner", &tool);
-        let r = roots(
-            &[
-                f.p(".config/emacs/bin"),
-                f.p(".cache/tool/bin"),
-                f.p(".local/state/s/bin"),
-                f.p(".local/share/shims"),
-                f.p(".local/share/uv/tools/ruff/bin"),
-                f.p(".local/share/pipx/venvs/black/bin"),
-                f.p(".local/bin"),
-            ],
-            &f.home,
-            None,
-            &[],
-        );
-        assert_eq!(
-            r.dirs,
-            vec![
-                f.p(".local/bin"),
-                f.p(".local/share/pipx/venvs/black"),
-                f.p(".local/share/uv/tools/ruff"),
-            ]
-        );
-        assert!(r.files.is_empty());
+        saman::entry(|b| {
+            let f = fx();
+            f.file(b, ".config/emacs/bin/doom", 0o755);
+            f.file(b, ".cache/tool/bin/x", 0o755);
+            f.file(b, ".local/state/s/bin/x", 0o755);
+            f.file(b, ".local/share/shims/x", 0o755);
+            f.file(b, ".local/share/uv/tools/ruff/bin/ruff", 0o755);
+            f.file(b, ".local/share/pipx/venvs/black/bin/black", 0o755);
+            let tool = f.file(b, ".config/emacs/bin/runner", 0o755);
+            f.link(".local/bin/runner", &tool);
+            let r = roots(
+                &[
+                    f.p(".config/emacs/bin"),
+                    f.p(".cache/tool/bin"),
+                    f.p(".local/state/s/bin"),
+                    f.p(".local/share/shims"),
+                    f.p(".local/share/uv/tools/ruff/bin"),
+                    f.p(".local/share/pipx/venvs/black/bin"),
+                    f.p(".local/bin"),
+                ],
+                &f.home,
+                None,
+                &[],
+            );
+            assert_eq!(
+                r.dirs,
+                vec![
+                    f.p(".local/bin"),
+                    f.p(".local/share/pipx/venvs/black"),
+                    f.p(".local/share/uv/tools/ruff"),
+                ]
+            );
+            assert!(r.files.is_empty());
+        })
+        .unwrap();
     }
 
     #[test]
     fn mise_data_dir_honoured() {
-        let f = fx();
-        f.file("mise-data/installs/go/1.23/bin/go", 0o755);
-        f.file(".local/share/mise/installs/go/1.22/bin/go", 0o755);
-        let r = roots(
-            &[
-                f.p("mise-data/installs/go/1.23/bin"),
-                f.p(".local/share/mise/installs/go/1.22/bin"),
-            ],
-            &f.home,
-            Some(&f.p("mise-data")),
-            &[],
-        );
-        // The default location is a data-area dir in no layout once the data dir moved.
-        assert_eq!(r.dirs, vec![f.p("mise-data/installs/go/1.23")]);
+        saman::entry(|b| {
+            let f = fx();
+            f.file(b, "mise-data/installs/go/1.23/bin/go", 0o755);
+            f.file(b, ".local/share/mise/installs/go/1.22/bin/go", 0o755);
+            let r = roots(
+                &[
+                    f.p("mise-data/installs/go/1.23/bin"),
+                    f.p(".local/share/mise/installs/go/1.22/bin"),
+                ],
+                &f.home,
+                Some(&f.p("mise-data")),
+                &[],
+            );
+            // The default location is a data-area dir in no layout once the data dir moved.
+            assert_eq!(r.dirs, vec![f.p("mise-data/installs/go/1.23")]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn links_into_other_layouts() {
-        let f = fx();
-        f.file(".local/share/claude/versions/2.1/claude", 0o755);
-        let c = f.p(".local/share/claude/versions/2.1/claude");
-        f.link(".local/bin/claude", &c);
-        let n = f.file(".nvm/versions/node/v22/bin/node", 0o755);
-        f.link(".local/bin/node", &n);
-        let g = f.file("go/bin/gofmt", 0o755);
-        f.link(".local/bin/gofmt", &g);
-        let r = roots(&[f.p(".local/bin")], &f.home, None, &[]);
-        assert_eq!(
-            r.dirs,
-            vec![
-                f.p(".local/bin"),
-                f.p(".local/share/claude/versions"),
-                f.p(".nvm/versions/node/v22"),
-                f.p("go/bin"),
-            ]
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>()
-        );
+        saman::entry(|b| {
+            let f = fx();
+            f.file(b, ".local/share/claude/versions/2.1/claude", 0o755);
+            let c = f.p(".local/share/claude/versions/2.1/claude");
+            f.link(".local/bin/claude", &c);
+            let n = f.file(b, ".nvm/versions/node/v22/bin/node", 0o755);
+            f.link(".local/bin/node", &n);
+            let g = f.file(b, "go/bin/gofmt", 0o755);
+            f.link(".local/bin/gofmt", &g);
+            let r = roots(&[f.p(".local/bin")], &f.home, None, &[]);
+            assert_eq!(
+                r.dirs,
+                vec![
+                    f.p(".local/bin"),
+                    f.p(".local/share/claude/versions"),
+                    f.p(".nvm/versions/node/v22"),
+                    f.p("go/bin"),
+                ]
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+            );
+        })
+        .unwrap();
     }
 }

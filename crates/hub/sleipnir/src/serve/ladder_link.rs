@@ -122,8 +122,8 @@ impl<W: Write + 'static> Serve<W> {
             };
             if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
                 annall::eline!("sleipnir serve: the ladder at {level:?}: {reason} {}", id.0);
-                let evicted: fn(&std::path::Path) =
-                    |d| note("evicted mark", jobexec::disturbed(d, "evicted"));
+                let evicted: fn(&saman::Blocking, &std::path::Path) =
+                    |b, d| note("evicted mark", jobexec::disturbed(b, d, "evicted"));
                 let first = matches!(a, Action::Evict(_)).then_some(evicted);
                 let (dir, job) = (l.dir.clone(), l.meta.r.job.clone());
                 self.kill(None, first, &dir, &job, &reason);

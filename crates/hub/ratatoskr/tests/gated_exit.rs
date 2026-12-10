@@ -18,8 +18,9 @@ fn a_hub_that_ends_writes_what_it_held_first() {
         let root = Root::new(b);
         let socket = root.socket();
         let live = root.dir.path().join("live");
-        hlaup::copy(BIN.as_ref(), &live).unwrap();
+        hlaup::copy(b, BIN.as_ref(), &live).unwrap();
         let mut hub = Hub::start_from(
+            b,
             &live,
             &root,
             1,
@@ -33,7 +34,7 @@ fn a_hub_that_ends_writes_what_it_held_first() {
         editor.answer(1);
         // the update: another build at the path the hub runs from
         let other = root.dir.path().join("other");
-        hlaup::write(&other, "#!/bin/sh\necho '{\"commit\":\"another\"}'\n").unwrap();
+        hlaup::write(b, &other, "#!/bin/sh\necho '{\"commit\":\"another\"}'\n").unwrap();
         eitri::fs::rename(b, &other, &live).unwrap();
         let mut control = Client::gated(&socket, &seq);
         assert_eq!(control.line().unwrap()["event"], "challenge");

@@ -141,7 +141,7 @@ fn a_theme_file_loads_from_disk() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let path = sb.home().join("mine.eld");
-        eitri::replace_file(&path, include_str!("../themes/light.eld").as_bytes())
+        eitri::replace_file(b, &path, include_str!("../themes/light.eld").as_bytes())
             .expect("written");
         let t = Theme::load(b, &path).expect("loads");
         assert_eq!(t.name(), "light");

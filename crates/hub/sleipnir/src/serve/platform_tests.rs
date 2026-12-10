@@ -1142,7 +1142,7 @@ fn the_platforms_pressure_event_sets_the_ladder() {
         assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         assert_eq!(
-            crate::linux::jobexec::read_kill_reason(&dir).as_deref(),
+            crate::linux::jobexec::read_kill_reason(b, &dir).as_deref(),
             Some(crate::linux::jobexec::EVICTED)
         );
     })
@@ -1199,7 +1199,7 @@ fn the_ladder_never_evicts_a_health_canary() {
         s.ready(b);
         assert_eq!(saman::lock(&calls).killed, Vec::<String>::new());
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        assert_eq!(crate::linux::jobexec::read_kill_reason(&dir), None);
+        assert_eq!(crate::linux::jobexec::read_kill_reason(b, &dir), None);
     })
     .unwrap();
 }
@@ -1387,7 +1387,7 @@ fn serve_start_resumes_what_was_paused() {
         // still running: no result yet, its unit up; the ladder had paused it, then this serve was killed
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         fs::remove_file(dir.join(crate::linux::result::RESULT)).unwrap();
-        crate::linux::jobexec::disturbed(&dir, "paused").unwrap();
+        crate::linux::jobexec::disturbed(b, &dir, "paused").unwrap();
         s.paused = vec!["j9".into()];
         drop(s);
         assert_eq!(
@@ -1414,10 +1414,10 @@ fn serve_start_resumes_what_was_paused() {
 }
 
 /// Item REL of KIND, last used at LAST_USED (epoch seconds), made under the runner folder of D and registered.
-fn put(d: &Path, rel: &str, kind: ItemKind, last_used: u64) {
+fn put(b: &saman::Blocking, d: &Path, rel: &str, kind: ItemKind, last_used: u64) {
     let root = d.join("root");
     fs::create_dir_all(root.join(rel)).unwrap();
-    eitri::replace_file(std::path::Path::new(&root.join(rel).join("f")), b"bytes").unwrap();
+    eitri::replace_file(b, std::path::Path::new(&root.join(rel).join("f")), b"bytes").unwrap();
     let item = DiskItem {
         id: rel.into(),
         kind,
@@ -1430,9 +1430,9 @@ fn put(d: &Path, rel: &str, kind: ItemKind, last_used: u64) {
         budget_bytes: None,
         trust: forseti::JobTrust::Private,
     };
-    Register::open(&root)
+    Register::open(b, &root)
         .unwrap()
-        .add(item, Path::new(rel))
+        .add(b, item, Path::new(rel))
         .unwrap();
 }
 
@@ -1459,7 +1459,7 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
         hello(b, &mut s);
         out.take();
         let root = d.path().join("root");
-        put(d.path(), "artifacts/old", ItemKind::Artifact, 0);
+        put(b, d.path(), "artifacts/old", ItemKind::Artifact, 0);
         // below the stop floor (20 GB of 1 TB): step 1 takes items whatever drgnx's reserve (step 3 keeps it)
         saman::lock(&calls).disk_free = [10 * GB].into();
         offer(b, &mut s);
@@ -1477,7 +1477,7 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
             "{frames:?}"
         );
         // the timer: not before ten minutes, then a pass
-        put(d.path(), "artifacts/older", ItemKind::Artifact, 0);
+        put(b, d.path(), "artifacts/older", ItemKind::Artifact, 0);
         assert!(s.tick(b) == Next::Go);
         assert!(
             root.join("artifacts/older").exists(),
@@ -1489,7 +1489,7 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
         assert!(!root.join("artifacts/older").exists(), "the timer's pass");
         // the admitted attempt's folder is the hub's until it is collected
         assert!(attempts::dir(&root, "j1", 1).exists());
-        let reg = Register::open(&root).unwrap();
+        let reg = Register::open(b, &root).unwrap();
         assert!(reg.get("jobs/j1.1").is_some(), "registered at admission");
     })
     .unwrap();
@@ -1515,9 +1515,9 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
             },
         );
         drop(a);
-        put(d.path(), "artifacts/keep", ItemKind::Artifact, 0);
-        put(d.path(), "artifacts/a", ItemKind::Artifact, 1);
-        put(d.path(), "artifacts/b", ItemKind::Artifact, 2);
+        put(b2, d.path(), "artifacts/keep", ItemKind::Artifact, 0);
+        put(b2, d.path(), "artifacts/a", ItemKind::Artifact, 1);
+        put(b2, d.path(), "artifacts/b", ItemKind::Artifact, 2);
         let (mut b, _, calls, _) = serve(b2, d.path());
         assert!(b.disk.pins.pinned.contains("artifacts/keep"));
         assert!(b.disk.pins.learned_at.is_some());
@@ -1543,7 +1543,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
         for (job, collected) in [("u1", false), ("c1", true)] {
             let rel = format!("jobs/{job}.1");
             // last used at the epoch: past the job folder's `keep` (1 day)
-            put(d.path(), &rel, ItemKind::JobFolder, 0);
+            put(b, d.path(), &rel, ItemKind::JobFolder, 0);
             let dir = root.join(&rel);
             let meta = attempts::Meta {
                 hub_id: "hubB".into(),
@@ -1569,10 +1569,10 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 input_key: String::new(),
                 slot: None,
             };
-            attempts::write_meta(&dir, &meta).unwrap();
-            eitri::replace_file(&dir.join(crate::linux::result::RESULT), b"{}").unwrap();
+            attempts::write_meta(b, &dir, &meta).unwrap();
+            eitri::replace_file(b, &dir.join(crate::linux::result::RESULT), b"{}").unwrap();
             if collected {
-                eitri::replace_file(&dir.join(attempts::COLLECTED), b"").unwrap();
+                eitri::replace_file(b, &dir.join(attempts::COLLECTED), b"").unwrap();
             }
         }
         // plenty of free space: only `keep` (step 6, an idle pass) may take a folder
@@ -1588,7 +1588,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
 
 /// In the runner folder of D: the image artifact of key `d…` (project `p`, gate) whose record names podman's image
 /// `36ed…`, and that image's item of 10 GB. The artifact's register id and the image's.
-fn image_artifact(d: &Path) -> (String, String) {
+fn image_artifact(b: &saman::Blocking, d: &Path) -> (String, String) {
     use crate::artifact::image::{RECORD, Recorded};
     use crate::artifact::store::Store;
     use forseti::ArtifactKey;
@@ -1596,7 +1596,7 @@ fn image_artifact(d: &Path) -> (String, String) {
     let root = d.join("root");
     let k = ArtifactKey("d".repeat(64));
     let image_id = format!("36ed{}", "1".repeat(60));
-    let mut reg = Register::open(&root).unwrap();
+    let mut reg = Register::open(b, &root).unwrap();
     let part = Store::at(&root)
         .begin("p", Variant::Gate, "image", &k)
         .unwrap()
@@ -1608,12 +1608,14 @@ fn image_artifact(d: &Path) -> (String, String) {
         reference: None,
     };
     eitri::replace_file(
+        b,
         Path::new(&part.path().join(RECORD)),
         AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
     )
     .unwrap();
-    part.commit(&mut reg, 0).unwrap();
+    part.commit(b, &mut reg, 0).unwrap();
     reg.add(
+        b,
         DiskItem {
             bytes: 10 * GB,
             ..crate::sync::guard::image_item(&image_id, "localhost/p-image", "p", 0)
@@ -1638,7 +1640,7 @@ fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
         saman::lock(&calls).quota_gb = Some(1);
         hello(b, &mut s);
         out.take();
-        let (art, image) = image_artifact(d.path());
+        let (art, image) = image_artifact(b, d.path());
         s.handle(
             b,
             Frame::Pins {
@@ -1664,7 +1666,7 @@ fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
             "the pass took the image: {named:?}"
         );
         assert!(
-            Register::open(&d.path().join("root"))
+            Register::open(b, &d.path().join("root"))
                 .unwrap()
                 .get(&image)
                 .is_some()
@@ -1681,8 +1683,8 @@ fn an_active_image_artifacts_image_is_live() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, _out, _calls, _) = serve(b, d.path());
         hello(b, &mut s);
-        let (art, image) = image_artifact(d.path());
-        let live = |s: &Serve<Out>| disk::live_ids(&s.cfg.root, &s.disk.pins, s.live_held());
+        let (art, image) = image_artifact(b, d.path());
+        let live = |s: &Serve<Out>| disk::live_ids(b, &s.cfg.root, &s.disk.pins, s.live_held());
         assert!(!live(&s).contains(&image));
         s.handle(
             b,
@@ -1706,8 +1708,8 @@ fn the_disk_report_carries_classes_and_changed_items() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
         saman::lock(&calls).quota_gb = Some(100);
-        put(d.path(), "artifacts/x", ItemKind::Artifact, 0);
-        put(d.path(), "outputs/y", ItemKind::Output, 0);
+        put(b, d.path(), "artifacts/x", ItemKind::Artifact, 0);
+        put(b, d.path(), "outputs/y", ItemKind::Output, 0);
         hello(b, &mut s);
         let report = |frames: Vec<Frame>| {
             frames
@@ -1738,11 +1740,11 @@ fn the_disk_report_carries_classes_and_changed_items() {
         assert!(r.gone.is_empty());
         // one gone, one new: the next report names those only
         let root = d.path().join("root");
-        Register::open(&root)
+        Register::open(b, &root)
             .unwrap()
-            .remove("artifacts/x")
+            .remove(b, "artifacts/x")
             .unwrap();
-        put(d.path(), "artifacts/z", ItemKind::Artifact, 0);
+        put(b, d.path(), "artifacts/z", ItemKind::Artifact, 0);
         assert!(s.disk_report() == Next::Go);
         let r = report(out.take());
         let ids: Vec<&str> = r.changed.iter().map(|i| i.id.as_str()).collect();
@@ -1777,11 +1779,11 @@ fn the_runner_conf_quota_caps_the_hubs() {
         let (s, _, calls, _) = serve(b, d.path());
         saman::lock(&calls).quota_gb = Some(200);
         let gb = crate::sync::guard::GB;
-        let q = s.ctx().disk_policy().quota;
+        let q = s.ctx().disk_policy(b).quota;
         assert!(q.is_some_and(|q| q <= 200 * gb), "{q:?}");
         saman::lock(&calls).quota_gb = Some(1);
         assert_eq!(
-            s.ctx().disk_policy().quota,
+            s.ctx().disk_policy(b).quota,
             Some(gb),
             "the owner's cap lowers the policy's"
         );
@@ -1952,7 +1954,7 @@ fn an_order_from_the_hub_is_rechecked_and_answered() {
         hello(b, &mut s);
         offer(b, &mut s);
         out.take();
-        put(d.path(), "artifacts/a", ItemKind::Artifact, 0);
+        put(b, d.path(), "artifacts/a", ItemKind::Artifact, 0);
         s.handle(
             b,
             Frame::Evict {
@@ -1993,35 +1995,40 @@ fn an_order_from_the_hub_is_rechecked_and_answered() {
 #[cfg(target_os = "linux")]
 #[test]
 fn btrfs_unallocated_is_read_from_sysfs() {
-    use super::platform::{mount_of, unallocated};
-    let mountinfo = "22 1 0:21 / / rw - ext4 /dev/sda1 rw\n\
+    saman::entry(|b| {
+        use super::platform::{mount_of, unallocated};
+        let mountinfo = "22 1 0:21 / / rw - ext4 /dev/sda1 rw\n\
                      40 22 0:35 / /srv rw,relatime shared:1 - btrfs /dev/mapper/luks-1 rw\n";
-    assert_eq!(
-        mount_of(mountinfo, Path::new("/srv/runner")),
-        Some(("btrfs".into(), "/dev/mapper/luks-1".into()))
-    );
-    assert_eq!(
-        mount_of(mountinfo, Path::new("/var/x")),
-        Some(("ext4".into(), "/dev/sda1".into()))
-    );
-    let t = tempfile::tempdir().unwrap();
-    let fsd = t.path().join("0f1e-uuid");
-    fs::create_dir_all(fsd.join("devices/dm-0")).unwrap();
-    eitri::replace_file(
-        std::path::Path::new(&fsd.join("devices/dm-0/size")),
-        "2000\n".as_bytes(),
-    )
-    .unwrap();
-    for (class, n) in [("data", 500_000), ("metadata", 20_000), ("system", 4000)] {
-        fs::create_dir_all(fsd.join("allocation").join(class)).unwrap();
+        assert_eq!(
+            mount_of(mountinfo, Path::new("/srv/runner")),
+            Some(("btrfs".into(), "/dev/mapper/luks-1".into()))
+        );
+        assert_eq!(
+            mount_of(mountinfo, Path::new("/var/x")),
+            Some(("ext4".into(), "/dev/sda1".into()))
+        );
+        let t = tempfile::tempdir().unwrap();
+        let fsd = t.path().join("0f1e-uuid");
+        fs::create_dir_all(fsd.join("devices/dm-0")).unwrap();
         eitri::replace_file(
-            std::path::Path::new(&fsd.join("allocation").join(class).join("disk_total")),
-            format!("{n}\n").as_bytes(),
+            b,
+            std::path::Path::new(&fsd.join("devices/dm-0/size")),
+            "2000\n".as_bytes(),
         )
         .unwrap();
-    }
-    assert_eq!(unallocated(t.path(), "dm-0"), Some(2000 * 512 - 524_000));
-    assert_eq!(unallocated(t.path(), "sdb"), None);
+        for (class, n) in [("data", 500_000), ("metadata", 20_000), ("system", 4000)] {
+            fs::create_dir_all(fsd.join("allocation").join(class)).unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&fsd.join("allocation").join(class).join("disk_total")),
+                format!("{n}\n").as_bytes(),
+            )
+            .unwrap();
+        }
+        assert_eq!(unallocated(b, t.path(), "dm-0"), Some(2000 * 512 - 524_000));
+        assert_eq!(unallocated(b, t.path(), "sdb"), None);
+    })
+    .unwrap();
 }
 
 /// [D] pure (runner disk spec §7): the disk policy sets the output pool, not `runner.conf`: `max-folders` folders a
@@ -2065,10 +2072,10 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
         let (mut s, out, _, _) = serve(b, d.path());
         let root = d.path().join("root");
         // one folder a partition: the policy's `max-folders`
-        let mut reg = crate::sync::register::Register::open(&root).unwrap();
+        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
         let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
         one.max_folders = 1;
-        reg.set_policy(&one).unwrap();
+        reg.set_policy(b, &one).unwrap();
         drop(reg);
         let mut spec = super::tests_spec();
         spec.derived.outputs = vec![forseti::OutputDecl {
@@ -2082,7 +2089,7 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
         let decl = spec.derived.outputs[0].clone();
         let mut pool = Pool::open(&root, 1, 80 * GB).unwrap();
         let held = pool
-            .borrow(&key_of(&spec, &decl, &[]), &decl, d.path(), "other", &[])
+            .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "other", &[])
             .unwrap();
         let send = |s: &mut Serve<Out>, spec: &forseti::JobSpec| {
             s.handle(
@@ -2131,6 +2138,7 @@ fn a_guard_pass_removes_a_legacy_slot_target() {
         let root = d.path().join("root");
         fs::create_dir_all(root.join("slots-target/abc-0")).unwrap();
         eitri::replace_file(
+            b,
             std::path::Path::new(&root.join("slots-target/abc-0/f")),
             "built".as_bytes(),
         )
@@ -2255,7 +2263,7 @@ fn a_btrfs_under_16_gib_runs_a_pass_as_if_below_the_floor() {
         let (mut s, _, calls, _) = serve(b, d.path());
         let root = d.path().join("root");
         let idle = crate::sync::register::epoch_s() - 3 * 3600;
-        put(d.path(), "outputs/idle3h", ItemKind::Output, idle);
+        put(b, d.path(), "outputs/idle3h", ItemKind::Output, idle);
         saman::lock(&calls).fs = vec![btrfs(40)];
         s.guard_pass(None);
         assert!(
@@ -2280,7 +2288,7 @@ fn a_guard_pass_reports_what_the_filesystem_gave_back() {
         let (mut s, out, calls, _) = serve(b, d.path());
         hello(b, &mut s);
         out.take();
-        put(d.path(), "artifacts/old", ItemKind::Artifact, 0);
+        put(b, d.path(), "artifacts/old", ItemKind::Artifact, 0);
         // the pass's own read, then around the removal: 10 GB free before, 14 GB after
         saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 14 * GB].into();
         s.guard_pass(None);

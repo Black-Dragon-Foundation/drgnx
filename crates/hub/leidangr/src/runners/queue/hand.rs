@@ -279,7 +279,7 @@ impl Queue {
     }
 
     pub fn local_slots_on_owner(&self) -> (usize, usize) {
-        self.hand(|_, q, st| q.local_slots_in(st))
+        self.hand(|b, q, st| q.local_slots_in(b, st))
     }
 
     pub fn set_allow_on_owner(
@@ -382,7 +382,7 @@ impl Queue {
     }
 
     pub fn machine_block_on_owner(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
-        self.hand(move |_, q, st| q.machine_block_in(st, now))
+        self.hand(move |b, q, st| q.machine_block_in(b, st, now))
     }
 
     pub fn artifact_lines_on_owner(

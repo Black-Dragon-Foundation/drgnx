@@ -254,7 +254,7 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
     };
     let mut claims = Claims::default();
     for o in &others {
-        let r = check_dir(o, Source::Builtin, &Claims::default());
+        let r = check_dir(b, o, Source::Builtin, &Claims::default());
         match r.manifest {
             Some(m) => claims.add_pack(&m),
             None => {
@@ -263,7 +263,7 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
             }
         }
     }
-    let report = check_dir(&dir, source, &claims);
+    let report = check_dir(b, &dir, source, &claims);
     for q in &report.problems {
         annall::err_line(&format!("{}: {:?}: {}", q.path, q.kind, q.message));
     }
@@ -586,7 +586,7 @@ fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) ->
     match run() {
         Ok((n, lock)) => {
             annall::out_line(&format!("installed {n} grammars ({})", lock.display()));
-            annall::out_line(&reload_line(env));
+            annall::out_line(&reload_line(b2, env));
             0
         }
         Err(e) => {
@@ -598,9 +598,9 @@ fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) ->
 
 /// Tells a running hub to read the packs again (`search/packs-reload`, explicit: nothing watches the lock) and says what
 /// happened. No hub running is not a failure: it reads the lock when it starts.
-fn reload_line(env: &runstav::paths::Env) -> String {
+fn reload_line(b: &saman::Blocking, env: &runstav::paths::Env) -> String {
     let call =
-        crate::client::Client::user(env, std::time::Duration::from_secs(5)).and_then(|mut c| {
+        crate::client::Client::user(b, env, std::time::Duration::from_secs(5)).and_then(|mut c| {
             c.call(
                 "search/packs-reload",
                 serde_json::json!({}),

@@ -43,18 +43,25 @@ fn mtime(md: &Metadata) -> u64 {
 }
 
 /// The bytes PATH takes on the disk: the blocks of every entry below it, a link counted as a link (eitri's one walk).
-fn tree_bytes(path: &Path) -> u64 {
-    eitri::tree_blocks(path, &|| false).map_or(0, |s| s.bytes)
+fn tree_bytes(b: &saman::Blocking, path: &Path) -> u64 {
+    eitri::tree_blocks(b, path, &|| false).map_or(0, |s| s.bytes)
 }
 
 /// The register's row for the entry PATH.
-fn item(id: String, kind: ItemKind, owner: &str, path: &Path, md: &Metadata) -> DiskItem {
+fn item(
+    b: &saman::Blocking,
+    id: String,
+    kind: ItemKind,
+    owner: &str,
+    path: &Path,
+    md: &Metadata,
+) -> DiskItem {
     DiskItem {
         id,
         kind,
         owner: owner.into(),
         machine: String::new(),
-        bytes: tree_bytes(path),
+        bytes: tree_bytes(b, path),
         last_used: mtime(md),
         created: mtime(md),
         name: None,
@@ -87,7 +94,7 @@ fn child(root: &Path, name: &str) -> villa::Result<PathBuf> {
 /// Removes the entry NAME of ROOT with everything in it, and answers the bytes freed: the engine's one removal
 /// ([`eitri::remove_tree`]). ROOT is opened as it is (the folder may sit behind links the user made); nothing under it
 /// is followed through a link (a link inside goes as a link); an entry that is itself a link is refused.
-fn remove_under(root: &Path, name: &str) -> villa::Result<u64> {
+fn remove_under(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u64> {
     let path = child(root, name)?;
     let md = match std::fs::symlink_metadata(&path) {
         Ok(md) => md,
@@ -100,9 +107,9 @@ fn remove_under(root: &Path, name: &str) -> villa::Result<u64> {
             path.display()
         )));
     }
-    let bytes = tree_bytes(&path);
+    let bytes = tree_bytes(b, &path);
     let real = root.canonicalize()?;
-    eitri::remove_tree(&real, Path::new(name))
+    eitri::remove_tree(b, &real, Path::new(name))
         .map_err(|e| villa::Error::refused(format!("{}: not removed: {e}", path.display())))?;
     Ok(bytes)
 }
@@ -132,7 +139,7 @@ impl DiskSource for RecordsSource {
         "records"
     }
 
-    fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
+    fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
         let mut out = Vec::new();
         for e in entries(&self.records_dir())? {
             let (path, name) = (e.path(), e.file_name());
@@ -141,6 +148,7 @@ impl DiskSource for RecordsSource {
             };
             if md.is_dir() {
                 out.push(item(
+                    b,
                     format!("{RECORDS_BACKUP}/{name}"),
                     ItemKind::RecordsBackup,
                     "records",
@@ -163,6 +171,7 @@ impl DiskSource for RecordsSource {
             };
             if md.is_file() {
                 out.push(item(
+                    b,
                     format!("{STORE_BACKUP}/{name}"),
                     ItemKind::StoreBackup,
                     "records",
@@ -261,12 +270,15 @@ impl RecordingsSource {
         });
     }
 
-    fn pinned(&self) -> BTreeSet<String> {
-        read_pins(&self.pins)
+    fn pinned(&self, b: &saman::Blocking) -> BTreeSet<String> {
+        read_pins(b, &self.pins)
     }
 
     /// Every directory with a manifest under the root, by name.
-    fn recordings(&self) -> villa::Result<Vec<(String, PathBuf, Metadata, Value)>> {
+    fn recordings(
+        &self,
+        b2: &saman::Blocking,
+    ) -> villa::Result<Vec<(String, PathBuf, Metadata, Value)>> {
         let Some(root) = (self.root)() else {
             return Ok(Vec::new());
         };
@@ -283,7 +295,7 @@ impl RecordingsSource {
             if !md.is_dir() || !std::fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
                 continue;
             }
-            let doc = eitri::read_string(&manifest, MAX_MANIFEST)
+            let doc = eitri::read_string(b2, &manifest, MAX_MANIFEST)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(Value::Null);
@@ -308,7 +320,7 @@ impl RecordingsSource {
 
     /// The recordings with their state, for `recording list`.
     pub fn list(&self, b: &saman::Blocking, now: u64) -> villa::Result<Vec<Listing>> {
-        let pins = self.pinned();
+        let pins = self.pinned(b);
         let rules = DiskRules::standard();
         let text = |doc: &Value, k: &str| {
             doc.get(k)
@@ -317,8 +329,9 @@ impl RecordingsSource {
                 .to_owned()
         };
         let mut out = Vec::new();
-        for (name, path, md, doc) in self.recordings()? {
+        for (name, path, md, doc) in self.recordings(b)? {
             let row = item(
+                b,
                 format!("{RECORDING}/{name}"),
                 ItemKind::Recording,
                 "recordings",
@@ -356,13 +369,14 @@ impl DiskSource for RecordingsSource {
         "recordings"
     }
 
-    fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
-        let recs = self.recordings()?;
+    fn items(&self, b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
+        let recs = self.recordings(b)?;
         self.record_runs(&recs);
         Ok(recs
             .into_iter()
             .map(|(name, path, md, _)| {
                 item(
+                    b,
                     format!("{RECORDING}/{name}"),
                     ItemKind::Recording,
                     "recordings",
@@ -377,7 +391,7 @@ impl DiskSource for RecordingsSource {
         let (Some((RECORDING, name)), Some(root)) = (id.split_once('/'), (self.root)()) else {
             return true;
         };
-        if self.pinned().contains(name) {
+        if self.pinned(b).contains(name) {
             return true;
         }
         let Ok(path) = child(&root, name) else {
@@ -388,7 +402,7 @@ impl DiskSource for RecordingsSource {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
             Err(_) => return true,
         };
-        let doc = eitri::read_string(&path.join("manifest.json"), MAX_MANIFEST)
+        let doc = eitri::read_string(b, &path.join("manifest.json"), MAX_MANIFEST)
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null);
@@ -406,7 +420,7 @@ impl DiskSource for RecordingsSource {
                 "{id}: the recordings source keeps it"
             )));
         }
-        let freed = remove_under(&root, name)?;
+        let freed = remove_under(b, &root, name)?;
         if let Some(db) = self.runs.clone() {
             let key = name.to_owned();
             crate::clock::spawn("records:recording-gone", async move {
@@ -492,8 +506,8 @@ fn files_under(dir: &Path, prefix: &str, out: &mut Vec<String>) -> bool {
     true
 }
 
-fn read_pins(file: &Path) -> BTreeSet<String> {
-    eitri::read_string(file, MAX_PINS)
+fn read_pins(b: &saman::Blocking, file: &Path) -> BTreeSet<String> {
+    eitri::read_string(b, file, MAX_PINS)
         .unwrap_or_default()
         .lines()
         .map(str::trim)
@@ -503,9 +517,9 @@ fn read_pins(file: &Path) -> BTreeSet<String> {
 }
 
 /// The user pins the recording NAME (ON) or lets it go: a recording with a pin is never removed.
-pub fn set_pin(pins: &Path, name: &str, on: bool) -> villa::Result<()> {
+pub fn set_pin(b: &saman::Blocking, pins: &Path, name: &str, on: bool) -> villa::Result<()> {
     child(Path::new("/"), name)?;
-    let mut set = read_pins(pins);
+    let mut set = read_pins(b, pins);
     if on {
         set.insert(name.to_owned());
     } else {
@@ -515,7 +529,7 @@ pub fn set_pin(pins: &Path, name: &str, on: bool) -> villa::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let text: String = set.iter().map(|n| format!("{n}\n")).collect();
-    eitri::replace_file(pins, text.as_bytes())?;
+    eitri::replace_file(b, pins, text.as_bytes())?;
     Ok(())
 }
 

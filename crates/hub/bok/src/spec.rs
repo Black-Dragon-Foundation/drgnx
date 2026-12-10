@@ -227,7 +227,12 @@ fn check_id(id: &str) -> Result<(), String> {
 
 impl Connection {
     /// A new file `kernel-<id>.json` in FOLDER (which must be [`private_folder`]'s answer), over ipc.
-    pub fn create(folder: &Path, id: &str, kernel_name: &str) -> villa::Result<Connection> {
+    pub fn create(
+        b: &saman::Blocking,
+        folder: &Path,
+        id: &str,
+        kernel_name: &str,
+    ) -> villa::Result<Connection> {
         check_id(id).map_err(|e| villa::Error::invalid(e.to_string()))?;
         let prefix = folder.join(format!("k-{id}"));
         let prefix_text = prefix
@@ -245,6 +250,7 @@ impl Connection {
             *p = u16::try_from(i + 1).unwrap_or(0);
         }
         Self::write(
+            b,
             folder,
             id,
             kernel_name,
@@ -258,6 +264,7 @@ impl Connection {
 
     /// A new file in FOLDER over tcp: loopback, PORTS (shell, iopub, stdin, control, hb) the hub claimed for this kernel.
     pub fn create_tcp(
+        b: &saman::Blocking,
         folder: &Path,
         id: &str,
         kernel_name: &str,
@@ -265,6 +272,7 @@ impl Connection {
     ) -> villa::Result<Connection> {
         check_id(id).map_err(|e| villa::Error::invalid(e.to_string()))?;
         Self::write(
+            b,
             folder,
             id,
             kernel_name,
@@ -278,6 +286,7 @@ impl Connection {
 
     #[allow(clippy::too_many_arguments)]
     fn write(
+        b: &saman::Blocking,
         folder: &Path,
         id: &str,
         kernel_name: &str,
@@ -300,7 +309,7 @@ impl Connection {
             body[format!("{ch}_port")] = port.into();
         }
         let path = folder.join(format!("kernel-{id}.json"));
-        let mut f = eitri::create_exclusive(&path, 0o600)
+        let mut f = eitri::create_exclusive(b, &path, 0o600)
             .map_err(std::io::Error::from)
             .map_err(|e| villa::Error::io(format!("cannot create {}: {e}", path.display())))?;
         if let Err(e) = f.write_all(body.to_string().as_bytes()) {
@@ -447,7 +456,7 @@ fn trusted(b: &saman::Blocking, m: &std::fs::Metadata) -> Result<(), String> {
 /// KERNEL.JSON opened without following a link and without blocking (a FIFO put there after a check would hold the open), then
 /// looked at: a regular file, small enough, trusted. The file and its metadata, or why not.
 pub(crate) fn open_spec_file(b: &saman::Blocking, path: &Path) -> Result<std::fs::File, String> {
-    let f = eitri::open_read(path).map_err(|e| match e {
+    let f = eitri::open_read(b, path).map_err(|e| match e {
         eitri::FsError::NotRegular => "kernel.json is not a regular file".to_string(),
         e => format!("cannot be opened: {e}"),
     })?;

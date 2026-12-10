@@ -5,8 +5,11 @@ User page: [guide/writing-style.md](../guide/writing-style.md).
 ## Where the parts are
 
 - `hattr::styles`: the style files (`settings/styles/*.md` shipped, `<config>/styles/<name>.md` the user's), the parser
-  (front matter, 16 KiB, no `{{`) and `resolve`. The setting `ai.writing-style` is a `RUNTIME` entry; its value is checked
-  against the names that exist, in `overrides::from_json`. It is in `PER_PROJECT` and in the trust table as class A.
+  (front matter, 16 KiB, no `{{`) and `resolve`. The setting `ai.writing-style` is a `RUNTIME` entry. Its decoder
+  (`overrides::from_json`) is pure and takes any name. `check_style` checks the name against the styles that exist (it
+  lists the user's folder, so it takes the blocking token). It runs where the store already blocks: `Settings::set_level`
+  (`settings/set`), `config/settings` (`check_set_styles`, on the FS class) and the read of the files (`load::reload`,
+  which adds a problem of the file at the setting's line). It is in `PER_PROJECT` and in the trust table as class A.
 - `las::LaunchPlan::with_style`: the one function that puts the text into a launch plan, per provider. It returns the plan
   and a `StyleApplied` (the style's name, the way, the connection's text and fallback, and whether subagents get it).
 - `hermod::Conn::set_style`: the connection's standing text. It goes into `session/new`, `session/load`, `session/resume`

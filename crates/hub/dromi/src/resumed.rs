@@ -16,7 +16,7 @@ pub struct Grant {
 /// FILE checked for a grant: a regular file (not a link), still under ROOT once its true name is read. Below ROOT the
 /// path must be its true name (no link, no `..`); above it links are the machine's (macOS's `/var` is
 /// `/private/var`, an atomic Fedora's `/home` is `/var/home`) and ROOT and FILE may name it either way.
-pub fn checked_file(root: &Path, file: &Path) -> villa::Result<PathBuf> {
+pub fn checked_file(b: &saman::Blocking, root: &Path, file: &Path) -> villa::Result<PathBuf> {
     let meta = file
         .symlink_metadata()
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", file.display())))?;
@@ -48,7 +48,7 @@ pub fn checked_file(root: &Path, file: &Path) -> villa::Result<PathBuf> {
             root.display()
         )));
     }
-    eitri::open_read(&real)
+    eitri::open_read(b, &real)
         .map_err(std::io::Error::from)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", real.display())))?;
     Ok(real)

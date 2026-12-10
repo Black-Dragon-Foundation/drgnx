@@ -21,7 +21,7 @@ pub fn run(b: &saman::Blocking, env: &runstav::paths::Env, cmd: EmbedCommand) ->
         EmbedCommand::Stop => ("embed/serve-stop", serde_json::json!({})),
         EmbedCommand::NewToken => ("embed/serve-token", serde_json::json!({})),
     };
-    let answer = crate::client::Client::user(env, std::time::Duration::from_secs(5))
+    let answer = crate::client::Client::user(b, env, std::time::Duration::from_secs(5))
         .and_then(|mut c| c.call(method, params, std::time::Duration::from_secs(30)));
     let a = match answer {
         Ok(a) => a,

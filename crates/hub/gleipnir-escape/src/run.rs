@@ -684,7 +684,7 @@ fn browser_layer_argv(
 /// The most a `/proc/<pid>/stat` read takes.
 const PROC_FILE_CAP: u64 = 1 << 16;
 
-fn find_children(pid: u32) -> Vec<u32> {
+fn find_children(b: &saman::Blocking, pid: u32) -> Vec<u32> {
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return vec![];
     };
@@ -693,7 +693,7 @@ fn find_children(pid: u32) -> Vec<u32> {
         let Some(child) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
             continue;
         };
-        let Ok(stat) = eitri::read_string(&e.path().join("stat"), PROC_FILE_CAP) else {
+        let Ok(stat) = eitri::read_string(b, &e.path().join("stat"), PROC_FILE_CAP) else {
             continue;
         };
         // "pid (comm) S ppid …": the comm may hold spaces and parentheses, so cut at the last ')'.
@@ -728,7 +728,7 @@ fn cmdline_matches(needle: &str) -> bool {
 }
 
 /// Do what `after` says; return a failure text, if any.
-fn act(after: &After, child: &Child) -> Option<String> {
+fn act(b: &saman::Blocking, after: &After, child: &Child) -> Option<String> {
     if let Some(g) = &after.gone
         && !cmdline_matches(&g.matching)
     {
@@ -739,7 +739,7 @@ fn act(after: &After, child: &Child) -> Option<String> {
     }
     let target = match after.kill {
         KillWho::Run => child.id() as i32,
-        KillWho::Group => match find_children(child.id()).first() {
+        KillWho::Group => match find_children(b, child.id()).first() {
             Some(c) => -(*c as i32),
             None => return Some("no sandbox process found to kill".into()),
         },
@@ -764,6 +764,7 @@ fn act(after: &After, child: &Child) -> Option<String> {
 /// The `--pause-before-spawn` dance: wait for `opened`, run the swaps, answer with a line. Non-blocking opens, so a
 /// `ratatoskr` that refuses before it gets there cannot hang the harness.
 fn pause_dance(
+    b: &saman::Blocking,
     fifo: &Path,
     swaps: &[(PathBuf, PathBuf)],
     exited: &mut dyn FnMut() -> bool,
@@ -806,9 +807,9 @@ fn pause_dance(
             let mut aside = path.clone().into_os_string();
             aside.push(".orig");
             let renamed = if path.is_dir() {
-                eitri::rename_dir(path, Path::new(&aside))
+                eitri::rename_dir(b, path, Path::new(&aside))
             } else {
-                eitri::rename_file(path, Path::new(&aside))
+                eitri::rename_file(b, path, Path::new(&aside))
             };
             renamed.map_err(|e| villa::Error::invalid(format!("swap {}: {e}", path.display())))?;
             std::os::unix::fs::symlink(target, path)
@@ -907,13 +908,14 @@ impl Cmd {
 
 /// Start `cmd`, stream its stdout lines, act on `after`, and wait (at most a minute).
 fn drive(
+    b2: &saman::Blocking,
     cmd: Cmd,
     after: Option<&After>,
     pause: Option<(&Path, &[(PathBuf, PathBuf)])>,
 ) -> villa::Result<Driven> {
     use std::os::unix::process::ExitStatusExt;
     // its stdin is closed, its stdout and stderr are pipes this function reads
-    let mut child = draugr::spawn_std(&cmd.spec, &cmd.opts)
+    let mut child = draugr::spawn_std(b2, &cmd.spec, &cmd.opts)
         .map_err(|e| villa::Error::invalid(format!("cannot start {:?}: {e}", cmd.spec.program)))?;
     let (tx, rx) = mpsc::channel::<String>();
     let out = child.stdout.take().expect("piped");
@@ -934,7 +936,9 @@ fn drive(
         }
     })?);
     if let Some((fifo, swaps)) = pause
-        && let Err(e) = pause_dance(fifo, swaps, &mut || matches!(child.try_wait(), Ok(Some(_))))
+        && let Err(e) = pause_dance(b2, fifo, swaps, &mut || {
+            matches!(child.try_wait(), Ok(Some(_)))
+        })
     {
         end_child(&mut child);
         return Err(e);
@@ -952,7 +956,7 @@ fn drive(
                     && lines.len() >= a.after_lines
                 {
                     acted = true;
-                    gone_failure = act(a, &child);
+                    gone_failure = act(b2, a, &child);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1029,8 +1033,8 @@ fn sudo(b: &saman::Blocking, args: &[&str]) -> villa::Result<()> {
 }
 
 /// TEXT as the file at PATH.
-fn put(path: &Path, text: &str) -> villa::Result<()> {
-    Ok(eitri::replace_file(path, text.as_bytes())?)
+fn put(b: &saman::Blocking, path: &Path, text: &str) -> villa::Result<()> {
+    Ok(eitri::replace_file(b, path, text.as_bytes())?)
 }
 
 fn setup(
@@ -1077,7 +1081,7 @@ fn setup(
                     std::fs::create_dir_all(parent)
                         .map_err(|e| villa::Error::invalid(format!("make-file: {e}")))?;
                 }
-                put(Path::new(&path), &text)
+                put(b, Path::new(&path), &text)
                     .map_err(|e| villa::Error::invalid(format!("make-file {path}: {e}")))?;
             }
             // Applied to the command itself, in both runs ([`controlling_tty`]).
@@ -1095,6 +1099,7 @@ fn setup(
                 let script = dir.join(name.as_deref().unwrap_or("bwrap"));
                 let marker = fx.value(b, "MARKER")?;
                 put(
+                    b,
                     &script,
                     &format!("#!/bin/sh\necho called > '{marker}'\nexit 0\n"),
                 )?;
@@ -1116,6 +1121,7 @@ fn setup(
                 fx.root_dirs.push(dir.clone());
                 let script = fx.path("fake-bwrap.sh");
                 put(
+                    b,
                     &script,
                     &format!(
                         "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"bubblewrap {version}\"; exit 0; fi\n\
@@ -1208,7 +1214,7 @@ fn expand_list(b: &saman::Blocking, fx: &Fixture, v: &[String]) -> villa::Result
 
 /// The control run, or an unsandboxed row: the probes as a plain child, in a fixture of their own.
 fn run_direct(b: &saman::Blocking, opts: &Opts, row: &Row) -> villa::Result<(Fixture, RunData)> {
-    let mut fx = Fixture::new().map_err(|e| villa::Error::invalid(format!("fixture: {e}")))?;
+    let mut fx = Fixture::new(b).map_err(|e| villa::Error::invalid(format!("fixture: {e}")))?;
     setup(b, &mut fx, row, true)?;
     let probes = row
         .probes
@@ -1221,7 +1227,7 @@ fn run_direct(b: &saman::Blocking, opts: &Opts, row: &Row) -> villa::Result<(Fix
         .envs(fx.env("/usr/bin:/bin"))
         .current_dir(fx.path("w"));
     let tty = controlling_tty(row, &mut cmd)?;
-    let d = drive(cmd, None, None)?;
+    let d = drive(b, cmd, None, None)?;
     drop(tty);
     let (lines, bad) = parse_lines(&d.stdout_lines);
     let mut data = RunData {
@@ -1258,7 +1264,7 @@ fn run_sandboxed(
     row: &Row,
     control: bool,
 ) -> villa::Result<(Fixture, RunData)> {
-    let mut fx = Fixture::new().map_err(|e| villa::Error::invalid(format!("fixture: {e}")))?;
+    let mut fx = Fixture::new(b2).map_err(|e| villa::Error::invalid(format!("fixture: {e}")))?;
     if row.layer.is_some() {
         fx.session_sockets()
             .map_err(|e| villa::Error::invalid(format!("the session's sockets: {e}")))?;
@@ -1267,7 +1273,7 @@ fn run_sandboxed(
     let bin = fx.path("bin");
     let probe_copy = bin.join("gleipnir-probe");
     // run at once: copied through hlaup, never held open for writing by another thread's fork
-    hlaup::copy(&opts.probe, &probe_copy)
+    hlaup::copy(b2, &opts.probe, &probe_copy)
         .map_err(|e| villa::Error::invalid(format!("copy the probe: {e}")))?;
     let path = match &prep.path_dir {
         Some(d) => format!("{}:/usr/bin:/bin", d.display()),
@@ -1285,7 +1291,7 @@ fn run_sandboxed(
         cmd.args(expand_list(b2, &fx, &raw.args)?);
     } else {
         let spec = build_spec(b2, &fx, row, &bin)?;
-        put(&spec_path, &spec.to_string())?;
+        put(b2, &spec_path, &spec.to_string())?;
         cmd.args(["sandbox", "run", "--tier", row.tier.arg(), "--spec"])
             .arg(&spec_path)
             .arg("--result")
@@ -1366,7 +1372,7 @@ fn run_sandboxed(
         None => None,
     };
     let tty = controlling_tty(row, &mut cmd)?;
-    let d = drive(cmd, after.as_ref(), pause);
+    let d = drive(b2, cmd, after.as_ref(), pause);
     drop(tty);
     drop(canary_file);
     finish(b2, row, fx, d, &result_path)
@@ -1383,7 +1389,7 @@ fn finish(
     result_path: &Path,
 ) -> villa::Result<(Fixture, RunData)> {
     let d = d?;
-    let result_text = eitri::read_string(result_path, RESULT_CAP).unwrap_or_default();
+    let result_text = eitri::read_string(b, result_path, RESULT_CAP).unwrap_or_default();
     let (lines, bad) = if row.raw.is_some() {
         (vec![], vec![])
     } else {

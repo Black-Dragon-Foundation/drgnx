@@ -231,9 +231,15 @@ impl PartDir {
 
     /// Makes the part the artifact: every file read-only, the folder renamed into place, the artifact in REG at NOW.
     /// Returns its folder. When another build committed the key first, this part is dropped and that one is returned.
-    pub fn commit(mut self, reg: &mut Register, now: u64) -> villa::Result<PathBuf> {
+    pub fn commit(
+        mut self,
+        b: &saman::Blocking,
+        reg: &mut Register,
+        now: u64,
+    ) -> villa::Result<PathBuf> {
         readonly(&self.part)?;
         match eitri::rename_dir(
+            b,
             std::path::Path::new(&self.part),
             std::path::Path::new(&self.done),
         ) {
@@ -253,6 +259,7 @@ impl PartDir {
             .to_path_buf();
         let id = item_id(self.variant, &self.project, &self.key);
         reg.add(
+            b,
             DiskItem {
                 id: id.clone(),
                 kind: ItemKind::Artifact,
@@ -268,10 +275,10 @@ impl PartDir {
             &rel,
         )?;
         if let Some(c) = self.cost_s {
-            reg.transition(&id, Change::Cost(c), now)?;
+            reg.transition(b, &id, Change::Cost(c), now)?;
         }
         // its content digest, once: the inventory and the `committed` frame read it from the register
-        reg.transition(&id, Change::Digest(content_digest(&self.done)?), now)?;
+        reg.transition(b, &id, Change::Digest(content_digest(&self.done)?), now)?;
         Ok(self.done.clone())
     }
 }
@@ -410,80 +417,88 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn a_part_is_never_visible() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let k = key('a');
-        let part = store
-            .begin("p", Variant::Gate, "command", &k)
-            .unwrap()
-            .part()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let k = key('a');
+            let part = store
+                .begin("p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&part.path().join("out.txt")),
+                "x".as_bytes(),
+            )
             .unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&part.path().join("out.txt")),
-            "x".as_bytes(),
-        )
+            // while it is a part the store answers none, and the part is not at the committed name
+            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+            assert!(!part.done().exists());
+            // a build that never commits leaves nothing
+            let gone = part.path().to_path_buf();
+            drop(part);
+            assert!(!gone.exists());
+            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+            // a part a crash left is replaced by the next begin
+            let crashed = store
+                .begin("p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            std::mem::forget(crashed);
+            let again = store
+                .begin("p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            assert!(
+                fs::read_dir(again.path()).unwrap().next().is_none(),
+                "a fresh part is empty"
+            );
+            // only a committed folder is answered
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let done = again.commit(b, &mut reg, 5).unwrap();
+            assert_eq!(store.path("p", Variant::Gate, "command", &k), Some(done));
+            // the role and the project partition the store
+            assert_eq!(store.path("p", Variant::Author, "command", &k), None);
+            assert_eq!(store.path("q", Variant::Gate, "command", &k), None);
+            // the names are checked
+            assert!(store.begin("p", Variant::Gate, "frobnicate", &k).is_err());
+            assert!(
+                store
+                    .begin("p", Variant::Gate, "image", &ArtifactKey("../x".into()))
+                    .is_err()
+            );
+        })
         .unwrap();
-        // while it is a part the store answers none, and the part is not at the committed name
-        assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
-        assert!(!part.done().exists());
-        // a build that never commits leaves nothing
-        let gone = part.path().to_path_buf();
-        drop(part);
-        assert!(!gone.exists());
-        assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
-        // a part a crash left is replaced by the next begin
-        let crashed = store
-            .begin("p", Variant::Gate, "command", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        std::mem::forget(crashed);
-        let again = store
-            .begin("p", Variant::Gate, "command", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        assert!(
-            fs::read_dir(again.path()).unwrap().next().is_none(),
-            "a fresh part is empty"
-        );
-        // only a committed folder is answered
-        let mut reg = Register::open(t.path()).unwrap();
-        let done = again.commit(&mut reg, 5).unwrap();
-        assert_eq!(store.path("p", Variant::Gate, "command", &k), Some(done));
-        // the role and the project partition the store
-        assert_eq!(store.path("p", Variant::Author, "command", &k), None);
-        assert_eq!(store.path("q", Variant::Gate, "command", &k), None);
-        // the names are checked
-        assert!(store.begin("p", Variant::Gate, "frobnicate", &k).is_err());
-        assert!(
-            store
-                .begin("p", Variant::Gate, "image", &ArtifactKey("../x".into()))
-                .is_err()
-        );
     }
 
     // [D] tmpfs root: a fetch is a kind of its own; a committed fetch is not found as a command (or an image) of its key
     #[test]
     fn a_fetch_is_a_store_kind_a_command_lookup_does_not_find() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let k = key('f');
-        let part = store
-            .begin("p", Variant::Gate, "fetch", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        let at = part.commit(&mut reg, 5).unwrap();
-        assert_eq!(store.path("p", Variant::Gate, "fetch", &k), Some(at));
-        assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
-        assert_eq!(store.path("p", Variant::Gate, "image", &k), None);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let k = key('f');
+            let part = store
+                .begin("p", Variant::Gate, "fetch", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let at = part.commit(b, &mut reg, 5).unwrap();
+            assert_eq!(store.path("p", Variant::Gate, "fetch", &k), Some(at));
+            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+            assert_eq!(store.path("p", Variant::Gate, "image", &k), None);
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_released_part_is_resumed_and_committed_by_another_process() {
+        saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
         let store = Store::at(t.path());
         let k = key('9');
@@ -494,16 +509,16 @@ mod tests {
             .unwrap()
             .release();
         assert!(at.is_dir(), "a released part stays");
-        eitri::replace_file(std::path::Path::new(&at.join("f")), "x".as_bytes()).unwrap();
+        eitri::replace_file(b, std::path::Path::new(&at.join("f")), "x".as_bytes()).unwrap();
         // the same store, as another process would open it
         let again = Store::at(t.path());
-        let mut reg = Register::open(t.path()).unwrap();
+        let mut reg = Register::open(b, t.path()).unwrap();
         let done = again
             .resume("p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap()
-            .commit(&mut reg, 3)
+            .commit(b, &mut reg, 3)
             .unwrap();
         assert!(done.join("f").exists());
         // once committed, its part is gone: resume answers where the artifact is
@@ -515,191 +530,205 @@ mod tests {
                 .resume("p", Variant::Gate, "command", &key('8'))
                 .is_err()
         );
+    }).unwrap();
     }
 
     // [D] tmpfs root (runner disk spec §5.1): the commit records what the build cost, so the artifact's value is
     // measured, not the kind's prior
     #[test]
     fn a_commit_records_its_cost() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let mut reg = Register::open(t.path()).unwrap();
-        let k = key('c');
-        let mut part = store
-            .begin("proj", Variant::Gate, "command", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        part.set_cost(Some(321.5));
-        part.commit(&mut reg, 7).unwrap();
-        let id = item_id(Variant::Gate, "proj", &k);
-        let again = Register::open(t.path()).unwrap();
-        let e = again
-            .entries()
-            .into_iter()
-            .find(|e| e.item.id == id)
-            .expect("registered");
-        assert_eq!(e.cost_s, Some(321.5));
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = key('c');
+            let mut part = store
+                .begin("proj", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            part.set_cost(Some(321.5));
+            part.commit(b, &mut reg, 7).unwrap();
+            let id = item_id(Variant::Gate, "proj", &k);
+            let again = Register::open(b, t.path()).unwrap();
+            let e = again
+                .entries()
+                .into_iter()
+                .find(|e| e.item.id == id)
+                .expect("registered");
+            assert_eq!(e.cost_s, Some(321.5));
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_committed_artifact_is_registered_and_read_only() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let mut reg = Register::open(t.path()).unwrap();
-        let k = key('b');
-        let part = store
-            .begin("proj", Variant::Author, "command", &k)
-            .unwrap()
-            .part()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = key('b');
+            let part = store
+                .begin("proj", Variant::Author, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            fs::create_dir(part.path().join("bin")).unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&part.path().join("bin/tool")),
+                "#!/bin/sh\n".as_bytes(),
+            )
             .unwrap();
-        fs::create_dir(part.path().join("bin")).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&part.path().join("bin/tool")),
-            "#!/bin/sh\n".as_bytes(),
-        )
+            fs::set_permissions(
+                part.path().join("bin/tool"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let done = part.commit(b, &mut reg, 42).unwrap();
+            let mode = fs::metadata(done.join("bin/tool"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o222, 0, "no write bit: {mode:o}");
+            assert_eq!(mode & 0o111, 0o111, "its executable bits stay: {mode:o}");
+            // an Artifact item under the id the hub's pins use
+            let id = item_id(Variant::Author, "proj", &k);
+            let (item, rel) = reg.get(&id).expect("registered");
+            assert_eq!(
+                (item.kind, item.owner.as_str(), item.last_used),
+                (ItemKind::Artifact, "proj", 42)
+            );
+            assert_eq!(done, t.path().join(&rel));
+            // the register is the one on disk: another process reads it
+            assert!(Register::open(b, t.path()).unwrap().get(&id).is_some());
+            // a second build of the key is the same artifact: begin answers where it is, and the store is unchanged
+            // (w5f step 9: a refusal here turned a runner's passing rebuild into infra)
+            let tool = fs::read(done.join("bin/tool")).unwrap();
+            match store.begin("proj", Variant::Author, "command", &k) {
+                Ok(Begun::Present(at)) => assert_eq!(at, done),
+                other => panic!("a committed key answers Present: {other:?}"),
+            }
+            assert_eq!(fs::read(done.join("bin/tool")).unwrap(), tool);
+            assert!(
+                !done
+                    .with_file_name(format!(
+                        "{}.part",
+                        done.file_name().unwrap().to_string_lossy()
+                    ))
+                    .exists()
+            );
+        })
         .unwrap();
-        fs::set_permissions(
-            part.path().join("bin/tool"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-        let done = part.commit(&mut reg, 42).unwrap();
-        let mode = fs::metadata(done.join("bin/tool"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o222, 0, "no write bit: {mode:o}");
-        assert_eq!(mode & 0o111, 0o111, "its executable bits stay: {mode:o}");
-        // an Artifact item under the id the hub's pins use
-        let id = item_id(Variant::Author, "proj", &k);
-        let (item, rel) = reg.get(&id).expect("registered");
-        assert_eq!(
-            (item.kind, item.owner.as_str(), item.last_used),
-            (ItemKind::Artifact, "proj", 42)
-        );
-        assert_eq!(done, t.path().join(&rel));
-        // the register is the one on disk: another process reads it
-        assert!(Register::open(t.path()).unwrap().get(&id).is_some());
-        // a second build of the key is the same artifact: begin answers where it is, and the store is unchanged
-        // (w5f step 9: a refusal here turned a runner's passing rebuild into infra)
-        let tool = fs::read(done.join("bin/tool")).unwrap();
-        match store.begin("proj", Variant::Author, "command", &k) {
-            Ok(Begun::Present(at)) => assert_eq!(at, done),
-            other => panic!("a committed key answers Present: {other:?}"),
-        }
-        assert_eq!(fs::read(done.join("bin/tool")).unwrap(), tool);
-        assert!(
-            !done
-                .with_file_name(format!(
-                    "{}.part",
-                    done.file_name().unwrap().to_string_lossy()
-                ))
-                .exists()
-        );
     }
 
     // [D] tmpfs root (artifact placement spec §4): the digest is the manifest's, in path order: the order the files were
     // written in changes nothing, and a path, a mode or a byte changes it
     #[test]
     fn the_manifest_digest_is_stable_and_path_ordered() {
-        let t = tempfile::tempdir().unwrap();
-        let write = |dir: &Path, files: &[(&str, &str, u32)]| {
-            for (path, text, mode) in files {
-                let p = dir.join(path);
-                fs::create_dir_all(p.parent().unwrap()).unwrap();
-                eitri::replace_file(&p, text.as_bytes()).unwrap();
-                fs::set_permissions(&p, fs::Permissions::from_mode(*mode)).unwrap();
-            }
-        };
-        let files = [
-            ("bin/tool", "#!/bin/sh\n", 0o755),
-            ("a.txt", "a", 0o644),
-            ("lib/z/y", "y", 0o644),
-        ];
-        let (a, b) = (t.path().join("a"), t.path().join("b"));
-        write(&a, &files);
-        let mut reversed = files;
-        reversed.reverse();
-        write(&b, &reversed);
-        let da = content_digest(&a).unwrap();
-        assert!(
-            da.strip_prefix("sha256:")
-                .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit())),
-            "{da:?}"
-        );
-        assert_eq!(
-            content_digest(&b).unwrap(),
-            da,
-            "the write order is not in it"
-        );
-        assert_eq!(content_digest(&a).unwrap(), da, "stable");
-        // a mode, a byte or a path changes it
-        fs::set_permissions(a.join("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
-        let mode = content_digest(&a).unwrap();
-        assert_ne!(mode, da);
-        eitri::replace_file(&b.join("a.txt"), "b".as_bytes()).unwrap();
-        let byte = content_digest(&b).unwrap();
-        assert_ne!(byte, da);
-        let c = t.path().join("c");
-        write(
-            &c,
-            &[
-                ("bin/tool2", "#!/bin/sh\n", 0o755),
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let write = |dir: &Path, files: &[(&str, &str, u32)]| {
+                for (path, text, mode) in files {
+                    let p = dir.join(path);
+                    fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    eitri::replace_file(b2, &p, text.as_bytes()).unwrap();
+                    fs::set_permissions(&p, fs::Permissions::from_mode(*mode)).unwrap();
+                }
+            };
+            let files = [
+                ("bin/tool", "#!/bin/sh\n", 0o755),
                 ("a.txt", "a", 0o644),
                 ("lib/z/y", "y", 0o644),
-            ],
-        );
-        assert_ne!(content_digest(&c).unwrap(), da);
+            ];
+            let (a, b) = (t.path().join("a"), t.path().join("b"));
+            write(&a, &files);
+            let mut reversed = files;
+            reversed.reverse();
+            write(&b, &reversed);
+            let da = content_digest(&a).unwrap();
+            assert!(
+                da.strip_prefix("sha256:")
+                    .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit())),
+                "{da:?}"
+            );
+            assert_eq!(
+                content_digest(&b).unwrap(),
+                da,
+                "the write order is not in it"
+            );
+            assert_eq!(content_digest(&a).unwrap(), da, "stable");
+            // a mode, a byte or a path changes it
+            fs::set_permissions(a.join("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+            let mode = content_digest(&a).unwrap();
+            assert_ne!(mode, da);
+            eitri::replace_file(b2, &b.join("a.txt"), "b".as_bytes()).unwrap();
+            let byte = content_digest(&b).unwrap();
+            assert_ne!(byte, da);
+            let c = t.path().join("c");
+            write(
+                &c,
+                &[
+                    ("bin/tool2", "#!/bin/sh\n", 0o755),
+                    ("a.txt", "a", 0o644),
+                    ("lib/z/y", "y", 0o644),
+                ],
+            );
+            assert_ne!(content_digest(&c).unwrap(), da);
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_needed_key_is_active_for_the_guard() {
-        use crate::sync::guard::{Df, GB, plan_pass};
-        use forseti::disk::plan::{Pass, PlanPins};
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let mut reg = Register::open(t.path()).unwrap();
-        let (needed, idle) = (key('c'), key('d'));
-        for k in [&needed, &idle] {
-            store
-                .begin("p", Variant::Gate, "command", k)
-                .unwrap()
-                .part()
-                .unwrap()
-                .commit(&mut reg, 0)
-                .unwrap();
-        }
-        let policy = forseti::disk::policy::resolve(
-            500 * GB,
-            forseti::Profile::Dedicated,
-            &Default::default(),
-            Default::default(),
-        )
-        .0;
-        // idle for a week, below the stop floor: both go
-        let pass = Pass {
-            df: Df {
-                total: 500 * GB,
-                avail: GB,
-            },
-            trash_pending: 0,
-            idle: false,
-            now: 7 * 24 * 3600,
-        };
-        let all = plan_pass(&reg, &policy, &pass, &PlanPins::default());
-        assert_eq!(all.len(), 2, "{all:?}");
-        // the hub names one needed (active): only the other goes
-        let pins = PlanPins {
-            active: BTreeSet::from([item_id(Variant::Gate, "p", &needed)]),
-            ..PlanPins::default()
-        };
-        let some = plan_pass(&reg, &policy, &pass, &pins);
-        assert_eq!(
-            some.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
-            [item_id(Variant::Gate, "p", &idle)]
-        );
+        saman::entry(|b| {
+            use crate::sync::guard::{Df, GB, plan_pass};
+            use forseti::disk::plan::{Pass, PlanPins};
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let (needed, idle) = (key('c'), key('d'));
+            for k in [&needed, &idle] {
+                store
+                    .begin("p", Variant::Gate, "command", k)
+                    .unwrap()
+                    .part()
+                    .unwrap()
+                    .commit(b, &mut reg, 0)
+                    .unwrap();
+            }
+            let policy = forseti::disk::policy::resolve(
+                500 * GB,
+                forseti::Profile::Dedicated,
+                &Default::default(),
+                Default::default(),
+            )
+            .0;
+            // idle for a week, below the stop floor: both go
+            let pass = Pass {
+                df: Df {
+                    total: 500 * GB,
+                    avail: GB,
+                },
+                trash_pending: 0,
+                idle: false,
+                now: 7 * 24 * 3600,
+            };
+            let all = plan_pass(&reg, &policy, &pass, &PlanPins::default());
+            assert_eq!(all.len(), 2, "{all:?}");
+            // the hub names one needed (active): only the other goes
+            let pins = PlanPins {
+                active: BTreeSet::from([item_id(Variant::Gate, "p", &needed)]),
+                ..PlanPins::default()
+            };
+            let some = plan_pass(&reg, &policy, &pass, &pins);
+            assert_eq!(
+                some.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+                [item_id(Variant::Gate, "p", &idle)]
+            );
+        })
+        .unwrap();
     }
 }

@@ -34,25 +34,28 @@ fn exports(text: &str) -> Vec<String> {
 
 #[test]
 fn no_exported_c_entry_is_left() {
-    let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let ui = ws.join("crates/ui");
-    let mut files = Vec::new();
-    rust_files(&ui.join("glitnir/src"), None, &mut files);
-    let macos = ui.join("skel/src/macos");
-    rust_files(&ui.join("skel/src"), Some(&macos), &mut files);
-    rust_files(&ui.join("smidja/src"), None, &mut files);
-    assert!(files.len() > 50, "read only {} files", files.len());
-    let mut found = Vec::new();
-    for f in &files {
-        let text = eitri::read_string(f, 1 << 24).unwrap();
-        for l in exports(&text) {
-            found.push(format!(
-                "{}: {l}",
-                f.strip_prefix(&ws).unwrap_or(f).display()
-            ));
+    saman::entry(|b| {
+        let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let ui = ws.join("crates/ui");
+        let mut files = Vec::new();
+        rust_files(&ui.join("glitnir/src"), None, &mut files);
+        let macos = ui.join("skel/src/macos");
+        rust_files(&ui.join("skel/src"), Some(&macos), &mut files);
+        rust_files(&ui.join("smidja/src"), None, &mut files);
+        assert!(files.len() > 50, "read only {} files", files.len());
+        let mut found = Vec::new();
+        for f in &files {
+            let text = eitri::read_string(b, f, 1 << 24).unwrap();
+            for l in exports(&text) {
+                found.push(format!(
+                    "{}: {l}",
+                    f.strip_prefix(&ws).unwrap_or(f).display()
+                ));
+            }
         }
-    }
-    assert!(found.is_empty(), "C entries left:\n{}", found.join("\n"));
+        assert!(found.is_empty(), "C entries left:\n{}", found.join("\n"));
+    })
+    .unwrap();
 }
 
 #[test]

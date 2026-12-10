@@ -29,7 +29,7 @@ fn the_root_reads_a_stall_from_the_stall_file() {
 fn a_hub_that_stalled_fails_its_test_at_its_end() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &root.socket());
         eitri::fs::write(b, root.stall_file(), LINE).unwrap();
         let ended = catch_unwind(AssertUnwindSafe(|| hub.end(b)));
@@ -43,7 +43,7 @@ fn a_hub_that_stalled_fails_its_test_at_its_end() {
 fn a_hub_dropped_without_its_end_fails_its_test() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let mut hub = Hub::start(&root, 1);
+        let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &root.socket());
         let pid = hub.pid();
         let dropped = catch_unwind(AssertUnwindSafe(|| drop(hub)));

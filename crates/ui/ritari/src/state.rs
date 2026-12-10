@@ -101,9 +101,9 @@ pub struct Profile {
 const PROFILE_CAP: u64 = 1 << 20;
 
 impl Profile {
-    pub fn load(path: &Path) -> villa::Result<Profile> {
+    pub fn load(b: &saman::Blocking, path: &Path) -> villa::Result<Profile> {
         let at = || format!("reading the profile {}", path.display());
-        let text = eitri::read_string(path, PROFILE_CAP).map_err(|e| {
+        let text = eitri::read_string(b, path, PROFILE_CAP).map_err(|e| {
             villa::Error::invalid("The profile can't be read.")
                 .with_detail(at())
                 .with_source(e)

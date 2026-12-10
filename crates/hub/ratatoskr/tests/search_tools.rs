@@ -80,7 +80,7 @@ fn settings(b: &saman::Blocking, root: &Root, body: &str) {
 }
 
 fn ready(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
-    let mut hub = Hub::start(root, 1);
+    let mut hub = Hub::start(b, root, 1);
     let socket = root.socket();
     hub.wait_ready(b, &socket);
     let mut c = Client::open(&socket);
@@ -326,6 +326,61 @@ fn symbols_and_outline_answer_from_the_index() {
             ]
         );
         assert_eq!(a["result"]["lang"], "rust");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// Pattern C. A file saved just now answers from the bytes on disk through the hub's tools, whether its parse is owed or
+/// done: the first call after the save has the new definition in `symbols` and in `outline`, with no `owed` lag (the
+/// hub's read-time closure, `Project::live_of`, and the lag text of `Hub::fresh`).
+#[test]
+fn a_saved_file_answers_from_the_disk_through_the_tools() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        let a = call(
+            &mut c,
+            1,
+            "search/symbols",
+            json!({"root": proj, "name": "late_widget"}),
+        );
+        assert_eq!(a["result"]["symbols"], json!([]), "not there yet: {a}");
+        let new = format!(
+            "pub fn late_widget() -> u32 {{\n    7\n}}\n\n{}",
+            FILES[1].1
+        );
+        eitri::fs::write(b, proj.join("src/widget.rs"), new).unwrap();
+        let lags = |a: &Value| -> Vec<String> {
+            a["result"]["fresh"]["view"]["lags"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .map(|l| l["why"].as_str().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let a = call(
+            &mut c,
+            2,
+            "search/symbols",
+            json!({"root": proj, "name": "late_widget"}),
+        );
+        let s = &a["result"]["symbols"][0];
+        assert_eq!(s["path"], "src/widget.rs", "{a}");
+        assert_eq!(s["line_start"], 1, "{a}");
+        assert!(!lags(&a).contains(&"owed".to_string()), "{a}");
+        let o = call(
+            &mut c,
+            3,
+            "search/outline",
+            json!({"root": proj, "path": "src/widget.rs"}),
+        );
+        assert_eq!(o["result"]["entries"][0]["name"], "late_widget", "{o}");
+        assert_eq!(o["result"]["entries"][1]["name"], "make_widget", "{o}");
+        assert!(!lags(&o).contains(&"owed".to_string()), "{o}");
         hub.end(b);
     })
     .unwrap();
@@ -1067,6 +1122,7 @@ fn stdio_serves_the_same_tools() {
                 .arg(&proj)
                 .envs(root.vars())
                 .spawn(
+                    b,
                     ratatoskr::proc::Io::Pipe,
                     ratatoskr::proc::Io::Pipe,
                     ratatoskr::proc::Io::Inherit,

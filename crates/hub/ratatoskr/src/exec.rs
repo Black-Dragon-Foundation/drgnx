@@ -219,11 +219,14 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
             let shots = crate::clock::Shots::new(&f.tree, "exec:end-unadopted");
             shots.spawn("exec:end-unadopted", async move {
                 // asked per row, after the rows are read: a job started in between is live in the table by then
-                if let Err(e) = crate::proc_record::end_unadopted_jobs(&db, &|p, s| {
-                    draugr::groups::live_of(draugr::groups::Owner::JobStore)
-                        .iter()
-                        .any(|r| r.pid == Some(p) && r.start_time == Some(s))
-                })
+                if let Err(e) = crate::proc_record::end_unadopted_jobs(
+                    &db,
+                    std::sync::Arc::new(|b, p, s| {
+                        draugr::groups::live_of(b, draugr::groups::Owner::JobStore)
+                            .iter()
+                            .any(|r| r.pid == Some(p) && r.start_time == Some(s))
+                    }),
+                )
                 .await
                 {
                     tracing::warn!("{e}");
@@ -606,9 +609,14 @@ async fn start_as(
     job_keys(f, c, &ask, &cwd).await?;
     phases.end("keys");
     // a confined user_u login can't run rootless podman: refused here, with the cause and an admin's fix
-    if kind == CheckKind::Container
-        && let Some(why) = sleipnir::linux::confined::refusal()
-    {
+    let confined = if kind == CheckKind::Container {
+        crate::clock::blocking(sleipnir::linux::confined::refusal)
+            .await
+            .unwrap_or(None)
+    } else {
+        None
+    };
+    if let Some(why) = confined {
         return Err(error(ErrorCode::NotAllowed, why));
     }
     // The Network cell: an Allow gives the job its proxy (never a network of its own), a Never leaves it with none, an

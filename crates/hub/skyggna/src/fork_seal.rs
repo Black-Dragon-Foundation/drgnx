@@ -571,7 +571,7 @@ impl Sealed {
         config: &Value,
         shape: &Shape<'_>,
     ) -> villa::Result<Arc<dyn Launcher>> {
-        let block = super::ports::machine().claim()?;
+        let block = super::ports::machine().claim(b)?;
         let ports = block.ports();
         let preload = shape.tmp.join(super::blocked::PRELOAD_NAME);
         eitri::fs::write(b, &preload, super::blocked::PRELOAD)

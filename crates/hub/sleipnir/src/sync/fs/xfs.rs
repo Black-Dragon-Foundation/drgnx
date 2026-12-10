@@ -43,32 +43,37 @@ mod tests {
     /// free space stays the free space.
     #[test]
     fn xfs_project_quota_is_the_limit() {
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let mounts =
-            super::super::parse_mountinfo("30 1 8:2 / /data rw - xfs /dev/sdb1 rw,prjquota\n");
-        let mut m = Machine::new();
-        m.statv = vec![
-            ("/data".into(), statv(2000, 1500)),
-            ("/data/runner".into(), statv(100, 25)), // the project's quota: 100 GiB, 25 left
-        ];
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/data/runner/slots"), &mounts, ctx).unwrap();
-            assert_eq!(r.quota_free, Some(25 * GIB));
-            assert_eq!(r.free, 1500 * GIB);
-            assert_eq!(r.effective_free(), 25 * GIB);
-            assert!(r.adapter);
-            assert!(
-                r.notes.iter().any(|n| n.text.contains("project quota")),
-                "{:?}",
-                r.notes
-            );
-        });
-        // no quota option: the directory's figures are the mount's
-        let plain = super::super::parse_mountinfo("30 1 8:2 / /data rw - xfs /dev/sdb1 rw\n");
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/data/runner/slots"), &plain, ctx).unwrap();
-            assert_eq!(r.quota_free, None);
-        });
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let mounts =
+                super::super::parse_mountinfo("30 1 8:2 / /data rw - xfs /dev/sdb1 rw,prjquota\n");
+            let mut m = Machine::new();
+            m.statv = vec![
+                ("/data".into(), statv(2000, 1500)),
+                ("/data/runner".into(), statv(100, 25)), // the project's quota: 100 GiB, 25 left
+            ];
+            m.ctx(&roots, |ctx| {
+                let r =
+                    super::super::read(b, Path::new("/data/runner/slots"), &mounts, ctx).unwrap();
+                assert_eq!(r.quota_free, Some(25 * GIB));
+                assert_eq!(r.free, 1500 * GIB);
+                assert_eq!(r.effective_free(), 25 * GIB);
+                assert!(r.adapter);
+                assert!(
+                    r.notes.iter().any(|n| n.text.contains("project quota")),
+                    "{:?}",
+                    r.notes
+                );
+            });
+            // no quota option: the directory's figures are the mount's
+            let plain = super::super::parse_mountinfo("30 1 8:2 / /data rw - xfs /dev/sdb1 rw\n");
+            m.ctx(&roots, |ctx| {
+                let r =
+                    super::super::read(b, Path::new("/data/runner/slots"), &plain, ctx).unwrap();
+                assert_eq!(r.quota_free, None);
+            });
+        })
+        .unwrap();
     }
 }

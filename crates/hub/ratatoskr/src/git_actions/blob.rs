@@ -18,11 +18,15 @@ fn base(git_dir: &Path, work_tree: &Path) -> crate::proc::Command {
     c
 }
 
-fn run(mut c: crate::proc::Command, input: Option<&[u8]>) -> villa::Result<Vec<u8>> {
+fn run(
+    b: &saman::Blocking,
+    mut c: crate::proc::Command,
+    input: Option<&[u8]>,
+) -> villa::Result<Vec<u8>> {
     use crate::proc::Io;
     let feed = if input.is_some() { Io::Pipe } else { Io::Null };
     let mut child = c
-        .spawn(feed, Io::Pipe, Io::Pipe)
+        .spawn(b, feed, Io::Pipe, Io::Pipe)
         .map_err(|e| villa::Error::io(e.to_string()))?;
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
         // a broken pipe is git's own error, reported by its exit status
@@ -43,6 +47,7 @@ fn run(mut c: crate::proc::Command, input: Option<&[u8]>) -> villa::Result<Vec<u
 /// The blob id of BYTES as git would store the file REL of WORK_TREE: the repository's filters and object format
 /// (`git hash-object --path`).
 pub fn hash_object(
+    b: &saman::Blocking,
     git_dir: &Path,
     work_tree: &Path,
     rel: &str,
@@ -50,30 +55,42 @@ pub fn hash_object(
 ) -> villa::Result<String> {
     let mut c = base(git_dir, work_tree);
     c.args(["hash-object", "--stdin", "--path", rel]);
-    Ok(String::from_utf8_lossy(&run(c, Some(bytes))?)
+    Ok(String::from_utf8_lossy(&run(b, c, Some(bytes))?)
         .trim()
         .to_owned())
 }
 
 /// The blob id of BYTES with no filter (a link's target).
-pub fn hash_raw(git_dir: &Path, work_tree: &Path, bytes: &[u8]) -> villa::Result<String> {
+pub fn hash_raw(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    bytes: &[u8],
+) -> villa::Result<String> {
     let mut c = base(git_dir, work_tree);
     c.args(["hash-object", "--stdin", "--no-filters"]);
-    Ok(String::from_utf8_lossy(&run(c, Some(bytes))?)
+    Ok(String::from_utf8_lossy(&run(b, c, Some(bytes))?)
         .trim()
         .to_owned())
 }
 
 /// REL's content at COMMIT, or none when it is not there.
-pub fn text_at(git_dir: &Path, work_tree: &Path, commit: &str, rel: &str) -> Option<Vec<u8>> {
+pub fn text_at(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    commit: &str,
+    rel: &str,
+) -> Option<Vec<u8>> {
     let mut c = base(git_dir, work_tree);
     c.args(["cat-file", "blob", &format!("{commit}:{rel}")]);
-    run(c, None).ok()
+    run(b, c, None).ok()
 }
 
 /// `git blame --porcelain` of REL, of CONTENTS when given (the text of an editor's buffer, read from stdin) in place
 /// of the file's.  An error is git's own message.
 pub fn blame_porcelain(
+    b: &saman::Blocking,
     git_dir: &Path,
     work_tree: &Path,
     rel: &str,
@@ -85,23 +102,29 @@ pub fn blame_porcelain(
         c.args(["--contents", "-"]);
     }
     c.args(["--", rel]);
-    run(c, contents)
+    run(b, c, contents)
 }
 
 /// REL's content in the index (stage 0), or none when the index does not hold it, with the file's mode.
-pub fn index_entry(git_dir: &Path, work_tree: &Path, rel: &str) -> Option<(String, Vec<u8>)> {
+pub fn index_entry(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    rel: &str,
+) -> Option<(String, Vec<u8>)> {
     let mut c = base(git_dir, work_tree);
     c.args(["ls-files", "-s", "--", rel]);
-    let line = String::from_utf8_lossy(&run(c, None).ok()?).into_owned();
+    let line = String::from_utf8_lossy(&run(b, c, None).ok()?).into_owned();
     let (mode, rest) = line.split_once(' ')?;
     let sha = rest.split(' ').next()?;
     let mut c = base(git_dir, work_tree);
     c.args(["cat-file", "blob", sha]);
-    Some((mode.to_owned(), run(c, None).ok()?))
+    Some((mode.to_owned(), run(b, c, None).ok()?))
 }
 
 /// Put BYTES in the index as REL with MODE (the blob is written to the object store first).
 pub fn stage_bytes(
+    b: &saman::Blocking,
     git_dir: &Path,
     work_tree: &Path,
     rel: &str,
@@ -110,7 +133,7 @@ pub fn stage_bytes(
 ) -> villa::Result<()> {
     let mut c = base(git_dir, work_tree);
     c.args(["hash-object", "-w", "--stdin", "--path", rel]);
-    let sha = String::from_utf8_lossy(&run(c, Some(bytes))?)
+    let sha = String::from_utf8_lossy(&run(b, c, Some(bytes))?)
         .trim()
         .to_owned();
     let mut c = base(git_dir, work_tree);
@@ -120,11 +143,12 @@ pub fn stage_bytes(
         "--cacheinfo",
         &format!("{mode},{sha},{rel}"),
     ]);
-    run(c, None).map(|_| ())
+    run(b, c, None).map(|_| ())
 }
 
 /// The paths that differ between the commits OLD and NEW.
 pub fn changed_paths(
+    b: &saman::Blocking,
     git_dir: &Path,
     work_tree: &Path,
     old: &str,
@@ -140,7 +164,7 @@ pub fn changed_paths(
         old,
         new,
     ]);
-    let out = run(c, None)?;
+    let out = run(b, c, None)?;
     Ok(String::from_utf8_lossy(&out)
         .split('\0')
         .filter(|s| !s.is_empty())
@@ -149,7 +173,11 @@ pub fn changed_paths(
 }
 
 /// The paths of the work tree that differ from its head: changed, deleted and untracked (not ignored) files.
-pub fn dirty_paths(git_dir: &Path, work_tree: &Path) -> villa::Result<Vec<String>> {
+pub fn dirty_paths(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+) -> villa::Result<Vec<String>> {
     let mut c = base(git_dir, work_tree);
     c.current_dir(work_tree).args([
         "status",
@@ -158,7 +186,7 @@ pub fn dirty_paths(git_dir: &Path, work_tree: &Path) -> villa::Result<Vec<String
         "--untracked-files=all",
         "--no-renames",
     ]);
-    let out = run(c, None)?;
+    let out = run(b, c, None)?;
     // `-z` with no renames: one "XY path" per record
     Ok(String::from_utf8_lossy(&out)
         .split('\0')
@@ -179,10 +207,10 @@ pub fn is_ignored(b: &saman::Blocking, git_dir: &Path, work_tree: &Path, rel: &s
 }
 
 /// Whether REL is generated code by `.gitattributes` (`linguist-generated`).
-pub fn is_generated(git_dir: &Path, work_tree: &Path, rel: &str) -> bool {
+pub fn is_generated(b: &saman::Blocking, git_dir: &Path, work_tree: &Path, rel: &str) -> bool {
     let mut c = base(git_dir, work_tree);
     c.args(["check-attr", "linguist-generated", "--", rel]);
-    run(c, None).is_ok_and(|o| {
+    run(b, c, None).is_ok_and(|o| {
         let s = String::from_utf8_lossy(&o);
         let v = s.rsplit(": ").next().unwrap_or("").trim();
         v == "set" || v == "true"
