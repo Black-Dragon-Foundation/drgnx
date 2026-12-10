@@ -312,6 +312,31 @@ mod tests {
         }
     }
 
+    /// A future with a 16 KiB state: the pad lives across its await.
+    fn big() -> impl Future<Output = usize> {
+        async {
+            let pad = [0u8; 16 * 1024];
+            std::future::ready(()).await;
+            std::hint::black_box(&pad).len()
+        }
+    }
+
+    /// A timeout and a scope keep their future once, on the heap or in place: their own state never holds it twice.  A
+    /// debug build held it three times in the hub's nested timeout (the async fn's argument, then each branch's
+    /// timeout), and a request's dispatcher overflowed a small stack.
+    #[test]
+    fn a_timeout_or_a_scope_keeps_its_future_once() {
+        let big_size = std::mem::size_of_val(&big());
+        assert!(big_size >= 16 * 1024, "{big_size}");
+        let d = Duration::from_secs(1);
+        let timeout = std::mem::size_of_val(&crate::timeout(d, big()));
+        let real = std::mem::size_of_val(&crate::real::timeout(d, big()));
+        let scope = std::mem::size_of_val(&crate::scope(Arc::new(Manual::default()), big()));
+        assert!(timeout < big_size, "timeout: {timeout} for {big_size}");
+        assert!(real < big_size, "real::timeout: {real} for {big_size}");
+        assert!(scope < 2 * big_size, "scope: {scope} for {big_size}");
+    }
+
     /// Outside the scope a timer is tokio's: another test's clock never reaches it.
     #[tokio::test]
     async fn a_timer_outside_the_scope_does_not_see_the_clock() {
