@@ -7,8 +7,9 @@
 //! - `no-poll`: `sleep` or an interval inside a loop (hub crates).
 //! - `no-ttl`: a cache-shaped field that holds an `Instant`: a cache is keyed by a version, never by time.
 //! - `no-blocking-in-async`: `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code.
-//! - `blocking-without-token`: a `rustix::fs` or `rustix::net` call, or a `.spawn()` or `.output()` with no argument, in
-//!   code with no `&Blocking` in scope (a parameter of the function or of a closure around the call).
+//! - `blocking-without-token`: a `rustix::fs` call, a `rustix::net` call that waits for the peer, or a `.spawn()` or
+//!   `.output()` with no argument, in code with no `&Blocking` in scope (a parameter of the function or of a closure
+//!   around the call).
 //! - `sync-transition`: an owner's `transition` is a plain `fn`: no `async`, no `.await`, no blocking receive in it.
 //! - `publish-in-transition`: the bus's `Change` (`straumr::Change`, by path or `use`) is built only inside `transition`;
 //!   another type called `Change` is not a published change.
@@ -420,6 +421,32 @@ impl State<'_> {
             }
         }
     }
+}
+
+/// The `rustix::net` calls that wait for the peer; the rest of `rustix::net` (addresses, socket options, the socket
+/// itself) makes no wait.
+const NET_WAITS: &[&str] = &[
+    "connect",
+    "connect_unix",
+    "accept",
+    "accept_with",
+    "recv",
+    "recvfrom",
+    "recvmsg",
+    "send",
+    "sendto",
+    "sendmsg",
+];
+
+/// Whether the resolved path FULL is a `rustix::fs` function (a system call on a file), or a `rustix::net` call that
+/// waits for the peer.
+fn blocks_in_rustix(full: &[String]) -> bool {
+    let [first, second, .., last] = full else {
+        return false;
+    };
+    first == "rustix"
+        && (second == "fs" && full.len() == 3
+            || second == "net" && full.len() == 3 && NET_WAITS.contains(&last.as_str()))
 }
 
 /// Whether T is the blocking token (`&Blocking`, `&saman::Blocking`).
@@ -868,10 +895,11 @@ impl<'ast> Visit<'ast> for State<'_> {
             self.check_raw_graph(span, &segs);
             if !self.tokens.iter().any(|t| *t)
                 && let Some(id) = self.rule("blocking-without-token")
-                && let Some(full) = self.aliases.resolve(&segs).into_iter().find(|full| {
-                    full.first().map(String::as_str) == Some("rustix")
-                        && matches!(full.get(1).map(String::as_str), Some("fs" | "net"))
-                })
+                && let Some(full) = self
+                    .aliases
+                    .resolve(&segs)
+                    .into_iter()
+                    .find(|full| blocks_in_rustix(full))
             {
                 self.hit(
                     span,

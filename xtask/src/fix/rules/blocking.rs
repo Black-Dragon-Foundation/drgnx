@@ -277,6 +277,8 @@ struct Call {
 struct Found {
     call: Call,
     frames: Vec<Frame>,
+    /// The call is in a `#[cfg(test)]` module.
+    cfg_test: bool,
 }
 
 struct Locator<'a> {
@@ -289,6 +291,8 @@ struct Locator<'a> {
     traits: Vec<Option<String>>,
     /// Closures that are arguments of a token API, by where their header starts.
     token_closures: Vec<usize>,
+    /// Depth of `#[cfg(test)]` modules the visit is in.
+    tests: u32,
     found: Option<Found>,
 }
 
@@ -477,6 +481,15 @@ impl<'ast> Visit<'ast> for Locator<'_> {
         self.in_fn(info, |s| visit::visit_item_fn(s, i));
     }
 
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        let test = m.attrs.iter().any(|a| {
+            a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test")
+        });
+        self.tests += u32::from(test);
+        visit::visit_item_mod(self, m);
+        self.tests -= u32::from(test);
+    }
+
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         let name = i
             .trait_
@@ -586,6 +599,7 @@ impl<'ast> Visit<'ast> for Locator<'_> {
                         qualifier: segs.len().checked_sub(2).map(|i| segs[i].ident.to_string()),
                     },
                     frames: self.stack.clone(),
+                    cfg_test: self.tests > 0,
                 });
             }
         }
@@ -610,6 +624,7 @@ impl<'ast> Visit<'ast> for Locator<'_> {
                     qualifier: None,
                 },
                 frames: self.stack.clone(),
+                cfg_test: self.tests > 0,
             });
         }
         visit::visit_expr_method_call(self, m);
@@ -629,6 +644,7 @@ fn locate(
         stack: Vec::new(),
         traits: Vec::new(),
         token_closures: Vec::new(),
+        tests: 0,
         found: None,
     };
     l.visit_file(file);
@@ -666,7 +682,11 @@ fn call_site(
         .filter(|o| o.code == "E0593" && o.file == d.file)
         .map(|o| o.byte_start)
         .collect();
-    let Some(Found { call, frames }) = locate(file, lines, d.byte_start..d.byte_end, token_callees)
+    let Some(Found {
+        call,
+        frames,
+        cfg_test,
+    }) = locate(file, lines, d.byte_start..d.byte_end, token_callees)
     else {
         return Outcome::Report("the call is not in the file's syntax".into());
     };
@@ -700,8 +720,18 @@ fn call_site(
             None => (call.open, name.to_string()),
         }
     };
+    // test code takes the token into its async blocks and helpers (the test's `saman::entry(|b| …)` closure gives it);
+    // production code never does: its async code takes an async form or a blocking class
+    let in_tests = cfg_test
+        || is_test_file(&d.file)
+        || frames
+            .iter()
+            .any(|f| matches!(f, Frame::Fn(i) if i.is_test));
     if is_async {
-        return async_call(d, &call, &frames, lines, tree, &insert);
+        let out = async_call(d, &call, &frames, lines, tree, &insert);
+        if !(in_tests && matches!(out, Outcome::Report(_))) {
+            return out;
+        }
     }
     // the token in scope: a closure's or a function's parameter, outward until the function that holds the code
     let mut token: Option<String> = None;
@@ -727,13 +757,14 @@ fn call_site(
                     break;
                 }
             }
+            Frame::Async if in_tests => {}
             Frame::Async => {
                 return Outcome::Report(
                     "a sync closure in async code: use a blocking class".into(),
                 );
             }
             Frame::Fn(f) => {
-                if f.is_async {
+                if f.is_async && !in_tests {
                     return Outcome::Report(
                         "a sync closure in async code: use a blocking class".into(),
                     );
@@ -1058,6 +1089,15 @@ fn token_param_name(sig: &Signature, body: Option<&syn::Block>) -> String {
     } else {
         name
     }
+}
+
+/// Whether FILE is a test file: under a `tests` folder, or named `tests.rs` or `tests_*.rs`.
+fn is_test_file(file: &Path) -> bool {
+    file.components().any(|c| c.as_os_str() == "tests")
+        || file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "tests.rs" || n.starts_with("tests_"))
 }
 
 /// Whether A and B name the same file (the compiler's path and the package walk's may differ by a link).

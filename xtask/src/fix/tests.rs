@@ -355,6 +355,21 @@ fn the_token_goes_up_to_the_thread_root() {
 }
 
 #[test]
+fn test_code_takes_the_token_into_its_async_blocks_and_production_code_does_not() {
+    let (text, report) = run_blocking("blocking/test_async");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/test_async")),
+        "{text}"
+    );
+    // `serve` (production async code) is left for a hand fix
+    assert!(
+        report.left.iter().any(|(_, _, line, _)| *line == 25),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn an_async_caller_gets_the_async_form() {
     let (text, report) = run_blocking("blocking/async_form");
     assert_eq!(
