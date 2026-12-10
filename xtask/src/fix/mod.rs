@@ -98,6 +98,13 @@ pub trait Rule {
     fn inactive_sites(&self, _source: &str) -> Vec<usize> {
         Vec::new()
     }
+    /// The lints (of [`Rule::lints`]) whose diagnostic is a site only when every scope of the fixer that compiles its
+    /// package says it: the workspace with every feature, and the shipped build with its own features (`--ship`). A fix
+    /// that removes code another feature set uses (an unused parameter that `cfg(feature = "test-hooks")` code reads)
+    /// breaks that build, so the scope that does not report the diagnostic vetoes it.
+    fn every_scope(&self) -> &[&'static str] {
+        &[]
+    }
 }
 
 /// What a run did. Paths are relative to the root, and a line is the line of the diagnostic.
@@ -567,6 +574,59 @@ fn check(
     Ok((diags, units))
 }
 
+/// What [`check_scopes`] leaves out of a check: the code of the lint, the file and the line of each diagnostic that
+/// another scope vetoed.
+type Vetoed = Vec<(String, PathBuf, usize)>;
+
+/// [`check`] of CALLS, without the diagnostics of the EVERY lints ([`Rule::every_scope`]) that the scope of OTHER compiles
+/// the package of and does not report at the same span: that scope reads what the diagnostic calls unused. Nothing is
+/// asked of OTHER when EVERY is empty or OTHER has no call; a package that OTHER does not compile has no say.
+fn check_scopes(
+    b: &saman::Blocking,
+    root: &Path,
+    calls: &[Vec<String>],
+    other: &[Vec<String>],
+    flags: &[String],
+    every: &[&str],
+    pkgs: &[Package],
+) -> villa::Result<(Vec<Diag>, diag::Units, Vetoed)> {
+    let (mut diags, units) = check(b, root, calls, flags)?;
+    if every.is_empty() || other.is_empty() {
+        return Ok((diags, units, Vec::new()));
+    }
+    let (theirs, their_units) = check(b, root, other, flags)?;
+    let mut vetoed = Vec::new();
+    diags.retain(|d| {
+        if !every.contains(&d.code.as_str()) {
+            return true;
+        }
+        // a package that fails there is compiled there too: in a round's half-made state (a parameter gone, its calls
+        // not yet) both scopes fail, and the failing one still says what it sees
+        let compiled = package_of_id(pkgs, &d.file).is_some_and(|id| {
+            their_units.failed.contains(id)
+                || their_units.built.iter().any(|u| u.package == id && !u.test)
+        });
+        let reported = theirs.iter().any(|o| {
+            (&o.file, o.byte_start, o.byte_end, &o.code)
+                == (&d.file, d.byte_start, d.byte_end, &d.code)
+        });
+        let veto = compiled && !reported;
+        if veto {
+            vetoed.push((d.code.clone(), d.file.clone(), d.line));
+        }
+        !veto
+    });
+    Ok((diags, units, vetoed))
+}
+
+/// Cargo's package id of the deepest package of PKGS that holds FILE.
+fn package_of_id<'p>(pkgs: &'p [Package], file: &Path) -> Option<&'p str> {
+    pkgs.iter()
+        .filter(|p| file.starts_with(&p.dir))
+        .max_by_key(|p| p.dir.components().count())
+        .map(|p| p.id.as_str())
+}
+
 /// `cargo clippy --fix` for the lints of the rules that ask for it.
 fn clippy_fix(
     b: &saman::Blocking,
@@ -977,7 +1037,19 @@ pub fn run_with(
     if !dry_run && !ship {
         clippy_fix(b, rules, root, packages)?;
     }
-    let (mut diags, mut units) = check(b, root, &calls, &flags)?;
+    // the other scope of the fixer: a diagnostic of an `every_scope` lint is a site only when it reports it too
+    let every: Vec<&str> = rules
+        .iter()
+        .flat_map(|r| r.every_scope())
+        .copied()
+        .collect();
+    let other = if ship {
+        vec![scope(root, packages)]
+    } else {
+        ship_calls(root, &pkgs)
+    };
+    let scan = || check_scopes(b, root, &calls, &other, &flags, &every, &pkgs);
+    let (mut diags, mut units, mut vetoed) = scan()?;
     let mut seen: BTreeMap<(PathBuf, String), usize> = BTreeMap::new();
     let (follow, broken) = unwanted(&diags, &wanted);
     note_follow_ons(&mut seen, &follow);
@@ -1081,7 +1153,8 @@ pub fn run_with(
         }
         loop {
             let placed = write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
-            (diags, units) = check(b, root, &calls, &flags)?;
+            let (d, u, v) = scan()?;
+            (diags, units, vetoed) = (d, u, v);
             // a follow-on waits for its file's rule errors; once they are fixed, an error still there is the round's
             let (follow, broken) = unwanted(&diags, &wanted);
             note_follow_ons(&mut seen, &follow);
@@ -1126,7 +1199,8 @@ pub fn run_with(
                         .push((g.rule.into(), relative(root, &g.file), g.line));
                 }
                 write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
-                (diags, units) = check(b, root, &calls, &flags)?;
+                let (d, u, v) = scan()?;
+                (diags, units, vetoed) = (d, u, v);
                 break;
             }
             let mut next = Vec::new();
@@ -1181,6 +1255,19 @@ pub fn run_with(
         report.ended = format!("{INCOMPLETE} (the rounds ended: {})", report.ended);
     }
     report.not_checked = unchecked;
+    // what the last check vetoed (the tree as it stays): another scope reads it, so it stays
+    for (code, file, line) in vetoed {
+        let rule = rules
+            .iter()
+            .find(|r| r.every_scope().contains(&code.as_str()))
+            .map_or("", |r| r.name());
+        report.left.push((
+            rule.into(),
+            relative(root, &file),
+            line,
+            "another scope of the fixer (the workspace with every feature, or the shipped build) reads it: it stays".into(),
+        ));
+    }
     if !ship {
         report.left.extend(inactive_sites(b, rules, root, &files)?);
     }

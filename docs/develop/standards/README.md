@@ -108,6 +108,11 @@ the edits that do not overlap and checks the tree again.
   triple stands for the musl one) and then reports a shipped binary it could not compile. The sites that no check
   compiles are not listed (the default run lists them). Run it after the default run, on a clean tree:
   `fix='blocking,unblock --ship'`. The check script's `ship` stage proves that the tree compiles and lints clean there.
+- **Every scope.** The fixer knows two scopes: the workspace with every feature, and the shipped build. A rule that
+  names a lint in `Rule::every_scope` (`unblock`: `unused_variables`) edits a site only when the other scope does not
+  read it either. The run checks the other scope too, each round, and a site that it compiles and does not report
+  (a token that `cfg(feature = "test-hooks")` code reads) stays and goes into the report's `left`. A scope that does
+  not compile the package has no say, and a run with `-p` still asks the shipped scope.
 - **On the desktop.** `tooling/drgnx-check.sh WT tag=T fix=RULE` runs it in a check container on a clean, committed
   worktree, and the rewritten files come back like those of any run; the report is `.claude/tmp/check/T/fix-report.json`.
   `fix='RULE --dry-run'` changes nothing and gives the counts.

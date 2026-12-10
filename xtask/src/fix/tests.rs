@@ -491,6 +491,35 @@ fn a_token_that_no_blocking_step_uses_is_taken_away_up_the_call_graph() {
     assert!(report.errors.is_empty(), "{report:?}");
 }
 
+/// The `scopes` case under `unblock`, with SHIP or without: the token that a scope reads stays, the one that none reads
+/// goes with its call, and each vetoed site is in the report.
+fn unblock_scopes(ship: bool) {
+    let dir = copy_case("unblock/scopes");
+    let report = saman::entry(|b| {
+        super::run_with(b, &[&super::rules::unblock()], dir.path(), &[], false, ship)
+    })
+    .unwrap()
+    .unwrap();
+    let text = read(&dir.path().join("src/main.rs"));
+    let want = read(&case_dir("unblock/scopes").join("main.rs.expected"));
+    assert_eq!(squash(&text), squash(&want), "{text}");
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert!(report.left[0].3.contains("another scope"), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+/// In the shipped build `hooked`'s token is unused, and the workspace's scope (with `test-hooks`) reads it.
+#[test]
+fn a_token_that_the_workspace_scope_reads_stays_in_the_shipped_run() {
+    unblock_scopes(true);
+}
+
+/// In the workspace's scope `shipped_only`'s token is unused, and the shipped build reads it.
+#[test]
+fn a_token_that_the_shipped_scope_reads_stays_in_the_workspace_run() {
+    unblock_scopes(false);
+}
+
 #[test]
 fn a_trait_method_takes_the_token_in_its_declaration_and_every_impl_at_once() {
     let dir = copy_case("blocking/trait_unit");
