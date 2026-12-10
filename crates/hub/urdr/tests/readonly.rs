@@ -1,7 +1,6 @@
 //! Read-only connections: they never write, and closing last never checkpoints.
 
 use rusqlite::Connection;
-use std::fs;
 use urdr::open_readonly;
 
 #[test]
