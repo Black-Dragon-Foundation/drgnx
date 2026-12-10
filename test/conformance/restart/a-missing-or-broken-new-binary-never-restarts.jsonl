@@ -1,13 +1,18 @@
-{"scenario": "restart/a-missing-or-broken-new-binary-never-restarts", "requires": ["v1", "test-hooks"], "doc": "No turn is running, so a good new build would restart the hub at once. The binary's path is removed, then a half-written file takes its place (it prints an unfinished JSON object): neither makes the hub restart or send a notice for 6 s, and it still serves."}
+{"scenario": "restart/a-missing-or-broken-new-binary-never-restarts", "requires": ["v1", "test-hooks"], "doc": "No turn is running, so a good new build would restart the hub at once. The binary's path is removed, then a half-written file takes its place (it prints an unfinished JSON object): neither makes the hub restart or send a notice, and it still serves. The watch ticks on the hub's clock: an advance returns once the tick it woke has settled (a notice it sent would be on the connection before the answer), and the half-written file's look ends with its log line."}
 {"do": "root"}
 {"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
-{"do": "start", "hub": "h", "bin": "$ROOT/bin/ratatoskr", "args": ["--idle-tick-ms", "200"]}
+{"do": "start", "hub": "h", "bin": "$ROOT/bin/ratatoskr", "args": ["--idle-tick-ms", "200", "--test-clock"]}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
 {"do": "remove", "path": "$ROOT/bin/ratatoskr"}
-{"do": "expect_silent", "conn": "c", "for_ms": 3000}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "__test_advance", "params": {"ms": 200}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000, "label": "missing-looked-at"}
+{"do": "count_events", "conn": "c", "for_ms": 300, "none": ["notice"], "after": "missing-looked-at"}
 {"do": "write_file", "path": "$ROOT/bin/ratatoskr", "text": "#!/bin/sh\necho '{\"commit\": '\n", "mode": "755"}
-{"do": "expect_silent", "conn": "c", "for_ms": 3000}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "__test_advance", "params": {"ms": 200}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "result": {"now_ms": "$number"}}, "within_ms": 30000}
+{"do": "file", "path": "$STATE/hub/log/hub-*.jsonl", "contains": "version said no commit", "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "ping"}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"pid": "$PID(h)"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"pid": "$PID(h)"}}, "label": "served"}
+{"do": "count_events", "conn": "c", "for_ms": 300, "none": ["notice"], "after": "served"}

@@ -20,9 +20,9 @@
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "say one\nsay two"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"turn_id": "t1"}}}, "within_ms": 30000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "__test_advance", "params": {"ms": 250}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["view-model", "view-patch"]}
+{"do": "send", "conn": "e", "json": {"id": 40, "method": "__test_advance", "params": {"ms": 250}}}
+{"do": "expect", "conn": "e", "json": {"id": 40, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000, "label": "window-passed"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["view-model", "view-patch"], "after": "window-passed"}
 {"do": "send", "conn": "e", "json": {"id": 4, "method": "work/map/set", "params": {"view": "a", "shown": true}}}
 {"do": "expect", "conn": "e", "json": {"id": 4, "result": {"version": "$number"}}}
 {"do": "expect", "conn": "e", "json": {"event": "view-model", "data": {"view": "a", "hub": "$hub", "reset": true, "model": {"ops": [{"reset": {"nodes": {"$contains": [{"kind": "agent"}]}}}]}}}, "within_ms": 10000}

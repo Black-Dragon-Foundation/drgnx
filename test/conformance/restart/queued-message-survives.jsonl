@@ -20,6 +20,4 @@
 {"do": "sql_expect", "sql": "select state from message where id = $m", "rows": [["queued"]]}
 {"do": "start", "hub": "h2", "same_root_as": "h"}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "remember the plan", "within_ms": 30000}
-{"do": "connect", "conn": "q", "hub": "h2"}
-{"do": "expect_silent", "conn": "q", "for_ms": 2000}
-{"do": "sql_expect", "sql": "select state from message where id = $m", "rows": [["read"]]}
+{"do": "sql_expect", "sql": "select state from message where id = $m", "rows": [["read"]], "within_ms": 10000}

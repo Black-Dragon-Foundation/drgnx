@@ -20,6 +20,6 @@
 {"do": "expect", "conn": "e", "json": {"id": 5, "result": true}}
 {"do": "send", "conn": "e", "json": {"id": 6, "method": "history/batch", "params": {"buffer_id": "b1", "changes": [{"start": 1, "old_len": 0, "inserted": ";; x\n"}], "version": 2}}}
 {"do": "expect", "conn": "e", "json": {"id": 6, "result": {"ok": true}}, "within_ms": 30000}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "__test_advance", "params": {"ms": 600}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "expect_silent", "conn": "e", "for_ms": 1000}
+{"do": "send", "conn": "e", "json": {"id": 90, "method": "__test_advance", "params": {"ms": 600}}}
+{"do": "expect", "conn": "e", "json": {"id": 90, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000, "label": "paused"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "lacks": "\"layer\":\"labels\"", "after": "paused"}

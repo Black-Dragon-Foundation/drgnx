@@ -24,7 +24,7 @@
 {"do": "poll", "conn": "c2", "json": {"id": 1, "method": "agents/list"}, "expect": {"id": 1, "result": {"sessions": {"$contains": [{"id": "$sid", "status": "waiting"}]}}}, "within_ms": 30000, "every_ms": 100}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/gate"], "expect_code": 0}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "within_ms": 30000}
-{"do": "connect", "conn": "q", "hub": "h2"}
-{"do": "expect_silent", "conn": "q", "for_ms": 5000}
+{"do": "poll", "conn": "c2", "json": {"id": 2, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 2, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from wake", "rows": [[0]], "within_ms": 10000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "count": 1, "at_most": 1}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/new\"", "count": 1, "at_most": 1}

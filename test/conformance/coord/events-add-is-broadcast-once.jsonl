@@ -7,5 +7,5 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "events/add", "params": {"kind": "comment", "agent": "user", "summary": "looks good", "data": {"path": "src/a.el"}}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:ev"}}}
-{"do": "expect", "conn": "c", "json": {"event": "events", "data": {"since": 0, "last": "$ev", "events": [{"id": "$ev", "kind": "comment", "agent": "user", "summary": "looks good", "data": {"path": "src/a.el"}, "job": "$absent"}]}}}
-{"do": "expect_silent", "conn": "c", "for_ms": 1000}
+{"do": "expect", "conn": "c", "json": {"event": "events", "data": {"since": 0, "last": "$ev", "events": [{"id": "$ev", "kind": "comment", "agent": "user", "summary": "looks good", "data": {"path": "src/a.el"}, "job": "$absent"}]}}, "label": "broadcast"}
+{"do": "expect_silent", "conn": "c", "for_ms": 1000, "after": "broadcast"}

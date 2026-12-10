@@ -9,7 +9,8 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["sh", "-c", "sleep 60"], "cwd": "$ROOT/work", "kind": "container", "image": "busybox", "network": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 120000}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "sleep 2; podman kill $(podman ps -q --filter label=drgnx.job=$job --filter name=drgnx-px-)"], "expect_code": 0}
+{"do": "poll", "conn": "c", "json": {"id": 9, "method": "exec/log", "params": {"id": "$job"}}, "expect": {"id": 9, "result": {"running": true}}, "within_ms": 60000, "every_ms": 200}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "c=$(podman ps -q --filter label=drgnx.job=$job --filter name=drgnx-px- --filter status=running); test -n \"$c\" && podman kill $c"], "expect_code": 0, "retry_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"id": "$job", "status": "infra"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "exec/get", "params": {"id": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$job", "status": "infra"}}, "within_ms": 10000}

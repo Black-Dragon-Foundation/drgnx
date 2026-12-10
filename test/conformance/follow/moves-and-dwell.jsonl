@@ -16,14 +16,16 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-follow", "data": {"view": "f1", "session": "$sid", "file": "$ROOT/work/a.txt", "worktree": "$ROOT/work", "line": 1, "mode": "read", "step_title": "Read $ROOT/work/a.txt", "why_source": "step_title"}}, "within_ms": 30000}
 {"do": "poll", "conn": "c", "json": {"id": 3, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 3, "result": {"session": {"status": "idle"}, "seq": "$number", "entries": {"$contains": [{"type": "tool", "title": "Read $ROOT/work/b.txt", "status": "completed"}]}}}, "within_ms": 20000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-follow"]}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "ping"}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"pid": "$number"}}, "label": "turn-over"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-follow"], "after": "turn-over"}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "__test_advance", "params": {"ms": 200}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"now_ms": "$number"}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "agent-follow", "data": {"view": "f1", "file": "$ROOT/work/a.txt", "mode": "listed", "step_title": "grep \"retry\" ."}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "__test_advance", "params": {"ms": 299}}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-follow"]}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "__test_advance", "params": {"ms": 299}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "result": {"now_ms": "$number", "busy": []}}, "within_ms": 30000, "label": "short-of-dwell"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-follow"], "after": "short-of-dwell"}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "__test_advance", "params": {"ms": 1}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"now_ms": "$number"}}, "within_ms": 30000}
-{"do": "expect", "conn": "e", "json": {"event": "agent-follow", "data": {"view": "f1", "file": "$ROOT/work/b.txt", "line": 7, "mode": "read", "step_title": "Read $ROOT/work/b.txt"}}, "within_ms": 10000}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-follow"]}
+{"do": "expect", "conn": "e", "json": {"event": "agent-follow", "data": {"view": "f1", "file": "$ROOT/work/b.txt", "line": 7, "mode": "read", "step_title": "Read $ROOT/work/b.txt"}}, "within_ms": 10000, "label": "b-shown"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["agent-follow"], "after": "b-shown"}

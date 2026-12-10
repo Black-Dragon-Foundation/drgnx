@@ -23,5 +23,5 @@
 {"do": "expect", "conn": "e", "json": {"id": 4, "result": true}}
 {"do": "send", "conn": "e", "json": {"id": 5, "method": "view/env", "params": {"view": "m", "class": "tty", "display": "tty", "scale": 1, "fonts": [["ui", null, 0, 13, 12, 3, 8, 8]], "cell": [1, 1], "width_px": 24, "palette": [["accent", "#123456"], ["edge", "#654321"]], "epoch": 1}}}
 {"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "m", "class": "tty", "hub": "$hub", "base": "$v1", "env_epoch": 1, "ops": {"$contains": [{"replace": "$any"}]}}}, "within_ms": 10000}
-{"do": "expect", "conn": "e", "json": {"id": 5, "result": true}}
-{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["work-map"]}
+{"do": "expect", "conn": "e", "json": {"id": 5, "result": true}, "label": "resized"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["work-map"], "after": "resized"}

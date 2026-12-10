@@ -26,9 +26,6 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$any", "kind": "hook", "title": "$string"}}, "within_ms": 90000}
 {"do": "sql_expect", "sql": "select state, title like 'hook broken failed at review: %', json_extract(data, '$.point') from card where kind = 'hook'", "rows": [["open", 1, "at-review"]]}
-{"do": "connect", "conn": "q", "hub": "h"}
-{"do": "expect_silent", "conn": "q", "for_ms": 3000}
+{"do": "poll", "conn": "c", "json": {"id": 7, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 7, "result": {"id": "$job", "tasks": [{"n": 1, "status": "needs-input"}]}}, "within_ms": 10000, "every_ms": 100}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $ROOT/r.log"], "expect_code": 0}
 {"do": "sql_expect", "sql": "select count(*) from event where kind = 'review'", "rows": [[0]]}
-{"do": "send", "conn": "c", "json": {"id": 7, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"id": "$job", "tasks": [{"n": 1, "status": "needs-input"}]}}, "within_ms": 10000}

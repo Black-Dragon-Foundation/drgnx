@@ -20,11 +20,11 @@
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "supervisor", "data": {"rule": "silent", "session": "$stuck"}}, "within_ms": 8000}
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$stuck", "step": {"class": "stalled"}}}, "within_ms": 8000}
-{"do": "expect_silent", "conn": "q", "for_ms": 5000}
-{"do": "sql_expect", "sql": "select count(*), min(kind), min(state), min(json_extract(data, '$.session') = '$stuck'), min(title like 'silent: no update for % s (limit 2 s)') from card where kind = 'supervisor'", "rows": [[1, "supervisor", "open", 1, 1]]}
+{"do": "sql_expect", "sql": "select count(*), min(kind), min(state), min(json_extract(data, '$.session') = '$stuck'), min(title like 'silent: no update for % s (limit 2 s)') from card where kind = 'supervisor'", "rows": [[1, "supervisor", "open", 1, 1]], "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/get", "params": {"id": "$waiter"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"session": {"status": "waiting", "paused": "$absent"}}}}
 {"do": "sql_expect", "sql": "select count(*) from step where session = 'session:$waiter' and class = 'stalled'", "rows": [[0]]}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/gate"], "expect_code": 0}
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$waiter", "step": {"class": "job-wait", "end": "$number"}}}, "within_ms": 20000}
 {"do": "sql_expect", "sql": "select count(*), min(\"end\" - start > 2) from step where session = 'session:$waiter' and class = 'job-wait'", "rows": [[1, 1]]}
+{"do": "sql_expect", "sql": "select count(*) from card where kind = 'supervisor'", "rows": [[1]]}

@@ -9,11 +9,7 @@
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "job/propose", "params": {"plan": "$ROOT/plan.md", "auto": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "status": "running"}}, "within_ms": 10000}
-{"do": "connect", "conn": "q", "hub": "h"}
-{"do": "expect_silent", "conn": "q", "for_ms": 15000}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/list"}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"sessions": {"$contains": [{"id": "$string", "profile": "mock-claude", "role": "worker", "job": "$job"}]}}}, "within_ms": 60000}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"tasks": [{"n": 1, "status": "claimed", "agent": "$capture:sid"}, {"n": 2, "status": "pending"}], "agents": [{"id": "$sid"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 2, "method": "agents/list"}, "expect": {"id": 2, "result": {"sessions": {"$contains": [{"id": "$string", "profile": "mock-claude", "role": "worker", "job": "$job"}]}}}, "within_ms": 60000, "every_ms": 200}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 3, "result": {"tasks": [{"n": 1, "status": "claimed", "agent": "$capture:sid"}, {"n": 2, "status": "pending"}], "agents": [{"id": "$sid"}]}}, "within_ms": 30000, "every_ms": 100}
 {"do": "file", "path": "$STATE/hub/runs/$job/1", "exists": true}
 {"do": "sql_expect", "sql": "select id, kind, branch = 'job/$job-1' from agent", "rows": [["$sid", "job", 1]]}
