@@ -518,8 +518,8 @@ mod tests {
             kid.kill().unwrap();
             kid.wait().unwrap();
             assert_eq!(
-                eitri::fs::canonicalize(got.unwrap()).unwrap(),
-                eitri::fs::canonicalize(dir.path()).unwrap()
+                eitri::fs::canonicalize(b, got.unwrap()).unwrap(),
+                eitri::fs::canonicalize(b, dir.path()).unwrap()
             );
             assert!(cwd_of(b, 0).is_err());
         })
@@ -532,7 +532,8 @@ mod tests {
         saman::entry(|b| {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
-            eitri::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
             let path = dir.path().join("hub-x.sock");
             let _listening = eitri::socket::listen_unix(b, &path).unwrap();
             let l = listener_of(b, &path).unwrap();
@@ -542,7 +543,8 @@ mod tests {
             // nothing listening, and a directory open to others: refused, with why
             let gone = listener_of(b, &dir.path().join("none.sock")).err().unwrap();
             assert!(gone.message().contains("is gone"), "{gone}");
-            eitri::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
             let open = listener_of(b, &path).err().unwrap();
             assert!(open.message().contains("open to other users"), "{open}");
         })

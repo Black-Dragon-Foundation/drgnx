@@ -4,17 +4,18 @@ use common::Env;
 use serde_json::json;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 
-fn snapshot(env: &Env) -> (u32, u32, Vec<u32>) {
+fn snapshot(b: &saman::Blocking, env: &Env) -> (u32, u32, Vec<u32>) {
     let path = env.rec.dir.join("snap.bgra");
-    let reply = env
-        .rec
-        .control(json!({"cmd": "snapshot", "path": path, "format": "bgra"}));
+    let reply = env.rec.control(
+        b,
+        json!({"cmd": "snapshot", "path": path, "format": "bgra"}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     let (w, h) = (
         reply["w"].as_u64().unwrap() as u32,
         reply["h"].as_u64().unwrap() as u32,
     );
-    let bytes = eitri::fs::read(path).unwrap();
+    let bytes = eitri::fs::read(b, path).unwrap();
     assert_eq!(bytes.len(), (w * h * 4) as usize);
     let px = bytes
         .as_chunks::<4>()
@@ -27,41 +28,47 @@ fn snapshot(env: &Env) -> (u32, u32, Vec<u32>) {
 
 #[test]
 fn snapshot_bgra_matches_buffer() {
-    let mut env = Env::new("sway", &[]);
-    env.fill = 0xff33_6699;
-    let (_surface, _xs, _top) = env.toplevel(64, 48);
-    let (w, _h, px) = snapshot(&env);
-    for y in 0..48 {
-        for x in 0..64 {
-            assert_eq!(px[(y * w + x) as usize], 0xff33_6699, "pixel {x},{y}");
+    saman::entry(|b| {
+        let mut env = Env::new(b, "sway", &[]);
+        env.fill = 0xff33_6699;
+        let (_surface, _xs, _top) = env.toplevel(64, 48);
+        let (w, _h, px) = snapshot(b, &env);
+        for y in 0..48 {
+            for x in 0..64 {
+                assert_eq!(px[(y * w + x) as usize], 0xff33_6699, "pixel {x},{y}");
+            }
         }
-    }
-    // outside the buffer the output is untouched
-    assert_eq!(px[(100 * w + 100) as usize], 0);
+        // outside the buffer the output is untouched
+        assert_eq!(px[(100 * w + 100) as usize], 0);
+    })
+    .unwrap();
 }
 
 #[test]
 fn subsurface_composited_at_pos() {
-    let mut env = Env::new("sway", &[]);
-    env.fill = 0xff33_6699;
-    let (parent, _xs, _top) = env.toplevel(100, 100);
-    env.fill = 0xffcc_5500;
-    let sub: WlSubcompositor = env.bind("wl_subcompositor", 1);
-    let child = env.surface();
-    let subsurface = sub.get_subsurface(&child, &parent, &env.qh, ());
-    subsurface.set_position(10, 20);
-    let buffer = env.buffer(10, 10);
-    child.attach(Some(&buffer), 0, 0);
-    child.commit();
-    parent.commit();
-    env.roundtrip();
-    let (w, _h, px) = snapshot(&env);
-    let at = |x: u32, y: u32| px[(y * w + x) as usize];
-    assert_eq!(at(10, 20), 0xffcc_5500);
-    assert_eq!(at(19, 29), 0xffcc_5500);
-    assert_eq!(at(9, 20), 0xff33_6699);
-    assert_eq!(at(20, 20), 0xff33_6699);
-    assert_eq!(at(10, 30), 0xff33_6699);
+    saman::entry(|b| {
+        let mut env = Env::new(b, "sway", &[]);
+        env.fill = 0xff33_6699;
+        let (parent, _xs, _top) = env.toplevel(100, 100);
+        env.fill = 0xffcc_5500;
+        let sub: WlSubcompositor = env.bind("wl_subcompositor", 1);
+        let child = env.surface();
+        let subsurface = sub.get_subsurface(&child, &parent, &env.qh, ());
+        subsurface.set_position(10, 20);
+        let buffer = env.buffer(10, 10);
+        child.attach(Some(&buffer), 0, 0);
+        child.commit();
+        parent.commit();
+        env.roundtrip();
+        let (w, _h, px) = snapshot(b, &env);
+        let at = |x: u32, y: u32| px[(y * w + x) as usize];
+        assert_eq!(at(10, 20), 0xffcc_5500);
+        assert_eq!(at(19, 29), 0xffcc_5500);
+        assert_eq!(at(9, 20), 0xff33_6699);
+        assert_eq!(at(20, 20), 0xff33_6699);
+        assert_eq!(at(10, 30), 0xff33_6699);
+    })
+    .unwrap();
 }
 
 /// The recorder's peak resident memory after snapshots of a 2880x1800 output stays small (the output is 20 MB of
@@ -69,14 +76,14 @@ fn subsurface_composited_at_pos() {
 #[test]
 fn snapshot_peak_memory_stays_under_50_mb() {
     saman::entry(|b| {
-        let mut env = Env::new("sway", &["--output", "2880x1800@120"]);
+        let mut env = Env::new(b, "sway", &["--output", "2880x1800@120"]);
         let (_surface, _xs, _top) = env.toplevel(640, 480);
-        let (w, h, _) = snapshot(&env);
+        let (w, h, _) = snapshot(b, &env);
         assert_eq!((w, h), (2880, 1800));
         let png = env.rec.dir.join("snap.png");
         let reply = env
             .rec
-            .control(json!({"cmd": "snapshot", "path": png, "format": "png"}));
+            .control(b, json!({"cmd": "snapshot", "path": png, "format": "png"}));
         assert_eq!(reply["ok"], true, "{reply}");
         let status = eitri::read_string(
             b,

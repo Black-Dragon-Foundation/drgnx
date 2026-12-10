@@ -90,11 +90,11 @@ fn unsaved_and_untitled_text_survive_a_restart() {
                 },
             )
             .expect("a replacement");
-            d.sync_journal().expect("sync");
+            d.sync_journal(b).expect("sync");
             let mut u = Document::untitled(DocId(900)).with_journal_root(root.clone());
             u.edit(b, ME, ins(0, "notes")).expect("untitled typing");
             u.edit(b, YOU, ins(5, "!")).expect("another writer");
-            u.sync_journal().expect("sync");
+            u.sync_journal(b).expect("sync");
             (d.id, u.id)
         };
         // the process ended: only the journals and the file are left
@@ -107,7 +107,7 @@ fn unsaved_and_untitled_text_survive_a_restart() {
         assert_eq!(u.binding, None, "it is still untitled");
         // typing goes on from where it was: a new event follows the old ones
         d.edit(b, ME, ins(0, ">")).expect("edit after the restart");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         let again = Document::restore(b, &root, file_id, Some(&path)).expect("replays again");
         assert_eq!(text(&again), ">Jello world");
     })
@@ -138,7 +138,7 @@ fn save_writes_the_file_and_the_save_point_together() {
             "the save wrote the file"
         );
         d.edit(b, ME, ins(11, "!")).expect("typing after the save");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         // each edit counts once: the first is in the file, the second comes from the journal
         let back = Document::restore(b, &root, d.id, Some(&path)).expect("replays");
         assert_eq!(text(&back), "hello world!");
@@ -170,7 +170,7 @@ fn an_edit_during_a_save_job_is_replayed_once() {
     );
     d.saved(receipt).expect("the save point");
     d.edit(b, ME, ins(12, "?")).expect("after the save point");
-    d.sync_journal().expect("sync");
+    d.sync_journal(b).expect("sync");
     let back = Document::restore(b, &root, d.id, Some(&path)).expect("replays");
     assert_eq!(
         text(&back),
@@ -229,7 +229,7 @@ fn a_save_cuts_the_journal_so_a_restart_applies_only_the_later_edits() {
             d.edit(b, ME, ins(5, " world")).expect("before the save");
             d.save(b).expect("saves");
             d.edit(b, ME, ins(11, "!")).expect("after the save");
-            d.sync_journal().expect("sync");
+            d.sync_journal(b).expect("sync");
             d.id
         };
         let d = Document::restore(b, &root, id, Some(&path)).expect("replays");
@@ -242,7 +242,7 @@ fn a_save_cuts_the_journal_so_a_restart_applies_only_the_later_edits() {
         let again = {
             let mut d = d;
             d.save(b).expect("saves");
-            d.sync_journal().expect("sync");
+            d.sync_journal(b).expect("sync");
             Document::restore(b, &root, id, Some(&path)).expect("replays")
         };
         assert_eq!(
@@ -332,7 +332,7 @@ fn an_edit_after_a_restart_never_reuses_an_event_number() {
         let mut d = Document::restore(b, &root, id, Some(&path)).expect("replays");
         d.edit(b, ME, ins(0, ">"))
             .expect("typing after the restart");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         let ids: Vec<EventId> = journal_events(b, &root, id).iter().map(|e| e.id).collect();
         assert_eq!(ids.len(), 2);
         assert_ne!(
@@ -368,7 +368,7 @@ fn remote_events_are_journaled_so_a_restart_gives_the_same_text() {
         };
         d.apply_remote(b, &[remote]).expect("the bus event applies");
         d.edit(b, ME, ins(5, "!")).expect("a local edit after it");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         assert_eq!(text(&d), "XYZab!");
         let back = Document::restore(b, &root, d.id, Some(&path));
         assert!(
@@ -408,7 +408,7 @@ fn a_held_save_job_has_done_no_journal_write_and_the_owner_still_answers_edits()
             .with_journal_root(root.clone());
         d.edit(b, ME, ins(5, " world")).expect("typing");
         let job = d.save_job().expect("the owner takes the job");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         assert!(
             !segment_records(b, &root, d.id, 0)
                 .iter()
@@ -426,7 +426,7 @@ fn a_held_save_job_has_done_no_journal_write_and_the_owner_still_answers_edits()
         let receipt = job.run(b).expect("the worker runs it");
         d.saved(receipt)
             .expect("the receipt lands, and writes nothing");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         let saves: Vec<skra::Record> = segment_records(b, &root, d.id, 0)
             .into_iter()
             .filter(is_save_record)
@@ -452,7 +452,7 @@ fn a_save_point_the_job_wrote_survives_a_receipt_that_never_landed() {
             .expect("open")
             .with_journal_root(root.clone());
         d.edit(b, ME, ins(5, " world")).expect("typing");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         let id = d.id;
         let receipt = d
             .save_job()
@@ -485,7 +485,7 @@ fn a_crash_before_the_file_write_replays_everything() {
             .expect("open")
             .with_journal_root(root.clone());
         d.edit(b, ME, ins(5, " world")).expect("typing");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         let id = d.id;
         let job = d.save_job().expect("the job");
         // the process dies before the job runs
@@ -549,7 +549,7 @@ fn a_save_retires_the_segments_the_hub_has_taken() {
         d.save_on(b, &hub).expect("the first save");
         d.edit(b, ME, ins(11, "!")).expect("typing");
         d.save_on(b, &hub).expect("the second save");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         assert!(
             !segment_exists(&root, d.id, 0),
             "the hub has all of segment 0 and the file no longer needs it"
@@ -578,7 +578,7 @@ fn a_save_whose_hub_does_not_answer_retires_nothing_and_still_saves() {
         d.save_on(b, &silent).expect("the first save");
         d.edit(b, ME, ins(11, "!")).expect("typing");
         d.save_on(b, &silent).expect("the second save");
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         assert!(
             segment_exists(&root, d.id, 0),
             "nothing was taken, so nothing goes"

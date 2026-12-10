@@ -34,12 +34,12 @@ pub(super) fn offers(argv: &[String], feature: &str) -> bool {
 
 /// The fork's own `_drgnx/before_tool` for TOOL_CALL (it carries its `toolCallId`, as the permission request will):
 /// whether the hub refused it. An answer that is not `deny`, or no answer, lets the step go on to its confirmation.
-pub(super) fn vetoed(a: &mut Agent, sid: &str, tool_call: Value) -> bool {
+pub(super) fn vetoed(b: &saman::Blocking, a: &mut Agent, sid: &str, tool_call: Value) -> bool {
     let rid = a.request(
         "_drgnx/before_tool",
         json!({"sessionId": sid, "toolCall": tool_call}),
     );
-    let answer = a.response(rid).map(|r| r["result"].clone());
+    let answer = a.response(b, rid).map(|r| r["result"].clone());
     answer.is_some_and(|r| r["outcome"] == "deny")
 }
 
@@ -63,7 +63,14 @@ pub(super) fn answer(a: &mut Agent, id: &Value, method: &str, params: &Value) {
 }
 
 /// One `panel:WHAT REST` word of a turn.
-pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) {
+pub(super) fn word(
+    b: &saman::Blocking,
+    a: &mut Agent,
+    sid: &str,
+    turn: u64,
+    what: &str,
+    rest: &str,
+) {
     let parsed = || serde_json::from_str::<Value>(rest).unwrap_or(json!({}));
     match what {
         "context" => {
@@ -91,6 +98,7 @@ pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) 
             a.next_out_id += 1;
             call["toolCallId"] = json!(tid);
             ask(
+                b,
                 a,
                 sid,
                 turn,
@@ -101,7 +109,7 @@ pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) 
         "raw" => {
             let (method, json) = rest.split_once(char::is_whitespace).unwrap_or((rest, "{}"));
             let p = serde_json::from_str(json.trim()).unwrap_or(json!({}));
-            ask(a, sid, turn, method, p);
+            ask(b, a, sid, turn, method, p);
         }
         "preview" => a.next_preview = Some(parsed()),
         _ => a.say(sid, turn, &format!("no panel word {what}\n")),
@@ -109,10 +117,10 @@ pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) 
 }
 
 /// The request METHOD with PARAMS to the client; its answer said and logged.
-fn ask(a: &mut Agent, sid: &str, turn: u64, method: &str, params: Value) {
+fn ask(b: &saman::Blocking, a: &mut Agent, sid: &str, turn: u64, method: &str, params: Value) {
     let rid = a.request(method, params);
     let answer = a
-        .response(rid)
+        .response(b, rid)
         .map_or(json!("no answer"), |r| match r.get("error") {
             Some(e) => json!({"error": e}),
             None => r["result"].clone(),

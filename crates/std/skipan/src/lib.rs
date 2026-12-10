@@ -993,7 +993,7 @@ impl Settings {
             )));
         }
         let root = spec.as_ref().and_then(|s| s.root.as_deref());
-        if file::escapes(&rules, key, &value, root) {
+        if file::escapes(b, &rules, key, &value, root) {
             return Err(villa::Error::refused(format!(
                 "The setting `{key}` names a path outside the project: it may not be set at the {level} level."
             )));
@@ -1009,6 +1009,7 @@ impl Settings {
             eitri::replace_file(b, &spec.path, text.as_bytes())
                 .map_err(|e| fs_error(&spec.path, e))?;
             let parsed = file::read(
+                b,
                 &next.defs,
                 level,
                 &spec.path,
@@ -1059,6 +1060,7 @@ impl Settings {
             };
             let rules = g.rules.get(&level).cloned().unwrap_or_default();
             let parsed = match file::read(
+                b,
                 &next.defs,
                 level,
                 &spec.path,

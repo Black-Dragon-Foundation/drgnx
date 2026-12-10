@@ -50,7 +50,7 @@ mod tests {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../test/conformance/container-escape");
             let want: Vec<&str> = ROWS.to_vec();
-            let mut have: Vec<String> = eitri::fs::read_dir(&dir)
+            let mut have: Vec<String> = eitri::fs::read_dir(b, &dir)
                 .unwrap()
                 .flatten()
                 .map(|e| {

@@ -64,7 +64,7 @@ fn two_documents_of_one_writer_never_draw_the_same_number() {
             .edit(b2, ME, ins(3, "2"))
             .expect("edit a again");
         for d in docs.iter() {
-            d.sync_journal().expect("sync");
+            d.sync_journal(b2).expect("sync");
         }
         let mut ids: Vec<EventId> = events(b2, &root, ia)
             .iter()
@@ -105,7 +105,7 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
             .edit(b, ME, ins(2, "x"))
             .expect("edit a");
         for d in docs.iter() {
-            d.sync_journal().expect("sync");
+            d.sync_journal(b).expect("sync");
         }
     }
     // the process ended; the next one opens only document a
@@ -121,7 +121,7 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
         .expect("a")
         .edit(b, ME, ins(0, ">"))
         .expect("edit after the restart");
-    docs.get_mut(ia).expect("a").sync_journal().expect("sync");
+    docs.get_mut(ia).expect("a").sync_journal(b).expect("sync");
     let newest = events(b, &root, ia).last().expect("an event").id.seq;
     assert!(
         newest > top,
@@ -148,7 +148,7 @@ fn the_floor_the_hub_names_raises_the_counter() {
             .expect("a")
             .edit(b, ME, ins(2, "x"))
             .expect("edit");
-        docs.get_mut(id).expect("a").sync_journal().expect("sync");
+        docs.get_mut(id).expect("a").sync_journal(b).expect("sync");
         let seq = events(b, &root, id)[0].id.seq;
         assert!(seq >= 50, "the number {seq} is at or above the hub's floor");
         assert_eq!(docs.seq_space().next(ME), seq + 1);

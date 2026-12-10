@@ -70,8 +70,8 @@ impl Acp {
         let id = self.next;
         self.write(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         loop {
-            let m =
-                saman::recv_timeout(&self.rx, Duration::from_secs(20)).expect("an answer in time");
+            let m = saman::recv_timeout(b, &self.rx, Duration::from_secs(20))
+                .expect("an answer in time");
             if m["id"] == id && m.get("method").is_none() {
                 return m;
             }
@@ -792,7 +792,7 @@ fn silent_runs_until_cancelled() {
             json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}}),
         );
         loop {
-            let m = saman::recv_timeout(&a.rx, Duration::from_secs(10))
+            let m = saman::recv_timeout(b, &a.rx, Duration::from_secs(10))
                 .expect("the cancelled turn ends");
             if m["id"] == id {
                 assert_eq!(m["result"]["stopReason"], "cancelled");
@@ -1122,7 +1122,7 @@ fn claude_resume_needs_the_conversation_where_claude_code_reads_it() {
         assert_eq!(r["error"]["code"], -32002, "{r}");
         // the file in the right folder: resumed
         let file = claude_conversation(&config, cwd, id);
-        eitri::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
         eitri::fs::write(b, &file, "{}\n").unwrap();
         let r = a.call(b, "session/resume", params(cwd, id));
         assert!(r["result"].is_object(), "{r}");
@@ -1146,7 +1146,7 @@ fn claude_resume_is_logged_with_its_cwd() {
         let log = d.path().join("a.log");
         let id = "5f0c1e2a-0000-4000-8000-000000000002";
         let file = claude_conversation(&config, "/w/pear", id);
-        eitri::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
         eitri::fs::write(b, &file, "{}\n").unwrap();
         let mut a = Acp::start_env(
             b,
@@ -1182,10 +1182,10 @@ impl Acp {
     }
 
     /// Reads until a message satisfies PRED (all of them land in `seen`); that message.
-    fn until(&mut self, pred: impl Fn(&Value) -> bool) -> Value {
+    fn until(&mut self, b: &saman::Blocking, pred: impl Fn(&Value) -> bool) -> Value {
         loop {
-            let m =
-                saman::recv_timeout(&self.rx, Duration::from_secs(20)).expect("a message in time");
+            let m = saman::recv_timeout(b, &self.rx, Duration::from_secs(20))
+                .expect("a message in time");
             self.seen.push(m.clone());
             if pred(&m) {
                 return m;
@@ -1406,9 +1406,9 @@ fn v2_resume_sends_the_snapshot_first() {
 // ---- the mock's ways of not speaking v2 (the hub falls back to v1) ----
 
 /// Whether the mock's stdout closed (it exited) before it said anything.
-fn exits_silently(a: &mut Acp) -> bool {
+fn exits_silently(b: &saman::Blocking, a: &mut Acp) -> bool {
     matches!(
-        saman::recv_timeout(&a.rx, Duration::from_secs(10)),
+        saman::recv_timeout(b, &a.rx, Duration::from_secs(10)),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
     )
 }
@@ -1431,7 +1431,7 @@ fn v2_init_exit_ends_the_agent_at_the_v2_ask_only() {
     let mut a = Acp::start(b2, &["--as", "claude", "--v2-init-exit"]);
     a.write(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": 2, "info": {"name": "t", "version": "1"}, "capabilities": {}}}));
-    assert!(exits_silently(&mut a), "it exits without answering");
+    assert!(exits_silently(b2, &mut a), "it exits without answering");
     let mut b = Acp::start(b2, &["--as", "claude", "--v2-init-exit"]);
     assert_eq!(
         b.init(b2)["result"]["protocolVersion"],
@@ -1449,7 +1449,7 @@ fn exit_on_init_counts_its_attempts() {
     for _ in 0..3 {
         let mut a = Acp::start(b, &["--as", "claude", "--exit-on-init", log.to_str().unwrap()]);
         a.write(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}));
-        assert!(exits_silently(&mut a));
+        assert!(exits_silently(b, &mut a));
     }
     let lines = eitri::fs::read_to_string(b, &log).unwrap();
     assert_eq!(
@@ -1657,7 +1657,7 @@ fn agy_logs_the_flags_it_started_with_and_replays_a_loaded_session() {
         let d = dir();
         let (log, state) = (d.path().join("log"), d.path().join("state"));
         let work = d.path().join("work");
-        eitri::fs::create_dir_all(&work).unwrap();
+        eitri::fs::create_dir_all(b2, &work).unwrap();
         let mut a = Acp::start(
             b2,
             &[
@@ -1742,7 +1742,7 @@ fn agy_ends_an_open_tool_call_when_the_turn_is_cancelled() {
     let mut updates = Vec::new();
     loop {
         let m =
-            saman::recv_timeout(&a.rx, Duration::from_secs(10))
+            saman::recv_timeout(b, &a.rx, Duration::from_secs(10))
                 .expect("the cancelled turn ends");
         if m["id"] == id {
             assert_eq!(m["result"]["stopReason"], "cancelled");

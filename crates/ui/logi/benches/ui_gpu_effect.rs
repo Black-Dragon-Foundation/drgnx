@@ -55,8 +55,8 @@ fn run(tk: &saman::Blocking) -> ExitCode {
     let mut last_gpu = None;
     for n in 0..frames {
         plan.set_device(Device {
-            awake: g.ready(),
-            available: !matches!(g.state(), State::Off { .. }),
+            awake: g.ready(tk),
+            available: !matches!(g.state(tk), State::Off { .. }),
         });
         let t = (n + 1) as f32 / frames as f32;
         let change = Change {
@@ -78,13 +78,13 @@ fn run(tk: &saman::Blocking) -> ExitCode {
             g.wake();
             // the frames go on while the device is made; the measured gate waits for it here, as a real frame loop
             // would see it ready a few frames later
-            if !g.wait_ready(Duration::from_secs(60)) {
+            if !g.wait_ready(tk, Duration::from_secs(60)) {
                 b.bar("no_device", 1.0, 0.0);
                 return b.finish(tk);
             }
         }
         if unit == Unit::Gpu {
-            match g.blur(&page, W as usize, (W, H), region, 12.0 * t, &mut out) {
+            match g.blur(tk, &page, W as usize, (W, H), region, 12.0 * t, &mut out) {
                 Ok(()) => {
                     on_gpu += 1;
                     last_gpu = Some(clock.now());
@@ -92,7 +92,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
                 Err(_) => failed += 1,
             }
         }
-        g.tick();
+        g.tick(tk);
         clock.advance(FRAME);
     }
     // the effect is over: the palette stands still; only its caret changes now and then
@@ -100,7 +100,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
     let mut promoted = true;
     for _ in 0..(3 * 120) {
         plan.set_device(Device {
-            awake: g.ready(),
+            awake: g.ready(tk),
             available: true,
         });
         let change = Change {
@@ -115,9 +115,9 @@ fn run(tk: &saman::Blocking) -> ExitCode {
         };
         plan.decide(&change, FRAME);
         promoted = plan.promoted(LAYER);
-        g.tick();
+        g.tick(tk);
         if gone_after.is_none()
-            && *g.state() == State::Asleep
+            && *g.state(tk) == State::Asleep
             && let Some(at) = last_gpu
         {
             gone_after = Some(clock.now().saturating_sub(at));

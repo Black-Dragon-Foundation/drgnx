@@ -190,7 +190,7 @@ mod tests {
         saman::entry(|b| {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/macos");
             let mut bad = Vec::new();
-            for e in eitri::fs::read_dir(&dir).unwrap() {
+            for e in eitri::fs::read_dir(b, &dir).unwrap() {
                 let path = e.unwrap().path();
                 let name = path.file_name().unwrap().to_string_lossy().to_string();
                 if !name.ends_with(".rs") || name == "scale.rs" {

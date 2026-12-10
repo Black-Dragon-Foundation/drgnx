@@ -422,7 +422,7 @@ impl Gallery {
         let mut sink = [0u8; 64];
         while matches!(h.wake.read(&mut sink), Ok(n) if n > 0) {}
         let mut done = Vec::new();
-        if block && let Ok(d) = saman::recv(&h.done) {
+        if block && let Ok(d) = saman::recv(b, &h.done) {
             done.push(d);
         }
         while let Ok(d) = h.done.try_recv() {
@@ -479,7 +479,12 @@ impl Gallery {
 
     /// The slices of the placements ENGINE captured, by viewport row (from -ABOVE): ready canvases drawn, missing ones
     /// asked of the helper, refused ones shown by their alt on their first row.
-    pub fn slices(&mut self, engine: &mut Engine, above: i32) -> HashMap<i32, Vec<Slice>> {
+    pub fn slices(
+        &mut self,
+        b: &saman::Blocking,
+        engine: &mut Engine,
+        above: i32,
+    ) -> HashMap<i32, Vec<Slice>> {
         let mut out: HashMap<i32, Vec<Slice>> = HashMap::new();
         if self.dir.is_none() {
             return out;
@@ -501,7 +506,7 @@ impl Gallery {
                     };
                     let path = PathBuf::from(self.file_of(&key));
                     if let Some(d) = &self.dir
-                        && let Err(e) = make_private_dir(d)
+                        && let Err(e) = make_private_dir(b, d)
                     {
                         tracing::warn!(error = %e, "no image directory: images are not drawn");
                         self.dir = None;
@@ -647,7 +652,7 @@ impl Gallery {
     }
 
     /// The editor applied patch VERSION: files no row names since then are deleted.
-    pub fn acked(&mut self, version: u64) {
+    pub fn acked(&mut self, b: &saman::Blocking, version: u64) {
         let named: HashSet<String> = self
             .sent
             .values()
@@ -660,13 +665,13 @@ impl Gallery {
         self.dropping = keep;
         for (_, f) in due {
             if !named.contains(&f) {
-                self.delete(&f);
+                self.delete(b, &f);
             }
         }
     }
 
-    fn delete(&mut self, file: &str) {
-        crate::removed(eitri::fs::remove_file(file), "an image file");
+    fn delete(&mut self, b: &saman::Blocking, file: &str) {
+        crate::removed(eitri::fs::remove_file(b, file), "an image file");
         let disk = &mut self.disk;
         self.canvases.retain(|_, c| match c {
             Canvas::Ready { file: f, bytes, .. } if f == file => {
@@ -679,7 +684,7 @@ impl Gallery {
 
     /// Over `image-disk-max`: the oldest files no screen row shows are deleted; the rows above the screen that named
     /// one are given back, showing that file's alt.
-    pub fn evict(&mut self, on_screen: &HashSet<String>) -> Vec<rodd::Row> {
+    pub fn evict(&mut self, b: &saman::Blocking, on_screen: &HashSet<String>) -> Vec<rodd::Row> {
         let mut changed = Vec::new();
         while self.disk > self.settings.disk_max {
             let oldest = self
@@ -693,7 +698,7 @@ impl Gallery {
                 })
                 .min();
             let Some((_, file)) = oldest else { break };
-            self.delete(&file);
+            self.delete(b, &file);
             for (slices, row) in self.sent.values_mut() {
                 if !slices.iter().any(|s| s.file == file) {
                     continue;
@@ -716,13 +721,13 @@ impl Gallery {
     }
 }
 
-fn make_private_dir(d: &std::path::Path) -> std::io::Result<()> {
+fn make_private_dir(b: &saman::Blocking, d: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(d)?;
-    eitri::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
+    eitri::fs::set_permissions(b, d, std::fs::Permissions::from_mode(0o700))
 }
 
 impl Drop for Gallery {

@@ -588,12 +588,12 @@ mod tests {
                 let job = saman::spawn("urdr-test", async move {
                     h2.read(move |_| {
                         saman::delivered(held.send(()), "test: the job started");
-                        saman::recv(&released).expect("the test releases the job");
+                        saman::recv(b, &released).expect("the test releases the job");
                         Ok(())
                     })
                     .await
                 });
-                saman::spawn_blocking("urdr-test", move |_b| saman::recv(&holding).unwrap())
+                saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &holding).unwrap())
                     .await
                     .unwrap();
                 let (at, age) = h.running().expect("the job runs");
@@ -641,28 +641,28 @@ mod tests {
             .unwrap();
             let (held, holding) = std::sync::mpsc::channel::<()>();
             let (release, released) = std::sync::mpsc::channel::<()>();
-            let request = saman::spawn_thread("urdr-test-request", move |_b| {
+            let request = saman::spawn_thread("urdr-test-request", move |b| {
                 saman::block_on_current(async move {
                     h.read(move |_| {
                         saman::delivered(held.send(()), "test: the job started");
-                        saman::recv(&released).expect("the test releases the job");
+                        saman::recv(b, &released).expect("the test releases the job");
                         Ok(())
                     })
                     .await
                 })
             })
             .unwrap();
-            saman::recv_timeout(&holding, Duration::from_secs(30)).unwrap();
+            saman::recv_timeout(b, &holding, Duration::from_secs(30)).unwrap();
             let (dropped_tx, dropped) = std::sync::mpsc::channel::<()>();
             let dropper = saman::spawn_thread("urdr-test-drop", move |_b| {
                 drop(store);
                 saman::delivered(dropped_tx.send(()), "test: dropped");
             })
             .unwrap();
-            let during = saman::recv_timeout(&dropped, Duration::from_secs(3));
+            let during = saman::recv_timeout(b, &dropped, Duration::from_secs(3));
             release.send(()).unwrap();
-            saman::join(request).unwrap().unwrap();
-            saman::join(dropper).unwrap();
+            saman::join(b, request).unwrap().unwrap();
+            saman::join(b, dropper).unwrap();
             assert!(
                 during.is_ok(),
                 "the drop waited for the thread that ran its request"
@@ -824,35 +824,38 @@ mod tests {
     // again after it
     #[test]
     fn a_commit_that_waits_reads_slow_and_is_busy_after() {
-        use crate::Connection;
-        use crate::thread::{beat_of, commit};
-        let mut conn = Connection::open_in_memory().unwrap();
-        let (held, holding) = std::sync::mpsc::channel::<()>();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        // the table is made first: DDL in autocommit commits at once, and the hook would hold this thread
-        conn.execute_batch("create table t(x); begin immediate; insert into t values (1);")
+        saman::entry(|b2| {
+            use crate::Connection;
+            use crate::thread::{beat_of, commit};
+            let mut conn = Connection::open_in_memory().unwrap();
+            let (held, holding) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            // the table is made first: DDL in autocommit commits at once, and the hook would hold this thread
+            conn.execute_batch("create table t(x); begin immediate; insert into t values (1);")
+                .unwrap();
+            conn.commit_hook(Some(move || {
+                saman::delivered(held.send(()), "test: the commit started");
+                // a bound on a failure only: the test releases the hook as soon as it has looked
+                saman::delivered(
+                    saman::recv_timeout(b2, &released, std::time::Duration::from_secs(30)),
+                    "test: the release",
+                );
+                false
+            }))
             .unwrap();
-        conn.commit_hook(Some(move || {
-            saman::delivered(held.send(()), "test: the commit started");
-            // a bound on a failure only: the test releases the hook as soon as it has looked
-            saman::delivered(
-                saman::recv_timeout(&released, std::time::Duration::from_secs(30)),
-                "test: the release",
-            );
-            false
-        }))
+            let beat = beat_of("urdr-test-commit");
+            beat.busy(0);
+            let mine = beat.clone();
+            let committing =
+                saman::spawn_thread("urdr-test-commit", move |_b| commit(&conn, &mine)).unwrap();
+            saman::recv(b2, &holding).unwrap();
+            let now = beat.now();
+            assert_eq!((now.state, now.label), (saman::beat::State::Slow, "commit"));
+            release.send(()).unwrap();
+            saman::join(b2, committing).unwrap().unwrap();
+            assert_eq!(beat.now().state, saman::beat::State::Busy);
+        })
         .unwrap();
-        let beat = beat_of("urdr-test-commit");
-        beat.busy(0);
-        let mine = beat.clone();
-        let committing =
-            saman::spawn_thread("urdr-test-commit", move |_b| commit(&conn, &mine)).unwrap();
-        saman::recv(&holding).unwrap();
-        let now = beat.now();
-        assert_eq!((now.state, now.label), (saman::beat::State::Slow, "commit"));
-        release.send(()).unwrap();
-        saman::join(committing).unwrap().unwrap();
-        assert_eq!(beat.now().state, saman::beat::State::Busy);
     }
 }
 
@@ -883,19 +886,22 @@ mod lane_tests {
     }
 
     /// A request of H that holds the thread until the sender is used.
-    async fn hold(h: &Handle) -> (std::sync::mpsc::Sender<()>, saman::Task<crate::Result<()>>) {
+    async fn hold(
+        b2: &saman::Blocking,
+        h: &Handle,
+    ) -> (std::sync::mpsc::Sender<()>, saman::Task<crate::Result<()>>) {
         let (held, holding) = std::sync::mpsc::channel::<()>();
         let (release, released) = std::sync::mpsc::channel::<()>();
         let h2 = h.clone();
         let job = saman::spawn("urdr-test", async move {
             h2.read(move |_| {
                 saman::delivered(held.send(()), "test: the job started");
-                saman::recv(&released).expect("the test releases the job");
+                saman::recv(b2, &released).expect("the test releases the job");
                 Ok(())
             })
             .await
         });
-        saman::spawn_blocking("urdr-test", move |_b| saman::recv(&holding).unwrap())
+        saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &holding).unwrap())
             .await
             .unwrap();
         (release, job)
@@ -938,7 +944,7 @@ mod lane_tests {
             saman::block_on_current(async {
                 let order = Arc::new(Mutex::new(Vec::new()));
                 let bg = h.background();
-                let (release, first) = hold(&bg).await;
+                let (release, first) = hold(b, &bg).await;
                 // each request is on the channel before the next is made: the order of arrival is the test's
                 let mut tasks = Vec::new();
                 for (n, (handle, name)) in [(&bg, "b1"), (&h, "i1"), (&bg, "b2"), (&h, "i2")]
@@ -970,7 +976,7 @@ mod lane_tests {
             let (_dir, store, h) = open(b);
             saman::block_on_current(async {
                 let bg = h.background();
-                let (release, first) = hold(&bg).await;
+                let (release, first) = hold(b, &bg).await;
                 let order = Arc::new(Mutex::new(Vec::new()));
                 // the held request has one place of the room: BACKGROUND - 1 more fill it, one more waits for a place
                 let mut tasks = Vec::new();
@@ -1241,13 +1247,13 @@ mod pressure_tests {
                     saman::spawn("urdr-test", async move {
                         bg.read(move |_| {
                             saman::delivered(held.send(()), "test: the job started");
-                            saman::recv(&released).expect("the test releases the job");
+                            saman::recv(b, &released).expect("the test releases the job");
                             Ok(())
                         })
                         .await
                     })
                 };
-                saman::spawn_blocking("urdr-test", move |_b| saman::recv(&holding).unwrap())
+                saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &holding).unwrap())
                     .await
                     .unwrap();
                 let waiting: Vec<_> = (0..2)

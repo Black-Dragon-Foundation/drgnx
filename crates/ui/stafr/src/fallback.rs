@@ -113,13 +113,19 @@ impl Faces {
     }
 
     /// The face of FILE and INDEX at WEIGHT, opened on first use.
-    pub fn open(&mut self, file: &str, index: i32, weight: u16) -> Option<usize> {
+    pub fn open(
+        &mut self,
+        b: &saman::Blocking,
+        file: &str,
+        index: i32,
+        weight: u16,
+    ) -> Option<usize> {
         let key = (file.to_string(), index, weight);
         if let Some(&i) = self.by_file.get(&key) {
             return Some(i);
         }
         let ft = self.lib.new_face(file, index as isize).ok()?;
-        let data = Arc::new(eitri::fs::read(file).ok()?);
+        let data = Arc::new(eitri::fs::read(b, file).ok()?);
         let face_index = (index & 0xFFFF) as u32;
         let mut hb = harfrust::Font::new(data.to_vec(), face_index)?;
         let family = ft.family_name().unwrap_or_default();

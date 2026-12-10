@@ -9,7 +9,6 @@ use skel::wayland::WaylandShell;
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use stund::Instant;
@@ -20,7 +19,7 @@ struct Recorder {
 }
 
 impl Recorder {
-    fn start(profile: &str) -> Recorder {
+    fn start(b: &saman::Blocking, profile: &str) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
         let bin = std::env::var_os("NH_RECORDER")
             .map(PathBuf::from)
@@ -31,7 +30,7 @@ impl Recorder {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let dir =
             std::env::temp_dir().join(format!("nhshell-activation-{}-{n}", std::process::id()));
-        eitri::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ritari/profiles")
             .join(format!("{profile}.json"));
@@ -53,13 +52,13 @@ impl Recorder {
         Recorder { child, dir }
     }
 
-    fn open(&self) -> WaylandShell {
+    fn open(&self, b: &saman::Blocking) -> WaylandShell {
         let display = CString::new(self.dir.join("wl").as_os_str().as_bytes()).unwrap();
-        WaylandShell::open(Some(&display)).expect("open the shell on the recorder")
+        WaylandShell::open(b, Some(&display)).expect("open the shell on the recorder")
     }
 
-    fn control(&self, req: &str) -> String {
-        let mut s = eitri::socket::connect_unix(self.dir.join("control")).unwrap();
+    fn control(&self, b: &saman::Blocking, req: &str) -> String {
+        let mut s = eitri::socket::connect_unix(b, self.dir.join("control")).unwrap();
         writeln!(s, "{req}").unwrap();
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
@@ -67,12 +66,17 @@ impl Recorder {
     }
 
     /// The `activation_log` reply once it contains `want`, within 3 s.
-    fn activations_with(&self, shell: &mut WaylandShell, want: &str) -> String {
+    fn activations_with(
+        &self,
+        b: &saman::Blocking,
+        shell: &mut WaylandShell,
+        want: &str,
+    ) -> String {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             // the requested token arrives on the main queue, so the shell must run
             let _event_read_below = shell.next_event();
-            let log = self.control(r#"{"cmd":"activation_log"}"#);
+            let log = self.control(b, r#"{"cmd":"activation_log"}"#);
             if log.contains(want) {
                 return log;
             }
@@ -115,9 +119,9 @@ fn wait_for(shell: &mut WaylandShell, want: impl Fn(&Record) -> bool) -> Record 
 }
 
 /// A shell on a fresh recorder with one window that has its first configure and the keyboard focus.
-fn setup() -> (Recorder, WaylandShell, u64) {
-    let rec = Recorder::start("mutter");
-    let mut shell = rec.open();
+fn setup(b: &saman::Blocking) -> (Recorder, WaylandShell, u64) {
+    let rec = Recorder::start(b, "mutter");
+    let mut shell = rec.open(b);
     let id = shell
         .window_new(&WindowDesc {
             w: 200,
@@ -129,7 +133,7 @@ fn setup() -> (Recorder, WaylandShell, u64) {
         .unwrap();
     wait_for(&mut shell, |e| e.kind() == Kind::Configure);
     assert!(
-        rec.control(r#"{"cmd":"focus","surface":"toplevel"}"#)
+        rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#)
             .contains("\"ok\":true")
     );
     (rec, shell, id)
@@ -137,12 +141,12 @@ fn setup() -> (Recorder, WaylandShell, u64) {
 
 /// Press a button and request a token for window `id`; the token the compositor issued.  (The recorder honours only
 /// tokens it issued, so a token to hand in has to come from a request.)
-fn issued_token(rec: &Recorder, shell: &mut WaylandShell, id: u64) -> String {
-    rec.control(r#"{"cmd":"pointer","pos":[10,10]}"#);
-    rec.control(r#"{"cmd":"button","button":272,"state":"press"}"#);
+fn issued_token(b: &saman::Blocking, rec: &Recorder, shell: &mut WaylandShell, id: u64) -> String {
+    rec.control(b, r#"{"cmd":"pointer","pos":[10,10]}"#);
+    rec.control(b, r#"{"cmd":"button","button":272,"state":"press"}"#);
     wait_for(shell, |e| e.kind() == Kind::Button);
     shell.window_activate(id, None).unwrap();
-    let log = rec.activations_with(shell, &format!(r#"{{"surface":{id},"token":""#));
+    let log = rec.activations_with(b, shell, &format!(r#"{{"surface":{id},"token":""#));
     let at = log.find(r#""token":""#).unwrap() + r#""token":""#.len();
     log[at..at + log[at..].find('"').unwrap()].to_string()
 }
@@ -153,26 +157,32 @@ mod activation {
 
     #[test]
     fn token_from_env_is_used() {
-        let (rec, mut shell, id) = setup();
-        let token = issued_token(&rec, &mut shell, id);
-        shell.window_activate(id, Some(&token)).unwrap();
-        // the request activated once, the handed-in token activates again
-        let entry = format!(r#"{{"surface":{id},"token":"{token}"}}"#);
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            let log = rec.activations_with(&mut shell, &entry);
-            if log.matches(&entry).count() == 2 {
-                break;
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b);
+            let token = issued_token(b, &rec, &mut shell, id);
+            shell.window_activate(id, Some(&token)).unwrap();
+            // the request activated once, the handed-in token activates again
+            let entry = format!(r#"{{"surface":{id},"token":"{token}"}}"#);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let log = rec.activations_with(b, &mut shell, &entry);
+                if log.matches(&entry).count() == 2 {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "one activation only in {log}");
+                readable_within(shell.wake_fd(), 20);
             }
-            assert!(Instant::now() < deadline, "one activation only in {log}");
-            readable_within(shell.wake_fd(), 20);
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn requested_token_needs_a_serial() {
-        let (rec, mut shell, id) = setup();
-        assert_eq!(shell.window_activate(id, None), Err(ShellError::State));
-        issued_token(&rec, &mut shell, id);
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b);
+            assert_eq!(shell.window_activate(id, None), Err(ShellError::State));
+            issued_token(b, &rec, &mut shell, id);
+        })
+        .unwrap();
     }
 }

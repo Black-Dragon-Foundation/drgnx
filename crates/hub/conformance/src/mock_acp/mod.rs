@@ -345,14 +345,14 @@ impl Agent {
     }
 
     /// The next message: the queue first, then stdin.  `None` at end of input.
-    fn next_message(&mut self) -> Option<Value> {
+    fn next_message(&mut self, b: &saman::Blocking) -> Option<Value> {
         self.queue
             .pop_front()
-            .or_else(|| saman::recv(&self.rx).ok())
+            .or_else(|| saman::recv(b, &self.rx).ok())
     }
 
     fn serve(&mut self, b: &saman::Blocking) {
-        while let Some(m) = self.next_message() {
+        while let Some(m) = self.next_message(b) {
             self.handle(b, m);
         }
     }
@@ -369,10 +369,10 @@ impl Agent {
     }
 
     /// Wait for the client's answer to our request `id`.
-    fn response(&mut self, id: u64) -> Option<Value> {
+    fn response(&mut self, b: &saman::Blocking, id: u64) -> Option<Value> {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
-            match saman::recv_timeout(&self.rx, Duration::from_millis(50)) {
+            match saman::recv_timeout(b, &self.rx, Duration::from_millis(50)) {
                 Ok(m) if m["id"] == json!(id) && m.get("method").is_none() => return Some(m),
                 Ok(m) => self.stash(m),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -383,13 +383,13 @@ impl Agent {
     }
 
     /// Sleep `d`, watching for a cancel of `sid`; true when cancelled.
-    fn sleep(&mut self, sid: &str, d: Duration) -> bool {
+    fn sleep(&mut self, b: &saman::Blocking, sid: &str, d: Duration) -> bool {
         let end = Instant::now() + d;
         while Instant::now() < end {
             if self.cancelled.remove(sid) {
                 return true;
             }
-            match saman::recv_timeout(&self.rx, Duration::from_millis(50)) {
+            match saman::recv_timeout(b, &self.rx, Duration::from_millis(50)) {
                 Ok(m) => self.stash(m),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -442,7 +442,7 @@ impl Agent {
         let body = json!({"cwd": s.cwd, "turns": s.turns, "history": s.history, "bg": bg});
         // the state folder is made with the first session kept in it
         if let Some(dir) = path.parent() {
-            annall::done(eitri::fs::create_dir_all(dir), "make the state folder");
+            annall::done(eitri::fs::create_dir_all(b, dir), "make the state folder");
         }
         if let Ok(path) = std::path::absolute(&path) {
             annall::done(
@@ -986,9 +986,9 @@ impl Agent {
         );
         if let Some(url) = self.llm.clone() {
             let status = if url == "gateway" {
-                codex::gateway_call(self.gateway.as_ref(), &text)
+                codex::gateway_call(b, self.gateway.as_ref(), &text)
             } else {
-                llm_call(&url, &text)
+                llm_call(b, &url, &text)
             };
             self.log("llm", json!({"turn": turn, "status": status}));
         }
@@ -1120,10 +1120,10 @@ impl Agent {
                     "content": [{"type": "content", "content": {"type": "text", "text": out}}]}),
                 );
             }
-            _ if head.starts_with("panel:") => panel::word(self, sid, turn, &head[6..], rest),
+            _ if head.starts_with("panel:") => panel::word(b2, self, sid, turn, &head[6..], rest),
             // Antigravity CLI's words: one update kind each
             _ if head.starts_with("agy:") && self.kind == Kind::Agy => {
-                return agy::word(self, sid, turn, &head[4..], rest);
+                return agy::word(b2, self, sid, turn, &head[4..], rest);
             }
             // Kimi Code switches its mode mid-turn, as its `mode` config option does (`session.ts:1138-1156`)
             "mode" if self.kind == Kind::Kimi => self.update(sid, kimi::mode_update(rest)),
@@ -1161,6 +1161,7 @@ impl Agent {
                 };
                 let diff = diff_content(path, &[(old.as_str(), new.as_str())]);
                 let answer = self.permission_with(
+                    b2,
                     sid,
                     turn,
                     "edit",
@@ -1213,7 +1214,7 @@ impl Agent {
                 let abs = cwd.join(&path).to_string_lossy().into_owned();
                 let rid = self.request("fs/read_text_file", json!({"sessionId": sid, "path": abs}));
                 let old = self
-                    .response(rid)
+                    .response(b2, rid)
                     .and_then(|r| r["result"]["content"].as_str().map(String::from))
                     .or_else(|| eitri::fs::read_to_string(b2, cwd.join(&path)).ok())
                     .unwrap_or_default();
@@ -1229,7 +1230,7 @@ impl Agent {
                     "fs/write_text_file",
                     json!({"sessionId": sid, "path": abs, "content": new}),
                 );
-                self.response(rid);
+                self.response(b2, rid);
                 self.update(
                     sid,
                     completed_diffs(&tid, &path, &[(old.as_str(), new.as_str())]),
@@ -1270,7 +1271,7 @@ impl Agent {
                         json!({"sessionUpdate": "tool_call_update", "toolCallId": tid,
                         "locations": [{"path": "mock-moves.txt", "line": line}]}),
                     );
-                    if self.sleep(sid, Duration::from_secs_f64(1.0 / n)) {
+                    if self.sleep(b2, sid, Duration::from_secs_f64(1.0 / n)) {
                         return true;
                     }
                 }
@@ -1302,7 +1303,7 @@ impl Agent {
                     "fs/write_text_file",
                     json!({"sessionId": sid, "path": path, "content": content}),
                 );
-                let out = match self.response(rid) {
+                let out = match self.response(b2, rid) {
                     Some(r) if r.get("error").is_none() => "written".to_string(),
                     Some(r) => format!("refused: {}", r["error"]["message"]),
                     None => "no answer".to_string(),
@@ -1347,7 +1348,7 @@ impl Agent {
             }
             "ask:permission" => {
                 let kind = if rest.is_empty() { "execute" } else { rest };
-                let answer = self.permission(sid, turn, kind, &format!("{kind} request"));
+                let answer = self.permission(b2, sid, turn, kind, &format!("{kind} request"));
                 self.say(sid, turn, &format!("permission: {answer}"));
             }
             "ask:tool" | "ask:folded" | "ask:announced" => {
@@ -1357,20 +1358,20 @@ impl Agent {
                     "ask:announced" => Fold::Announced,
                     _ => Fold::No,
                 };
-                let answer = self.permission_for(sid, turn, call, fold);
+                let answer = self.permission_for(b2, sid, turn, call, fold);
                 self.say(sid, turn, &format!("permission: {answer}"));
             }
             "ask:burst" => {
                 let (n, call) = rest.split_once(char::is_whitespace).unwrap_or((rest, "{}"));
                 let n: u64 = n.parse().unwrap_or(1);
                 let call: Value = serde_json::from_str(call.trim()).unwrap_or_else(|_| json!({}));
-                let answers = self.permission_burst(sid, turn, n, &call);
+                let answers = self.permission_burst(b2, sid, turn, n, &call);
                 let allowed = answers.iter().filter(|a| a.starts_with("allow")).count();
                 self.say(sid, turn, &format!("burst: {allowed}/{n} allowed"));
             }
             "sleep-loop" => {
                 let cmd = "sleep 30; pgrep -f ratatoskr-mock-sleep-loop";
-                let answer = self.permission(sid, turn, "execute", cmd);
+                let answer = self.permission(b2, sid, turn, "execute", cmd);
                 if answer.starts_with("allow") {
                     let mut child = Command::new("sh")
                         .arg("-c")
@@ -1383,7 +1384,7 @@ impl Agent {
                         if matches!(c.try_wait(), Ok(Some(_)) | Err(_)) {
                             break;
                         }
-                        if self.sleep(sid, Duration::from_millis(100)) {
+                        if self.sleep(b2, sid, Duration::from_millis(100)) {
                             annall::done(c.kill(), "end the sleep loop");
                             annall::done(c.wait(), "reap the sleep loop");
                             cancelled = true;
@@ -1443,12 +1444,12 @@ impl Agent {
             }
             "silent" => {
                 let n: f64 = rest.parse().unwrap_or(1.0);
-                return self.sleep(sid, Duration::from_secs_f64(n));
+                return self.sleep(b2, sid, Duration::from_secs_f64(n));
             }
             "hold" => {
                 // a handshake with the scenario, not a time: the turn goes on once the file is there
                 while !std::path::Path::new(rest).exists() {
-                    if self.sleep(sid, Duration::from_millis(50)) {
+                    if self.sleep(b2, sid, Duration::from_millis(50)) {
                         return true;
                     }
                 }
@@ -1458,7 +1459,7 @@ impl Agent {
             "linger" => {
                 let mut cancelled = false;
                 while !std::path::Path::new(rest).exists() {
-                    cancelled |= self.sleep(sid, Duration::from_millis(50));
+                    cancelled |= self.sleep(b2, sid, Duration::from_millis(50));
                 }
                 return cancelled;
             }
@@ -1579,6 +1580,7 @@ impl Agent {
     /// [`Agent::permission_for`] sends it (a fork's veto included).
     fn permission_with(
         &mut self,
+        b: &saman::Blocking,
         sid: &str,
         turn: u64,
         kind: &str,
@@ -1589,7 +1591,7 @@ impl Agent {
         for (k, v) in extra.as_object().cloned().unwrap_or_default() {
             call[k] = v;
         }
-        self.permission_for(sid, turn, call, Fold::No)
+        self.permission_for(b, sid, turn, call, Fold::No)
     }
 
     /// A tool of Kimi Code or DeepSeek Harness (`provider:WHAT ARG`): it asks the client when its lock says so (and
@@ -1609,7 +1611,7 @@ impl Agent {
             return;
         }
         if asks {
-            let answer = self.permission_for(sid, turn, fields, fold);
+            let answer = self.permission_for(b, sid, turn, fields, fold);
             if !answer.starts_with("allow") {
                 self.say(sid, turn, &format!("{name}: {answer}\n"));
                 return;
@@ -1629,7 +1631,14 @@ impl Agent {
 
     /// N permission requests for CALL, all sent before the first answer is read (Claude issues its parallel tool calls
     /// so); each one's chosen option id, or `cancelled`.
-    fn permission_burst(&mut self, sid: &str, turn: u64, n: u64, call: &Value) -> Vec<String> {
+    fn permission_burst(
+        &mut self,
+        b: &saman::Blocking,
+        sid: &str,
+        turn: u64,
+        n: u64,
+        call: &Value,
+    ) -> Vec<String> {
         let mut pending = Vec::new();
         for _ in 0..n {
             let tid = format!("tc-{turn}-{}", self.next_out_id);
@@ -1647,7 +1656,7 @@ impl Agent {
         let mut answers = std::collections::HashMap::new();
         let deadline = Instant::now() + Duration::from_secs(30);
         while answers.len() < pending.len() && Instant::now() < deadline {
-            match saman::recv_timeout(&self.rx, Duration::from_millis(50)) {
+            match saman::recv_timeout(b, &self.rx, Duration::from_millis(50)) {
                 Ok(m)
                     if m.get("method").is_none() && pending.iter().any(|p| m["id"] == json!(p)) =>
                 {
@@ -1671,15 +1680,29 @@ impl Agent {
     }
 
     /// Ask the client; the chosen option's id, or `cancelled`.
-    fn permission(&mut self, sid: &str, turn: u64, kind: &str, title: &str) -> String {
+    fn permission(
+        &mut self,
+        b: &saman::Blocking,
+        sid: &str,
+        turn: u64,
+        kind: &str,
+        title: &str,
+    ) -> String {
         let call = json!({"title": title, "kind": kind, "status": "pending", "rawInput": {"command": title}});
-        self.permission_for(sid, turn, call, Fold::No)
+        self.permission_for(b, sid, turn, call, Fold::No)
     }
 
     /// Ask the client about the tool call CALL (a `toolCall` without its id); the chosen option's id, or `cancelled`.
     /// FOLD: with `NoKind` or `IdOnly`, a pending `tool_call` of CALL's shape goes first, and the request itself carries
     /// no `kind` (Kimi Code), or nothing but the id (DeepSeek Harness).
-    fn permission_for(&mut self, sid: &str, turn: u64, call: Value, fold: Fold) -> String {
+    fn permission_for(
+        &mut self,
+        b: &saman::Blocking,
+        sid: &str,
+        turn: u64,
+        call: Value,
+        fold: Fold,
+    ) -> String {
         let tid = format!("tc-{turn}-{}", self.next_out_id);
         self.next_out_id += 1;
         let kind = call.get("kind").cloned().unwrap_or(Value::Null);
@@ -1699,7 +1722,7 @@ impl Agent {
             }
         }
         // a fork's own listener asks the hub before its confirmation, and a refusal vetoes the step there
-        if panel::offers(&self.argv, "before-tool") && panel::vetoed(self, sid, full) {
+        if panel::offers(&self.argv, "before-tool") && panel::vetoed(b, self, sid, full) {
             self.log("vetoed", kind);
             return "reject_once".to_owned();
         }
@@ -1715,7 +1738,7 @@ impl Agent {
                 {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
                 {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}]}),
         );
-        let answer = self.response(rid).map_or("cancelled".to_string(), |r| {
+        let answer = self.response(b, rid).map_or("cancelled".to_string(), |r| {
             r["result"]["outcome"]["optionId"]
                 .as_str()
                 .map(String::from)
@@ -1782,7 +1805,7 @@ fn mcp_call(b2: &saman::Blocking, spec: Option<&Value>, tool: &str, args: &str) 
     // never turns a call into a lost one.  A tool that never answers ends with the scenario's bound.
     let mut out = "no answer".to_string();
     loop {
-        match saman::recv(&rx) {
+        match saman::recv(b2, &rx) {
             Ok(v) if v["id"] == 2 => {
                 out = v["result"]["content"][0]["text"]
                     .as_str()
@@ -1824,7 +1847,7 @@ fn sh(b: &saman::Blocking, cwd: &PathBuf, cmd: &str) -> String {
 
 /// POST a small body to URL (`http://HOST:PORT/PATH`); the status line's code, or 0.  URL `env` is the agent's own
 /// gateway, as Claude Code reaches it: `$ANTHROPIC_BASE_URL/v1/messages` with `$ANTHROPIC_AUTH_TOKEN` as its bearer.
-fn llm_call(url: &str, prompt: &str) -> u16 {
+fn llm_call(b: &saman::Blocking, url: &str, prompt: &str) -> u16 {
     let (url, auth) = if url == "env" {
         let Ok(base) = std::env::var("ANTHROPIC_BASE_URL") else {
             return 0;
@@ -1839,18 +1862,18 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
     };
     let body =
         json!({"model": "mock", "messages": [{"role": "user", "content": prompt}]}).to_string();
-    post(&url, &auth, &body)
+    post(b, &url, &auth, &body)
 }
 
 /// POST BODY (JSON) to URL (`http://HOST:PORT/PATH`) with the extra header lines AUTH (each ending `\r\n`); the
 /// status line's code, or 0.
-fn post(url: &str, auth: &str, body: &str) -> u16 {
+fn post(b: &saman::Blocking, url: &str, auth: &str, body: &str) -> u16 {
     let rest = url.strip_prefix("http://").unwrap_or(url);
     let (hostport, path) = match rest.split_once('/') {
         Some((h, p)) => (h, format!("/{p}")),
         None => (rest, "/".to_string()),
     };
-    let Ok(mut s) = eitri::socket::connect_tcp(hostport) else {
+    let Ok(mut s) = eitri::socket::connect_tcp(b, hostport) else {
         return 0;
     };
     annall::done(

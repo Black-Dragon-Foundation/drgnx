@@ -458,7 +458,7 @@ pub trait ShellBackend {
     /// reached the compositor, and every event it sent before its answer has been handled (its records are queued).
     /// `Timeout` when no answer comes within `timeout`; `Unsupported` for a backend without one.
     #[doc(hidden)]
-    fn reader_roundtrip(&self, _timeout: std::time::Duration) -> ShellResult {
+    fn reader_roundtrip(&self, _b: &saman::Blocking, _timeout: std::time::Duration) -> ShellResult {
         Err(ShellError::Unsupported)
     }
 

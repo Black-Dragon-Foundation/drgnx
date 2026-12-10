@@ -18,8 +18,8 @@ const FAIL_AT_TWO: &[Step] = &[
     GOOD[1],
 ];
 
-fn read(path: &Path) -> Option<Vec<u8>> {
-    eitri::fs::read(path).ok()
+fn read(b: &saman::Blocking, path: &Path) -> Option<Vec<u8>> {
+    eitri::fs::read(b, path).ok()
 }
 
 #[test]
@@ -92,9 +92,14 @@ fn plan_matches_what_open_does() {
                 Some(3) => drop(open(b, &c.schema, &path, &inst).unwrap()),
                 Some(n) => file_at(&path, n),
             }
-            let before = read(&path);
-            let row = plan(&c.schema, &path).unwrap();
-            assert_eq!(read(&path), before, "{}: the plan writes nothing", c.name);
+            let before = read(b, &path);
+            let row = plan(b, &c.schema, &path).unwrap();
+            assert_eq!(
+                read(b, &path),
+                before,
+                "{}: the plan writes nothing",
+                c.name
+            );
             assert_eq!(row.action, c.action, "{}", c.name);
             assert_eq!(row.found, c.found, "{}", c.name);
             assert_eq!(row.target, c.schema.target(), "{}", c.name);
@@ -170,28 +175,28 @@ fn class_of(k: u8) -> Class {
 
 fn block_backups(b: &saman::Blocking, dir: &Path) {
     let root = dir.join("backup");
-    eitri::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(b, &root).unwrap();
     let pre = root.join("pre-test");
     if !pre.exists() {
         eitri::replace_file(b, &pre, b"in the way").unwrap();
     }
 }
 
-fn unblock_backups(dir: &Path) {
+fn unblock_backups(b: &saman::Blocking, dir: &Path) {
     let pre = dir.join("backup").join("pre-test");
     if pre.is_file() {
-        eitri::fs::remove_file(&pre).unwrap();
+        eitri::fs::remove_file(b, &pre).unwrap();
     }
 }
 
-fn no_temp_files(dir: &Path) {
-    let Ok(rd) = eitri::fs::read_dir(dir) else {
+fn no_temp_files(b: &saman::Blocking, dir: &Path) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
-            no_temp_files(&p);
+            no_temp_files(b, &p);
         } else {
             assert!(!p.to_string_lossy().ends_with(".tmp"), "{}", p.display());
         }
@@ -236,7 +241,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
                     p.push(ext);
                     let p = std::path::PathBuf::from(p);
                     if p.exists() {
-                        eitri::fs::remove_file(&p).unwrap();
+                        eitri::fs::remove_file(b2, &p).unwrap();
                     }
                 }
                 file_at(&path, 9);
@@ -255,7 +260,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
         if block {
             block_backups(b2, dir.path());
         }
-        let before = read(&path);
+        let before = read(b2, &path);
         let found = if path.exists() {
             urdr::open_readonly(&path)
                 .ok()
@@ -268,7 +273,7 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
         match &opened {
             Opened::Refused { why, .. } => {
                 assert!(conn.is_none(), "{opened:?}");
-                assert_eq!(read(&path), before, "a refused store is not written");
+                assert_eq!(read(b2, &path), before, "a refused store is not written");
                 if let RefuseWhy::WouldLoseData(w) = why {
                     assert_eq!(class, Class::Source);
                     assert!(matches!(w, RebuildWhy::StepFailed { .. }), "{w:?}");
@@ -324,10 +329,10 @@ fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
         }
         drop(again);
         if block {
-            unblock_backups(dir.path());
+            unblock_backups(b2, dir.path());
             block = false;
         }
-        no_temp_files(dir.path());
+        no_temp_files(b2, dir.path());
     }
 }
 

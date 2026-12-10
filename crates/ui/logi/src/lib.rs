@@ -95,30 +95,30 @@ impl Gpu {
     }
 
     /// The state now (a device that finished waking is `Ready`).
-    pub fn state(&mut self) -> &State {
-        self.settle(None);
+    pub fn state(&mut self, b: &saman::Blocking) -> &State {
+        self.settle(b, None);
         &self.state
     }
 
     /// Whether the device is ready to draw.
-    pub fn ready(&mut self) -> bool {
-        *self.state() == State::Ready
+    pub fn ready(&mut self, b: &saman::Blocking) -> bool {
+        *self.state(b) == State::Ready
     }
 
     /// Wait until the device being made is ready or failed, up to WITHIN (tests and the measured gates only).
-    pub fn wait_ready(&mut self, within: Duration) -> bool {
-        self.settle(Some(within));
+    pub fn wait_ready(&mut self, b: &saman::Blocking, within: Duration) -> bool {
+        self.settle(b, Some(within));
         self.state == State::Ready
     }
 
     /// Take the answer of a device being made: at once, or waiting up to WITHIN.
-    fn settle(&mut self, within: Option<Duration>) {
+    fn settle(&mut self, b: &saman::Blocking, within: Option<Duration>) {
         let Some((_, answer)) = &self.making else {
             return;
         };
         let made = match within {
             None => answer.try_recv().ok(),
-            Some(d) => saman::recv_timeout(&answer, d).ok(),
+            Some(d) => saman::recv_timeout(b, answer, d).ok(),
         };
         match made {
             None => {}
@@ -157,8 +157,8 @@ impl Gpu {
     }
 
     /// The ready device, or why there is none (`unavailable`: the caller draws on the CPU).
-    fn dev(&mut self) -> villa::Result<&Dev> {
-        self.settle(None);
+    fn dev(&mut self, b: &saman::Blocking) -> villa::Result<&Dev> {
+        self.settle(b, None);
         match (&self.state, &self.dev) {
             (State::Ready, Some(d)) => Ok(d),
             (s, _) => {
@@ -184,11 +184,16 @@ impl Gpu {
 
     /// Draw PRIMS into OUT (premultiplied ARGB, read back). A list with primitives the GPU does not draw is
     /// `refused`: the caller draws the change on the CPU.
-    pub fn raster(&mut self, prims: &[Prim], out: &mut Target) -> villa::Result<()> {
+    pub fn raster(
+        &mut self,
+        b: &saman::Blocking,
+        prims: &[Prim],
+        out: &mut Target,
+    ) -> villa::Result<()> {
         let Some(q) = raster::quads(prims) else {
             return Err(villa::Error::refused("The GPU draws quads only."));
         };
-        let dev = self.dev()?;
+        let dev = self.dev(b)?;
         let r = guarded(|| raster::draw(dev, &q, out));
         self.ran(r)
     }
@@ -197,6 +202,7 @@ impl Gpu {
     /// `glitnir::blur::Backdrop` does; OUT gets the region's pixels, rows packed.
     pub fn blur(
         &mut self,
+        b: &saman::Blocking,
         src: &[u32],
         stride: usize,
         size: (i32, i32),
@@ -204,22 +210,22 @@ impl Gpu {
         sigma: f32,
         out: &mut [u32],
     ) -> villa::Result<()> {
-        let dev = self.dev()?;
+        let dev = self.dev(b)?;
         let r = guarded(|| blur::blur(dev, src, stride, size, region, sigma, out));
         self.ran(r)
     }
 
     /// How long until the device goes ([`IDLE_DROP`] after its last work), while one exists; `None` without a device: the
     /// drop's timer exists only while the device does.
-    pub fn drop_due(&mut self) -> Option<Duration> {
-        self.settle(None);
+    pub fn drop_due(&mut self, b: &saman::Blocking) -> Option<Duration> {
+        self.settle(b, None);
         (self.state == State::Ready)
             .then(|| IDLE_DROP.saturating_sub(self.clock.now().saturating_sub(self.last_work)))
     }
 
     /// Time passes: the device goes [`IDLE_DROP`] after its last work.
-    pub fn tick(&mut self) {
-        self.settle(None);
+    pub fn tick(&mut self, b: &saman::Blocking) {
+        self.settle(b, None);
         if self.state == State::Ready
             && self.clock.now().saturating_sub(self.last_work) >= IDLE_DROP
         {

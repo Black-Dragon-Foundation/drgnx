@@ -24,9 +24,9 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-fn log_text() -> String {
+fn log_text(b: &saman::Blocking) -> String {
     let path = stig::state().join("log").join(annall::LOG_FILE);
-    String::from_utf8(eitri::fs::read(path).unwrap_or_default()).unwrap()
+    String::from_utf8(eitri::fs::read(b, path).unwrap_or_default()).unwrap()
 }
 
 #[test]
@@ -40,30 +40,36 @@ fn secret_prints_redacted() {
 
 #[test]
 fn secret_in_error_source_is_redacted_in_log() {
-    let _sb = raun::Sandbox::new();
-    let guard = annall::init(annall::LogConfig::default()).unwrap();
-    let e = villa::Error::refused("The server refused your sign-in.").with_source(Refusal {
-        sent: Secret::new(TOKEN.to_string()),
-    });
-    annall::log_error(&e);
-    drop(guard);
-    let text = log_text();
-    assert!(text.contains("The server refused your sign-in."), "{text}");
-    assert!(text.contains(REDACTED), "{text}");
-    assert!(!text.contains(TOKEN), "the token reached the log: {text}");
+    saman::entry(|b| {
+        let _sb = raun::Sandbox::new();
+        let guard = annall::init(b, annall::LogConfig::default()).unwrap();
+        let e = villa::Error::refused("The server refused your sign-in.").with_source(Refusal {
+            sent: Secret::new(TOKEN.to_string()),
+        });
+        annall::log_error(&e);
+        drop(guard);
+        let text = log_text(b);
+        assert!(text.contains("The server refused your sign-in."), "{text}");
+        assert!(text.contains(REDACTED), "{text}");
+        assert!(!text.contains(TOKEN), "the token reached the log: {text}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn redact_field_in_log() {
-    let _sb = raun::Sandbox::new();
-    let guard = annall::init(annall::LogConfig::default()).unwrap();
-    let s = Secret::new(TOKEN.to_string());
-    tracing::info!(token = annall::redact(&s), "signed in");
-    drop(guard);
-    let text = log_text();
-    assert!(
-        text.contains("signed in") && text.contains(REDACTED),
-        "{text}"
-    );
-    assert!(!text.contains(TOKEN), "{text}");
+    saman::entry(|b| {
+        let _sb = raun::Sandbox::new();
+        let guard = annall::init(b, annall::LogConfig::default()).unwrap();
+        let s = Secret::new(TOKEN.to_string());
+        tracing::info!(token = annall::redact(&s), "signed in");
+        drop(guard);
+        let text = log_text(b);
+        assert!(
+            text.contains("signed in") && text.contains(REDACTED),
+            "{text}"
+        );
+        assert!(!text.contains(TOKEN), "{text}");
+    })
+    .unwrap();
 }

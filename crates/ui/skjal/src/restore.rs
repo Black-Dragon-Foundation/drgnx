@@ -210,7 +210,7 @@ pub fn write(
     let file = file_of(state, preset)?;
     let text = save(preset, views, docs)?;
     if let Some(dir) = file.parent() {
-        eitri::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(b, dir)?;
     }
     eitri::fs::write_atomic(b, &file, &text)?;
     Ok(())

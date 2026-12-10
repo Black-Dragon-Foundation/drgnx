@@ -42,6 +42,7 @@ impl Inner {
     /// TEXT in font RF at SIZE device px: the glyphs and the total advance.
     pub fn line(
         &mut self,
+        b2: &saman::Blocking,
         rf: &RoleFont,
         text: &str,
         lang: Option<&str>,
@@ -75,7 +76,7 @@ impl Inner {
             let Some((cand, weight)) = cand else {
                 continue;
             };
-            let Some(face) = self.faces.open(&cand.file, cand.index, weight) else {
+            let Some(face) = self.faces.open(b2, &cand.file, cand.index, weight) else {
                 continue;
             };
             match runs.last_mut() {

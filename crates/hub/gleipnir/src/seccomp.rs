@@ -2215,77 +2215,83 @@ mod tests {
 
     #[test]
     fn installed_filter_denies() {
-        let exe = std::env::current_exe().unwrap();
-        // each case is a child process of its own (its own filter, its own state): the cases run in 6 lanes at once
-        const LANES: usize = 6;
-        let lanes: Vec<_> = CASES
-            .chunks(CASES.len().div_ceil(LANES))
-            .map(|chunk| {
-                let exe = exe.clone();
-                saman::spawn_thread("seccomp-cases", move |b| {
-                    let (mut passed, mut skipped, mut failed) =
-                        (Vec::new(), Vec::new(), Vec::new());
-                    for case in chunk {
-                        if case.name == "x32-getpid" && native() != Some(Arch::X86_64) {
-                            continue;
+        saman::entry(|b2| {
+            let exe = std::env::current_exe().unwrap();
+            // each case is a child process of its own (its own filter, its own state): the cases run in 6 lanes at once
+            const LANES: usize = 6;
+            let lanes: Vec<_> = CASES
+                .chunks(CASES.len().div_ceil(LANES))
+                .map(|chunk| {
+                    let exe = exe.clone();
+                    saman::spawn_thread("seccomp-cases", move |b| {
+                        let (mut passed, mut skipped, mut failed) =
+                            (Vec::new(), Vec::new(), Vec::new());
+                        for case in chunk {
+                            if case.name == "x32-getpid" && native() != Some(Arch::X86_64) {
+                                continue;
+                            }
+                            let out = draugr::run(
+                                b,
+                                draugr::Spec {
+                                    program: exe.clone(),
+                                    args: [
+                                        "--exact",
+                                        "seccomp::tests::seccomp_case_child",
+                                        "--ignored",
+                                        "--nocapture",
+                                        "--test-threads=1",
+                                        "-q",
+                                    ]
+                                    .map(Into::into)
+                                    .into(),
+                                    env: draugr::env::build(
+                                        &["PATH", "TMPDIR", "RUST_BACKTRACE"],
+                                        &[],
+                                        &[(CASE_ENV, std::ffi::OsStr::new(case.name))],
+                                    ),
+                                    cwd: None,
+                                    stdin_null: true,
+                                    pass_fds: Vec::new(),
+                                    new_session: false,
+                                },
+                                std::time::Duration::from_secs(120),
+                            )
+                            .unwrap();
+                            let said = out.stderr_text().trim().to_string();
+                            match out.status.code() {
+                                Some(0) => passed.push(said),
+                                Some(SKIP) => skipped.push(said),
+                                _ => {
+                                    failed.push(format!("{}: {:?}: {said}", case.name, out.status))
+                                }
+                            }
                         }
-                        let out = draugr::run(
-                            b,
-                            draugr::Spec {
-                                program: exe.clone(),
-                                args: [
-                                    "--exact",
-                                    "seccomp::tests::seccomp_case_child",
-                                    "--ignored",
-                                    "--nocapture",
-                                    "--test-threads=1",
-                                    "-q",
-                                ]
-                                .map(Into::into)
-                                .into(),
-                                env: draugr::env::build(
-                                    &["PATH", "TMPDIR", "RUST_BACKTRACE"],
-                                    &[],
-                                    &[(CASE_ENV, std::ffi::OsStr::new(case.name))],
-                                ),
-                                cwd: None,
-                                stdin_null: true,
-                                pass_fds: Vec::new(),
-                                new_session: false,
-                            },
-                            std::time::Duration::from_secs(120),
-                        )
-                        .unwrap();
-                        let said = out.stderr_text().trim().to_string();
-                        match out.status.code() {
-                            Some(0) => passed.push(said),
-                            Some(SKIP) => skipped.push(said),
-                            _ => failed.push(format!("{}: {:?}: {said}", case.name, out.status)),
-                        }
-                    }
-                    (passed, skipped, failed)
+                        (passed, skipped, failed)
+                    })
+                    .unwrap()
                 })
-                .unwrap()
-            })
-            .collect();
-        let (mut passed, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
-        for lane in lanes {
-            let (p, s, f) = saman::join(lane).expect("a lane of cases ended without panicking");
-            passed.extend(p);
-            skipped.extend(s);
-            failed.extend(f);
-        }
-        annall::cli_err(&format!(
-            "seccomp real install: {} passed, {} skipped",
-            passed.len(),
-            skipped.len()
-        ))
+                .collect();
+            let (mut passed, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+            for lane in lanes {
+                let (p, s, f) =
+                    saman::join(b2, lane).expect("a lane of cases ended without panicking");
+                passed.extend(p);
+                skipped.extend(s);
+                failed.extend(f);
+            }
+            annall::cli_err(&format!(
+                "seccomp real install: {} passed, {} skipped",
+                passed.len(),
+                skipped.len()
+            ))
+            .unwrap();
+            for line in passed.iter().chain(&skipped) {
+                annall::cli_err(&format!("  {line}")).unwrap();
+            }
+            assert!(failed.is_empty(), "failed:\n{}", failed.join("\n"));
+            // getpid and socket(AF_UNIX) cannot skip, so the filter was installed and ran at least there.
+            assert!(passed.len() >= 2, "passed: {passed:?}");
+        })
         .unwrap();
-        for line in passed.iter().chain(&skipped) {
-            annall::cli_err(&format!("  {line}")).unwrap();
-        }
-        assert!(failed.is_empty(), "failed:\n{}", failed.join("\n"));
-        // getpid and socket(AF_UNIX) cannot skip, so the filter was installed and ran at least there.
-        assert!(passed.len() >= 2, "passed: {passed:?}");
     }
 }

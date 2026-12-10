@@ -31,9 +31,9 @@ fn insert(seq: u64, text: &str) -> Event {
     }
 }
 
-fn dir(sb: &raun::Sandbox, name: &str) -> std::path::PathBuf {
+fn dir(b: &saman::Blocking, sb: &raun::Sandbox, name: &str) -> std::path::PathBuf {
     let d = sb.home().join(name);
-    eitri::fs::create_dir_all(&d).expect("a folder in the sandbox");
+    eitri::fs::create_dir_all(b, &d).expect("a folder in the sandbox");
     d
 }
 
@@ -42,7 +42,7 @@ fn open_replays_at_most_127_events() {
     saman::entry(|b| {
         for n in [0u64, 1, 127, 128, 129, 255, 256, 1_000] {
             let sb = raun::Sandbox::new();
-            let d = dir(&sb, &format!("open{n}"));
+            let d = dir(b, &sb, &format!("open{n}"));
             let seg = Segment::open(b, &d, "a.seg").expect("open");
             let mut idx: HashMap<DocId, DocIndex> = HashMap::new();
             let mut model = Buffer::from_bytes(b"");
@@ -75,7 +75,7 @@ fn open_replays_at_most_127_events() {
                     di.push(from, cp);
                 }
             }
-            seg.sync().expect("sync");
+            seg.sync(b).expect("sync");
             let o = open_document(b, &seg, &idx, DOC).expect("open the document");
             assert!(o.replayed <= 127, "n = {n}: replayed {}", o.replayed);
             assert_eq!(o.replayed as u64, n % 128, "n = {n}");
@@ -96,14 +96,14 @@ fn saved_file(
     b: &saman::Blocking,
     sb: &raun::Sandbox,
 ) -> (std::path::PathBuf, Segment, HashMap<DocId, DocIndex>) {
-    let d = dir(sb, "huge");
+    let d = dir(b, sb, "huge");
     let file = d.join("doc.txt");
     let mut f = eitri::create_exclusive(b, &file, 0o600).expect("the saved file");
     f.write_all("line of the saved file\n".repeat(50_000).as_bytes())
         .expect("write");
     drop(f);
     let seg = Segment::open(b, &d, "a.seg").expect("open");
-    let (mtime_ns, len) = file_stamp(&file).expect("stamp");
+    let (mtime_ns, len) = file_stamp(b, &file).expect("stamp");
     let mut idx: HashMap<DocId, DocIndex> = HashMap::new();
     idx.entry(DOC).or_default().push(
         seg.next_offset(),
@@ -125,7 +125,7 @@ fn a_huge_file_reopens_from_the_file_and_replays_edits_since_save() {
             seg.append(&Record::Event(insert(seq, "HEAD")))
                 .expect("append");
         }
-        seg.sync().expect("sync");
+        seg.sync(b).expect("sync");
         let o = open_document(b, &seg, &idx, DOC).expect("open");
         assert_eq!(o.replayed, 5);
         let plain = Buffer::open_mapped(b, &file).expect("plain open");

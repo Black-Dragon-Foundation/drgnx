@@ -49,6 +49,7 @@ impl LineCache {
     /// TEXT shaped in role R for scale S: the cached line, or a new one.
     pub fn get(
         &mut self,
+        b: &saman::Blocking,
         f: &Fonts,
         r: Role,
         text: &str,
@@ -70,7 +71,7 @@ impl LineCache {
             return run.clone();
         }
         self.misses += 1;
-        let run = Arc::new(shape(f, r, text, lang, s));
+        let run = Arc::new(shape(b, f, r, text, lang, s));
         while self.lines.len() >= self.cap {
             let Some((_, old)) = self.order.pop_first() else {
                 break;

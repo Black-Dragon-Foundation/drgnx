@@ -106,23 +106,27 @@ pub struct Grammars {
 
 impl Grammars {
     /// ENTRIES, each checked against its hash and loaded now, on this thread.
-    pub fn load(entries: Vec<Entry>) -> Grammars {
+    pub fn load(b: &saman::Blocking, entries: Vec<Entry>) -> Grammars {
         Grammars {
             loaded: entries
                 .into_iter()
-                .map(|e| (e.name.clone(), load_entry(&e).map(std::sync::Arc::new)))
+                .map(|e| (e.name.clone(), load_entry(b, &e).map(std::sync::Arc::new)))
                 .collect(),
         }
     }
 
     /// The lock in LOCK_FILE and the libraries under GRAMMARS, loaded. A lock that is missing names none.
-    pub fn load_lock(lock_file: &Path, grammars: &Path) -> villa::Result<Grammars> {
-        let entries = match eitri::fs::read(lock_file) {
+    pub fn load_lock(
+        b2: &saman::Blocking,
+        lock_file: &Path,
+        grammars: &Path,
+    ) -> villa::Result<Grammars> {
+        let entries = match eitri::fs::read(b2, lock_file) {
             Ok(b) => from_lock(&b, grammars)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),
         };
-        Ok(Grammars::load(entries))
+        Ok(Grammars::load(b2, entries))
     }
 
     /// The grammar NAME (`rust`, `tsx`), or why it is not there.
@@ -150,7 +154,7 @@ impl Grammars {
     }
 }
 
-fn load_entry(entry: &Entry) -> Result<Loaded, Missing> {
+fn load_entry(b: &saman::Blocking, entry: &Entry) -> Result<Loaded, Missing> {
     let missing = |why: MissingWhy| Missing {
         name: entry.name.clone(),
         why,
@@ -158,7 +162,7 @@ fn load_entry(entry: &Entry) -> Result<Loaded, Missing> {
     if !entry.lib.is_file() {
         return Err(missing(MissingWhy::NoFile(entry.lib.clone())));
     }
-    let got = file_sha256(&entry.lib).map_err(|e| missing(MissingWhy::Load(e.to_string())))?;
+    let got = file_sha256(b, &entry.lib).map_err(|e| missing(MissingWhy::Load(e.to_string())))?;
     if got != entry.sha256 {
         return Err(missing(MissingWhy::Hash {
             got,

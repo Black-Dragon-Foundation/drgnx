@@ -47,12 +47,15 @@ fn main() -> ExitCode {
         ),
         format!("plan_calibrate: calibrate_ms_mean = {mean:.3}"),
     ];
-    let written = std::path::Path::new(&out)
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .is_ok()
-        // the bench's own thread, which no runtime owns: the write takes the blocking token
-        && saman::entry(|b| report.write_json(b, &out)).is_ok_and(|r| r.is_ok());
+    // the bench's own thread, which no runtime owns: the folder and the write take the blocking token
+    let written = saman::entry(|b| {
+        std::path::Path::new(&out)
+            .parent()
+            .map_or(Ok(()), |p| eitri::fs::create_dir_all(b, p))
+            .is_ok()
+            && report.write_json(b, &out).is_ok()
+    })
+    .unwrap_or(false);
     if !written {
         lines.push(format!("plan_calibrate: cannot write {out}"));
     }

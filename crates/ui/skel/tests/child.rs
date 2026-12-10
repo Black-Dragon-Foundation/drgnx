@@ -13,7 +13,6 @@ use skel::wayland::WaylandShell;
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use stund::Instant;
@@ -24,11 +23,11 @@ struct Recorder {
 }
 
 impl Recorder {
-    fn start() -> Recorder {
-        Recorder::start_profile("sway")
+    fn start(b: &saman::Blocking) -> Recorder {
+        Recorder::start_profile(b, "sway")
     }
 
-    fn start_profile(name: &str) -> Recorder {
+    fn start_profile(b: &saman::Blocking, name: &str) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
         let bin = std::env::var_os("NH_RECORDER")
             .map(PathBuf::from)
@@ -38,7 +37,7 @@ impl Recorder {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("nhshell-child-{}-{n}", std::process::id()));
-        eitri::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ritari/profiles")
             .join(format!("{name}.json"));
@@ -60,13 +59,13 @@ impl Recorder {
         Recorder { child, dir }
     }
 
-    fn open(&self) -> WaylandShell {
+    fn open(&self, b: &saman::Blocking) -> WaylandShell {
         let display = CString::new(self.dir.join("wl").as_os_str().as_bytes()).unwrap();
-        WaylandShell::open(Some(&display)).expect("open the shell on the recorder")
+        WaylandShell::open(b, Some(&display)).expect("open the shell on the recorder")
     }
 
-    fn control(&self, req: &str) -> String {
-        let mut s = eitri::socket::connect_unix(self.dir.join("control")).unwrap();
+    fn control(&self, b: &saman::Blocking, req: &str) -> String {
+        let mut s = eitri::socket::connect_unix(b, self.dir.join("control")).unwrap();
         writeln!(s, "{req}").unwrap();
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
@@ -74,8 +73,8 @@ impl Recorder {
     }
 
     /// The `tree` reply split into one text per surface.
-    fn tree(&self) -> Vec<String> {
-        let r = self.control(r#"{"cmd":"tree"}"#);
+    fn tree(&self, b: &saman::Blocking) -> Vec<String> {
+        let r = self.control(b, r#"{"cmd":"tree"}"#);
         r.split("{\"above\":")
             .skip(1)
             .map(|c| format!("{{\"above\":{c}"))
@@ -85,11 +84,17 @@ impl Recorder {
     /// Window `id`'s tree entry once `pred` holds for it, within 3 s.  The recorder names a surface by its protocol id,
     /// with a generation above bit 32 once the client used that protocol id before, while the shell's window ids keep
     /// their own rule; so the entry is the one of the window's protocol id now, which no other live surface has.
-    fn wait_window(&self, shell: &WaylandShell, id: u64, pred: impl Fn(&str) -> bool) -> String {
+    fn wait_window(
+        &self,
+        b: &saman::Blocking,
+        shell: &WaylandShell,
+        id: u64,
+        pred: impl Fn(&str) -> bool,
+    ) -> String {
         let pid = u64::from(shell.surface_protocol_id(id).expect("a window"));
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let node = self.tree().into_iter().find(|n| {
+            let node = self.tree(b).into_iter().find(|n| {
                 n.split_once("\"id\":")
                     .and_then(|(_, r)| {
                         let end = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
@@ -110,9 +115,9 @@ impl Recorder {
         }
     }
 
-    fn wait_surfaces(&self, n: usize) {
+    fn wait_surfaces(&self, b: &saman::Blocking, n: usize) {
         let deadline = Instant::now() + Duration::from_secs(3);
-        while self.tree().len() != n {
+        while self.tree(b).len() != n {
             assert!(Instant::now() < deadline, "never {n} surfaces");
             stund::sleep_blocking(Duration::from_millis(10));
         }
@@ -204,15 +209,15 @@ fn draw(shell: &mut WaylandShell, id: u64, w: i32, h: i32) {
 
 /// The recorder has handled every request the shell sent so far, and the shell every event the recorder sent before
 /// answering: their records are queued, and a state the recorder reports now is the one those requests left.
-fn sync(shell: &WaylandShell) {
+fn sync(b: &saman::Blocking, shell: &WaylandShell) {
     shell
-        .reader_roundtrip(Duration::from_secs(10))
+        .reader_roundtrip(b, Duration::from_secs(10))
         .expect("the reader's roundtrip");
 }
 
 /// The recorder's next commit number.
-fn next_seq(rec: &Recorder) -> u64 {
-    let log = rec.control(r#"{"cmd":"log","since":1}"#);
+fn next_seq(b: &saman::Blocking, rec: &Recorder) -> u64 {
+    let log = rec.control(b, r#"{"cmd":"log","since":1}"#);
     let at = log.find("\"next\":").expect("next") + "\"next\":".len();
     log[at..]
         .chars()
@@ -223,8 +228,8 @@ fn next_seq(rec: &Recorder) -> u64 {
 }
 
 /// The commits the recorder logged from `seq` on, one text each (sorted keys: `ack_serial` opens each).
-fn commits_since(rec: &Recorder, seq: u64) -> Vec<String> {
-    rec.control(&format!(r#"{{"cmd":"log","since":{seq}}}"#))
+fn commits_since(b: &saman::Blocking, rec: &Recorder, seq: u64) -> Vec<String> {
+    rec.control(b, &format!(r#"{{"cmd":"log","since":{seq}}}"#))
         .split("{\"ack_serial\":")
         .skip(1)
         .map(str::to_owned)
@@ -232,9 +237,9 @@ fn commits_since(rec: &Recorder, seq: u64) -> Vec<String> {
 }
 
 /// The commits of surface `id` from `seq` on.
-fn commits_of(rec: &Recorder, seq: u64, id: u64) -> Vec<String> {
+fn commits_of(b: &saman::Blocking, rec: &Recorder, seq: u64, id: u64) -> Vec<String> {
     let key = format!("\"surface\":{id},");
-    commits_since(rec, seq)
+    commits_since(b, rec, seq)
         .into_iter()
         .filter(|c| c.contains(&key))
         .collect()
@@ -248,175 +253,199 @@ mod windows {
     /// surface is made.
     #[test]
     fn a_child_window_is_refused() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        rec.wait_surfaces(1);
-        let made = shell.child_new(&child_desc(NHSHELL_KIND_CHILD, parent, 0, 0, 100, 60));
-        assert_eq!(made, Err(ShellError::Unsupported));
-        assert_eq!(shell.stack(parent, 0, false), Err(ShellError::Unsupported));
-        assert_eq!(shell.window_stacking(parent).unwrap(), Vec::<u64>::new());
-        sync(&shell);
-        assert_eq!(rec.tree().len(), 1, "a surface was made");
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let parent = window(&mut shell);
+            rec.wait_surfaces(b, 1);
+            let made = shell.child_new(&child_desc(NHSHELL_KIND_CHILD, parent, 0, 0, 100, 60));
+            assert_eq!(made, Err(ShellError::Unsupported));
+            assert_eq!(shell.stack(parent, 0, false), Err(ShellError::Unsupported));
+            assert_eq!(shell.window_stacking(parent).unwrap(), Vec::<u64>::new());
+            sync(b, &shell);
+            assert_eq!(rec.tree(b).len(), 1, "a surface was made");
+        })
+        .unwrap();
     }
 
     #[test]
     fn input_region_excludes_shadow() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let w = window(&mut shell);
-        shell
-            .set_input_region(w, &[Rect::new(Px(10), Px(10), Px(80), Px(40))])
-            .unwrap();
-        // recorded: the window's next commit carries it
-        shell.present_bare(w).unwrap();
-        rec.wait_window(&shell, w, |n| {
-            n.contains("\"input_region\":[[10,10,80,40]]")
-        });
-        // none at all: the whole surface again
-        shell.set_input_region(w, &[]).unwrap();
-        shell.present_bare(w).unwrap();
-        rec.wait_window(&shell, w, |n| n.contains("\"input_region\":null"));
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let w = window(&mut shell);
+            shell
+                .set_input_region(w, &[Rect::new(Px(10), Px(10), Px(80), Px(40))])
+                .unwrap();
+            // recorded: the window's next commit carries it
+            shell.present_bare(w).unwrap();
+            rec.wait_window(b, &shell, w, |n| {
+                n.contains("\"input_region\":[[10,10,80,40]]")
+            });
+            // none at all: the whole surface again
+            shell.set_input_region(w, &[]).unwrap();
+            shell.present_bare(w).unwrap();
+            rec.wait_window(b, &shell, w, |n| n.contains("\"input_region\":null"));
+        })
+        .unwrap();
     }
 
     #[test]
     fn an_unmapped_window_has_no_buffer() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let w = window(&mut shell);
-        rec.wait_window(&shell, w, |n| n.contains("\"mapped\":true"));
-        shell.set_mapped(w, false).unwrap();
-        shell.present_bare(w).unwrap();
-        let n = rec.wait_window(&shell, w, |n| n.contains("\"mapped\":false"));
-        assert!(n.contains("\"buffer\":null"), "{n}");
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let w = window(&mut shell);
+            rec.wait_window(b, &shell, w, |n| n.contains("\"mapped\":true"));
+            shell.set_mapped(w, false).unwrap();
+            shell.present_bare(w).unwrap();
+            let n = rec.wait_window(b, &shell, w, |n| n.contains("\"mapped\":false"));
+            assert!(n.contains("\"buffer\":null"), "{n}");
+        })
+        .unwrap();
     }
 
     #[test]
     fn popup_is_placed_by_its_anchor() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let anchor = Anchor {
-            x: 100,
-            y: 50,
-            w: 10,
-            h: 10,
-            gravity: 8,
-            adjust: 0,
-        };
-        let p = popup(&mut shell, parent, anchor);
-        // the first configure is acked with the popup's first buffer
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == p
-        });
-        draw(&mut shell, p, 60, 30);
-        // below and right of the rectangle: its bottom-right corner is the popup's top-left
-        let n = rec.wait_window(&shell, p, |n| n.contains("\"position\":[110,60]"));
-        assert!(n.contains("\"role\":\"popup\""), "{n}");
-        shell.set_position(p, 20, 25).unwrap();
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == p
-        });
-        shell.present_bare(p).unwrap();
-        rec.wait_window(&shell, p, |n| n.contains("\"position\":[30,35]"));
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let parent = window(&mut shell);
+            let anchor = Anchor {
+                x: 100,
+                y: 50,
+                w: 10,
+                h: 10,
+                gravity: 8,
+                adjust: 0,
+            };
+            let p = popup(&mut shell, parent, anchor);
+            // the first configure is acked with the popup's first buffer
+            wait_for(&mut shell, |e| {
+                e.kind() == Kind::FrameReady && e.window == p
+            });
+            draw(&mut shell, p, 60, 30);
+            // below and right of the rectangle: its bottom-right corner is the popup's top-left
+            let n = rec.wait_window(b, &shell, p, |n| n.contains("\"position\":[110,60]"));
+            assert!(n.contains("\"role\":\"popup\""), "{n}");
+            shell.set_position(p, 20, 25).unwrap();
+            wait_for(&mut shell, |e| {
+                e.kind() == Kind::FrameReady && e.window == p
+            });
+            shell.present_bare(p).unwrap();
+            rec.wait_window(b, &shell, p, |n| n.contains("\"position\":[30,35]"));
+        })
+        .unwrap();
     }
 
     /// The tip bug: a reposition takes effect when the client acks and commits.  The ack makes the popup ready
     /// (`OWED`), and a bare commit carries it.
     #[test]
     fn popup_move_applies_with_the_acks_commit() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let anchor = Anchor {
-            x: 100,
-            y: 50,
-            w: 10,
-            h: 10,
-            gravity: 8,
-            adjust: 0,
-        };
-        let p = popup(&mut shell, parent, anchor);
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == p
-        });
-        draw(&mut shell, p, 60, 30);
-        rec.wait_window(&shell, p, |n| n.contains("\"position\":[110,60]"));
-        shell.set_position(p, 20, 25).unwrap();
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == p
-        });
-        assert_eq!(shell.window_ready(p).unwrap(), NHSHELL_READY_OWED);
-        // acked, not committed: the position stays
-        sync(&shell);
-        rec.wait_window(&shell, p, |n| n.contains("\"position\":[110,60]"));
-        shell.present_bare(p).unwrap();
-        rec.wait_window(&shell, p, |n| n.contains("\"position\":[30,35]"));
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let parent = window(&mut shell);
+            let anchor = Anchor {
+                x: 100,
+                y: 50,
+                w: 10,
+                h: 10,
+                gravity: 8,
+                adjust: 0,
+            };
+            let p = popup(&mut shell, parent, anchor);
+            wait_for(&mut shell, |e| {
+                e.kind() == Kind::FrameReady && e.window == p
+            });
+            draw(&mut shell, p, 60, 30);
+            rec.wait_window(b, &shell, p, |n| n.contains("\"position\":[110,60]"));
+            shell.set_position(p, 20, 25).unwrap();
+            wait_for(&mut shell, |e| {
+                e.kind() == Kind::FrameReady && e.window == p
+            });
+            assert_eq!(shell.window_ready(p).unwrap(), NHSHELL_READY_OWED);
+            // acked, not committed: the position stays
+            sync(b, &shell);
+            rec.wait_window(b, &shell, p, |n| n.contains("\"position\":[110,60]"));
+            shell.present_bare(p).unwrap();
+            rec.wait_window(b, &shell, p, |n| n.contains("\"position\":[30,35]"));
+        })
+        .unwrap();
     }
 
     /// A popup takes no buffer before its first configure.
     #[test]
     fn popup_takes_no_buffer_before_its_first_configure() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let p = popup(&mut shell, parent, Anchor::default());
-        shell.window_dirty(p).unwrap();
-        assert_eq!(shell.window_ready(p).unwrap(), 0);
-        assert!(shell.present_begin(p, 60, 30).is_err());
-        // the configure is dispatched: its content ack makes the popup ready
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == p
-        });
-        assert_ne!(shell.window_ready(p).unwrap() & NHSHELL_READY_CONTENT, 0);
-        assert!(shell.present_begin(p, 60, 30).is_ok());
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let parent = window(&mut shell);
+            let p = popup(&mut shell, parent, Anchor::default());
+            shell.window_dirty(p).unwrap();
+            assert_eq!(shell.window_ready(p).unwrap(), 0);
+            assert!(shell.present_begin(p, 60, 30).is_err());
+            // the configure is dispatched: its content ack makes the popup ready
+            wait_for(&mut shell, |e| {
+                e.kind() == Kind::FrameReady && e.window == p
+            });
+            assert_ne!(shell.window_ready(p).unwrap() & NHSHELL_READY_CONTENT, 0);
+            assert!(shell.present_begin(p, 60, 30).is_ok());
+        })
+        .unwrap();
     }
 
     /// Below `xdg_popup` v3 a move recreates the popup: the answer is "redraw all", the old `xdg_surface` is acked
     /// no more, and the next buffer maps the new popup.
     #[test]
     fn popup_recreate_asks_for_a_redraw() {
-        let rec = Recorder::start_profile("xdg-v2");
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let anchor = Anchor {
-            x: 100,
-            y: 50,
-            w: 10,
-            h: 10,
-            gravity: 8,
-            adjust: 0,
-        };
-        let p = popup(&mut shell, parent, anchor);
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == p
-        });
-        draw(&mut shell, p, 60, 30);
-        rec.wait_window(&shell, p, |n| n.contains("\"position\":[110,60]"));
-        assert!(shell.set_position(p, 20, 25).unwrap(), "redraw all");
-        // the new popup is configured again, and that first configure wants a buffer
-        wait_for(&mut shell, |e| {
-            e.kind() == Kind::FrameReady && e.window == p
-        });
-        assert_ne!(shell.window_ready(p).unwrap() & NHSHELL_READY_CONTENT, 0);
-        draw(&mut shell, p, 60, 30);
-        let n = rec.wait_window(&shell, p, |n| n.contains("\"position\":[30,35]"));
-        assert!(!n.contains("\"buffer\":null"), "{n}");
-        // the connection is still up: the recorder raised no protocol error
-        assert!(shell.next_event().is_ok());
+        saman::entry(|b| {
+            let rec = Recorder::start_profile(b, "xdg-v2");
+            let mut shell = rec.open(b);
+            let parent = window(&mut shell);
+            let anchor = Anchor {
+                x: 100,
+                y: 50,
+                w: 10,
+                h: 10,
+                gravity: 8,
+                adjust: 0,
+            };
+            let p = popup(&mut shell, parent, anchor);
+            wait_for(&mut shell, |e| {
+                e.kind() == Kind::FrameReady && e.window == p
+            });
+            draw(&mut shell, p, 60, 30);
+            rec.wait_window(b, &shell, p, |n| n.contains("\"position\":[110,60]"));
+            assert!(shell.set_position(p, 20, 25).unwrap(), "redraw all");
+            // the new popup is configured again, and that first configure wants a buffer
+            wait_for(&mut shell, |e| {
+                e.kind() == Kind::FrameReady && e.window == p
+            });
+            assert_ne!(shell.window_ready(p).unwrap() & NHSHELL_READY_CONTENT, 0);
+            draw(&mut shell, p, 60, 30);
+            let n = rec.wait_window(b, &shell, p, |n| n.contains("\"position\":[30,35]"));
+            assert!(!n.contains("\"buffer\":null"), "{n}");
+            // the connection is still up: the recorder raised no protocol error
+            assert!(shell.next_event().is_ok());
+        })
+        .unwrap();
     }
 
     #[test]
     fn popup_done_event_posted() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let p = popup(&mut shell, parent, Anchor::default());
-        rec.wait_window(&shell, p, |_| true);
-        let r = rec.control(&format!(r#"{{"cmd":"popup_done","surface":{p}}}"#));
-        assert!(r.contains("\"ok\":true"), "{r}");
-        let ev = wait_for(&mut shell, |e| e.kind() == Kind::PopupDone);
-        assert_eq!(ev.window, p);
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let parent = window(&mut shell);
+            let p = popup(&mut shell, parent, Anchor::default());
+            rec.wait_window(b, &shell, p, |_| true);
+            let r = rec.control(b, &format!(r#"{{"cmd":"popup_done","surface":{p}}}"#));
+            assert!(r.contains("\"ok\":true"), "{r}");
+            let ev = wait_for(&mut shell, |e| e.kind() == Kind::PopupDone);
+            assert_eq!(ev.window, p);
+        })
+        .unwrap();
     }
 
     /// The host names a popup that went with its parent until it destroys the popup in turn: it is told, and no new
@@ -424,34 +453,37 @@ mod windows {
     /// different numbers of them, so their mix comes to it.
     #[test]
     fn a_popup_gone_with_its_parent_keeps_its_id_from_new_windows() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let parent = window(&mut shell);
-        let other = window(&mut shell);
-        let p = popup(&mut shell, other, Anchor::default());
-        rec.wait_window(&shell, p, |_| true);
-        shell.window_destroy(other).unwrap();
-        let ev = wait_for(&mut shell, |e| e.kind() == Kind::PopupDone);
-        assert_eq!(ev.window, p);
-        rec.wait_surfaces(1);
-        // the ids the recorder let go of (`delete_id`) are read, so the client library hands them out again
-        shell.roundtrip().unwrap();
-        let top = WindowDesc {
-            w: 200,
-            h: 100,
-            title: "t".into(),
-            app_id: "nidhogg.test".into(),
-            flags: 0,
-        };
-        let mut made = Vec::new();
-        for i in 0..24 {
-            made.push(match i % 3 {
-                2 => popup(&mut shell, parent, Anchor::default()),
-                _ => shell.window_new(&top).unwrap(),
-            });
-        }
-        assert!(!made.contains(&p), "{p} in {made:?}");
-        assert!(shell.window_destroy(p).is_err());
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let parent = window(&mut shell);
+            let other = window(&mut shell);
+            let p = popup(&mut shell, other, Anchor::default());
+            rec.wait_window(b, &shell, p, |_| true);
+            shell.window_destroy(other).unwrap();
+            let ev = wait_for(&mut shell, |e| e.kind() == Kind::PopupDone);
+            assert_eq!(ev.window, p);
+            rec.wait_surfaces(b, 1);
+            // the ids the recorder let go of (`delete_id`) are read, so the client library hands them out again
+            shell.roundtrip().unwrap();
+            let top = WindowDesc {
+                w: 200,
+                h: 100,
+                title: "t".into(),
+                app_id: "nidhogg.test".into(),
+                flags: 0,
+            };
+            let mut made = Vec::new();
+            for i in 0..24 {
+                made.push(match i % 3 {
+                    2 => popup(&mut shell, parent, Anchor::default()),
+                    _ => shell.window_new(&top).unwrap(),
+                });
+            }
+            assert!(!made.contains(&p), "{p} in {made:?}");
+            assert!(shell.window_destroy(p).is_err());
+        })
+        .unwrap();
     }
 }
 
@@ -461,29 +493,32 @@ mod alpha {
     /// The multiplier is recorded: nothing goes out until the window presents, and a bare commit carries it.
     #[test]
     fn recorded_multiplier_applies_bare() {
-        let rec = Recorder::start();
-        let mut shell = rec.open();
-        let root = window(&mut shell);
-        rec.wait_window(&shell, root, |n| n.contains("\"mapped\":true"));
-        let seq = next_seq(&rec);
-        shell.set_alpha(root, u32::MAX / 2).unwrap();
-        sync(&shell);
-        assert!(commits_since(&rec, seq).is_empty(), "recorded, not sent");
-        shell.present_bare(root).unwrap();
-        sync(&shell);
-        let first = commits_of(&rec, seq, root)
-            .into_iter()
-            .next()
-            .expect("a commit");
-        assert!(first.contains("\"buffer\":null"), "{first}");
-        assert!(first.contains("\"frame_cb\":false"), "{first}");
-        let at = first.find("\"alpha\":").expect("an alpha") + "\"alpha\":".len();
-        let alpha: f64 = first[at..]
-            .split([',', '}'])
-            .next()
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert!((alpha - 0.5).abs() < 0.01, "alpha {alpha}");
+        saman::entry(|b| {
+            let rec = Recorder::start(b);
+            let mut shell = rec.open(b);
+            let root = window(&mut shell);
+            rec.wait_window(b, &shell, root, |n| n.contains("\"mapped\":true"));
+            let seq = next_seq(b, &rec);
+            shell.set_alpha(root, u32::MAX / 2).unwrap();
+            sync(b, &shell);
+            assert!(commits_since(b, &rec, seq).is_empty(), "recorded, not sent");
+            shell.present_bare(root).unwrap();
+            sync(b, &shell);
+            let first = commits_of(b, &rec, seq, root)
+                .into_iter()
+                .next()
+                .expect("a commit");
+            assert!(first.contains("\"buffer\":null"), "{first}");
+            assert!(first.contains("\"frame_cb\":false"), "{first}");
+            let at = first.find("\"alpha\":").expect("an alpha") + "\"alpha\":".len();
+            let alpha: f64 = first[at..]
+                .split([',', '}'])
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((alpha - 0.5).abs() < 0.01, "alpha {alpha}");
+        })
+        .unwrap();
     }
 }

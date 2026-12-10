@@ -207,7 +207,7 @@ pub fn compact_step(
     });
     if let Err(e) = st.run(s, &rewrite, &[s], std::collections::BTreeSet::new()) {
         if let Some(log) = st.logs.get(&s) {
-            log.discard(&prepared)?;
+            log.discard(b, &prepared)?;
         }
         return Err(e);
     }

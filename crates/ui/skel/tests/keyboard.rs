@@ -127,17 +127,18 @@ mod keyboard {
 
     #[test]
     fn keys_arrive_with_focus() {
-        let rec = Recorder::start("sway");
-        let mut shell = rec.open();
+        saman::entry(|b| {
+        let rec = Recorder::start(b, "sway");
+        let mut shell = rec.open(b);
         let surface = shell.surface_new().unwrap();
         shell.flush().unwrap();
-        let reply = rec.control_ok(
+        let reply = rec.control_ok(b,
             r#"{"cmd":"keymap","rmlvo":{"rules":"evdev","model":"pc105","layout":"us","variant":"","options":""}}"#,
         );
         assert!(reply.contains("\"ok\":true"), "{reply}");
-        let reply = rec.control_ok(&format!(r#"{{"cmd":"focus","surface":{surface}}}"#));
+        let reply = rec.control_ok(b, &format!(r#"{{"cmd":"focus","surface":{surface}}}"#));
         assert!(reply.contains("\"ok\":true"), "{reply}");
-        let reply = rec.control_ok(r#"{"cmd":"key","text":"a"}"#);
+        let reply = rec.control_ok(b, r#"{"cmd":"key","text":"a"}"#);
         assert!(reply.contains("\"ok\":true"), "{reply}");
         // FOCUS, then the press and the release of "a"
         let mut keys = Vec::new();
@@ -157,5 +158,6 @@ mod keyboard {
             assert_eq!(k.keysym, u32::from(b'a'));
             assert_eq!(&k.utf8[..2], b"a\0");
         }
+    }).unwrap();
     }
 }

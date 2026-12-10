@@ -144,7 +144,7 @@ fn within(p: &Path, dir: &Path) -> bool {
 fn write_profile(b: &saman::Blocking, dir: &Path, text: &str) -> io::Result<PathBuf> {
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
-        io::Read::read_exact(&mut eitri::fs::open("/dev/urandom")?, &mut bytes)?;
+        io::Read::read_exact(&mut eitri::fs::open(b, "/dev/urandom")?, &mut bytes)?;
         let file = dir.join(format!(
             "{PROFILE_PREFIX}{:016x}.sb",
             u64::from_ne_bytes(bytes)
@@ -184,14 +184,14 @@ mod tests {
     }
 
     /// A Mac spec over a fixture `/tmp/glp-XXXXXX/{task,home,tmp,run/s/S1}`.
-    fn fixture() -> (tempfile::TempDir, Spec) {
+    fn fixture(b: &saman::Blocking) -> (tempfile::TempDir, Spec) {
         let top = tempfile::Builder::new()
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let root = eitri::fs::canonicalize(top.path()).unwrap();
+        let root = eitri::fs::canonicalize(b, top.path()).unwrap();
         for d in ["task", "home", "tmp", "objects", "run/s/S1"] {
-            eitri::fs::create_dir_all(root.join(d)).unwrap();
+            eitri::fs::create_dir_all(b, root.join(d)).unwrap();
         }
         let spec = Spec {
             read: vec![],
@@ -225,8 +225,8 @@ mod tests {
         }
     }
 
-    fn entries(d: &Path) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = eitri::fs::read_dir(d)
+    fn entries(b: &saman::Blocking, d: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(b, d)
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn profile_goes_to_the_session_dir_or_argv() {
         saman::entry(|b| {
-            let (_top, s) = fixture();
+            let (_top, s) = fixture(b);
             let run_dir = s.run.as_ref().unwrap().source.clone();
             let writable: Vec<PathBuf> = [
                 s.write[0].clone(),
@@ -255,7 +255,7 @@ mod tests {
             let target = s.write[0].join("victim");
             eitri::replace_file(b, &target, b"keep").unwrap();
             let planted = run_dir.join("profile-0000000000000000.sb");
-            eitri::fs::symlink(&target, &planted).unwrap();
+            eitri::fs::symlink(b, &target, &planted).unwrap();
             let valid = ValidSpec::assume_valid(s.clone(), Target::Macos);
             let r = prepare(b, &valid, &mac, &fake_sandbox_exec(), &cmd).unwrap();
             let file = r.profile_file.clone().unwrap();
@@ -287,7 +287,7 @@ mod tests {
                     ("CANARY".into(), "x y".into())
                 ]
             );
-            let meta = eitri::fs::symlink_metadata(&file).unwrap();
+            let meta = eitri::fs::symlink_metadata(b, &file).unwrap();
             assert!(meta.is_file());
             assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
             assert_eq!(
@@ -295,19 +295,23 @@ mod tests {
                 sbpl::profile(&valid, &mac).unwrap()
             );
             assert_eq!(eitri::read_string(b, &target, 1 << 20).unwrap(), "keep");
-            assert!(eitri::fs::symlink_metadata(&planted).unwrap().is_symlink());
+            assert!(
+                eitri::fs::symlink_metadata(b, &planted)
+                    .unwrap()
+                    .is_symlink()
+            );
             // A second run in the same session (a wider spec, started at once) gets a file of its own: the first run's
             // file still holds the first profile (gate review S7: two starts never swap policies).
             let mut wider = s.clone();
             wider.write.push(s.tmp.clone().unwrap().join("more"));
-            eitri::fs::create_dir(&wider.write[1]).unwrap();
+            eitri::fs::create_dir(b, &wider.write[1]).unwrap();
             let wider = ValidSpec::assume_valid(wider, Target::Macos);
             let r2 = prepare(b, &wider, &mac, &fake_sandbox_exec(), &cmd).unwrap();
             let file2 = r2.profile_file.clone().unwrap();
             assert_ne!(file2, file);
             let mut want = vec![file.clone(), file2.clone(), planted.clone()];
             want.sort();
-            assert_eq!(entries(&run_dir), want);
+            assert_eq!(entries(b, &run_dir), want);
             assert_eq!(
                 eitri::read_string(b, &file, 1 << 20).unwrap(),
                 sbpl::profile(&valid, &mac).unwrap()
@@ -324,7 +328,7 @@ mod tests {
             let mut norun = s.clone();
             norun.run = None;
             norun.sockets = vec![];
-            let before: Vec<Vec<PathBuf>> = writable.iter().map(|w| entries(w)).collect();
+            let before: Vec<Vec<PathBuf>> = writable.iter().map(|w| entries(b, w)).collect();
             let v2 = ValidSpec::assume_valid(norun, Target::Macos);
             let r = prepare(b, &v2, &mac, &fake_sandbox_exec(), &cmd).unwrap();
             assert_eq!(r.profile_file, None);
@@ -338,26 +342,26 @@ mod tests {
                     "-l".into()
                 ]
             );
-            let after: Vec<Vec<PathBuf>> = writable.iter().map(|w| entries(w)).collect();
+            let after: Vec<Vec<PathBuf>> = writable.iter().map(|w| entries(b, w)).collect();
             assert_eq!(before, after);
 
             // A session dir under a writable root (validation refuses it; refused here too) is never written to.
             let mut under = s.clone();
             let inside = s.write[0].join("run");
-            eitri::fs::create_dir(&inside).unwrap();
+            eitri::fs::create_dir(b, &inside).unwrap();
             under.run = Some(bind(Mode::Ro, &inside));
             under.sockets = vec![];
             let v3 = ValidSpec::assume_valid(under, Target::Macos);
             assert!(prepare(b, &v3, &mac, &fake_sandbox_exec(), &cmd).is_err());
-            assert!(entries(&inside).is_empty());
+            assert!(entries(b, &inside).is_empty());
             let mut in_tmp = s.clone();
             let t = s.tmp.clone().unwrap().join("S1");
-            eitri::fs::create_dir(&t).unwrap();
+            eitri::fs::create_dir(b, &t).unwrap();
             in_tmp.run = Some(bind(Mode::Ro, &t));
             in_tmp.sockets = vec![];
             let v4 = ValidSpec::assume_valid(in_tmp, Target::Macos);
             assert!(prepare(b, &v4, &mac, &fake_sandbox_exec(), &cmd).is_err());
-            assert!(entries(&t).is_empty());
+            assert!(entries(b, &t).is_empty());
             // Under the rw home or the rw bind: refused. Under the same dirs read-only: they are no write roots.
             for (home_mode, bind_mode) in [
                 (Mode::Rw, Mode::Ro),
@@ -369,7 +373,7 @@ mod tests {
                     s.binds[0].source.clone(),
                 ] {
                     let sub = dir.join(format!("run-{home_mode:?}-{bind_mode:?}"));
-                    eitri::fs::create_dir(&sub).unwrap();
+                    eitri::fs::create_dir(b, &sub).unwrap();
                     let mut x = s.clone();
                     x.home.as_mut().unwrap().mode = home_mode;
                     x.binds[0].mode = bind_mode;
@@ -385,7 +389,7 @@ mod tests {
                         "{} {home_mode:?} {bind_mode:?}",
                         sub.display()
                     );
-                    assert_eq!(entries(&sub).is_empty(), rw);
+                    assert_eq!(entries(b, &sub).is_empty(), rw);
                 }
             }
         })
@@ -396,7 +400,7 @@ mod tests {
     #[test]
     fn a_profile_write_error_is_reported_not_retried() {
         saman::entry(|b| {
-            let (top, _s) = fixture();
+            let (top, _s) = fixture(b);
             let gone = top.path().join("no-such-session");
             let e = write_profile(b, &gone, "(version 1)").unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
@@ -407,7 +411,7 @@ mod tests {
     #[test]
     fn commands_sandbox_exec_would_misread_are_refused() {
         saman::entry(|b| {
-            let (_top, s) = fixture();
+            let (_top, s) = fixture(b);
             let valid = ValidSpec::assume_valid(s, Target::Macos);
             let mac = MacContext::default();
             for cmd in [
@@ -433,7 +437,7 @@ mod tests {
     #[test]
     fn a_huge_inline_profile_is_refused() {
         saman::entry(|b| {
-            let (_top, mut s) = fixture();
+            let (_top, mut s) = fixture(b);
             s.run = None;
             s.sockets = vec![];
             // Many reads of 900-byte paths: well over MAX_INLINE. The control: a few of them pass.

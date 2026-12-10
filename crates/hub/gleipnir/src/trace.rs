@@ -255,8 +255,8 @@ pub fn install() -> io::Result<OwnedFd> {
 /// Offer the command at `sock` (the traced side; see the module). Never refuses the command: every outcome but
 /// [`Offered::Lost`] lets it run.
 #[cfg(target_os = "linux")]
-pub fn offer(sock: &Path, scope: Scope, command: &str) -> Offered {
-    linux::offer(sock, scope, command)
+pub fn offer(b: &saman::Blocking, sock: &Path, scope: Scope, command: &str) -> Offered {
+    linux::offer(b, sock, scope, command)
 }
 
 /// Offer the command: untraced off Linux.
@@ -328,13 +328,13 @@ fn unsupported() -> io::Error {
 /// `gleipnir-trace CMD`: offer CMD at `$GLEIPNIR_TRACE_SOCK`, then `exec bash -c CMD` whatever the answer. The
 /// command's output and exit are its own; the wrapper writes nothing unless the hand-off left it unable to run (the
 /// listener installed but not handed over: 125).
-pub fn wrapper_main(args: Vec<OsString>) -> i32 {
+pub fn wrapper_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     let [_, cmd] = args.as_slice() else {
         annall::err_line(&format!("usage: {WRAPPER_NAME} COMMAND"));
         return 2;
     };
     if let (Some(sock), Some(text)) = (std::env::var_os(SOCK_ENV), cmd.to_str())
-        && let Offered::Lost(why) = offer(Path::new(&sock), Scope::Step, text)
+        && let Offered::Lost(why) = offer(b, Path::new(&sock), Scope::Step, text)
     {
         annall::err_line(&format!("{WRAPPER_NAME}: {why}"));
         return 125;
@@ -491,11 +491,11 @@ mod linux {
         s.set_write_timeout(Some(HANDOFF_DEADLINE))
     }
 
-    pub(super) fn offer(sock: &Path, scope: Scope, command: &str) -> Offered {
+    pub(super) fn offer(b: &saman::Blocking, sock: &Path, scope: Scope, command: &str) -> Offered {
         if command.len() > HELLO_MAX {
             return Offered::Untraced(format!("the command is longer than {HELLO_MAX} bytes"));
         }
-        let s = match eitri::socket::connect_unix(sock) {
+        let s = match eitri::socket::connect_unix(b, sock) {
             Ok(s) => s,
             Err(e) => {
                 return Offered::Untraced(format!("no supervisor at {}: {e}", sock.display()));
@@ -829,14 +829,14 @@ mod linux {
             } else if !self.reading.load(Ordering::Relaxed) {
                 ended.unread += 1;
             } else if self.valid(n.id) {
-                let path = self.path(n.pid, ptr);
+                let path = self.path(b, n.pid, ptr);
                 let flags = match call {
                     Call::Open => a[1],
                     Call::Openat => a[2],
-                    Call::Openat2 => self.u64_at(n.pid, a[2]).unwrap_or(0),
+                    Call::Openat2 => self.u64_at(b, n.pid, a[2]).unwrap_or(0),
                 };
                 let base = match &path {
-                    Some(p) if p.first() != Some(&b'/') => base_of(n.pid, dirfd),
+                    Some(p) if p.first() != Some(&b'/') => base_of(b, n.pid, dirfd),
                     _ => None,
                 };
                 if let Some(p) = path
@@ -881,21 +881,21 @@ mod linux {
             unsafe { libc::ioctl(self.fd.as_raw_fd(), IOCTL_SEND as _, &resp as *const Resp) };
         }
 
-        fn mem(&mut self, pid: u32) -> Option<&File> {
+        fn mem(&mut self, b: &saman::Blocking, pid: u32) -> Option<&File> {
             if !self.mems.contains_key(&pid) {
                 if self.mems.len() >= MEMS_MAX {
                     self.mems.clear();
                 }
-                let f = eitri::fs::open(format!("/proc/{pid}/mem")).ok()?;
+                let f = eitri::fs::open(b, format!("/proc/{pid}/mem")).ok()?;
                 self.mems.insert(pid, f);
             }
             self.mems.get(&pid)
         }
 
         /// The NUL-terminated string at `addr` in `pid`'s memory; a reused pid's stale file is opened again once.
-        fn path(&mut self, pid: u32, addr: u64) -> Option<Vec<u8>> {
+        fn path(&mut self, b: &saman::Blocking, pid: u32, addr: u64) -> Option<Vec<u8>> {
             for _ in 0..2 {
-                if let Some(p) = self.mem(pid).and_then(|f| read_cstr(f, addr)) {
+                if let Some(p) = self.mem(b, pid).and_then(|f| read_cstr(f, addr)) {
                     return Some(p);
                 }
                 self.mems.remove(&pid);
@@ -903,9 +903,9 @@ mod linux {
             None
         }
 
-        fn u64_at(&mut self, pid: u32, addr: u64) -> Option<u64> {
+        fn u64_at(&mut self, b2: &saman::Blocking, pid: u32, addr: u64) -> Option<u64> {
             let mut b = [0u8; 8];
-            self.mem(pid)?.read_exact_at(&mut b, addr).ok()?;
+            self.mem(b2, pid)?.read_exact_at(&mut b, addr).ok()?;
             Some(u64::from_ne_bytes(b))
         }
 
@@ -929,13 +929,13 @@ mod linux {
     }
 
     /// What a relative path is relative to: the task's working directory, or the dirfd's target.
-    fn base_of(pid: u32, dirfd: i32) -> Option<PathBuf> {
+    fn base_of(b: &saman::Blocking, pid: u32, dirfd: i32) -> Option<PathBuf> {
         let link = if dirfd == libc::AT_FDCWD {
             format!("/proc/{pid}/cwd")
         } else {
             format!("/proc/{pid}/fd/{dirfd}")
         };
-        eitri::fs::read_link(link).ok()
+        eitri::fs::read_link(b, link).ok()
     }
 
     fn read_cstr(mem: &File, mut addr: u64) -> Option<Vec<u8>> {

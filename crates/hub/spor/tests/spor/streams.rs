@@ -21,7 +21,7 @@ fn fork_costs_no_copy() {
         take(b, &mut st, trunk, &evs);
         let fork = st.fork(b, trunk, TaskId(1)).expect("a fork");
         let dir = seg_path(d.path(), fork);
-        let bytes: u64 = eitri::fs::read_dir(dir.parent().expect("a folder"))
+        let bytes: u64 = eitri::fs::read_dir(b, dir.parent().expect("a folder"))
             .map(|rd| {
                 rd.filter_map(Result::ok)
                     .filter_map(|e| e.metadata().ok())

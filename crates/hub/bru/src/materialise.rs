@@ -49,7 +49,7 @@ pub fn materialise(
             continue;
         }
         if let Some(parent) = abs.parent() {
-            eitri::fs::create_dir_all(parent).map_err(io_err("making a folder failed"))?;
+            eitri::fs::create_dir_all(b, parent).map_err(io_err("making a folder failed"))?;
         }
         eitri::fs::write(b, &abs, &bytes).map_err(io_err("writing a file failed"))?;
         files += 1;
@@ -74,7 +74,7 @@ pub fn materialise(
         plain(path)?;
         let abs = root.join(path);
         if current(b, &abs)?.is_some() {
-            eitri::fs::remove_file(&abs).map_err(io_err("removing a file failed"))?;
+            eitri::fs::remove_file(b, &abs).map_err(io_err("removing a file failed"))?;
             removed += 1;
         }
     }

@@ -275,7 +275,7 @@ impl Store {
         bus: Bus,
         synchronous_full: bool,
     ) -> villa::Result<Store> {
-        eitri::fs::create_dir_all(root)?;
+        eitri::fs::create_dir_all(b, root)?;
         let conn = urdr::open_store(
             b,
             &StoreSpec {
@@ -1051,15 +1051,15 @@ impl Store {
     }
 
     /// The bytes of a stream's log files.
-    pub fn disk_bytes(&self, s: StreamId) -> villa::Result<u64> {
-        dir_bytes(&self.stream_dir(s))
+    pub fn disk_bytes(&self, b: &saman::Blocking, s: StreamId) -> villa::Result<u64> {
+        dir_bytes(b, &self.stream_dir(s))
     }
 
     /// The bytes of every stream's log files: what the disk register reports as the log store.
-    pub fn log_bytes(&self) -> villa::Result<u64> {
+    pub fn log_bytes(&self, b: &saman::Blocking) -> villa::Result<u64> {
         let mut n = 0;
         for s in self.all_streams()? {
-            n += self.disk_bytes(s)?;
+            n += self.disk_bytes(b, s)?;
         }
         Ok(n)
     }
@@ -1072,13 +1072,13 @@ impl Store {
             .logs
             .get(&s)
             .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-            .files()?;
+            .files(b)?;
         let mut events: Vec<Event> = Vec::new();
         for path in files {
             let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
                 continue;
             };
-            let len = eitri::fs::metadata(&path)?.len();
+            let len = eitri::fs::metadata(b, &path)?.len();
             let mut records = Segment::reader(b, dir, &name.to_string_lossy(), 0);
             for item in records.by_ref() {
                 if let (_, Record::Event(ev)) = item? {

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use stofn::proc::Command;
 
@@ -32,14 +32,14 @@ fn scripted_hub() {
         if std::env::var_os("RTSK_SCRIPTED_HUB").is_none() {
             return;
         }
-        let socket = paths::socket_path(&paths::Env::process());
+        let socket = paths::socket_path(b, &paths::Env::process());
         let dir = socket.parent().unwrap();
-        eitri::fs::create_dir_all(dir).unwrap();
-        eitri::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::create_dir_all(b, dir).unwrap();
+        eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         // a socket left by an earlier run, when there is one
-        annall::done(eitri::fs::remove_file(&socket), "remove an old socket");
+        annall::done(eitri::fs::remove_file(b, &socket), "remove an old socket");
         eitri::fs::write(b, socket.with_extension("cap"), CAP).unwrap();
-        let listener = eitri::socket::listen_unix(&socket).unwrap();
+        let listener = eitri::socket::listen_unix(b, &socket).unwrap();
         for stream in listener.incoming().flatten() {
             saman::spawn_thread("scripted-hub", move |_b| serve(stream)).unwrap();
         }
@@ -133,7 +133,7 @@ fn run(b: &saman::Blocking, hub: &Path, scenarios: &Path) -> (String, i32) {
 fn rows(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let path = dir.join(name);
-        eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
         eitri::fs::write(b, path, text).unwrap();
     }
 }
@@ -363,7 +363,7 @@ fn bad_params_sends_empty_and_a_wrong_type_to_every_method_with_required_params(
     let broken = json!({"name": "t/broken", "params": {"type": "object", "required": ["b"],
                         "properties": {"b": {"type": "array"}}}});
     let bad = dir.path().join("bad");
-    eitri::fs::create_dir_all(&bad).unwrap();
+    eitri::fs::create_dir_all(b, &bad).unwrap();
     let reg = registry(b, &bad, json!([need, broken]));
     rows(b,
         &bad,

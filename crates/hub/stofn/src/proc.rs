@@ -450,8 +450,8 @@ mod tests {
                 .unwrap();
             let got = String::from_utf8(out.stdout).unwrap();
             assert_eq!(
-                eitri::fs::canonicalize(got.trim()).unwrap(),
-                eitri::fs::canonicalize(dir.path()).unwrap()
+                eitri::fs::canonicalize(b, got.trim()).unwrap(),
+                eitri::fs::canonicalize(b, dir.path()).unwrap()
             );
         })
         .unwrap();

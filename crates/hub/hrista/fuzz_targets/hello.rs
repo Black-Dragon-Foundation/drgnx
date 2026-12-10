@@ -16,13 +16,16 @@ fn cap() -> &'static Cap {
     static CAP: OnceLock<Cap> = OnceLock::new();
     CAP.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("drgnx-fuzz-cap-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("cap");
-        eitri::fs::write(&file, "ab".repeat(32)).unwrap();
-        let cap = Cap::read(&file).unwrap();
-        // the folder is the run's own scratch: one that stays is no failure
-        annall::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");
-        cap
+        saman::entry(|b| {
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let file = dir.join("cap");
+            eitri::fs::write(b, &file, "ab".repeat(32)).unwrap();
+            let cap = Cap::read(b, &file).unwrap();
+            // the folder is the run's own scratch: one that stays is no failure
+            annall::done(eitri::fs::remove_dir_all(b, &dir), "remove the fuzz folder");
+            cap
+        })
+        .unwrap()
     })
 }
 

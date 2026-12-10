@@ -274,7 +274,7 @@ pub fn pages(t: &Table) -> Vec<(String, String)> {
 
 /// Write the pages of T into OUT (made if it is missing); the paths written.
 pub fn man(b: &saman::Blocking, t: &Table, out: &Path) -> villa::Result<Vec<PathBuf>> {
-    eitri::fs::create_dir_all(out)?;
+    eitri::fs::create_dir_all(b, out)?;
     let mut written = Vec::new();
     for (name, text) in pages(t) {
         let path = out.join(name);

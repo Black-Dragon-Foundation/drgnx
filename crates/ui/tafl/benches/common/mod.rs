@@ -113,7 +113,7 @@ impl Bench {
         };
         let mut said = Vec::new();
         if let Some(dir) = std::path::Path::new(&out).parent()
-            && let Err(e) = eitri::fs::create_dir_all(dir)
+            && let Err(e) = eitri::fs::create_dir_all(b, dir)
         {
             said.push(format!("{}: cannot make {}: {e}", self.name, dir.display()));
         }

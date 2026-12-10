@@ -25,21 +25,21 @@ fn adapter() -> String {
     std::env::var("DRGNX_TEST_ADAPTER").expect("DRGNX_TEST_ADAPTER names the adapter")
 }
 
-fn load_on(device: Device, tuning: Tuning) -> LocalEmbedder {
+fn load_on(b: &saman::Blocking, device: Device, tuning: Tuning) -> LocalEmbedder {
     let spec = &MODELS[0];
     let dir =
         PathBuf::from(std::env::var("DRGNX_TEST_MODELS").expect("DRGNX_TEST_MODELS")).join(spec.id);
-    LocalEmbedder::load_tuned(spec, &dir, &device, tuning).unwrap()
+    LocalEmbedder::load_tuned(b, spec, &dir, &device, tuning).unwrap()
 }
 
-fn load(tuning: Tuning) -> LocalEmbedder {
-    load_on(Device::Gpu { adapter: adapter() }, tuning)
+fn load(b: &saman::Blocking, tuning: Tuning) -> LocalEmbedder {
+    load_on(b, Device::Gpu { adapter: adapter() }, tuning)
 }
 
 fn corpus(b: &saman::Blocking) -> Vec<String> {
-    let mut files: Vec<_> = eitri::fs::read_dir("../../../core")
+    let mut files: Vec<_> = eitri::fs::read_dir(b, "../../../core")
         .unwrap()
-        .map(|e| eitri::fs::canonicalize(e.unwrap().path()).unwrap())
+        .map(|e| eitri::fs::canonicalize(b, e.unwrap().path()).unwrap())
         .filter(|p| p.extension().is_some_and(|e| e == "el"))
         .collect();
     files.sort();
@@ -77,8 +77,8 @@ fn in_batches(ids: &[Vec<u32>], budget: usize) -> Vec<Vec<Vec<u32>>> {
     out
 }
 
-fn vram_mb() -> u64 {
-    let Ok(cards) = eitri::fs::read_dir("/sys/class/drm") else {
+fn vram_mb(b: &saman::Blocking) -> u64 {
+    let Ok(cards) = eitri::fs::read_dir(b, "/sys/class/drm") else {
         return 0;
     };
     let used = cards.flatten().filter_map(|c| {
@@ -107,11 +107,11 @@ fn peak_rss(b: &saman::Blocking) -> String {
 }
 
 fn row(b: &saman::Blocking, name: &str, budget: usize, tuning: Tuning) {
-    let before = vram_mb();
+    let before = vram_mb(b);
     let start = stund::real::instant();
-    let mut model = load(tuning);
+    let mut model = load(b, tuning);
     let loaded = start.elapsed();
-    let after_load = vram_mb().saturating_sub(before);
+    let after_load = vram_mb(b).saturating_sub(before);
     let texts = corpus(b);
     let start = stund::real::instant();
     let ids: Vec<Vec<u32>> = texts.iter().map(|t| model.encode_doc(t)).collect();
@@ -123,7 +123,7 @@ fn row(b: &saman::Blocking, name: &str, budget: usize, tuning: Tuning) {
     let start = stund::real::instant();
     for batch in &batches {
         worst = worst.max(model.embed_ids(batch).unwrap().worst_submit);
-        peak = peak.max(vram_mb());
+        peak = peak.max(vram_mb(b));
     }
     let s = start.elapsed().as_secs_f64();
     annall::cli_out(&format!(
@@ -180,7 +180,7 @@ fn bench_tokens_per_s() {
 #[ignore = "a long row"]
 fn bench_cpu() {
     saman::entry(|b| {
-        let mut model = load_on(Device::Cpu { threads: 4 }, Tuning::default());
+        let mut model = load_on(b, Device::Cpu { threads: 4 }, Tuning::default());
         let texts = corpus(b);
         let ids: Vec<Vec<u32>> = texts.iter().take(64).map(|t| model.encode_doc(t)).collect();
         let tokens: usize = ids.iter().map(Vec::len).sum();
@@ -211,7 +211,10 @@ fn bench_cpu() {
 #[test]
 #[ignore = "a real GPU's row"]
 fn query_p95() {
-    query_times(&mut load(Tuning::default()), "gpu");
+    saman::entry(|b| {
+        query_times(&mut load(b, Tuning::default()), "gpu");
+    })
+    .unwrap();
 }
 
 fn query_times(model: &mut LocalEmbedder, name: &str) {
@@ -331,7 +334,7 @@ fn stall_probe() {
             .unwrap()
         };
         // The client alone, then against the embedder at each budget. The child's exit ends each round.
-        let idle = saman::join(client()).unwrap();
+        let idle = saman::join(b2, client()).unwrap();
         annall::cli_out(&format!(
             "idle: {}",
             String::from_utf8_lossy(&idle.stdout)
@@ -340,7 +343,7 @@ fn stall_probe() {
                 .unwrap_or("?")
         ))
         .unwrap();
-        let mut model = load(Tuning::default());
+        let mut model = load(b2, Tuning::default());
         let ids: Vec<Vec<u32>> = corpus(b2).iter().map(|t| model.encode_doc(t)).collect();
         for budget in [2048, 4096] {
             let batches = in_batches(&ids, budget);
@@ -354,7 +357,7 @@ fn stall_probe() {
                     }
                 }
             }
-            let output = saman::join(child).unwrap();
+            let output = saman::join(b2, child).unwrap();
             let line = String::from_utf8_lossy(&output.stdout);
             let probe = line.lines().find(|l| l.starts_with("PROBE")).unwrap_or("?");
             annall::cli_out(&format!("budget {budget}: worst submit {worst:?}; {probe}")).unwrap();

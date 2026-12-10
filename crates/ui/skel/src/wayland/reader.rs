@@ -510,16 +510,20 @@ mod tests {
     /// The marker belongs to the thread that set it, as the reader sets it at its start.
     #[test]
     fn reader_marker_is_per_thread() {
-        assert!(!is_reader_thread() && !crate::is_reader_thread());
-        let on_reader = saman::join(
-            saman::spawn_thread("skel-thread", |_b| {
-                READER_THREAD.set(true);
-                crate::is_reader_thread()
-            })
-            .unwrap(),
-        )
+        saman::entry(|b2| {
+            assert!(!is_reader_thread() && !crate::is_reader_thread());
+            let on_reader = saman::join(
+                b2,
+                saman::spawn_thread("skel-thread", |_b| {
+                    READER_THREAD.set(true);
+                    crate::is_reader_thread()
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(on_reader);
+            assert!(!crate::is_reader_thread());
+        })
         .unwrap();
-        assert!(on_reader);
-        assert!(!crate::is_reader_thread());
     }
 }

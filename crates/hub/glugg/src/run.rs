@@ -34,11 +34,11 @@ fn write_out(ctl: &mut UnixStream, out: Vec<Out>) -> io::Result<()> {
 
 /// The worker's socket at PATH (a stale one replaced), mode 0600: only this user connects, and [`ours`] checks each
 /// peer as well.
-pub fn listen(path: &std::path::Path) -> io::Result<UnixListener> {
+pub fn listen(b: &saman::Blocking, path: &std::path::Path) -> io::Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
-    crate::removed(eitri::fs::remove_file(path), "a stale socket");
-    let l = eitri::socket::listen_unix(path)?;
-    eitri::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    crate::removed(eitri::fs::remove_file(b, path), "a stale socket");
+    let l = eitri::socket::listen_unix(b, path)?;
+    eitri::fs::set_permissions(b, path, std::fs::Permissions::from_mode(0o600))?;
     Ok(l)
 }
 
@@ -110,7 +110,7 @@ pub fn run(
     let mut stash_ready = false;
     loop {
         // when the next frame or chunk is due
-        let wait = match worker.step(now()) {
+        let wait = match worker.step(b2, now()) {
             Next::At(t) => Some(t.saturating_sub(now())),
             Next::Frame | Next::Backfill => Some(0),
             Next::Idle => None,
@@ -212,7 +212,7 @@ pub fn run(
             }
             if !pty_open {
                 // what the program wrote last: the loop's next turn sends it, then ends
-                worker.flush(now());
+                worker.flush(b2, now());
             }
         }
         if (ctl_ready.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) || stash_ready)

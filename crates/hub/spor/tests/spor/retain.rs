@@ -22,20 +22,20 @@ fn compact_all(b: &saman::Blocking, st: &mut Store, s: StreamId, keep: &Keep) ->
 }
 
 /// Every byte of every file under `root`.
-fn files(root: &Path, out: &mut Vec<Vec<u8>>) {
-    for e in eitri::fs::read_dir(root).expect("a folder").flatten() {
+fn files(b: &saman::Blocking, root: &Path, out: &mut Vec<Vec<u8>>) {
+    for e in eitri::fs::read_dir(b, root).expect("a folder").flatten() {
         let p = e.path();
         if p.is_dir() {
-            files(&p, out);
+            files(b, &p, out);
         } else {
-            out.push(eitri::fs::read(&p).expect("a file"));
+            out.push(eitri::fs::read(b, &p).expect("a file"));
         }
     }
 }
 
-fn hits(root: &Path, needle: &str) -> usize {
+fn hits(b2: &saman::Blocking, root: &Path, needle: &str) -> usize {
     let mut all = Vec::new();
-    files(root, &mut all);
+    files(b2, root, &mut all);
     all.iter()
         .filter(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
         .count()
@@ -72,7 +72,7 @@ fn compaction_shrinks_the_log_and_keeps_the_text() {
             take(b, &mut st, s, chunk);
         }
         let before = text_of(b, &mut st, s, "t.txt");
-        let size = st.disk_bytes(s).expect("size");
+        let size = st.disk_bytes(b, s).expect("size");
         let head = st.stream_version(b, s).expect("a version");
         let freed = compact_all(
             b,
@@ -84,7 +84,7 @@ fn compaction_shrinks_the_log_and_keeps_the_text() {
         );
         assert!(freed > 0);
         assert!(
-            st.disk_bytes(s).expect("size") < size / 4,
+            st.disk_bytes(b, s).expect("size") < size / 4,
             "the log shrinks"
         );
         assert_eq!(
@@ -123,13 +123,13 @@ fn million_events_compact_shrinks() {
             take(b, &mut st, s, chunk);
         }
         let before = text_of(b, &mut st, s, "t.txt");
-        let size = st.disk_bytes(s).expect("size");
+        let size = st.disk_bytes(b, s).expect("size");
         let head = st.stream_version(b, s).expect("a version");
         let keep = Keep {
             versions: vec![head],
         };
         compact_all(b, &mut st, s, &keep);
-        assert!(st.disk_bytes(s).expect("size") < size / 4);
+        assert!(st.disk_bytes(b, s).expect("size") < size / 4);
         assert_eq!(text_of(b, &mut st, s, "t.txt"), before);
     })
     .unwrap();
@@ -280,14 +280,18 @@ fn redaction_leaves_no_trace_on_disk() {
     saman::entry(|b| {
         let mut sc = scene(b);
         assert!(
-            hits(sc.d.path(), SECRET) > 0,
+            hits(b, sc.d.path(), SECRET) > 0,
             "the secret is on disk before"
         );
         let r = redact(b, &mut sc.st, sc.parent, sc.insert, sc.hub).expect("redacted");
         assert!(r.events >= 1, "the parent's delete copy: {r:?}");
-        assert_eq!(hits(sc.d.path(), SECRET), 0, "no copy is left");
+        assert_eq!(hits(b, sc.d.path(), SECRET), 0, "no copy is left");
         drop(sc.st);
-        assert_eq!(hits(sc.d.path(), SECRET), 0, "none after a restart either");
+        assert_eq!(
+            hits(b, sc.d.path(), SECRET),
+            0,
+            "none after a restart either"
+        );
     })
     .unwrap();
 }
@@ -338,7 +342,11 @@ fn redaction_reaches_delete_copies_snapshots_and_forks() {
             "the snapshot at the version where it was alive: {r:?}"
         );
         assert_eq!(r.forks, 1, "the child's own delete: {r:?}");
-        assert_eq!(hits(sc.d.path(), SECRET), 0, "0 hits under the store root");
+        assert_eq!(
+            hits(b, sc.d.path(), SECRET),
+            0,
+            "0 hits under the store root"
+        );
         let child = text_of(b, &mut sc.st, sc.child, "s.txt");
         assert_eq!(
             child, "pre  end",
@@ -480,7 +488,7 @@ fn a_crash_between_streams_leaves_the_secret_findable_for_a_repeat() {
         let mut st = open(b, d.path(), &bus());
         redact(b, &mut st, parent, insert, hub).expect("the repeat finishes what the crash left");
         assert_eq!(
-            hits(d.path(), SECRET),
+            hits(b, d.path(), SECRET),
             0,
             "no copy is left in any stream, the fork's included"
         );

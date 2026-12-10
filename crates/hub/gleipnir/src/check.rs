@@ -60,7 +60,7 @@ pub fn facts(b: &saman::Blocking) -> HostFacts {
 pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFacts {
     // `/etc/os-release` is a link on most distributions, which `eitri` refuses: it reads the file the link names
     let read = |p: &str| {
-        let real = eitri::fs::canonicalize(p).ok()?;
+        let real = eitri::fs::canonicalize(b, p).ok()?;
         eitri::read_string(b, &real, HOST_FILE_CAP).ok()
     };
     let (ids, version) = read("/etc/os-release")
@@ -491,7 +491,8 @@ where
     // A real socket for the relay to forward to; held until the probe is over.
     let _listener = if linux {
         Some(
-            eitri::socket::listen_unix(session.join("proxy.sock"))
+            eitri::socket::listen_unix_async(session.join("proxy.sock"))
+                .await
                 .map_err(|e| setup(format!("cannot make the probe's socket: {e}")))?,
         )
     } else {
@@ -608,7 +609,7 @@ impl ProbeDir {
         let raw = parent.join(format!("gleipnir-check-{}-{n}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&raw)?;
         let dir = ProbeDir {
-            base: eitri::fs::canonicalize(&raw)?,
+            base: eitri::fs::canonicalize(b, &raw)?,
         };
         for d in ["w", "t", "s", "s/S1", "outside"] {
             std::fs::DirBuilder::new()

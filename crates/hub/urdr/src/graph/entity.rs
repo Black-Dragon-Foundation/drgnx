@@ -1012,57 +1012,65 @@ mod tests {
     }
 
     /// Checkpoint CONN's WAL into PATH (truncating it), then scan PATH's bytes for TOKEN.
-    fn in_file(conn: &Connection, path: &std::path::Path, token: &str) -> bool {
+    fn in_file(
+        b: &saman::Blocking,
+        conn: &Connection,
+        path: &std::path::Path,
+        token: &str,
+    ) -> bool {
         conn.query_row("pragma wal_checkpoint(truncate)", [], |_| Ok(()))
             .unwrap();
-        let bytes = eitri::fs::read(path).unwrap();
+        let bytes = eitri::fs::read(b, path).unwrap();
         bytes.windows(token.len()).any(|w| w == token.as_bytes())
     }
 
     #[test]
     fn fts_delete_by_rowid_leaves_no_token() {
-        use crate::graph::search::fts_delete;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fts.db");
-        let mut conn = Connection::open(&path).unwrap();
-        // As the writer runs: WAL and `secure_delete=ON`.
-        conn.execute_batch("pragma journal_mode = wal; pragma secure_delete = on;")
-            .unwrap();
-        conn.execute_batch(GRAPH_DDL).unwrap();
-        // a suffix no other database or word holds: this process's id
-        let nanos = u128::from(std::process::id());
-        // One token in a version that an update replaced, one in the version that is deleted. They share no prefix
-        // with each other or the other words, so FTS5's prefix compression stores each whole (the scan can see it).
-        let old = format!("old{nanos:x}");
-        let cur = format!("cur{nanos:x}");
-        let put = |conn: &mut Connection, n: i64, body: &str| {
-            let mut t = tx(conn, "user", Class::User);
-            fts_put(&mut t, n, Some("a title"), Some(body)).unwrap();
-            t.commit_for_test().unwrap();
-        };
-        put(&mut conn, 2, "a keeper row");
-        put(&mut conn, 1, &format!("some {old} body"));
-        // The controls: each token is in the file once written, so the scan can see it.
-        assert!(
-            in_file(&conn, &path, &old),
-            "the old token after the insert"
-        );
-        put(&mut conn, 1, &format!("some {cur} body"));
-        assert!(in_file(&conn, &path, &cur), "the token after the update");
-        {
-            let mut t = tx(&mut conn, "user", Class::User);
-            fts_delete(&mut t, 1).unwrap();
-            t.commit_for_test().unwrap();
-        }
-        assert!(
-            !in_file(&conn, &path, &cur),
-            "the deleted row's token is still in the file"
-        );
-        assert!(
-            !in_file(&conn, &path, &old),
-            "a replaced version's token is still in the file"
-        );
-        // The other row survives the rewrite.
-        assert_eq!(fts_hits(&conn, "keeper"), vec![2]);
+        saman::entry(|b| {
+            use crate::graph::search::fts_delete;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fts.db");
+            let mut conn = Connection::open(&path).unwrap();
+            // As the writer runs: WAL and `secure_delete=ON`.
+            conn.execute_batch("pragma journal_mode = wal; pragma secure_delete = on;")
+                .unwrap();
+            conn.execute_batch(GRAPH_DDL).unwrap();
+            // a suffix no other database or word holds: this process's id
+            let nanos = u128::from(std::process::id());
+            // One token in a version that an update replaced, one in the version that is deleted. They share no prefix
+            // with each other or the other words, so FTS5's prefix compression stores each whole (the scan can see it).
+            let old = format!("old{nanos:x}");
+            let cur = format!("cur{nanos:x}");
+            let put = |conn: &mut Connection, n: i64, body: &str| {
+                let mut t = tx(conn, "user", Class::User);
+                fts_put(&mut t, n, Some("a title"), Some(body)).unwrap();
+                t.commit_for_test().unwrap();
+            };
+            put(&mut conn, 2, "a keeper row");
+            put(&mut conn, 1, &format!("some {old} body"));
+            // The controls: each token is in the file once written, so the scan can see it.
+            assert!(
+                in_file(b, &conn, &path, &old),
+                "the old token after the insert"
+            );
+            put(&mut conn, 1, &format!("some {cur} body"));
+            assert!(in_file(b, &conn, &path, &cur), "the token after the update");
+            {
+                let mut t = tx(&mut conn, "user", Class::User);
+                fts_delete(&mut t, 1).unwrap();
+                t.commit_for_test().unwrap();
+            }
+            assert!(
+                !in_file(b, &conn, &path, &cur),
+                "the deleted row's token is still in the file"
+            );
+            assert!(
+                !in_file(b, &conn, &path, &old),
+                "a replaced version's token is still in the file"
+            );
+            // The other row survives the rewrite.
+            assert_eq!(fts_hits(&conn, "keeper"), vec![2]);
+        })
+        .unwrap();
     }
 }

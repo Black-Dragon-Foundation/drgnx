@@ -51,8 +51,8 @@ impl DarwinPlatform {
     }
 
     /// The attempt folders of job ID.
-    fn dirs_of(&self, id: &str) -> Vec<PathBuf> {
-        let Ok(rd) = fs::read_dir(attempts::jobs(&self.root)) else {
+    fn dirs_of(&self, b: &saman::Blocking, id: &str) -> Vec<PathBuf> {
+        let Ok(rd) = eitri::fs::read_dir(b, attempts::jobs(&self.root)) else {
             return vec![];
         };
         rd.flatten()
@@ -234,7 +234,7 @@ impl Platform for DarwinPlatform {
             Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
         let (home, tmp) = sandbox::home_tmp(dir);
         for d in [&home, &tmp] {
-            fs::create_dir_all(d)
+            eitri::fs::create_dir_all(b, d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }
         let marker = format!("{}/{id}/{}", self.hub_id, meta.r.attempt);
@@ -379,8 +379,8 @@ impl Platform for DarwinPlatform {
         attempt::active(Path::new(unit))
     }
 
-    fn kill(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
-        for d in self.dirs_of(id) {
+    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        for d in self.dirs_of(b, id) {
             attempt::kill(&d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }

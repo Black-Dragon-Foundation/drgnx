@@ -21,9 +21,9 @@ impl Fx {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = eitri::fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         for d in ["w", "r", "t", "rt/s/S1", "bin", "elsewhere"] {
-            eitri::fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
         }
         for f in [
             "rt/s/S1/proxy.sock",
@@ -110,7 +110,7 @@ impl Fx {
 
     fn sandbox(&self, b: &saman::Blocking, kind: BackendKind) -> Sandbox {
         let program = (kind == BackendKind::Bwrap)
-            .then(|| eitri::trusted_program(b, &[&system_program()]).unwrap());
+            .then(|| eitri::trusted_program(b, &[&system_program(b)]).unwrap());
         Sandbox {
             kind,
             tier: if kind == BackendKind::Reduced {
@@ -127,8 +127,8 @@ impl Fx {
 
 /// A program only root can change, standing in for bwrap (never run here): `/usr/bin/env`'s true name, since it is a
 /// link where coreutils comes from uutils (Ubuntu 26.04) and `trusted_program` refuses links.
-fn system_program() -> PathBuf {
-    eitri::fs::canonicalize("/usr/bin/env").unwrap()
+fn system_program(b: &saman::Blocking) -> PathBuf {
+    eitri::fs::canonicalize(b, "/usr/bin/env").unwrap()
 }
 
 fn prep(
@@ -237,7 +237,7 @@ fn bwrap_invocation_has_spec_status_and_binds_at_3_4_6() {
         )
         .unwrap();
         let inv = &p.invocation;
-        assert_eq!(inv.program, system_program(), "bwrap's path");
+        assert_eq!(inv.program, system_program(b), "bwrap's path");
         assert!(inv.env.is_empty() && inv.cwd.is_none() && !inv.new_session);
         // 3 = the spec, 4 = the status pipe, (5 = the browser's, unused here,) then the binds from 6 in argv order:
         // read, write, run, the helper.

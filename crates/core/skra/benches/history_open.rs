@@ -19,7 +19,7 @@ fn scene_run(b: &saman::Blocking) -> ExitCode {
         .unwrap_or_default()
         .join("target")
         .join("history_open_scene");
-    if let Err(e) = eitri::fs::create_dir_all(&dir) {
+    if let Err(e) = eitri::fs::create_dir_all(b, &dir) {
         return fail(format!("cannot make {}: {e}", dir.display()));
     }
     let result = run(b, &dir);

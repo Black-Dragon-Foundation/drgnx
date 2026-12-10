@@ -157,7 +157,7 @@ pub fn keep_headers(b: &saman::Blocking, meta: &Value) {
         return;
     };
     let log = std::path::PathBuf::from(home).join("log");
-    annall::done(eitri::fs::create_dir_all(&log), "the Codex log folder");
+    annall::done(eitri::fs::create_dir_all(b, &log), "the Codex log folder");
     annall::done(
         eitri::fs::write(
             b,
@@ -170,7 +170,7 @@ pub fn keep_headers(b: &saman::Blocking, meta: &Value) {
 
 /// One Responses request through the gateway the client signed in with (META: `baseUrl`, `headers`), as Codex sends
 /// it: `POST {baseUrl}/responses`; the status, or 0 with no sign-in.
-pub fn gateway_call(meta: Option<&Value>, prompt: &str) -> u16 {
+pub fn gateway_call(b: &saman::Blocking, meta: Option<&Value>, prompt: &str) -> u16 {
     let Some(meta) = meta else { return 0 };
     let Some(base) = meta["baseUrl"].as_str() else {
         return 0;
@@ -185,6 +185,7 @@ pub fn gateway_call(meta: Option<&Value>, prompt: &str) -> u16 {
         .unwrap_or_default();
     let body = json!({"model": "mock", "input": prompt, "stream": false}).to_string();
     super::post(
+        b,
         &format!("{}/responses", base.trim_end_matches('/')),
         &headers,
         &body,
