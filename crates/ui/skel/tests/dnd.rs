@@ -413,6 +413,31 @@ mod dnd {
         shell.drag_cancel().unwrap();
     }
 
+    /// Our cancel of our own drag, after the compositor said that drag entered our window: the drag over us ends with
+    /// it (a leave for the host, `dragging` off at once), and the compositor's later leave changes nothing. (The order
+    /// is forced: the enter is read before the cancel, as on a loaded machine.)
+    #[test]
+    fn our_cancel_ends_our_own_drag_over_us() {
+        let (rec, mut shell, id) = setup();
+        press(&rec, &mut shell);
+        shell
+            .drag_start(id, &[(TEXT, b"own")], NHSHELL_DND_COPY)
+            .unwrap();
+        let enter = dnd(&wait_event(&mut shell, Kind::DndEnter));
+        assert_eq!(enter.own, 1, "our own drag over our window");
+        assert!(shell.dragging());
+        shell.drag_cancel().unwrap();
+        assert!(!shell.dragging(), "our cancel ends our drag over us");
+        let leave = dnd(&wait_event(&mut shell, Kind::DndLeave));
+        assert_eq!(leave.own, 1);
+        // the compositor's own leave, when it comes, is no second leave and no DRAG_DONE
+        for ev in collect(&mut shell, 300) {
+            assert_ne!(ev.kind(), Kind::DndLeave, "a second leave");
+            assert_ne!(ev.kind(), Kind::DragDone, "a DRAG_DONE after our cancel");
+        }
+        assert!(!shell.dragging());
+    }
+
     #[test]
     fn own_offer_read_without_round_trip() {
         let (rec, mut shell, id) = setup();

@@ -9,7 +9,9 @@
 //! target's `send` from them with the selections' non-blocking writer, whatever the host's thread is doing, and turns
 //! the source's events into `DRAG_*` records.  The source is destroyed at `dnd_finished` (a compositor may send
 //! `cancelled` once its grab ends after that, which must not reach the host as a second end) or at `cancelled`.  The
-//! bytes stay until the next `drag_start`: a drop on our own window reads them without a round trip.
+//! bytes stay until the next `drag_start`: a drop on our own window reads them without a round trip. `drag_cancel` of our
+//! drag while it is over one of our surfaces ends that offer at once (a `DND_LEAVE` for the host, `dragging` off): the
+//! compositor's leave that follows finds no offer.
 //!
 //! **State** is `Selections::dnd`, under the selections' lock, which is taken before libwayland's (requests are sent
 //! while holding it) and never while the records' lock is held.  `Shared::dragging` follows it: a drag over one of our
@@ -490,12 +492,28 @@ impl WaylandShell {
     }
 
     pub(super) fn drag_cancel_impl(&mut self) -> ShellResult {
-        let drag = {
+        let (drag, left) = {
             let mut sel = selection::lock(&self.shared);
-            let drag = sel.dnd.drag.take();
-            sel.dnd.sync_dragging(&self.shared);
-            drag
+            let dnd = &mut sel.dnd;
+            let drag = dnd.drag.take();
+            // our own drag over one of our surfaces ends with our cancel: its source is gone, so its offer is dead. The
+            // host hears the leave now, and the compositor's leave that follows finds no offer and changes nothing.
+            let left = drag
+                .as_ref()
+                .and_then(|_| dnd.offer.take_if(|o| o.own && !o.dropped))
+                .map(|o| {
+                    dnd.over = false;
+                    let ev = o.record(ShellEvent::DndLeave);
+                    o.offer.destroy();
+                    ev
+                });
+            dnd.sync_dragging(&self.shared);
+            (drag, left)
         };
+        if let Some(ev) = left {
+            self.shared.post(ev);
+            self.shared.wake.signal();
+        }
         match drag {
             Some(d) => {
                 d.source.destroy();
