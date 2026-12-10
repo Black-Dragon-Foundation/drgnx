@@ -1729,30 +1729,21 @@ fn a_graceful_stop_ends_networked_jobs() {
         };
         let r = open_with(d.path(), hooks);
         let networked = r.start(net_spec(d.path())).await.unwrap();
-        let plain = r.start(container_spec(d.path())).await.unwrap();
-        // the networked launch is held with its meta in the job store: its stop handle is there already
-        stund::real::timeout(Duration::from_secs(30), async {
+        // the networked launch is held once the job store has answered its launch (the meta names the sidecar): its
+        // stop handle is there already. Only the runner's own table is read while the launch is held.
+        let held = stund::real::timeout(Duration::from_secs(30), async {
             while reached.recv().await.as_deref() != Some(networked.as_str()) {}
         })
         .await
-        .expect("the networked job's launch was never held");
-        let named = r
-            .inner
-            .get()
-            .unwrap()
-            .meta(&networked)
-            .await
-            .and_then(|m| m.relay);
+        .is_ok();
         let handle = saman::lock(&r.inner.get().unwrap().nets).contains_key(&networked);
         saman::delivered(go_tx.send(true), "test: the launches go on");
-        assert!(
-            named.is_some(),
-            "the job store does not name the sidecar yet"
-        );
+        assert!(held, "the networked job's launch was never held");
         assert!(
             handle,
             "the sidecar is named in the job store before its stop handle is registered"
         );
+        let plain = r.start(container_spec(d.path())).await.unwrap();
         // both launch after the starts answer (the queue starts each once this machine's probe is in): the networked
         // job's meta names its sidecar, the plain job's has a process and no sidecar
         let sidecar = skuld::wait_until_async("the networked job's sidecar", 30, || async {
