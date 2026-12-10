@@ -272,7 +272,10 @@ impl Terms {
             annall::done(child.wait(), "mod");
         })
         .unwrap();
-        let start_time = draugr::start_time(pid).unwrap_or(0);
+        let start_time = saman::blocking::FS
+            .run("start-time", move |b| draugr::start_time(b, pid))
+            .await?
+            .unwrap_or(0);
         let mut rec = Record {
             id: id.clone(),
             unit: systemd.then(|| scope::unit_name(&id)),
@@ -289,8 +292,9 @@ impl Terms {
             place: s.place.clone(),
             remote: s.remote.clone(),
         };
+        let (written, to) = (rec.clone(), dir.clone());
         saman::blocking::FS
-            .run("write", move |b2| rec.write(b2, &dir))
+            .run("write", move |b2| written.write(b2, &to))
             .await??;
         // the worker binds its socket once it runs
         let (r, w, hello) =
@@ -306,7 +310,13 @@ impl Terms {
                 }
             };
         rec.shell_pid = Some(hello.shell_pid);
-        annall::done(rec.write(&dir), "mod");
+        let (written, to) = (rec.clone(), dir.clone());
+        annall::done(
+            saman::blocking::FS
+                .run("write", move |b2| written.write(b2, &to))
+                .await?,
+            "mod",
+        );
         if let Some(sess) = &session {
             lock(&self.inner.state).sessions.insert(conn, sess.clone());
         }
@@ -798,7 +808,13 @@ impl Terms {
         loop {
             tick.tick().await;
             let Some(inner) = weak.upgrade() else { return };
-            Terms { inner }.tick(mono_ms());
+            let (terms, now) = (Terms { inner }, mono_ms());
+            annall::done(
+                saman::blocking::FS
+                    .run("terms-tick", move |b| terms.tick(b, now))
+                    .await,
+                "terms-tick",
+            );
         }
     }
 

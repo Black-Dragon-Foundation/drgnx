@@ -109,15 +109,22 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     let socket = paths::socket_path(&env);
     let hub_dir = paths::state_dir(&env).join("hub");
     let log_dir = hub_dir.join("log");
-    for dir in [
-        socket.parent().unwrap_or(Path::new("/")),
-        &hub_dir,
-        &log_dir,
-    ] {
-        if let Err(e) = paths::private_dir(dir) {
-            annall::err_line(&format!("ratatoskr: cannot start: {e}"));
-            return Exit::CannotStart;
-        }
+    let private = [
+        socket.parent().unwrap_or(Path::new("/")).to_path_buf(),
+        hub_dir.clone(),
+        log_dir.clone(),
+    ];
+    let made = crate::clock::blocking(move |b| {
+        private
+            .iter()
+            .try_for_each(|dir| paths::private_dir(b, dir))
+    })
+    .await
+    .map_err(|e| std::io::Error::other(e.to_string()))
+    .and_then(|r| r);
+    if let Err(e) = made {
+        annall::err_line(&format!("ratatoskr: cannot start: {e}"));
+        return Exit::CannotStart;
     }
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
@@ -127,7 +134,12 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(Ok(real)) => real,
         _ => hub_dir,
     };
-    let _log = match log::init(&log_dir) {
+    let log_at = log_dir.clone();
+    let started = crate::clock::blocking(move |b| log::init(b, &log_at)).await;
+    let _log = match started
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()))
+    {
         Ok(g) => g,
         Err(e) => {
             annall::err_line(&format!(
@@ -155,9 +167,16 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     } else {
         0
     };
-    let lock = match lock::acquire_retrying(&lock_path, &lock::System, tries, || {
-        stund::real::sleep_blocking(Duration::from_millis(50));
-    }) {
+    let held_at = lock_path.clone();
+    let acquired = crate::clock::blocking(move |b| {
+        lock::acquire_retrying(b, &held_at, &lock::System, tries, || {
+            stund::real::sleep_blocking(Duration::from_millis(50));
+        })
+    })
+    .await;
+    let lock = match acquired
+        .unwrap_or_else(|e| Err(LockError::Io(std::io::Error::other(e.to_string()))))
+    {
         Ok(l) => l,
         Err(LockError::LispHub { pid }) => {
             tracing::error!(pid, "{}", lock::LISP_HUB_SERVES);

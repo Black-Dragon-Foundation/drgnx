@@ -795,7 +795,13 @@ impl Front {
                 self.editors.subscribe(s.conn, out.clone());
                 // the events reach this connection now: its session's terminals draw here, from a reset each
                 if let Some(session) = self.core.terms.session_of(s.conn) {
-                    self.core.terms.hello(s.conn, &session);
+                    let (terms, conn) = (self.core.terms.clone(), s.conn);
+                    annall::done(
+                        saman::blocking::FS
+                            .run("term-hello", move |b| terms.hello(b, conn, &session))
+                            .await,
+                        "term-hello",
+                    );
                 }
                 need_keys = self.gate.pending_need_keys();
                 settings_notices = self.settings.current().notices();

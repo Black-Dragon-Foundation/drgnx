@@ -109,7 +109,12 @@ pub async fn run<W, F>(
                     loop {
                         sync(&mut written, &beat, &mut write).await;
                         // a job's process outlives the hub: only the hub's own children are waited for
-                        if draugr::groups::live_of(Owner::Hub).is_empty() ||changes.changed().await.is_err() {
+                        let none_live = crate::clock::blocking(move |b| {
+                            draugr::groups::live_of(b, Owner::Hub).is_empty()
+                        })
+                        .await
+                        .unwrap_or(true);
+                        if none_live || changes.changed().await.is_err() {
                             return;
                         }
                     }
@@ -133,7 +138,10 @@ where
     W: FnMut(Delta) -> F,
     F: Future<Output = villa::Result<()>>,
 {
-    let delta = diff(written, &draugr::groups::live_all());
+    let live = crate::clock::blocking(draugr::groups::live_all)
+        .await
+        .unwrap_or_default();
+    let delta = diff(written, &live);
     if delta.add.is_empty() && delta.remove.is_empty() {
         return;
     }
@@ -208,12 +216,16 @@ pub fn start(db: urdr::Handle) -> Recorder {
 /// many groups were killed.
 pub async fn end_unadopted_jobs(
     db: &urdr::Handle,
-    adopted: &(dyn Fn(i32, u64) -> bool + Sync),
+    adopted: std::sync::Arc<dyn Fn(&saman::Blocking, i32, u64) -> bool + Send + Sync>,
 ) -> villa::Result<usize> {
     let rows = read_rows(db, true).await?;
-    let (mine, left): (Vec<_>, Vec<_>) = rows
-        .into_iter()
-        .partition(|r| matches!((r.pid, r.start_time), (Some(p), Some(s)) if adopted(p, s)));
+    // ADOPTED reads the live groups from files: on the FS class, a row at a time
+    let (mine, left): (Vec<_>, Vec<_>) = crate::clock::blocking(move |b| {
+        rows.into_iter()
+            .partition(|r| matches!((r.pid, r.start_time), (Some(p), Some(s)) if adopted(b, p, s)))
+    })
+    .await
+    .map_err(|e| villa::Error::invalid(format!("the adopted jobs were not read: {e}")))?;
     let killed = reap_and_log(&left, "ended a job process nobody adopted").await;
     let gone: Vec<(Option<i32>, Option<i64>)> = left
         .iter()

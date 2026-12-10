@@ -204,14 +204,26 @@ pub async fn serve(t: &Terms, conn: u64, p: Params) -> Result<Value, Error> {
         }
         Params::TermSessionEnd(p) => {
             let n = match t.session_of(conn) {
-                Some(s) => t.end_session(&s, &p.keep),
+                Some(s) => {
+                    let (terms, keep) = (t.clone(), p.keep.clone());
+                    saman::blocking::FS
+                        .run("term-session-end", move |b| terms.end_session(b, &s, &keep))
+                        .await
+                        .map_err(|e| error(ErrorCode::Internal, e.to_string(), None))?
+                }
                 None => 0,
             };
             Ok(json!(n))
         }
         Params::TermAttach(p) => {
-            let rec = t
-                .attach_to(conn, &p.id, p.cols, p.rows, p.cell_px, p.rows_in_sja)
+            let (terms, id) = (t.clone(), p.id.clone());
+            let (cols, rows, cell_px, rows_in_sja) = (p.cols, p.rows, p.cell_px, p.rows_in_sja);
+            let rec = saman::blocking::FS
+                .run("term-attach", move |b| {
+                    terms.attach_to(b, conn, &id, cols, rows, cell_px, rows_in_sja)
+                })
+                .await
+                .map_err(|e| error(ErrorCode::Internal, e.to_string(), None))?
                 .map_err(|e| {
                     if t.record(&p.id).is_none() {
                         no_such(&p.id)

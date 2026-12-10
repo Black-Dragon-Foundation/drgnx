@@ -500,10 +500,10 @@ pub fn owner_start(b: &saman::Blocking, pid: i32) -> Option<u64> {
 }
 
 /// Whether ROW's owner still runs: its pid, with the start time the row recorded (a reused pid is another process).
-pub fn owner_alive(row: &Row) -> bool {
+pub fn owner_alive(b: &saman::Blocking, row: &Row) -> bool {
     i32::try_from(row.owner)
         .ok()
-        .and_then(owner_start)
+        .and_then(|pid| owner_start(b, pid))
         .is_some_and(|start| start == row.owner_start)
 }
 
@@ -926,7 +926,10 @@ impl Sessions {
             .filter(|o| *o > 0)
             .ok_or_else(|| invalid("owner", "not a process id"))?;
         let mut stages = Stages::new(Some(store.db.clone()));
-        let owner_start = owner_start(owner)
+        let owner_start = saman::blocking::FS
+            .run("owner-start", move |b| owner_start(b, owner))
+            .await
+            .map_err(|e| internal(format!("the owner's start time: {e}")))?
             .ok_or_else(|| invalid("owner", format!("process {owner} is not running")))?;
         stages.mark("owner");
         let _one = self.serial.lock().await;
@@ -1774,7 +1777,7 @@ mod tests {
             let e = h
                 .front
                 .mcp
-                .open_with(params(json!({"agent": "s-b", "owner": me()})), |_| {
+                .open_with(params(json!({"agent": "s-b", "owner": me()})), |_b, _| {
                     Err(io::Error::other("no"))
                 })
                 .await

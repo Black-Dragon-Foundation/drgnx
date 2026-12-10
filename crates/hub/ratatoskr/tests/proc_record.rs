@@ -280,9 +280,12 @@ fn the_job_store_ends_the_job_rows_it_does_not_adopt() {
             reap_recorded(&db).await.unwrap();
             assert_eq!(rows(&db).await, both, "a restart leaves both job rows");
             let a_start = start_time(ap).unwrap();
-            let ended = end_unadopted_jobs(&db, &move |pid, start| pid == ap && start == a_start)
-                .await
-                .unwrap();
+            let ended = end_unadopted_jobs(
+                &db,
+                std::sync::Arc::new(move |_b, pid, start| pid == ap && start == a_start),
+            )
+            .await
+            .unwrap();
             assert_eq!(ended, 1, "one group was killed");
             left.wait().await.unwrap();
             assert!(!group_exists(lp), "the job nobody adopted is gone");

@@ -346,7 +346,11 @@ pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed,
         .root(provider)
         .ok_or_else(|| err("that CLI's folder is not known"))?
         .to_path_buf();
-    let file = checked_file(&root, &path).map_err(err)?;
+    let (checked_root, checked_path) = (root.clone(), path.clone());
+    let file = crate::clock::blocking(move |b| checked_file(b, &checked_root, &checked_path))
+        .await
+        .map_err(|e| internal(format!("the session's file: {e}")))?
+        .map_err(err)?;
     let cwd = session
         .cwd
         .clone()

@@ -611,7 +611,10 @@ impl Gate {
             (None, Some(j)) => self.job_budget(j).await,
             (None, None) => None,
         };
-        let owner = owner_of(owner, peer_pid)?;
+        let owner = saman::blocking::FS
+            .run("gateway-owner", move |b| owner_of(b, owner, peer_pid))
+            .await
+            .map_err(|e| internal(format!("the owner's start time: {e}")))??;
         let token = token().map_err(|e| internal(format!("no token: {e}")))?;
         crate::recording::secret(&token);
         let hash = token_hash(token.as_bytes());
@@ -733,13 +736,17 @@ impl Gate {
     /// process (with its start time), good on the loopback listener only.  The owner's earlier editor tokens go
     /// first, so a reconnecting editor rotates; the row is written before the answer.
     pub async fn editor_token(&self, peer_pid: Option<i32>) -> Result<EditorToken, Error> {
-        let owner = owner_of(None, peer_pid)?.ok_or_else(|| {
-            error(
-                ErrorCode::NotAllowed,
-                "an editor token needs its owner, and the caller's process cannot be read",
-                None,
-            )
-        })?;
+        let owner = saman::blocking::FS
+            .run("gateway-owner", move |b| owner_of(b, None, peer_pid))
+            .await
+            .map_err(|e| internal(format!("the owner's start time: {e}")))??
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::NotAllowed,
+                    "an editor token needs its owner, and the caller's process cannot be read",
+                    None,
+                )
+            })?;
         let token = token().map_err(|e| internal(format!("no token: {e}")))?;
         crate::recording::secret(&token);
         let hash = token_hash(token.as_bytes());
@@ -1080,9 +1087,11 @@ impl Gate {
 }
 
 /// Why kept registration K goes: its owner is gone (a dead pid, or another start time), or its session closed.
-fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
+fn gone(b: &saman::Blocking, k: &Kept, sessions: &Sessions) -> Option<String> {
     if let Some((pid, start)) = k.owner {
-        let now = i32::try_from(pid).ok().and_then(sessions::owner_start);
+        let now = i32::try_from(pid)
+            .ok()
+            .and_then(|p| sessions::owner_start(b, p));
         if now != Some(start) {
             return Some(format!("its owner (pid {pid}) is gone"));
         }
