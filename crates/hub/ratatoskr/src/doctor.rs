@@ -287,7 +287,7 @@ pub fn report(
             }
         }
     }
-    store_files(env, &mut v, now_secs());
+    store_files(b, env, &mut v, now_secs());
     v["container_net"] = json!(container_net_verdict(
         sleipnir::linux::confined::refusal(b),
         crate::exec::unit::find_on_path("podman").map(|podman| {
@@ -473,12 +473,12 @@ use stund::parse_rfc3339;
 /// `null` where the file system has no such flag. NOCOW is set when a derived store's file is made, so a file made before
 /// that stays copy-on-write (`false`) until the store is made again (`ratatoskr store reset`). Source and live stores keep
 /// copy-on-write and are not listed.
-fn derived_nocow(env: &Env) -> Vec<Value> {
+fn derived_nocow(b: &saman::Blocking, env: &Env) -> Vec<Value> {
     let mut out = Vec::new();
     for s in urdr::schema::all().filter(|s| s.class == urdr::schema::Class::Derived) {
         for path in crate::update::plan::files_of(env, s) {
             // a file that is not made yet has no flag to tell
-            let Ok(flag) = eitri::nocow_of(&path) else {
+            let Ok(flag) = eitri::nocow_of(b, &path) else {
                 continue;
             };
             out.push(json!({"file": s.file, "path": path.display().to_string(), "nocow": flag}));
@@ -491,7 +491,7 @@ fn derived_nocow(env: &Env) -> Vec<Value> {
 /// personal-notes opt-in file (norn's deny-list as it loads now).  The section appears when the hub told its `store` or `work.db` exists.
 /// The FTS and integrity checks run on each nightly copy before it is kept (`backup_ok`); the live file is never
 /// opened here (one writer, and `integrity-check` is a write).
-fn store_files(env: &Env, v: &mut Value, now: u64) {
+fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     let data = paths::data_dir(env);
     let work = data.join(urdr::graph::WORK_DB);
     if v.get("store").is_none() && !work.exists() {
@@ -501,7 +501,7 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
         v["store"] = json!({});
     }
     let mut warnings: Vec<String> = Vec::new();
-    v["store"]["nocow"] = json!(derived_nocow(env));
+    v["store"]["nocow"] = json!(derived_nocow(b2, env));
     // the WAL
     if v["store"].get("wal_bytes").is_none() {
         let mut wal = work.as_os_str().to_owned();
@@ -1340,7 +1340,7 @@ mod tests {
             );
             let mut v = json!({});
             let long_after = now_secs() + 3 * 86_400;
-            store_files(&env, &mut v, long_after);
+            store_files(b, &env, &mut v, long_after);
             let s = &v["store"];
             let w = s["warnings"].to_string();
             assert!(w.contains("close idle editors"), "{w}");
@@ -1355,7 +1355,7 @@ mod tests {
             // no work.db and no hub: no section
             let mut none = json!({});
             let empty = Env::new(&[("DRGNX_DATA_DIR", &path(&dir.path().join("none")))], 1000);
-            store_files(&empty, &mut none, 0);
+            store_files(b, &empty, &mut none, 0);
             assert!(none.get("store").is_none());
         })
         .unwrap();
@@ -1394,12 +1394,12 @@ mod tests {
             let (conn, opened) =
                 urdr::schema::open(b, &hrafn::schema::SCHEMA_CHAIN, &made, &install).unwrap();
             let _kept = conn.unwrap_or_else(|| panic!("{opened:?}"));
-            eitri::create_new(&older, 0o600).unwrap();
+            eitri::create_new(b, &older, 0o600).unwrap();
             let probe = data.join("probe");
-            eitri::create_new(&probe, 0o600).unwrap();
-            let on_btrfs = eitri::nocow_of(&probe).unwrap().is_some();
+            eitri::create_new(b, &probe, 0o600).unwrap();
+            let on_btrfs = eitri::nocow_of(b, &probe).unwrap().is_some();
             let mut v = json!({});
-            store_files(&env, &mut v, 0);
+            store_files(b, &env, &mut v, 0);
             let listed = v["store"]["nocow"].as_array().unwrap();
             let flag_of = |p: &Path| {
                 listed

@@ -117,6 +117,7 @@ fn parse_owed(
             continue;
         }
         let Ok((bytes, _, _)) = eitri::read_regular_meta(
+            b,
             root_fd.fd.as_fd(),
             Path::new(&path),
             crate::files::MAX_FILE_BYTES,
