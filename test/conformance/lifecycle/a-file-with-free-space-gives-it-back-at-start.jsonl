@@ -1,0 +1,9 @@
+{"scenario": "lifecycle/a-file-with-free-space-gives-it-back-at-start", "requires": ["v1"], "doc": "A work.db that holds more than 256 MiB of free pages (a big table dropped) gives the space back at the writer's start, before it serves its first request; status says how many bytes and how long it took (store.gave_back)."}
+{"do": "start", "hub": "h"}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0}
+{"do": "sqlite", "path": "$DATA/work.db", "sql": ["create table pad (b blob)", "insert into pad values (zeroblob(300000000))", "drop table pad"]}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c", "hub": "h2"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"store": {"writer": "ready", "gave_back": {"bytes": "$any", "ms": "$any"}}}}}
