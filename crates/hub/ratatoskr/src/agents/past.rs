@@ -25,21 +25,32 @@ pub use dromi::{Grant, checked_file};
 /// The hub's index and roots as the settings have them: `<state>/hub/history.db` and the home's CLIs that
 /// `agents.history-providers` lists; with `agents.history` off the index is deleted and the answer is
 /// false.
-fn ready(b: &saman::Blocking, f: &Front) -> Result<bool, Error> {
+async fn ready(f: &Front) -> Result<bool, Error> {
     let dirs = f
         .dirs
         .get()
         .ok_or_else(|| internal("the store is not open"))?;
-    let cur = f.settings.current();
-    let v = &cur.loaded.values;
     let db = dirs.hub.join(DB);
-    if !v.agents_history {
-        f.core.past.off(b, &db);
+    let roots = {
+        let cur = f.settings.current();
+        let v = &cur.loaded.values;
+        if v.agents_history {
+            Some(
+                Roots::of(&dirs.home, |n| std::env::var(n).ok())
+                    .only(&v.agents_history_providers)
+                    .within(v.agents_history_days),
+            )
+        } else {
+            None
+        }
+    };
+    let Some(roots) = roots else {
+        let me = f.core.past.clone();
+        crate::clock::blocking(move |b| me.off(b, &db))
+            .await
+            .map_err(|e| internal(format!("past sessions off: {e}")))?;
         return Ok(false);
-    }
-    let roots = Roots::of(&dirs.home, |n| std::env::var(n).ok())
-        .only(&v.agents_history_providers)
-        .within(v.agents_history_days);
+    };
     if f.core.past.roots().as_ref() != Some(&roots) {
         f.core.past.configure(db, roots);
     }
@@ -53,7 +64,7 @@ fn off() -> Error {
 
 /// Scan on a blocking thread.
 pub async fn scan_now(f: &Front) -> Result<u64, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Ok(0);
     }
     let me = f.core.past.clone();
@@ -66,7 +77,7 @@ pub async fn scan_now(f: &Front) -> Result<u64, Error> {
 
 /// Scan the folders of PATHS (what the OS named) on a blocking thread.
 async fn scan_named(f: &Front, paths: Vec<PathBuf>) -> Result<u64, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Ok(0);
     }
     let me = f.core.past.clone();
@@ -199,7 +210,7 @@ pub async fn follow(f: Arc<Front>) {
     let mut named: Vec<PathBuf> = Vec::new();
     loop {
         if f.dirs.get().is_some() {
-            match ready(&f) {
+            match ready(&f).await {
                 Ok(true) => {
                     if let (Some(w), Some(roots)) = (watch.as_mut(), f.core.past.roots())
                         && w.set(&roots)
@@ -245,7 +256,7 @@ pub async fn follow(f: Arc<Front>) {
 }
 
 pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Err(off());
     }
     let me = f.core.past.clone();
@@ -267,7 +278,7 @@ async fn found(f: &Front, p: PastProvider, id: String) -> Result<(PastSession, P
 }
 
 pub async fn open(f: &Front, _: &Caller, p: PastRef) -> Result<PastOpened, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Err(off());
     }
     let (session, _path) = found(f, p.provider, p.id.0).await?;
@@ -316,7 +327,7 @@ pub async fn status(
     _: &Caller,
     _: runstav::methods::Empty,
 ) -> Result<PastStatus, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Ok(PastStatus {
             on: false,
             sessions: 0,
@@ -336,7 +347,7 @@ pub async fn status(
 }
 
 pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Err(off());
     }
     let (session, path) = found(f, p.provider, p.id.0).await?;

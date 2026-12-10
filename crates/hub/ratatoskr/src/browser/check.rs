@@ -137,7 +137,10 @@ async fn attempt(
     .map_err(|e| format!("the browser lookup failed: {e}"))?;
     *browser = found.as_ref().ok().map(|f| json!(f));
     let backend = launch::detect().await.ok().map(|s| s.kind());
-    let secret = crate::browser::Secret::new().map_err(|e| format!("no random bytes: {e}"))?;
+    let secret = crate::clock::blocking(crate::browser::Secret::new)
+        .await
+        .map_err(|e| format!("no random bytes: {e}"))?
+        .map_err(|e| format!("no random bytes: {e}"))?;
     let shape = crate::sandbox::browser_for(
         Verdict::Allow,
         backend,

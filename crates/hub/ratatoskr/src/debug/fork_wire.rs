@@ -133,11 +133,12 @@ async fn resolve(
         }));
     }
     launch::check_answers(&config, &inputs, &answers).map_err(err)?;
-    launch::substitute(
+    super::wire::substituted(
         &config,
         &vars(front, &start, disk.tasks.as_deref()),
         &answers,
     )
+    .await
     .map(Ok)
     .map_err(err)
 }
@@ -243,7 +244,10 @@ pub async fn run_in(
     watch: Watch,
     limit: Duration,
 ) -> villa::Result<RunEnd> {
-    let tree = in_slots(&slots_root(&front.shell_env.paths_env()), &tree)
+    let slots = slots_root(&front.shell_env.paths_env());
+    let tree = crate::clock::blocking(move |b| in_slots(b, &slots, &tree))
+        .await
+        .and_then(|r| r)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let f = forks(&front)?;
     let info = f

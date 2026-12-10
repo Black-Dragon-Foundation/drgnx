@@ -313,7 +313,11 @@ impl Terms {
             {
                 Ok(c) => c,
                 Err(e) => {
-                    Record::remove(&dir, &id);
+                    let (gone_in, gone) = (dir.clone(), id.clone());
+                    annall::done(
+                        crate::clock::blocking(move |b| Record::remove(b, &gone_in, &gone)).await,
+                        "mod",
+                    );
                     return Err(villa::Error::invalid(format!(
                         "the terminal worker did not answer: {e}"
                     )));
@@ -382,20 +386,22 @@ impl Terms {
             let t = Terms { inner };
             if n == 0 {
                 // the worker went away without saying how the program ended
-                t.ended(&id, json!({"id": id, "code": null, "signal": null}));
+                t.ended(&id, json!({"id": id, "code": null, "signal": null}))
+                    .await;
                 return;
             }
             let Ok(out) = serde_json::from_str::<Out>(&line) else {
                 continue;
             };
-            if t.on_line(&id, out) {
+            if let Some(data) = t.on_line(&id, out) {
+                t.ended(&id, data).await;
                 return;
             }
         }
     }
 
-    /// A line from worker ID; true when it ended.
-    fn on_line(&self, b: &saman::Blocking, id: &str, out: Out) -> bool {
+    /// A line from worker ID; the data of its `term/exit` when it ended (then [`Terms::ended`] closes it).
+    fn on_line(&self, id: &str, out: Out) -> Option<Value> {
         let (owner, rows_in_sja) = lock(&self.inner.state)
             .terms
             .get(id)
@@ -467,15 +473,14 @@ impl Terms {
             }
             Out::Exit { code, signal } => {
                 self.exited(id, code.or(signal.map(|s| 128 + s)));
-                self.ended(b, id, json!({"id": id, "code": code, "signal": signal}));
-                return true;
+                return Some(json!({"id": id, "code": code, "signal": signal}));
             }
         }
-        false
+        None
     }
 
     /// Terminal ID ended: `term/exit` to its editor, its record and socket gone.
-    fn ended(&self, b: &saman::Blocking, id: &str, data: Value) {
+    async fn ended(&self, id: &str, data: Value) {
         let t = {
             let mut st = lock(&self.inner.state);
             // anyone still waiting hears none: for its exit status, or for an answer it will never give (a wait on
@@ -487,10 +492,14 @@ impl Terms {
         let Some(t) = t else { return };
         self.send_event(t.owner, "term/exit", data);
         if let Some(dir) = self.dir() {
-            Record::remove(b, dir, id);
+            let (dir, id, socket) = (dir.to_path_buf(), id.to_owned(), t.rec.socket.clone());
             annall::done(
-                eitri::fs::remove_file(b, &t.rec.socket),
-                "std::fs::remove_file",
+                crate::clock::blocking(move |b| {
+                    Record::remove(b, &dir, &id);
+                    annall::done(eitri::fs::remove_file(b, &socket), "std::fs::remove_file");
+                })
+                .await,
+                "mod",
             );
         }
     }

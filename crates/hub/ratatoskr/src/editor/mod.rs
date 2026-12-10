@@ -397,15 +397,16 @@ impl Buffers {
         if !agents.iter().any(|a| a.line.is_some()) && gutter.is_empty() {
             return;
         }
-        let Some(text) = text.or_else(|| read_capped(Path::new(file))) else {
-            return;
-        };
         let names = self.names.clone();
         let file = file.to_string();
         // the names are the set's: kept under its version, so a new set misses
         let set = front.search.parsers().current();
         let (mut a, mut g) = (agents.to_vec(), gutter.to_vec());
         let placed = crate::clock::blocking(move |b| {
+            let text = match text {
+                Some(t) => t,
+                None => read_capped(b, Path::new(&file))?,
+            };
             let lines = marks::Lines::of(&text)?;
             let key = {
                 use std::hash::{Hash, Hasher};

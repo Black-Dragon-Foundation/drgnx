@@ -556,7 +556,11 @@ pub async fn open(f: &Front, _c: &Caller, p: OpenParams) -> Result<Opened, Error
         return Err(invalid("root", "the project's folder is an absolute path"));
     }
     let (trunk, cursor) = svc.open_project(&root, &p.branch).await.map_err(wire)?;
-    svc.follow(&root).map_err(wire)?;
+    let (following, at) = (svc.clone(), root.clone());
+    crate::clock::blocking(move |b| following.follow(b, &at))
+        .await
+        .and_then(|r| r)
+        .map_err(wire)?;
     // the hub watches the project an editor opens, as it does a folder a session starts in: the index's overlays and the
     // merge queue's ref watcher
     super::tap::watch_folder(f, &root).await;

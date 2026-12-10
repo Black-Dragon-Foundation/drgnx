@@ -49,7 +49,10 @@ pub(crate) fn runtime_dir(
     }
 }
 
-fn make(b: &saman::Blocking, front: &Front) -> villa::Result<Notebooks> {
+fn make(
+    b: &saman::Blocking,
+    editors: Arc<crate::settings::agents::Editors>,
+) -> villa::Result<Notebooks> {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let runtime = runtime_dir(
@@ -68,17 +71,21 @@ fn make(b: &saman::Blocking, front: &Front) -> villa::Result<Notebooks> {
         std::env::var("JUPYTER_PATH").ok().as_deref(),
         std::env::var(stig::SYSTEM_DATA_DIRS_VAR).ok().as_deref(),
     );
-    Ok(Notebooks::new(
-        front.editors.clone(),
-        folder,
-        dirs,
-        Timeouts::default(),
-    ))
+    Ok(Notebooks::new(editors, folder, dirs, Timeouts::default()))
 }
 
 impl Hub {
-    fn get(&self, b: &saman::Blocking, front: &Front) -> Result<Arc<Notebooks>, Error> {
-        self.get_with(|| make(b, front))
+    /// The notebooks; the first call makes them on a blocking thread (the private folder is made on disk).
+    async fn get(&self, front: &Front) -> Result<Arc<Notebooks>, Error> {
+        if let Some(nb) = saman::lock(&self.nb).clone() {
+            return Ok(nb);
+        }
+        let editors = front.editors.clone();
+        let made = crate::clock::blocking(move |b| make(b, editors))
+            .await
+            .and_then(|r| r);
+        // a call that made them while this one did keeps its notebooks: one set for the hub
+        self.get_with(|| made)
     }
 
     /// The notebooks, made by MAKE the first time it works: an error is not kept.
@@ -153,7 +160,7 @@ pub async fn serve(
     caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
-    let nb = match front.notebooks.get(front) {
+    let nb = match front.notebooks.get(front).await {
         Ok(nb) => nb,
         Err(e) => return Ok(Err(e)),
     };

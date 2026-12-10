@@ -523,6 +523,14 @@ fn remove_dir(b: &saman::Blocking, dir: &Path) {
     }
 }
 
+/// [`remove_dir`] for an async caller: one run of the files class.
+async fn remove_dir_async(dir: PathBuf) {
+    annall::done(
+        crate::clock::blocking(move |b| remove_dir(b, &dir)).await,
+        "crate::clock::blocking",
+    );
+}
+
 fn remove_socket(b: &saman::Blocking, path: &Path) {
     match eitri::fs::remove_file(b, path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -984,7 +992,7 @@ impl Sessions {
             Err(e) => {
                 delete(&store.db, &sid).await;
                 if p.sid.is_none() {
-                    remove_dir(&dir);
+                    remove_dir_async(dir.clone()).await;
                 }
                 return Err(internal(format!("cannot bind {}: {e}", path.display())));
             }
@@ -1483,7 +1491,7 @@ impl Sessions {
         for (i, row) in all.into_iter().enumerate() {
             if !alive.get(i).copied().unwrap_or(true) {
                 if let Ok(dir) = paths::session_dir(&store.env, &store.socket, &row.sid) {
-                    remove_dir(&dir);
+                    remove_dir_async(dir).await;
                 }
                 delete(&store.db, &row.sid).await;
                 tracing::info!(
@@ -1522,15 +1530,25 @@ impl Sessions {
 
     /// At the stop, under the lock: every socket unbound and its connections ended.  Rows and directories stay: the
     /// next start binds them again.
-    pub fn unbind_all(&self) {
-        self.unbind_all_with(remove_socket);
+    pub async fn unbind_all(&self) {
+        let socks = self.take_socks();
+        annall::done(
+            crate::clock::blocking(move |b| socks.iter().for_each(|s| remove_socket(b, s))).await,
+            "crate::clock::blocking",
+        );
     }
 
-    /// [`Sessions::unbind_all`] with each socket removed by REMOVE (the tests look at the table during a removal). The
-    /// table is held for a look only: the stop runs on the main thread, which the stall watchdog does not see, and a
-    /// removal that waits on the disk must not hold a worker that reads the table (the prune, the status).
+    /// [`Sessions::unbind_all`] with each socket removed by REMOVE (the tests look at the table during a removal).
+    #[cfg(test)]
     fn unbind_all_with(&self, remove: impl Fn(&Path)) {
-        let socks: Vec<PathBuf> = saman::lock(&self.live)
+        self.take_socks().iter().for_each(|s| remove(s));
+    }
+
+    /// Every socket's connections ended, and the sockets' paths. The table is held for a look only: the stop runs on the
+    /// main thread, which the stall watchdog does not see, and a removal that waits on the disk must not hold a worker
+    /// that reads the table (the prune, the status).
+    fn take_socks(&self) -> Vec<PathBuf> {
+        saman::lock(&self.live)
             .values()
             .flat_map(|live| {
                 live.cancel.cancel();
@@ -1539,8 +1557,7 @@ impl Sessions {
                     .chain(live.search.clone())
                     .chain(live.plugins.clone())
             })
-            .collect();
-        socks.iter().for_each(|s| remove(s));
+            .collect()
     }
 
     /// An outside bridge's connection, after `mcp/attach`'s answer: the tools as WHO until it closes, or until the
@@ -2141,14 +2158,16 @@ mod tests {
                     .unwrap();
                 let rt = tokio::runtime::Handle::current();
                 let (in_serve_tx, in_serve) = std::sync::mpsc::channel::<()>();
-                let (release_tx, release) = std::sync::mpsc::channel::<()>();
+                // the serve step waits for the gate, which this test holds until the second ask is made (a step that runs
+                // in async code takes no token, so it waits on the lock)
+                let gate = Arc::new(std::sync::Mutex::new(()));
+                let held = saman::lock(&gate);
                 let first = {
-                    let (h, rt, sid) = (h.clone(), rt.clone(), a.sid.clone());
-                    saman::spawn_thread("gateway-test-first", move |b| {
+                    let (h, rt, sid, gate) = (h.clone(), rt.clone(), a.sid.clone(), gate.clone());
+                    saman::spawn_thread("gateway-test-first", move |_b| {
                         rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
                             saman::delivered(in_serve_tx.send(()), "test: in serve");
-                            saman::recv_timeout(b, &release, Duration::from_secs(30))
-                                .unwrap_or_default();
+                            drop(saman::lock(&gate));
                         }))
                         .ok()
                     })
@@ -2169,7 +2188,7 @@ mod tests {
                     })
                     .unwrap()
                 };
-                saman::delivered(release_tx.send(()), "test: release the serve step");
+                drop(held);
                 let (one, two) = (
                     saman::join(b2, first).unwrap(),
                     saman::join(b2, second).unwrap(),
@@ -2251,7 +2270,7 @@ mod tests {
                 insert(&h.db, &gone).await.unwrap();
                 let gone_dir = paths::make_session_dir(b2, &h.env, &h.socket, &gone.sid).unwrap();
                 // the stop
-                h.front.mcp.unbind_all();
+                h.front.mcp.unbind_all().await;
                 assert!(!Path::new(&a.socket).exists());
                 // the next start
                 let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());

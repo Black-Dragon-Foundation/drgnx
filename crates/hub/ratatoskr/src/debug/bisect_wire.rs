@@ -450,6 +450,17 @@ pub fn outcome_of(kind: &str, end: &RunEnd) -> Outcome {
 
 impl Prober for Jobs {
     fn run(&self, _b: &saman::Blocking, dir: &Path) -> super::BoxFut<'static, Outcome> {
+        self.run_in(dir)
+    }
+
+    fn cancel(&self) {
+        self.stop_running();
+    }
+}
+
+impl Jobs {
+    /// The predicate in DIR (it blocks nowhere, so it needs no token: async code too runs it).
+    fn run_in(&self, dir: &Path) -> super::BoxFut<'static, Outcome> {
         let me = self.clone();
         let dir = dir.to_owned();
         Box::pin(async move {
@@ -477,7 +488,7 @@ impl Prober for Jobs {
         })
     }
 
-    fn cancel(&self) {
+    fn stop_running(&self) {
         let ids: Vec<String> = std::mem::take(&mut *saman::lock(&self.running))
             .into_iter()
             .collect();
@@ -910,7 +921,7 @@ async fn narrow(front: &Front, p: DebugBisectId) -> Result<bool, Error> {
         } else {
             let j = jobs.clone();
             bisect::narrow(&stage, &found.last_good.tree, &hunks, move |dir| {
-                j.run(&dir)
+                j.run_in(&dir)
             })
             .await
         };

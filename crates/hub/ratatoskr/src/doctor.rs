@@ -225,7 +225,7 @@ pub fn report(
             "commit": crate::version::COMMIT,
             "test_hooks": cfg!(feature = "test-hooks"),
         },
-        "socket_dir": socket_dir(&socket, env.uid),
+        "socket_dir": socket_dir(b, &socket, env.uid),
         "sqlite": crate::version::sqlite(),
         "sqlite_wal_fixed": urdr::wal_reset_fixed(urdr::sqlite_version_number()),
         "job_agents": JOB_AGENTS,
@@ -812,12 +812,15 @@ struct BoundedCheck {
     limit: Duration,
 }
 
-fn bounded(limit: Duration, f: impl FnOnce() -> Check + Send + 'static) -> BoundedCheck {
+fn bounded(
+    limit: Duration,
+    f: impl FnOnce(&saman::Blocking) -> Check + Send + 'static,
+) -> BoundedCheck {
     let (tx, rx) = std::sync::mpsc::channel();
     let started = crate::clock::real_now();
     annall::done(
-        saman::spawn_thread("ratatoskr:doctor", move |_b| {
-            annall::done(tx.send(f()), "tx send");
+        saman::spawn_thread("ratatoskr:doctor", move |b| {
+            annall::done(tx.send(f(b)), "tx send");
         }),
         "thread",
     );
@@ -848,8 +851,8 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
         .unwrap_or_default();
     let deadline = crate::clock::real_now() + DOCTOR_ASK;
     let left = || deadline.saturating_duration_since(crate::clock::real_now());
-    let check = bounded(DOCTOR_CHECK, || {
-        sandbox::check_blocking(b, Tier::Full, None, DOCTOR_CHECK)
+    let check = bounded(DOCTOR_CHECK, |own| {
+        sandbox::check_blocking(own, Tier::Full, None, DOCTOR_CHECK)
     });
     let running = Client::user(b, env, left())
         .and_then(|mut c| c.call("status", json!({}), left()))
@@ -1127,15 +1130,15 @@ mod tests {
     fn a_slow_check_is_a_failed_one_at_the_bound() {
         saman::entry(|b| {
             let (release, held) = std::sync::mpsc::channel::<()>();
-            let slow = bounded(Duration::from_millis(20), move || {
-                annall::done(saman::recv(b, &held), "doctor");
+            let slow = bounded(Duration::from_millis(20), move |own| {
+                annall::done(saman::recv(own, &held), "doctor");
                 Check::failed("late".into(), None)
             })
             .wait(b);
             assert!(!slow.ok);
             assert!(slow.reason.unwrap().contains("did not answer within 20 ms"));
             drop(release);
-            let fast = bounded(Duration::from_secs(5), || {
+            let fast = bounded(Duration::from_secs(5), |_own| {
                 Check::failed("quick".into(), None)
             })
             .wait(b);

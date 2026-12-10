@@ -2245,7 +2245,7 @@ impl Hub {
     pub(crate) async fn list(&self) -> Result<w::ListAnswer, Error> {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
-        let ids = dirs.caches.stores_async().await;
+        let ids = dirs.caches.stores_async().await.map_err(internal)?;
         let mut roots = Vec::new();
         for id in ids {
             if let Some(r) = self.root_info(&state, &id).await {
@@ -2258,11 +2258,10 @@ impl Hub {
     /// Store ID's row: its counts read-only, its state from the open project or from what the user set.
     async fn root_info(&self, state: &Path, id: &str) -> Option<w::RootInfo> {
         let path = hrafn::CodeStore::path_of(state, id);
-        let bytes: u64 = super::manage::store_files(state, id)
-            .iter()
-            .filter_map(|f| eitri::fs::metadata(f).ok())
-            .map(|m| m.len())
-            .sum();
+        let mut bytes = 0u64;
+        for f in super::manage::store_files(state, id) {
+            bytes += eitri::fs::metadata_async(f).await.map_or(0, |m| m.len());
+        }
         let p2 = path.clone();
         let (root, user, files, chunks) = crate::clock::blocking(move |_b| {
             let c = urdr::open_readonly(&p2).ok()?;
@@ -2320,7 +2319,7 @@ impl Hub {
                     .id()
                     .to_owned(),
             ],
-            None => dirs.caches.stores_async().await,
+            None => dirs.caches.stores_async().await.map_err(internal)?,
         };
         let user = match verb {
             "pause" => super::manage::UserState::Paused,

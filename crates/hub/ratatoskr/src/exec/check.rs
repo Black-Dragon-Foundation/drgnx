@@ -372,7 +372,11 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 format!("session {sid} is not held by this hub"),
             )
         })?;
-        cwd = confined(&cwd, &wt)?;
+        let at = cwd.clone();
+        cwd = saman::blocking::FS
+            .run("exec-confined", move |b| confined(b, &at, &wt))
+            .await
+            .map_err(|e| error(ErrorCode::Internal, e.to_string()))??;
     }
     let mut words: Vec<Word> = p
         .stages

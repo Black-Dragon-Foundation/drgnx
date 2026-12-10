@@ -90,7 +90,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         crate::sequencer::install();
     }
     // the executable's path, once, while it still names the file on disk (restart-when-idle, re-exec)
-    if let Err(e) = idle::resolve_exe() {
+    let resolved = crate::clock::blocking(|b| idle::resolve_exe(b).map(|_| ()))
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))
+        .and_then(|r| r);
+    if let Err(e) = resolved {
         annall::err_line(&format!(
             "ratatoskr: cannot resolve its own path ({e}): restart-when-idle is off"
         ));
@@ -106,7 +110,16 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         return Exit::CannotStart;
     }
     let env = Env::process();
-    let socket = paths::socket_path(&env);
+    let socket = {
+        let at = env.clone();
+        match crate::clock::blocking(move |b| paths::socket_path(b, &at)).await {
+            Ok(s) => s,
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr: cannot start: the socket path: {e}"));
+                return Exit::CannotStart;
+            }
+        }
+    };
     let hub_dir = paths::state_dir(&env).join("hub");
     let log_dir = hub_dir.join("log");
     let private = [
@@ -281,7 +294,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
-            remove(&socket, &cap_path);
+            sweep(&[], &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -298,8 +311,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             }
             Err(e) => {
                 tracing::error!("cannot start: {e}");
-                remove_all(&agent_paths);
-                remove(&socket, &cap_path);
+                sweep(&agent_paths, &socket, &cap_path).await;
                 return Exit::CannotStart;
             }
         }
@@ -321,8 +333,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Err(e) => {
             tracing::error!("cannot start: {e}");
             drop(listener);
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -335,8 +346,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     if let Err(e) = made {
         tracing::error!("cannot start: {e}");
         drop(listener);
-        remove_all(&agent_paths);
-        remove(&socket, &cap_path);
+        sweep(&agent_paths, &socket, &cap_path).await;
         return Exit::CannotStart;
     }
     // what the user decided in the hub (the settings overrides, the budgets, the plugin approvals): a source store beside
@@ -350,8 +360,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Err(e) => {
             tracing::error!("cannot start: {e}");
             drop(listener);
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -362,8 +371,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Err(e) => {
             tracing::error!("cannot start: {e}");
             drop(listener);
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -371,8 +379,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(w) => w,
         Err(e) => {
             tracing::error!("cannot start: no work.db reader: {e}");
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -383,8 +390,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: no work.db writer: {e}");
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -440,7 +446,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         store.stopper(),
         Some(Box::new(move || now.running())),
         move || queue.queued(),
-        move || store.shutdown(),
+        move |_b| store.shutdown(),
     );
     let (kept_queue, kept_now) = (kept.clone(), kept.clone());
     store_owner(
@@ -449,7 +455,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         kept_store.stopper(),
         Some(Box::new(move || kept_now.running())),
         move || kept_queue.queued(),
-        move || kept_store.shutdown(),
+        move |_b| kept_store.shutdown(),
     );
     let (decisions_queue, decisions_now) = (decisions.clone(), decisions.clone());
     store_owner(
@@ -458,7 +464,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         decisions_store.stopper(),
         Some(Box::new(move || decisions_now.running())),
         move || decisions_queue.queued(),
-        move || decisions_store.shutdown(),
+        move |_b| decisions_store.shutdown(),
     );
     let graph_queue = graph.writer.clone();
     store_owner(
@@ -467,7 +473,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         graph_writer.stopper(),
         None,
         move || graph_queue.queued(),
-        move || graph_writer.shutdown(),
+        move |_b| graph_writer.shutdown(),
     );
     // the forced end drains the same threads: its one list is the tree's
     for (name, stopper) in tree.take_forced() {
@@ -517,7 +523,13 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
     // live from now on (the gateway's port is added once it listens)
-    front.browser_nevers.start(&tree);
+    {
+        let (nevers, t) = (front.browser_nevers.clone(), tree.clone());
+        annall::done(
+            crate::clock::blocking(move |b| nevers.start(b, &t)).await,
+            "server",
+        );
+    }
     annall::done(
         front.dirs.set(crate::graph::StoreDirs {
             home,
@@ -980,9 +992,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         seq.end().await;
     }
     // the lock is still held: these are ours (the sessions' rows stay for the next start)
-    front.mcp.unbind_all();
-    remove_all(&agent_paths);
-    remove(&socket, &cap_path);
+    front.mcp.unbind_all().await;
+    sweep(&agent_paths, &socket, &cap_path).await;
     // nothing more is served: the clients hear the end now, before any wait below that can hang
     front.end_connections().await;
     stage("the connections closed");
@@ -1017,7 +1028,10 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         threads = saman::live_threads().join(", "),
         "stop: the tree ended; the threads still running are named"
     );
-    control.remove_socket();
+    annall::done(
+        crate::clock::blocking(move |b| control.remove_socket(b)).await,
+        "server",
+    );
     if exit == Exit::Restart && args.supervisor == Supervisor::SelfDetached {
         // nothing supervises this hub, so `main` executes the binary again: the lock stays held until the exec
         // closes it (every descriptor is close-on-exec), and the new image takes it
@@ -1200,7 +1214,7 @@ fn store_owner(
     stopper: urdr::Stopper,
     running: Option<RunningNow>,
     queued: impl Fn() -> usize + Send + Sync + 'static,
-    stop: impl FnOnce() + Send + 'static,
+    stop: impl FnOnce(&saman::Blocking) + Send + 'static,
 ) {
     let spec = Spec::new(name, Kind::Store)
         .forced(control::Drain::new(name, stopper).stopper)
@@ -1232,7 +1246,8 @@ async fn hold_store(db: &urdr::Handle) {
             h.read(move |_| {
                 annall::done(held.send(()), "held send");
                 // only SIGUSR1 releases it: a runtime that ends (the sender dropped) leaves it held, as a hung job
-                if saman::recv(&released).is_err() {
+                // the store's own thread, which no runtime owns: it takes its token here
+                if saman::entry(|b| saman::recv(b, &released)).is_ok_and(|r| r.is_err()) {
                     loop {
                         std::thread::park();
                     }
@@ -1332,7 +1347,10 @@ async fn open_store(
         .ok_or("HOME is not set to an absolute path: the personal-notes deny-list needs it")?;
     let config = paths::config_dir(env);
     let path = data.join(urdr::graph::WORK_DB);
-    crate::backup_timer::seed(&data.join("backup"));
+    let backup = data.join("backup");
+    crate::clock::blocking(move |b| crate::backup_timer::seed(b, &backup))
+        .await
+        .map_err(|e| e.to_string())?;
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
     let opts = urdr::graph::WriterOpts {
@@ -1614,6 +1632,20 @@ fn bind_agent(
         job: a.job.clone(),
     };
     Ok((dir, listener, s))
+}
+
+/// The start's end by an error: the session dirs and the socket and cap files this hub made, removed in one run of the
+/// files class.
+async fn sweep(dirs: &[PathBuf], socket: &Path, cap: &Path) {
+    let (dirs, socket, cap) = (dirs.to_vec(), socket.to_path_buf(), cap.to_path_buf());
+    annall::done(
+        crate::clock::blocking(move |b| {
+            remove_all(b, &dirs);
+            remove(b, &socket, &cap);
+        })
+        .await,
+        "server",
+    );
 }
 
 /// The session dirs this hub made, with what is in them (under the lock: they are ours).

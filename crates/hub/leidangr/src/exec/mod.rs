@@ -1574,21 +1574,22 @@ impl Runner {
     /// N lines of the job's log from line FROM (0-based), read up to the last of them only; bytes that are not UTF-8
     /// are replaced.
     pub fn log_slice(&self, b: &saman::Blocking, id: &str, from: usize, n: usize) -> Vec<String> {
-        use std::io::BufRead;
-        let Some(f) = self
-            .inner
-            .get()
-            .and_then(|i| eitri::fs::open(b, i.dir(id).join("log")).ok())
-        else {
+        match self.inner.get() {
+            Some(i) => slice_of(b, &i.dir(id).join("log"), from, n),
+            None => vec![],
+        }
+    }
+
+    /// [`Runner::log_slice`] for async code: the file is read on the `FS` class.
+    pub async fn log_slice_async(&self, id: &str, from: usize, n: usize) -> Vec<String> {
+        let Some(i) = self.inner.get() else {
             return vec![];
         };
-        std::io::BufReader::new(f)
-            .split(b'\n')
-            .skip(from)
-            .take(n)
-            .map_while(Result::ok)
-            .map(|l| String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(&l)).into_owned())
-            .collect()
+        let path = i.dir(id).join("log");
+        saman::blocking::FS
+            .run("leidangr-log-slice", move |b| slice_of(b, &path, from, n))
+            .await
+            .unwrap_or_default()
     }
 
     /// At most MAX bytes of the job's log from byte AT, with the time of each line start ([`logbytes::read`]).
@@ -1705,6 +1706,22 @@ impl Runner {
             .await
             .unwrap_or_default()
     }
+}
+
+/// N lines of the log at PATH from line FROM (0-based), read up to the last of them only; bytes that are not UTF-8 are
+/// replaced. No lines when the file does not open.
+fn slice_of(b: &saman::Blocking, path: &Path, from: usize, n: usize) -> Vec<String> {
+    use std::io::BufRead;
+    let Ok(f) = eitri::fs::open(b, path) else {
+        return vec![];
+    };
+    std::io::BufReader::new(f)
+        .split(b'\n')
+        .skip(from)
+        .take(n)
+        .map_while(Result::ok)
+        .map(|l| String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(&l)).into_owned())
+        .collect()
 }
 
 /// The lines of BUF, the end of a log: a character the cut began inside is dropped, bytes that are not UTF-8 replaced.

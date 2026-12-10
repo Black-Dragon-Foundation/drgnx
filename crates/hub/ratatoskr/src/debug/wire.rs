@@ -328,18 +328,17 @@ async fn configs(front: &Front, p: DebugConfigs) -> Result<DebugConfigList, Erro
     let (file, error) = read_disk(&p.root).await?.launch;
     let mut out = vec![];
     // an adapter not found marks its rows (the picker offers its install); a table that does not read marks none
-    let found = table(&p.adapters).ok().map(|t| (t, adapter_env(front)));
-    let mark = |mut e: DebugConfig, c: &Value| {
-        if let Some((t, env)) = &found {
-            e.missing = missing_of(t, env, c);
-        }
-        e
-    };
+    let env = table(&p.adapters).is_ok().then(|| adapter_env(front));
+    // the rows whose adapter is looked for, with their configuration: one blocking pass sets `missing` after
+    let mut marks: Vec<(usize, Value)> = vec![];
     if let Some(f) = &file {
         for i in launch::listed(&f.configs) {
-            out.push(mark(
-                entry(format!("launch:{i}"), "launch", &f.configs[i], needs_trust),
+            marks.push((out.len(), f.configs[i].clone()));
+            out.push(entry(
+                format!("launch:{i}"),
+                "launch",
                 &f.configs[i],
+                needs_trust,
             ));
         }
         for i in launch::listed(&f.compounds) {
@@ -353,17 +352,32 @@ async fn configs(front: &Front, p: DebugConfigs) -> Result<DebugConfigList, Erro
     }
     for (i, c) in p.user.iter().enumerate() {
         let c = Value::Object(c.clone().into_inner());
-        out.push(mark(
-            entry(format!("user:{i}"), "user", &c, needs_trust),
-            &c,
-        ));
+        marks.push((out.len(), c.clone()));
+        out.push(entry(format!("user:{i}"), "user", &c, needs_trust));
     }
     if let Some(lang) = &p.language {
         for (i, c) in table(&p.adapters)?.defaults_for(lang).iter().enumerate() {
-            out.push(mark(
-                entry(format!("default:{i}"), "default", c, needs_trust),
-                c,
-            ));
+            marks.push((out.len(), c.clone()));
+            out.push(entry(format!("default:{i}"), "default", c, needs_trust));
+        }
+    }
+    if let Some(env) = env {
+        let user = p.adapters.clone();
+        let missing = crate::clock::blocking(move |b| {
+            let t = table(&user).ok()?;
+            Some(
+                marks
+                    .into_iter()
+                    .map(|(i, c)| (i, missing_of(b, &t, &env, &c)))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+        for (i, m) in missing {
+            out[i].missing = m;
         }
     }
     let last = saman::lock(&front.debug.last).get(&p.root).cloned();
@@ -478,13 +492,24 @@ pub(super) fn vars(front: &Front, p: &DebugStart, tasks: Option<&str>) -> Vars {
     }
 }
 
+/// [`launch::substitute`] on a blocking thread (a variable may read the disk).
+pub(super) async fn substituted(
+    config: &Value,
+    vars: &Vars,
+    answers: &HashMap<String, String>,
+) -> villa::Result<Value> {
+    let (config, vars, answers) = (config.clone(), vars.clone(), answers.clone());
+    crate::clock::blocking(move |b| launch::substitute(b, &config, &vars, &answers))
+        .await
+        .and_then(|r| r)
+}
+
 /// Where the adapters drgnx installs live: `<data>/debug-adapters` (its Python venv is `venv/`).
 pub(super) fn tools_dir(front: &Front) -> PathBuf {
     runstav::paths::data_dir(&front.shell_env.paths_env()).join("debug-adapters")
 }
 
-fn launcher(
-    b: &saman::Blocking,
+async fn launcher(
     front: &Front,
     root: &str,
     file: Option<&str>,
@@ -495,8 +520,10 @@ fn launcher(
         return Ok(Arc::new(Server { addr }));
     }
     let env_os = front.shell_env.vars_os();
-    let env = adapter_env(front);
-    let found = adapters::find(b, adapter, &env)
+    let (a, searched) = (adapter.clone(), adapter_env(front));
+    let (found, env) =
+        crate::clock::blocking(move |b| (adapters::find(b, &a, &searched), searched)).await?;
+    let found = found
         .ok_or_else(|| {
             format!(
                 "{} is not installed: install it with Debug: Install Adapter, or put it on PATH",
@@ -562,7 +589,7 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
     }
     launch::check_answers(&config, &inputs, &answers).map_err(|e| bad("inputs", e))?;
     let vars = vars(front, &p, disk.tasks.as_deref());
-    let mut config = launch::substitute(&config, &vars, &answers).map_err(err)?;
+    let mut config = substituted(&config, &vars, &answers).await.map_err(err)?;
     if p.no_debug {
         config["noDebug"] = Value::Bool(true);
     }
@@ -576,7 +603,9 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
         .await
         .map_err(err)?;
     // after the tasks: a TCP adapter's free port is picked just before it starts
-    let launcher = launcher(front, &p.root, p.file.as_deref(), &config, adapter).map_err(err)?;
+    let launcher = launcher(front, &p.root, p.file.as_deref(), &config, adapter)
+        .await
+        .map_err(err)?;
     let start = Start {
         name: text(&config, "name"),
         adapter_id: ty,
