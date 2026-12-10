@@ -785,7 +785,7 @@ mod tests {
             // a drop does not wait for the writer: the file is free again after the close
             assert!(matches!(
                 s.close(super::super::store::CLOSE_BOUND),
-                WriterState::Ended { .. }
+                super::WriterState::Ended { .. }
             ));
             drop(s);
             let mut again = Store::open_writer(b, &file).unwrap();
