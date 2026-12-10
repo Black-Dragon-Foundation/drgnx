@@ -298,7 +298,12 @@ impl std::fmt::Display for ImportError {
 /// FILE from the folder FROM into DIR under NAME (the file's own name when none): its sum checked first, then linked
 /// (a hard link, on the same filesystem) or copied (across filesystems; a copy is checked again), and it lands under
 /// its real name only whole.
-pub fn place(from: &Path, dir: &Path, file: &ModelFile) -> Result<PathBuf, ImportError> {
+pub fn place(
+    b: &saman::Blocking,
+    from: &Path,
+    dir: &Path,
+    file: &ModelFile,
+) -> Result<PathBuf, ImportError> {
     let io = |e: std::io::Error| ImportError::Io(format!("{}: {e}", file.name));
     let source = from.join(file.name);
     if !source.is_file() {
@@ -328,7 +333,7 @@ pub fn place(from: &Path, dir: &Path, file: &ModelFile) -> Result<PathBuf, Impor
             return Err(corrupt());
         }
     }
-    eitri::rename_file(&part, &dest).map_err(|e| ImportError::Io(e.to_string()))?;
+    eitri::rename_file(b, &part, &dest).map_err(|e| ImportError::Io(e.to_string()))?;
     Ok(dest)
 }
 
@@ -510,15 +515,15 @@ mod tests {
                 ..good
             };
             assert_eq!(
-                place(from.path(), to.path(), &bad),
+                place(b, from.path(), to.path(), &bad),
                 Err(ImportError::Corrupt { file: "f".into() })
             );
             assert!(!to.path().join("f").exists());
             assert_eq!(
-                place(from.path(), to.path(), &ModelFile { name: "g", ..good }),
+                place(b, from.path(), to.path(), &ModelFile { name: "g", ..good }),
                 Err(ImportError::Missing { file: "g".into() })
             );
-            let dest = place(from.path(), to.path(), &good).unwrap();
+            let dest = place(b, from.path(), to.path(), &good).unwrap();
             assert_eq!(eitri::fs::read_to_string(b, dest).unwrap(), "abc");
         })
         .unwrap();

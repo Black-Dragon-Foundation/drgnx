@@ -1045,7 +1045,7 @@ impl Runner {
             QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: root.clone(),
-                local: LocalRunner::new(hooks.admission, &root),
+                local: LocalRunner::new(b, hooks.admission, &root),
                 store: crate::runners::job::store::file_beside(&root),
             },
         ) {
@@ -1081,6 +1081,7 @@ impl Runner {
             }
             // this machine as a runner, for every job that can be placed (its probe says podman, a confined login, kvm)
             if let Err(e) = crate::runners::here::start(
+                b,
                 &queue,
                 crate::runners::here::Spec {
                     root: root.with_file_name("runner"),

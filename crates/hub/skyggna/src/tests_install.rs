@@ -508,7 +508,8 @@ fn an_install_waits_while_another_install_of_the_same_adapter_holds_its_lock() {
             .unwrap();
         let plan = archive("js.tgz", &sha(&bytes), "js-debug", Some("js-debug"));
         // the other install: the lock file of the target, held
-        let lock = eitri::create_exclusive(&tools.path().join(".js-debug.lock"), 0o666)
+        let lock = eitri::create_exclusive_async(&tools.path().join(".js-debug.lock"), 0o666)
+            .await
             .map_err(std::io::Error::from)
             .unwrap();
         // SAFETY: flock(2) on a file descriptor this test owns.

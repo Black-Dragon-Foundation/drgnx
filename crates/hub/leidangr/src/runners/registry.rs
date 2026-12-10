@@ -2405,9 +2405,9 @@ mod tests {
     }
 
     /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
-    fn hub_bundle(bundles: &std::path::Path, bytes: &[u8]) {
+    fn hub_bundle(b: &saman::Blocking, bundles: &std::path::Path, bytes: &[u8]) {
         std::fs::create_dir_all(bundles.join("x86_64")).unwrap();
-        eitri::replace_file(&bundles.join("x86_64/sleipnir"), bytes).unwrap();
+        eitri::replace_file(b, &bundles.join("x86_64/sleipnir"), bytes).unwrap();
     }
 
     /// The program each `serve` the rig started ran from (its argv's first word), in order.
@@ -2471,10 +2471,11 @@ mod tests {
         let r = rig_gated(Some(&sleipnir[..]), None, Some(gate)).await;
         with_choices(&r).await;
         for file in ["drgnx-key", "drgnx-px-x86_64-linux-musl"] {
-            eitri::replace_file(
+            eitri::replace_file_async(
                 &r._dir.path().join("x86_64").join(file),
                 &vec![1u8; 1_000_000],
             )
+            .await
             .unwrap();
         }
         r

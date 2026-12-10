@@ -751,6 +751,7 @@ impl Queue {
     /// `jobs/status`'s machine block: each machine's memory, reservations, pressure, island and disk.
     pub(super) fn machine_block_in(
         &self,
+        b2: &saman::Blocking,
         st: &mut Core,
         now: u64,
     ) -> Vec<runstav::methods::runners::MachineLine> {
@@ -804,7 +805,7 @@ impl Queue {
             disk: disk_of(LOCAL),
             notes: notes_of(LOCAL),
         };
-        if let Some((m, _)) = self.local.state(&running, st.last_local_start, now) {
+        if let Some((m, _)) = self.local.state(b2, &running, st.last_local_start, now) {
             local.free_mib = m.mem_available_mib;
             local.psi = Some((m.psi.mem_some10, m.psi.cpu_some10, m.psi.io_full10));
             local.island = m
@@ -812,7 +813,10 @@ impl Queue {
                 .as_ref()
                 .and_then(|i| i.busy.as_ref().map(|j| j.0.clone()));
         }
-        if let Some((state, out)) = self.local.ladder_state(&running, st.last_local_start, now) {
+        if let Some((state, out)) = self
+            .local
+            .ladder_state(b2, &running, st.last_local_start, now)
+        {
             local
                 .notes
                 .push(super::local::ladder_text(out.level, running.len()));

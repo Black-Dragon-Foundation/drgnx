@@ -111,8 +111,9 @@ impl Script {
 }
 
 impl Prober for Script {
-    fn run(&self, dir: &Path) -> BoxFut<'static, Outcome> {
-        let state = eitri::read_string(&dir.join("state"), eitri::SMALL_FILE).unwrap_or_default();
+    fn run(&self, b: &saman::Blocking, dir: &Path) -> BoxFut<'static, Outcome> {
+        let state =
+            eitri::read_string(b, &dir.join("state"), eitri::SMALL_FILE).unwrap_or_default();
         let state = state.trim().to_owned();
         let n = {
             let mut r = saman::lock(&self.runs);

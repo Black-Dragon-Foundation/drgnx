@@ -239,7 +239,7 @@ fn export(
     let tmp = to.with_extension("drgnx-tmp");
     // one a failed run left is gone first: the new one is made exclusively
     annall::done(std::fs::remove_file(&tmp), "remove_file");
-    let mut out = eitri::create_exclusive(&tmp, 0o666)
+    let mut out = eitri::create_exclusive(b, &tmp, 0o666)
         .map_err(std::io::Error::from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
     let mut write = || -> std::io::Result<u64> {

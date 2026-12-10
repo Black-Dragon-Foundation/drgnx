@@ -259,7 +259,13 @@ impl Inner {
 
     /// Container job ID's keys, answered through its sidecar, and its own copy (in DIR: the container relabels what it
     /// mounts) of the static `drgnx-key` next to the hub.
-    fn container_keys(&self, id: &str, dir: &Path, spec: &ExecSpec) -> Result<KeySocket, Refusal> {
+    fn container_keys(
+        &self,
+        b2: &saman::Blocking,
+        id: &str,
+        dir: &Path,
+        spec: &ExecSpec,
+    ) -> Result<KeySocket, Refusal> {
         let from = self
             .hooks
             .px_dir
@@ -271,7 +277,7 @@ impl Inner {
             })?;
         let bin = dir.join("drgnx-key");
         // the container runs this copy: its write descriptor kept out of the hub's other forks (hlaup)
-        hlaup::copy(&from, &bin)
+        hlaup::copy(b2, &from, &bin)
             .map_err(|e| setup(format!("drgnx-key for the job ({}): {e}", from.display())))?;
         Ok(KeySocket {
             socket: None,

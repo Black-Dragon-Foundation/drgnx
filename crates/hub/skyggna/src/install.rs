@@ -298,8 +298,8 @@ struct Lock(#[allow(dead_code)] File);
 async fn lock_target(tools: &Path, into: &str) -> villa::Result<Lock> {
     use std::os::fd::AsRawFd;
     let path = tools.join(format!(".{into}.lock"));
-    crate::clock::blocking(move |_b| {
-        let file = eitri::open_lock(&path, 0o600).map_err(|e| io_err(&path, e.into()))?;
+    crate::clock::blocking(move |b| {
+        let file = eitri::open_lock(b, &path, 0o600).map_err(|e| io_err(&path, e.into()))?;
         // SAFETY: flock(2) on a descriptor this function owns; it blocks until the other install is done.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(io_err(&path, io::Error::last_os_error()));
@@ -381,11 +381,11 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
         let to = partial.clone();
         let tarball = url.ends_with(".tar.gz") || url.ends_with(".tgz");
         let root_dir = root.map(PathBuf::from);
-        crate::clock::blocking(move |_b| {
+        crate::clock::blocking(move |b| {
             if tarball {
-                unpack_tgz(&dl, &to, limits, root_dir.as_deref())
+                unpack_tgz(b, &dl, &to, limits, root_dir.as_deref())
             } else {
-                unpack(&dl, &to, limits)
+                unpack(b, &dl, &to, limits)
             }
         })
         .await
@@ -445,9 +445,9 @@ fn rollback(b: &saman::Blocking, s: &Staged) {
 }
 
 /// FROM copied to the new file TO: its sha256.
-fn copy_hashed(from: &Path, to: &Path) -> villa::Result<String> {
+fn copy_hashed(b2: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<String> {
     let mut src = File::open(from).map_err(|e| io_err(from, e))?;
-    let mut out = eitri::create_exclusive(to, 0o600)
+    let mut out = eitri::create_exclusive(b2, to, 0o600)
         .map_err(std::io::Error::from)
         .map_err(|e| io_err(to, e))?;
     let mut h = Sha256::new();

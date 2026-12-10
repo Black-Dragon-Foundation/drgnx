@@ -448,7 +448,7 @@ pub fn outcome_of(kind: &str, end: &RunEnd) -> Outcome {
 }
 
 impl Prober for Jobs {
-    fn run(&self, dir: &Path) -> super::BoxFut<'static, Outcome> {
+    fn run(&self, _b: &saman::Blocking, dir: &Path) -> super::BoxFut<'static, Outcome> {
         let me = self.clone();
         let dir = dir.to_owned();
         Box::pin(async move {

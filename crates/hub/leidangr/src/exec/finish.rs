@@ -786,7 +786,7 @@ impl Inner {
                 // its group is the job store's again: the hub's writer records it, and the next hub finds the row
                 let adopted_pid = m.pid.filter(|_| alive);
                 if let Some(p) = adopted_pid {
-                    draugr::groups::register(p, draugr::groups::Owner::JobStore);
+                    draugr::groups::register(b2, p, draugr::groups::Owner::JobStore);
                 }
                 // it still takes its room here (a server takes none)
                 if m.timebox_s.is_some() {

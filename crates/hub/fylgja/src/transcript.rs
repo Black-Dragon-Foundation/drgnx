@@ -190,6 +190,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let s = Store::new(dir.path());
             s.append(
+                b,
                 "a1",
                 &[
                     (0, entry(EntryType::User, &format!("here: {}", key()))),
@@ -223,13 +224,13 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let s = Store::new(dir.path());
-            s.append("a1", &[(0, entry(EntryType::User, "first"))])
+            s.append(b, "a1", &[(0, entry(EntryType::User, "first"))])
                 .unwrap();
             let path = dir.path().join("transcripts/a1.jsonl");
-            let mut f = eitri::open_append(&path, Some(0o600)).unwrap();
+            let mut f = eitri::open_append(b, &path, Some(0o600)).unwrap();
             f.write_all(b"{\"n\": 1, \"entry\": {\"ty").unwrap();
             drop(f);
-            s.append("a1", &[(1, entry(EntryType::Agent, "second"))])
+            s.append(b, "a1", &[(1, entry(EntryType::Agent, "second"))])
                 .unwrap();
             let back = s.load(b, "a1");
             assert_eq!(

@@ -2080,9 +2080,9 @@ impl Queue {
 
     /// This machine's job slots, `(all, free)`: what it takes at once ([`LocalRunner::slots`], never fewer than run
     /// here now) and how many of them no queued job here holds.
-    pub(super) fn local_slots_in(&self, st: &mut Core) -> (usize, usize) {
+    pub(super) fn local_slots_in(&self, b: &saman::Blocking, st: &mut Core) -> (usize, usize) {
         let running = st.local_running_now().len();
-        let all = self.local.slots().max(running);
+        let all = self.local.slots(b).max(running);
         (all, all - running)
     }
 

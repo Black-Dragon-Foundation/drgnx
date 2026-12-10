@@ -104,12 +104,12 @@ pub(super) struct Lease {
 
 impl Lease {
     /// The lease of the file at PATH; refused while another writer holds it.
-    pub(super) fn take(path: &Path) -> villa::Result<Lease> {
+    pub(super) fn take(b: &saman::Blocking, path: &Path) -> villa::Result<Lease> {
         let abs = std::path::absolute(path).map_err(villa::Error::from)?;
         let mut name = abs.into_os_string();
         name.push(".writer");
         let lock = PathBuf::from(name);
-        let f = eitri::open_lock(&lock, 0o600)
+        let f = eitri::open_lock(b, &lock, 0o600)
             .map_err(|e| villa::Error::unavailable(format!("{}: {e}", lock.display())))?;
         match f.try_lock() {
             Ok(()) => Ok(Lease { _lock: f }),

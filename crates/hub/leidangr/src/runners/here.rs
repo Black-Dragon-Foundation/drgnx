@@ -48,7 +48,7 @@ pub struct Spec {
 
 /// The hub's bundle copied to `<root>/bin/<version>/`, each file whole before it takes its name; the installed
 /// `sleipnir`. None when the spec names no bundles.
-fn install(spec: &Spec) -> villa::Result<Option<PathBuf>> {
+fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> {
     let Some(bundles) = &spec.bundles else {
         return Ok(None);
     };
@@ -80,17 +80,17 @@ fn install(spec: &Spec) -> villa::Result<Option<PathBuf>> {
                 Err(_) => continue,
             }
         };
-        put(&to, &bytes)?;
+        put(b2, &to, &bytes)?;
     }
     Ok(Some(dir.join("sleipnir")))
 }
 
 /// BYTES at TO, executable, whole or not at all.
-fn put(to: &Path, bytes: &[u8]) -> villa::Result<()> {
+fn put(b: &saman::Blocking, to: &Path, bytes: &[u8]) -> villa::Result<()> {
     let part = to.with_extension("part");
-    hlaup::write(&part, bytes)
+    hlaup::write(b, &part, bytes)
         .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())).with_source(e))?;
-    eitri::rename_file(&part, to).map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
+    eitri::rename_file(b, &part, to).map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
 }
 
 /// The variables the runner process gets from the hub: what `systemd-run --user`, podman and the jobs' tools need to find
@@ -157,11 +157,11 @@ fn spawn_child(cfg: &Config) -> villa::Result<Proc> {
 ///
 /// A runner of this machine is a process (`sleipnir serve`, under [`saman::supervise`], permanent): the hub holds no
 /// runner thread and no GPU-probe library.
-pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
+pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     // the runner's folder exists whatever the spec says of bundles: its probe reads the disk it stands on
     std::fs::create_dir_all(&spec.root)
         .map_err(|e| villa::Error::io(format!("{}: {e}", spec.root.display())).with_source(e))?;
-    let exe = install(&spec)?;
+    let exe = install(b, &spec)?;
     let cfg = local_cfg(spec.root, queue.hub_id(), exe);
     let weak = Arc::downgrade(queue);
     let runner = RemoteRunner {

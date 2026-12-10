@@ -121,15 +121,20 @@ mod tests {
     use super::*;
 
     /// A log with the notes `log.at` would hold: (to, at_ms) each.
-    fn log_with(dir: &Path, text: &str, notes: &[(u64, u64)]) -> std::path::PathBuf {
+    fn log_with(
+        b: &saman::Blocking,
+        dir: &Path,
+        text: &str,
+        notes: &[(u64, u64)],
+    ) -> std::path::PathBuf {
         let log = dir.join("log");
-        hlaup::write(&log, text).unwrap();
+        hlaup::write(b, &log, text).unwrap();
         let mut at = Vec::new();
         for (to, ms) in notes {
             at.extend_from_slice(&to.to_le_bytes());
             at.extend_from_slice(&ms.to_le_bytes());
         }
-        hlaup::write(&dir.join("log.at"), at).unwrap();
+        hlaup::write(b, &dir.join("log.at"), at).unwrap();
         log
     }
 
@@ -140,6 +145,7 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let log = log_with(
+                b,
                 dir.path(),
                 "one\ntwo\nthree\n",
                 &[(4, 1000), (8, 2000), (14, 3000)],
@@ -187,7 +193,7 @@ mod tests {
     fn a_byte_read_never_cuts_a_character() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let log = log_with(dir.path(), "aé", &[(3, 1)]);
+            let log = log_with(b, dir.path(), "aé", &[(3, 1)]);
             let r = read(b, &log, 0, 2);
             assert_eq!((r.text.as_str(), r.next_at), ("a", 1));
             let r = read(b, &log, 1, 2);
@@ -201,8 +207,8 @@ mod tests {
     fn a_byte_read_below_the_first_byte_starts_there() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let log = log_with(dir.path(), "0123456789", &[]);
-            hlaup::write(&dir.path().join("log.first"), "4").unwrap();
+            let log = log_with(b, dir.path(), "0123456789", &[]);
+            hlaup::write(b, &dir.path().join("log.first"), "4").unwrap();
             let r = read(b, &log, 0, 100);
             assert_eq!((r.at, r.first, r.text.as_str()), (4, 4, "456789"));
         })
