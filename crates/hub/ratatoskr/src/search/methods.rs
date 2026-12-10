@@ -456,7 +456,7 @@ impl Hub {
             dirs: OnceLock::new(),
             search: OnceLock::new(),
             saved: OnceLock::new(),
-            projects: Projects::default(),
+            projects: Arc::new(slots::Slots::new(tree)),
             watches: Mutex::default(),
             download: Downloads::default(),
             embed: Arc::default(),
@@ -477,7 +477,7 @@ impl Hub {
     /// dropped at the exit.
     pub async fn close_projects(&self) {
         end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
-        self.projects.end().await;
+        self.projects.end();
         // the projects were the engines' users: now the engine's processes, the reranker and the embed worker end
         if let Some(search) = self.search.get() {
             search.stop().await;
@@ -2860,7 +2860,9 @@ mod end_tests {
             let caches = Caches::new(state.path());
             let c = caches.get(&builtin_identity(&TEST_TINY)).await.unwrap();
             assert!(!c.is_closed());
-            end_search(&Projects::default(), Some(&caches)).await;
+            let tree = saman::tree::Tree::strict("search-end-test", saman::tree::Mode::Together);
+            let projects: Projects = std::sync::Arc::new(super::slots::Slots::new(&tree));
+            end_search(&projects, Some(&caches)).await;
             assert!(c.is_closed(), "the stop ended the cache");
         })
     }

@@ -845,7 +845,8 @@ impl Runner {
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
             unsettled: Arc::default(),
-            owners: saman::tree::Tree::new("exec-owners", saman::tree::Mode::InOrder),
+            // strict: an opened runner that is dropped before `stop_tasks` is a leak that fails the test
+            owners: saman::tree::Tree::strict("exec-owners", saman::tree::Mode::InOrder),
             #[cfg(feature = "test-hooks")]
             gate_waited: tokio::sync::Notify::new(),
         }

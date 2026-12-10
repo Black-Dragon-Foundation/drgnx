@@ -558,6 +558,7 @@ impl Registry {
     /// hub's open of the registry does it before the registry serves a request; until then a change is refused.
     pub fn start(&self, tree: &saman::tree::Tree) {
         self.turns.start(tree);
+        self.cfg.transport.start(tree);
     }
 
     /// F as one change of the registry: after every change queued before it, and before the next. F gets the registry
@@ -1926,6 +1927,7 @@ fn all_missing(p: &Probe) -> Vec<Missing> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimir::BoxFuture;
 
     // [D] a local `sh` runs the wrapper as the runner's shell does
     #[test]

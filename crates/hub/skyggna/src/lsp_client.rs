@@ -84,10 +84,13 @@ struct Side {
     statuses: Vec<String>,
 }
 
+/// One frame for the writer task: its body, and where the writer says how the write went.
+type Frame = (Vec<u8>, oneshot::Sender<Result<(), Failure>>);
+
 /// A connection to a language server.
 pub struct Client {
     /// The task that writes to the server: each frame goes out whole, one after another, and its writer says how it went.
-    writer: mpsc::UnboundedSender<(Vec<u8>, oneshot::Sender<Result<(), Failure>>)>,
+    writer: mpsc::UnboundedSender<Frame>,
     pending: Arc<Pending>,
     next: AtomicI64,
     side: Arc<Mutex<Side>>,
@@ -111,8 +114,7 @@ impl Client {
         let side = Arc::new(Mutex::new(Side::default()));
         let (closed_tx, closed) = watch::channel(None);
         let (ready_tx, ready) = watch::channel(false);
-        let (frames, mut queued) =
-            mpsc::unbounded_channel::<(Vec<u8>, oneshot::Sender<Result<(), Failure>>)>();
+        let (frames, mut queued) = mpsc::unbounded_channel::<Frame>();
         crate::clock::spawn("debug:lsp-writer", async move {
             let mut writer = writer;
             while let Some((body, done)) = queued.recv().await {

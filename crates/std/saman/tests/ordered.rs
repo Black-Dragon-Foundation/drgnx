@@ -57,8 +57,7 @@ fn jobs_run_one_at_a_time() {
         for h in handles {
             h.await.unwrap().unwrap();
         }
-        let out = lock(&log).clone();
-        out
+        lock(&log).clone()
     });
     // never two at once: a start is followed by its own end
     for pair in log.chunks(2) {

@@ -42,22 +42,21 @@ impl<T: Send + 'static> Slot<T> {
 }
 
 /// The slots by project id. The map's lock is held only to find or insert a slot, never across an await. The owners of
-/// the slots' turns live in the slots' own stop tree, which [`Slots::end`] ends.
+/// the slots' turns live in the hub's stop tree, and [`Slots::end`] asks each to end.
 pub(super) struct Slots<T> {
     map: Mutex<HashMap<String, Arc<Slot<T>>>>,
     owners: saman::tree::Tree,
 }
 
-impl<T> Default for Slots<T> {
-    fn default() -> Self {
+impl<T: Send + 'static> Slots<T> {
+    /// No slots yet; the owners of the slots made later start in TREE (the hub's stop tree).
+    pub(super) fn new(tree: &saman::tree::Tree) -> Self {
         Slots {
             map: Mutex::new(HashMap::new()),
-            owners: saman::tree::Tree::new("search-slots", saman::tree::Mode::Together),
+            owners: tree.clone(),
         }
     }
-}
 
-impl<T: Send + 'static> Slots<T> {
     /// The slot of project ID (made empty, with its owner started, when there is none). On the runtime the caller runs in.
     pub(super) fn slot(&self, id: &str) -> Arc<Slot<T>> {
         saman::lock(&self.map)
@@ -83,10 +82,12 @@ impl<T: Send + 'static> Slots<T> {
         saman::lock(&self.map).values().cloned().collect()
     }
 
-    /// The owners of the slots' turns end: the turn that runs finishes, the ones queued are refused (the hub's stop, after
-    /// every project is closed).
-    pub(super) async fn end(&self) {
-        self.owners.stop(&saman::Cancel::new()).await;
+    /// The owners of the slots' turns are asked to end: the turn that runs finishes, the ones queued are refused (the
+    /// hub's stop, after every project is closed). The tree waits for them.
+    pub(super) fn end(&self) {
+        for slot in self.all() {
+            slot.turns.stop();
+        }
     }
 }
 
@@ -101,7 +102,8 @@ mod tests {
     #[test]
     fn one_projects_open_does_not_hold_another() {
         saman::block_on_current(async {
-            let slots: Slots<u32> = Slots::default();
+            let tree = saman::tree::Tree::strict("slots-test", saman::tree::Mode::Together);
+            let slots: Slots<u32> = Slots::new(&tree);
             let a = slots.slot("a");
             let (release, released) = tokio::sync::oneshot::channel::<()>();
             let (running, running_rx) = tokio::sync::oneshot::channel::<()>();
@@ -142,7 +144,12 @@ mod tests {
             release.send(()).unwrap();
             opening.await.unwrap().unwrap();
             assert_eq!(a.peek(|v| *v), Some(1), "the turn put its state back");
-            slots.end().await;
+            slots.end();
+            let ends = tree.stop(&saman::Cancel::new()).await;
+            assert!(
+                ends.iter().all(|(_, e)| e.is_clean()),
+                "the owners end clean"
+            );
         });
     }
 }

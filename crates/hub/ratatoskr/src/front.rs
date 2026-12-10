@@ -120,10 +120,6 @@ pub struct Front {
     /// The hub's stop tree: every long-lived owner the hub starts is started through it and ends with the hub's stop, last
     /// started first (`docs/develop/hub.md`, "The stop"). It ends only through [`Front::end`].
     pub tree: saman::tree::Tree,
-    /// The stop tree of the owners of turns the front's parts keep (the gateway's registrations, the settings' reads, the
-    /// records' reads and mirror moves): started by [`Front::start_owners`], ended by [`Front::end_owners`], which the hub's
-    /// stop calls (one entry of [`Front::tree`]).
-    owners: saman::tree::Tree,
     /// Whether [`Front::end`] ran: a front dropped before it is a leak ([`Drop for Front`](Front)).
     ended: AtomicBool,
     refusals: Mutex<Refusals>,
@@ -313,7 +309,6 @@ impl Front {
             tool_list,
             ref_watches: stjorn::refs::RefWatches::default(),
             tree,
-            owners: saman::tree::Tree::new("front-owners", saman::tree::Mode::Together),
             ended: AtomicBool::new(false),
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
@@ -324,23 +319,15 @@ impl Front {
         }
     }
 
-    /// The owners of turns the front's parts keep, started in the front's own owner tree, on the runtime the caller runs
-    /// in: the hub's start does it before the front serves a request, a test front's builder does it after
-    /// [`Front::with_graph`]. A part's turn before it is refused.
+    /// The owners of turns the front's parts keep, started in the front's stop tree, on the runtime the caller runs in:
+    /// the hub's start does it before the front serves a request, a test front's builder does it after
+    /// [`Front::with_graph`]. A part's turn before it is refused. They end with the tree ([`Front::end`]).
     pub fn start_owners(&self) {
-        self.gate.start(&self.owners);
-        self.mcp.start(&self.owners);
-        self.settings.start_turns(&self.owners);
-        self.core.records.start(&self.owners);
-        self.core.predict.start(&self.owners);
-    }
-
-    /// The owners [`Front::start_owners`] started end: the turn that runs finishes, the ones queued are refused.
-    pub async fn end_owners(&self) {
-        let ends = self.owners.stop(&saman::Cancel::new()).await;
-        for (name, end) in ends.iter().filter(|(_, e)| !e.is_clean()) {
-            tracing::warn!("an owner of turns did not end cleanly: {name}: {end}");
-        }
+        self.gate.start(&self.tree);
+        self.mcp.start(&self.tree);
+        self.settings.start_turns(&self.tree);
+        self.core.records.start(&self.tree);
+        self.core.predict.start(&self.tree);
     }
 
     pub fn next_conn(&self) -> u64 {

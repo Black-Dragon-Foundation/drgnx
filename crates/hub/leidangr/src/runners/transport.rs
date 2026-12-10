@@ -256,6 +256,9 @@ pub struct Channels {
 
 /// How the hub reaches runners. Every runner is named by its [`RunnerCfg::name`].
 pub trait Transport: Send + Sync {
+    /// The owners the transport keeps start in TREE (the hub's stop tree), on the runtime the caller runs in, before
+    /// the first `open`. A transport that keeps none has nothing to do.
+    fn start(&self, _tree: &saman::tree::Tree) {}
     /// Dials R's master if it has none (or resumes the one a previous hub left), checks the link with a no-op
     /// command, and opens R's three sessions. A second `open` while R's sessions are open is refused.
     fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>>;
@@ -299,9 +302,10 @@ mod openssh_impl {
     pub struct OpensshTransport {
         runtime_dir: PathBuf,
         links: std::sync::Mutex<HashMap<String, Arc<Slot>>>,
-        /// The stop tree of the links' owners: each link's owner starts with the link ([`OpensshTransport::link_for`]),
-        /// on the runtime of the `open` that makes it.
-        owners: saman::tree::Tree,
+        /// The hub's stop tree, given by [`Transport::start`]: each link's owner starts with the link
+        /// ([`OpensshTransport::link_for`]), on the runtime of the `open` that makes it, and ends with the tree (or at
+        /// the link's `stop`, which asks it to). Before the start, an `open` is refused.
+        owners: std::sync::OnceLock<saman::tree::Tree>,
     }
 
     /// One runner's link and the owner that runs its changes: each of `open`, `round_trip`, `replace_master`, `stop`
@@ -416,8 +420,18 @@ mod openssh_impl {
             OpensshTransport {
                 runtime_dir: runtime_dir.into(),
                 links: std::sync::Mutex::new(HashMap::new()),
-                owners: saman::tree::Tree::new("runners-links", saman::tree::Mode::Together),
+                owners: std::sync::OnceLock::new(),
             }
+        }
+
+        /// A transport for the fleet's rows, which use it with no registry: its links' owners start in a tree the
+        /// transport keeps, which ends them when the transport drops with the row.
+        #[cfg(feature = "test-support")]
+        pub fn for_fleet_row(runtime_dir: impl Into<PathBuf>) -> OpensshTransport {
+            let t = OpensshTransport::new(runtime_dir);
+            let tree = saman::tree::Tree::new("fleet-row-links", saman::tree::Mode::Together);
+            Transport::start(&t, &tree);
+            t
         }
 
         /// The master's local socket answers (`-O check`). Says nothing about the link: a master whose link died
@@ -440,13 +454,18 @@ mod openssh_impl {
             saman::lock(&self.links).get(name).cloned()
         }
 
-        fn link_for(&self, r: &RunnerCfg) -> Arc<Slot> {
-            saman::lock(&self.links)
+        fn link_for(&self, r: &RunnerCfg) -> Result<Arc<Slot>, LinkError> {
+            let Some(owners) = self.owners.get() else {
+                return Err(LinkError::Refused(
+                    "the transport has not started: its owners of links are not running".into(),
+                ));
+            };
+            Ok(saman::lock(&self.links)
                 .entry(r.name.clone())
                 .or_insert_with(|| {
                     let turns = saman::ordered::Ordered::new("runners-link");
                     // the owner of the link's changes starts with the link, before its first change
-                    turns.start(&self.owners);
+                    turns.start(owners);
                     Arc::new(Slot {
                         turns,
                         link: std::sync::Mutex::new(Some(Link {
@@ -457,7 +476,7 @@ mod openssh_impl {
                         })),
                     })
                 })
-                .clone()
+                .clone())
         }
     }
 
@@ -653,11 +672,19 @@ mod openssh_impl {
     }
 
     impl Transport for OpensshTransport {
+        fn start(&self, tree: &saman::tree::Tree) {
+            // once: a second start keeps the first tree
+            annall::done(
+                self.owners.set(tree.clone()).map_err(|_| "set"),
+                "the transport's tree",
+            );
+        }
+
         fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
             Box::pin(async move {
                 r.check()
                     .map_err(|e| LinkError::Refused(e.message().to_owned()))?;
-                let link = self.link_for(r);
+                let link = self.link_for(r)?;
                 let (runtime_dir, cfg) = (self.runtime_dir.clone(), r.clone());
                 link.turn(move |mut l| async move {
                     let out = open_link(&runtime_dir, &cfg, &mut l).await;

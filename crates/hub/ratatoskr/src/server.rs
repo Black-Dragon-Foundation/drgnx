@@ -563,17 +563,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the parts' owners of turns (the gateway's registrations, the settings' and records' reads), before anything calls
     // them; the hub's stop ends them after the tasks that call them
     front.start_owners();
-    {
-        let weak = Arc::downgrade(&front);
-        tree.add(Spec::new("front-owners", Kind::Task), move || {
-            Box::pin(async move {
-                if let Some(f) = weak.upgrade() {
-                    f.end_owners().await;
-                }
-                End::Stopped
-            })
-        });
-    }
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp

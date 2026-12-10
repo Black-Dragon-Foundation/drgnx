@@ -582,8 +582,9 @@ impl Project {
             tier2: Tier2::Waiting(Wait::User),
             embedded: 0,
         });
-        // tier 1's owner starts with the project, in the project's own stop tree, which its close ends
-        let owners = saman::tree::Tree::new("search-project", saman::tree::Mode::InOrder);
+        // tier 1's owner starts with the project, in the project's own stop tree, which its close ends (strict: a
+        // project dropped before its close is a leak)
+        let owners = saman::tree::Tree::strict("search-project", saman::tree::Mode::InOrder);
         let tier1 = saman::ordered::Ordered::new("search-tier1");
         tier1.start(&owners);
         let p = Project {
@@ -649,17 +650,26 @@ impl Project {
         // what changed while the hub was down is dirty now; a listing that fails leaves it to the first pass, which
         // says why
         let inner = p.inner.clone();
-        match clock::blocking(move |b| inner.list(b))
-            .await
-            .map_err(io::Error::other)?
-        {
-            Ok(listed) => {
-                hrafn::state::catch_up(&p.inner.store, &listed, now_ms()).await?;
+        let caught_up: Result<(), ProjectError> = async {
+            match clock::blocking(move |b| inner.list(b))
+                .await
+                .map_err(io::Error::other)?
+            {
+                Ok(listed) => {
+                    hrafn::state::catch_up(&p.inner.store, &listed, now_ms()).await?;
+                }
+                Err(e) => tracing::warn!(
+                    "search: the catch-up of {} could not list the files: {e}",
+                    p.inner.root.display()
+                ),
             }
-            Err(e) => tracing::warn!(
-                "search: the catch-up of {} could not list the files: {e}",
-                p.inner.root.display()
-            ),
+            Ok(())
+        }
+        .await;
+        if let Err(e) = caught_up {
+            // the project is not returned: its owner ends here, and the store is closed by the caller's drop
+            p.inner.owners.stop(&saman::Cancel::new()).await;
+            return Err(e);
         }
         Ok(p)
     }

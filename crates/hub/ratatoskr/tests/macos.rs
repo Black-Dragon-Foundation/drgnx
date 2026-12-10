@@ -727,7 +727,7 @@ mod macos {
                     .unwrap();
                 assert!(!effective.forward_agent, "{effective:?}");
                 assert!(effective.forwards.is_empty(), "{effective:?}");
-                let transport = OpensshTransport::new(&run);
+                let transport = OpensshTransport::for_fleet_row(&run);
                 let channels = transport.open(&cfg).await.expect("the session opens");
                 let (_tx, mut rx, _err, _hold) = channels.control.split();
                 let mut out = String::new();

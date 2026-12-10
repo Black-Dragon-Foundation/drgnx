@@ -272,7 +272,7 @@ impl Drill {
         for d in ["exec", "run", "hub"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        let t = Arc::new(OpensshTransport::new(dir.path().join("run")));
+        let t = Arc::new(OpensshTransport::for_fleet_row(dir.path().join("run")));
         let (q, events) = Self::queue(b, dir.path(), &format!("hub-{name}"));
         let told = Arc::new(Mutex::new(vec![]));
         let to = told.clone();
@@ -1049,7 +1049,7 @@ mod drill {
         d.q.flush().await;
         d.q.end_off_runtime().await;
         let masters = d.masters();
-        d.t = Arc::new(OpensshTransport::new(d.dir.path().join("run")));
+        d.t = Arc::new(OpensshTransport::for_fleet_row(d.dir.path().join("run")));
         // the hub starts again on the same folders
         let (q, events) = Drill::queue(b, d.dir.path(), &d.hub);
         // the job store kept it, with its attempt
