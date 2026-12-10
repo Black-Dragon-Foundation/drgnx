@@ -659,15 +659,16 @@ mod tests {
     fn a_store_dropped_on_a_runtime_thread_is_ended_by_its_holder_before_the_file_opens_again() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let spec = || StoreSpec {
-                path: dir.path().join("t.db"),
+            let spec = |path: std::path::PathBuf| StoreSpec {
+                path,
                 mode: Mode::ReadWrite {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
                 schema: Some(&TABLE_T),
             };
-            let (store, h) = Store::spawn(b, spec()).unwrap();
+            let file = dir.path().join("t.db");
+            let (store, h) = Store::spawn(b, spec(file.clone())).unwrap();
             let again = saman::block_on_current(async {
                 drop(h);
                 saman::spawn_blocking("urdr-test-end", move |_b| store.shutdown())
@@ -677,9 +678,13 @@ mod tests {
                     !saman::live_threads().contains(&"urdr".to_string()),
                     "the old thread is gone before the file opens again"
                 );
-                saman::spawn_blocking("urdr-test-open", move |b| Store::spawn(b, spec()).is_ok())
-                    .await
-                    .unwrap()
+                saman::spawn_blocking("urdr-test-open", move |b| {
+                    Store::spawn(b, spec(file))
+                        .map(|(again, _h)| again.shutdown())
+                        .is_ok()
+                })
+                .await
+                .unwrap()
             });
             assert!(again, "the file opens again");
         })
