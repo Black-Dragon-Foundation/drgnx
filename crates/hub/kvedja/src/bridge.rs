@@ -392,7 +392,6 @@ mod tests {
     use super::*;
     use std::io::{BufRead, Write};
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
 
     /// A stub hub on DIR/hub-x.sock for one connection: its challenge, then each line it reads is kept and answered
     /// (`hello` with the service class, `mcp/attach` with ANSWER), then `mcp` after the attach answer.
