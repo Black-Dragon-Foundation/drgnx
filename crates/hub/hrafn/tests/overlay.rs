@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn git_out(dir: &Path, args: &[&str]) -> String {
-    let o = crate::gitfx::out(dir, args);
+fn git_out(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    let o = crate::gitfx::out(b, dir, args);
     assert!(
         o.status.success(),
         "git {args:?}: {}",
@@ -66,10 +66,10 @@ fn remove(b: &saman::Blocking, root: &Path, p: &str) {
     eitri::fs::remove_file(b, root.join(p)).unwrap();
 }
 
-fn commit(root: &Path, msg: &str) -> String {
-    git_out(root, &["add", "-A"]);
-    git_out(root, &["commit", "-q", "--allow-empty", "-m", msg]);
-    git_out(root, &["rev-parse", "HEAD"])
+fn commit(b: &saman::Blocking, root: &Path, msg: &str) -> String {
+    git_out(b, root, &["add", "-A"]);
+    git_out(b, root, &["commit", "-q", "--allow-empty", "-m", msg]);
+    git_out(b, root, &["rev-parse", "HEAD"])
 }
 
 const ALLOW_ALL: fn(&str) -> bool = |_| true;
@@ -88,14 +88,24 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(files: &[(&str, &str)], config: Config, allow: fn(&str) -> bool) -> Fixture {
-        Fixture::build(files, config, allow, false).await
+    async fn new(
+        b: &saman::Blocking,
+        files: &[(&str, &str)],
+        config: Config,
+        allow: fn(&str) -> bool,
+    ) -> Fixture {
+        Fixture::build(b, files, config, allow, false).await
     }
 
     /// [`Fixture::new`] with the tree registered before the base's first rows exist (a failed or locked base pass lets a
     /// tree register against a partial base).
-    async fn new_early(files: &[(&str, &str)], config: Config, allow: fn(&str) -> bool) -> Fixture {
-        Fixture::build(files, config, allow, true).await
+    async fn new_early(
+        b: &saman::Blocking,
+        files: &[(&str, &str)],
+        config: Config,
+        allow: fn(&str) -> bool,
+    ) -> Fixture {
+        Fixture::build(b, files, config, allow, true).await
     }
 
     async fn build(
@@ -109,11 +119,12 @@ impl Fixture {
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let main = dir.path().join("main");
         eitri::fs::create_dir_async(&main).await.unwrap();
-        git_out(&main, &["init", "-q", "-b", "main"]);
+        git_out(b, &main, &["init", "-q", "-b", "main"]);
         write_async(&main, files).await;
-        commit(&main, "one");
+        commit(b, &main, "one");
         let t = dir.path().join("t");
         git_out(
+            b,
             &main,
             &["worktree", "add", "-q", "-b", "t", t.to_str().unwrap()],
         );
@@ -138,7 +149,7 @@ impl Fixture {
         if !early {
             f.refresh_base(b).await;
         }
-        let gitdir = git_out(&f.t, &["rev-parse", "--git-dir"]);
+        let gitdir = git_out(b, &f.t, &["rev-parse", "--git-dir"]);
         f.tree = f
             .store
             .tree_open("wt-t", f.t.to_str().unwrap(), &gitdir, DoorKind::Cli)
@@ -165,12 +176,12 @@ impl Fixture {
         refresh(
             &self.store,
             &listed,
-            &hrafn::read_with(move |_, p| eitri::fs::read(b, main.join(p))),
+            &hrafn::read_with(move |b, p| eitri::fs::read(b, main.join(p))),
             &[],
         )
         .await
         .unwrap();
-        let head = git_out(&self.main, &["rev-parse", "HEAD"]);
+        let head = git_out(b, &self.main, &["rev-parse", "HEAD"]);
         self.store
             .meta_set(hrafn::index::META_BUILT_FROM, &head)
             .await
@@ -280,8 +291,8 @@ const FILES: &[(&str, &str)] = &[
     ("d.txt", "delta\n"),
 ];
 
-async fn fixture() -> Fixture {
-    Fixture::new(FILES, Config::default(), ALLOW_ALL).await
+async fn fixture(b: &saman::Blocking) -> Fixture {
+    Fixture::new(b, FILES, Config::default(), ALLOW_ALL).await
 }
 
 /// Pattern E. Base transitions (an edit and a deletion in main's working tree, then a commit there), tree versions (an
@@ -289,101 +300,106 @@ async fn fixture() -> Fixture {
 /// the invariant, computed from the checkouts.
 #[test]
 fn overlay_matches_blob_diff_in_every_order() {
-    use skuld::{Core, Partial, events};
+    saman::entry(|b2| {
+        use skuld::{Core, Partial, events};
 
-    #[derive(Clone, Debug)]
-    enum Ev {
-        BaseEdit,
-        BaseCommit,
-        TreeEdit,
-        TreeCommit,
-        Seed,
-        Rediff,
-        Hint(Vec<String>),
-    }
-    events!(Ev {
-        BaseEdit,
-        BaseCommit,
-        TreeEdit,
-        TreeCommit,
-        Seed,
-        Rediff,
-        Hint
-    });
-
-    struct Probe {
-        rt: saman::Executor,
-        f: Fixture,
-    }
-
-    impl Core for Probe {
-        type Event = Ev;
-        fn step(&mut self, b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
-            let f = &self.f;
-            // the pool's tasks run beside this future, which this thread drives and which holds the step's token
-            self.rt.drive(async {
-                let cx = f.cx(Arc::new(GitCli));
-                match ev {
-                    Ev::BaseEdit => {
-                        write_async(&f.main, &[("b.txt", "beta-main\n")]).await;
-                        remove(b, &f.main, "d.txt");
-                        f.refresh_base(b).await;
-                        vec![]
-                    }
-                    Ev::BaseCommit => {
-                        write_async(&f.main, &[("c.txt", "gamma-main\n")]).await;
-                        commit(&f.main, "base");
-                        f.refresh_base(b).await;
-                        vec![]
-                    }
-                    Ev::TreeEdit => {
-                        write_async(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")]).await;
-                        vec![Ev::Hint(vec!["b.txt".into(), "d.txt".into()])]
-                    }
-                    Ev::TreeCommit => {
-                        write_async(&f.t, &[("c.txt", "gamma-main\n")]).await;
-                        commit(&f.t, "tree");
-                        vec![Ev::Rediff]
-                    }
-                    Ev::Seed => {
-                        overlay::seed(&cx).await.unwrap();
-                        vec![]
-                    }
-                    Ev::Rediff => {
-                        overlay::rediff(&cx).await.unwrap();
-                        vec![]
-                    }
-                    Ev::Hint(paths) => {
-                        overlay::recheck(&cx, &paths).await.unwrap();
-                        vec![]
-                    }
-                }
-            })
+        #[derive(Clone, Debug)]
+        enum Ev {
+            BaseEdit,
+            BaseCommit,
+            TreeEdit,
+            TreeCommit,
+            Seed,
+            Rediff,
+            Hint(Vec<String>),
         }
-    }
+        events!(Ev {
+            BaseEdit,
+            BaseCommit,
+            TreeEdit,
+            TreeCommit,
+            Seed,
+            Rediff,
+            Hint
+        });
 
-    let mut p = Partial::new();
-    p.source("base", vec![Ev::BaseEdit, Ev::BaseCommit]);
-    p.source("tree", vec![Ev::TreeEdit, Ev::TreeCommit]);
-    p.source("overlay", vec![Ev::Seed, Ev::Rediff]);
-    let report = skuld::every_order(
-        &p,
-        skuld::Bound::default(),
-        || {
-            let rt = saman::Executor::new(1).unwrap();
-            let f = rt.block_on(async {
-                let f = fixture().await;
-                // T's own committed change and an untracked file, there before any event
-                write_async(&f.t, &[("a.txt", "alpha-t\n")]).await;
-                commit(&f.t, "t");
-                write_async(&f.t, &[("u.txt", "untracked\n")]).await;
-                f
-            });
-            Probe { rt, f }
-        },
-        |probe, _| probe.rt.block_on(probe.f.at_invariant()),
-    );
-    assert_eq!(report.orders, 90);
+        struct Probe {
+            rt: saman::Executor,
+            f: Fixture,
+        }
+
+        impl Core for Probe {
+            type Event = Ev;
+            fn step(&mut self, b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
+                let f = &self.f;
+                // the pool's tasks run beside this future, which this thread drives and which holds the step's token
+                self.rt.drive(async {
+                    let cx = f.cx(Arc::new(GitCli));
+                    match ev {
+                        Ev::BaseEdit => {
+                            write_async(&f.main, &[("b.txt", "beta-main\n")]).await;
+                            remove(b, &f.main, "d.txt");
+                            f.refresh_base(b).await;
+                            vec![]
+                        }
+                        Ev::BaseCommit => {
+                            write_async(&f.main, &[("c.txt", "gamma-main\n")]).await;
+                            commit(b, &f.main, "base");
+                            f.refresh_base(b).await;
+                            vec![]
+                        }
+                        Ev::TreeEdit => {
+                            write_async(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")])
+                                .await;
+                            vec![Ev::Hint(vec!["b.txt".into(), "d.txt".into()])]
+                        }
+                        Ev::TreeCommit => {
+                            write_async(&f.t, &[("c.txt", "gamma-main\n")]).await;
+                            commit(b, &f.t, "tree");
+                            vec![Ev::Rediff]
+                        }
+                        Ev::Seed => {
+                            overlay::seed(&cx).await.unwrap();
+                            vec![]
+                        }
+                        Ev::Rediff => {
+                            overlay::rediff(&cx).await.unwrap();
+                            vec![]
+                        }
+                        Ev::Hint(paths) => {
+                            overlay::recheck(&cx, &paths).await.unwrap();
+                            vec![]
+                        }
+                    }
+                })
+            }
+        }
+
+        let mut p = Partial::new();
+        p.source("base", vec![Ev::BaseEdit, Ev::BaseCommit]);
+        p.source("tree", vec![Ev::TreeEdit, Ev::TreeCommit]);
+        p.source("overlay", vec![Ev::Seed, Ev::Rediff]);
+        let report = skuld::every_order(
+            b2,
+            &p,
+            skuld::Bound::default(),
+            || {
+                let rt = saman::Executor::new(1).unwrap();
+                let f = rt.block_on(async {
+                    let f = fixture(b2).await;
+                    // T's own committed change and an untracked file, there before any event
+                    write_async(&f.t, &[("a.txt", "alpha-t\n")]).await;
+                    commit(b2, &f.t, "t");
+                    write_async(&f.t, &[("u.txt", "untracked\n")]).await;
+                    f
+                });
+                Probe { rt, f }
+            },
+            |probe, _| probe.rt.block_on(probe.f.at_invariant()),
+        );
+        assert_eq!(report.orders, 90);
+    })
+    .unwrap();
 }
 
 /// The files and chunks of the base tree, and every chunk row of the store.
@@ -411,25 +427,28 @@ async fn sizes(s: &CodeStore) -> ((u64, u64), u64) {
 /// `search/status` and `search/list` (both read `class_counts`) do not count them.
 #[test]
 fn the_size_of_the_index_is_the_base_trees() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        let ((files, chunks), raw) = sizes(&f.store).await;
-        assert_eq!(files, 4);
-        assert!(chunks >= 4);
-        assert_eq!(raw, chunks, "the base alone");
-        write_async(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")]).await;
-        let cx = f.cx(Arc::new(GitCli));
-        overlay::seed(&cx).await.unwrap();
-        overlay::recheck(&cx, &["b.txt".to_string(), "d.txt".to_string()])
-            .await
-            .unwrap();
-        let (counted, raw_now) = sizes(&f.store).await;
-        assert!(
-            raw_now > raw,
-            "the worktree's content has chunks of its own"
-        );
-        assert_eq!(counted, (files, chunks), "and they are not the base's");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture(b).await;
+            let ((files, chunks), raw) = sizes(&f.store).await;
+            assert_eq!(files, 4);
+            assert!(chunks >= 4);
+            assert_eq!(raw, chunks, "the base alone");
+            write_async(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")]).await;
+            let cx = f.cx(Arc::new(GitCli));
+            overlay::seed(&cx).await.unwrap();
+            overlay::recheck(&cx, &["b.txt".to_string(), "d.txt".to_string()])
+                .await
+                .unwrap();
+            let (counted, raw_now) = sizes(&f.store).await;
+            assert!(
+                raw_now > raw,
+                "the worktree's content has chunks of its own"
+            );
+            assert_eq!(counted, (files, chunks), "and they are not the base's");
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A base change of p under a tree with no row for p: the base's batch inserts T's row naming the old
@@ -438,10 +457,10 @@ fn the_size_of_the_index_is_the_base_trees() {
 fn transition_inserts_row_without_reading() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            let f = fixture().await;
+            let f = fixture(b).await;
             overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
             assert!(f.rows().await.is_empty(), "T equals the base");
-            let old = git_out(&f.main, &["rev-parse", "HEAD:b.txt"]);
+            let old = git_out(b, &f.main, &["rev-parse", "HEAD:b.txt"]);
             let ids_before = chunk_ids(&f.store, "b.txt", &old).await;
             assert!(!ids_before.is_empty());
             // T's copy can't be read: a transition must not try
@@ -479,23 +498,27 @@ async fn chunk_ids(s: &CodeStore, path: &str, blob: &str) -> Vec<i64> {
 /// T's bytes; q over 1 MiB in the base but not in T is a parsed row.
 #[test]
 fn content_admission_per_view() {
-    saman::block_on_current(async {
-        let big = "x\n".repeat(600 * 1024);
-        let f = Fixture::new(
-            &[("p.txt", "small p\n"), ("q.txt", &big)],
-            Config::default(),
-            ALLOW_ALL,
-        )
-        .await;
-        write_async(&f.t, &[("p.txt", &big), ("q.txt", "small q\n")]).await;
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        let rows = f.rows().await;
-        let raw = git_out(&f.t, &["hash-object", "--no-filters", "p.txt"]);
-        assert_eq!(rows.get("p.txt"), Some(&Some(raw)), "{rows:?}");
-        assert!(matches!(rows.get("q.txt"), Some(Some(_))), "{rows:?}");
-        f.at_invariant().await.unwrap();
-        f.content_complete().await.unwrap();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let big = "x\n".repeat(600 * 1024);
+            let f = Fixture::new(
+                b,
+                &[("p.txt", "small p\n"), ("q.txt", &big)],
+                Config::default(),
+                ALLOW_ALL,
+            )
+            .await;
+            write_async(&f.t, &[("p.txt", &big), ("q.txt", "small q\n")]).await;
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            let rows = f.rows().await;
+            let raw = git_out(b, &f.t, &["hash-object", "--no-filters", "p.txt"]);
+            assert_eq!(rows.get("p.txt"), Some(&Some(raw)), "{rows:?}");
+            assert!(matches!(rows.get("q.txt"), Some(Some(_))), "{rows:?}");
+            f.at_invariant().await.unwrap();
+            f.content_complete().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. p deleted in main's working tree (still in the commit the base was built from, and in T): T gets a row.
@@ -503,7 +526,7 @@ fn content_admission_per_view() {
 fn main_working_tree_deletion_overlaid() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            let f = fixture().await;
+            let f = fixture(b).await;
             remove(b, &f.main, "c.txt");
             f.refresh_base(b).await;
             overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
@@ -518,74 +541,84 @@ fn main_working_tree_deletion_overlaid() {
 /// Pattern D. T edits p, then `git checkout -- p` (HEAD stays): after the re-diff, no row.
 #[test]
 fn clean_again_without_head_move() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        assert!(f.rows().await.contains_key("b.txt"));
-        git_out(&f.t, &["checkout", "--", "b.txt"]);
-        overlay::rediff(&f.cx(Arc::new(GitCli))).await.unwrap();
-        assert!(f.rows().await.is_empty(), "{:?}", f.rows().await);
-        assert_eq!(f.state().await, TreeState::Live);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture(b).await;
+            write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            assert!(f.rows().await.contains_key("b.txt"));
+            git_out(b, &f.t, &["checkout", "--", "b.txt"]);
+            overlay::rediff(&f.cx(Arc::new(GitCli))).await.unwrap();
+            assert!(f.rows().await.is_empty(), "{:?}", f.rows().await);
+            assert_eq!(f.state().await, TreeState::Live);
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. T edited back to the base's content: no row.
 #[test]
 fn equal_content_drops_the_row() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        assert!(f.rows().await.contains_key("b.txt"));
-        write_async(&f.t, &[("b.txt", "beta\n")]).await;
-        overlay::recheck(&f.cx(Arc::new(GitCli)), &["b.txt".to_string()])
-            .await
-            .unwrap();
-        assert!(f.rows().await.is_empty(), "{:?}", f.rows().await);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture(b).await;
+            write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            assert!(f.rows().await.contains_key("b.txt"));
+            write_async(&f.t, &[("b.txt", "beta\n")]).await;
+            overlay::recheck(&f.cx(Arc::new(GitCli)), &["b.txt".to_string()])
+                .await
+                .unwrap();
+            assert!(f.rows().await.is_empty(), "{:?}", f.rows().await);
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A path `.gitattributes` names a conversion for, in a touched tree (the gix door hashes raw bytes): its
 /// row is written even where its content equals the base's, and it names the bytes T has.
 #[test]
 fn uncertain_blob_writes_the_row() {
-    saman::block_on_current(async {
-        let f = Fixture::new(
-            &[
-                (".gitattributes", "*.txt text eol=lf\n"),
-                ("a.txt", "alpha\n"),
-                ("b.txt", "beta\n"),
-            ],
-            Config::default(),
-            ALLOW_ALL,
-        )
-        .await;
-        // the checkout's index is racy (files as new as it): backdate them and refresh it, so b.txt is stat-clean
-        let then =
-            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        for p in ["a.txt", "b.txt"] {
-            let file = eitri::open_lock_async(&f.t.join(p), 0o600).await.unwrap();
-            file.set_modified(then).unwrap();
-        }
-        git_out(&f.t, &["update-index", "-q", "--refresh"]);
-        write_async(&f.t, &[("a.txt", "alpha-t\n")]).await;
-        overlay::seed(&f.cx(Arc::new(GixDoor))).await.unwrap();
-        let rows = f.rows().await;
-        assert!(rows.contains_key("a.txt"), "{rows:?}");
-        // b.txt is stat-clean and committed: its blob is the index's, certain
-        assert!(!rows.contains_key("b.txt"), "{rows:?}");
-        let raw = git_out(&f.t, &["hash-object", "--no-filters", "a.txt"]);
-        assert_eq!(rows["a.txt"].as_deref(), Some(raw.as_str()));
-        // b.txt edited back to the base's content, read through the gix door: uncertain, so a row
-        write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
-        write_async(&f.t, &[("b.txt", "beta\n")]).await;
-        overlay::recheck(&f.cx(Arc::new(GixDoor)), &["b.txt".to_string()])
-            .await
-            .unwrap();
-        assert!(f.rows().await.contains_key("b.txt"));
-        f.content_complete().await.unwrap();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = Fixture::new(
+                b,
+                &[
+                    (".gitattributes", "*.txt text eol=lf\n"),
+                    ("a.txt", "alpha\n"),
+                    ("b.txt", "beta\n"),
+                ],
+                Config::default(),
+                ALLOW_ALL,
+            )
+            .await;
+            // the checkout's index is racy (files as new as it): backdate them and refresh it, so b.txt is stat-clean
+            let then =
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+            for p in ["a.txt", "b.txt"] {
+                let file = eitri::open_lock_async(&f.t.join(p), 0o600).await.unwrap();
+                file.set_modified(then).unwrap();
+            }
+            git_out(b, &f.t, &["update-index", "-q", "--refresh"]);
+            write_async(&f.t, &[("a.txt", "alpha-t\n")]).await;
+            overlay::seed(&f.cx(Arc::new(GixDoor))).await.unwrap();
+            let rows = f.rows().await;
+            assert!(rows.contains_key("a.txt"), "{rows:?}");
+            // b.txt is stat-clean and committed: its blob is the index's, certain
+            assert!(!rows.contains_key("b.txt"), "{rows:?}");
+            let raw = git_out(b, &f.t, &["hash-object", "--no-filters", "a.txt"]);
+            assert_eq!(rows["a.txt"].as_deref(), Some(raw.as_str()));
+            // b.txt edited back to the base's content, read through the gix door: uncertain, so a row
+            write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
+            write_async(&f.t, &[("b.txt", "beta\n")]).await;
+            overlay::recheck(&f.cx(Arc::new(GixDoor)), &["b.txt".to_string()])
+                .await
+                .unwrap();
+            assert!(f.rows().await.contains_key("b.txt"));
+            f.content_complete().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A seed stopped after its first batch (its rows written, its final transaction not, one of them stale by
@@ -594,7 +627,7 @@ fn uncertain_blob_writes_the_row() {
 fn crash_mid_seed_reseeds() {
     saman::entry(|b2| {
         saman::block_on_current(async {
-            let f = fixture().await;
+            let f = fixture(b2).await;
             write_async(&f.t, &[("b.txt", "beta-t\n"), ("c.txt", "gamma-t\n")]).await;
             // the first batch's rows as a seed wrote them: b.txt right, c.txt from an older edit
             overlay::recheck(
@@ -647,48 +680,52 @@ fn crash_mid_seed_reseeds() {
 /// that differs does.
 #[test]
 fn excluded_file_absent_in_every_view() {
-    saman::block_on_current(async {
-        let f = Fixture::new(
-            &[
-                ("ok.txt", "ok\n"),
-                ("deny.txt", "deny\n"),
-                ("skip/x.txt", "skip\n"),
-            ],
-            Config {
-                user: hrafn::rules::RuleSet {
-                    ignore: vec!["skip/**".into()],
-                    ..Default::default()
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = Fixture::new(
+                b,
+                &[
+                    ("ok.txt", "ok\n"),
+                    ("deny.txt", "deny\n"),
+                    ("skip/x.txt", "skip\n"),
+                ],
+                Config {
+                    user: hrafn::rules::RuleSet {
+                        ignore: vec!["skip/**".into()],
+                        ..Default::default()
+                    },
+                    ..Config::default()
                 },
-                ..Config::default()
-            },
-            |p| p != "deny.txt",
-        )
-        .await;
-        write_async(
-            &f.t,
-            &[
-                ("ok.txt", "ok-t\n"),
-                ("deny.txt", "deny-t\n"),
-                ("skip/x.txt", "skip-t\n"),
-                ("skip/new.txt", "new\n"),
-            ],
-        )
-        .await;
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        let rows = f.rows().await;
-        assert_eq!(rows.keys().collect::<Vec<_>>(), ["ok.txt"], "{rows:?}");
-        let base: Vec<String> = f
-            .store
-            .handle()
-            .read(|c| {
-                let mut st = c.prepare("select path from file where tree = 0 order by path")?;
-                Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
-            })
-            .await
-            .unwrap();
-        assert_eq!(base, ["ok.txt"]);
-        f.at_invariant().await.unwrap();
+                |p| p != "deny.txt",
+            )
+            .await;
+            write_async(
+                &f.t,
+                &[
+                    ("ok.txt", "ok-t\n"),
+                    ("deny.txt", "deny-t\n"),
+                    ("skip/x.txt", "skip-t\n"),
+                    ("skip/new.txt", "new\n"),
+                ],
+            )
+            .await;
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            let rows = f.rows().await;
+            assert_eq!(rows.keys().collect::<Vec<_>>(), ["ok.txt"], "{rows:?}");
+            let base: Vec<String> = f
+                .store
+                .handle()
+                .read(|c| {
+                    let mut st = c.prepare("select path from file where tree = 0 order by path")?;
+                    Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+                })
+                .await
+                .unwrap();
+            assert_eq!(base, ["ok.txt"]);
+            f.at_invariant().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A link is never admitted, in any view, through either door (the CLI's `hash-object` would hash the
@@ -702,13 +739,13 @@ fn links_are_never_admitted_by_either_door() {
                 ("cli", Arc::new(GitCli) as Arc<dyn TreeGit + Send + Sync>),
                 ("gix", Arc::new(GixDoor)),
             ] {
-                let f = fixture().await;
+                let f = fixture(b).await;
                 eitri::fs::symlink_async("a.txt", f.main.join("l1"))
                     .await
                     .unwrap();
-                commit(&f.main, "a link");
+                commit(b, &f.main, "a link");
                 f.refresh_base(b).await;
-                git_out(&f.t, &["merge", "-q", "--ff-only", "main"]);
+                git_out(b, &f.t, &["merge", "-q", "--ff-only", "main"]);
                 remove(b, &f.t, "b.txt");
                 eitri::fs::symlink_async("a.txt", f.t.join("b.txt"))
                     .await
@@ -736,7 +773,7 @@ fn links_are_never_admitted_by_either_door() {
 fn base_refresh_reuses_tree_content() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            let f = fixture().await;
+            let f = fixture(b).await;
             write_async(&f.t, &[("b.txt", "beta-shared\n")]).await;
             overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
             let rows = f.rows().await;
@@ -845,40 +882,43 @@ impl TreeGit for Racing {
 /// read), never a blob of new bytes over chunks of old ones. The newer bytes are the next event's.
 #[test]
 fn row_blob_matches_the_bytes_chunked() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        write_async(&f.t, &[("b.txt", "beta-before\n")]).await;
-        let before = git_out(&f.t, &["hash-object", "b.txt"]);
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let door = Racing {
-            inner: Arc::new(GitCli),
-            file: f.t.join("b.txt"),
-            text: "beta-after\n",
-            done: done.clone(),
-        };
-        overlay::seed(&f.cx(Arc::new(door))).await.unwrap();
-        // the file was rewritten after the read: the race this row is about happened
-        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
-        let rows = f.rows().await;
-        let Some(Some(blob)) = rows.get("b.txt").cloned() else {
-            panic!("T's row of b.txt: {rows:?}");
-        };
-        assert_eq!(blob, before, "the blob of the bytes that were read");
-        let text: String = f
-            .store
-            .handle()
-            .read(move |c| {
-                Ok(c.query_row(
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture(b).await;
+            write_async(&f.t, &[("b.txt", "beta-before\n")]).await;
+            let before = git_out(b, &f.t, &["hash-object", "b.txt"]);
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let door = Racing {
+                inner: Arc::new(GitCli),
+                file: f.t.join("b.txt"),
+                text: "beta-after\n",
+                done: done.clone(),
+            };
+            overlay::seed(&f.cx(Arc::new(door))).await.unwrap();
+            // the file was rewritten after the read: the race this row is about happened
+            assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+            let rows = f.rows().await;
+            let Some(Some(blob)) = rows.get("b.txt").cloned() else {
+                panic!("T's row of b.txt: {rows:?}");
+            };
+            assert_eq!(blob, before, "the blob of the bytes that were read");
+            let text: String = f
+                .store
+                .handle()
+                .read(move |c| {
+                    Ok(c.query_row(
                     "select group_concat(embed_text, '') from chunk where parse like ?1 || ':%'",
                     [blob],
                     |r| r.get(0),
                 )?)
-            })
-            .await
-            .unwrap();
-        assert!(text.contains("beta-before"), "{text:?}");
-        assert!(!text.contains("beta-after"), "{text:?}");
+                })
+                .await
+                .unwrap();
+            assert!(text.contains("beta-before"), "{text:?}");
+            assert!(!text.contains("beta-after"), "{text:?}");
+        })
     })
+    .unwrap();
 }
 
 /// A door that renames FROM to TO (once) at its first question about conversions or its first hash: an editor's atomic
@@ -956,26 +996,29 @@ impl TreeGit for Renaming {
 /// and drops the temporary name's.
 #[test]
 fn a_vanished_temporary_name_is_a_gone_path_not_a_failed_batch() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        write_async(&f.t, &[("x.tmp.1", "gamma-new\n")]).await;
-        let door = Renaming {
-            inner: Arc::new(GitCli),
-            from: f.t.join("x.tmp.1"),
-            to: f.t.join("x.txt"),
-            done: false.into(),
-        };
-        let paths = ["x.tmp.1".to_string(), "x.txt".to_string()];
-        let r = overlay::recheck(&f.cx(Arc::new(door)), &paths).await;
-        assert!(r.is_ok(), "the vanished name fails no batch: {r:?}");
-        overlay::recheck(&f.cx(Arc::new(GitCli)), &paths)
-            .await
-            .unwrap();
-        let rows = f.rows().await;
-        assert!(rows.get("x.txt").is_some_and(Option::is_some), "{rows:?}");
-        assert!(!rows.contains_key("x.tmp.1"), "{rows:?}");
-        f.at_invariant().await.unwrap();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture(b).await;
+            write_async(&f.t, &[("x.tmp.1", "gamma-new\n")]).await;
+            let door = Renaming {
+                inner: Arc::new(GitCli),
+                from: f.t.join("x.tmp.1"),
+                to: f.t.join("x.txt"),
+                done: false.into(),
+            };
+            let paths = ["x.tmp.1".to_string(), "x.txt".to_string()];
+            let r = overlay::recheck(&f.cx(Arc::new(door)), &paths).await;
+            assert!(r.is_ok(), "the vanished name fails no batch: {r:?}");
+            overlay::recheck(&f.cx(Arc::new(GitCli)), &paths)
+                .await
+                .unwrap();
+            let rows = f.rows().await;
+            assert!(rows.get("x.txt").is_some_and(Option::is_some), "{rows:?}");
+            assert!(!rows.contains_key("x.tmp.1"), "{rows:?}");
+            f.at_invariant().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 /// A door that runs HOOK at its first question about HEAD (at each one when ONCE is false): after the seed read the
@@ -1053,12 +1096,12 @@ impl Mover {
         write(b, &self.main, files);
         let listed = list(b, &self.main, &GitCli, &self.config, &self.allow).unwrap();
         let main = self.main.clone();
-        let head = git_out(&self.main, &["rev-parse", "HEAD"]);
+        let head = git_out(b, &self.main, &["rev-parse", "HEAD"]);
         saman::apart(b, "overlay-refresh", async {
             refresh(
                 &self.store,
                 &listed,
-                &hrafn::read_with(move |_, p| eitri::fs::read(b, main.join(p))),
+                &hrafn::read_with(move |b, p| eitri::fs::read(b, main.join(p))),
                 &[],
             )
             .await
@@ -1078,30 +1121,33 @@ impl Mover {
 /// runs the base's write at the seed's first question about HEAD), not by time.
 #[test]
 fn a_base_save_between_the_seeds_read_and_write_leaves_the_tree_its_own_bytes() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        let mover = f.mover();
-        let door = Between {
-            inner: Arc::new(GitCli),
-            hook: Box::new(move |b| {
-                mover.write_and_refresh(b, &[("b.txt", "beta-moved-in-the-base\n")]);
-            }),
-            once: true,
-            done: false.into(),
-        };
-        overlay::seed(&f.cx(Arc::new(door))).await.unwrap();
-        let rows = f.rows().await;
-        assert!(
-            rows.get("b.txt").is_some_and(Option::is_some),
-            "the tree keeps its own b.txt: {rows:?}"
-        );
-        f.at_invariant().await.unwrap();
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let f = fixture(b2).await;
+            let mover = f.mover();
+            let door = Between {
+                inner: Arc::new(GitCli),
+                hook: Box::new(move |b| {
+                    mover.write_and_refresh(b, &[("b.txt", "beta-moved-in-the-base\n")]);
+                }),
+                once: true,
+                done: false.into(),
+            };
+            overlay::seed(&f.cx(Arc::new(door))).await.unwrap();
+            let rows = f.rows().await;
+            assert!(
+                rows.get("b.txt").is_some_and(Option::is_some),
+                "the tree keeps its own b.txt: {rows:?}"
+            );
+            f.at_invariant().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 /// A tree whose row of b.txt is stale: T differed from the base once, and equals it again.
-async fn stale_row_fixture() -> Fixture {
-    let f = fixture().await;
+async fn stale_row_fixture(b: &saman::Blocking) -> Fixture {
+    let f = fixture(b).await;
     let base_bytes = eitri::fs::read_async(f.main.join("b.txt")).await.unwrap();
     write_async(&f.t, &[("b.txt", "beta-of-the-tree\n")]).await;
     overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
@@ -1117,20 +1163,23 @@ async fn stale_row_fixture() -> Fixture {
 /// diff runs again, so the tree keeps a row naming the content it still has.
 #[test]
 fn a_base_moving_a_path_the_diff_found_equal_makes_the_diff_run_again() {
-    saman::block_on_current(async {
-        let f = stale_row_fixture().await;
-        let mover = f.mover();
-        let door = Between {
-            inner: Arc::new(GitCli),
-            hook: Box::new(move |b| {
-                mover.write_and_refresh(b, &[("b.txt", "beta-moved-in-the-base\n")]);
-            }),
-            once: true,
-            done: false.into(),
-        };
-        overlay::rediff(&f.cx(Arc::new(door))).await.unwrap();
-        f.at_invariant().await.unwrap();
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let f = stale_row_fixture(b2).await;
+            let mover = f.mover();
+            let door = Between {
+                inner: Arc::new(GitCli),
+                hook: Box::new(move |b| {
+                    mover.write_and_refresh(b, &[("b.txt", "beta-moved-in-the-base\n")]);
+                }),
+                once: true,
+                done: false.into(),
+            };
+            overlay::rediff(&f.cx(Arc::new(door))).await.unwrap();
+            f.at_invariant().await.unwrap();
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A base that moves b.txt under every round of the diff never lets it finish: the seed stops at its own bound
@@ -1138,67 +1187,73 @@ fn a_base_moving_a_path_the_diff_found_equal_makes_the_diff_run_again() {
 /// answers say why the base answers.
 #[test]
 fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
-    saman::block_on_current(async {
-        let f = stale_row_fixture().await;
-        let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let first =
-            String::from_utf8(eitri::fs::read_async(f.t.join("b.txt")).await.unwrap()).unwrap();
-        // in round R the base moves from what the diff read (the content of round R - 1) to the content of round R, and the
-        // tree's file keeps the content the diff read: each round finds the path equal and finds it moved at the write
-        let content = move |r: usize| match r {
-            0 => first.clone(),
-            r => format!("beta-moved-{r}\n"),
-        };
-        let (mover, tree_file, counted) = (f.mover(), f.t.join("b.txt"), rounds.clone());
-        let door = Between {
-            inner: Arc::new(GitCli),
-            hook: Box::new(move |b| {
-                let r = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                // a seed with no bound would never end: the test fails at the first round past it
-                assert!(r <= overlay::BASE_ROUNDS, "round {r} is past the bound");
-                eitri::replace_file(b, &tree_file, content(r - 1).as_bytes()).unwrap();
-                mover.write_and_refresh(b, &[("b.txt", content(r).as_str())]);
-            }),
-            once: false,
-            done: false.into(),
-        };
-        let r = overlay::seed(&f.cx(Arc::new(door))).await;
-        assert!(r.is_err(), "the seed gives up: {r:?}");
-        assert_eq!(
-            rounds.load(std::sync::atomic::Ordering::SeqCst),
-            overlay::BASE_ROUNDS
-        );
-        let rows = f.store.trees().await.unwrap();
-        let state = rows.iter().find(|r| r.id == f.tree).unwrap().state;
-        assert_eq!(state, TreeState::Seeding(hrafn::SeedWhy::BaseMoved));
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let f = stale_row_fixture(b2).await;
+            let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let first =
+                String::from_utf8(eitri::fs::read_async(f.t.join("b.txt")).await.unwrap()).unwrap();
+            // in round R the base moves from what the diff read (the content of round R - 1) to the content of round R, and the
+            // tree's file keeps the content the diff read: each round finds the path equal and finds it moved at the write
+            let content = move |r: usize| match r {
+                0 => first.clone(),
+                r => format!("beta-moved-{r}\n"),
+            };
+            let (mover, tree_file, counted) = (f.mover(), f.t.join("b.txt"), rounds.clone());
+            let door = Between {
+                inner: Arc::new(GitCli),
+                hook: Box::new(move |b| {
+                    let r = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    // a seed with no bound would never end: the test fails at the first round past it
+                    assert!(r <= overlay::BASE_ROUNDS, "round {r} is past the bound");
+                    eitri::replace_file(b, &tree_file, content(r - 1).as_bytes()).unwrap();
+                    mover.write_and_refresh(b, &[("b.txt", content(r).as_str())]);
+                }),
+                once: false,
+                done: false.into(),
+            };
+            let r = overlay::seed(&f.cx(Arc::new(door))).await;
+            assert!(r.is_err(), "the seed gives up: {r:?}");
+            assert_eq!(
+                rounds.load(std::sync::atomic::Ordering::SeqCst),
+                overlay::BASE_ROUNDS
+            );
+            let rows = f.store.trees().await.unwrap();
+            let state = rows.iter().find(|r| r.id == f.tree).unwrap().state;
+            assert_eq!(state, TreeState::Seeding(hrafn::SeedWhy::BaseMoved));
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. The view stamp: a seed and a re-diff store the commit HEAD named and the status of the tree's index file
 /// as they were when the diff began, so a query that reads them again knows whether the rows are the tree's.
 #[test]
 fn a_seed_and_a_rediff_store_the_view_stamp() {
-    saman::block_on_current(async {
-        let f = fixture().await;
-        write_async(&f.t, &[("b.txt", "beta-one\n")]).await;
-        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-        async fn row(f: &Fixture) -> hrafn::TreeRow {
-            let all = f.store.trees().await.unwrap();
-            all.into_iter().find(|r| r.id == f.tree).unwrap()
-        }
-        let stamp = stamp_of(&f.t).await;
-        let r = row(&f).await;
-        assert_eq!(r.head, stamp.head, "the commit");
-        assert!(stamp.index.is_some(), "a checkout has an index file");
-        assert_eq!(r.index_stat, stamp.index, "the index's status");
-        write_async(&f.t, &[("c.txt", "gamma\n")]).await;
-        commit(&f.t, "two");
-        let moved = stamp_of(&f.t).await;
-        assert_ne!(moved, stamp, "a commit moves the stamp");
-        overlay::rediff(&f.cx(Arc::new(GitCli))).await.unwrap();
-        let r = row(&f).await;
-        assert_eq!((r.head, r.index_stat), (moved.head, moved.index));
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fixture(b).await;
+            write_async(&f.t, &[("b.txt", "beta-one\n")]).await;
+            overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+            async fn row(f: &Fixture) -> hrafn::TreeRow {
+                let all = f.store.trees().await.unwrap();
+                all.into_iter().find(|r| r.id == f.tree).unwrap()
+            }
+            let stamp = stamp_of(&f.t).await;
+            let r = row(&f).await;
+            assert_eq!(r.head, stamp.head, "the commit");
+            assert!(stamp.index.is_some(), "a checkout has an index file");
+            assert_eq!(r.index_stat, stamp.index, "the index's status");
+            write_async(&f.t, &[("c.txt", "gamma\n")]).await;
+            commit(b, &f.t, "two");
+            let moved = stamp_of(&f.t).await;
+            assert_ne!(moved, stamp, "a commit moves the stamp");
+            overlay::rediff(&f.cx(Arc::new(GitCli))).await.unwrap();
+            let r = row(&f).await;
+            assert_eq!((r.head, r.index_stat), (moved.head, moved.index));
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A tree registered before the base's first rows exist (a failed or locked base pass) follows the base as it
@@ -1208,7 +1263,7 @@ fn a_seed_and_a_rediff_store_the_view_stamp() {
 fn a_tree_registered_before_the_base_has_its_rows_ends_its_seed_at_the_invariant() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            let f = Fixture::new_early(FILES, Config::default(), ALLOW_ALL).await;
+            let f = Fixture::new_early(b, FILES, Config::default(), ALLOW_ALL).await;
             write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
             remove(b, &f.t, "d.txt");
             assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));

@@ -127,29 +127,32 @@ mod tests {
 
     #[test]
     fn every_order_of_the_reruns_ends_in_one_verdict_naming_exactly_the_failing_tips() {
-        let mut p = skuld::Partial::new();
-        p.source("line", vec![Ev::Line(vec![])]);
-        p.source("a", vec![Ev::Tip(0, vec![])]);
-        p.source("b", vec![Ev::Tip(1, s(&["t::y"]))]);
-        p.source("c", vec![Ev::Tip(2, vec![])]);
-        let make = || Fold {
-            line: None,
-            tips: ["a", "b", "c"]
-                .iter()
-                .map(|t| (t.to_string(), None))
-                .collect(),
-            seen: Vec::new(),
-        };
-        let r = skuld::every_order(&p, skuld::Bound::default(), make, |f, order| {
-            let (last, before) = f.seen.split_last().ok_or("no step")?;
-            if before.iter().any(|v| !matches!(v, Verdict::Wait(_))) {
-                return Err(format!("a verdict before every run was in: {order:?}"));
-            }
-            if *last != Verdict::Culprits(vec![("b".into(), s(&["t::y"]))]) {
-                return Err(format!("{last:?} in {order:?}"));
-            }
-            Ok(())
-        });
-        assert_eq!(r.orders, 24, "{r:?}");
+        saman::entry(|b| {
+            let mut p = skuld::Partial::new();
+            p.source("line", vec![Ev::Line(vec![])]);
+            p.source("a", vec![Ev::Tip(0, vec![])]);
+            p.source("b", vec![Ev::Tip(1, s(&["t::y"]))]);
+            p.source("c", vec![Ev::Tip(2, vec![])]);
+            let make = || Fold {
+                line: None,
+                tips: ["a", "b", "c"]
+                    .iter()
+                    .map(|t| (t.to_string(), None))
+                    .collect(),
+                seen: Vec::new(),
+            };
+            let r = skuld::every_order(b, &p, skuld::Bound::default(), make, |f, order| {
+                let (last, before) = f.seen.split_last().ok_or("no step")?;
+                if before.iter().any(|v| !matches!(v, Verdict::Wait(_))) {
+                    return Err(format!("a verdict before every run was in: {order:?}"));
+                }
+                if *last != Verdict::Culprits(vec![("b".into(), s(&["t::y"]))]) {
+                    return Err(format!("{last:?} in {order:?}"));
+                }
+                Ok(())
+            });
+            assert_eq!(r.orders, 24, "{r:?}");
+        })
+        .unwrap();
     }
 }

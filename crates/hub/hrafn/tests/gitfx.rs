@@ -71,13 +71,13 @@ pub fn out_with(
 }
 
 /// `git -C DIR ARGS`.
-pub fn out(dir: &Path, args: &[&str]) -> draugr::Output {
-    out_with(dir, args, &[], Vec::new())
+pub fn out(b: &saman::Blocking, dir: &Path, args: &[&str]) -> draugr::Output {
+    out_with(b, dir, args, &[], Vec::new())
 }
 
 /// `git -C DIR ARGS`, which must succeed: its stdout, trimmed.
-pub fn git(dir: &Path, args: &[&str]) -> String {
-    let o = out(dir, args);
+pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    let o = out(b, dir, args);
     assert!(
         o.status.success(),
         "git {args:?}: {}",

@@ -795,19 +795,19 @@ mod fresh {
     use hrafn::{Config, GitCli, list};
     use std::path::Path;
 
-    fn git(dir: &Path, args: &[&str]) {
-        crate::gitfx::git(dir, args);
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+        crate::gitfx::git(b, dir, args);
     }
 
     /// Under the temp dir's real path: a root with a link in its path is refused (macOS's /var is one).
     fn repo(b: &saman::Blocking, files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        git(dir.path(), &["init", "-q"]);
+        git(b, dir.path(), &["init", "-q"]);
         for (p, c) in files {
             eitri::replace_file(b, &dir.path().join(p), c.as_bytes()).unwrap();
         }
-        git(dir.path(), &["add", "-A"]);
-        git(dir.path(), &["commit", "-q", "-m", "one"]);
+        git(b, dir.path(), &["add", "-A"]);
+        git(b, dir.path(), &["commit", "-q", "-m", "one"]);
         dir
     }
 
@@ -835,9 +835,9 @@ mod fresh {
             .unwrap()
     }
 
-    async fn index(b: &saman::Blocking, s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
+    async fn index(_b: &saman::Blocking, s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
         let dir = dir.to_path_buf();
-        let read = hrafn::read_with(move |_, p| eitri::fs::read(b, dir.join(p)));
+        let read = hrafn::read_with(move |b, p| eitri::fs::read(b, dir.join(p)));
         refresh(s, l, &read, &[&s.c]).await.unwrap()
     }
 
@@ -897,7 +897,7 @@ mod fresh {
             .collect();
         let d = {
             let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-            git(dir.path(), &["init", "-q"]);
+            git(b, dir.path(), &["init", "-q"]);
             for (p, c) in &refs {
                 let f = dir.path().join(p);
                 eitri::fs::create_dir_all_async(f.parent().unwrap())
@@ -905,8 +905,8 @@ mod fresh {
                     .unwrap();
                 eitri::replace_file_async(&f, c.as_bytes()).await.unwrap();
             }
-            git(dir.path(), &["add", "-A"]);
-            git(dir.path(), &["commit", "-q", "-m", "one"]);
+            git(b, dir.path(), &["add", "-A"]);
+            git(b, dir.path(), &["commit", "-q", "-m", "one"]);
             dir
         };
         let s = store().await;
@@ -923,10 +923,10 @@ mod fresh {
             } else {
                 format!("moved/renamed{i}.el")
             };
-            git(d.path(), &["mv", &format!("lisp/f{i}.el"), &to]);
+            git(b, d.path(), &["mv", &format!("lisp/f{i}.el"), &to]);
             new.push(to);
         }
-        git(d.path(), &["commit", "-q", "-m", "move"]);
+        git(b, d.path(), &["commit", "-q", "-m", "move"]);
         let r = index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
         assert!(r.files_changed >= 50, "{r:?}");
         (d, s, new)
@@ -935,31 +935,37 @@ mod fresh {
     /// Pattern D (Hrafn redesign Task 8). 50 files moved: every chunk keeps its key, so no chunk is embedded again.
     #[test]
     fn a_move_embeds_no_chunk() {
-        saman::block_on_current(async {
-            let (_d, s, _new) = moved().await;
-            assert_eq!(chunk_keys(&s).await.len(), 0);
-            let behind = lag(&s, Some(&s.c), hrafn::View::Base)
-                .await
-                .unwrap()
-                .chunks_behind;
-            assert_eq!(behind, 0, "and the lag counts no chunk behind");
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (_d, s, _new) = moved(b).await;
+                assert_eq!(chunk_keys(&s).await.len(), 0);
+                let behind = lag(&s, Some(&s.c), hrafn::View::Base)
+                    .await
+                    .unwrap()
+                    .chunks_behind;
+                assert_eq!(behind, 0, "and the lag counts no chunk behind");
+            })
         })
+        .unwrap();
     }
 
     /// Pattern D (Hrafn redesign Task 9). 50 files moved: tier 2 is offered exactly one path key per new path, and
     /// nothing else (no chunk, no path that did not change).
     #[test]
     fn a_move_embeds_one_path_key_per_new_path() {
-        saman::block_on_current(async {
-            let (_d, s, new) = moved().await;
-            let keys = missing_with(&s, &s.c, 1000, false).await.unwrap();
-            let mut offered = offered_paths(&keys);
-            offered.sort();
-            let mut want = new.clone();
-            want.sort();
-            assert_eq!(offered, want);
-            assert_eq!(keys.len(), 50, "path keys only");
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (_d, s, new) = moved(b).await;
+                let keys = missing_with(&s, &s.c, 1000, false).await.unwrap();
+                let mut offered = offered_paths(&keys);
+                offered.sort();
+                let mut want = new.clone();
+                want.sort();
+                assert_eq!(offered, want);
+                assert_eq!(keys.len(), 50, "path keys only");
+            })
         })
+        .unwrap();
     }
 
     /// Pattern D.
@@ -981,7 +987,7 @@ mod fresh {
                 eitri::replace_file_async(&d.path().join("notes.txt"), b"two\n")
                     .await
                     .unwrap();
-                git(d.path(), &["commit", "-q", "-am", "notes only"]);
+                git(b, d.path(), &["commit", "-q", "-am", "notes only"]);
                 let now = listed(d.path(), &config).await;
                 assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
                 assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 0);

@@ -46,8 +46,11 @@ mod tests {
 
     #[test]
     fn self_check_exits_0_headless_and_opens_no_window() {
-        // no display, no hub and no settings here: the check needs none of them
-        check().unwrap();
+        saman::entry(|b| {
+            // no display, no hub and no settings here: the check needs none of them
+            check(b).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]

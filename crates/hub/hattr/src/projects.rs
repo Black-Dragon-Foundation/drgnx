@@ -23,7 +23,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 
 /// A repository with one commit in DIR.
 fn repo(b: &saman::Blocking, dir: &Path) {
-    eitri::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(b, dir).unwrap();
     git(b, dir, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, dir.join("a.txt"), "a").unwrap();
     git(b, dir, &["add", "."]);
@@ -31,7 +31,7 @@ fn repo(b: &saman::Blocking, dir: &Path) {
 }
 
 fn project_file(b: &saman::Blocking, worktree: &Path, text: &str) {
-    eitri::fs::create_dir_all(worktree.join(".drgnx")).unwrap();
+    eitri::fs::create_dir_all(b, worktree.join(".drgnx")).unwrap();
     eitri::fs::write(b, worktree.join(".drgnx/settings.toml"), text).unwrap();
 }
 
@@ -98,7 +98,7 @@ fn two_worktrees_of_one_repository_share_the_project_local_file() {
             .join(&id_main)
             .join("settings.toml");
         let text = eitri::read_string(b, &local, 1 << 20).unwrap();
-        let main_real = eitri::fs::canonicalize(&main).unwrap();
+        let main_real = eitri::fs::canonicalize(b, &main).unwrap();
         assert!(
             text.contains(&format!("# root = \"{}\"", main_real.display())),
             "{text}"
@@ -118,7 +118,7 @@ fn a_folder_that_is_not_a_repository_has_its_own_id() {
         let work = tempfile::tempdir().unwrap();
         let (main, plain) = (work.path().join("main"), work.path().join("plain"));
         repo(b2, &main);
-        eitri::fs::create_dir_all(&plain).unwrap();
+        eitri::fs::create_dir_all(b2, &plain).unwrap();
         let (a, _) = h.s.serve(b2, &main).unwrap();
         let (b, _) = h.s.serve(b2, &plain).unwrap();
         assert_ne!(a, b);
@@ -191,7 +191,7 @@ fn editing_a_project_file_changes_only_that_project() {
         let work = tempfile::tempdir().unwrap();
         let (a, b) = (work.path().join("a"), work.path().join("b"));
         for d in [&a, &b] {
-            eitri::fs::create_dir_all(d).unwrap();
+            eitri::fs::create_dir_all(b2, d).unwrap();
             project_file(b2, d, "");
         }
         let (id_a, _) = h.s.serve(b2, &a).unwrap();
@@ -216,7 +216,7 @@ fn a_bad_project_entry_is_a_notice_naming_the_file() {
         let h = hub(b);
         let work = tempfile::tempdir().unwrap();
         let a = work.path().join("a");
-        eitri::fs::create_dir_all(&a).unwrap();
+        eitri::fs::create_dir_all(b, &a).unwrap();
         project_file(b, &a, "search.off = \"yes\"\n");
         let (id, notices) = h.s.serve(b, &a).unwrap();
         assert!(!h.s.values_for(Some(&id)).search_off);
@@ -252,7 +252,7 @@ fn a_repository_may_lower_max_age_but_not_set_share() {
         let h = hub(b);
         let work = tempfile::tempdir().unwrap();
         let a = work.path().join("a");
-        eitri::fs::create_dir_all(&a).unwrap();
+        eitri::fs::create_dir_all(b, &a).unwrap();
         project_file(
             b,
             &a,
@@ -295,11 +295,11 @@ fn a_repository_file_cannot_set_a_trust_key() {
         let h = hub(b);
         let user = h.dir.path().join("settings.toml");
         eitri::fs::write(b, &user, "agents.default = \"mine\"\n").unwrap();
-        eitri::fs::set_permissions(&user, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(b, &user, std::fs::Permissions::from_mode(0o600)).unwrap();
         saman::block_on_current(h.s.refresh());
         let work = tempfile::tempdir().unwrap();
         let a = work.path().join("a");
-        eitri::fs::create_dir_all(&a).unwrap();
+        eitri::fs::create_dir_all(b, &a).unwrap();
         project_file(
             b,
             &a,
@@ -340,7 +340,7 @@ fn a_path_outside_the_project_is_skipped() {
         let h = hub(b);
         let work = tempfile::tempdir().unwrap();
         let a = work.path().join("a");
-        eitri::fs::create_dir_all(a.join("in")).unwrap();
+        eitri::fs::create_dir_all(b, a.join("in")).unwrap();
         project_file(b, &a, "search.base = \"/etc\"\n");
         let (id, notices) = h.s.serve(b, &a).unwrap();
         assert_eq!(notices.len(), 1, "{notices:?}");
@@ -481,7 +481,7 @@ fn a_project_override_beats_the_project_local_file() {
         let h = hub(b);
         let work = tempfile::tempdir().unwrap();
         let a = work.path().join("a");
-        eitri::fs::create_dir_all(&a).unwrap();
+        eitri::fs::create_dir_all(b, &a).unwrap();
         let (id, _) = h.s.serve(b, &a).unwrap();
         h.s.set_project_local(b, &id, "search.off", true.into())
             .unwrap();

@@ -66,9 +66,9 @@ pub(crate) fn new_set(b: &saman::Blocking) -> hrafn::chunk::ParserSet {
 
 /// The set the tests that only read it parse with, loaded once for the binary (a test that changes or compares sets
 /// makes its own with [`new_set`]).
-pub(crate) fn set() -> &'static hrafn::chunk::ParserSet {
+pub(crate) fn set(b: &saman::Blocking) -> &'static hrafn::chunk::ParserSet {
     static SET: std::sync::OnceLock<hrafn::chunk::ParserSet> = std::sync::OnceLock::new();
-    SET.get_or_init(new_set)
+    SET.get_or_init(|| new_set(b))
 }
 
 /// The store at PATH, chunking with a new set of the tests' grammars (the store's own holder).

@@ -29,7 +29,10 @@ struct ChanRead {
 impl Read for ChanRead {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.at == self.buf.len() {
-            match saman::recv(&self.rx) {
+            // the loop's thread is no runtime's, and `Read::read` carries no token: this makes its own
+            match saman::entry(|b| saman::recv(b, &self.rx))
+                .expect("the loop's thread takes the token")
+            {
                 Ok(b) => {
                     self.buf = b;
                     self.at = 0;

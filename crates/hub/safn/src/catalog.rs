@@ -1081,33 +1081,37 @@ mod tests {
         let mut p = Partial::new();
         p.source("job", vec![Ev::Publish(1), Ev::Publish(2)]);
         p.source("calls", vec![Ev::Call, Ev::Call, Ev::Call]);
-        every_order(
-            &p,
-            Bound::default(),
-            || {
-                let files = Fake::default();
-                files.put(Src::Catalog, &catalog_of(0));
-                Shell {
-                    files,
-                    cache: Cache::default(),
-                    seen: Vec::new(),
-                }
-            },
-            |shell, _| {
-                let mut last = 0;
-                for (count, summaries) in &shell.seen {
-                    let generation = count - 1;
-                    if summaries.iter().any(|s| *s != format!("gen {generation}")) {
-                        return Err(format!("a mixed catalog: {summaries:?}"));
+        saman::entry(|b| {
+            every_order(
+                b,
+                &p,
+                Bound::default(),
+                || {
+                    let files = Fake::default();
+                    files.put(Src::Catalog, &catalog_of(0));
+                    Shell {
+                        files,
+                        cache: Cache::default(),
+                        seen: Vec::new(),
                     }
-                    if generation < last {
-                        return Err("a call saw an older catalog than the one before".into());
+                },
+                |shell, _| {
+                    let mut last = 0;
+                    for (count, summaries) in &shell.seen {
+                        let generation = count - 1;
+                        if summaries.iter().any(|s| *s != format!("gen {generation}")) {
+                            return Err(format!("a mixed catalog: {summaries:?}"));
+                        }
+                        if generation < last {
+                            return Err("a call saw an older catalog than the one before".into());
+                        }
+                        last = generation;
                     }
-                    last = generation;
-                }
-                Ok(())
-            },
-        );
+                    Ok(())
+                },
+            )
+        })
+        .expect("the test thread takes the token");
     }
 
     // pattern D

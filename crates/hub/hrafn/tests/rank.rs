@@ -12,9 +12,9 @@ fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     eitri::replace_file(b, &p, bytes).unwrap();
 }
 
-fn repo() -> tempfile::TempDir {
+fn repo(b: &saman::Blocking) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    let ok = crate::gitfx::out(d.path(), &["init", "-q"])
+    let ok = crate::gitfx::out(b, d.path(), &["init", "-q"])
         .status
         .success();
     assert!(ok, "git init");
@@ -69,7 +69,7 @@ fn by_name_only_the_basenames_count() {
 #[test]
 fn respects_ignore_rules() {
     saman::entry(|b| {
-        let d = repo();
+        let d = repo(b);
         write(b, d.path(), ".gitignore", b"build/\n*.log\n");
         for f in ["a.rs", "build/out.rs", "x.log", "vendor/v.rs"] {
             write(b, d.path(), f, b"x\n");
@@ -84,7 +84,7 @@ fn respects_ignore_rules() {
 #[test]
 fn lists_binary_and_large_files() {
     saman::entry(|b| {
-        let d = repo();
+        let d = repo(b);
         write(b, d.path(), "bin.dat", b"\0\x01\x02\0");
         write(
             b,
@@ -182,7 +182,7 @@ fn cancels_stale_query() {
 }
 
 fn dotted(b: &saman::Blocking) -> tempfile::TempDir {
-    let d = repo();
+    let d = repo(b);
     for f in [".github/ci.yml", ".env", "id_rsa.pem", "a.rs"] {
         write(b, d.path(), f, b"x\n");
     }

@@ -2,8 +2,8 @@ use hrafn::{Class, Config, CoverageError, GitCli, Lang, Listed, coverage, list};
 use std::collections::HashMap;
 use std::path::Path;
 
-fn git(dir: &Path, args: &[&str]) {
-    crate::gitfx::git(dir, args);
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    crate::gitfx::git(b, dir, args);
 }
 
 /// A repository in a temp dir, built from a manifest of (path, content); everything is added to the index. The temp dir
@@ -11,13 +11,13 @@ fn git(dir: &Path, args: &[&str]) {
 /// (it canonicalizes the root first), and macOS's temp dir is under /var, a link to /private/var.
 fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    git(dir.path(), &["init", "-q"]);
+    git(b, dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);
         eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
-    git(dir.path(), &["add", "-A"]);
+    git(b, dir.path(), &["add", "-A"]);
     dir
 }
 
@@ -121,7 +121,7 @@ fn nested_repo_left_out() {
         let d = repo(b, &[("a.el", "a\n")]);
         let inner = d.path().join("vendor/inner");
         eitri::fs::create_dir_all(b, &inner).unwrap();
-        git(&inner, &["init", "-q"]);
+        git(b, &inner, &["init", "-q"]);
         eitri::replace_file(b, &inner.join("b.el"), b"b\n").unwrap();
         let l = run(b, d.path(), &Config::default()).unwrap();
         assert_eq!(paths(&l), ["a.el"]);
@@ -298,6 +298,7 @@ fn uncommitted_edit_changes_blob() {
     saman::entry(|b| {
         let d = repo(b, &[("a.el", "one\n")]);
         git(
+            b,
             d.path(),
             &[
                 "-c",

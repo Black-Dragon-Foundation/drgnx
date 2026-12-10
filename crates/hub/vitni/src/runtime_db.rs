@@ -327,7 +327,7 @@ mod tests {
         }
         let (store, _h) = open(b, dir.path()).unwrap();
         store.shutdown();
-        let names: Vec<String> = eitri::fs::read_dir(dir.path())
+        let names: Vec<String> = eitri::fs::read_dir(b, dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
@@ -365,7 +365,7 @@ mod tests {
             Some(newest.as_str())
         );
         assert_eq!(
-            eitri::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata(b, &file).unwrap().permissions().mode() & 0o777,
             0o600
         );
         // the proc, msession, registration and kv tables are there
@@ -891,7 +891,7 @@ mod tests {
             assert_eq!(count(&jobs, "version"), 1);
             assert_eq!(count(&jobs, "req"), 1);
             assert_eq!(
-                eitri::fs::metadata(dir.path().join("jobs.db"))
+                eitri::fs::metadata(b, dir.path().join("jobs.db"))
                     .unwrap()
                     .permissions()
                     .mode()
@@ -961,37 +961,40 @@ mod tests {
     /// gives: a test moves the clock, so no real wait passes. The start of the hub maps it to its exit with the store named.
     #[test]
     fn the_start_on_a_held_runtime_db_ends_typed_busy_on_the_virtual_clock() {
-        let dir = tempfile::tempdir().unwrap();
-        // another connection holds a write on the (still empty) file: the open that has to make the schema cannot
-        let holder = rusqlite_like(&dir.path().join("runtime.db"));
-        holder
-            .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
-            .unwrap();
-        let clock = stund::Manual::default();
-        let path = dir.path().to_path_buf();
-        let opener = {
-            let clock = clock.clone();
-            saman::spawn_thread("busy-open", move |b| {
-                stund::set_thread_clock(Some(std::sync::Arc::new(clock)));
-                open(b, &path).err()
-            })
-            .unwrap()
-        };
-        // the open met the lock and waits on the clock; the clock moves past its 5 s, and no real time passes
-        skuld::wait_until("the open waits on the clock", 10, || {
-            (clock.sleepers() == 1).then_some(())
-        });
-        clock.advance(std::time::Duration::from_secs(5));
-        let ended = saman::join(opener)
-            .unwrap()
-            .expect("the open ended with an error");
-        assert_eq!(ended.kind(), villa::Kind::Unavailable, "{ended:?}");
-        assert!(
-            ended
-                .message()
-                .contains("runtime.db is held by another connection"),
-            "{ended:?}"
-        );
-        drop(holder);
+        saman::entry(|b2| {
+            let dir = tempfile::tempdir().unwrap();
+            // another connection holds a write on the (still empty) file: the open that has to make the schema cannot
+            let holder = rusqlite_like(&dir.path().join("runtime.db"));
+            holder
+                .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
+                .unwrap();
+            let clock = stund::Manual::default();
+            let path = dir.path().to_path_buf();
+            let opener = {
+                let clock = clock.clone();
+                saman::spawn_thread("busy-open", move |b| {
+                    stund::set_thread_clock(Some(std::sync::Arc::new(clock)));
+                    open(b, &path).err()
+                })
+                .unwrap()
+            };
+            // the open met the lock and waits on the clock; the clock moves past its 5 s, and no real time passes
+            skuld::wait_until("the open waits on the clock", 10, || {
+                (clock.sleepers() == 1).then_some(())
+            });
+            clock.advance(std::time::Duration::from_secs(5));
+            let ended = saman::join(b2, opener)
+                .unwrap()
+                .expect("the open ended with an error");
+            assert_eq!(ended.kind(), villa::Kind::Unavailable, "{ended:?}");
+            assert!(
+                ended
+                    .message()
+                    .contains("runtime.db is held by another connection"),
+                "{ended:?}"
+            );
+            drop(holder);
+        })
+        .unwrap();
     }
 }

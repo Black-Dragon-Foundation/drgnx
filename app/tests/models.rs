@@ -137,34 +137,37 @@ fn a_refused_intent_writes_nothing_to_the_models() {
 /// same steps holds (the state rule: restarts are the reseed at the end).
 #[test]
 fn the_rules_hold_over_random_intents_on_the_tafl_models() {
-    use std::sync::{Condvar, Mutex};
-    use std::time::Duration;
+    saman::entry(|b2| {
+        use std::sync::{Condvar, Mutex};
+        use std::time::Duration;
 
-    /// How long the whole walk may take: a walk that hangs fails the test in seconds, and names where it stopped.
-    const BOUND: Duration = Duration::from_secs(30);
-    /// Lets the test thread know the walk's thread ended, whether it returned or panicked.
-    struct Done(Arc<(Mutex<bool>, Condvar)>);
-    impl Drop for Done {
-        fn drop(&mut self) {
-            *saman::lock(&self.0.0) = true;
-            self.0.1.notify_all();
+        /// How long the whole walk may take: a walk that hangs fails the test in seconds, and names where it stopped.
+        const BOUND: Duration = Duration::from_secs(30);
+        /// Lets the test thread know the walk's thread ended, whether it returned or panicked.
+        struct Done(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                *saman::lock(&self.0.0) = true;
+                self.0.1.notify_all();
+            }
         }
-    }
-    let progress = Arc::new(Mutex::new(String::from("not started")));
-    let done = Arc::new((Mutex::new(false), Condvar::new()));
-    let (walk_progress, walk_done) = (progress.clone(), done.clone());
-    let walk = saman::spawn_thread("test:walk", move |_b| {
-        let _done = Done(walk_done);
-        walk(&walk_progress);
+        let progress = Arc::new(Mutex::new(String::from("not started")));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let (walk_progress, walk_done) = (progress.clone(), done.clone());
+        let walk = saman::spawn_thread("test:walk", move |_b| {
+            let _done = Done(walk_done);
+            walk(&walk_progress);
+        })
+        .expect("the walk's thread");
+        let g = saman::lock(&done.0);
+        let (_g, r) = done
+            .1
+            .wait_timeout_while(g, BOUND, |ended| !*ended)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!r.timed_out(), "the walk hung: {}", saman::lock(&progress));
+        saman::join(b2, walk).unwrap_or_else(|e| std::panic::resume_unwind(e));
     })
-    .expect("the walk's thread");
-    let g = saman::lock(&done.0);
-    let (_g, r) = done
-        .1
-        .wait_timeout_while(g, BOUND, |ended| !*ended)
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    assert!(!r.timed_out(), "the walk hung: {}", saman::lock(&progress));
-    saman::join(walk).unwrap_or_else(|e| std::panic::resume_unwind(e));
+    .unwrap();
 }
 
 /// Which part of the data of two workbench states differs (a state's whole `Debug` is far too long to print).
@@ -298,30 +301,34 @@ fn at_most_three_toasts() {
 
 #[test]
 fn a_notice_posted_from_a_pool_task_shows_at_the_next_frame() {
-    let (_sb, mut e) = engine();
-    let rows = Rows::new(&mut e);
-    let n = Arc::new(Notices::new());
-    assert!(
-        !rows.sync(&mut e, &n),
-        "nothing posted: the lists are of this version"
-    );
-    let posted = n.clone();
-    saman::join(
-        saman::spawn_thread("test:post", move |_b| {
-            posted.post(note("hub", "from the pool", None));
-        })
-        .expect("a thread"),
-    )
-    .expect("the thread posted");
-    assert!(
-        rows.sync(&mut e, &n),
-        "the version moved: the next frame rebuilds"
-    );
-    assert_eq!(rows.rows(&mut e)[0].text, "from the pool");
-    assert!(
-        !rows.sync(&mut e, &n),
-        "the same version: nothing is rebuilt"
-    );
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let rows = Rows::new(&mut e);
+        let n = Arc::new(Notices::new());
+        assert!(
+            !rows.sync(&mut e, &n),
+            "nothing posted: the lists are of this version"
+        );
+        let posted = n.clone();
+        saman::join(
+            b2,
+            saman::spawn_thread("test:post", move |_b| {
+                posted.post(note("hub", "from the pool", None));
+            })
+            .expect("a thread"),
+        )
+        .expect("the thread posted");
+        assert!(
+            rows.sync(&mut e, &n),
+            "the version moved: the next frame rebuilds"
+        );
+        assert_eq!(rows.rows(&mut e)[0].text, "from the pool");
+        assert!(
+            !rows.sync(&mut e, &n),
+            "the same version: nothing is rebuilt"
+        );
+    })
+    .unwrap();
 }
 
 /// The index's read model is a cell of the UI thread: the pool's tasks post their reads, and no lock guards the value.
@@ -367,7 +374,7 @@ fn notices_have_one_store() {
         let mut stack = vec![src];
         let mut found = Vec::new();
         while let Some(dir) = stack.pop() {
-            for entry in eitri::fs::read_dir(&dir).expect("a folder") {
+            for entry in eitri::fs::read_dir(b, &dir).expect("a folder") {
                 let path = entry.expect("an entry").path();
                 if path.is_dir() {
                     stack.push(path);

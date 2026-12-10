@@ -195,10 +195,13 @@ fn sources(pushes: usize, writes: usize, reads: u8) -> Partial<Ev> {
 
 #[test]
 fn every_order_serves_what_the_client_sent_unless_closed() {
-    // every order: 16 of hub and writer (push i before write i) times C(11, 4) places for the client's four
-    let r = every_order(&sources(3, 2, 3), Bound::default(), Conn::default, check);
-    assert_eq!(r.mode, skuld::Mode::Exhaustive);
-    assert_eq!(r.orders, 5280);
+    saman::entry(|b| {
+        // every order: 16 of hub and writer (push i before write i) times C(11, 4) places for the client's four
+        let r = every_order(b, &sources(3, 2, 3), Bound::default(), Conn::default, check);
+        assert_eq!(r.mode, skuld::Mode::Exhaustive);
+        assert_eq!(r.orders, 5280);
+    })
+    .unwrap();
 }
 
 /// The hub pushes past the limit while the writer has written at most the first line.
@@ -253,27 +256,33 @@ impl Core for OverConn {
 
 #[test]
 fn every_order_over_the_queue_limit_closes_once() {
-    let mut p = Partial::new();
-    let hub = p.source("hub", vec![Over::Push, Over::Push, Over::Push, Over::Close]);
-    let writer = p.source("writer", vec![Over::Written]);
-    p.before((hub, 0), (writer, 0));
-    let r = every_order(&p, Bound::default(), OverConn::default, |c, _| {
-        if c.logs != 1 {
-            return Err(format!("{} closes logged", c.logs));
-        }
-        if c.core.reading() || c.core.writing() || c.core.queued_bytes() != 0 {
-            return Err(format!("not closed: {:?}", c.core));
-        }
-        Ok(())
-    });
-    assert_eq!(r.orders, 4);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let hub = p.source("hub", vec![Over::Push, Over::Push, Over::Push, Over::Close]);
+        let writer = p.source("writer", vec![Over::Written]);
+        p.before((hub, 0), (writer, 0));
+        let r = every_order(b, &p, Bound::default(), OverConn::default, |c, _| {
+            if c.logs != 1 {
+                return Err(format!("{} closes logged", c.logs));
+            }
+            if c.core.reading() || c.core.writing() || c.core.queued_bytes() != 0 {
+                return Err(format!("not closed: {:?}", c.core));
+            }
+            Ok(())
+        });
+        assert_eq!(r.orders, 4);
+    })
+    .unwrap();
 }
 
 #[test]
 fn random_orders_seeds_1_to_500() {
-    // four sources of six: a second hub source pushes too (another task's events)
-    let mut p = sources(5, 5, 5);
-    p.source("events", (0..6).map(|i| Ev::Push(1000 + i)).collect());
-    let r = random_orders(&p, 1..501, Conn::default, check);
-    assert_eq!(r.orders, 500);
+    saman::entry(|b| {
+        // four sources of six: a second hub source pushes too (another task's events)
+        let mut p = sources(5, 5, 5);
+        p.source("events", (0..6).map(|i| Ev::Push(1000 + i)).collect());
+        let r = random_orders(b, &p, 1..501, Conn::default, check);
+        assert_eq!(r.orders, 500);
+    })
+    .unwrap();
 }

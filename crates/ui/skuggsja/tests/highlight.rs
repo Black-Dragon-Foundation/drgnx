@@ -166,9 +166,9 @@ async fn the_first_paint_never_waits_for_the_parse(tok) {
     );
 }
 
-async fn a_missing_grammar_shows_text_and_says_why_once_per_session(_tok) {
+async fn a_missing_grammar_shows_text_and_says_why_once_per_session(tok) {
     let b = Buffer::from_bytes(SRC.as_bytes());
-    let none = Grammars::load(Vec::new());
+    let none = Grammars::load(tok, Vec::new());
     let h = Highlighter::start(&b, "rust", &none, &pool(), LIMIT);
     let why = h.off().expect("a reason").clone();
     assert_eq!(

@@ -214,7 +214,12 @@ impl Write for Held {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         annall::done(self.entered.send(()), "the test reads no more");
         // the test's end of the gate dropped: the hub reads again
-        annall::done(saman::recv(&self.gate), "the gate is open");
+        // the writer thread is no runtime's, and `Write::write` carries no token: this makes its own
+        annall::done(
+            saman::entry(|b| saman::recv(b, &self.gate))
+                .expect("the writer's thread takes the token"),
+            "the gate is open",
+        );
         saman::lock(&self.out).extend_from_slice(b);
         Ok(b.len())
     }

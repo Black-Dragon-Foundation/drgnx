@@ -32,8 +32,8 @@ pub(crate) async fn put_async(root: &Path, rel: &str, bytes: &[u8]) {
         .unwrap();
 }
 
-pub(crate) fn git(root: &Path, args: &[&str]) {
-    let o = crate::gitfx::out(root, args);
+pub(crate) fn git(b: &saman::Blocking, root: &Path, args: &[&str]) {
+    let o = crate::gitfx::out(b, root, args);
     assert!(
         o.status.success(),
         "git {args:?}: {}",
@@ -42,8 +42,8 @@ pub(crate) fn git(root: &Path, args: &[&str]) {
 }
 
 /// The git blob id of the file REL as it is on disk now.
-pub(crate) fn blob_of(root: &Path, rel: &str) -> String {
-    let o = crate::gitfx::out(root, &["hash-object", rel]);
+pub(crate) fn blob_of(b: &saman::Blocking, root: &Path, rel: &str) -> String {
+    let o = crate::gitfx::out(b, root, &["hash-object", rel]);
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
@@ -104,62 +104,68 @@ fn files() -> Vec<(&'static str, &'static [u8])> {
 /// A save is found by the next query with no pass between: the row, the grams and the snapshot are one commit.
 #[test]
 fn a_save_is_found_by_the_next_query_with_no_pass() {
-    saman::block_on_current(async {
-        let r = Repo::new(&files()).await;
-        put_async(&r.root, "c/needle.md", b"a zanzibar needle\n").await;
-        let s = save(&r, &[("c/needle.md", 1)]).await;
-        assert_eq!(s.fast, ["c/needle.md"], "{s:?}");
-        assert!(
-            s.to_pass.is_empty() && s.refused.is_empty() && !s.full_pass,
-            "{s:?}"
-        );
-        let snap = r.snap().await;
-        assert_eq!(
-            snap.get("c/needle.md").unwrap().blob,
-            blob_of(&r.root, "c/needle.md")
-        );
-        let hit = both(&r, &q("zanzibar")).await;
-        assert_eq!(hit.hits.len(), 1, "{hit:?}");
-        assert!(hit.moved.is_empty(), "{hit:?}");
-        assert!(
-            both(&r, &q("haystack"))
-                .await
-                .hits
-                .iter()
-                .all(|h| h.path != "c/needle.md")
-        );
-        // the parse is owed, and the dirty row says an edit did it
-        assert_eq!(r.store.owed_paths().await.unwrap(), ["c/needle.md"]);
-        let dirty = hrafn::state::dirty(&r.store).await.unwrap();
-        assert!(
-            dirty
-                .iter()
-                .any(|d| d.path == "c/needle.md" && d.cause == Cause::Edit),
-            "{dirty:?}"
-        );
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &files()).await;
+            put_async(&r.root, "c/needle.md", b"a zanzibar needle\n").await;
+            let s = save(&r, &[("c/needle.md", 1)]).await;
+            assert_eq!(s.fast, ["c/needle.md"], "{s:?}");
+            assert!(
+                s.to_pass.is_empty() && s.refused.is_empty() && !s.full_pass,
+                "{s:?}"
+            );
+            let snap = r.snap().await;
+            assert_eq!(
+                snap.get("c/needle.md").unwrap().blob,
+                blob_of(b, &r.root, "c/needle.md")
+            );
+            let hit = both(&r, &q("zanzibar")).await;
+            assert_eq!(hit.hits.len(), 1, "{hit:?}");
+            assert!(hit.moved.is_empty(), "{hit:?}");
+            assert!(
+                both(&r, &q("haystack"))
+                    .await
+                    .hits
+                    .iter()
+                    .all(|h| h.path != "c/needle.md")
+            );
+            // the parse is owed, and the dirty row says an edit did it
+            assert_eq!(r.store.owed_paths().await.unwrap(), ["c/needle.md"]);
+            let dirty = hrafn::state::dirty(&r.store).await.unwrap();
+            assert!(
+                dirty
+                    .iter()
+                    .any(|d| d.path == "c/needle.md" && d.cause == Cause::Edit),
+                "{dirty:?}"
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// A new tracked file and a deleted one are saves too.
 #[test]
 fn a_new_tracked_file_and_a_deleted_one_are_saves_too() {
-    saman::block_on_current(async {
-        let r = Repo::new(&files()).await;
-        put_async(&r.root, "n/new.txt", b"a freshword arrives\n").await;
-        git(&r.root, &["add", "n/new.txt"]);
-        eitri::fs::remove_file_async(r.root.join("a/one.txt"))
-            .await
-            .unwrap();
-        let s = save(&r, &[("n/new.txt", 1), ("a/one.txt", 2)]).await;
-        assert_eq!(s.fast, ["a/one.txt", "n/new.txt"], "{s:?}");
-        let snap = r.snap().await;
-        assert!(snap.get("a/one.txt").is_none(), "a deleted path is gone");
-        assert!(snap.get("n/new.txt").is_some());
-        let found = both(&r, &q("freshword")).await;
-        assert_eq!(found.hits.len(), 1, "{found:?}");
-        let gone = both(&r, &q("first file about")).await;
-        assert!(gone.hits.is_empty() && gone.moved.is_empty(), "{gone:?}");
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &files()).await;
+            put_async(&r.root, "n/new.txt", b"a freshword arrives\n").await;
+            git(b, &r.root, &["add", "n/new.txt"]);
+            eitri::fs::remove_file_async(r.root.join("a/one.txt"))
+                .await
+                .unwrap();
+            let s = save(&r, &[("n/new.txt", 1), ("a/one.txt", 2)]).await;
+            assert_eq!(s.fast, ["a/one.txt", "n/new.txt"], "{s:?}");
+            let snap = r.snap().await;
+            assert!(snap.get("a/one.txt").is_none(), "a deleted path is gone");
+            assert!(snap.get("n/new.txt").is_some());
+            let found = both(&r, &q("freshword")).await;
+            assert_eq!(found.hits.len(), 1, "{found:?}");
+            let gone = both(&r, &q("first file about")).await;
+            assert!(gone.hits.is_empty() && gone.moved.is_empty(), "{gone:?}");
+        });
+    })
+    .unwrap();
 }
 
 fn row(path: &str, blob: &str) -> FileRow {
@@ -195,14 +201,14 @@ async fn saved_row(store: &CodeStore, blob: &str, seq: u64) {
 fn two_saves_applied_out_of_order_keep_the_newer() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            let r = Repo::new(&files()).await;
+            let r = Repo::new(b, &files()).await;
             let (newer, older) = ("a".repeat(40), "b".repeat(40));
             saved_row(&r.store, &newer, 5).await;
             saved_row(&r.store, &older, 3).await;
             assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, newer);
             // a pass writes the disk's content over the row, and the row's sequence is still 5
             r.index(b).await;
-            let disk = blob_of(&r.root, "c/needle.md");
+            let disk = blob_of(b, &r.root, "c/needle.md");
             assert_eq!(r.snap().await.get("c/needle.md").unwrap().blob, disk);
             saved_row(&r.store, &older, 4).await;
             assert_eq!(
@@ -220,26 +226,29 @@ fn two_saves_applied_out_of_order_keep_the_newer() {
 /// A delete is a save too: an older save of the path that arrives after it does not bring the row back.
 #[test]
 fn an_older_save_after_a_delete_is_refused() {
-    saman::block_on_current(async {
-        let r = Repo::new(&files()).await;
-        let blob = "c".repeat(40);
-        r.store
-            .apply(vec![Change::Gone {
-                view: View::Base,
-                path: "c/needle.md".into(),
-                seq: 5,
-            }])
-            .await
-            .unwrap();
-        assert!(r.snap().await.get("c/needle.md").is_none());
-        saved_row(&r.store, &blob, 3).await;
-        assert!(
-            r.snap().await.get("c/needle.md").is_none(),
-            "a save older than the delete is refused"
-        );
-        saved_row(&r.store, &blob, 6).await;
-        assert!(r.snap().await.get("c/needle.md").is_some());
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &files()).await;
+            let blob = "c".repeat(40);
+            r.store
+                .apply(vec![Change::Gone {
+                    view: View::Base,
+                    path: "c/needle.md".into(),
+                    seq: 5,
+                }])
+                .await
+                .unwrap();
+            assert!(r.snap().await.get("c/needle.md").is_none());
+            saved_row(&r.store, &blob, 3).await;
+            assert!(
+                r.snap().await.get("c/needle.md").is_none(),
+                "a save older than the delete is refused"
+            );
+            saved_row(&r.store, &blob, 6).await;
+            assert!(r.snap().await.get("c/needle.md").is_some());
+        });
+    })
+    .unwrap();
 }
 
 /// A pass that listed before a save does not overwrite it: the row's sequence is above the pass's mark.
@@ -247,7 +256,7 @@ fn an_older_save_after_a_delete_is_refused() {
 fn a_pass_listed_before_a_save_does_not_overwrite_it() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            let r = Repo::new(&files()).await;
+            let r = Repo::new(b, &files()).await;
             let listed = r.listed().await;
             let old = eitri::fs::read_async(r.root.join("c/needle.md"))
                 .await
@@ -255,7 +264,7 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
             put_async(&r.root, "c/needle.md", b"saved after the listing\n").await;
             let s = save(&r, &[("c/needle.md", 7)]).await;
             assert_eq!(s.fast, ["c/needle.md"]);
-            let saved_blob = blob_of(&r.root, "c/needle.md");
+            let saved_blob = blob_of(b, &r.root, "c/needle.md");
             // the pass read the old bytes before the save (its listing's digest holds), and lists no sequence above 0
             let pass = Pass {
                 cause: Cause::Edit,
@@ -264,7 +273,7 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
                 mark: 0,
             };
             let root = r.root.clone();
-            let read_all = hrafn::read_with(move |_, p| {
+            let read_all = hrafn::read_with(move |b, p| {
                 if p == "c/needle.md" {
                     Ok(old.clone())
                 } else {
@@ -288,35 +297,38 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
 /// for the pass, and the exact scan reads what is out of date in its newer bytes (`newer`) until the pass has them.
 #[test]
 fn converting_paths_big_files_and_attribute_changes_wait_for_the_pass() {
-    saman::block_on_current(async {
-        // core.autocrlf: every text path converts
-        let r = Repo::new(&files()).await;
-        git(&r.root, &["config", "core.autocrlf", "true"]);
-        put_async(&r.root, "c/needle.md", b"a crlf zanzibar\r\n").await;
-        let s = save(&r, &[("c/needle.md", 1)]).await;
-        assert_eq!(s.to_pass, ["c/needle.md"], "{s:?}");
-        assert!(s.fast.is_empty(), "{s:?}");
-        let a = r.scan(&q("zanzibar")).await;
-        assert!(a.newer.contains(&"c/needle.md".to_string()), "{a:?}");
-        assert!(a.hits.iter().any(|h| h.path == "c/needle.md"), "{a:?}");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            // core.autocrlf: every text path converts
+            let r = Repo::new(b, &files()).await;
+            git(b, &r.root, &["config", "core.autocrlf", "true"]);
+            put_async(&r.root, "c/needle.md", b"a crlf zanzibar\r\n").await;
+            let s = save(&r, &[("c/needle.md", 1)]).await;
+            assert_eq!(s.to_pass, ["c/needle.md"], "{s:?}");
+            assert!(s.fast.is_empty(), "{s:?}");
+            let a = r.scan(&q("zanzibar")).await;
+            assert!(a.newer.contains(&"c/needle.md".to_string()), "{a:?}");
+            assert!(a.hits.iter().any(|h| h.path == "c/needle.md"), "{a:?}");
 
-        // a file over the cap
-        let r = Repo::new(&files()).await;
-        let big: String = (0..40_000)
-            .map(|i| format!("line {i} of a big file\n"))
-            .collect();
-        assert!(big.len() > 256 * 1024);
-        put_async(&r.root, "a/two.txt", big.as_bytes()).await;
-        let s = save(&r, &[("a/two.txt", 1)]).await;
-        assert_eq!(s.to_pass, ["a/two.txt"], "{s:?}");
+            // a file over the cap
+            let r = Repo::new(b, &files()).await;
+            let big: String = (0..40_000)
+                .map(|i| format!("line {i} of a big file\n"))
+                .collect();
+            assert!(big.len() > 256 * 1024);
+            put_async(&r.root, "a/two.txt", big.as_bytes()).await;
+            let s = save(&r, &[("a/two.txt", 1)]).await;
+            assert_eq!(s.to_pass, ["a/two.txt"], "{s:?}");
 
-        // a `.gitattributes` change moves every path's answers: a pass over everything is due
-        let r = Repo::new(&files()).await;
-        put_async(&r.root, ".gitattributes", b"*.md text\n").await;
-        let s = save(&r, &[(".gitattributes", 1)]).await;
-        assert!(s.full_pass, "{s:?}");
-        assert!(s.fast.is_empty(), "{s:?}");
-    });
+            // a `.gitattributes` change moves every path's answers: a pass over everything is due
+            let r = Repo::new(b, &files()).await;
+            put_async(&r.root, ".gitattributes", b"*.md text\n").await;
+            let s = save(&r, &[(".gitattributes", 1)]).await;
+            assert!(s.full_pass, "{s:?}");
+            assert!(s.fast.is_empty(), "{s:?}");
+        });
+    })
+    .unwrap();
 }
 
 /// A saved file owes its parse until the pass writes its chunks, symbols and references.
@@ -324,7 +336,7 @@ fn converting_paths_big_files_and_attribute_changes_wait_for_the_pass() {
 fn a_saved_file_owes_its_parse_until_the_pass() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            let r = Repo::new(&files()).await;
+            let r = Repo::new(b, &files()).await;
             put_async(&r.root, "c/needle.md", b"# heading\n\nsome new text\n").await;
             save(&r, &[("c/needle.md", 1)]).await;
             let e = r.snap().await.get("c/needle.md").unwrap().clone();
@@ -342,27 +354,30 @@ fn a_saved_file_owes_its_parse_until_the_pass() {
 /// At most [`BURST`] saves of a drain are single-file commands: the rest go to the pass.
 #[test]
 fn a_burst_over_the_cap_goes_to_the_pass() {
-    saman::block_on_current(async {
-        let owned: Vec<(String, Vec<u8>)> = (0..300)
-            .map(|i| (format!("b/f{i:03}.txt"), format!("file {i}\n").into_bytes()))
-            .collect();
-        let refs: Vec<(&str, &[u8])> = owned
-            .iter()
-            .map(|(p, b)| (p.as_str(), b.as_slice()))
-            .collect();
-        let r = Repo::new(&refs).await;
-        let mut paths: Vec<(String, u64)> = Vec::new();
-        for i in 0..300 {
-            let p = format!("b/f{i:03}.txt");
-            put_async(&r.root, &p, format!("changed {i}\n").as_bytes()).await;
-            paths.push((p, i + 1));
-        }
-        let refs: Vec<(&str, u64)> = paths.iter().map(|(p, s)| (p.as_str(), *s)).collect();
-        let s = save(&r, &refs).await;
-        assert_eq!(BURST, 256);
-        assert_eq!(s.fast.len(), BURST, "{}", s.fast.len());
-        assert_eq!(s.to_pass.len(), 300 - BURST);
-    });
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let owned: Vec<(String, Vec<u8>)> = (0..300)
+                .map(|i| (format!("b/f{i:03}.txt"), format!("file {i}\n").into_bytes()))
+                .collect();
+            let refs: Vec<(&str, &[u8])> = owned
+                .iter()
+                .map(|(p, b)| (p.as_str(), b.as_slice()))
+                .collect();
+            let r = Repo::new(b2, &refs).await;
+            let mut paths: Vec<(String, u64)> = Vec::new();
+            for i in 0..300 {
+                let p = format!("b/f{i:03}.txt");
+                put_async(&r.root, &p, format!("changed {i}\n").as_bytes()).await;
+                paths.push((p, i + 1));
+            }
+            let refs: Vec<(&str, u64)> = paths.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+            let s = save(&r, &refs).await;
+            assert_eq!(BURST, 256);
+            assert_eq!(s.fast.len(), BURST, "{}", s.fast.len());
+            assert_eq!(s.to_pass.len(), 300 - BURST);
+        });
+    })
+    .unwrap();
 }
 
 /// A pass writes its files in batches bounded by bytes as well as by count, so one transaction stays short.
@@ -383,13 +398,13 @@ fn a_pass_writes_in_batches_bounded_by_bytes() {
                 .iter()
                 .map(|(p, b)| (p.as_str(), b.as_slice()))
                 .collect();
-            let r = Repo::new(&refs).await;
+            let r = Repo::new(b2, &refs).await;
             hrafn::reset(&r.store).await.unwrap();
             let root = r.root.clone();
             let out = hrafn::refresh(
                 &r.store,
                 &r.listed().await,
-                &hrafn::read_with(move |_, p| eitri::fs::read(b2, root.join(p))),
+                &hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p))),
                 &[],
             )
             .await
@@ -463,7 +478,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                 .iter()
                 .map(|(p, b)| (p.as_str(), b.as_slice()))
                 .collect();
-            let mut r = Repo::new(&refs).await;
+            let mut r = Repo::new(b2, &refs).await;
             r.store.set_fold_min(2);
             let mut seq = 0u64;
             let mut next_new = 0;
@@ -498,7 +513,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                         next_new += 1;
                         let t = text(&mut rng);
                         put_async(&r.root, &p, t.as_bytes()).await;
-                        git(&r.root, &["add", &p]);
+                        git(b2, &r.root, &["add", &p]);
                         model.insert(p.clone(), t);
                         seq += 1;
                         let s = save(&r, &[(&p, seq)]).await;

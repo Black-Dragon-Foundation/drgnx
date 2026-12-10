@@ -38,7 +38,7 @@ mod capture {
             let t = tempfile::tempdir().unwrap();
             let t = t.path();
             let repo = t.join("repo");
-            eitri::fs::create_dir(&repo).unwrap();
+            eitri::fs::create_dir(b, &repo).unwrap();
             user_git(b, &repo, &["init", "-q"]);
             eitri::replace_file(b, std::path::Path::new(&repo.join("a")), "a\n".as_bytes())
                 .unwrap();
@@ -58,7 +58,7 @@ mod capture {
             .unwrap();
 
             let home = t.join("home");
-            eitri::fs::create_dir(&home).unwrap();
+            eitri::fs::create_dir(b, &home).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&home.join("global-ignore")),

@@ -549,67 +549,71 @@ mod listed {
     use hrafn::{Config, GitCli, list};
     use std::path::Path;
 
-    fn git(dir: &Path, args: &[&str]) {
-        crate::gitfx::git(dir, args);
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+        crate::gitfx::git(b, dir, args);
     }
 
     /// What the file list leaves out (a secret-looking name, the configuration's excludes) has no definitions and no
     /// outline: the tools answer from the index alone.
     #[test]
     fn excluded_files_never_answer() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-            git(dir.path(), &["init", "-q"]);
-            eitri::fs::create_dir_async(dir.path().join("src"))
-                .await
-                .unwrap();
-            for (p, c) in [
-                ("src/x.rs", "fn shown_fn() {}\n"),
-                ("src/secret_key.rs", "fn hidden_fn() {}\n"),
-                ("src/skip.rs", "fn skipped_fn() {}\n"),
-            ] {
-                eitri::replace_file_async(&dir.path().join(p), c.as_bytes())
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir =
+                    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+                git(b2, dir.path(), &["init", "-q"]);
+                eitri::fs::create_dir_async(dir.path().join("src"))
                     .await
                     .unwrap();
-            }
-            git(dir.path(), &["add", "-A"]);
-            git(dir.path(), &["commit", "-q", "-m", "one"]);
-            let config = Config {
-                user: hrafn::rules::RuleSet {
-                    ignore: vec!["src/skip.rs".into()],
-                    ..Default::default()
-                },
-                ..Config::default()
-            };
-            let root = dir.path().to_path_buf();
-            let l = crate::on_class(move |b| list(b, &root, &GitCli, &config, &|_: &str| true))
-                .await
-                .unwrap();
-            let s = crate::open_store_on(&dir.path().join("code.db"))
-                .await
-                .unwrap();
-            let root = dir.path().to_path_buf();
-            let read = hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p)));
-            refresh(&s, &l, &read, &[]).await.unwrap();
-            assert_eq!(
-                names(&s, View::Base, &f("shown_fn", Match::Exact))
+                for (p, c) in [
+                    ("src/x.rs", "fn shown_fn() {}\n"),
+                    ("src/secret_key.rs", "fn hidden_fn() {}\n"),
+                    ("src/skip.rs", "fn skipped_fn() {}\n"),
+                ] {
+                    eitri::replace_file_async(&dir.path().join(p), c.as_bytes())
+                        .await
+                        .unwrap();
+                }
+                git(b2, dir.path(), &["add", "-A"]);
+                git(b2, dir.path(), &["commit", "-q", "-m", "one"]);
+                let config = Config {
+                    user: hrafn::rules::RuleSet {
+                        ignore: vec!["src/skip.rs".into()],
+                        ..Default::default()
+                    },
+                    ..Config::default()
+                };
+                let root = dir.path().to_path_buf();
+                let l = crate::on_class(move |b| list(b, &root, &GitCli, &config, &|_: &str| true))
                     .await
-                    .1
-                    .len(),
-                1
-            );
-            for n in ["hidden_fn", "skipped_fn"] {
-                assert!(
-                    names(&s, View::Base, &f(n, Match::Auto)).await.1.is_empty(),
-                    "{n}"
+                    .unwrap();
+                let s = crate::open_store_on(&dir.path().join("code.db"))
+                    .await
+                    .unwrap();
+                let root = dir.path().to_path_buf();
+                let read = hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p)));
+                refresh(&s, &l, &read, &[]).await.unwrap();
+                assert_eq!(
+                    names(&s, View::Base, &f("shown_fn", Match::Exact))
+                        .await
+                        .1
+                        .len(),
+                    1
                 );
-            }
-            for p in ["src/secret_key.rs", "src/skip.rs"] {
-                assert!(matches!(
-                    outline(&s, View::Base, p).await,
-                    Err(SymbolsError::NotIndexed)
-                ));
-            }
+                for n in ["hidden_fn", "skipped_fn"] {
+                    assert!(
+                        names(&s, View::Base, &f(n, Match::Auto)).await.1.is_empty(),
+                        "{n}"
+                    );
+                }
+                for p in ["src/secret_key.rs", "src/skip.rs"] {
+                    assert!(matches!(
+                        outline(&s, View::Base, p).await,
+                        Err(SymbolsError::NotIndexed)
+                    ));
+                }
+            })
         })
+        .unwrap();
     }
 }

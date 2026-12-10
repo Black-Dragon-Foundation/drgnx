@@ -119,7 +119,7 @@ mod slot {
             let p = slot_at(t.path());
             let (a, b) = (t.path().join("a.1"), t.path().join("b.1"));
             for d in [&a, &b] {
-                eitri::fs::create_dir_all(d).unwrap();
+                eitri::fs::create_dir_all(b2, d).unwrap();
             }
             assert!(hold_for_job(b2, &a).unwrap().is_none());
             let serve_a = hold(b2, &p, "k1", || Ok(())).unwrap().unwrap();

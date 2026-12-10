@@ -96,9 +96,13 @@ fn position(order: &[Two], ev: &Two) -> usize {
 }
 
 /// Every order the helper runs, and its report.
-fn run_all<E: Events + Ord>(p: &Partial<E>, bound: Bound) -> (Vec<Vec<E>>, crate::Report) {
+fn run_all<E: Events + Ord>(
+    b: &saman::Blocking,
+    p: &Partial<E>,
+    bound: Bound,
+) -> (Vec<Vec<E>>, crate::Report) {
     let mut seen = Vec::new();
-    let r = every_order(p, bound, rec::<E>, |core, order| {
+    let r = every_order(b, p, bound, rec::<E>, |core, order| {
         if core.0 != order {
             return Err(format!("fed {:?}", core.0));
         }
@@ -144,28 +148,31 @@ fn count_matches_the_closed_form() {
 
 #[test]
 fn exhaustive_visits_each_order_once() {
-    let (seen, r) = run_all(&two(4, 4), Bound::default());
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert_eq!(r.orders, 70);
-    assert_eq!(seen.len(), 70);
-    let distinct: BTreeSet<_> = seen.iter().cloned().collect();
-    assert_eq!(distinct, all_two(4, 4).into_iter().collect::<BTreeSet<_>>());
-    assert_eq!(seen[0], two_natural(4, 4), "the natural order comes first");
+    saman::entry(|b| {
+        let (seen, r) = run_all(b, &two(4, 4), Bound::default());
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 70);
+        assert_eq!(seen.len(), 70);
+        let distinct: BTreeSet<_> = seen.iter().cloned().collect();
+        assert_eq!(distinct, all_two(4, 4).into_iter().collect::<BTreeSet<_>>());
+        assert_eq!(seen[0], two_natural(4, 4), "the natural order comes first");
 
-    // With an edge: exactly the interleavings that keep it.
-    let mut p = two(4, 4);
-    p.before((0, 1), (1, 2)).before((1, 0), (0, 3));
-    let (seen, r) = run_all(&p, Bound::default());
-    let want: BTreeSet<_> = all_two(4, 4)
-        .into_iter()
-        .filter(|o| {
-            position(o, &Two::A(1)) < position(o, &Two::B(2))
-                && position(o, &Two::B(0)) < position(o, &Two::A(3))
-        })
-        .collect();
-    assert_eq!(r.orders, want.len() as u64);
-    assert_eq!(seen.len(), want.len());
-    assert_eq!(seen.into_iter().collect::<BTreeSet<_>>(), want);
+        // With an edge: exactly the interleavings that keep it.
+        let mut p = two(4, 4);
+        p.before((0, 1), (1, 2)).before((1, 0), (0, 3));
+        let (seen, r) = run_all(b, &p, Bound::default());
+        let want: BTreeSet<_> = all_two(4, 4)
+            .into_iter()
+            .filter(|o| {
+                position(o, &Two::A(1)) < position(o, &Two::B(2))
+                    && position(o, &Two::B(0)) < position(o, &Two::A(3))
+            })
+            .collect();
+        assert_eq!(r.orders, want.len() as u64);
+        assert_eq!(seen.len(), want.len());
+        assert_eq!(seen.into_iter().collect::<BTreeSet<_>>(), want);
+    })
+    .unwrap();
 }
 
 fn two_natural(a: u8, b: u8) -> Vec<Two> {
@@ -251,65 +258,68 @@ fn sources_of_three(order: &[Three]) -> Vec<usize> {
 
 #[test]
 fn above_the_bound_is_delay_bounded() {
-    // 2×9: 48,620 orders, so two delays.  For two chains an order's delays are the B events taken while A still
-    // has one: 1 + 9 + C(10,2) = 55 orders.
-    let all = all_sequences(&[9, 9]);
-    assert_eq!(all.len(), 48_620);
-    let want: BTreeSet<Vec<usize>> = all
-        .into_iter()
-        .filter(|o| delays_of(o, &[9, 9], &[]) <= 2)
-        .collect();
-    assert_eq!(want.len(), 55);
-    let (seen, r) = run_all(&two(9, 9), Bound::default());
-    assert_eq!(r.mode, Mode::DelayBounded(2));
-    assert_eq!(r.orders, 55);
-    assert_eq!(
-        seen[0],
-        two_natural(9, 9),
-        "the natural order is source 0 first"
-    );
-    let got: Vec<Vec<usize>> = seen.iter().map(|o| sources_of_two(o.as_slice())).collect();
-    assert_eq!(got.len(), 55, "each order once");
-    assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), want);
+    saman::entry(|b2| {
+        // 2×9: 48,620 orders, so two delays.  For two chains an order's delays are the B events taken while A still
+        // has one: 1 + 9 + C(10,2) = 55 orders.
+        let all = all_sequences(&[9, 9]);
+        assert_eq!(all.len(), 48_620);
+        let want: BTreeSet<Vec<usize>> = all
+            .into_iter()
+            .filter(|o| delays_of(o, &[9, 9], &[]) <= 2)
+            .collect();
+        assert_eq!(want.len(), 55);
+        let (seen, r) = run_all(b2, &two(9, 9), Bound::default());
+        assert_eq!(r.mode, Mode::DelayBounded(2));
+        assert_eq!(r.orders, 55);
+        assert_eq!(
+            seen[0],
+            two_natural(9, 9),
+            "the natural order is source 0 first"
+        );
+        let got: Vec<Vec<usize>> = seen.iter().map(|o| sources_of_two(o.as_slice())).collect();
+        assert_eq!(got.len(), 55, "each order once");
+        assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), want);
 
-    // Three chains of 4 (34,650 orders): one step may spend both delays on the third source.
-    let all = all_sequences(&[4, 4, 4]);
-    assert_eq!(all.len(), 34_650);
-    let want: BTreeSet<Vec<usize>> = all
-        .into_iter()
-        .filter(|o| delays_of(o, &[4, 4, 4], &[]) <= 2)
-        .collect();
-    let (seen, r) = run_all(&three(4), Bound::default());
-    assert_eq!(r.mode, Mode::DelayBounded(2));
-    assert_eq!(r.orders, want.len() as u64);
-    let got: Vec<Vec<usize>> = seen
-        .iter()
-        .map(|o| sources_of_three(o.as_slice()))
-        .collect();
-    assert_eq!(got.len(), want.len(), "each order once");
-    assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), want);
+        // Three chains of 4 (34,650 orders): one step may spend both delays on the third source.
+        let all = all_sequences(&[4, 4, 4]);
+        assert_eq!(all.len(), 34_650);
+        let want: BTreeSet<Vec<usize>> = all
+            .into_iter()
+            .filter(|o| delays_of(o, &[4, 4, 4], &[]) <= 2)
+            .collect();
+        let (seen, r) = run_all(b2, &three(4), Bound::default());
+        assert_eq!(r.mode, Mode::DelayBounded(2));
+        assert_eq!(r.orders, want.len() as u64);
+        let got: Vec<Vec<usize>> = seen
+            .iter()
+            .map(|o| sources_of_three(o.as_slice()))
+            .collect();
+        assert_eq!(got.len(), want.len(), "each order once");
+        assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), want);
 
-    // With edges a delay counts against the enabled sources only, and a lower bound is honoured.
-    let edges = [((1, 0), (0, 2)), ((0, 4), (1, 3))];
-    let mut p = two(6, 6);
-    for &(a, b) in &edges {
-        p.before(a, b);
-    }
-    let bound = Bound {
-        exhaustive_max: 10,
-        delays: 1,
-        ..Bound::default()
-    };
-    let want: BTreeSet<Vec<usize>> = all_sequences(&[6, 6])
-        .into_iter()
-        .filter(|o| keeps(o, &edges) && delays_of(o, &[6, 6], &edges) <= 1)
-        .collect();
-    let (seen, r) = run_all(&p, bound);
-    assert_eq!(r.mode, Mode::DelayBounded(1));
-    assert_eq!(r.orders, want.len() as u64);
-    let got: Vec<Vec<usize>> = seen.iter().map(|o| sources_of_two(o.as_slice())).collect();
-    assert_eq!(got.len(), want.len(), "each order once");
-    assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), want);
+        // With edges a delay counts against the enabled sources only, and a lower bound is honoured.
+        let edges = [((1, 0), (0, 2)), ((0, 4), (1, 3))];
+        let mut p = two(6, 6);
+        for &(a, b) in &edges {
+            p.before(a, b);
+        }
+        let bound = Bound {
+            exhaustive_max: 10,
+            delays: 1,
+            ..Bound::default()
+        };
+        let want: BTreeSet<Vec<usize>> = all_sequences(&[6, 6])
+            .into_iter()
+            .filter(|o| keeps(o, &edges) && delays_of(o, &[6, 6], &edges) <= 1)
+            .collect();
+        let (seen, r) = run_all(b2, &p, bound);
+        assert_eq!(r.mode, Mode::DelayBounded(1));
+        assert_eq!(r.orders, want.len() as u64);
+        let got: Vec<Vec<usize>> = seen.iter().map(|o| sources_of_two(o.as_slice())).collect();
+        assert_eq!(got.len(), want.len(), "each order once");
+        assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), want);
+    })
+    .unwrap();
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,56 +382,61 @@ impl Core for Nested {
 
 #[test]
 fn reentrant_events_run_before_the_next_external() {
-    let mut p = Partial::new();
-    p.source("client", vec![Life::Close, Life::Next]);
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || Raises(Vec::new()),
-        |core, order| {
-            assert_eq!(
-                order,
-                [Life::Close, Life::Next],
-                "the check gets the external order"
-            );
-            if core.0 == [Life::Close, Life::Closed, Life::Next] {
-                Ok(())
-            } else {
-                Err(format!("saw {:?}", core.0))
-            }
-        },
-    );
-    assert_eq!(r.orders, 1);
-    assert_eq!(
-        r.kinds_seen,
-        ["Close", "Closed", "Next"]
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-    );
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("client", vec![Life::Close, Life::Next]);
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || Raises(Vec::new()),
+            |core, order| {
+                assert_eq!(
+                    order,
+                    [Life::Close, Life::Next],
+                    "the check gets the external order"
+                );
+                if core.0 == [Life::Close, Life::Closed, Life::Next] {
+                    Ok(())
+                } else {
+                    Err(format!("saw {:?}", core.0))
+                }
+            },
+        );
+        assert_eq!(r.orders, 1);
+        assert_eq!(
+            r.kinds_seen,
+            ["Close", "Closed", "Next"]
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        );
 
-    // Depth first: a raised event's own events run before its next sibling.
-    let mut p = Partial::new();
-    p.source("a", vec![Tree::Root]);
-    p.source("b", vec![Tree::Next]);
-    let mut fed = Vec::new();
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || Nested(Vec::new()),
-        |core, order| {
-            fed.push((order.to_vec(), core.0.clone()));
-            Ok(())
-        },
-    );
-    assert_eq!(r.orders, 2);
-    use Tree::*;
-    assert_eq!(
-        fed,
-        [
-            (vec![Root, Next], vec![Root, Left, LeftChild, Right, Next]),
-            (vec![Next, Root], vec![Next, Root, Left, LeftChild, Right]),
-        ]
-    );
+        // Depth first: a raised event's own events run before its next sibling.
+        let mut p = Partial::new();
+        p.source("a", vec![Tree::Root]);
+        p.source("b", vec![Tree::Next]);
+        let mut fed = Vec::new();
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || Nested(Vec::new()),
+            |core, order| {
+                fed.push((order.to_vec(), core.0.clone()));
+                Ok(())
+            },
+        );
+        assert_eq!(r.orders, 2);
+        use Tree::*;
+        assert_eq!(
+            fed,
+            [
+                (vec![Root, Next], vec![Root, Left, LeftChild, Right, Next]),
+                (vec![Next, Root], vec![Next, Root, Left, LeftChild, Right]),
+            ]
+        );
+    })
+    .unwrap();
 }
 
 #[derive(Clone, Debug)]
@@ -448,7 +463,7 @@ fn vacuous_runs_fail() {
         let mut p = two(2, 2);
         p.before((0, 1), (1, 0)).before((1, 0), (0, 1));
         let msg = panic_text(|| {
-            every_order(&p, Bound::default(), rec::<Two>, |_, _| Ok(()));
+            every_order(b, &p, Bound::default(), rec::<Two>, |_, _| Ok(()));
         });
         assert!(msg.contains("the edges form a cycle"), "{msg}");
         assert!(
@@ -470,6 +485,7 @@ fn vacuous_runs_fail() {
         // No events at all, or no seeds.
         let msg = panic_text(|| {
             every_order(
+                b,
                 &Partial::<Two>::new(),
                 Bound::default(),
                 rec::<Two>,
@@ -478,7 +494,7 @@ fn vacuous_runs_fail() {
         });
         assert!(msg.contains("no order to run"), "{msg}");
         let msg = panic_text(|| {
-            every_order(&two(0, 0), Bound::default(), rec::<Two>, |_, _| Ok(()));
+            every_order(b, &two(0, 0), Bound::default(), rec::<Two>, |_, _| Ok(()));
         });
         assert!(msg.contains("no order to run"), "{msg}");
         let msg = panic_text(|| {
@@ -490,7 +506,7 @@ fn vacuous_runs_fail() {
         let mut p = Partial::new();
         p.source("socket", vec![Conn::Data, Conn::Data]);
         let msg = panic_text(|| {
-            every_order(&p, Bound::default(), rec::<Conn>, |_, _| Ok(()));
+            every_order(b, &p, Bound::default(), rec::<Conn>, |_, _| Ok(()));
         });
         assert!(msg.contains("Eof") && !msg.contains("Data"), "{msg}");
         let msg = panic_text(|| {
@@ -500,7 +516,7 @@ fn vacuous_runs_fail() {
 
         // Re-entry that never ends.
         let msg = panic_text(|| {
-            every_order(&two(1, 1), Bound::default(), || Forever, |_, _| Ok(()));
+            every_order(b, &two(1, 1), Bound::default(), || Forever, |_, _| Ok(()));
         });
         assert!(msg.contains("re-entry deeper than 64"), "{msg}");
 
@@ -536,7 +552,7 @@ fn a_fed_kind_must_be_declared() {
         let mut p = Partial::new();
         p.source("a", vec![Lax::Declared, Lax::Stray]);
         let msg = panic_text(|| {
-            every_order(&p, Bound::default(), rec::<Lax>, |_, _| Ok(()));
+            every_order(b, &p, Bound::default(), rec::<Lax>, |_, _| Ok(()));
         });
         assert!(msg.contains("\"Stray\" is not declared"), "{msg}");
         let msg = panic_text(|| {
@@ -561,7 +577,7 @@ fn a_found_order_is_printed_whole() {
         p.source("a", vec![Ab::A]);
         p.source("b", vec![Ab::B]);
         let msg = panic_text(|| {
-            every_order(&p, Bound::default(), rec::<Ab>, |_, order| {
+            every_order(b, &p, Bound::default(), rec::<Ab>, |_, order| {
                 if order == [Ab::B, Ab::A] {
                     Err("B overtook A".to_string())
                 } else {

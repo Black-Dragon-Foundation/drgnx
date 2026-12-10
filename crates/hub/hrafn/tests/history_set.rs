@@ -67,7 +67,7 @@ fn the_history_set_names_real_commits_with_their_subjects() {
         let repo = checkout();
         for q in &set {
             for (sha, subject) in q.shas.iter().zip(&q.subjects) {
-                let o = crate::gitfx::out(&repo, &["log", "-1", "--format=%s", sha, "--"]);
+                let o = crate::gitfx::out(b, &repo, &["log", "-1", "--format=%s", sha, "--"]);
                 assert!(
                     o.status.success(),
                     "{}: no commit {sha}: {}",
@@ -81,7 +81,7 @@ fn the_history_set_names_real_commits_with_their_subjects() {
                     q.id
                 );
                 let reached =
-                    crate::gitfx::out(&repo, &["merge-base", "--is-ancestor", sha, "HEAD"]);
+                    crate::gitfx::out(b, &repo, &["merge-base", "--is-ancestor", sha, "HEAD"]);
                 assert!(
                     reached.status.success(),
                     "{}: HEAD does not reach {sha}",

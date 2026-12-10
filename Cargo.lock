@@ -2110,6 +2110,7 @@ name = "forseti"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "saman",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -6640,6 +6641,7 @@ version = "0.1.0"
 dependencies = [
  "huginn",
  "runstav",
+ "saman",
  "serde",
  "serde_json",
  "skald",

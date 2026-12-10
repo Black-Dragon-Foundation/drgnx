@@ -20,6 +20,13 @@ pub fn recv<T>(_b: &Blocking, rx: &Receiver<T>) -> Result<T, RecvError> {
     rx.recv()
 }
 
+/// The next message of RX, waited for on this thread with no token: for a test of the stall watchdog, which holds a
+/// runtime worker in sync work on purpose, the one thing the token forbids. Only with `test-util`; never in a product.
+#[cfg(feature = "test-util")]
+pub fn recv_held<T>(rx: &Receiver<T>) -> Result<T, RecvError> {
+    rx.recv()
+}
+
 /// The next message of RX, waiting at most WITHIN.
 pub fn recv_timeout<T>(
     _b: &Blocking,

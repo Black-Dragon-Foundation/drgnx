@@ -24,15 +24,15 @@ macro_rules! tests {
     };
 }
 
-fn folder(p: &Path) -> PathBuf {
-    eitri::fs::create_dir_all(p).unwrap();
-    eitri::fs::canonicalize(p).unwrap()
+fn folder(b: &saman::Blocking, p: &Path) -> PathBuf {
+    eitri::fs::create_dir_all(b, p).unwrap();
+    eitri::fs::canonicalize(b, p).unwrap()
 }
 
 tests! {
 fn remember_knows_a_root_through_a_symlink(b) {
     let d = tempfile::tempdir().unwrap();
-    let real = folder(&d.path().join("real"));
+    let real = folder(b, &d.path().join("real"));
     let link = d.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let recent = Recent::at(d.path().join("state").join("recent.toml"));
@@ -40,7 +40,7 @@ fn remember_knows_a_root_through_a_symlink(b) {
     recent.remember(b, &real).unwrap();
     assert_eq!(recent.list(b).unwrap(), vec![real.clone()], "one root, named once");
     // a second root goes first, and the first moves to the front again when it is opened again
-    let other = folder(&d.path().join("other"));
+    let other = folder(b, &d.path().join("other"));
     recent.remember(b, &other).unwrap();
     assert_eq!(recent.list(b).unwrap(), vec![other.clone(), real.clone()]);
     recent.remember(b, &link).unwrap();
@@ -49,7 +49,7 @@ fn remember_knows_a_root_through_a_symlink(b) {
 
 fn a_broken_list_uses_the_last_good_copy(b) {
     let d = tempfile::tempdir().unwrap();
-    let (pa, pb) = (folder(&d.path().join("a")), folder(&d.path().join("b")));
+    let (pa, pb) = (folder(b, &d.path().join("a")), folder(b, &d.path().join("b")));
     let file = d.path().join("recent.toml");
     let recent = Recent::at(file.clone());
     recent.remember(b, &pa).unwrap();
@@ -58,7 +58,7 @@ fn a_broken_list_uses_the_last_good_copy(b) {
     eitri::fs::write(b, &file, "schema = 1\n[[project\npath = ").unwrap();
     assert_eq!(recent.list(b).unwrap(), vec![pb.clone(), pa.clone()]);
     // the next write replaces the damage and keeps what was good
-    let pc = folder(&d.path().join("c"));
+    let pc = folder(b, &d.path().join("c"));
     recent.remember(b, &pc).unwrap();
     assert_eq!(recent.list(b).unwrap(), vec![pc, pb, pa]);
     // with no copy at all, damage is an error that names the file
@@ -71,7 +71,7 @@ fn a_broken_list_uses_the_last_good_copy(b) {
 fn two_opens_at_once_both_land(b) {
     let d = tempfile::tempdir().unwrap();
     let recent = Arc::new(Recent::at(d.path().join("recent.toml")));
-    let roots: Vec<PathBuf> = (0..16).map(|i| folder(&d.path().join(format!("p{i}")))).collect();
+    let roots: Vec<PathBuf> = (0..16).map(|i| folder(b, &d.path().join(format!("p{i}")))).collect();
     // each open on a thread of its own, all at once
     let threads: Vec<_> = roots
         .iter()
@@ -92,23 +92,23 @@ fn two_opens_at_once_both_land(b) {
 
 fn a_file_opens_its_project_and_itself(b) {
     let d = tempfile::tempdir().unwrap();
-    let repo = folder(&d.path().join("repo"));
-    folder(&repo.join(".git"));
-    let deep = folder(&repo.join("src").join("deep"));
+    let repo = folder(b, &d.path().join("repo"));
+    folder(b, &repo.join(".git"));
+    let deep = folder(b, &repo.join("src").join("deep"));
     let f = deep.join("f.rs");
     eitri::fs::write(b, &f, "fn main() {}\n").unwrap();
-    let p = Project::open(&f).unwrap();
+    let p = Project::open(b, &f).unwrap();
     assert_eq!(p.root(), repo);
     assert_eq!(p.file(), Some(f.as_path()));
     assert_eq!(p.name(), "repo");
     // no .git above: the file's own folder
-    let loose = folder(&d.path().join("loose"));
+    let loose = folder(b, &d.path().join("loose"));
     let g = loose.join("g.txt");
     eitri::fs::write(b, &g, "x\n").unwrap();
-    assert_eq!(Project::open(&g).unwrap().root(), loose);
+    assert_eq!(Project::open(b, &g).unwrap().root(), loose);
     // a folder is its own root, and a missing path is not found
-    assert_eq!(Project::open(&repo).unwrap().file(), None);
-    assert!(Project::open(&d.path().join("nothing")).is_err());
+    assert_eq!(Project::open(b, &repo).unwrap().file(), None);
+    assert!(Project::open(b, &d.path().join("nothing")).is_err());
 }
 
 fn a_recent_file_of_another_schema_is_refused_with_its_line(b) {
@@ -120,7 +120,7 @@ fn a_recent_file_of_another_schema_is_refused_with_its_line(b) {
     let e = recent.list(b).unwrap_err();
     assert!(e.detail().unwrap_or("").contains("recent.toml:2:"), "{e:?}");
     // a write never replaces a file the editor does not know
-    assert!(recent.remember(b, &folder(&d.path().join("p"))).is_err());
+    assert!(recent.remember(b, &folder(b, &d.path().join("p"))).is_err());
     assert_eq!(eitri::fs::read_to_string(b, &file).unwrap(), text);
 }
 }
@@ -140,8 +140,8 @@ fn opening_never_waits_for_the_hub() {
         );
         let mut app = App::open(b, &Files::in_dir(d.path()), hub, ex.handle()).unwrap();
         app.add_window(1, (1024, 768), 120);
-        let repo = folder(&d.path().join("repo"));
-        folder(&repo.join(".git"));
+        let repo = folder(b, &d.path().join("repo"));
+        folder(b, &repo.join(".git"));
         let f = repo.join("a.md");
         eitri::fs::write(b, &f, "# a\n").unwrap();
         assert_eq!(app.title(), "drgnx");
@@ -153,7 +153,7 @@ fn opening_never_waits_for_the_hub() {
         );
         assert_eq!(app.title(), "repo");
         assert_eq!(app.project().unwrap().file(), Some(f.as_path()));
-        let other = folder(&d.path().join("other"));
+        let other = folder(b, &d.path().join("other"));
         app.open_command(b, "project.open", json!({"path": other.to_string_lossy()}))
             .unwrap();
         assert_eq!(app.title(), "other");

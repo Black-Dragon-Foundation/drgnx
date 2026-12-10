@@ -273,185 +273,189 @@ fn run(events: Vec<Event>) -> Core {
 /// merges the ended session's branch, machines and the clock, a card opened and settled, a shown and a hidden view.
 #[test]
 fn same_final_model_in_every_order() {
-    let mut p = Partial::new();
-    p.source(
-        "graph",
-        [
-            g(GraphFact::Ask {
-                key: "1".into(),
-                text: "build the map".into(),
-            }),
-            g(GraphFact::Spec {
-                id: "ws".into(),
-                title: "the Work space".into(),
-                updated: 0,
-            }),
-            plan("p", 1),
-            g(GraphFact::Derives {
-                plan: "p".into(),
-                spec: "ws".into(),
-            }),
-            task("t1", "p"),
-            task("t2", "p"),
-            g(GraphFact::Asked {
-                ask: "1".into(),
-                to: "spec:ws".into(),
-            }),
-            // the import runs again
-            plan("p", 1),
-            task("t1", "p"),
-        ]
-        .map(Ev)
-        .to_vec(),
-    );
-    let mut a = session("A", Some("t1"), Some("drgnx/a"), Some("ca"));
-    a.machine = Some("desk".into());
-    let mut a_end = a.clone();
-    a_end.state = State::Finished;
-    let mut a_steps = Vec::new();
-    a_steps.push(Event::Session(a));
-    for (n, conclusion) in [(1, None), (2, Some("the lanes share a slot"))] {
-        a_steps.push(Event::Step(StepFact {
-            session: "A".into(),
-            step: n,
-            class: "edit".into(),
-            minute: 3,
-            conclusion: conclusion.map(str::to_string),
-        }));
-    }
-    a_steps.push(Event::Session(a_end));
-    p.source("session A", a_steps.into_iter().map(Ev).collect());
-    p.source(
-        "session B",
-        [
-            Event::Session(session("B", Some("t2"), Some("drgnx/b"), Some("cb"))),
-            Event::Step(StepFact {
-                session: "B".into(),
-                step: 1,
-                class: "read".into(),
-                minute: 4,
-                conclusion: None,
-            }),
-        ]
-        .map(Ev)
-        .to_vec(),
-    );
-    p.source(
-        "session C",
-        [
-            Event::Session(session("C", Some("t2"), Some("nidhogg/c"), Some("cc"))),
-            Event::Session(session("C/tool1", None, None, None)),
-        ]
-        .map(Ev)
-        .to_vec(),
-    );
-    p.source(
-        "edit history",
-        [
-            changed(
-                "drgnx/a",
-                "ca",
-                &[("drgnx/x.rs", 3, 1), ("drgnx/new.rs", 0, 0)],
-            ),
-            changed("drgnx/b", "cb", &[("drgnx/x.rs", 1, 0)]),
-            changed("nidhogg/c", "cc", &[("nidhogg/y.c", 2, 2)]),
-        ]
-        .map(Ev)
-        .to_vec(),
-    );
-    p.source(
-        "presence",
-        [
-            presence("nidhogg/y.c", &[("C", Mode::Edit), ("C/tool1", Mode::Edit)]),
-            presence("drgnx/x.rs", &[("B", Mode::Read)]),
-        ]
-        .map(Ev)
-        .to_vec(),
-    );
-    p.source(
-        "git and the registry",
-        [
-            refs(&[
-                ("drgnx/a", "drgnx/main", false),
-                ("drgnx/b", "drgnx/main", false),
-            ]),
-            Event::Machines(vec![MachineFact {
-                name: "desk".into(),
-                slots: 16,
-                used: 2,
-                reported: true,
-                runner: None,
-            }]),
-            // the ref move: A's branch merged
-            refs(&[
-                ("drgnx/a", "drgnx/main", true),
-                ("drgnx/b", "drgnx/main", false),
-            ]),
-            Event::Tick { minute: 5 },
-        ]
-        .map(Ev)
-        .to_vec(),
-    );
-    let card = |open| CardFact {
-        id: "c1".into(),
-        kind: CardKind::Push,
-        about: vec!["agent:B".into()],
-        text: "push b?".into(),
-        open,
-    };
-    p.source(
-        "cards",
-        [Event::Card(card(true)), Event::Card(card(false))]
+    saman::entry(|b2| {
+        let mut p = Partial::new();
+        p.source(
+            "graph",
+            [
+                g(GraphFact::Ask {
+                    key: "1".into(),
+                    text: "build the map".into(),
+                }),
+                g(GraphFact::Spec {
+                    id: "ws".into(),
+                    title: "the Work space".into(),
+                    updated: 0,
+                }),
+                plan("p", 1),
+                g(GraphFact::Derives {
+                    plan: "p".into(),
+                    spec: "ws".into(),
+                }),
+                task("t1", "p"),
+                task("t2", "p"),
+                g(GraphFact::Asked {
+                    ask: "1".into(),
+                    to: "spec:ws".into(),
+                }),
+                // the import runs again
+                plan("p", 1),
+                task("t1", "p"),
+            ]
             .map(Ev)
             .to_vec(),
-    );
-    p.source(
-        "views",
-        [
-            Event::View(ViewOp::Open {
-                view: view("shown"),
-                state: ViewState::default(),
-                shown: true,
-            }),
-            Event::View(ViewOp::Open {
-                view: view("hidden"),
-                state: ViewState::default(),
-                shown: false,
-            }),
-        ]
-        .map(Ev)
-        .to_vec(),
-    );
+        );
+        let mut a = session("A", Some("t1"), Some("drgnx/a"), Some("ca"));
+        a.machine = Some("desk".into());
+        let mut a_end = a.clone();
+        a_end.state = State::Finished;
+        let mut a_steps = Vec::new();
+        a_steps.push(Event::Session(a));
+        for (n, conclusion) in [(1, None), (2, Some("the lanes share a slot"))] {
+            a_steps.push(Event::Step(StepFact {
+                session: "A".into(),
+                step: n,
+                class: "edit".into(),
+                minute: 3,
+                conclusion: conclusion.map(str::to_string),
+            }));
+        }
+        a_steps.push(Event::Session(a_end));
+        p.source("session A", a_steps.into_iter().map(Ev).collect());
+        p.source(
+            "session B",
+            [
+                Event::Session(session("B", Some("t2"), Some("drgnx/b"), Some("cb"))),
+                Event::Step(StepFact {
+                    session: "B".into(),
+                    step: 1,
+                    class: "read".into(),
+                    minute: 4,
+                    conclusion: None,
+                }),
+            ]
+            .map(Ev)
+            .to_vec(),
+        );
+        p.source(
+            "session C",
+            [
+                Event::Session(session("C", Some("t2"), Some("nidhogg/c"), Some("cc"))),
+                Event::Session(session("C/tool1", None, None, None)),
+            ]
+            .map(Ev)
+            .to_vec(),
+        );
+        p.source(
+            "edit history",
+            [
+                changed(
+                    "drgnx/a",
+                    "ca",
+                    &[("drgnx/x.rs", 3, 1), ("drgnx/new.rs", 0, 0)],
+                ),
+                changed("drgnx/b", "cb", &[("drgnx/x.rs", 1, 0)]),
+                changed("nidhogg/c", "cc", &[("nidhogg/y.c", 2, 2)]),
+            ]
+            .map(Ev)
+            .to_vec(),
+        );
+        p.source(
+            "presence",
+            [
+                presence("nidhogg/y.c", &[("C", Mode::Edit), ("C/tool1", Mode::Edit)]),
+                presence("drgnx/x.rs", &[("B", Mode::Read)]),
+            ]
+            .map(Ev)
+            .to_vec(),
+        );
+        p.source(
+            "git and the registry",
+            [
+                refs(&[
+                    ("drgnx/a", "drgnx/main", false),
+                    ("drgnx/b", "drgnx/main", false),
+                ]),
+                Event::Machines(vec![MachineFact {
+                    name: "desk".into(),
+                    slots: 16,
+                    used: 2,
+                    reported: true,
+                    runner: None,
+                }]),
+                // the ref move: A's branch merged
+                refs(&[
+                    ("drgnx/a", "drgnx/main", true),
+                    ("drgnx/b", "drgnx/main", false),
+                ]),
+                Event::Tick { minute: 5 },
+            ]
+            .map(Ev)
+            .to_vec(),
+        );
+        let card = |open| CardFact {
+            id: "c1".into(),
+            kind: CardKind::Push,
+            about: vec!["agent:B".into()],
+            text: "push b?".into(),
+            open,
+        };
+        p.source(
+            "cards",
+            [Event::Card(card(true)), Event::Card(card(false))]
+                .map(Ev)
+                .to_vec(),
+        );
+        p.source(
+            "views",
+            [
+                Event::View(ViewOp::Open {
+                    view: view("shown"),
+                    state: ViewState::default(),
+                    shown: true,
+                }),
+                Event::View(ViewOp::Open {
+                    view: view("hidden"),
+                    state: ViewState::default(),
+                    shown: false,
+                }),
+            ]
+            .map(Ev)
+            .to_vec(),
+        );
 
-    let mut reference: Option<Snapshot> = None;
-    let report = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        if let Some(b) = &h.broken {
-            return Err(b.clone());
-        }
-        let snap = snapshot(h.core.model());
-        match &reference {
-            None => {
-                reference = Some(snap);
-                Ok(())
+        let mut reference: Option<Snapshot> = None;
+        let report = every_order(b2, &p, Bound::default(), Harness::default, |h, _| {
+            if let Some(b) = &h.broken {
+                return Err(b.clone());
             }
-            Some(r) if *r == snap => Ok(()),
-            Some(r) => Err(format!(
-                "a different final model:\n{snap:#?}\nexpected\n{r:#?}"
-            )),
-        }
-    });
-    assert!(report.orders > 1, "{report:?}");
-    // the final model itself: A finished and merged leaves; B and C, C's subagent and their overlap within C stay
-    let r = reference.expect("one order ran");
-    assert!(!r.0[&id("agent:A")].live);
-    assert!(!r.0[&id("branch:drgnx/a")].live);
-    assert!(r.0[&id("agent:B")].live && r.0[&id("plan:p")].live && r.0[&id("ask:1")].live);
-    let pairs: Vec<(String, String)> = r.2.iter().map(|o| (o.a.0.clone(), o.b.0.clone())).collect();
-    assert_eq!(
-        pairs,
-        vec![("agent:C".to_string(), "agent:C/tool1".to_string())]
-    );
-    assert!(r.3.is_empty(), "the card settled");
+            let snap = snapshot(h.core.model());
+            match &reference {
+                None => {
+                    reference = Some(snap);
+                    Ok(())
+                }
+                Some(r) if *r == snap => Ok(()),
+                Some(r) => Err(format!(
+                    "a different final model:\n{snap:#?}\nexpected\n{r:#?}"
+                )),
+            }
+        });
+        assert!(report.orders > 1, "{report:?}");
+        // the final model itself: A finished and merged leaves; B and C, C's subagent and their overlap within C stay
+        let r = reference.expect("one order ran");
+        assert!(!r.0[&id("agent:A")].live);
+        assert!(!r.0[&id("branch:drgnx/a")].live);
+        assert!(r.0[&id("agent:B")].live && r.0[&id("plan:p")].live && r.0[&id("ask:1")].live);
+        let pairs: Vec<(String, String)> =
+            r.2.iter().map(|o| (o.a.0.clone(), o.b.0.clone())).collect();
+        assert_eq!(
+            pairs,
+            vec![("agent:C".to_string(), "agent:C/tool1".to_string())]
+        );
+        assert!(r.3.is_empty(), "the card settled");
+    })
+    .unwrap();
 }
 
 mod chain {

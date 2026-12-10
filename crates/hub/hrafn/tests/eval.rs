@@ -9,9 +9,10 @@ use hrafn::eval::{
 use hrafn::{Answer, CodeStore, GitCli, Hit, Lag, Query, refresh};
 use std::path::Path;
 
-fn git(dir: &Path, day: u32, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, day: u32, args: &[&str]) {
     let date = format!("2026-01-{day:02}T12:00:00+0000");
     let st = crate::gitfx::out_with(
+        b,
         dir,
         args,
         &[("GIT_AUTHOR_DATE", &date), ("GIT_COMMITTER_DATE", &date)],
@@ -36,8 +37,8 @@ fn commit(b: &saman::Blocking, dir: &Path, day: u32, subject: &str, files: &[(&s
     for (p, t) in files {
         put(b, dir, p, t);
     }
-    git(dir, day, &["add", "-A"]);
-    git(dir, day, &["commit", "-q", "-m", subject]);
+    git(b, dir, day, &["add", "-A"]);
+    git(b, dir, day, &["commit", "-q", "-m", subject]);
 }
 
 /// The fixture's history; the subject of each commit says what the generator must do with it. Under the temp dir's real
@@ -45,7 +46,7 @@ fn commit(b: &saman::Blocking, dir: &Path, day: u32, subject: &str, files: &[(&s
 fn fixture(b2: &saman::Blocking) -> tempfile::TempDir {
     let t = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let d = t.path();
-    git(d, 1, &["init", "-q"]);
+    git(b2, d, 1, &["init", "-q"]);
     let timer =
         |a: &str, b: &str| format!("{}{}", defun("timer-fire", a), defun("timer-cancel", b));
     commit(
@@ -98,10 +99,10 @@ fn fixture(b2: &saman::Blocking) -> tempfile::TempDir {
         "Tune the old helper for slow disks",
         &[("core/old.el", defun("old-helper", "(old arg 2)"))],
     );
-    git(d, 7, &["rm", "-q", "core/old.el"]);
-    git(d, 7, &["commit", "-q", "-m", "Remove the retired file"]);
-    git(d, 8, &["mv", "core/window.el", "core/win.el"]);
-    git(d, 8, &["commit", "-q", "-m", "Rename the window file"]);
+    git(b2, d, 7, &["rm", "-q", "core/old.el"]);
+    git(b2, d, 7, &["commit", "-q", "-m", "Remove the retired file"]);
+    git(b2, d, 8, &["mv", "core/window.el", "core/win.el"]);
+    git(b2, d, 8, &["commit", "-q", "-m", "Rename the window file"]);
     commit(
         b2,
         d,
@@ -133,14 +134,14 @@ fn fixture(b2: &saman::Blocking) -> tempfile::TempDir {
 }
 
 /// A store holding the fixture at HEAD (tier 1 only).
-async fn indexed(b: &saman::Blocking, root: &Path) -> (CodeStore, tempfile::TempDir) {
+async fn indexed(_b: &saman::Blocking, root: &Path) -> (CodeStore, tempfile::TempDir) {
     let db = tempfile::tempdir().unwrap();
     let store = crate::open_store_on(&db.path().join("code.db"))
         .await
         .unwrap();
     let listed = crate::list_on(root).await;
     let root = root.to_path_buf();
-    let read = hrafn::read_with(move |_, p| eitri::fs::read(b, root.join(p)));
+    let read = hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p)));
     refresh(&store, &listed, &read, &[]).await.unwrap();
     (store, db)
 }

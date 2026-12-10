@@ -204,20 +204,20 @@ fn defaults_list_is_the_designs() {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    crate::gitfx::git(dir, args);
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    crate::gitfx::git(b, dir, args);
 }
 
 /// A repository of MANIFEST (everything added to the index) under the real path of the temp dir.
 fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    git(dir.path(), &["init", "-q"]);
+    git(b, dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);
         eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
-    git(dir.path(), &["add", "-A"]);
+    git(b, dir.path(), &["add", "-A"]);
     dir
 }
 

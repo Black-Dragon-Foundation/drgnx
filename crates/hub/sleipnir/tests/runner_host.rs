@@ -88,7 +88,7 @@ fn child_admits() {
             skuld::wait_until("the test's go", 60, || {
                 exists(&dir.join(format!("{name}.go")))
             });
-            let others = rs.read_others(&name);
+            let others = rs.read_others(b, &name);
             let used = forseti::count_others(
                 &others,
                 &boot_id(b),
@@ -179,7 +179,7 @@ fn two_admissions_in_one_second_cannot_both_fit() {
         );
         assert!(f("sched-b.refused").exists());
         let held: u64 = Reservations::at(&f("run"))
-            .read_others("nobody")
+            .read_others(b2, "nobody")
             .iter()
             .map(|r| r.reserve_mib)
             .sum();
@@ -224,7 +224,7 @@ fn a_dead_pids_reservation_is_ignored() {
         rs.put(b, &r(start + 1, "reused")).unwrap();
         let count = || {
             forseti::count_others(
-                &rs.read_others("me"),
+                &rs.read_others(b, "me"),
                 &boot_id(b),
                 &|p, t| reserve::alive(b, p, t),
                 "me",
@@ -420,7 +420,7 @@ struct JobDir {
     target: PathBuf,
 }
 
-fn job_dir() -> JobDir {
+fn job_dir(b: &saman::Blocking) -> JobDir {
     let d = tempfile::Builder::new()
         .prefix("sltest")
         .tempdir_in("/tmp")
@@ -431,7 +431,7 @@ fn job_dir() -> JobDir {
         d.path().join("target"),
     );
     for p in [&dir, &source, &target] {
-        eitri::fs::create_dir_all(p).unwrap();
+        eitri::fs::create_dir_all(b, p).unwrap();
     }
     JobDir {
         dir,
@@ -567,8 +567,8 @@ fn spec(id: &str, j: &JobDir, argv: Vec<String>) -> JobExec {
 
 /// Starts SPEC as its unit running `sleipnir job-exec`.
 /// A file's modification time.
-fn mtime(p: &Path) -> std::time::SystemTime {
-    eitri::fs::metadata(p).unwrap().modified().unwrap()
+fn mtime(b: &saman::Blocking, p: &Path) -> std::time::SystemTime {
+    eitri::fs::metadata(b, p).unwrap().modified().unwrap()
 }
 
 fn start_job(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir) {
@@ -589,8 +589,8 @@ fn start_job(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir) {
     .unwrap();
 }
 
-fn result_of(j: &JobDir) -> ResultJson {
-    skuld::wait_until("result.json", 300, || ResultJson::read(&j.dir).ok())
+fn result_of(b: &saman::Blocking, j: &JobDir) -> ResultJson {
+    skuld::wait_until("result.json", 300, || ResultJson::read(b, &j.dir).ok())
 }
 
 /// [C] The slice tree takes the container (jobq spike 1's readings, on the runner's own tree): a container started
@@ -601,7 +601,7 @@ fn result_of(j: &JobDir) -> ResultJson {
 #[ignore = "runner-host"]
 fn slice_tree_takes_the_container() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Workstation).unwrap();
         let p = probe(b);
         let root_dir = p.slice_dir(&format!("{ROOT}.slice"));
@@ -707,7 +707,7 @@ fn slice_tree_takes_the_container() {
 #[ignore = "runner-host"]
 fn the_island_moves_running_work_and_back() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let p = probe(b);
         let cpus = p.cpus_usable(b).unwrap();
@@ -768,7 +768,7 @@ fn the_island_moves_running_work_and_back() {
 #[ignore = "runner-host"]
 fn throttle_stays_below_oomd() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let p = probe(b);
         let root = format!("{ROOT}.slice");
@@ -865,7 +865,7 @@ fn throttle_stays_below_oomd() {
 #[ignore = "runner-host"]
 fn a_job_runs_in_its_own_slice_with_its_containers() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let wait = "until [ -e /work/go ]; do sleep 0.1; done; echo the job ran";
         let s = spec(
@@ -902,7 +902,7 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
         );
         assert_eq!(proc_file(b, pid, "oom_score_adj").trim(), "1000");
         eitri::replace_file(b, std::path::Path::new(&j.source.join("go")), b"").unwrap();
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         assert!(
             eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE)
@@ -921,7 +921,7 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
 #[ignore = "runner-host"]
 fn oom_in_a_job_is_oom() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let s = spec(
             "o1",
@@ -936,7 +936,7 @@ fn oom_in_a_job_is_oom() {
             ),
         );
         start_job(b, "sltest-o1-1", &s, &j);
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Oom, "{r:?}");
         skuld::wait_until("the job's unit stopped", 120, || {
             (!unit::active(b, "sltest-o1-1.service")).then_some(())
@@ -952,7 +952,7 @@ fn oom_in_a_job_is_oom() {
 #[ignore = "runner-host"]
 fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         // on the runner's disk: the runner's `/tmp` is a tmpfs, whose pages the writing job would be charged for
         let disk = tempfile::Builder::new()
@@ -960,7 +960,7 @@ fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
             .tempdir_in("/var/tmp")
             .unwrap();
         let tmp = disk.path().join("tmp");
-        eitri::fs::create_dir_all(&tmp).unwrap();
+        eitri::fs::create_dir_all(b, &tmp).unwrap();
         let s = spec(
             "t1",
             &j,
@@ -979,10 +979,10 @@ fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
             ),
         );
         start_job(b, "sltest-t1-1", &s, &j);
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         assert_eq!(
-            eitri::fs::metadata(tmp.join("fill")).unwrap().len(),
+            eitri::fs::metadata(b, tmp.join("fill")).unwrap().len(),
             512 << 20
         );
         skuld::wait_until("the container gone", 120, || gone(b, "sltest-run-t1"));
@@ -997,9 +997,9 @@ fn fleet_a_tmp_disk_job_writes_past_its_memory_cap() {
 #[ignore = "runner-host"]
 fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     saman::entry(|b| {
-    let j = job_dir();
+    let j = job_dir(b);
     slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
-    eitri::fs::create_dir_all(j.source.join("packages/app")).unwrap();
+    eitri::fs::create_dir_all(b, j.source.join("packages/app")).unwrap();
     eitri::replace_file(b,
         std::path::Path::new(&j.source.join("packages/app/package.json")),
         "{}\n".as_bytes(),
@@ -1015,7 +1015,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         podman_run_layer(b, "w1", &j.source, &j.target, &["sh", "-c", writes], &first),
     );
     start_job(b, "sltest-w1-1", &s, &j);
-    let r = result_of(&j);
+    let r = result_of(b, &j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     for f in [
         "Cargo.lock",
@@ -1024,11 +1024,11 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         "packages/app/node_modules/@f/util",
     ] {
         assert!(
-            eitri::fs::symlink_metadata(first.upper.join(f)).is_ok(),
+            eitri::fs::symlink_metadata(b, first.upper.join(f)).is_ok(),
             "{f} is in the layer"
         );
         assert!(
-            eitri::fs::symlink_metadata(j.source.join(f)).is_err(),
+            eitri::fs::symlink_metadata(b, j.source.join(f)).is_err(),
             "{f} never reaches the source"
         );
     }
@@ -1040,7 +1040,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         target: j.target.clone(),
         _d: tempfile::tempdir().unwrap(),
     };
-    eitri::fs::create_dir_all(&k.dir).unwrap();
+    eitri::fs::create_dir_all(b, &k.dir).unwrap();
     let second = sleipnir::linux::overlay::make(b, &k.dir, "tree").unwrap();
     let s = spec(
         "w2",
@@ -1058,7 +1058,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         ),
     );
     start_job(b, "sltest-w2-1", &s, &k);
-    let r = result_of(&k);
+    let r = result_of(b, &k);
     assert_eq!(
         r.verdict,
         forseti::Verdict::Pass,
@@ -1081,7 +1081,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
 #[ignore = "runner-host"]
 fn fleet_a_thrashing_job_ends_as_infra_thrash() {
     saman::entry(|b| {
-    let j = job_dir();
+    let j = job_dir(b);
     slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
     let slice = slices::job_slice(ROOT, "k1").unwrap();
     slices::set(b, &slice, &slices::job_props(128, 128)).unwrap();
@@ -1106,7 +1106,7 @@ fn fleet_a_thrashing_job_ends_as_infra_thrash() {
     s.timeout_s = 900;
     start_job(b, "sltest-k1-1", &s, &j);
     let r = skuld::wait_until("result.json (thrash)", 480, || {
-        ResultJson::read(&j.dir).ok()
+        ResultJson::read(b, &j.dir).ok()
     });
     assert_eq!(r.verdict, forseti::Verdict::Infra("thrash".into()), "{r:?}");
     assert_eq!(r.infra.as_deref(), Some("infra: thrash"));
@@ -1136,7 +1136,7 @@ fn fleet_a_thrashing_job_ends_as_infra_thrash() {
 #[ignore = "runner-host"]
 fn fleet_a_crashing_child_dumps_no_core_and_ends_at_once() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let s = spec(
             "c1",
@@ -1151,13 +1151,13 @@ fn fleet_a_crashing_child_dumps_no_core_and_ends_at_once() {
             ),
         );
         start_job(b, "sltest-c1-1", &s, &j);
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert!(
             matches!(r.verdict, forseti::Verdict::Crash | forseti::Verdict::Red),
             "{r:?}"
         );
         assert!(r.wall_s < 60.0, "{r:?}");
-        let cores: Vec<_> = eitri::fs::read_dir(&j.target)
+        let cores: Vec<_> = eitri::fs::read_dir(b, &j.target)
             .unwrap()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with("core"))
@@ -1174,7 +1174,7 @@ fn fleet_a_crashing_child_dumps_no_core_and_ends_at_once() {
 #[ignore = "runner-host"]
 fn pid_1_reaps_an_orphan() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let script = "sh -c 'sleep 1 &'; sleep 3; \
          grep -l '^State:.Z' /proc/[0-9]*/status 2>/dev/null | wc -l > /outputs/scratch/zombies";
@@ -1184,7 +1184,7 @@ fn pid_1_reaps_an_orphan() {
             podman_run(b, "p1", &j.source, &j.target, "256M", &["sh", "-c", script]),
         );
         start_job(b, "sltest-p1-1", &s, &j);
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         let zombies = eitri::read_string(
             b,
@@ -1204,13 +1204,13 @@ fn pid_1_reaps_an_orphan() {
 #[ignore = "runner-host"]
 fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let mut s = guarded("h1", &j, "echo $HOST_STAGE_VAR; pwd; echo done > marker");
         s.env = vec![("HOST_STAGE_VAR".into(), "from-the-stage".into())];
         s.cwd = Some(j.source.clone());
         start_job(b, "sltest-h1-1", &s, &j);
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
         assert!(log.contains("from-the-stage"), "{log}");
@@ -1221,7 +1221,7 @@ fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
                 .is_some_and(|o| !o.status.success())
         );
 
-        let j2 = job_dir();
+        let j2 = job_dir(b);
         let mut s2 = guarded("h2", &j2, "sleep 600");
         s2.cwd = Some(j2.source.clone());
         start_job(b, "sltest-h2-1", &s2, &j2);
@@ -1237,7 +1237,7 @@ fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
 #[ignore = "runner-host"]
 fn a_container_job_lands_in_its_slice() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         let slice = "drgnx-job-h1.slice";
         let req = ContainerReq {
             features: vec![],
@@ -1303,7 +1303,7 @@ fn guarded(id: &str, j: &JobDir, script: &str) -> JobExec {
 
 /// A stopped job's verdict, `stuck.txt` and log line, for RULE; its unit and slice are gone.
 fn stopped_as_stuck(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir, rule: &str) {
-    let r = result_of(j);
+    let r = result_of(b, j);
     assert_eq!(
         r.verdict,
         forseti::Verdict::Infra(format!("stuck ({rule})")),
@@ -1348,14 +1348,16 @@ fn stopped_as_stuck(b: &saman::Blocking, name: &str, s: &JobExec, j: &JobDir, ru
 #[ignore = "runner-host"]
 fn progress_silent_but_busy_stops_at_silent() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let s = guarded("g1", &j, "while :; do :; done");
         // the time is read off the files (the job dir before the start, the report when written), not off a clock
-        let t0 = mtime(&j.dir);
+        let t0 = mtime(b, &j.dir);
         start_job(b, "sltest-g1-1", &s, &j);
         stopped_as_stuck(b, "sltest-g1-1", &s, &j, "silent");
-        let took = mtime(&j.dir.join("stuck.txt")).duration_since(t0).unwrap();
+        let took = mtime(b, &j.dir.join("stuck.txt"))
+            .duration_since(t0)
+            .unwrap();
         assert!(took.as_secs() >= 40, "{took:?}");
     })
     .unwrap();
@@ -1366,13 +1368,13 @@ fn progress_silent_but_busy_stops_at_silent() {
 #[ignore = "runner-host"]
 fn progress_idle_sleep_stops_at_stall() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let s = guarded("g2", &j, "sleep 600");
-        let t0 = mtime(&j.dir);
+        let t0 = mtime(b, &j.dir);
         start_job(b, "sltest-g2-1", &s, &j);
         stopped_as_stuck(b, "sltest-g2-1", &s, &j, "stall");
-        let took = mtime(&j.dir.join("stuck.txt"))
+        let took = mtime(b, &j.dir.join("stuck.txt"))
             .duration_since(t0)
             .unwrap()
             .as_secs();
@@ -1387,19 +1389,19 @@ fn progress_idle_sleep_stops_at_stall() {
 #[ignore = "runner-host"]
 fn progress_slow_but_printing_is_not_stopped() {
     saman::entry(|b| {
-    let j = job_dir();
+    let j = job_dir(b);
     slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
     let s = guarded(
         "g3",
         &j,
         "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt 18 ]; do echo .; sleep 5; i=$((i+1)); done",
     );
-    let start = mtime(&j.dir)
+    let start = mtime(b, &j.dir)
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
     start_job(b, "sltest-g3-1", &s, &j);
-    let r = result_of(&j);
+    let r = result_of(b, &j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
     assert!(!j.dir.join("stuck.txt").exists());
     let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
@@ -1421,7 +1423,7 @@ fn progress_slow_but_printing_is_not_stopped() {
 #[ignore = "runner-host"]
 fn a_keyed_job_refuses_without_swap_max_0() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let ran = j.dir.join("ran");
         let mut s = spec("k1", &j, vec!["touch".into(), ran.display().to_string()]);
@@ -1443,12 +1445,12 @@ fn a_keyed_job_refuses_without_swap_max_0() {
                 &dir,
             ],
         );
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Infra("setup".into()), "{r:?}");
         assert!(!ran.exists(), "the keyed command ran where it could swap");
-        eitri::fs::remove_file(j.dir.join("result.json")).unwrap();
+        eitri::fs::remove_file(b, j.dir.join("result.json")).unwrap();
         start_job(b, "sltest-k1-1", &s, &j);
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         assert!(ran.exists());
     })
@@ -1464,7 +1466,7 @@ fn child_starts_a_job() {
             return;
         };
         let dir = PathBuf::from(dir);
-        let s = JobExec::read(&dir).unwrap();
+        let s = JobExec::read(b, &dir).unwrap();
         unit::start(
             b,
             &unit_req(
@@ -1487,7 +1489,7 @@ fn child_starts_a_job() {
 #[ignore = "runner-host"]
 fn a_job_survives_its_starter() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let go = j.dir.join("go");
         let wait = format!(
@@ -1509,7 +1511,7 @@ fn a_job_survives_its_starter() {
             "the job died with its starter"
         );
         eitri::replace_file(b, std::path::Path::new(&go), b"").unwrap();
-        let r = result_of(&j);
+        let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
         assert!(
             eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE)
@@ -1719,7 +1721,7 @@ use sleipnir::linux::resize;
 #[ignore = "runner-host"]
 fn grow_reaches_the_container() {
     saman::entry(|b| {
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let log = j.dir.join("g1.log");
         unit::start(
@@ -1831,7 +1833,7 @@ fn grow_reaches_the_container() {
 fn sandbox_unmasks_proc_under_the_runners_argv() {
     saman::entry(|b| {
         use sleipnir::linux::podman::Feature;
-        let j = job_dir();
+        let j = job_dir(b);
         slices::ensure_tree(b, ROOT, forseti::Profile::Dedicated).unwrap();
         let kind = |id: &str, features: Vec<Feature>, allowed: Vec<Feature>| {
             let req = ContainerReq {

@@ -436,7 +436,7 @@ impl Settings {
         let who = self.identify(b, root)?;
         let (main, id) = (who.root, who.id);
         let served = Served {
-            worktree: eitri::fs::canonicalize(root)?,
+            worktree: eitri::fs::canonicalize(b, root)?,
             local: self
                 .store
                 .get()
@@ -457,7 +457,7 @@ impl Settings {
         let before = self.current().loaded.problems.clone();
         let read = load::reload(b, &self.stack, self.user_file().as_deref());
         *saman::lock(&self.last_read) = read;
-        *saman::lock(&self.stamps) = self.file_stamps();
+        *saman::lock(&self.stamps) = self.file_stamps(b);
         self.recompute();
         let notices = self
             .current()
@@ -485,10 +485,10 @@ impl Settings {
     }
 
     /// The stamps of every file the stack reads: the user's, the machine's and each served project's two.
-    fn file_stamps(&self) -> Vec<Stamp> {
+    fn file_stamps(&self, b: &saman::Blocking) -> Vec<Stamp> {
         self.watched_files()
             .iter()
-            .map(|p| load::stamp(p))
+            .map(|p| load::stamp(b, p))
             .collect()
     }
 
@@ -538,7 +538,7 @@ impl Settings {
         };
         if !local.exists() {
             if let Some(parent) = local.parent() {
-                eitri::fs::create_dir_all(parent)
+                eitri::fs::create_dir_all(b, parent)
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
             }
             let header = format!("# root = {}\n", json!(main.to_string_lossy()));
@@ -611,7 +611,7 @@ impl Settings {
         let Some((dir, _)) = self.store.get() else {
             return Vec::new();
         };
-        let Ok(entries) = eitri::fs::read_dir(dir.join(load::PROJECTS_DIR)) else {
+        let Ok(entries) = eitri::fs::read_dir(b, dir.join(load::PROJECTS_DIR)) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -781,7 +781,7 @@ impl Settings {
         };
         // a fresh install has no config folder until the first file is written
         let made = |dir: PathBuf| {
-            eitri::fs::create_dir_all(&dir)
+            eitri::fs::create_dir_all(b, &dir)
                 .map(|()| dir.clone())
                 .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))
         };
@@ -822,7 +822,7 @@ impl Settings {
                     .ok_or_else(|| villa::Error::refused("The project is not served."))?;
                 let file = worktree.join(load::PROJECT_FILE);
                 if let Some(parent) = file.parent() {
-                    eitri::fs::create_dir_all(parent)
+                    eitri::fs::create_dir_all(b, parent)
                         .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
                 }
                 self.stack
@@ -884,7 +884,7 @@ impl Settings {
             )),
             // a fresh install has no config folder until the first file is written
             (None, Some((dir, _))) => {
-                eitri::fs::create_dir_all(dir)
+                eitri::fs::create_dir_all(b, dir)
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))?;
                 self.stack.set(b, KEY, json!(on), skipan::Level::User)
             }
@@ -894,8 +894,8 @@ impl Settings {
 
     /// Whether a file the stack reads is not the one [`Settings::refresh`] last read (its stamp differs): what the hub's
     /// watch asks every second, so that only an edit costs a read. False before the first read. Blocking: stats the files.
-    pub fn files_changed(&self) -> bool {
-        self.read_once.load(Ordering::Relaxed) && *saman::lock(&self.stamps) != self.file_stamps()
+    pub fn files_changed(&self, b: &saman::Blocking) -> bool {
+        self.read_once.load(Ordering::Relaxed) && *saman::lock(&self.stamps) != self.file_stamps(b)
     }
 
     /// The user's file (none: no config folder, a test front).
@@ -1236,7 +1236,22 @@ impl Settings {
         } else {
             saman::lock(&self.kept).clone()
         };
-        let stamps = self.file_stamps();
+        // the files are stat'ed on a blocking class: never on this task's worker
+        let watched = self.watched_files();
+        let stamps = match eykt::clock::blocking(move |b| {
+            watched
+                .iter()
+                .map(|p| load::stamp(b, p))
+                .collect::<Vec<_>>()
+        })
+        .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("the settings files were not stat'ed: {e}");
+                return Vec::new();
+            }
+        };
         if !first && *saman::lock(&self.stamps) == stamps {
             self.recompute();
             return Vec::new();

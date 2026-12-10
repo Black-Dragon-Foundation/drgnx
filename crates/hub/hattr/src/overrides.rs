@@ -710,7 +710,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
         eitri::fs::write(b, &file, text).unwrap();
-        eitri::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
         let (_decisions, kept) = vitni::decisions_db::open(b, dir.path()).unwrap();
         Rig {

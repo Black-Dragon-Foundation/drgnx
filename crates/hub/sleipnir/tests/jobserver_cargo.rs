@@ -28,24 +28,24 @@ fn main() {
 }
 "#;
 
-fn started(gate: &Path) -> usize {
-    eitri::fs::read_dir(gate.join("started")).map_or(0, Iterator::count)
+fn started(b: &saman::Blocking, gate: &Path) -> usize {
+    eitri::fs::read_dir(b, gate.join("started")).map_or(0, Iterator::count)
 }
 
 /// Waits until at least N build scripts have started; the build's own end is the only other way out.
-fn wait_started(gate: &Path, n: usize, build: &mut std::process::Child) {
+fn wait_started(b: &saman::Blocking, gate: &Path, n: usize, build: &mut std::process::Child) {
     let deadline = stund::now() + Duration::from_secs(120);
-    while started(gate) < n {
+    while started(b, gate) < n {
         if let Some(status) = build.try_wait().unwrap() {
             panic!(
                 "the build ended ({status}) with {} build scripts started, wanted {n}",
-                started(gate)
+                started(b, gate)
             );
         }
         assert!(
             stund::now() < deadline,
             "only {} build scripts started, wanted {n}",
-            started(gate)
+            started(b, gate)
         );
         stund::sleep_blocking(Duration::from_millis(25));
     }
@@ -59,7 +59,7 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     let ws = t.path().join("ws");
     let gate = t.path().join("gate");
     for d in [&ws, &gate.join("started")] {
-        eitri::fs::create_dir_all(d).unwrap();
+        eitri::fs::create_dir_all(b, d).unwrap();
     }
     let members: Vec<String> = (0..CRATES).map(|i| format!("\"c{i}\"")).collect();
     eitri::replace_file(b,
@@ -73,7 +73,7 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     .unwrap();
     for i in 0..CRATES {
         let c = ws.join(format!("c{i}"));
-        eitri::fs::create_dir_all(c.join("src")).unwrap();
+        eitri::fs::create_dir_all(b, c.join("src")).unwrap();
         eitri::replace_file(b, std::path::Path::new(&c.join("Cargo.toml")), format!(
                 "[package]\nname = \"c{i}\"\nversion = \"0.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n"
             ).as_bytes())
@@ -105,14 +105,14 @@ fn cargo_follows_a_jobserver_that_grows_mid_build() {
     spec.env.retain(|(k, _)| k != "CARGO_BUILD_JOBS");
     let mut build = support::start(b, &spec, false, draugr::Redirect::Null, draugr::Redirect::Null);
 
-    wait_started(&gate, 1, &mut build);
-    assert_eq!(started(&gate), 1, "no token: one build script at a time");
+    wait_started(b, &gate, 1, &mut build);
+    assert_eq!(started(b, &gate), 1, "no token: one build script at a time");
     // the budget grew: tokens appear in the fifo while the build waits for one
     assert_eq!(
         pool.set_target(b, CRATES as u32 - 1).unwrap(),
         CRATES as u32 - 1
     );
-    wait_started(&gate, CRATES, &mut build);
+    wait_started(b, &gate, CRATES, &mut build);
     eitri::replace_file(b, std::path::Path::new(&gate.join("release")), b"").unwrap();
     let status = build.wait().unwrap();
     assert!(status.success(), "{status}");

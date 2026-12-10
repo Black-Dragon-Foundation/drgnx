@@ -28,8 +28,12 @@ fn golden(b: &saman::Blocking) -> Vec<UsageCase> {
 }
 
 /// PATH's text at the pin.
-fn at_pin(repo: &Path, path: &str) -> String {
-    let o = crate::gitfx::out(repo, &["cat-file", "blob", &format!("{USAGES_PIN}:{path}")]);
+fn at_pin(b: &saman::Blocking, repo: &Path, path: &str) -> String {
+    let o = crate::gitfx::out(
+        b,
+        repo,
+        &["cat-file", "blob", &format!("{USAGES_PIN}:{path}")],
+    );
     assert!(
         o.status.success(),
         "{path} at {USAGES_PIN}: {} (the pin must be in this checkout's history)",
@@ -65,14 +69,14 @@ fn the_usage_golden_covers_every_kind_at_its_pin() {
             for (path, line) in &c.defs {
                 let text = texts
                     .entry(path.clone())
-                    .or_insert_with(|| at_pin(&repo, path));
+                    .or_insert_with(|| at_pin(b, &repo, path));
                 let l = text.lines().nth(*line as usize - 1).unwrap_or("");
                 assert!(l.contains(last), "{}: {path}:{line} is {l:?}", c.id);
             }
             for path in &c.sites {
                 let text = texts
                     .entry(path.clone())
-                    .or_insert_with(|| at_pin(&repo, path));
+                    .or_insert_with(|| at_pin(b, &repo, path));
                 let needle = if c.kind == TEXT {
                     c.name.as_str()
                 } else {
@@ -161,7 +165,7 @@ fn every_listed_usage_is_found_at_the_pin() {
                 .collect();
             let files: HashMap<String, String> = paths
                 .iter()
-                .map(|p| (p.clone(), at_pin(&repo, p)))
+                .map(|p| (p.clone(), at_pin(b, &repo, p)))
                 .collect();
             let dir = tempfile::tempdir().unwrap();
             let s = crate::open_store_on(&dir.path().join("s.db"))

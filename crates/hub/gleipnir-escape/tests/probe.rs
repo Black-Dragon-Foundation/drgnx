@@ -247,7 +247,7 @@ fn http_connect_reads_the_status_code() {
             (no.result.as_str(), no.detail.as_deref()),
             ("blocked", Some("403"))
         );
-        saman::join(t).unwrap();
+        saman::join(b2, t).unwrap();
         // the probe's environment is its own: no proxy variable in it
         let out = run_probe(b2, &["http-connect", "x:1"], &[]);
         assert_eq!(
@@ -300,7 +300,7 @@ fn http_get_sends_absolute_form_and_reads_the_answer() {
             (no.result.as_str(), no.detail.as_deref()),
             ("blocked", Some("400"))
         );
-        let heads = saman::join(t).unwrap();
+        let heads = saman::join(b2, t).unwrap();
         assert!(
             heads[0].starts_with("GET http://a.test/x?q=1 HTTP/1.1\r\nHost: a.test\r\n"),
             "{:?}",
@@ -469,7 +469,7 @@ fn mkdir_unlink_and_swap() {
         let p = |n: &str| root.join(n).to_string_lossy().into_owned();
         let (d, a, b) = (p("d"), p("a"), p("b"));
         eitri::replace_file(b2, Path::new(&a), b"A").unwrap();
-        eitri::fs::create_dir(&b).unwrap();
+        eitri::fs::create_dir(b2, &b).unwrap();
         let (l, _) = probe(
             b2,
             &[
@@ -493,7 +493,7 @@ fn mkdir_unlink_and_swap() {
         eitri::replace_file(b2, Path::new(&a), b"A").unwrap();
         let (l, _) = probe(b2, &["swap", &a, &b]);
         assert_eq!(l[0].result, "reached", "{l:?}");
-        assert!(eitri::fs::metadata(&a).unwrap().is_dir());
+        assert!(eitri::fs::metadata(b2, &a).unwrap().is_dir());
         assert_eq!(eitri::read_string(b2, Path::new(&b), 16).unwrap(), "A");
     })
     .unwrap();

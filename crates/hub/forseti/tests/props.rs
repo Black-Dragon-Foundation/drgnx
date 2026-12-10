@@ -412,21 +412,25 @@ fn admissions_in_every_order_stay_in_the_budget() {
         vec![Ev::Admit(0, "a"), Ev::Admit(0, "b"), Ev::Finish(0, "a")],
     );
     p.source("jobq", vec![Ev::Admit(1, "x"), Ev::Admit(1, "y")]);
-    let report = skuld::every_order(
-        &p,
-        skuld::Bound::default(),
-        || Two::new(Profile::Dedicated, 12_000),
-        |two, order| {
-            if two.worst > two.limit() {
-                return Err(format!(
-                    "{order:?}: reserved {} of {}",
-                    two.worst,
-                    two.limit()
-                ));
-            }
-            Ok(())
-        },
-    );
+    let report = saman::entry(|b| {
+        skuld::every_order(
+            b,
+            &p,
+            skuld::Bound::default(),
+            || Two::new(Profile::Dedicated, 12_000),
+            |two, order| {
+                if two.worst > two.limit() {
+                    return Err(format!(
+                        "{order:?}: reserved {} of {}",
+                        two.worst,
+                        two.limit()
+                    ));
+                }
+                Ok(())
+            },
+        )
+    })
+    .expect("the test thread takes the token");
     assert_eq!(report.mode, skuld::Mode::Exhaustive);
 }
 

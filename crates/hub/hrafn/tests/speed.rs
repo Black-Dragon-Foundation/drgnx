@@ -329,7 +329,7 @@ async fn row(b2: &saman::Blocking, b: &Budget) {
         .map(|(p, t)| (p.as_str(), t.as_slice()))
         .collect();
     let source: u64 = owned.iter().map(|(_, t)| t.len() as u64).sum();
-    let r = Repo::new(&refs).await;
+    let r = Repo::new(b2, &refs).await;
     let build = built.elapsed();
     say(&format!("{} files built and indexed in {build:?}", b.files));
     let mut missed: Vec<String> = Vec::new();
@@ -438,7 +438,7 @@ async fn row(b2: &saman::Blocking, b: &Budget) {
         eitri::replace_file_async(&r.root.join(&rel), body.as_bytes())
             .await
             .unwrap();
-        crate::gitfx::git(&r.root, &["add", "-f", &rel]);
+        crate::gitfx::git(b2, &r.root, &["add", "-f", &rel]);
         let query = q(&format!("marker_{k}_zq"), false, 10);
         let began = stund::real::instant();
         r.index(b2).await;
@@ -493,15 +493,21 @@ async fn row(b2: &saman::Blocking, b: &Budget) {
 #[test]
 #[ignore = "timing: exact search speed gates on a tree of 4,000 files"]
 fn exact_speed_tree() {
-    saman::Executor::new(PARALLEL)
-        .unwrap()
-        .block_on(async { row(&TREE).await });
+    saman::entry(|b| {
+        saman::Executor::new(PARALLEL)
+            .unwrap()
+            .block_on(async { row(b, &TREE).await });
+    })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "timing: exact search speed gates on a tree of 400,000 files"]
 fn exact_speed_chromium() {
-    saman::Executor::new(PARALLEL)
-        .unwrap()
-        .block_on(async { row(&CHROMIUM).await });
+    saman::entry(|b| {
+        saman::Executor::new(PARALLEL)
+            .unwrap()
+            .block_on(async { row(b, &CHROMIUM).await });
+    })
+    .unwrap();
 }
