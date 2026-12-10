@@ -63,6 +63,11 @@ pub fn prune(c: &Connection, store: &str, before: u64) -> Result<usize> {
     )?)
 }
 
+/// [`prune`] for every store of the file: the outcomes older than BEFORE go, whoever's they are. How many went.
+pub fn prune_all(c: &Connection, before: u64) -> Result<usize> {
+    Ok(c.execute("delete from req where at < ?1", [before as i64])?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +108,22 @@ mod tests {
         assert!(seen(&c, "history", "a", "1").unwrap().is_none());
         assert!(seen(&c, "history", "a", "2").unwrap().is_some());
         assert!(seen(&c, "jobs", "a", "1").unwrap().is_some());
+    }
+
+    // [D] pure (hub supervisor design, S4): the retention of every store of the file drops the outcomes older than the
+    // cut (the clients' retry horizon) and keeps the ones inside it
+    #[test]
+    fn req_retention_keeps_the_retry_horizon() {
+        let c = conn();
+        keep(&c, "history", "a", "1", "x", 10).unwrap();
+        keep(&c, "history", "a", "2", "y", 500).unwrap();
+        keep(&c, "jobs", "a", "1", "z", 10).unwrap();
+        assert_eq!(prune_all(&c, 100).unwrap(), 2, "both stores' old ones");
+        assert!(seen(&c, "history", "a", "1").unwrap().is_none());
+        assert!(seen(&c, "jobs", "a", "1").unwrap().is_none());
+        assert!(
+            seen(&c, "history", "a", "2").unwrap().is_some(),
+            "inside the horizon"
+        );
     }
 }
