@@ -269,6 +269,20 @@ pub fn keys() -> &'static [Setting] {
             shape: Shape::Count,
             doc: "The most folders one output partition keeps.".into(),
         });
+        // the backups' rotation (urdr applies it): `keep-newest` is the daily copies, these two the rest of it
+        let backup = kind_word(ItemKind::StoreBackup);
+        out.push(Setting {
+            name: format!("disk.kinds.{backup}.keep-weekly"),
+            role: Role::Parent,
+            shape: Shape::Count,
+            doc: "The Sundays whose backup copy stays, besides the newest daily ones (`keep-newest`).".into(),
+        });
+        out.push(Setting {
+            name: format!("disk.kinds.{backup}.keep-sets"),
+            role: Role::Parent,
+            shape: Shape::Count,
+            doc: "The update's backup sets that stay (`max` caps what they use together).".into(),
+        });
         out
     })
 }
@@ -373,6 +387,14 @@ pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
             let kind = kind_of_word(word).ok_or_else(|| bad(&format!("`{word}` is no kind")))?;
             if *field == "max-folders" {
                 raw.max_folders = v.as_u64().and_then(|n| u32::try_from(n).ok());
+                return Ok(());
+            }
+            if *field == "keep-weekly" {
+                raw.keep_weekly = v.as_u64().and_then(|n| u32::try_from(n).ok());
+                return Ok(());
+            }
+            if *field == "keep-sets" {
+                raw.keep_sets = v.as_u64().and_then(|n| u32::try_from(n).ok());
                 return Ok(());
             }
             let k = raw.kinds.entry(kind).or_default();

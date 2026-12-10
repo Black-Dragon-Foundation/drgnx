@@ -470,6 +470,11 @@ enum Event {
     Telemetry(Frame),
     /// A cleanup pass on its thread ended.
     Cleaned,
+    /// A disk guard pass made its plan: the step of its first removal and the bytes it frees.
+    Freeing {
+        step: u8,
+        bytes: u64,
+    },
 }
 
 /// What the loop does after a frame.

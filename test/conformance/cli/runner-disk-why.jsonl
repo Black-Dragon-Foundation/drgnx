@@ -1,0 +1,13 @@
+{"scenario": "cli/runner-disk-why", "requires": ["v1", "test-hooks"], "doc": "Pattern C (the CLI as a real child against a real hub, its exit read). `runner disk-why NAME ID` prints the lines of `runners/disk/why`: the state with its reason, and the step and rule that planned the item (exit 0); an item the runner never reported is exit 1; a missing argument is a usage error (exit 2)."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "send", "conn": "r1", "json": {"t": "disk", "free": 800000000000, "total": 1000000000000, "ours": 2000000000, "round": 1, "changed": [{"id": "cache:c1", "kind": "cache", "owner": "p", "machine": "", "bytes": 2000000000, "last_used": 1, "created": 1, "trust": "Private"}], "states": {"cache:c1": {"doomed": {"evict": {"id": "cache:c1", "step": 3, "why": "total", "score": 0.5, "rule": "disk.total"}}}}}}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/disk", "params": {"name": "r1"}}, "expect": {"id": 1, "result": {"machines": [{"name": "r1", "items": [{"id": "cache:c1"}]}]}}, "within_ms": 10000}
+{"do": "run", "args": ["runner", "disk-why", "r1", "cache:c1"], "expect_code": 0, "expect_stdout": "planned at step 3: disk.total"}
+{"do": "run", "args": ["runner", "disk-why", "r1", "cache:nope"], "expect_code": 1, "expect_stderr": "ratatoskr runner"}
+{"do": "run", "args": ["runner", "disk-why", "r1"], "expect_code": 2, "expect_stderr": "disk-why NAME ID"}

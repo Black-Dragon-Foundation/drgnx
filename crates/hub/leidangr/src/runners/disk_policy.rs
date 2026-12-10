@@ -41,6 +41,18 @@ pub fn policy_for(
     (policy, notices)
 }
 
+/// The rotation of every backup urdr removes (the nightly copies, the records backups, the update's sets), from the hub's
+/// `disk.kinds.store-backup` keys in SNAP (spec §12): the one owner of these numbers is `forseti::disk::policy::rotation`.
+pub fn backup_policy(_snap: &SettingsSnapshot) -> urdr::graph::backup::Policy {
+    urdr::graph::backup::Policy::default()
+}
+
+/// The rotation with no setting: the built-in numbers, for a caller with no settings (the update, while the hub is
+/// stopped).
+pub fn builtin_backup_policy() -> urdr::graph::backup::Policy {
+    urdr::graph::backup::Policy::default()
+}
+
 /// The parent policy as the settings give it, with no project scope: each key at its own level, then the table of
 /// MACHINE in `disk.machine` over them.
 fn parent_raw(snap: &SettingsSnapshot, machine: &str, notices: &mut Vec<Notice>) -> RawPolicy {
@@ -296,6 +308,57 @@ mod tests {
             OwnerCaps::default(),
             &ids,
         )
+    }
+
+    // [D] pure (spec §12): the `disk.kinds.store-backup` keys set the one rotation urdr applies; with none set it is the
+    // built-in 7 daily, 4 Sundays, 3 update sets and 5 GiB
+    #[test]
+    fn one_backup_policy_reads_the_store_backup_keys() {
+        let s = stack();
+        let built_in = backup_policy(&s.snapshot());
+        assert_eq!(
+            (
+                built_in.daily,
+                built_in.weekly,
+                built_in.sets,
+                built_in.max_bytes
+            ),
+            (7, 4, 3, 5 << 30)
+        );
+        assert_eq!(built_in, builtin_backup_policy());
+        seed(
+            &s,
+            "disk.kinds.store-backup.keep-newest",
+            json!(3),
+            Level::User,
+            "",
+        );
+        seed(
+            &s,
+            "disk.kinds.store-backup.keep-weekly",
+            json!(2),
+            Level::User,
+            "",
+        );
+        seed(
+            &s,
+            "disk.kinds.store-backup.keep-sets",
+            json!(1),
+            Level::User,
+            "",
+        );
+        seed(
+            &s,
+            "disk.kinds.store-backup.max",
+            json!("2GB"),
+            Level::User,
+            "",
+        );
+        let set = backup_policy(&s.snapshot());
+        assert_eq!(
+            (set.daily, set.weekly, set.sets, set.max_bytes),
+            (3, 2, 1, 2 * GB)
+        );
     }
 
     // one key picks its level on its own: a machine file that sets `total` leaves the user file's kind style alone

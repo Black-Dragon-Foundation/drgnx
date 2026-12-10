@@ -95,6 +95,13 @@ pub struct DiskView {
     pub items: Vec<(DiskItem, ItemState)>,
     /// The items the runner refused to remove, with its reason ([`MachineDisk::refused`]).
     pub refused: BTreeMap<String, String>,
+    /// The policy the hub resolves for this machine's disk (the floors, the total and each kind's rules); none when the
+    /// hub has no source of policies.
+    pub policy: Option<forseti::disk::policy::DiskPolicy>,
+    /// The value of each item as the runner reported it (spec §5.5).
+    pub values: BTreeMap<String, forseti::disk::value::ItemValue>,
+    /// The reason of each item's state, in the runner's words.
+    pub reasons: BTreeMap<String, String>,
 }
 
 /// Where a disk notice goes.
@@ -786,6 +793,9 @@ impl DiskRegister {
                         })
                         .collect(),
                     refused: m.refused.clone(),
+                    policy: None,
+                    values: BTreeMap::new(),
+                    reasons: BTreeMap::new(),
                 })
             })
             .collect()
@@ -937,6 +947,47 @@ mod tests {
         // an item the register does not hold is refused, as is a machine it never heard
         assert!(reg.why("r1", "cache:zz", NOW).is_err());
         assert!(reg.why("nobody", "cache:a", NOW).is_err());
+    }
+
+    /// [D] pure (spec §5.5): the view of a machine carries the policy the hub resolves for its disk (the floors, the
+    /// total, each kind's budget and style), each item's value as the runner reported it and the reason of its state.
+    #[test]
+    fn the_disk_view_carries_the_policy_the_values_and_the_reasons() {
+        use forseti::disk::value::ItemValue;
+        let mut reg = DiskRegister::new();
+        reg.set_policy_source(Arc::new(
+            |_machine: &str, total: u64, profile: forseti::Profile| {
+                forseti::disk::policy::resolve(
+                    total,
+                    profile,
+                    &Default::default(),
+                    Default::default(),
+                )
+                .0
+            },
+        ));
+        let kept = forseti::disk::state::ItemState::Kept {
+            why: forseti::disk::state::KeptWhy::InBudget,
+        };
+        let rep = DiskReport {
+            values: [(
+                "cache:a".to_string(),
+                ItemValue {
+                    per_gb: 12.5,
+                    prior: false,
+                    cost_s: Some(100.0),
+                    uses: 2.0,
+                },
+            )]
+            .into(),
+            ..with_state("cache:a", ItemKind::Cache, kept)
+        };
+        reg.report("r1", &rep, NOW);
+        let v = &reg.view(Some("r1"), NOW)[0];
+        let policy = v.policy.as_ref().expect("the hub's policy for the disk");
+        assert_eq!(policy.total, 500 * GB, "50 % of a 1000 GB dedicated disk");
+        assert_eq!(v.values["cache:a"].per_gb, 12.5);
+        assert_eq!(v.reasons["cache:a"], "in budget");
     }
 
     /// [D] pure (spec §5.4.1): a value of a project that the resolver clamped to the user's is shown with the item of

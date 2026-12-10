@@ -222,8 +222,33 @@ pub struct RawPolicy {
     pub unset_floor: Option<f64>,
     /// `disk.report-paths`.
     pub report_paths: Vec<String>,
+    /// `disk.kinds.store-backup.keep-weekly`: the Sundays [`rotation`] keeps.
+    pub keep_weekly: Option<u32>,
+    /// `disk.kinds.store-backup.keep-sets`: the update's backup sets [`rotation`] keeps.
+    pub keep_sets: Option<u32>,
     pub kinds: BTreeMap<ItemKind, RawKind>,
     pub from: BTreeMap<String, String>,
+}
+
+/// How many backups urdr's rotation keeps (spec §12): the newest `daily` copies and the `weekly` newest Sundays of the
+/// nightly copies and the records backups, the update's newest `sets` backup sets, and what those sets may use together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rotation {
+    pub daily: u32,
+    pub weekly: u32,
+    pub sets: u32,
+    pub max_bytes: u64,
+}
+
+/// The one rotation of every backup that urdr removes, from the `disk.kinds.store-backup` keys in PARENT (`keep-newest`
+/// is the daily count; `max`, a size in bytes). These are the only built-in numbers of the rotation.
+pub fn rotation(_parent: &RawPolicy) -> Rotation {
+    Rotation {
+        daily: 0,
+        weekly: 0,
+        sets: 0,
+        max_bytes: 0,
+    }
 }
 
 /// The built-in values of the hub's own machine (its sources, spec §12): a finished job folder stays 14 days (a graph

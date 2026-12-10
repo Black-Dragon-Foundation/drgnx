@@ -1555,6 +1555,51 @@ vm · 100.0 GB free of 900.0 GB · ours 1.0 GB
         assert_eq!(text, want);
     }
 
+    /// [D] golden (spec §5.5): `runner disk` adds the floors `S`, `F_low` and `F_high`, the total, each kind's budget and,
+    /// per item, the reason of its state, its value (or `(prior)`), cost, uses and style, within the width. A runner whose
+    /// hub has no policy for it shows none of them.
+    #[test]
+    fn runner_disk_shows_the_floors_budgets_and_item_values() {
+        let text = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 412_000_000_000u64, "total": 1_000_000_000_000u64, "ours": 15_500_000_000u64,
+            "stop_floor": 20_000_000_000u64, "clean_below": 80_000_000_000u64, "clean_to": 120_000_000_000u64,
+            "budget": 500_000_000_000u64,
+            "classes": [
+                {"kind": "cache", "items": 2, "bytes": 10_500_000_000u64, "evictable_bytes": 5_000_000_000u64,
+                 "budget": 75_000_000_000u64}
+            ],
+            "items": [
+                {"id": "cache:a", "kind": "cache", "owner": "p", "bytes": 5_000_000_000u64, "last_used": 1,
+                 "state": "evictable", "reason": "planned: past max-age", "value": 12.4, "cost_s": 3110.0,
+                 "uses": 2.1, "style": "value"},
+                {"id": "cache:b", "kind": "cache", "owner": "p", "bytes": 5_500_000_000u64, "last_used": 2,
+                 "state": "idle", "value": 600.0, "prior": true, "uses": 1.0, "style": "lru"}
+            ]
+        }]}));
+        for want in [
+            "  S 20.0 GB · F_low 80.0 GB · F_high 120.0 GB\n",
+            "  keeps at most 500.0 GB\n",
+            "    budget 75.0 GB\n",
+            "      planned: past max-age\n",
+            "      value 12.4/GB · cost 3110 s · uses 2.1 · style value\n",
+            "      value (prior) 600.0/GB · uses 1.0 · style lru\n",
+        ] {
+            assert!(text.contains(want), "{want:?} is not in\n{text}");
+        }
+        for l in text.lines() {
+            assert!(l.chars().count() <= WIDTH, "{l:?} is over {WIDTH} columns");
+        }
+        let plain = format_disk(&json!({"machines": [{
+            "name": "desk", "free": 1u64, "total": 2u64, "ours": 1u64,
+            "classes": [{"kind": "cache", "items": 1, "bytes": 1u64, "evictable_bytes": 0}],
+            "items": [{"id": "cache:a", "kind": "cache", "owner": "p", "bytes": 1u64, "last_used": 1, "state": "idle"}]
+        }]}));
+        assert!(
+            !plain.contains("budget") && !plain.contains("value"),
+            "{plain}"
+        );
+    }
+
     /// [D] golden: `runner disk` prints each runner's free space, what drgnx keeps, the quota and btrfs's unallocated
     /// space, the use per kind with what may go, and every item with its size and state, within the width; the
     /// arguments become `runners/disk`, `runners/reclaim` and `runners/pin`.
