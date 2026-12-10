@@ -45177,6 +45177,15 @@
             "additionalProperties": false,
             "description": "One kind's use of a machine's disk.",
             "properties": {
+              "budget": {
+                "description": "The kind's soft budget there (its share of `budget`; none: the hub has no policy for the machine).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "bytes": {
                 "format": "uint64",
                 "minimum": 0,
@@ -45215,6 +45224,14 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "cost_s": {
+                "description": "What it costs to make the item again, seconds.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "id": {
                 "type": "string"
               },
@@ -45230,9 +45247,43 @@
               "owner": {
                 "type": "string"
               },
+              "prior": {
+                "description": "The value rests on the kind's prior cost: nothing was measured.",
+                "type": "boolean"
+              },
+              "reason": {
+                "description": "What the runner says of the state (`in budget`, `held by a job`, `planned: past max-age`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "description": "`active`, `idle`, `evictable` or `pinned`; `refused: REASON` for an item the runner refused to remove.",
                 "type": "string"
+              },
+              "style": {
+                "description": "The style of its kind there: `value`, `lru` or `never`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "uses": {
+                "description": "Its decayed use count.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "CPU-seconds saved per gigabyte it holds (none: the runner has not said).",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -45392,12 +45443,39 @@
                   "null"
                 ]
               },
+              "budget": {
+                "description": "What drgnx may keep there, all kinds (`disk.total`).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "classes": {
                 "default": [],
                 "items": {
                   "$ref": "#/$defs/DiskClass"
                 },
                 "type": "array"
+              },
+              "clean_below": {
+                "description": "`F_low`: below it cleanup starts.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "clean_to": {
+                "description": "`F_high`: cleanup goes on until this much is free.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "ephemeral": {
                 "description": "The storage may vanish (an instance store, a hosted runner's work disk): nothing is pinned there.",
@@ -45434,6 +45512,15 @@
               },
               "quota": {
                 "description": "The owner's cap there, when one is set.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "stop_floor": {
+                "description": "The policy's stop floor `S`: below it running jobs stop (none: the hub has no policy for the machine).",
                 "format": "uint64",
                 "minimum": 0,
                 "type": [

@@ -1,4 +1,4 @@
-{"scenario": "runners-disk/disk-why-names-the-state-and-the-rule", "requires": ["v1", "test-hooks"], "doc": "[B] `runners/disk/why` says why one item is in its state: the state with the reason the runner gave, and for a planned item the step and the rule (the setting) behind it. An item the runner never reported is not-found."}
+{"scenario": "runners-disk/disk-why-names-the-state-and-the-rule", "requires": ["v1", "test-hooks"], "doc": "[B] `runners/disk/why` says why one item is in its state: the state with the reason the runner gave, and for a planned item the step and the rule (the setting) behind it. An item the runner never reported is invalid-params."}
 {"do": "root"}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "profile": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
@@ -9,4 +9,4 @@
 {"do": "send", "conn": "r1", "json": {"t": "disk", "free": 800000000000, "total": 1000000000000, "ours": 2000000000, "round": 1, "changed": [{"id": "cache:c1", "kind": "cache", "owner": "p", "machine": "", "bytes": 2000000000, "last_used": 1, "created": 1, "trust": "Private"}], "states": {"cache:c1": {"doomed": {"evict": {"id": "cache:c1", "step": 3, "why": "total", "score": 0.5, "rule": "disk.total"}}}}}}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/disk/why", "params": {"name": "r1", "id": "cache:c1"}}, "expect": {"id": 1, "result": {"lines": {"$text": ["cache:c1", "state: doomed", "planned at step 3: disk.total"]}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/disk/why", "params": {"name": "r1", "id": "cache:nope"}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "not-found"}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params"}}, "within_ms": 10000}
