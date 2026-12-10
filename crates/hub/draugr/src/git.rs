@@ -758,7 +758,7 @@ mod tests {
     /// `/var/lib/glp-XXXXXX/{db/xcode_select_link → dev, dev/usr/bin/git}`, 0755 and root's: macOS's layout for the
     /// Command Line Tools, for uid 0 only.
     fn devdir_fixture(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, PathBuf) {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::PermissionsExt;
         let top = tempfile::Builder::new()
             .prefix("glp-")
             .tempdir_in("/var/lib")
@@ -783,7 +783,7 @@ mod tests {
     #[test]
     fn macos_devdir_from_the_link() {
         saman::entry(|b| {
-            use std::os::unix::fs::{PermissionsExt, lchown, symlink};
+            use std::os::unix::fs::{PermissionsExt, lchown};
             if !is_root() {
                 tracing::warn!("macos_devdir_from_the_link: needs uid 0; skipped");
                 return;
@@ -844,7 +844,7 @@ mod tests {
     #[test]
     fn the_active_developer_dir_is_the_links_even_where_its_git_is_refused() {
         saman::entry(|b| {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::PermissionsExt;
         if !is_root() {
             tracing::warn!(
                 "the_active_developer_dir_is_the_links_even_where_its_git_is_refused: needs uid 0; skipped"

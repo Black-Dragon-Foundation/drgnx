@@ -363,7 +363,7 @@ fn corrupt_file_refuses_load() {
         }
     );
     assert!(
-        matches!(cache::verify(&spec, dir.path()), Err(CacheError::Corrupt(f)) if f == "sub/data.bin")
+        matches!(cache::verify(b, &spec, dir.path()), Err(CacheError::Corrupt(f)) if f == "sub/data.bin")
     );
 
     eitri::replace_file(b, &path, b"short").unwrap();

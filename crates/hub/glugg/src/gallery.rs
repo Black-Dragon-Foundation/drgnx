@@ -730,10 +730,11 @@ fn make_private_dir(b: &saman::Blocking, d: &std::path::Path) -> std::io::Result
     eitri::fs::set_permissions(b, d, std::fs::Permissions::from_mode(0o700))
 }
 
-impl Drop for Gallery {
-    fn drop(&mut self) {
-        if let Some(d) = &self.dir {
-            crate::removed(eitri::fs::remove_dir_all(d), "the image directory");
+impl Gallery {
+    /// The gallery's end: its image directory removed (once).
+    pub fn end(&mut self, b: &saman::Blocking) {
+        if let Some(d) = self.dir.take() {
+            crate::removed(eitri::fs::remove_dir_all(b, d), "the image directory");
         }
     }
 }

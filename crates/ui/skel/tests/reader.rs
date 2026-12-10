@@ -333,7 +333,8 @@ mod reader {
         ("set_reconnect", |s, _| s.set_reconnect(true)),
         ("reconnect", |s, _| s.reconnect(50)),
         ("reader_roundtrip", |s, _| {
-            s.reader_roundtrip(Duration::from_secs(1))
+            // the table's calls take no token: this one makes its own (the test's thread is no runtime's)
+            saman::entry(|b| s.reader_roundtrip(b, Duration::from_secs(1))).unwrap()
         }),
         ("window_destroy", |s, w| s.window_destroy(w)),
     ];

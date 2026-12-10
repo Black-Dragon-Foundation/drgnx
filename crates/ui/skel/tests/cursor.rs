@@ -17,6 +17,8 @@ use stund::Instant;
 struct Recorder {
     child: raun::proc::TestChild,
     dir: PathBuf,
+    /// The scratch folder: removed when the recorder goes (after its drop has killed the child).
+    _scratch: tempfile::TempDir,
 }
 
 impl Recorder {
@@ -27,10 +29,11 @@ impl Recorder {
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")
             });
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("nhshell-cursor-{}-{n}", std::process::id()));
-        eitri::fs::create_dir_all(b, &dir).unwrap();
+        let scratch = tempfile::Builder::new()
+            .prefix("nhshell-cursor-")
+            .tempdir()
+            .unwrap();
+        let dir = scratch.path().to_path_buf();
         let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ritari/profiles")
             .join(format!("{profile}.json"));
@@ -49,7 +52,11 @@ impl Recorder {
         )
         .expect("spawn nh-recorder");
         assert_eq!(child.read_line().unwrap(), "READY\n");
-        Recorder { child, dir }
+        Recorder {
+            child,
+            dir,
+            _scratch: scratch,
+        }
     }
 
     fn open(&self, b: &saman::Blocking) -> WaylandShell {
@@ -69,7 +76,6 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&self.dir);
     }
 }
 

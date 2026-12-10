@@ -13,7 +13,6 @@ use crate::spec::{Mode, Spec, ValidSpec};
 use crate::validate::{Refusal, Rule};
 use eitri::TrustedProgram;
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 

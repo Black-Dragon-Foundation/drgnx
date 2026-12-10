@@ -373,7 +373,6 @@ fn malformed(message: String) -> Refusal {
 mod tests {
     use super::*;
     use crate::spec::{Bind, Layers, RelayPort, Target};
-    use std::fs::File;
 
     const CANARY: &str = "glp-canary-5d1e0b7a";
 

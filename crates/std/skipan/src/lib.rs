@@ -1010,13 +1010,15 @@ impl Settings {
                 .map_err(|e| fs_error(&spec.path, e))?;
             let parsed = file::read(
                 b,
-                &next.defs,
-                level,
-                &spec.path,
-                &text,
-                &rules,
-                spec.root.as_deref(),
-                g.lenient,
+                file::Input {
+                    defs: &next.defs,
+                    level,
+                    path: &spec.path,
+                    text: &text,
+                    rules: &rules,
+                    root: spec.root.as_deref(),
+                    lenient: g.lenient,
+                },
             )
             .map_err(|p| {
                 villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
@@ -1061,13 +1063,15 @@ impl Settings {
             let rules = g.rules.get(&level).cloned().unwrap_or_default();
             let parsed = match file::read(
                 b,
-                &next.defs,
-                level,
-                &spec.path,
-                &text,
-                &rules,
-                spec.root.as_deref(),
-                g.lenient,
+                file::Input {
+                    defs: &next.defs,
+                    level,
+                    path: &spec.path,
+                    text: &text,
+                    rules: &rules,
+                    root: spec.root.as_deref(),
+                    lenient: g.lenient,
+                },
             ) {
                 Ok(p) => p,
                 Err(problem) => {

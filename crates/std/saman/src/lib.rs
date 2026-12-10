@@ -11,6 +11,8 @@
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
 //! - [`Blocking`] and [`entry`]: the token that a call which blocks its thread takes (the helpers of `eitri`, `draugr`
 //!   and `stofn`); an async caller awaits the helper's async form instead.
+//! - [`unwinding`]: a token while the thread unwinds from a panic, the one place a `Drop` may clean up; a guard that
+//!   holds a resource has an explicit end that takes the token.
 //! - [`join`], [`recv`] and [`recv_timeout`]: the waits of `std` for a thread's end and a channel's message, with the
 //!   token (the methods themselves are banned outside saman).
 //! - [`apart`]: the one way a token step runs async work: on a thread and a runtime of its own, so under any caller
@@ -44,7 +46,7 @@ pub mod tree;
 pub mod wait;
 
 pub use block::{join, recv, recv_timeout};
-pub use token::{Blocking, entry};
+pub use token::{Blocking, entry, unwinding};
 
 use std::collections::BTreeMap;
 use std::future::Future;

@@ -52,7 +52,7 @@ pub fn roots(
 ) -> Roots {
     let home = canon(b, home);
     let mise = mise_data_dir
-        .map(canon)
+        .map(|d| canon(b, d))
         .unwrap_or_else(|| home.join(".local/share/mise"));
     let exclude: Vec<PathBuf> = exclude.iter().map(|e| canon(b, e)).collect();
     let ctx = Ctx {
@@ -305,7 +305,6 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     struct Fx {
         _t: tempfile::TempDir,
@@ -331,7 +330,7 @@ mod tests {
             let p = self.p(rel);
             eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             eitri::replace_file(b, &p, b"x").unwrap();
-            eitri::fs::set_permissions(b, &p, fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::set_permissions(b, &p, std::fs::Permissions::from_mode(mode)).unwrap();
             p
         }
         fn link(&self, b: &saman::Blocking, rel: &str, to: &Path) {

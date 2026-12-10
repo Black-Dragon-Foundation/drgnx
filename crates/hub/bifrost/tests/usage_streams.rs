@@ -51,7 +51,8 @@ proptest! {
         which in 0usize..3,
         cuts in proptest::collection::vec(any::<usize>(), 0..24),
     ) {
-        let b = fixture(["anthropic.txt", "openrouter.txt", "openai.txt"][which]);
-        prop_assert_eq!(scan_cut(&b, &cuts), scan_whole(&b));
+        let name = ["anthropic.txt", "openrouter.txt", "openai.txt"][which];
+        let body = saman::entry(|b| fixture(b, name)).expect("the test thread takes the token");
+        prop_assert_eq!(scan_cut(&body, &cuts), scan_whole(&body));
     }
 }

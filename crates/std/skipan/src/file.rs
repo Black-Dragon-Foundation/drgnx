@@ -309,17 +309,28 @@ impl Reader<'_> {
     }
 }
 
-/// Read TEXT (the file at PATH, holding LEVEL) as settings. An error is a file that does not parse, as one problem.
-pub(crate) fn read(
-    b: &saman::Blocking,
-    defs: &BTreeMap<String, Def>,
-    level: Level,
-    path: &Path,
-    text: &str,
-    rules: &[Rule],
-    root: Option<&Path>,
-    lenient: bool,
-) -> Result<Parsed, String> {
+/// What [`read`] reads: TEXT (the file at PATH, holding LEVEL) against the definitions DEFS.
+pub(crate) struct Input<'a> {
+    pub defs: &'a BTreeMap<String, Def>,
+    pub level: Level,
+    pub path: &'a Path,
+    pub text: &'a str,
+    pub rules: &'a [Rule],
+    pub root: Option<&'a Path>,
+    pub lenient: bool,
+}
+
+/// Read the file INPUT names as settings. An error is a file that does not parse, as one problem.
+pub(crate) fn read(b: &saman::Blocking, input: Input<'_>) -> Result<Parsed, String> {
+    let Input {
+        defs,
+        level,
+        path,
+        text,
+        rules,
+        root,
+        lenient,
+    } = input;
     let doc = Document::parse(text).map_err(|e| {
         let line = e.span().map_or(1, |s| line_of(text, s.start));
         format!("{}:{line}: {}", path.display(), e.message())

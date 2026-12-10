@@ -59,6 +59,7 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "sys
 
 [dev-dependencies]
 raun.workspace = true
+tempfile.workspace = true  # each recorder test's scratch folder
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", features = ["exception"], optional = true }

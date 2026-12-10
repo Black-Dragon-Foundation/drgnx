@@ -3,8 +3,6 @@
 //! macOS, xcode-select naming the Command Line Tools (Xcode under `/Applications` is refused; CI selects the CLT).
 
 use std::ffi::OsString;
-use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

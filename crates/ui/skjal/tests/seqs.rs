@@ -209,7 +209,7 @@ proptest::proptest! {
                 Step::Save(d) => docs.get_mut(ids[d]).expect("doc").save(b).expect("saves"),
                 Step::Restart => {
                     for d in docs.iter() {
-                        d.sync_journal().expect("sync");
+                        d.sync_journal(b).expect("sync");
                     }
                     let mut next = Docs::new();
                     for (p, id) in paths.iter().zip(&ids) {
@@ -220,7 +220,7 @@ proptest::proptest! {
             }
         }
         for d in docs.iter() {
-            d.sync_journal().expect("sync");
+            d.sync_journal(b).expect("sync");
         }
         let all = ids_of_all(b, &root, &ids);
         let mut sorted = all.clone();

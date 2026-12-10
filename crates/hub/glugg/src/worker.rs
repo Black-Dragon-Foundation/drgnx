@@ -147,6 +147,11 @@ impl Worker {
         })
     }
 
+    /// The worker's end: its image folder removed.
+    pub fn end(&mut self, b: &saman::Blocking) {
+        self.gallery.end(b);
+    }
+
     /// The program's pid (the loop sets it once the program runs).
     pub fn set_shell_pid(&mut self, pid: u32) {
         self.shell_pid = pid;

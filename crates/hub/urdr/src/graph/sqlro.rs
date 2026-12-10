@@ -252,7 +252,6 @@ fn to_json(v: ValueRef<'_>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::path::PathBuf;
 
     const SECONDS: Duration = Duration::from_secs(2);

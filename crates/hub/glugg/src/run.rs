@@ -82,6 +82,20 @@ fn ours(c: &UnixStream) -> bool {
 pub fn run(
     b2: &saman::Blocking,
     mut worker: Worker,
+    pty: Pty,
+    ctl: Option<UnixStream>,
+    listener: Option<UnixListener>,
+) -> io::Result<Exit> {
+    let exit = serve(b2, &mut worker, pty, ctl, listener);
+    // the image folder goes with the worker, however the loop ended
+    worker.end(b2);
+    exit
+}
+
+/// The loop of [`run`].
+fn serve(
+    b2: &saman::Blocking,
+    worker: &mut Worker,
     mut pty: Pty,
     ctl: Option<UnixStream>,
     listener: Option<UnixListener>,

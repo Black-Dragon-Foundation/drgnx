@@ -13,15 +13,19 @@ struct Recorder {
     child: raun::proc::TestChild,
     dir: PathBuf,
     socket: String,
+    /// The scratch folder: removed when the recorder goes (after its drop has killed the child).
+    _scratch: tempfile::TempDir,
 }
 
 impl Recorder {
     fn start(b: &saman::Blocking, profile: &Value) -> Recorder {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let socket = format!("nh-test-{}-{n}", std::process::id());
-        let dir = std::env::temp_dir().join(&socket);
-        eitri::fs::create_dir_all(b, &dir).unwrap();
+        let scratch = tempfile::Builder::new()
+            .prefix("nh-test-")
+            .tempdir()
+            .unwrap();
+        let dir = scratch.path().to_path_buf();
+        // the wayland socket's name: the scratch folder's own
+        let socket = dir.file_name().unwrap().to_string_lossy().into_owned();
         let profile_path = dir.join("profile.json");
         eitri::replace_file(b, &profile_path, profile.to_string().as_bytes()).unwrap();
         let control = dir.join("control");
@@ -39,7 +43,12 @@ impl Recorder {
         )
         .expect("spawn nh-recorder");
         assert_eq!(child.read_line().unwrap(), "READY\n");
-        Recorder { child, dir, socket }
+        Recorder {
+            child,
+            dir,
+            socket,
+            _scratch: scratch,
+        }
     }
 
     fn control(&self, b: &saman::Blocking, req: Value) -> Value {
@@ -61,7 +70,6 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = eitri::fs::remove_dir_all(&self.dir);
     }
 }
 

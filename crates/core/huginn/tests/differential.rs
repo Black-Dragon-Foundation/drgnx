@@ -7,7 +7,6 @@ mod common;
 use common::{dump, dump_all, same};
 use huginn::read::{Limits, read_all};
 use serde_json::Value;
-use std::fs;
 use std::path::PathBuf;
 
 fn fixtures() -> PathBuf {

@@ -298,13 +298,13 @@ proptest::proptest! {
                 }
                 Step::Save => d.save(b).expect("saves"),
                 Step::Restart => {
-                    d.sync_journal().expect("sync");
+                    d.sync_journal(b).expect("sync");
                     d = Document::restore(b, &root, id, Some(&path)).expect("replays");
                     proptest::prop_assert_eq!(text(&d), model.clone());
                 }
             }
         }
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         let last = Document::restore(b, &root, id, Some(&path)).expect("replays");
         proptest::prop_assert_eq!(text(&last), model);
         // a restart never numbers an event twice (the hub drops a number it already has)

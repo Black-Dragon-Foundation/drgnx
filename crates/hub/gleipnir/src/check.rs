@@ -549,7 +549,13 @@ where
         run_parents: vec![base.join("s")],
         ..Context::default()
     };
-    let valid = validate(spec, &ctx, target)?;
+    // validating reads the spec's paths, which waits on the disk: it runs on a blocking class, never on this worker
+    let valid = saman::blocking::FS
+        .run("gleipnir-check-validate", move |b| {
+            validate(b, spec, &ctx, target)
+        })
+        .await
+        .map_err(|e| setup(format!("cannot validate the probe: {e}")))??;
     let canary = base.join("outside/canary");
     let command = vec![
         "/bin/sh".to_string(),
@@ -594,6 +600,8 @@ fn setup(message: String) -> Refusal {
 /// (a file no spec grants). Removed when dropped.
 struct ProbeDir {
     base: PathBuf,
+    /// The folder's owner: it removes the tree when the probe's dir goes.
+    _tmp: tempfile::TempDir,
 }
 
 impl ProbeDir {
@@ -604,12 +612,12 @@ impl ProbeDir {
         if parent.as_os_str().len() > 40 {
             parent = PathBuf::from("/tmp");
         }
-        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let raw = parent.join(format!("gleipnir-check-{}-{n}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&raw)?;
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("gleipnir-check-{}-", std::process::id()))
+            .tempdir_in(&parent)?;
         let dir = ProbeDir {
-            base: eitri::fs::canonicalize(b, &raw)?,
+            base: eitri::fs::canonicalize(b, tmp.path())?,
+            _tmp: tmp,
         };
         for d in ["w", "t", "s", "s/S1", "outside"] {
             std::fs::DirBuilder::new()
@@ -619,14 +627,6 @@ impl ProbeDir {
         eitri::replace_file(b, &dir.base.join("outside/canary"), b"canary\n")
             .map_err(std::io::Error::other)?;
         Ok(dir)
-    }
-}
-
-impl Drop for ProbeDir {
-    fn drop(&mut self) {
-        if let Err(e) = eitri::fs::remove_dir_all(&self.base) {
-            tracing::debug!(dir = %self.base.display(), error = %e, "the probe's folder was not removed");
-        }
     }
 }
 

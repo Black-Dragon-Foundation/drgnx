@@ -1644,7 +1644,6 @@ mod tests {
     fn reduced_user_socket_denied() {
         saman::entry(|b| {
             in_child(b, "reduced_user_socket_denied", 9, &[], || {
-                use std::os::unix::net::{UnixListener, UnixStream};
                 let dir = fixture_dir();
                 let p = reduced_plan_in(b, dir.path());
                 let (user, run) = (
@@ -1684,7 +1683,7 @@ mod tests {
                 9,
                 &[],
                 || {
-                    use std::net::{TcpListener, TcpStream};
+                    use std::net::TcpListener;
                     let dir = fixture_dir();
                     let port = |l: &TcpListener| l.local_addr().unwrap().port();
                     let other = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1789,8 +1788,7 @@ mod tests {
     fn browser_layer_narrows() {
         saman::entry(|b| {
             in_child(b, "browser_layer_narrows", 9, &[], || {
-                use std::net::{TcpListener, TcpStream};
-                use std::os::unix::net::{UnixListener, UnixStream};
+                use std::net::TcpListener;
                 let dir = fixture_dir();
                 let (own, other) = (dir.path().join("own"), dir.path().join("other"));
                 eitri::fs::create_dir(b, &own).unwrap();

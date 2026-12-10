@@ -320,13 +320,26 @@ pub fn pin(
             "{src:?} is not a folder inside the repository"
         )));
     }
-    let tmp = std::env::temp_dir().join(format!("skald-pin-{}", std::process::id()));
-    let work = Work(tmp);
-    remove_tree(b, &work.0);
-    fetch(b, repo, commit, &work.0)?;
-    let tree = tree_hash(b, &work.0)?;
+    let work = std::env::temp_dir().join(format!("skald-pin-{}", std::process::id()));
+    remove_tree(b, &work);
+    let pinned = pin_in(b, repo, commit, src, &work);
+    // the folder goes whatever the pin gave: the end is explicit, not a drop's
+    remove_tree(b, &work);
+    pinned
+}
+
+/// [`pin`] in the work folder WORK.
+fn pin_in(
+    b: &saman::Blocking,
+    repo: &str,
+    commit: &str,
+    src: &str,
+    work: &Path,
+) -> Result<(String, Option<u32>), JobError> {
+    fetch(b, repo, commit, work)?;
+    let tree = tree_hash(b, work)?;
     let parser =
-        eitri::read_string(b, &work.0.join(src).join("parser.c"), 256 << 20).map_err(|_| {
+        eitri::read_string(b, &work.join(src).join("parser.c"), 256 << 20).map_err(|_| {
             JobError::Build(format!(
                 "no src/parser.c at {commit} in {src}: a commit with generated files is needed"
             ))
@@ -346,10 +359,13 @@ fn build(
     work: &Path,
     out: &Path,
 ) -> Result<(), JobError> {
-    let b = |m: String| JobError::Build(m);
+    let build_err = |m: String| JobError::Build(m);
     let parser = src.join("parser.c");
     if !parser.is_file() {
-        return Err(b(format!("{name}: no parser.c in {}", src.display())));
+        return Err(build_err(format!(
+            "{name}: no parser.c in {}",
+            src.display()
+        )));
     }
     let objdir = work.join("obj");
     eitri::fs::create_dir_all(b, &objdir).map_err(|e| io("object folder", e))?;
@@ -377,14 +393,14 @@ fn build(
     }
     let mut objects = c_build
         .try_compile_intermediates()
-        .map_err(|e| b(format!("{name}: {e}")))?;
+        .map_err(|e| build_err(format!("{name}: {e}")))?;
     let mut linker = c_build.get_compiler();
     if src.join("scanner.cc").is_file() {
         let mut cpp = base(true);
         cpp.file(src.join("scanner.cc"));
         objects.extend(
             cpp.try_compile_intermediates()
-                .map_err(|e| b(format!("{name}: {e}")))?,
+                .map_err(|e| build_err(format!("{name}: {e}")))?,
         );
         linker = cpp.get_compiler();
     }
@@ -399,11 +415,11 @@ fn build(
     .args(&objects);
     let result = cmd
         .output()
-        .map_err(|e| b(format!("{name}: linker: {e}")))?;
+        .map_err(|e| build_err(format!("{name}: linker: {e}")))?;
     if result.status.success() {
         Ok(())
     } else {
-        Err(b(format!(
+        Err(build_err(format!(
             "{name}: link: {}",
             String::from_utf8_lossy(&result.stderr).trim()
         )))
@@ -574,15 +590,6 @@ fn child_check(
     }
 }
 
-/// Removes its folder when dropped, so a failed job leaves nothing in staging.
-struct Work(PathBuf);
-
-impl Drop for Work {
-    fn drop(&mut self) {
-        remove_tree(&self.0);
-    }
-}
-
 fn safe_rel(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('/') && s.split('/').all(|c| !c.is_empty() && c != "..")
 }
@@ -596,9 +603,23 @@ pub fn run(
     opts: &Options,
 ) -> Result<Vec<Staged>, JobError> {
     eitri::fs::create_dir_all(b, &opts.staging).map_err(|e| io("staging folder", e))?;
-    let work = Work(opts.staging.join(format!(".work-{}", std::process::id())));
-    remove_tree(b, &work.0);
-    eitri::fs::create_dir_all(b, &work.0).map_err(|e| io("work folder", e))?;
+    let work = opts.staging.join(format!(".work-{}", std::process::id()));
+    remove_tree(b, &work);
+    let built = run_in(b, &work, units, queries, opts);
+    // a failed job leaves nothing in staging: the end is explicit, not a drop's
+    remove_tree(b, &work);
+    built
+}
+
+/// [`run`] in the work folder WORK.
+fn run_in(
+    b: &saman::Blocking,
+    work: &Path,
+    units: &[Unit],
+    queries: &[Query],
+    opts: &Options,
+) -> Result<Vec<Staged>, JobError> {
+    eitri::fs::create_dir_all(b, work).map_err(|e| io("work folder", e))?;
 
     let mut built: Vec<(Staged, PathBuf)> = Vec::new();
     for u in units {
@@ -630,7 +651,7 @@ pub fn run(
                 at
             }
             None => {
-                let tree = work.0.join(format!("tree-{}", u.name));
+                let tree = work.join(format!("tree-{}", u.name));
                 fetch(b, &u.repo, &u.commit, &tree)?;
                 tree
             }
@@ -643,14 +664,14 @@ pub fn run(
                 got,
             });
         }
-        let lib_dir = work.0.join(format!("lib-{}", u.name));
+        let lib_dir = work.join(format!("lib-{}", u.name));
         eitri::fs::create_dir_all(b, &lib_dir).map_err(|e| io("library folder", e))?;
         let lib = lib_dir.join(format!("libtree-sitter-{}.{LIB_EXT}", u.name));
         build(
             b,
             &u.name,
             &tree.join(&u.src),
-            &work.0.join(format!("build-{}", u.name)),
+            &work.join(format!("build-{}", u.name)),
             &lib,
         )?;
         let lib_sha256 = file_sha256(b, &lib)?;
@@ -661,7 +682,7 @@ pub fn run(
             .collect();
         let abi = match &opts.checker {
             None => check_library(&lib, &u.name, opts.min_abi, &unit_queries)?,
-            Some(prog) => child_check(b, prog, &lib, &u.name, opts, &unit_queries, &work.0)?,
+            Some(prog) => child_check(b, prog, &lib, &u.name, opts, &unit_queries, work)?,
         };
         if abi < opts.min_abi {
             return Err(JobError::Abi {

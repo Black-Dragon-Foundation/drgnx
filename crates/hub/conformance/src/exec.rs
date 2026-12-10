@@ -698,9 +698,9 @@ impl Runner<'_> {
     }
 
     fn vars_of(&self, b: &saman::Blocking, hub: Option<usize>) -> BTreeMap<String, String> {
-        let from_hub = hub.and_then(|i| self.hubs.get(i)).map(Hub::vars);
+        let from_hub = hub.and_then(|i| self.hubs.get(i)).map(|h| h.vars(b));
         let mut m: BTreeMap<String, String> = from_hub
-            .or_else(|| self.active_root.as_deref().map(hub::root_vars))
+            .or_else(|| self.active_root.as_deref().map(|r| hub::root_vars(b, r)))
             .map(|v| v.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
             .unwrap_or_default();
         m.insert("HARNESS_PID".into(), std::process::id().to_string());
