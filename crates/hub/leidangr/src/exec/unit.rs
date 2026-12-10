@@ -258,6 +258,16 @@ pub fn same_process(b: &saman::Blocking, pid: i32, start_time: u64) -> bool {
     draugr::alive(pid) && draugr::start_time(b, pid).is_ok_and(|t| t == start_time)
 }
 
+/// [`same_process`] from async code: the read runs on the FS class (a failed hand-off is "not the same").
+pub async fn same_process_async(pid: i32, start_time: u64) -> bool {
+    saman::blocking::FS
+        .run("leidangr-same-process", move |b| {
+            same_process(b, pid, start_time)
+        })
+        .await
+        .unwrap_or(false)
+}
+
 /// The exit code the wrapper wrote, if it got that far.
 pub fn read_exit(b: &saman::Blocking, dir: &Path) -> Option<i32> {
     eitri::fs::read_to_string(b, dir.join("exit"))

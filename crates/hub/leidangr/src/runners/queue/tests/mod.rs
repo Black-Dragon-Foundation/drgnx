@@ -33,6 +33,15 @@ fn idle() -> Channels {
 
 const IMG: &str = "img@sha256:aa";
 
+/// F with a blocking token, on a thread of its own: the helpers here are called from sync tests and from inside a
+/// test's runtime alike, and a runtime's thread gets no token.
+fn with_token<T: Send + 'static>(f: impl FnOnce(&saman::Blocking) -> T + Send + 'static) -> T {
+    saman::spawn_thread("leidangr:test-token", f)
+        .expect("a test thread")
+        .join()
+        .expect("the test thread ended")
+}
+
 /// A queue whose job store is `DIR/jobs.db` (every table of it on the store's one connection; `_db` is the argument
 /// of the calls from before the queue had one writer: always none), whose one local slot a job holds when BUSY, and
 /// which has run its restart story when the store was empty. The owner holds every plain ask until the
@@ -62,10 +71,13 @@ fn test_queue_unrestored(
     _db: Option<urdr::Handle>,
     busy: bool,
 ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
+    let at = dir.to_path_buf();
+    let local =
+        with_token(move |b| LocalRunner::new(b, super::super::local::Admission::Fixed(1), &at));
     let (q, rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
-        local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
+        local,
         store: dir.join("jobs.db"),
     });
     if busy {

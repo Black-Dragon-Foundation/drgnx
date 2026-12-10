@@ -11,6 +11,21 @@ mod log_push;
 mod rebuild;
 mod start_params;
 
+/// F with a blocking token, on a thread of its own: these rows run their sync helpers from inside their runtime, whose
+/// thread gets no token.
+fn on_thread<T: Send + 'static>(f: impl FnOnce(&saman::Blocking) -> T + Send + 'static) -> T {
+    saman::spawn_thread("leidangr:test-token", f)
+        .expect("a test thread")
+        .join()
+        .expect("the test thread ended")
+}
+
+/// A stand-in program at PATH with the text SCRIPT (hlaup's write, on a thread of its own).
+fn script(path: &Path, script: impl Into<String>) {
+    let (path, script) = (path.to_path_buf(), script.into());
+    on_thread(move |b| hlaup::write(b, &path, script)).expect("the stand-in is written");
+}
+
 fn hooks() -> Hooks {
     Hooks {
         systemd: false,
@@ -411,7 +426,10 @@ fn exec_survives_a_hub_restart() {
         assert_eq!(
             (
                 i.queue.job(&id).await.unwrap().map(|j| j.phase.word()),
-                matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t)),
+                match (m.pid, m.start_time) {
+                    (Some(p), Some(t)) => unit::same_process_async(p, t).await,
+                    _ => false,
+                },
                 i.end(&id).await.is_some()
             ),
             (Some("running"), true, false)
@@ -1018,16 +1036,15 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let fake = d.path().join("podman");
         let ran = d.path().join("ran");
-        hlaup::write(
-        &fake,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
+        script(
+            &fake,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
              \"cgroupManager\":\"cgroupfs\",\"cgroupControllers\":[\"cpu\",\"memory\",\"pids\"]}}}}'; exit 0; fi\n\
              echo \"$1\" >> {}\n",
-            ran.display()
-        ),
-    )
-    .unwrap();
+                ran.display()
+            ),
+        );
         let r = open_with(
             d.path(),
             Hooks {
@@ -1057,7 +1074,7 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
         let d = tempfile::tempdir().unwrap();
         let fake = d.path().join("podman");
         let ran = d.path().join("ran");
-        hlaup::write(
+        script(
             &fake,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
@@ -1065,8 +1082,7 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
                  echo \"$1\" >> {}\n",
                 ran.display()
             ),
-        )
-        .unwrap();
+        );
         let r = open_with(
             d.path(),
             Hooks {
@@ -1091,9 +1107,12 @@ fn a_container_job_runs_the_fixed_podman_line() {
         let d = tempfile::tempdir().unwrap();
         // a stand-in for podman: it enforces limits, the image is "present", and `run` prints the line it was given
         let fake = d.path().join("podman");
-        hlaup::write(&fake,
-        format!("#!/bin/sh\n{INFO_ENFORCES}if [ \"$1\" = image ]; then exit 0; fi\nprintf '%s\\n' \"$@\"\n"),
-    ).unwrap();
+        script(
+            &fake,
+            format!(
+                "#!/bin/sh\n{INFO_ENFORCES}if [ \"$1\" = image ]; then exit 0; fi\nprintf '%s\\n' \"$@\"\n"
+            ),
+        );
         let r = open_with(
             d.path(),
             Hooks {
@@ -1645,7 +1664,7 @@ fn waiting_for_a_process_ends_with_the_process() {
             )
             .unwrap();
         let pid = child.id() as i32;
-        let start = draugr::start_time(pid).unwrap();
+        let start = on_thread(move |b| draugr::start_time(b, pid)).unwrap();
         let waiter = crate::clock::spawn_untracked(module_path!(), wait_gone(pid, start));
         // The waiter runs, on this single-threaded runtime, as soon as this task waits, up to its first wait: the process's
         // end (everything before that is synchronous). So after a yield it is waiting, and the process is alive.
@@ -1682,7 +1701,13 @@ fn info_net(version: &str, rootless: bool) -> String {
 /// A stand-in podman for networked jobs in D: `info` per INFO; images exist; `rm` is recorded in `D/ran`; the sidecar's
 /// `run -i` sends its READY (from `D/ready`) and then reads until its stdin closes, or (with `D/die`) exits 4 at once;
 /// the job's `run` sleeps.  Answers the hooks with it and a relay binary folder.
-fn net_hooks(b: &saman::Blocking, d: &Path, info: &str) -> Hooks {
+fn net_hooks(d: &Path, info: &str) -> Hooks {
+    let (d, info) = (d.to_path_buf(), info.to_string());
+    on_thread(move |b| net_hooks_on(b, &d, &info))
+}
+
+/// [`net_hooks`] on a thread that has the token.
+fn net_hooks_on(b: &saman::Blocking, d: &Path, info: &str) -> Hooks {
     let mut ready = Vec::new();
     ferja::frame::encode(&ferja::frame::Frame::ready(net::LISTEN), &mut ready);
     hlaup::write(b, &d.join("ready"), ready).unwrap();
@@ -1715,8 +1740,9 @@ fn net_spec(cwd: &Path) -> ExecSpec {
     s
 }
 
-fn ran(b: &saman::Blocking, d: &Path) -> Vec<String> {
-    eitri::read_string(b, &d.join("ran"), eitri::SMALL_FILE)
+fn ran(d: &Path) -> Vec<String> {
+    let file = d.join("ran");
+    on_thread(move |b| eitri::read_string(b, &file, eitri::SMALL_FILE))
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -1925,9 +1951,10 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
         let kstart = draugr::start_time(b, kpid).unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            drop(left_starting(d.path(), "xfound", &[]));
-            drop(left_starting(d.path(), "xkeyed", &["K"]));
-            drop(left_starting(d.path(), "xgone", &[]));
+            // this thread is the test's own (its runtime is entered here only): the token holds
+            drop(left_starting(b, d.path(), "xfound", &[]));
+            drop(left_starting(b, d.path(), "xkeyed", &["K"]));
+            drop(left_starting(b, d.path(), "xgone", &[]));
             let r = open_with(
                 d.path(),
                 Hooks {
@@ -2024,9 +2051,9 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
         );
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            left_running(d.path(), "xalive", None, false, pid, start);
-            left_running(d.path(), "xdead", None, false, pid, start + 1);
-            left_running(d.path(), "xkeyed", None, true, kpid, kstart);
+            left_running(b, d.path(), "xalive", None, false, pid, start);
+            left_running(b, d.path(), "xdead", None, false, pid, start + 1);
+            left_running(b, d.path(), "xkeyed", None, true, kpid, kstart);
             let r = open(d.path());
             assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
             assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
@@ -2038,7 +2065,7 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
             );
             assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
             // the adopted job's group is the job store's again: the hub's writer records it, and its row goes when it ends
-            let mine = draugr::groups::live_of(draugr::groups::Owner::JobStore);
+            let mine = draugr::groups::live_of(b, draugr::groups::Owner::JobStore);
             assert!(
                 mine.iter().any(|r| r.pid == Some(pid)),
                 "the adopted job is not registered as the job store's: {mine:?}"
@@ -2061,7 +2088,7 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
 fn reattach_ends_a_networked_job() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let hooks = net_hooks(b, d.path(), &info_net("5.4.2", true));
+        let hooks = net_hooks_on(b, d.path(), &info_net("5.4.2", true));
         let mut adopted = crate::proc::Command::new("sleep")
             .arg("30")
             .spawn(
@@ -2075,6 +2102,7 @@ fn reattach_ends_a_networked_job() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             left_running(
+                b,
                 d.path(),
                 "xnet",
                 Some("drgnx-px-00000000-xnet"),
@@ -2082,7 +2110,7 @@ fn reattach_ends_a_networked_job() {
                 pid,
                 start,
             );
-            left_running(d.path(), "xplain", None, false, pid, start);
+            left_running(b, d.path(), "xplain", None, false, pid, start);
             let r = Runner::default();
             r.open(b, d.path().join("exec"), hooks);
             let row = ended(&r, "xnet").await;
@@ -2144,13 +2172,9 @@ fn a_hub_with_no_jobs_folder_is_restored_at_once() {
 }
 
 /// The rows a job's `summary.json` keeps, as JSON (`[{name, verdict, class?, symbols?}]`).
-fn result_rows(b: &saman::Blocking, root: &Path, id: &str) -> Vec<serde_json::Value> {
-    let text = eitri::read_string(
-        b,
-        &root.join("exec").join(id).join(RECORDED),
-        eitri::SMALL_FILE,
-    )
-    .unwrap();
+fn result_rows(root: &Path, id: &str) -> Vec<serde_json::Value> {
+    let file = root.join("exec").join(id).join(RECORDED);
+    let text = on_thread(move |b| eitri::read_string(b, &file, eitri::SMALL_FILE)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["rows"].as_array().cloned().unwrap_or_default()
 }
@@ -2500,13 +2524,15 @@ fn a_tasks_jobs_are_its_evidence() {
 
 /// A stand-in for `drgnx-key` at D/fake-key: `exec NAME=VAR… -- CMD…` runs CMD with TOKEN set to VALUE (what the
 /// real one would have read from the key socket), and says whether its socket is there.
-fn fake_key(b: &saman::Blocking, d: &Path, value: &str) -> PathBuf {
+fn fake_key(d: &Path, value: &str) -> PathBuf {
     let bin = d.join("fake-key");
-    let script = format!(
-        "#!/bin/sh\ntest -S \"$DRGNX_KEY_SOCK\" && echo socket-there\n\
-         while [ \"$1\" != -- ]; do shift; done; shift\nTOKEN='{value}' exec \"$@\"\n"
+    script(
+        &bin,
+        format!(
+            "#!/bin/sh\ntest -S \"$DRGNX_KEY_SOCK\" && echo socket-there\n\
+             while [ \"$1\" != -- ]; do shift; done; shift\nTOKEN='{value}' exec \"$@\"\n"
+        ),
     );
-    hlaup::write(b, &bin, script).unwrap();
     bin
 }
 
@@ -2606,14 +2632,13 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
             .await
             .unwrap();
         let rec = d.path().join("podman");
-        hlaup::write(
+        script(
             &rec,
             format!(
                 "#!/bin/sh\necho \"$*\" >> {0}/args\nexec {0}/podman-real \"$@\"\n",
                 d.path().display()
             ),
-        )
-        .unwrap();
+        );
         let px = h.px_dir.clone().unwrap();
         let r = open_with(d.path(), h);
         let keyed = || {

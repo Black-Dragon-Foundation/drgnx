@@ -352,7 +352,10 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
             .map_err(|e| villa::Error::invalid(e.to_string()))?,
         Source::Dir(dir) => {
             let name = url.rsplit('/').next().unwrap_or(url);
-            copy_hashed(&dir.join(name), &download)?
+            let (from, to) = (dir.join(name), download.clone());
+            crate::clock::blocking(move |b| copy_hashed(b, &from, &to))
+                .await
+                .map_err(|e| villa::Error::io(format!("the copy: {e}")))??
         }
     };
     if &got != sha256 {

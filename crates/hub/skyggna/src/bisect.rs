@@ -194,7 +194,7 @@ pub enum Ending {
 
 /// Runs the predicate in a folder.
 pub trait Prober: Send + Sync {
-    fn run(&self, b: &saman::Blocking, dir: &Path) -> BoxFut<'static, Outcome>;
+    fn run(&self, dir: &Path) -> BoxFut<'static, Outcome>;
     /// Stop every run (a cancel).
     fn cancel(&self);
 }

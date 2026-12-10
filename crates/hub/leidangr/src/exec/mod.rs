@@ -1424,7 +1424,9 @@ impl Runner {
         };
         match i.meta(id).await {
             Some(m) => match (m.pid, m.start_time) {
-                (Some(p), Some(t)) => i.end(id).await.is_none() && !unit::same_process(p, t),
+                (Some(p), Some(t)) => {
+                    i.end(id).await.is_none() && !unit::same_process_async(p, t).await
+                }
                 _ => false,
             },
             None => true,
@@ -1715,7 +1717,7 @@ async fn wait_gone(pid: i32, start_time: u64) {
         .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok())
     {
         // checked once the descriptor is held, so a reused pid is never waited on
-        if !unit::same_process(pid, start_time) {
+        if !unit::same_process_async(pid, start_time).await {
             return;
         }
         // SAFETY: `fd` is an open pidfd that the `AsyncFd` now owns for as long as it lives.
@@ -1732,7 +1734,7 @@ async fn wait_gone(pid: i32, start_time: u64) {
         "a process's end, where no pidfd can be had",
         Duration::from_millis(100),
     );
-    while unit::same_process(pid, start_time) {
+    while unit::same_process_async(pid, start_time).await {
         look.next().await;
     }
 }

@@ -2338,14 +2338,21 @@ mod tests {
         gate: Option<Arc<tokio::sync::Semaphore>>,
     ) -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        if let Some(bytes) = sleipnir {
-            hub_bundle(dir.path(), bytes);
-        }
+        let (at, bytes) = (dir.path().to_path_buf(), sleipnir.map(<[u8]>::to_vec));
+        let local = saman::blocking::FS
+            .run("leidangr-test-rig", move |b| {
+                if let Some(bytes) = bytes {
+                    hub_bundle(b, &at, &bytes);
+                }
+                LocalRunner::new(b, Admission::Fixed(1), &at)
+            })
+            .await
+            .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
         let (q, mut links) = Queue::for_test(QueueCfg {
             hub_id: "h".into(),
             exec_root: dir.path().join("exec"),
-            local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+            local,
             store: dir.path().join("jobs.db"),
         });
         // the registry asks the owner thread, which holds every message until its restore has run
@@ -2757,7 +2764,13 @@ mod tests {
             r.reg.connect(&rec).await.unwrap();
             until_ready(&r.q).await;
             // the hub is upgraded under it: a new bundle where its was
-            hub_bundle(r._dir.path(), b"newer");
+            let at = r._dir.path().to_path_buf();
+            saman::blocking::FS
+                .run("leidangr-test-bundle", move |b| {
+                    hub_bundle(b, &at, b"newer")
+                })
+                .await
+                .unwrap();
             let ticks = ticking(&r.q);
             let row = r.reg.upgrade("r1").await;
             ticks.abort();

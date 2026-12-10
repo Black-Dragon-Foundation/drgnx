@@ -427,12 +427,18 @@ mod tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (podman, rms) = (dir.path().join("podman"), dir.path().join("rm"));
-            hlaup::write(&podman,
-            format!(
+            let script = format!(
                 "#!/bin/sh\ncase \"$1\" in\nrun) cat >/dev/null; exit 0 ;;\nrm) echo \"$*\" >> {} ;;\nesac\n",
                 rms.display()
-            ),
-        ).unwrap();
+            );
+            let at = podman.clone();
+            saman::blocking::FS
+                .run("leidangr-test-podman", move |b| {
+                    hlaup::write(b, &at, script)
+                })
+                .await
+                .unwrap()
+                .unwrap();
             let mut sidecar = Sidecar::start(&podman, vec!["run".into()], &[])
                 .await
                 .expect("the stand-in starts");

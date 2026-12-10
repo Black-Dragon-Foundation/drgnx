@@ -39,12 +39,19 @@ impl Inner {
         let logs = vec![self.dir(id).join("log")];
         let t0 = crate::clock::now();
         let period = Duration::from_secs(pguard::period_s(&l));
-        let mut last = pguard::read(
-            Duration::ZERO,
-            slice.as_deref(),
-            &logs,
-            &pguard::Reading::default(),
-        );
+        // the slice's files and the log are read on the FS class (a failed hand-off keeps the last reading)
+        let read = |at: Duration, before: pguard::Reading| {
+            let (slice, logs) = (slice.clone(), logs.clone());
+            async move {
+                saman::blocking::FS
+                    .run("leidangr-guard-read", move |b| {
+                        pguard::read(b, at, slice.as_deref(), &logs, &before)
+                    })
+                    .await
+                    .unwrap_or(before)
+            }
+        };
+        let mut last = read(Duration::ZERO, pguard::Reading::default()).await;
         let mut t = pguard::Tracker::new(last);
         // the guard's reading: the slice's use and the log's growth announce nothing, so it is a lease with a limit:
         // the job's time box (and one period, so the tracker's own wall rule, read at the limit, speaks first)
@@ -61,7 +68,7 @@ impl Inner {
                 };
             }
             let at = crate::clock::now() - t0;
-            last = pguard::read(at, slice.as_deref(), &logs, &last);
+            last = read(at, last).await;
             if let Some(s) = t.see(last, &l) {
                 return s;
             }
@@ -335,7 +342,12 @@ impl Inner {
         let keyed = if spec.place.keys.is_empty() {
             None
         } else if spec.container.is_some() {
-            Some(self.container_keys(id, dir, &spec)?)
+            // the copy of drgnx-key is made on a blocking thread of the runtime, as the key socket below is
+            let (me, job, at, of) = (self.clone(), id.to_owned(), dir.to_owned(), spec.clone());
+            let k = crate::clock::blocking(move |b| me.container_keys(b, &job, &at, &of))
+                .await
+                .map_err(|e| setup(format!("the job's keys: {e}")))??;
+            Some(k)
         } else {
             // the socket is bound on a blocking thread of the runtime (its answering task starts there)
             let (me, job, at, of) = (self.clone(), id.to_owned(), dir.to_owned(), spec.clone());
@@ -537,7 +549,11 @@ impl Inner {
                 return Err(e);
             }
         }
-        let start_time = match start_time_or_refuse(draugr::start_time(pid), pid) {
+        let read = saman::blocking::FS
+            .run("leidangr-start-time", move |b| draugr::start_time(b, pid))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+        let start_time = match start_time_or_refuse(read, pid) {
             Ok(t) => t,
             Err(e) => {
                 let _group_ended =

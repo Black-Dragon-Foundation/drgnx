@@ -403,13 +403,14 @@ impl Inner {
                 .await
                 .unwrap_or_default();
             let reports = self.root.with_file_name("reports");
-            match crate::runners::waits::write_report(
-                &reports,
-                end.ended as u64,
-                id,
-                why.trim(),
-                &body,
-            ) {
+            let (job, reason, ended) = (id.to_string(), why.trim().to_string(), end.ended as u64);
+            let written = saman::blocking::FS
+                .run("leidangr-stuck-report", move |b| {
+                    crate::runners::waits::write_report(b, &reports, ended, &job, &reason, &body)
+                })
+                .await
+                .and_then(|r| r);
+            match written {
                 Ok((path, _)) => self.queue.guard_stop(id, why.trim(), &path),
                 Err(e) => tracing::warn!("job {id}: the stuck report is not kept: {e}"),
             }
@@ -539,7 +540,7 @@ impl Inner {
                 }
                 _ => {
                     if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
-                        && unit::same_process(p, t)
+                        && unit::same_process_async(p, t).await
                     {
                         draugr::kill_group(p, Duration::from_secs(2), &draugr::RealSignaller).await;
                     }
@@ -602,7 +603,7 @@ impl Inner {
             if let Some(j) = jobs.get(&id)
                 && self.end_from(b, j).is_none()
                 && let Some(m) = Self::meta_from(j)
-                && matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t))
+                && matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(b, p, t))
             {
                 alive.insert(id);
             }
@@ -747,11 +748,12 @@ impl Inner {
                 if m.keyed {
                     ending.insert(id.clone());
                     let me = self.clone();
+                    // read here, on this blocking thread: the task below only signals
+                    let same = m.pid.filter(|&p| {
+                        m.start_time.is_some() && m.start_time == draugr::start_time(b2, p).ok()
+                    });
                     self.tasks.spawn("exec:end-keyed", async move {
-                        if let Some(p) = m.pid
-                            && m.start_time.is_some()
-                            && m.start_time == draugr::start_time(p).ok()
-                        {
+                        if let Some(p) = same {
                             crate::clock::real(draugr::kill_group(
                                 p,
                                 Duration::from_secs(2),
@@ -768,8 +770,7 @@ impl Inner {
                     });
                     continue;
                 }
-                let alive =
-                    matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t));
+                let alive = matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(b2, p, t));
                 let me = self.clone();
                 // the store ended it but its end was not recorded here
                 if job.as_ref().is_some_and(|j| j.phase.ended().is_some()) {
