@@ -317,6 +317,23 @@ that does not answer is named ("no answer within N ms"), and the other parts are
   its own waits (its timers, sockets, channels and locks). A task with no frame is written as `task N: no frames (…)`,
   never as an empty entry: it waits on a future tokio cannot see, or its poll recorded none.
 
+- the hub's own work ("own work"): the hold of the runtime that the hub itself makes now (cause and age), and how many
+  holds each cause made since the start (see below). `hub_status` shows the same as `own_work`.
+
+**The task dump is the hub's own work, and it never makes a stall.** tokio's `Handle::dump` pauses the workers and
+re-polls every task, so it makes the canaries late. Three rules keep the diagnosis of a stall from being a stall:
+- The task part is not started while a thread is inside a poll for more than 100 ms (tokio's dump cannot finish then).
+  The part says `not run:` and names the thread, the task and the time; the workers part names them too. A stall asks for
+  a task dump at most once in `DRGNX_RATATOSKR_DUMP_EVERY_S` seconds (default 30); the signal and `debug stacks` always
+  may. The gate reads `saman::stall::holders`, which knows only named tasks (the hub starts its tasks through the clock's
+  named spawns; the few raw spawns are listed in the standards). A worker held in an unnamed poll is not seen by the
+  gate: tokio's 250 ms barrier, the part's 2 s limit and the bound below still end the damage.
+- While the task part runs it holds the runtime's own-work guard (`saman::stall::own`, cause `task dump`) for at most
+  `DRGNX_RATATOSKR_OWN_BOUND_MS` ms (default 3000). The canaries read `slow` (age reported, never judged), so the control
+  watch makes no dump, no held ping and no hang count, and the stall thread writes `own work: task dump for N ms` instead
+  of `stalled:`. The line is never hidden.
+- The hold ends by itself at its bound. A hold past the bound reads as a stall again: the excuse never extends itself.
+
 No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
 keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
 

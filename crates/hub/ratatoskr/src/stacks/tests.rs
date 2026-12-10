@@ -45,6 +45,7 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
             "runners queue: last frames",
             "runtime workers",
             "runtime tasks",
+            "own work",
         ] {
             assert!(text.contains(&format!("== {title} ==")), "{title}: {text}");
         }

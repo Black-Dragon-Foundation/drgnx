@@ -169,3 +169,55 @@ fn a_stopped_watchdog_reports_no_stall_when_the_runtime_ends() {
     rt.shutdown_timeout(Duration::from_secs(2));
     assert!(lock(&seen).is_empty(), "{:?}", lock(&seen));
 }
+
+/// The lines of a watchdog over a runtime with one worker held, while the hub's own work (`saman::stall::own`: its task
+/// dump) holds the runtime for BOUND: until a line that names the hold or a stall is written.
+fn held_worker_lines(bound: Duration) -> Vec<String> {
+    let rt = saman::Executor::new(2).unwrap();
+    let release = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let held = release.clone();
+    let _own = saman::stall::own("test:dump", bound);
+    let _holder = rt.spawn(
+        "test:own-holder",
+        Named::new(Cow::Borrowed("test:own-holder"), async move {
+            tx.send(std::thread::current()).unwrap();
+            parked_in_a_sync_wait(&held);
+        }),
+    );
+    let worker = rx.recv().unwrap();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let dog =
+        rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), false) });
+    skuld::wait_until("a line about the held worker", 30, || {
+        lock(&seen)
+            .iter()
+            .any(|l| l.contains("own work:") || l.contains("stalled:"))
+            .then_some(())
+    });
+    release.store(true, Ordering::Release);
+    worker.unpark();
+    dog.stop();
+    rt.shutdown_timeout(Duration::from_secs(2));
+    lock(&seen).clone()
+}
+
+/// The hub's own work holds the runtime: the line names the hold and its cause, and is no stall.
+#[test]
+fn a_hold_by_the_hubs_own_work_is_named_and_is_no_stall() {
+    let lines = held_worker_lines(Duration::from_secs(60));
+    let first = lines.first().cloned().unwrap_or_default();
+    assert!(first.starts_with("own work: test:dump"), "{lines:?}");
+    assert!(lines.iter().all(|l| !l.contains("stalled:")), "{lines:?}");
+}
+
+/// The same hold past its bound is a stall: the excuse never extends itself.
+#[test]
+fn a_hold_past_its_bound_is_a_stall() {
+    let lines = held_worker_lines(Duration::from_millis(100));
+    assert!(lines.iter().any(|l| l.contains("stalled:")), "{lines:?}");
+    assert!(
+        lines.iter().all(|l| !l.starts_with("own work:")),
+        "{lines:?}"
+    );
+}

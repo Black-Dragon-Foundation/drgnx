@@ -20,6 +20,8 @@
 //! No secret is in any part: threads and counters are not secret, and a frame is its text without bytes,
 //! a `key` frame only named (`leidangr`'s ring). A part that is added keeps to that, and prints a secret never (`hulda`).
 
+pub mod own;
+
 use leidangr::runners::queue::Queue;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};

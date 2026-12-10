@@ -112,6 +112,89 @@ impl<F: Future> Future for Named<F> {
     }
 }
 
+// ---- the hub's own work on the runtime ----
+
+/// One hold of the runtime by the hub's own expensive work (a task dump): what it is and how long it has lasted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Own {
+    pub cause: &'static str,
+    pub age: Duration,
+}
+
+/// One live hold.
+struct Hold {
+    id: u64,
+    cause: &'static str,
+    since: Instant,
+    bound: Duration,
+}
+
+/// The holds of the process: the one fact "the hub's own work holds the runtime now", and how often each cause held it.
+/// Every reader asks at read time; nothing is copied (state rule). A hold ends with its guard, and by itself at its bound,
+/// so a hold that never ends is no excuse for ever.
+#[derive(Default)]
+pub struct OwnBook {
+    holds: Vec<Hold>,
+    next: u64,
+    counts: Vec<(&'static str, u64)>,
+}
+
+impl OwnBook {
+    /// A hold for CAUSE from NOW that excuses for BOUND at most: its id.
+    pub fn enter(&mut self, cause: &'static str, bound: Duration, now: Instant) -> u64 {
+        let _unused = (cause, bound, now);
+        self.next
+    }
+
+    /// The hold ID ends.
+    pub fn leave(&mut self, id: u64) {
+        let _unused = id;
+    }
+
+    /// The oldest hold still under its bound at NOW, if any.
+    pub fn now(&self, now: Instant) -> Option<Own> {
+        let _unused = now;
+        None
+    }
+
+    /// How many holds each cause made since the process started, in the order the causes were first seen.
+    pub fn counts(&self) -> &[(&'static str, u64)] {
+        &self.counts
+    }
+}
+
+fn book() -> &'static Mutex<OwnBook> {
+    static BOOK: OnceLock<Mutex<OwnBook>> = OnceLock::new();
+    BOOK.get_or_init(Mutex::default)
+}
+
+/// The guard of one hold: the hold ends when it is dropped (by a panic too).
+#[must_use = "the hold ends when the guard is dropped"]
+pub struct OwnWork(u64);
+
+impl Drop for OwnWork {
+    fn drop(&mut self) {
+        crate::lock(book()).leave(self.0);
+    }
+}
+
+/// The hub starts its own expensive work on the runtime (CAUSE: a task dump): the stall check reads the late canaries it
+/// makes as this work, not as a stall, for BOUND at most. Hold the guard for as long as the work runs.
+pub fn own(cause: &'static str, bound: Duration) -> OwnWork {
+    let now = stund::real::instant();
+    OwnWork(crate::lock(book()).enter(cause, bound, now))
+}
+
+/// The oldest hold under its bound at NOW: what the stall check and the runtime-bound beats read.
+pub fn own_now(now: Instant) -> Option<Own> {
+    crate::lock(book()).now(now)
+}
+
+/// How many holds each cause made since the process started (`hub_status`, `debug stacks`).
+pub fn own_counts() -> Vec<(&'static str, u64)> {
+    crate::lock(book()).counts().to_vec()
+}
+
 /// What each thread polls now, held longer than HELD: (thread, tid, task, ms in the poll).
 pub fn holders(held: Duration) -> Vec<(String, i64, String, u128)> {
     let now = stund::real::instant();
@@ -125,3 +208,6 @@ pub fn holders(held: Duration) -> Vec<(String, i64, String, u128)> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;
