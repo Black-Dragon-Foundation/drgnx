@@ -473,7 +473,10 @@ Ratatoskr gives it a connection.
     isError: true, _meta: {"dev.drgnx/error": {code: "invalid-arguments", path: PATH}}}`, and the tool never runs;
   - `ToolResult::Err(text)` is `{content: [text], isError: true}`; `Ok` is `{content: [text]}`, with
     `structuredContent` only when the tool declares an `outputSchema`;
-  - a tool runs on its own task, so a panic is `-32603` (logged) and the connection goes on.
+  - a tool runs on its own task, so a panic is `-32603` (logged) and the connection goes on;
+  - in a `test-hooks` build, `DRGNX_TEST_DIE_AT=mcp-call` makes the hub exit (code 9) when a call arrives, before
+    the tool runs (`mimir::die_at`, which einherjar's die points use too), so a bridge row stops the hub in a call
+    without timing it.
   Otherwise an unknown method is `-32601`, a line that is not JSON (or not UTF-8) `-32700` with `id: null`, a batch or
   any other invalid request `-32600` (on the request's `id` when it can be read), and notifications, results and
   errors from the client get no answer.

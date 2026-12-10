@@ -10,6 +10,8 @@ publish = false
 [features]
 # Exposes the bridge's line handling to the fuzz crate (`bridge::fuzzing`).
 fuzzing = []
+# The die point `mcp-call` (`die_at`), for the conformance rows that stop the hub in a call
+test-hooks = []
 
 [dependencies]
 runstav = { path = "../runstav", version = "0.1.0" }

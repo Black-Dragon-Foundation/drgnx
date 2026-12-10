@@ -445,6 +445,7 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
     /// `tools/call` (design §4.6 item 7): params that are not a CallToolRequest and an unknown tool are `-32602`;
     /// arguments that fail the tool's check are a tool error with their path, and the tool never runs.
     async fn call(&self, params: Option<&Value>) -> Result<Value, ErrorObject> {
+        crate::die_at("mcp-call");
         let bad = || {
             ErrorObject::new(
                 INVALID_PARAMS,

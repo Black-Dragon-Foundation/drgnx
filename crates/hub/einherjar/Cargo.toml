@@ -10,7 +10,7 @@ publish = false
 [features]
 # The test-only surfaces: `die_at`, the mock agent outside a sandbox, the delays the timing rows set, the web door's
 # redirect and pinned resolver
-test-hooks = []
+test-hooks = ["mimir/test-hooks"]
 # The hub's unit tests: the unsandboxed test launch, as einherjar's own tests have it
 test-support = []
 # The fuzz crate's entry into the session reducer (`session::fuzz_apply`, `fuzz_context`); off everywhere else
