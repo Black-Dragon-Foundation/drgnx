@@ -79,7 +79,7 @@ fn history_questions_recall_at_5() {
                 state,
                 home: home.path().to_path_buf(),
                 config_dir: home.path().join(".config/drgnx"),
-                parsers: ratatoskr::parse_worker::test_parsers(),
+                parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
                 power_root: PathBuf::from("/nonexistent"),
@@ -128,7 +128,7 @@ fn history_questions_recall_at_5() {
                 "embedded {embedded} keys in {:.1} s (the rest were in the state's cache)",
                 t.elapsed().as_secs_f64()
             ));
-            let set = read_history(&set_path).unwrap();
+            let set = read_history(b, &set_path).unwrap();
             let mut answers: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for q in &set {
                 let v = e.embed_query(&q.query, None).await.unwrap();

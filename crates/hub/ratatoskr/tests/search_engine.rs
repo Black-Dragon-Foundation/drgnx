@@ -93,7 +93,7 @@ impl Rig {
             ),
         )
         .unwrap();
-        eitri::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(b, &exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         Rig { dir, exe, log }
     }
 
@@ -775,7 +775,9 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
             );
             let ps = power.path().join("class/power_supply");
             for (name, ty) in [("AC", "Mains"), ("BAT0", "Battery")] {
-                eitri::fs::create_dir_all(ps.join(name)).unwrap();
+                eitri::fs::create_dir_all_async(ps.join(name))
+                    .await
+                    .unwrap();
                 eitri::fs::write_async(ps.join(name).join("type"), format!("{ty}\n"))
                     .await
                     .unwrap();
@@ -784,7 +786,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                     .unwrap();
             }
             let root = home.path().join("src/p");
-            eitri::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all_async(&root).await.unwrap();
             let git = |args: &[&str]| {
                 let st = ratatoskr::proc::Command::new("git")
                     .arg("-C")
@@ -810,7 +812,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                 state: state.path().to_path_buf(),
                 home: home.path().to_path_buf(),
                 config_dir: home.path().join(".config/drgnx"),
-                parsers: ratatoskr::parse_worker::test_parsers(),
+                parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
                 power_root: power.path().to_path_buf(),
@@ -940,7 +942,7 @@ fn dying_rig(b: &saman::Blocking) -> Rig {
         ),
     )
     .unwrap();
-    eitri::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(b, &exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     Rig { dir, exe, log }
 }
 
@@ -1889,10 +1891,10 @@ fn n_concurrent_reads_of_a_device_start_at_most_one_probe() {
                 let (probes, wait, devices) = (probes.clone(), wait.clone(), devices.clone());
                 clock::spawn_untracked("test:read", async move {
                     devices
-                        .reading("CUDA7", move |_b| {
+                        .reading("CUDA7", move |b| {
                             probes.fetch_add(1, Ordering::SeqCst);
                             // the probe runs until the test lets it end (a real one takes up to 20 s)
-                            soft_recv(&wait);
+                            soft_recv(b, &wait);
                             Some(1234)
                         })
                         .await
@@ -1914,8 +1916,8 @@ fn n_concurrent_reads_of_a_device_start_at_most_one_probe() {
 }
 
 /// The next message on a test's channel.
-fn soft_recv(rx: &Mutex<std::sync::mpsc::Receiver<()>>) {
-    saman::recv(&saman::lock(rx)).unwrap();
+fn soft_recv(b: &saman::Blocking, rx: &Mutex<std::sync::mpsc::Receiver<()>>) {
+    saman::recv(b, &saman::lock(rx)).unwrap();
 }
 
 /// The device's free memory as a native read (`nvidia-smi`, sysfs) says it: RIG's running servers take [`OWN_MIB`]
@@ -1925,8 +1927,12 @@ fn free_read(
     foreign: &std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> ratatoskr::search::engine_hold::FreeFn {
     let (rig, foreign) = (rig.clone(), foreign.clone());
-    std::sync::Arc::new(move |_b: &saman::Blocking, _: &str| {
-        Some(22212 - OWN_MIB * servers_of(&rig) - foreign.load(std::sync::atomic::Ordering::SeqCst))
+    std::sync::Arc::new(move |b: &saman::Blocking, _: &str| {
+        Some(
+            22212
+                - OWN_MIB * servers_of(b, &rig)
+                - foreign.load(std::sync::atomic::Ordering::SeqCst),
+        )
     })
 }
 
@@ -1990,13 +1996,13 @@ fn our_own_second_engine_does_not_hold_the_first() {
 const OWN_MIB: u64 = 1748;
 
 /// RIG's servers that run now (not its `--list-devices` probes), from `/proc`.
-fn servers_of(rig: &Rig) -> u64 {
+fn servers_of(b: &saman::Blocking, rig: &Rig) -> u64 {
     let log = rig.log.display().to_string();
-    let Ok(dir) = eitri::fs::read_dir("/proc") else {
+    let Ok(dir) = eitri::fs::read_dir(b, "/proc") else {
         return 0;
     };
     dir.filter_map(Result::ok)
-        .filter_map(|d| eitri::fs::read(d.path().join("cmdline")).ok())
+        .filter_map(|d| eitri::fs::read(b, d.path().join("cmdline")).ok())
         .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
         .filter(|c| c.contains(&log) && !c.contains("--list-devices"))
         .count() as u64

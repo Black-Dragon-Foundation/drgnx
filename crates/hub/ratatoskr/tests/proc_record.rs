@@ -384,9 +384,9 @@ fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
                     done_tx.send(()).unwrap();
                 })
                 .unwrap();
-                saman::recv_timeout(&done_rx, Duration::from_secs(5))
+                saman::recv_timeout(b2, &done_rx, Duration::from_secs(5))
                     .expect("a spawn waited for the held writer");
-                saman::join(t).unwrap();
+                saman::join(b2, t).unwrap();
                 release.notify_one();
                 // the writer catches up: the last delta takes the group's row away again
                 timeout(LIMIT, async {
@@ -556,12 +556,12 @@ fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
         use crate::support::{FAILED_AFTER, Hub, Root};
         let root = Root::new(b);
         let mut hub = Hub::start_with(b, &root, 1, &["--test-owned-child"]);
-        let socket = root.socket();
+        let socket = root.socket(b);
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub.wait_ready(b, &socket)))
             .is_err()
         {
             let mut said = hub.stderr_text(b);
-            for f in eitri::fs::read_dir(root.log_dir()).unwrap().flatten() {
+            for f in eitri::fs::read_dir(b, root.log_dir()).unwrap().flatten() {
                 said.push_str(&eitri::fs::read_to_string(b, f.path()).unwrap_or_default());
             }
             let stalls = eitri::fs::read_to_string(b, root.stall_file()).unwrap_or_default();
@@ -582,7 +582,7 @@ fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
         );
         assert!(!owned.is_empty());
         hub.term();
-        assert!(hub.wait_exit().success(), "{}", hub.stderr_text(b));
+        assert!(hub.wait_exit(b).success(), "{}", hub.stderr_text(b));
         assert_eq!(
             proc_pids(b, &dir),
             Vec::<i32>::new(),

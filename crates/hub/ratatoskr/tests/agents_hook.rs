@@ -495,7 +495,7 @@ fn a_repositorys_worktrees_are_found() {
         let d = tempfile::tempdir().unwrap();
         let repo = d.path().join("repo");
         let wt = d.path().join("elsewhere/wt");
-        eitri::fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all(b, &repo).unwrap();
         let git = |dir: &Path, args: &[&str]| {
             let st = ratatoskr::proc::Command::new("git")
                 .arg("-C")
@@ -510,10 +510,10 @@ fn a_repositorys_worktrees_are_found() {
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
         git(&repo, &["worktree", "add", "-q", wt.to_str().unwrap()]);
         let got = worktrees_of(b, &repo);
-        let wt = eitri::fs::canonicalize(&wt).unwrap();
+        let wt = eitri::fs::canonicalize(b, &wt).unwrap();
         assert!(
             got.iter()
-                .any(|g| eitri::fs::canonicalize(g).ok().as_ref() == Some(&wt)),
+                .any(|g| eitri::fs::canonicalize(b, g).ok().as_ref() == Some(&wt)),
             "{got:?}"
         );
         assert!(
@@ -583,7 +583,7 @@ fn the_hook_command_asks_the_running_hub() {
     let root = support::Root::new(b);
     let proj = root.dir.path().join("h/proj");
     let repo = proj.join("app");
-    eitri::fs::create_dir_all(&repo).unwrap();
+    eitri::fs::create_dir_all(b, &repo).unwrap();
     eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
     for args in [
         &["init", "-q"][..],
@@ -602,7 +602,7 @@ fn the_hook_command_asks_the_running_hub() {
     let input_file = root.dir.path().join("t/hook-input.json");
     let run = |input: &Value| -> (i32, String) {
         eitri::fs::write(b, &input_file, input.to_string()).unwrap();
-        let stdin = eitri::fs::open(&input_file).unwrap();
+        let stdin = eitri::fs::open(b, &input_file).unwrap();
         let child = ratatoskr::proc::Command::new(support::BIN)
             .args(["agents", "hook", "pre-bash", "--project"])
             .arg(&proj)
@@ -628,9 +628,9 @@ fn the_hook_command_asks_the_running_hub() {
     let logged = eitri::fs::read_to_string(b, log::path(&state)).unwrap_or_default();
     assert!(logged.contains("allow-error"), "{logged}");
     let mut hub = support::Hub::start(b, &root, 1);
-    hub.wait_ready(b, &root.socket());
-    let mut c = support::Client::open(&root.socket());
-    c.hello(&root.socket());
+    hub.wait_ready(b, &root.socket(b));
+    let mut c = support::Client::open(b, &root.socket(b));
+    c.hello(b, &root.socket(b));
     c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
     let (a, _) = c.answer(1);
     assert!(a.get("error").is_none(), "{a}\nthe hub's stderr:\n{}", hub.stderr_text(b));
@@ -672,7 +672,7 @@ fn the_hook_command_guards_a_repositorys_worktree() {
         let proj = root.dir.path().join("h/proj");
         let repo = proj.join("app");
         let wt = root.dir.path().join("h/elsewhere/wt");
-        eitri::fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all(b, &repo).unwrap();
         eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
         let git = |args: &[&str]| {
             let st = ratatoskr::proc::Command::new("git")
@@ -689,9 +689,9 @@ fn the_hook_command_guards_a_repositorys_worktree() {
         git(&["commit", "-q", "-m", "one"]);
         git(&["worktree", "add", "-q", wt.to_str().unwrap()]);
         let mut hub = support::Hub::start(b, &root, 1);
-        hub.wait_ready(b, &root.socket());
-        let mut c = support::Client::open(&root.socket());
-        c.hello(&root.socket());
+        hub.wait_ready(b, &root.socket(b));
+        let mut c = support::Client::open(b, &root.socket(b));
+        c.hello(b, &root.socket(b));
         c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
         let (a, _) = c.answer(1);
         assert!(
@@ -714,7 +714,7 @@ fn the_hook_command_guards_a_repositorys_worktree() {
             .envs(root.vars())
             .spawn(
                 b,
-                ratatoskr::proc::Io::file(eitri::fs::open(&input_file).unwrap()),
+                ratatoskr::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
                 ratatoskr::proc::Io::Pipe,
                 ratatoskr::proc::Io::Null,
             )
@@ -1180,8 +1180,8 @@ fn a_shell_commands_changes_are_reported_with_their_tool_and_a_note_for_source()
 fn the_files_a_shell_command_changed_are_those_newer_than_the_sessions_last_call() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
-        let repo = eitri::fs::canonicalize(d.path()).unwrap().join("repo");
-        eitri::fs::create_dir_all(repo.join("src")).unwrap();
+        let repo = eitri::fs::canonicalize(b2, d.path()).unwrap().join("repo");
+        eitri::fs::create_dir_all(b2, repo.join("src")).unwrap();
         let git = |args: &[&str]| {
             let st = ratatoskr::proc::Command::new("git")
                 .arg("-C")
@@ -1198,7 +1198,7 @@ fn the_files_a_shell_command_changed_are_those_newer_than_the_sessions_last_call
         git(&["commit", "-q", "-m", "one"]);
         eitri::fs::write(b2, repo.join("src/a.rs"), "fn a() {  }\n").unwrap();
         eitri::fs::write(b2, repo.join("new.txt"), "n\n").unwrap();
-        let changed_at = eitri::fs::metadata(repo.join("src/a.rs"))
+        let changed_at = eitri::fs::metadata(b2, repo.join("src/a.rs"))
             .unwrap()
             .modified()
             .unwrap();
@@ -1342,7 +1342,7 @@ fn hook_call(
         .envs(root.vars())
         .spawn(
             b,
-            ratatoskr::proc::Io::file(eitri::fs::open(&input_file).unwrap()),
+            ratatoskr::proc::Io::file(eitri::fs::open(b, &input_file).unwrap()),
             ratatoskr::proc::Io::Pipe,
             ratatoskr::proc::Io::Null,
         )
@@ -1358,12 +1358,12 @@ fn hook_call(
 fn hub_with(b: &saman::Blocking, settings: &str) -> (support::Root, PathBuf, support::Hub) {
     let root = support::Root::new(b);
     let proj = root.dir.path().join("h/proj");
-    eitri::fs::create_dir_all(&proj).unwrap();
+    eitri::fs::create_dir_all(b, &proj).unwrap();
     let conf = root.dir.path().join("h/c");
-    eitri::fs::create_dir_all(&conf).unwrap();
+    eitri::fs::create_dir_all(b, &conf).unwrap();
     eitri::fs::write(b, conf.join("settings.toml"), settings).unwrap();
     let mut hub = support::Hub::start(b, &root, 1);
-    hub.wait_ready(b, &root.socket());
+    hub.wait_ready(b, &root.socket(b));
     (root, proj, hub)
 }
 
@@ -1439,7 +1439,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
     let def_grep = |settings: &str| -> (String, String) {
         let (root, proj, hub) = hub_with(b, settings);
         let repo = proj.join("app");
-        eitri::fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all(b, &repo).unwrap();
         eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
         for args in [
             &["init", "-q"][..],
@@ -1455,8 +1455,8 @@ fn the_hook_search_setting_changes_the_search_verdict() {
                 .unwrap();
             assert!(st.success(), "git {args:?}");
         }
-        let mut c = support::Client::open(&root.socket());
-        c.hello(&root.socket());
+        let mut c = support::Client::open(b, &root.socket(b));
+        c.hello(b, &root.socket(b));
         c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
         let (a, _) = c.answer(1);
         assert!(a.get("error").is_none(), "{a}\nthe hub's stderr:\n{}", hub.stderr_text(b));

@@ -199,7 +199,7 @@ fn power(b: &saman::Blocking, on_ac: bool) -> TempDir {
         ("AC", "Mains", if on_ac { "1" } else { "0" }),
         ("BAT0", "Battery", "1"),
     ] {
-        eitri::fs::create_dir_all(ps.join(name)).unwrap();
+        eitri::fs::create_dir_all(b, ps.join(name)).unwrap();
         eitri::fs::write(b, ps.join(name).join("type"), format!("{ty}\n")).unwrap();
         eitri::fs::write(b, ps.join(name).join("online"), format!("{online}\n")).unwrap();
     }
@@ -222,7 +222,9 @@ async fn fixture(
 ) -> Fx {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/p");
-    eitri::fs::create_dir_all(root.join("core")).unwrap();
+    eitri::fs::create_dir_all_async(root.join("core"))
+        .await
+        .unwrap();
     git(b, &root, &["init", "-q", "-b", "main"]);
     for (i, word) in ["alpha", "beta", "gamma"].iter().enumerate() {
         eitri::fs::write_async(
@@ -260,7 +262,7 @@ async fn open_at(
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(),
+        parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power_root.to_path_buf(),

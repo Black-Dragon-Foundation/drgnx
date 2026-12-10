@@ -299,11 +299,11 @@ struct Project {
 impl Project {
     fn new(b: &saman::Blocking, dir: &Path, runner: &str) -> Project {
         let served = dir.join("served");
-        eitri::fs::create_dir_all(&served).unwrap();
+        eitri::fs::create_dir_all(b, &served).unwrap();
         let origin = served.join("origin.git");
         git(b, dir, &["init", "-q", "--bare", origin.to_str().unwrap()]);
         let work = dir.join("work");
-        eitri::fs::create_dir_all(&work).unwrap();
+        eitri::fs::create_dir_all(b, &work).unwrap();
         git(b, &work, &["init", "-q"]);
         let port = origin_server(served);
         let url = format!("http://{}:{port}/origin.git", harness_addr(runner));
@@ -321,7 +321,7 @@ impl Project {
     fn commit(&self, b: &saman::Blocking, file: &str, text: &str) {
         let path = self.work.join(file);
         if let Some(parent) = path.parent() {
-            eitri::fs::create_dir_all(parent).unwrap();
+            eitri::fs::create_dir_all(b, parent).unwrap();
         }
         eitri::fs::write(b, path, text).unwrap();
         git(b, &self.work, &["add", "-A"]);
@@ -382,12 +382,15 @@ fn queue_on(
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    let (q, events) = Queue::for_test(QueueCfg {
-        hub_id: hub.into(),
-        exec_root: dir.join("exec"),
-        local: LocalRunner::new(b, Admission::Fixed(1), dir),
-        store: dir.join("runtime.db"),
-    });
+    let (q, events) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: hub.into(),
+            exec_root: dir.join("exec"),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
+            store: dir.join("runtime.db"),
+        },
+    );
     q.adopt_on_owner("xbusy", Priority::P1, now());
     let (channels, child) = serve(b, "r1", root, prefix, hub);
     let session = Session::start("r1", channels, q.route(), q.link_events());
@@ -618,7 +621,9 @@ mod sync_rows {
                 .unwrap();
                 q.submit_on_owner(job("xleak", "cat note.txt", p.freeze(b, true), &img), now());
                 stays_here(&q, "xleak", "leak.txt");
-                eitri::fs::remove_file(p.work.join("leak.txt")).unwrap();
+                eitri::fs::remove_file_async(p.work.join("leak.txt"))
+                    .await
+                    .unwrap();
                 q.submit_on_owner(job("xon", "cat note.txt", p.freeze(b, true), &img), now());
                 let r = result(&q, &mut events, &mut outcomes, "xon").await;
                 assert_eq!(r["verdict"], "Pass", "{r}");

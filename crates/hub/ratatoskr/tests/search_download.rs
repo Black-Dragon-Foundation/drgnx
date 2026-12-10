@@ -68,7 +68,7 @@ fn rig(b2: &saman::Blocking, flags: &[&str]) -> Rig {
     let mut files = Vec::new();
     for (name, size) in FILES {
         let (path, bytes) = (served.path().join(name), bytes_of(name, size));
-        eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b2, path.parent().unwrap()).unwrap();
         eitri::fs::write(b2, &path, &bytes).unwrap();
         let sum: String = Sha256::digest(&bytes)
             .iter()
@@ -146,8 +146,8 @@ impl Rig {
         model_dir(self.root.path(), self.spec)
     }
 
-    fn state(&self) -> ModelState {
-        cache::state(self.spec, &self.dir())
+    fn state(&self, b: &saman::Blocking) -> ModelState {
+        cache::state(b, self.spec, &self.dir())
     }
 
     fn requests(&self, b: &saman::Blocking, server: &str) -> Vec<Value> {
@@ -179,7 +179,7 @@ fn no_consent_never_connects() {
                 assert_eq!(got, Err(DownloadError::NoConsent));
             }
             assert!(r.requests(b, "resolve").is_empty());
-            assert_eq!(r.state(), ModelState::Missing);
+            assert_eq!(r.state(b), ModelState::Missing);
         })
     })
     .unwrap()
@@ -196,7 +196,7 @@ fn download_verifies_and_renames() {
             download(r.spec, root, &r.base, &r.consent(), &progress)
                 .await
                 .unwrap();
-            assert_eq!(r.state(), ModelState::Ready);
+            assert_eq!(r.state(b), ModelState::Ready);
             for (name, _) in FILES {
                 assert!(!r.dir().join(format!("{name}.part")).exists(), "{name}");
             }
@@ -267,7 +267,7 @@ fn refuses_a_redirect_to_plain_http() {
         saman::block_on_current(async move {
             let r = rig(b, &["--location", "http://cdn.invalid/f"]);
             assert_eq!(r.run().await, Err(DownloadError::Http(302)));
-            assert_eq!(r.state(), ModelState::Missing);
+            assert_eq!(r.state(b), ModelState::Missing);
         })
     })
     .unwrap()
@@ -294,7 +294,9 @@ fn a_missing_file_is_the_hosts_answer() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let r = rig(b, &[]);
-            eitri::fs::remove_file(r.served.path().join("config.json")).unwrap();
+            eitri::fs::remove_file_async(r.served.path().join("config.json"))
+                .await
+                .unwrap();
             assert_eq!(r.run().await, Err(DownloadError::Http(404)));
         })
     })
@@ -308,13 +310,13 @@ fn resume_after_cut() {
             let cut_at = CUT_AT.to_string();
             let r = rig(b, &["--cut", "model.safetensors", &cut_at]);
             assert_eq!(r.run().await, Err(DownloadError::Offline));
-            assert!(matches!(r.state(), ModelState::Partial { .. }));
+            assert!(matches!(r.state(b), ModelState::Partial { .. }));
             let part = r.dir().join("model.safetensors.part");
-            let kept = eitri::fs::metadata(&part).unwrap().len();
+            let kept = eitri::fs::metadata_async(&part).await.unwrap().len();
             assert!(kept > 0 && kept <= CUT_AT as u64, "{kept}");
 
             r.run().await.unwrap();
-            assert_eq!(r.state(), ModelState::Ready);
+            assert_eq!(r.state(b), ModelState::Ready);
             let asked = |server: &str, name: &str| {
                 let rows = r.requests(b, server);
                 let hits = rows
@@ -344,7 +346,7 @@ fn a_host_that_ignores_range_starts_the_file_over() {
             let r = rig(b, &["--cut", "model.safetensors", &cut_at, "--no-range"]);
             assert_eq!(r.run().await, Err(DownloadError::Offline));
             r.run().await.unwrap();
-            assert_eq!(r.state(), ModelState::Ready);
+            assert_eq!(r.state(b), ModelState::Ready);
         })
     })
     .unwrap()
@@ -355,12 +357,12 @@ fn a_part_past_the_files_size_is_thrown_away() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let r = rig(b, &[]);
-            eitri::fs::create_dir_all(r.dir()).unwrap();
+            eitri::fs::create_dir_all_async(r.dir()).await.unwrap();
             eitri::fs::write_async(r.dir().join("config.json.part"), vec![0u8; 500])
                 .await
                 .unwrap();
             r.run().await.unwrap();
-            assert_eq!(r.state(), ModelState::Ready);
+            assert_eq!(r.state(b), ModelState::Ready);
         })
     })
     .unwrap()
@@ -373,7 +375,7 @@ fn bad_sum_never_loads() {
             let r = rig(b, &["--bad", "config.json"]);
             let got = r.run().await;
             assert_eq!(got, Err(DownloadError::Corrupt("config.json".into())));
-            assert_ne!(r.state(), ModelState::Ready);
+            assert_ne!(r.state(b), ModelState::Ready);
             assert!(!r.dir().join("config.json").exists());
             assert!(
                 !r.dir().join("config.json.part").exists(),
@@ -426,14 +428,16 @@ fn mirror_setting_used() {
             eitri::fs::write_async(&file, format!("search.model-mirror = \"{}\"\n", r.base))
                 .await
                 .unwrap();
-            eitri::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            eitri::fs::set_permissions_async(&file, std::fs::Permissions::from_mode(0o600))
+                .await
+                .unwrap();
             let loaded = settings::load::load(b, config.path(), &Default::default());
             assert_eq!(loaded.problems, []);
             let mirror = loaded.values.search_model_mirror.as_deref();
             let base = model_base(mirror).unwrap();
             assert_eq!(base.to_string(), r.base.to_string());
             r.run_from(&base).await.unwrap();
-            assert_eq!(r.state(), ModelState::Ready);
+            assert_eq!(r.state(b), ModelState::Ready);
         })
     })
     .unwrap()
@@ -444,7 +448,7 @@ fn import_dir_counts_as_ready() {
     saman::entry(|b| {
         let r = rig(b, &[]);
         cache::import(b, r.spec, r.served.path(), &r.dir()).unwrap();
-        assert_eq!(r.state(), ModelState::Ready);
+        assert_eq!(r.state(b), ModelState::Ready);
     })
     .unwrap();
 }
@@ -537,8 +541,12 @@ fn engine_download_needs_consent_for_its_bytes() {
             let exe = engine_install::install(a, &engine_consent(a), &dir)
                 .await
                 .unwrap();
-            assert_eq!(eitri::fs::read(&exe).unwrap(), SERVER);
-            let mode = eitri::fs::metadata(&exe).unwrap().permissions().mode();
+            assert_eq!(eitri::fs::read_async(&exe).await.unwrap(), SERVER);
+            let mode = eitri::fs::metadata_async(&exe)
+                .await
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o111, 0o111, "llama-server runs: {mode:o}");
             assert_eq!(engine_install::installed(b, a, &dir), Some(exe));
             assert!(dir.join("bin/llama-b1/libllama.so").is_file());
@@ -603,7 +611,7 @@ fn wrong_sum_keeps_part_and_says_so() {
                 other => panic!("{other:?}"),
             }
             assert_eq!(
-                eitri::fs::metadata(&part).unwrap().len(),
+                eitri::fs::metadata_async(&part).await.unwrap().len(),
                 a.bytes,
                 "kept whole"
             );
@@ -622,12 +630,12 @@ fn no_download_on_an_idle_path() {
         let r = rig(b, &[]);
         let root = support::Root::new(b);
         let conf = root.dir.path().join("h/c");
-        eitri::fs::create_dir_all(&conf).unwrap();
+        eitri::fs::create_dir_all(b, &conf).unwrap();
         let file = conf.join("settings.toml");
         eitri::fs::write(b, &file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
-        eitri::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let proj = root.dir.path().join("h/proj");
-        eitri::fs::create_dir_all(&proj).unwrap();
+        eitri::fs::create_dir_all(b, &proj).unwrap();
         eitri::fs::write(
             b,
             proj.join("a.el"),
@@ -649,10 +657,10 @@ fn no_download_on_an_idle_path() {
             assert!(st.success(), "git {args:?}");
         }
         let mut hub = support::Hub::start(b, &root, 1);
-        let socket = root.socket();
+        let socket = root.socket(b);
         hub.wait_ready(b, &socket);
-        let mut c = support::Client::open(&socket);
-        c.hello(&socket);
+        let mut c = support::Client::open(b, &socket);
+        c.hello(b, &socket);
         c.import_builtin(800);
         let mut id = 1;
         c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
@@ -703,7 +711,7 @@ fn an_install_end_reopens_the_open_projects() {
         let _mock = Kill(mock);
         let root = support::Root::new(b);
         let conf = root.dir.path().join("h/c");
-        eitri::fs::create_dir_all(&conf).unwrap();
+        eitri::fs::create_dir_all(b, &conf).unwrap();
         let file = conf.join("settings.toml");
         eitri::fs::write(
             b,
@@ -711,9 +719,9 @@ fn an_install_end_reopens_the_open_projects() {
             format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
         )
         .unwrap();
-        eitri::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let proj = root.dir.path().join("h/proj");
-        eitri::fs::create_dir_all(&proj).unwrap();
+        eitri::fs::create_dir_all(b, &proj).unwrap();
         eitri::fs::write(
             b,
             proj.join("a.el"),
@@ -735,10 +743,10 @@ fn an_install_end_reopens_the_open_projects() {
             assert!(st.success(), "git {args:?}");
         }
         let mut hub = support::Hub::start(b, &root, 1);
-        let socket = root.socket();
+        let socket = root.socket(b);
         hub.wait_ready(b, &socket);
-        let mut c = support::Client::open(&socket);
-        c.hello(&socket);
+        let mut c = support::Client::open(b, &socket);
+        c.hello(b, &socket);
         let mut id = 1u64;
         c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
         assert_eq!(c.answer(id).0["result"]["started"], true);
@@ -761,7 +769,7 @@ fn an_install_end_reopens_the_open_projects() {
         skuld::wait_until(
             "the model is installed",
             FAILED_AFTER.as_secs() * 10,
-            || (cache::state(tiny, &models) == ModelState::Ready).then_some(()),
+            || (cache::state(b, tiny, &models) == ModelState::Ready).then_some(()),
         );
         // the install row's end comes after the files are in place, and the reopen after the row: the order is forced
         // here, so no sample of the open flag is taken before the reopen has begun (a root read as open then is the
@@ -812,7 +820,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
         .unwrap();
         let root = support::Root::new(b);
         let conf = root.dir.path().join("h/c");
-        eitri::fs::create_dir_all(&conf).unwrap();
+        eitri::fs::create_dir_all(b, &conf).unwrap();
         let file = conf.join("settings.toml");
         eitri::fs::write(
             b,
@@ -820,19 +828,19 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
             format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
         )
         .unwrap();
-        eitri::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut hub = support::Hub::start(b, &root, 1);
-        let socket = root.socket();
+        let socket = root.socket(b);
         hub.wait_ready(b, &socket);
-        let mut c = support::Client::open(&socket);
-        c.hello(&socket);
+        let mut c = support::Client::open(b, &socket);
+        c.hello(b, &socket);
         let tiny = &ratatoskr::search::TEST_TINY;
         let download = json!({"model": tiny.id, "consent": {"bytes": download_bytes(tiny)}});
         c.send(json!({"id": 1, "method": "search/model-download", "params": download}));
         assert_eq!(c.answer(1).0["result"]["started"], true);
         // the download has reached the host: it runs
         let _first =
-            saman::recv_timeout(&held, FAILED_AFTER).expect("the download connects to its host");
+            saman::recv_timeout(b, &held, FAILED_AFTER).expect("the download connects to its host");
         c.send(json!({"id": 2, "method": "search/model-download", "params": download}));
         assert_eq!(c.answer(2).0["result"]["started"], false, "joined");
         let served = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1053,7 +1061,7 @@ fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
                         }
                     }
                     InstallEv::Delete => {
-                        annall::done(eitri::fs::remove_file(&file), "remove");
+                        annall::done(eitri::fs::remove_file_async(&file).await, "remove");
                         assert_eq!(i.ready("m", files).await, None, "a gone file is no install");
                         if let Some(Install::Installed { .. }) = model {
                             let Some(Install::NotInstalled { .. }) = i.row("m").await else {

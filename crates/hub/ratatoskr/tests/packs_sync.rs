@@ -30,15 +30,15 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    eitri::fs::create_dir_all(to).unwrap();
-    for e in eitri::fs::read_dir(from).unwrap() {
+fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
+    eitri::fs::create_dir_all(b, to).unwrap();
+    for e in eitri::fs::read_dir(b, from).unwrap() {
         let e = e.unwrap();
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
-            copy_dir(&src, &dst);
+            copy_dir(b, &src, &dst);
         } else {
-            eitri::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(b, &src, &dst).unwrap();
         }
     }
 }
@@ -47,6 +47,7 @@ fn copy_dir(from: &Path, to: &Path) {
 fn repo(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
     let repo = root.join("repo");
     copy_dir(
+        b,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../skald/tests/fixtures/json-grammar"),
         &repo.join("src"),
     );
@@ -97,8 +98,8 @@ fn sync(b: &saman::Blocking, plan: &Path) -> (i32, String) {
 }
 
 /// The tree hash by `skald`, the way the job computes it.
-fn tree(repo: &Path) -> String {
-    skald::job::tree_hash(repo).unwrap()
+fn tree(b: &saman::Blocking, repo: &Path) -> String {
+    skald::job::tree_hash(b, repo).unwrap()
 }
 
 #[test]
@@ -113,7 +114,7 @@ fn a_plan_stages_the_grammar_and_answers_in_eld() {
                 d.path(),
                 &repo,
                 &commit,
-                &tree(&repo),
+                &tree(b, &repo),
                 "(object) @definition.module",
             ),
         );
@@ -158,7 +159,7 @@ fn a_wrong_hash_or_query_answers_not_ok_and_stages_nothing() {
                 d.path(),
                 &repo,
                 &commit,
-                &tree(&repo),
+                &tree(b, &repo),
                 "(no_such_node) @x",
             ),
         );
@@ -190,7 +191,7 @@ fn load_check_answers_one_line_and_a_crash_is_the_childs() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (repo, commit) = repo(b, d.path());
-        let (code, _) = sync(b, &plan(b, d.path(), &repo, &commit, &tree(&repo), ""));
+        let (code, _) = sync(b, &plan(b, d.path(), &repo, &commit, &tree(b, &repo), ""));
         assert_eq!(code, 0);
         let lib = d.path().join(format!(
             "staging/grammars/json/{commit}/libtree-sitter-json.{}",
@@ -242,7 +243,7 @@ fn pin_prints_a_grammar_entry_and_refuses_a_commit_without_a_parser() {
         assert!(
             line.contains(&format!(
                 ":commit \"{commit}\" :tree-sha256 \"{}\"",
-                tree(&repo)
+                tree(b, &repo)
             )),
             "{line}"
         );

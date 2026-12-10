@@ -41,10 +41,11 @@ impl Hub {
     }
 
     /// The hub's exit status, when it has ended: waited for, not looked for.
-    pub fn wait_exit(&mut self) -> ExitStatus {
+    pub fn wait_exit(&mut self, b: &saman::Blocking) -> ExitStatus {
         if self.status.is_none() {
             self.status = Some(
-                saman::recv_timeout(&self.ended, FAILED_AFTER).expect("the hub is still running"),
+                saman::recv_timeout(b, &self.ended, FAILED_AFTER)
+                    .expect("the hub is still running"),
             );
         }
         self.status.unwrap()
@@ -60,8 +61,8 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn open(socket: &Path) -> Client {
-        let stream = eitri::socket::connect_unix(socket).unwrap();
+    pub fn open(b: &saman::Blocking, socket: &Path) -> Client {
+        let stream = eitri::socket::connect_unix(b, socket).unwrap();
         stream.set_read_timeout(Some(FAILED_AFTER)).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         Client {
@@ -72,10 +73,10 @@ impl Client {
     }
 
     /// A connection whose lines carry `__seq` from SEQ.
-    pub fn gated(socket: &Path, seq: &Arc<AtomicU64>) -> Client {
+    pub fn gated(b: &saman::Blocking, socket: &Path, seq: &Arc<AtomicU64>) -> Client {
         Client {
             seq: Some(seq.clone()),
-            ..Client::open(socket)
+            ..Client::open(b, socket)
         }
     }
 
@@ -109,11 +110,11 @@ impl Client {
     }
 
     /// `hello` with a valid proof, as id 0: a user connection.
-    pub fn hello(&mut self, socket: &Path) {
+    pub fn hello(&mut self, b: &saman::Blocking, socket: &Path) {
         use runstav::proof;
         let challenge = self.line().expect("the challenge");
         let hub_nonce = challenge["data"]["nonce"].as_str().expect("a nonce");
-        let cap = proof::Cap::read(&paths::cap_path(socket)).unwrap();
+        let cap = proof::Cap::read(b, &paths::cap_path(socket)).unwrap();
         let mine = proof::nonce().unwrap();
         self.send(json!({"id": 0, "method": "hello", "params": {
             "proto": 1, "nonce": mine, "proof": proof::client_proof(&cap, hub_nonce, &mine)}}));
@@ -171,15 +172,15 @@ impl ExecHandshake {
     }
 
     /// Block until the child has exec'd and `/proc/PID/exe` names its new image.
-    pub fn wait(mut self) {
+    pub fn wait(mut self, b: &saman::Blocking) {
         let mut sink = Vec::new();
         std::io::Read::read_to_end(&mut self.pipe, &mut sink).unwrap();
         // past the exec's point of no return: the image change follows (the deadline only bounds a failure)
         #[cfg(target_os = "linux")]
         {
-            let me = eitri::fs::read_link("/proc/self/exe").unwrap();
+            let me = eitri::fs::read_link(b, "/proc/self/exe").unwrap();
             skuld::wait_until("the child's /proc/PID/exe naming its new image", 10, || {
-                (!eitri::fs::read_link(format!("/proc/{}/exe", self.pid))
+                (!eitri::fs::read_link(b, format!("/proc/{}/exe", self.pid))
                     .is_ok_and(|exe| exe == me))
                 .then_some(())
             });

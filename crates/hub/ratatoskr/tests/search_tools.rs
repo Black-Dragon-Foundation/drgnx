@@ -49,11 +49,11 @@ const FILES: &[(&str, &str)] = &[
 /// A project at `<home>/NAME` of FILES, and a linked worktree of it, `NAME-wt` on branch `topic`, with a new file.
 fn project(b: &saman::Blocking, root: &Root, name: &str) -> (PathBuf, PathBuf) {
     let dir = root.dir.path().join("h").join(name);
-    eitri::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     git(b, &dir, &["init", "-q"]);
     for (p, text) in FILES {
         let f = dir.join(p);
-        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::fs::write(b, f, text).unwrap();
     }
     git(b, &dir, &["add", "-A"]);
@@ -75,16 +75,16 @@ fn project(b: &saman::Blocking, root: &Root, name: &str) -> (PathBuf, PathBuf) {
 
 fn settings(b: &saman::Blocking, root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
-    eitri::fs::create_dir_all(&dir).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
     eitri::fs::write(b, dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
 fn ready(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
     let mut hub = Hub::start(b, root, 1);
-    let socket = root.socket();
+    let socket = root.socket(b);
     hub.wait_ready(b, &socket);
-    let mut c = Client::open(&socket);
-    c.hello(&socket);
+    let mut c = Client::open(b, &socket);
+    c.hello(b, &socket);
     (hub, c)
 }
 
@@ -160,7 +160,7 @@ fn why_names_layer_and_rule() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
-        eitri::fs::create_dir_all(proj.join(".drgnx")).unwrap();
+        eitri::fs::create_dir_all(b, proj.join(".drgnx")).unwrap();
         eitri::fs::write(
             b,
             proj.join(".drgnx/search.toml"),
@@ -865,7 +865,7 @@ fn the_session_socket_serves_symbols_and_outline() {
         .await
         .unwrap();
     let text = text_of(&r);
-    let real = eitri::fs::canonicalize(&proj).unwrap();
+    let real = eitri::fs::canonicalize_async(&proj).await.unwrap();
     assert!(text.contains(&*real.to_string_lossy()), "{text}");
     for verb in ["index_pause", "index_stop", "index_delete"] {
         let r = client

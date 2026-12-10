@@ -478,7 +478,7 @@ fn worktree_search_p95() {
             let path = format!("src/m{f}.rs");
             let (chunks, symbols) =
                 hrafn::chunk::chunk_file(b,
-                    &ratatoskr::parse_worker::test_set(),
+                    &ratatoskr::parse_worker::test_set(b),
                     &path,
                     Lang::Rust,
                     false,
@@ -555,7 +555,7 @@ fn worktree_search_p95() {
 }
 
 /// The text files of drgnx's own checkout (this crate's workspace and the Lisp), as a project's listing.
-fn checkout_files() -> Vec<(String, PathBuf)> {
+fn checkout_files(b: &saman::Blocking) -> Vec<(String, PathBuf)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut out = Vec::new();
     let mut stack: Vec<PathBuf> = [
@@ -572,7 +572,7 @@ fn checkout_files() -> Vec<(String, PathBuf)> {
     .map(|d| root.join(d))
     .collect();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = eitri::fs::read_dir(&d) else {
+        let Ok(rd) = eitri::fs::read_dir(b, &d) else {
             continue;
         };
         for e in rd.flatten() {
@@ -612,10 +612,10 @@ fn lang_of(path: &str) -> (Lang, Class) {
 fn tier1_of_a_checkout_and_one_saved_file() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
-            let files = checkout_files();
+            let files = checkout_files(b);
             let texts: HashMap<String, Vec<u8>> = files
                 .iter()
-                .filter_map(|(rel, p)| eitri::fs::read(p).ok().map(|b| (rel.clone(), b)))
+                .filter_map(|(rel, p)| eitri::fs::read(b, p).ok().map(|b| (rel.clone(), b)))
                 .collect();
             let mut list: Vec<Listed> = texts
                 .iter()
@@ -740,7 +740,9 @@ fn usages_steps_at_50k_chunks() {
             let files = 25_000;
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("p");
-            eitri::fs::create_dir_all(root.join("src")).unwrap();
+            eitri::fs::create_dir_all_async(root.join("src"))
+                .await
+                .unwrap();
             for f in 0..files {
                 eitri::fs::write_async(
                     root.join(format!("src/m{f}.rs")),
@@ -773,7 +775,7 @@ fn usages_steps_at_50k_chunks() {
                 assert!(st.success(), "git {args:?}");
             }
             let (state, home) = (dir.path().join("state"), dir.path().join("home"));
-            eitri::fs::create_dir_all(&home).unwrap();
+            eitri::fs::create_dir_all_async(&home).await.unwrap();
             let p = Project::open(ProjectSpec {
                 door: norn::project::Door::in_dir(b, &state),
                 root: root.clone(),
@@ -781,7 +783,7 @@ fn usages_steps_at_50k_chunks() {
                 state,
                 home: home.clone(),
                 config_dir: home.join(".config/drgnx"),
-                parsers: ratatoskr::parse_worker::test_parsers(),
+                parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
                 power_root: PathBuf::from("/nonexistent"),

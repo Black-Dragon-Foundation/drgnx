@@ -42,11 +42,14 @@ fn kind(v: &Value) -> String {
 fn barrier_marks_every_connection_after_what_was_sent() {
     saman::entry(|b2| {
         let root = Root::new(b2);
-        let socket = root.socket();
+        let socket = root.socket(b2);
         let mut hub = Hub::start_with(b2, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b2, &socket);
         let seq = Arc::new(AtomicU64::new(0));
-        let (mut a, mut b) = (Client::gated(&socket, &seq), Client::gated(&socket, &seq));
+        let (mut a, mut b) = (
+            Client::gated(b2, &socket, &seq),
+            Client::gated(b2, &socket, &seq),
+        );
         for c in [&mut a, &mut b] {
             assert_eq!(c.line().unwrap()["event"], "challenge");
         }
@@ -85,7 +88,7 @@ fn subscribe_and_keys_answers_come_in_seq_order() {
         // in that order whatever order the hub's tasks read them in, so A hears both changes and its question sees the
         // first key, every run.  Each run names its own providers (the held set only grows).
         let root = Root::new(b2);
-        let socket = root.socket();
+        let socket = root.socket(b2);
         let mut hub = Hub::start_with(b2, &root, 1, &["--test-sequencer"]);
         hub.wait_ready(b2, &socket);
         let seq = Arc::new(AtomicU64::new(0));
@@ -96,10 +99,10 @@ fn subscribe_and_keys_answers_come_in_seq_order() {
                 k.insert(id.to_string(), json!("k"));
                 json!({"keys": k})
             };
-            let mut a = Client::gated(&socket, &seq);
-            a.hello(&socket);
-            let mut b = Client::gated(&socket, &seq);
-            b.hello(&socket);
+            let mut a = Client::gated(b2, &socket, &seq);
+            a.hello(b2, &socket);
+            let mut b = Client::gated(b2, &socket, &seq);
+            b.hello(b2, &socket);
             a.send(json!({"id": 1, "method": "subscribe"}));
             b.send(json!({"id": 1, "method": "gateway/keys", "params": keys(&mine)}));
             a.send(json!({"id": 2, "method": "gateway/keys-held"}));
@@ -159,11 +162,11 @@ fn a_bare_hub_parks_every_timer_it_wakes() {
         // tick loops, the sweeps) and every task they woke waits on the clock again, so an advance names nothing busy (a
         // busy task holds the advance for 5 s of real time).
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start_with(b, &root, 1, &["--test-clock"]);
         hub.wait_ready(b, &socket);
-        let mut c = Client::open(&socket);
-        c.hello(&socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
         let mut now = 0;
         for (id, ms) in [(1, 4000), (2, 6000), (3, 30_000)] {
             now += ms;

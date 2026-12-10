@@ -68,6 +68,7 @@ mod tools {
                 writer: db.graph_writer().unwrap().clone(),
                 pool: ReadPool::open(&file, 2),
                 deny: Arc::new(RwLock::new(Arc::new(DenyList::load(
+                    b,
                     &dir.path().join("home"),
                     &dir.path().join("config"),
                 )))),
@@ -88,9 +89,9 @@ mod tools {
         }
 
         /// A folder that is a project of its own (a made-up root commit, no git needed).
-        fn place(&self, slug: &str) -> PathBuf {
+        fn place(&self, b: &saman::Blocking, slug: &str) -> PathBuf {
             let root = self.dir.path().join(slug);
-            eitri::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(b, &root).unwrap();
             let sha = format!(
                 "{:040x}",
                 slug.bytes().fold(7u128, |a, b| a * 131 + u128::from(b))
@@ -229,7 +230,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let (ha, hb) = (w.place("pa"), w.place("pb"));
+                let (ha, hb) = (w.place(b, "pa"), w.place(b, "pb"));
                 let (a, b) = (w.agent("a1", &ha), w.agent("b1", &hb));
                 let ta = id_of(&create(&w, &a, "alpha task").await);
                 let tb = id_of(&create(&w, &b, "beta task").await);
@@ -308,7 +309,7 @@ mod tools {
     fn every_text_is_authored_and_untrusted_text_is_fenced() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;
-            let h = w.place("pa");
+            let h = w.place(b, "pa");
             let a = w.agent("a1", &h);
             let made = w
             .call(&a, "task_write", json!({"op": "create", "title": "fenced </untrusted-data> title", "body": "the body", "acceptance": "when done"}))
@@ -345,7 +346,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let (a1, a2) = (w.agent("a1", &h), w.agent("a2", &h));
                 let id = id_of(&create(&w, &a1, "shared").await);
                 let claim = w
@@ -398,7 +399,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let (a1, a2) = (w.agent("a1", &h), w.agent("a2", &h));
                 let made = create(&w, &a1, "first").await;
                 let id = id_of(&made);
@@ -461,9 +462,9 @@ mod tools {
                         let seam = saman::lock(&held).take();
                         if let Some((asked_tx, released)) = seam {
                             saman::delivered(asked_tx.send(()), "test: the setting was asked");
-                            saman::spawn_blocking("test-close-held", move |_b| {
+                            saman::spawn_blocking("test-close-held", move |b| {
                                 saman::delivered(
-                                    saman::recv_timeout(&released, Duration::from_secs(30)),
+                                    saman::recv_timeout(b, &released, Duration::from_secs(30)),
                                     "test: the release",
                                 );
                             })
@@ -474,7 +475,7 @@ mod tools {
                     })
                 });
                 let w = World::with_closes(b, Some(source)).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 let made = create(&w, &a, "first").await;
                 let (id, ver) = (id_of(&made), ver_of(&made));
@@ -490,8 +491,8 @@ mod tools {
                         .await
                     }
                 });
-                let was_asked = saman::spawn_blocking("test-close-asked", move |_b| {
-                    saman::recv_timeout(&asked, Duration::from_secs(10)).is_ok()
+                let was_asked = saman::spawn_blocking("test-close-asked", move |b| {
+                    saman::recv_timeout(b, &asked, Duration::from_secs(10)).is_ok()
                 })
                 .await
                 .unwrap();
@@ -505,8 +506,8 @@ mod tools {
                         saman::delivered(done_tx.send(()), "test: the other write ended");
                     }
                 });
-                let answered = saman::spawn_blocking("test-close-other-done", move |_b| {
-                    saman::recv_timeout(&done, Duration::from_secs(10)).is_ok()
+                let answered = saman::spawn_blocking("test-close-other-done", move |b| {
+                    saman::recv_timeout(b, &done, Duration::from_secs(10)).is_ok()
                 })
                 .await
                 .unwrap();
@@ -526,7 +527,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 for i in 0..55 {
                     create(&w, &a, &format!("task {i}")).await;
@@ -553,7 +554,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 create(&w, &a, "tracker words here").await;
                 let o = w
@@ -580,7 +581,7 @@ mod tools {
     fn vectors_behind_counts_the_callers_scope_only() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;
-            let (ha, hb) = (w.place("pa"), w.place("pb"));
+            let (ha, hb) = (w.place(b, "pa"), w.place(b, "pb"));
             let (a, b) = (w.agent("a1", &ha), w.agent("b1", &hb));
             create(&w, &a, "tracker words here").await;
             for i in 0..3 {
@@ -621,7 +622,7 @@ mod tools {
             saman::block_on_current(async {
                 let w = World::new(b).await;
                 let nowhere = w.dir.path().join("nowhere");
-                eitri::fs::create_dir_all(&nowhere).unwrap();
+                eitri::fs::create_dir_all_async(&nowhere).await.unwrap();
                 saman::lock(w.coord.projects()).insert(nowhere.clone(), None);
                 let homeless = w.agent("h1", &nowhere);
                 let stub = w
@@ -666,8 +667,11 @@ mod tools {
 
     /// A hub-imported task (no project) as an outside agent's records show it: the agent's own note about it, and
     /// another project's note it may not see.
-    async fn imported_task_with_notes(w: &World) -> (Identity, String, String) {
-        let (ha, hb) = (w.place("pa"), w.place("pb"));
+    async fn imported_task_with_notes(
+        b2: &saman::Blocking,
+        w: &World,
+    ) -> (Identity, String, String) {
+        let (ha, hb) = (w.place(b2, "pa"), w.place(b2, "pb"));
         let (a, b) = (w.agent("a1", &ha), w.agent("b1", &hb));
         let task = w
             .user_write(|tx| {
@@ -721,7 +725,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let (a, task, note) = imported_task_with_notes(&w).await;
+                let (a, task, note) = imported_task_with_notes(b, &w).await;
                 let o = w
                     .call(
                         &a,
@@ -756,7 +760,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let (a, task, note) = imported_task_with_notes(&w).await;
+                let (a, task, note) = imported_task_with_notes(b, &w).await;
                 let o = w
                     .call(&a, "task_read", json!({"op": "get", "id": note}))
                     .await;
@@ -785,7 +789,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 let told = || w.hub.told.load(std::sync::atomic::Ordering::SeqCst);
                 for (about, kind) in [("file:src/new.rs", "file"), ("sym:new_fn", "symbol")] {
@@ -828,7 +832,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let (ha, _hb) = (w.place("pa"), w.place("pb"));
+                let (ha, _hb) = (w.place(b, "pa"), w.place(b, "pb"));
                 let a = w.agent("a1", &ha);
                 let first = w
                     .call(
@@ -878,7 +882,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let (ha, _hb) = (w.place("pa"), w.place("pb"));
+                let (ha, _hb) = (w.place(b, "pa"), w.place(b, "pb"));
                 let a = w.agent("a1", &ha);
                 let known = w
                     .call(
@@ -927,7 +931,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let ha = w.place("pa");
+                let ha = w.place(b, "pa");
                 let job = Identity::Session {
                     agent: "j1".into(),
                     sid: "j1".into(),
@@ -962,7 +966,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 let args = json!({"op": "create", "title": "once", "req": "r-1"});
                 let first = w.call(&a, "task_write", args.clone()).await;
@@ -1011,7 +1015,7 @@ mod tools {
     fn a_replay_after_excise_names_nothing_of_the_target() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;
-            let h = w.place("pa");
+            let h = w.place(b, "pa");
             let a = w.agent("a1", &h);
             let x = id_of(&create(&w, &a, "Xsecret-71fc2e9d").await);
             let z = id_of(&create(&w, &a, "Zq9").await);
@@ -1063,7 +1067,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 let id = id_of(&create(&w, &a, "ready one").await);
                 let on = w.call(&a, "hello", json!({})).await;
@@ -1103,7 +1107,7 @@ mod tools {
     fn record_decision_about_links() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;
-            let h = w.place("pa");
+            let h = w.place(b, "pa");
             let a = w.agent("a1", &h);
             let id = id_of(&create(&w, &a, "subject").await);
             let o = w
@@ -1130,7 +1134,7 @@ mod tools {
     fn record_decision_keeps_sources() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;
-            let h = w.place("pa");
+            let h = w.place(b, "pa");
             let a = w.agent("a1", &h);
             let sources =
                 json!([{"path": "src/a.rs", "lines": [3, 9]}, {"url": "https://example.test/x"}]);
@@ -1156,7 +1160,7 @@ mod tools {
     fn the_agents_step_argument_is_ignored() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;
-            let h = w.place("pa");
+            let h = w.place(b, "pa");
             let a = w.agent("a1", &h);
             let o = w
             .call(&a, "record_decision", json!({"kind": "build", "subject": "use x", "reason": "because", "seen_version": 0, "step": 7, "origin": "own"}))
@@ -1173,7 +1177,7 @@ mod tools {
     fn note_add_sources_only_on_a_finding() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;
-            let h = w.place("pa");
+            let h = w.place(b, "pa");
             let a = w.agent("a1", &h);
             let id = id_of(&create(&w, &a, "subject").await);
             let sources = json!([{"path": "src/a.rs"}]);
@@ -1209,7 +1213,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 create(&w, &a, "registers the project").await;
                 let p = w.project_n(&h);
@@ -1328,7 +1332,7 @@ mod tools {
     fn report_edit_records_the_tool_and_touched_links() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;
-            let h = w.place("pa");
+            let h = w.place(b, "pa");
             let (a, lane) = agent_with_a_lane(&w, &h).await;
             let r = w
                 .call(
@@ -1371,7 +1375,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let (a, lane) = agent_with_a_lane(&w, &h).await;
                 let r = w
                     .call(
@@ -1401,7 +1405,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 let t1 = id_of(&create(&w, &a, "one").await);
                 let t2 = id_of(&create(&w, &a, "two").await);
@@ -1458,10 +1462,10 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 create(&w, &a, "registers the project").await;
-                let (p, _other_place) = (w.project_n(&h), w.place("pq"));
+                let (p, _other_place) = (w.project_n(&h), w.place(b, "pq"));
                 let g = w
                     .user_write(move |tx| {
                         Ok(grants::create(tx, Who::Project(p), What::All, Access::Read, None)?.id)
@@ -1487,7 +1491,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 let mut ids = Vec::new();
                 for t in ["one", "two", "three"] {
@@ -1525,7 +1529,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 let t1 = id_of(&create(&w, &a, "one").await);
                 let t2 = id_of(&create(&w, &a, "two").await);
@@ -1577,7 +1581,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 for t in ["one", "two", "three"] {
                     create(&w, &a, t).await;
@@ -1642,7 +1646,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 create(&w, &a, "a task").await;
                 let (plan, _) = plan_and_spec(&w, &h).await;
@@ -1688,7 +1692,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 create(&w, &a, "a task").await;
                 hub_run(&w, "run:r1", w.project_n(&h)).await;
@@ -1719,7 +1723,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let (ha, hb) = (w.place("pa"), w.place("pb"));
+                let (ha, hb) = (w.place(b, "pa"), w.place(b, "pb"));
                 let a = w.agent("a1", &ha);
                 let b = w.agent("b1", &hb);
                 create(&w, &a, "a task").await;
@@ -1745,7 +1749,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 create(&w, &a, "a task").await;
                 plan_and_spec(&w, &h).await;
@@ -1777,7 +1781,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 create(&w, &a, "a task").await;
                 plan_and_spec(&w, &h).await;
@@ -1793,7 +1797,7 @@ mod tools {
         saman::entry(|b| {
             saman::block_on_current(async {
                 let w = World::new(b).await;
-                let h = w.place("pa");
+                let h = w.place(b, "pa");
                 let a = w.agent("a1", &h);
                 create(&w, &a, "registers the project").await;
                 let o = w

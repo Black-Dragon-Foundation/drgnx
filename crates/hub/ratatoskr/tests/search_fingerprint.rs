@@ -107,7 +107,7 @@ fn repo(b: &saman::Blocking, dir: &Path) {
             .unwrap();
         assert!(st.success(), "git {args:?}");
     };
-    eitri::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(b, dir).unwrap();
     git(&["init", "-q"]);
     add_files(b, dir, 3, "one");
     git(&["add", "-A"]);
@@ -117,7 +117,7 @@ fn repo(b: &saman::Blocking, dir: &Path) {
 fn add_files(b: &saman::Blocking, dir: &Path, n: usize, tag: &str) {
     for i in 0..n {
         let f = dir.join(format!("core/{tag}{i}.el"));
-        eitri::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::fs::write(
             b,
             f,
@@ -128,8 +128,8 @@ fn add_files(b: &saman::Blocking, dir: &Path, n: usize, tag: &str) {
 }
 
 /// The vector cache files of STATE (`STATE/vectors/*.db`).
-fn cache_files(state: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = eitri::fs::read_dir(state.join("vectors")) else {
+fn cache_files(b: &saman::Blocking, state: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = eitri::fs::read_dir(b, state.join("vectors")) else {
         return Vec::new();
     };
     rd.filter_map(|e| e.ok().map(|e| e.path()))
@@ -157,7 +157,7 @@ async fn project(b: &saman::Blocking, embedders: Vec<Arc<dyn DocEmbedder>>) -> F
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
-            parsers: ratatoskr::parse_worker::test_parsers(),
+            parsers: ratatoskr::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders,
             power_root: PathBuf::from("/nonexistent"),
@@ -180,8 +180,8 @@ async fn project(b: &saman::Blocking, embedders: Vec<Arc<dyn DocEmbedder>>) -> F
 impl Fixture {
     /// `(fingerprint, rows)` of the state's vector caches' chunk vectors (the path vectors left out), one per cache file
     /// with any: the fixture's project is the only one of its state, so a cache's rows are its keys.
-    async fn vec_models(&self) -> Vec<(String, i64)> {
-        let mut out: Vec<(String, i64)> = cache_files(self._state.path())
+    async fn vec_models(&self, b: &saman::Blocking) -> Vec<(String, i64)> {
+        let mut out: Vec<(String, i64)> = cache_files(b, self._state.path())
             .iter()
             .filter_map(|f| {
                 let c = rusqlite::Connection::open_with_flags(
@@ -207,9 +207,9 @@ impl Fixture {
     }
 
     /// `(kind, key)` of every vector in the state's caches (0 a chunk's, 1 a path's).
-    fn written(&self) -> std::collections::HashSet<(i64, Vec<u8>)> {
+    fn written(&self, b: &saman::Blocking) -> std::collections::HashSet<(i64, Vec<u8>)> {
         let mut out = std::collections::HashSet::new();
-        for f in cache_files(self._state.path()) {
+        for f in cache_files(b, self._state.path()) {
             let c = rusqlite::Connection::open_with_flags(
                 &f,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -246,12 +246,13 @@ impl Fixture {
 
     async fn wait_for_rows(
         &self,
+        b: &saman::Blocking,
         what: &str,
         f: impl Fn(&[(String, i64)]) -> bool,
     ) -> Vec<(String, i64)> {
         let f = &f;
         skuld::wait_until_async(what, 30, || async move {
-            let seen = self.vec_models().await;
+            let seen = self.vec_models(b).await;
             f(&seen).then_some(seen)
         })
         .await
@@ -278,7 +279,7 @@ fn swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay() {
             f.project.start_tier2();
             let keys_a = f.live_keys().await;
             let a = f
-                .wait_for_rows("the rows of model a", |r| {
+                .wait_for_rows(b, "the rows of model a", |r| {
                     r.iter().map(|(_, n)| n).sum::<i64>() == keys_a
                 })
                 .await;
@@ -292,7 +293,7 @@ fn swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay() {
             f.project.refresh_now().await.unwrap();
             let keys_b = f.live_keys().await;
             let b = f
-                .wait_for_rows("the rows of model b", |r| {
+                .wait_for_rows(b, "the rows of model b", |r| {
                     r.iter()
                         .filter(|(m, _)| *m != hex_a)
                         .map(|(_, n)| n)
@@ -334,7 +335,7 @@ fn sent_text_hashes_to_its_key() {
             let f = project(b, vec![e.clone() as Arc<dyn DocEmbedder>]).await;
             f.project.start_tier2();
             let chunks = f.live_keys().await;
-            f.wait_for_rows("the chunk rows", |r| {
+            f.wait_for_rows(b, "the chunk rows", |r| {
                 r.iter().map(|(_, n)| n).sum::<i64>() == chunks
             })
             .await;
@@ -349,7 +350,7 @@ fn sent_text_hashes_to_its_key() {
                     .then_some(())
             })
             .await;
-            let written = f.written();
+            let written = f.written(b);
             assert!(
                 written.iter().any(|(k, _)| *k == 1),
                 "the files' path keys too: {written:?}"
@@ -415,7 +416,7 @@ fn wrong_dims_are_refused_on_write() {
                 "{why}"
             );
             assert_eq!(
-                f.vec_models().await,
+                f.vec_models(b).await,
                 vec![],
                 "nothing of the batch was written"
             );
@@ -490,7 +491,7 @@ fn no_label_reaches_the_store() {
             f.project.start_tier2();
             let keys = f.live_keys().await;
             let rows = f
-                .wait_for_rows("the server's rows", |r| {
+                .wait_for_rows(b, "the server's rows", |r| {
                     r.iter().map(|(_, n)| n).sum::<i64>() == keys
                 })
                 .await;

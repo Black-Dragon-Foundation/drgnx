@@ -122,7 +122,7 @@ const QUESTIONS: [&str; 2] = [
 /// A two-file Python project in a git repo, and the two questions asked of it.
 fn fixture(b: &saman::Blocking, dir: &Path) -> (PathBuf, PathBuf) {
     let root = dir.join("proj");
-    eitri::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(b, &root).unwrap();
     git(b, &root, &["init", "-q"]);
     eitri::fs::write(
         b,
@@ -167,7 +167,7 @@ fn eval_run(
     extra: &[&str],
 ) -> Value {
     let home = dir.join("home");
-    eitri::fs::create_dir_all(&home).unwrap();
+    eitri::fs::create_dir_all(b, &home).unwrap();
     let out = dir.join(format!("{tag}.json"));
     let run = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
         .args(["search", "eval", "run"])
@@ -192,7 +192,7 @@ fn eval_run(
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
-    serde_json::from_slice(&eitri::fs::read(&out).unwrap()).unwrap()
+    serde_json::from_slice(&eitri::fs::read(b, &out).unwrap()).unwrap()
 }
 
 fn query_text(q: &str) -> String {

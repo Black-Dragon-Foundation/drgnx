@@ -189,12 +189,12 @@ fn touch(b: &saman::Blocking, wt: &Path, file: &str, prefix: &str) {
 }
 
 /// Every file under DIR.
-fn walk(dir: &Path) -> Vec<PathBuf> {
+fn walk(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
-    for e in eitri::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for e in eitri::fs::read_dir(b, dir).into_iter().flatten().flatten() {
         let p = e.path();
         if p.is_dir() {
-            out.extend(walk(&p));
+            out.extend(walk(b, &p));
         } else {
             out.push(p);
         }
@@ -364,7 +364,7 @@ fn a_missing_tool_fails_toolcheck() {
     // the job's own log, wherever the check put it under its folder
     let mut all = format!("{text}\n{summary}");
     let out = wt.join(".claude/tmp/check/fxtools");
-    for e in walk(&out) {
+    for e in walk(b, &out) {
         all.push_str(&eitri::fs::read_to_string(b, &e).unwrap_or_default());
     }
     assert!(

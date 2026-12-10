@@ -1129,7 +1129,7 @@ pub(crate) mod tests {
     /// A repository NAME under BASE with one commit at DATE.
     pub(crate) fn repo(b: &saman::Blocking, base: &Path, name: &str, date: Option<i64>) -> PathBuf {
         let dir = base.join(name);
-        eitri::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         sh(b, &dir, &["init", "-q"], None);
         eitri::fs::write(b, dir.join("f"), name).unwrap();
         if let Some(d) = date {
@@ -1281,7 +1281,7 @@ pub(crate) mod tests {
             assert_eq!(a.look.key, b.look.key);
             assert_eq!(a.look.roots, b.look.roots);
             assert_eq!(b.slug, "main-repo");
-            eitri::fs::create_dir(wt.join("sub")).unwrap();
+            eitri::fs::create_dir(b2, wt.join("sub")).unwrap();
             assert_eq!(repo_of_ref(b2, &wt.join("sub")).look.key, a.look.key);
             let (_d, _p, mut conn) = testkit::db();
             let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
@@ -1414,7 +1414,7 @@ pub(crate) mod tests {
             let slow = d.path().join("slow-git");
             hlaup::write(b, &slow, "#!/bin/sh\nsleep 5\n").unwrap();
             // the error names the 300 ms bound it gave up at: the first call, not the sleep's 5 s
-            let r = resolve_by(&dir, |d, a| {
+            let r = resolve_by(b, &dir, |d, a| {
                 git_at(b, &slow, d, a, Duration::from_millis(300))
             });
             let e = r
@@ -1429,12 +1429,12 @@ pub(crate) mod tests {
             let no = d.path().join("no-git");
             hlaup::write(b, &no, "#!/bin/sh\nexit 128\n").unwrap();
             assert!(
-                resolve_by(&dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5)))
+                resolve_by(b, &dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5)))
                     .unwrap()
                     .is_none()
             );
             assert!(matches!(
-                observe_by(&dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5))).unwrap(),
+                observe_by(b, &dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5))).unwrap(),
                 Observed::Folder(_)
             ));
         })
@@ -1536,7 +1536,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
             let plain = base.path().join("plain");
-            eitri::fs::create_dir(&plain).unwrap();
+            eitri::fs::create_dir_async(&plain).await.unwrap();
             let (a_id, plain_id) = {
                 let door = Door::new(spawn(work.clone()).await);
                 let a = door.identify(&dir).await.unwrap();

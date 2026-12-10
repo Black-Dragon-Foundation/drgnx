@@ -61,10 +61,10 @@ fn endpoint() -> String {
 }
 
 /// One request to the fleet's mock; its whole answer.
-fn mock(method: &str, path: &str, body: &str) -> String {
+fn mock(b: &saman::Blocking, method: &str, path: &str, body: &str) -> String {
     let base = endpoint();
     let addr = base.trim_start_matches("http://").trim_end_matches('/');
-    let mut s = eitri::socket::connect_tcp(addr).unwrap();
+    let mut s = eitri::socket::connect_tcp(b, addr).unwrap();
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: mock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
@@ -76,21 +76,21 @@ fn mock(method: &str, path: &str, body: &str) -> String {
 }
 
 /// `POST /__mock/NAME` with BODY to the fleet's mock.
-fn knob(name: &str, body: &str) {
-    let out = mock("POST", &format!("/__mock/{name}"), body);
+fn knob(b: &saman::Blocking, name: &str, body: &str) {
+    let out = mock(b, "POST", &format!("/__mock/{name}"), body);
     assert!(out.starts_with("HTTP/1.1 200"), "{name}: {out}");
 }
 
 /// What the mock holds (`GET /__mock/resources`, which needs no credentials).
-fn resources() -> serde_json::Value {
-    let out = mock("GET", "/__mock/resources", "");
+fn resources(b2: &saman::Blocking) -> serde_json::Value {
+    let out = mock(b2, "GET", "/__mock/resources", "");
     let body = out.split_once("\r\n\r\n").map_or("", |(_, b)| b);
     serde_json::from_str(body).unwrap_or_else(|e| panic!("the mock's resources: {e}: {out}"))
 }
 
 /// Machine ID's state as the mock holds it (`running`, `shutting-down`, `terminated`, …).
-fn state_of(id: &str) -> String {
-    resources()["instances"]
+fn state_of(b: &saman::Blocking, id: &str) -> String {
+    resources(b)["instances"]
         .as_array()
         .into_iter()
         .flatten()
@@ -101,8 +101,8 @@ fn state_of(id: &str) -> String {
 }
 
 /// Whether machine ID has ended: terminated, or on its way there.
-fn ended(id: &str) -> bool {
-    matches!(state_of(id).as_str(), "shutting-down" | "terminated")
+fn ended(b: &saman::Blocking, id: &str) -> bool {
+    matches!(state_of(b, id).as_str(), "shutting-down" | "terminated")
 }
 
 /// A started machine and what reaches it: its pinned host keys, the hub's agent with a fresh key, its certificate.
@@ -365,7 +365,7 @@ mod ca {
                 let m = start(b, "c1").await;
                 // the user's agent: a listener that records any connection
                 let users = m.runtime.path().join("users-agent.sock");
-                let fake = eitri::socket::listen_unix(&users).unwrap();
+                let fake = eitri::socket::listen_unix_async(&users).await.unwrap();
                 fake.set_nonblocking(true).unwrap();
                 // SAFETY: the rows run one at a time (--test-threads=1); the ssh the transport starts inherits it
                 unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
@@ -441,7 +441,7 @@ mod ca {
                 );
                 t.stop("c2").await;
                 // the machine's sshd restarts with new host keys (the knob returns once it has)
-                knob("rotate-hostkey", &format!("{{\"id\": \"{}\"}}", m.id));
+                knob(b, "rotate-hostkey", &format!("{{\"id\": \"{}\"}}", m.id));
                 match t.open(&m.cfg).await {
                     Err(LinkError::HostKeyChanged) => {}
                     Err(e) => panic!("a changed host key must be refused as one, not {e:?}"),
@@ -492,12 +492,15 @@ mod cloud {
         ratatoskr::runners::queue::TestQueue,
         UnboundedReceiver<LinkEvent>,
     ) {
-        let (q, events) = Queue::for_test(QueueCfg {
-            hub_id: hub.into(),
-            exec_root: dir.to_path_buf(),
-            local: LocalRunner::new(b, Admission::Fixed(1), dir),
-            store: dir.join("runtime.db"),
-        });
+        let (q, events) = Queue::for_test(
+            b,
+            QueueCfg {
+                hub_id: hub.into(),
+                exec_root: dir.to_path_buf(),
+                local: LocalRunner::new(b, Admission::Fixed(1), dir),
+                store: dir.join("runtime.db"),
+            },
+        );
         q.adopt_on_owner("xbusy", Priority::P1, now());
         (q, events)
     }
@@ -610,6 +613,7 @@ mod cloud {
 
     /// Waits until JOB runs on M and its log, the hub's copy, says it started.
     async fn running(
+        b: &saman::Blocking,
         q: &Queue,
         events: &mut UnboundedReceiver<LinkEvent>,
         outcomes: &mut Vec<Outcome>,
@@ -625,7 +629,7 @@ mod cloud {
             "the job running on the cloud machine",
             |q, _| {
                 let on = q.row_on_owner(job)?.machine.as_deref() == Some(m.name());
-                let started = eitri::fs::read(&log).is_ok_and(|l| l.ends_with(b"started\n"));
+                let started = eitri::fs::read(b, &log).is_ok_and(|l| l.ends_with(b"started\n"));
                 (on && started).then_some(())
             },
         )
@@ -658,9 +662,10 @@ mod cloud {
                 let _ssh = attach(b, &q, &m, &root, hub, &w.dir, &img);
                 q.submit_on_owner(parked("xcspot", &img), now());
                 let mut outcomes = vec![];
-                running(&q, &mut events, &mut outcomes, dir.path(), &m, "xcspot").await;
+                running(b, &q, &mut events, &mut outcomes, dir.path(), &m, "xcspot").await;
 
                 knob(
+                    b,
                     "spot-notice",
                     &format!(r#"{{"id": "{}", "in_s": 0}}"#, m.id),
                 );
@@ -710,9 +715,9 @@ mod cloud {
                 );
 
                 // the interruption, 2 minutes after the notice: the provider ends the machine
-                knob("clock", r#"{"advance_s": 121}"#);
+                knob(b, "clock", r#"{"advance_s": 121}"#);
                 skuld::wait_until("the machine taken back", WAIT, || {
-                    ended(&m.id).then_some(())
+                    ended(b, &m.id).then_some(())
                 });
                 let mut lost = false;
                 skuld::wait_until_async("the link to the ended machine lost", WAIT, || {
@@ -771,7 +776,16 @@ mod cloud {
                 let mut ssh = attach(b, &q, &busy, &busy_root, hub, &bw.dir, &img);
                 q.submit_on_owner(parked("xcbusy", &img), now());
                 let mut outcomes = vec![];
-                running(&q, &mut events, &mut outcomes, dir.path(), &busy, "xcbusy").await;
+                running(
+                    b,
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    dir.path(),
+                    &busy,
+                    "xcbusy",
+                )
+                .await;
                 // the hub dies: its ssh killed, its queue gone
                 ssh.kill().await.unwrap();
                 drop(q);
@@ -791,26 +805,26 @@ mod cloud {
                 // the idle machine: 60 s before its idle time it stays, at it it ends
                 idle.set_clock(b, &iw, iw.t0 + DESIGN.idle - 60);
                 skuld::window(TWO_LOOKS, "the idle machine ending early");
-                assert_eq!(state_of(&idle.id), "running");
+                assert_eq!(state_of(b, &idle.id), "running");
                 idle.set_clock(b, &iw, iw.t0 + DESIGN.idle);
                 skuld::wait_until("the idle machine ended by its watchdog", WAIT, || {
-                    ended(&idle.id).then_some(())
+                    ended(b, &idle.id).then_some(())
                 });
 
                 // the busy machine: past its idle time it stays (it has a job), and 60 s before the unattended lifetime
                 busy.set_clock(b, &bw, bw.t0 + DESIGN.idle + 60);
                 skuld::window(TWO_LOOKS, "the busy machine ending while idle-timed");
-                assert_eq!(state_of(&busy.id), "running");
+                assert_eq!(state_of(b, &busy.id), "running");
                 assert!(!jobs().is_empty(), "its job still runs");
                 busy.set_clock(b, &bw, contact + DESIGN.unattended - 60);
                 skuld::window(
                     TWO_LOOKS,
                     "the busy machine ending before its unattended lifetime",
                 );
-                assert_eq!(state_of(&busy.id), "running");
+                assert_eq!(state_of(b, &busy.id), "running");
                 busy.set_clock(b, &bw, contact + DESIGN.unattended);
                 skuld::wait_until("the busy machine ended by its watchdog", WAIT, || {
-                    ended(&busy.id).then_some(())
+                    ended(b, &busy.id).then_some(())
                 });
             })
         })
@@ -832,11 +846,11 @@ mod cloud {
                 let w = watched.watchdog(b, &root, DESIGN);
                 let unwatched = start(b, "cbare").await;
                 let aws = aws();
-                let t_mock = resources()["now"].as_u64().expect("the mock's clock");
-                let machines = || resources()["instances"].as_array().map_or(0, Vec::len);
+                let t_mock = resources(b)["now"].as_u64().expect("the mock's clock");
+                let machines = || resources(b)["instances"].as_array().map_or(0, Vec::len);
                 let before = machines();
 
-                knob("expire", "{}");
+                knob(b, "expire", "{}");
                 let req = StartReq {
                     token: format!("tok-cnew-{}", std::process::id()),
                     name: "drgnx-cnew".into(),
@@ -879,19 +893,19 @@ mod cloud {
                     other => panic!("the sweeper must pause on expired credentials: {other:?}"),
                 }
                 for id in [&watched.id, &unwatched.id] {
-                    assert_eq!(state_of(id), "running", "a paused sweeper ends nothing");
+                    assert_eq!(state_of(b, id), "running", "a paused sweeper ends nothing");
                 }
                 assert_eq!(machines(), before, "nothing new started");
 
                 // the machine's own layer: its watchdog ends it at its lifetime, credentials or not
                 watched.set_clock(b, &w, w.t0 + DESIGN.lifetime);
                 skuld::wait_until("the watched machine ended by its watchdog", WAIT, || {
-                    ended(&watched.id).then_some(())
+                    ended(b, &watched.id).then_some(())
                 });
-                assert_eq!(state_of(&unwatched.id), "running");
+                assert_eq!(state_of(b, &unwatched.id), "running");
 
                 // the user logs in: the next pass resumes and ends what is past its bound
-                knob("token", "{}");
+                knob(b, "token", "{}");
                 let swept = match sweeper
                     .pass(&aws, late + 600, &reached, CapState::Under)
                     .await
@@ -911,7 +925,7 @@ mod cloud {
                 );
                 assert_eq!(sweeper.paused(), None);
                 skuld::wait_until("the unwatched machine ended by the sweeper", WAIT, || {
-                    ended(&unwatched.id).then_some(())
+                    ended(b, &unwatched.id).then_some(())
                 });
             })
         })

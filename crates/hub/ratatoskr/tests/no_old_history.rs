@@ -13,15 +13,15 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-fn manifests(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(read) = eitri::fs::read_dir(dir) else {
+fn manifests(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(read) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in read.flatten() {
         let p = e.path();
         let name = e.file_name();
         if p.is_dir() && name != "target" && name != ".claude" && name != "node_modules" {
-            manifests(&p, out);
+            manifests(b, &p, out);
         } else if name == "Cargo.toml" {
             out.push(p);
         }
@@ -44,7 +44,7 @@ fn no_workspace_crate_depends_on_verdandi_or_loro() {
         let root = root();
         let mut found = Vec::new();
         for top in ["crates", "app", "xtask", "test"] {
-            manifests(&root.join(top), &mut found);
+            manifests(b, &root.join(top), &mut found);
         }
         found.push(root.join("Cargo.toml"));
         let mut bad = Vec::new();

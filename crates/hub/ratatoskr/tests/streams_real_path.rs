@@ -34,11 +34,11 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
         saman::Executor::new(2).unwrap().drive(async {
             let root = Root::new(b);
             let proj: PathBuf = root.dir.path().join("h").join("proj");
-            eitri::fs::create_dir_all(&proj).unwrap();
+            eitri::fs::create_dir_all_async(&proj).await.unwrap();
             let mut hub = Hub::start(b, &root, 1);
-            hub.wait_ready(b, &root.socket());
+            hub.wait_ready(b, &root.socket(b));
             let link = Link::open_at(
-                root.socket(),
+                root.socket(b),
                 Opts::default(),
                 &saman::Handle::current().unwrap(),
             );
@@ -119,7 +119,7 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
             };
             j.append(b, &create).unwrap();
             j.append(b, &insert).unwrap();
-            j.sync().unwrap();
+            j.sync(b).unwrap();
             match next(&changes, "the change of the take").await {
                 Delivery::Change(c) => {
                     assert_eq!(c.store, StoreId::from("streams"));

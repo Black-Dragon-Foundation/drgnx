@@ -378,9 +378,9 @@ fn model_dir() -> PathBuf {
 }
 
 /// The built-in model's worker, on the CPU path.
-fn builtin(dir: &Path) -> WorkerEmbedder {
+fn builtin(b: &saman::Blocking, dir: &Path) -> WorkerEmbedder {
     let power = dir.join("power");
-    eitri::fs::create_dir_all(&power).unwrap();
+    eitri::fs::create_dir_all(b, &power).unwrap();
     WorkerEmbedder::new(WorkerSpec {
         exe: PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr")),
         model: BUILTIN.into(),
@@ -451,7 +451,7 @@ fn entity_vectors_fill_with_builtin() {
             )
             .await;
             let down = g.embedders(&tei_chain()).unwrap().remove(0);
-            let own = builtin(dir.path());
+            let own = builtin(b, dir.path());
             let db = CoordDb::spawn(b, dir.path().join("work.db"));
             for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
                 put(&db, id, title).await;

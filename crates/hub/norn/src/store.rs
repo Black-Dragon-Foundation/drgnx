@@ -410,7 +410,8 @@ pub(crate) mod tests {
                 job_task(&urdr::Connection::open(&file).unwrap(), "j#1");
                 let (f2, install) = (file.clone(), accepting(dir.path()));
                 let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
-                let (writer, handle) = Writer::spawn(&file, WriterOpts::default(), rule).unwrap();
+                let (writer, handle) =
+                    Writer::spawn(b2, &file, WriterOpts::default(), rule).unwrap();
                 handle.tick().await;
                 let h2 = handle.clone();
                 let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
@@ -445,7 +446,7 @@ pub(crate) mod tests {
                 let replace = |next: &Path| {
                     for ext in ["-wal", "-shm"] {
                         crate::removed(
-                            eitri::fs::remove_file(dir.path().join(format!("work.db{ext}"))),
+                            eitri::fs::remove_file(b2, dir.path().join(format!("work.db{ext}"))),
                             "a stale work.db sidecar",
                         );
                     }
@@ -495,10 +496,10 @@ pub(crate) mod tests {
             let ticking = {
                 let db = db.clone();
                 saman::spawn_thread("test-tick-open", move |b| {
-                    db.tick_with(|p| {
+                    db.tick_with(b, |p| {
                         saman::delivered(reached_tx.send(()), "test: the open began");
                         saman::delivered(
-                            saman::recv_timeout(&released, Duration::from_secs(30)),
+                            saman::recv_timeout(b, &released, Duration::from_secs(30)),
                             "test: the release",
                         );
                         open(b, p)
@@ -506,7 +507,7 @@ pub(crate) mod tests {
                 })
                 .unwrap()
             };
-            let began = saman::recv_timeout(&reached, Duration::from_secs(10)).is_ok();
+            let began = saman::recv_timeout(b, &reached, Duration::from_secs(10)).is_ok();
             let (done_tx, done) = mpsc::channel::<()>();
             let looking = {
                 let db = db.clone();
@@ -516,11 +517,11 @@ pub(crate) mod tests {
                 })
                 .unwrap()
             };
-            let answered = saman::recv_timeout(&done, Duration::from_secs(10)).is_ok();
+            let answered = saman::recv_timeout(b, &done, Duration::from_secs(10)).is_ok();
             // let everything go before any assert, so a failure leaves no thread waiting
             saman::delivered(release.send(()), "test: the release send");
-            saman::join(ticking).unwrap();
-            saman::join(looking).unwrap();
+            saman::join(b, ticking).unwrap();
+            saman::join(b, looking).unwrap();
             assert!(began, "the tick did not open the replaced file");
             assert!(answered, "a look at the state waited for the open");
         })
@@ -564,7 +565,9 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(kv, SCHEMA.to_string());
             let other = dir.path().join("other").join("work.db");
-            eitri::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all_async(other.parent().unwrap())
+                .await
+                .unwrap();
             make(&other, 6);
             job_task(&urdr::Connection::open(&other).unwrap(), "j#1");
             let o2 = other.clone();
@@ -596,86 +599,90 @@ pub(crate) mod tests {
     /// a PASSIVE checkpoint finds no reader in its way, and the first event the hub adds (a `report_test`) answers.
     #[test]
     fn after_a_reset_at_start_no_connection_holds_the_write_lock() {
-        saman::block_on_current(async {
-            use urdr::graph::{ReadPool, Writer, WriterOpts};
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("work.db");
-            make(&file, 6);
-            let mut guard = urdr::graph::guard::Guard::default();
-            crate::grants::register(&mut guard);
-            let (f2, install) = (file.clone(), accepting(dir.path()));
-            let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
-            let (writer, handle) = Writer::spawn(
-                &file,
-                WriterOpts {
-                    guard: Arc::new(guard),
-                    ..WriterOpts::default()
-                },
-                rule,
-            )
-            .unwrap();
-            handle.tick().await;
-            assert!(matches!(
-                handle.status().last_open,
-                Some(OpenOutcome::Ready { schema: SCHEMA })
-            ));
-            let pool = ReadPool::open(&file, 4);
-            let h2 = handle.clone();
-            let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
-            // the front's reads at start: the schema, the instance, the newest event; then the tools'
-            let front = urdr::open_readonly(&file).unwrap();
-            assert_eq!(
-                urdr::meta(&front, "schema").unwrap(),
-                Some(SCHEMA.to_string())
-            );
-            assert!(urdr::meta(&front, "instance").unwrap().is_some());
-            front
-                .query_row("select coalesce(max(id), 0) from event", [], |r| {
-                    r.get::<_, i64>(0)
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                use urdr::graph::{ReadPool, Writer, WriterOpts};
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("work.db");
+                make(&file, 6);
+                let mut guard = urdr::graph::guard::Guard::default();
+                crate::grants::register(&mut guard);
+                let (f2, install) = (file.clone(), accepting(dir.path()));
+                let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
+                let (writer, handle) = Writer::spawn(
+                    b2,
+                    &file,
+                    WriterOpts {
+                        guard: Arc::new(guard),
+                        ..WriterOpts::default()
+                    },
+                    rule,
+                )
+                .unwrap();
+                handle.tick().await;
+                assert!(matches!(
+                    handle.status().last_open,
+                    Some(OpenOutcome::Ready { schema: SCHEMA })
+                ));
+                let pool = ReadPool::open(&file, 4);
+                let h2 = handle.clone();
+                let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
+                // the front's reads at start: the schema, the instance, the newest event; then the tools'
+                let front = urdr::open_readonly(&file).unwrap();
+                assert_eq!(
+                    urdr::meta(&front, "schema").unwrap(),
+                    Some(SCHEMA.to_string())
+                );
+                assert!(urdr::meta(&front, "instance").unwrap().is_some());
+                front
+                    .query_row("select coalesce(max(id), 0) from event", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .unwrap();
+                assert_eq!(jtasks(&db).await.len(), 0);
+                pool.with(|_b, c| {
+                    c.query_row("select count(*) from entity", [], |r| r.get::<_, i64>(0))
+                        .unwrap()
                 })
-                .unwrap();
-            assert_eq!(jtasks(&db).await.len(), 0);
-            pool.with(|_b, c| {
-                c.query_row("select count(*) from entity", [], |r| r.get::<_, i64>(0))
-                    .unwrap()
-            })
-            .await
-            .unwrap();
-            // no busy wait: a lock anyone holds is an error at once, never a 5 s sleep
-            let probe = urdr::Connection::open(&file).unwrap();
-            probe.busy_timeout(std::time::Duration::ZERO).unwrap();
-            probe
-                .execute_batch("begin immediate; rollback;")
-                .unwrap_or_else(|e| {
-                    panic!("a connection holds work.db's write lock after the start: {e}")
-                });
-            let blocked: i64 = probe
-                .query_row("pragma wal_checkpoint(passive)", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(blocked, 0, "a checkpoint met a lock");
-            drop(probe);
-            let id = crate::write::event::event_add(
-                &db,
-                hub_meta(),
-                crate::write::event::Event {
-                    at: 1.0,
-                    agent: Some("s-0000000a".into()),
-                    job: None,
-                    task: None,
-                    kind: crate::write::event::EventKind::Test,
-                    summary: "1 passed, 0 failed: before".into(),
-                    data: None,
-                    turn: false,
-                },
-            )
-            .await
-            .unwrap();
-            assert!(id > 0);
-            drop(front);
-            saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
                 .await
                 .unwrap();
+                // no busy wait: a lock anyone holds is an error at once, never a 5 s sleep
+                let probe = urdr::Connection::open(&file).unwrap();
+                probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+                probe
+                    .execute_batch("begin immediate; rollback;")
+                    .unwrap_or_else(|e| {
+                        panic!("a connection holds work.db's write lock after the start: {e}")
+                    });
+                let blocked: i64 = probe
+                    .query_row("pragma wal_checkpoint(passive)", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(blocked, 0, "a checkpoint met a lock");
+                drop(probe);
+                let id = crate::write::event::event_add(
+                    &db,
+                    hub_meta(),
+                    crate::write::event::Event {
+                        at: 1.0,
+                        agent: Some("s-0000000a".into()),
+                        job: None,
+                        task: None,
+                        kind: crate::write::event::EventKind::Test,
+                        summary: "1 passed, 0 failed: before".into(),
+                        data: None,
+                        turn: false,
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(id > 0);
+                drop(front);
+                saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
+                    .await
+                    .unwrap();
+            })
         })
+        .unwrap();
     }
 
     #[test]

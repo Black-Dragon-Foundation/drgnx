@@ -18,7 +18,7 @@ use std::time::Duration;
 const ANSWER_WITHIN: Duration = Duration::from_millis(100);
 
 fn started(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf) {
-    let socket = root.socket();
+    let socket = root.socket(b);
     let mut hub = Hub::start(b, root, 1);
     hub.wait_ready(b, &socket);
     // these rows block the hub's workers on purpose (`__test_block_workers`): its stall line is what they expect
@@ -28,8 +28,8 @@ fn started(b: &saman::Blocking, root: &Root) -> (Hub, PathBuf, PathBuf) {
 }
 
 /// Both workers of the hub held in sync work for MS ms, from a moment after this returns.
-fn block_workers(socket: &Path, ms: u64) {
-    let mut c = Client::open(socket);
+fn block_workers(b: &saman::Blocking, socket: &Path, ms: u64) {
+    let mut c = Client::open(b, socket);
     c.send(json!({"id": 1, "method": "__test_block_workers", "params": {"ms": ms}}));
     let (answer, _) = c.answer(1);
     assert_eq!(answer["result"], json!(true), "{answer}");
@@ -56,7 +56,7 @@ fn status_answers_while_every_worker_is_blocked() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
-        block_workers(&socket, 4000);
+        block_workers(b, &socket, 4000);
         let (status, took) = stale_status(b, &ctl);
         assert!(took < ANSWER_WITHIN, "status took {took:?}");
         assert_eq!(status["stalled"], json!(true), "{status}");
@@ -88,19 +88,19 @@ fn gone(b: &saman::Blocking, pid: u32) -> bool {
 fn forced_restart_drains_stores_and_reaps_groups() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         // the orderly stop takes a minute (`--test-slow-stop-ms`): it cannot end in the 10 s a stop gets
         let mut hub = Hub::start_with(b, &root, 1, &["--test-slow-stop-ms", "60000"]);
         hub.wait_ready(b, &socket);
         let ctl = ctl_of(&socket);
-        let mut c = Client::open(&socket);
+        let mut c = Client::open(b, &socket);
         c.send(json!({"id": 1, "method": "__test_group"}));
         let (answer, _) = c.answer(1);
         let group = answer["result"]["pid"].as_u64().expect("a pid") as u32;
         assert!(!gone(b, group), "the group runs");
         let asked = stund::real::instant();
         ask(b, &ctl, "restart", Duration::from_secs(5)).unwrap();
-        let status = hub.wait_exit();
+        let status = hub.wait_exit(b);
         // 10 s for the orderly stop, 5 s for the drains, and the process groups
         assert_eq!(status.code(), Some(75), "{status:?}");
         assert!(
@@ -109,7 +109,7 @@ fn forced_restart_drains_stores_and_reaps_groups() {
             asked.elapsed()
         );
         // the hub's log says what the forced end did to each group
-        let logs: String = eitri::fs::read_dir(root.log_dir())
+        let logs: String = eitri::fs::read_dir(b, root.log_dir())
             .unwrap()
             .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap_or_default())
             .collect();
@@ -122,7 +122,7 @@ fn forced_restart_drains_stores_and_reaps_groups() {
         });
         // the stores' files are whole: the hub that ends starts again on them
         let mut again = Hub::start(b, &root, 2);
-        again.wait_ready(b, &root.socket());
+        again.wait_ready(b, &root.socket(b));
         again.end(b);
         hub.end(b);
     })
@@ -134,7 +134,7 @@ fn control_socket_accepts_at_the_fd_limit() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
-        let mut c = Client::open(&socket);
+        let mut c = Client::open(b, &socket);
         c.send(json!({"id": 1, "method": "__test_nofile", "params": {"spare": 6}}));
         let (answer, _) = c.answer(1);
         let limit = answer["result"]["limit"].as_u64().expect("a limit");
@@ -161,7 +161,7 @@ fn a_control_thread_panic_ends_the_process_with_70() {
     saman::entry(|b| {
         let root = Root::new(b);
         let mut hub = Hub::start_with(b, &root, 1, &["--test-control-panic"]);
-        assert_eq!(hub.wait_exit().code(), Some(70));
+        assert_eq!(hub.wait_exit(b).code(), Some(70));
         hub.end(b);
     })
     .unwrap();
@@ -209,27 +209,30 @@ impl Bridge {
     }
 
     /// The answer with ID, within WITHIN; the lines before it are dropped.
-    fn answer(&mut self, id: u64, within: Duration) -> Option<Value> {
+    fn answer(&mut self, b: &saman::Blocking, id: u64, within: Duration) -> Option<Value> {
         let end = stund::real::instant() + within;
         loop {
             let left = end.saturating_duration_since(stund::real::instant());
-            let v = saman::recv_timeout(&self.lines, left).ok()?;
+            let v = saman::recv_timeout(b, &self.lines, left).ok()?;
             if v["id"] == json!(id) {
                 return Some(v);
             }
         }
     }
 
-    fn handshake(&mut self) -> Vec<String> {
+    fn handshake(&mut self, b: &saman::Blocking) -> Vec<String> {
         self.send(
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "control-test", "version": "0"}}}),
         );
-        self.answer(1, FAILED_AFTER).expect("initialize answered");
+        self.answer(b, 1, FAILED_AFTER)
+            .expect("initialize answered");
         self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         self.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
-        let list = self.answer(2, FAILED_AFTER).expect("tools/list answered");
+        let list = self
+            .answer(b, 2, FAILED_AFTER)
+            .expect("tools/list answered");
         list["result"]["tools"]
             .as_array()
             .unwrap()
@@ -259,16 +262,16 @@ fn hub_status_answers_while_every_worker_is_blocked() {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
         let mut bridge = Bridge::start(b, &root);
-        let tools = bridge.handshake();
+        let tools = bridge.handshake(b);
         for n in ["hub_status", "hub_stacks"] {
             assert!(tools.iter().any(|t| t == n), "{n} is not in {tools:?}");
         }
-        block_workers(&socket, 6000);
+        block_workers(b, &socket, 6000);
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "hub_status", "arguments": {}}}));
         let answer = bridge
-            .answer(3, Duration::from_secs(1))
+            .answer(b, 3, Duration::from_secs(1))
             .expect("hub_status answers within a second of real time");
         let text = tool_text(&answer);
         let status: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
@@ -285,13 +288,13 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
         let mut bridge = Bridge::start(b, &root);
-        bridge.handshake();
-        block_workers(&socket, 8000);
+        bridge.handshake(b);
+        block_workers(b, &socket, 8000);
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "hub_stacks", "arguments": {}}}));
         let answer = bridge
-            .answer(4, Duration::from_secs(15))
+            .answer(b, 4, Duration::from_secs(15))
             .expect("hub_stacks answers");
         let text = tool_text(&answer);
         let path = text.lines().next().unwrap_or_default();
@@ -326,11 +329,11 @@ fn dump_text(b: &saman::Blocking, path: &str) -> String {
 fn a_task_dump_that_holds_the_runtime_is_the_hubs_own_work_and_no_stall() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let ctl = ctl_of(&socket);
-        let mut c = Client::open(&socket);
+        let mut c = Client::open(b, &socket);
         c.send(json!({"id": 1, "method": "__test_dump_hold", "params": {"ms": 1500}}));
         let (answer, _) = c.answer(1);
         assert_eq!(answer["result"], json!(true), "{answer}");
@@ -362,7 +365,7 @@ fn a_dump_during_a_real_stall_does_not_start_the_task_dump() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (hub, socket, ctl) = started(b, &root);
-        block_workers(&socket, 6000);
+        block_workers(b, &socket, 6000);
         stale_status(b, &ctl);
         let asked = ask(b, &ctl, "stacks", Duration::from_secs(5)).unwrap();
         let text = dump_text(b, asked["path"].as_str().expect("a path"));

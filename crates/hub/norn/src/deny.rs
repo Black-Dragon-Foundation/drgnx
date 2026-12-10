@@ -829,12 +829,12 @@ mod tests {
     }
 
     impl Home {
-        fn new() -> Home {
+        fn new(b: &saman::Blocking) -> Home {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
             let (home, config) = (root.join("home"), root.join("config"));
-            eitri::fs::create_dir_all(&home).unwrap();
-            eitri::fs::create_dir_all(&config).unwrap();
+            eitri::fs::create_dir_all(b, &home).unwrap();
+            eitri::fs::create_dir_all(b, &config).unwrap();
             Home {
                 _dir: dir,
                 home,
@@ -852,24 +852,24 @@ mod tests {
 
         fn file(&self, b: &saman::Blocking, rel: &str) {
             let path = self.home.join(rel);
-            eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
             eitri::replace_file(b, &path, b"fixture\n").unwrap();
         }
 
-        fn dir(&self, rel: &str) {
-            eitri::fs::create_dir_all(self.home.join(rel)).unwrap();
+        fn dir(&self, b: &saman::Blocking, rel: &str) {
+            eitri::fs::create_dir_all(b, self.home.join(rel)).unwrap();
         }
 
-        fn link(&self, at: &str, to: &str) {
+        fn link(&self, b: &saman::Blocking, at: &str, to: &str) {
             let path = self.home.join(at);
-            eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            eitri::fs::symlink(self.sub(to), path).unwrap();
+            eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+            eitri::fs::symlink(b, self.sub(to), path).unwrap();
         }
 
         fn config_file(&self, b: &saman::Blocking, name: &str, text: &str, mode: u32) {
             let path = self.config.join(name);
             eitri::replace_file(b, &path, self.sub(text).as_bytes()).unwrap();
-            eitri::fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::set_permissions(b, &path, fs::Permissions::from_mode(mode)).unwrap();
         }
 
         fn allow(&self, b: &saman::Blocking, paths: &[&str]) {
@@ -882,14 +882,14 @@ mod tests {
             self.config_file(b, DENY_FILE, &text, 0o600);
         }
 
-        fn load(&self) -> DenyList {
-            DenyList::load(&self.home, &self.config)
+        fn load(&self, b: &saman::Blocking) -> DenyList {
+            DenyList::load(b, &self.home, &self.config)
         }
     }
 
-    fn fixtures() -> PathBuf {
+    fn fixtures(b: &saman::Blocking) -> PathBuf {
         // eitri refuses a link in any component of a path: the checkout's own are resolved first
-        eitri::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+        eitri::fs::canonicalize(b, env!("CARGO_MANIFEST_DIR"))
             .unwrap()
             .join("../../../test/fixtures")
     }
@@ -928,9 +928,9 @@ mod tests {
 
     /// One case of the shared table; `Err` says what differed.
     fn run_case(b: &saman::Blocking, case: &Value) -> Result<(), String> {
-        let h = Home::new();
+        let h = Home::new(b);
         for rel in strs(case, "dirs") {
-            h.dir(rel);
+            h.dir(b, rel);
         }
         for rel in strs(case, "files") {
             h.file(b, rel);
@@ -941,23 +941,23 @@ mod tests {
             .into_iter()
             .flatten()
         {
-            h.link(pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
+            h.link(b, pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
         }
         config_of(b, &h, case, "deny", DENY_FILE);
         config_of(b, &h, case, "allow", ALLOW_FILE);
-        let list = h.load();
+        let list = h.load(b);
         let want_verdict = case["verdict"].as_str().unwrap();
         let want_tier = case.get("tier").and_then(Value::as_str);
         let mut got = Vec::new();
         if let Some(path) = case.get("check").and_then(Value::as_str) {
-            let (v, t) = verdict_name(&list.check(&h.path(path)));
+            let (v, t) = verdict_name(&list.check(b, &h.path(path)));
             if (v, t) != (want_verdict, want_tier) {
                 got.push(format!("check: {v} {t:?}"));
             }
         }
         if let Some(root) = case.get("root").and_then(Value::as_str) {
             let want: Vec<PathBuf> = strs(case, "contains").iter().map(|p| h.path(p)).collect();
-            match (list.check_root(&h.path(root)), want_verdict) {
+            match (list.check_root(b, &h.path(root)), want_verdict) {
                 (RootVerdict::Allowed, "allowed") | (RootVerdict::Denied { .. }, "denied") => {}
                 (RootVerdict::Contains { denied }, "contains") if denied == want => {}
                 (other, _) => got.push(format!("root: {other:?}")),
@@ -978,7 +978,7 @@ mod tests {
                             got.push(format!("paths_of: {paths:?}"));
                         }
                     }
-                    list.check_record(&source, &id, &data)
+                    list.check_record(b, &source, &id, &data)
                 }
             };
             let (v, t) = verdict_name(&verdict);
@@ -1000,7 +1000,8 @@ mod tests {
     #[test]
     fn every_case_in_the_shared_table() {
         saman::entry(|b| {
-            let text = eitri::read_string(b, &fixtures().join("deny-cases.json"), 1 << 20).unwrap();
+            let text =
+                eitri::read_string(b, &fixtures(b).join("deny-cases.json"), 1 << 20).unwrap();
             let table: Value = serde_json::from_str(&text).unwrap();
             let mut wrong = Vec::new();
             let mut ran = 0;
@@ -1024,7 +1025,7 @@ mod tests {
     #[test]
     fn an_opt_in_never_lifts_the_hard_list() {
         saman::entry(|b| {
-            let h = Home::new();
+            let h = Home::new(b);
             for rel in [
                 "org/notes.org",
                 "org/Journal-2026.org",
@@ -1041,14 +1042,14 @@ mod tests {
                 "$HOME/org/reading.org",
             ];
             h.allow(b, &opted);
-            let list = h.load();
+            let list = h.load(b);
             // kept, so only the order of the checks keeps them out
             assert_eq!(list.opt_ins().len(), 4, "{:?}", list.warnings());
             assert_eq!(list.warnings().len(), 4);
             for path in opted {
                 assert!(
                     matches!(
-                        list.check(&h.path(path)),
+                        list.check(b, &h.path(path)),
                         Verdict::Denied {
                             tier: Tier::Hard,
                             ..
@@ -1064,10 +1065,10 @@ mod tests {
     #[test]
     fn an_opt_in_of_a_directory_is_ignored() {
         saman::entry(|b| {
-            let h = Home::new();
+            let h = Home::new(b);
             h.file(b, "org/sub/x.md");
             h.allow(b, &["$HOME/org/sub/", "$HOME/org/sub", "~/org/sub"]);
-            let list = h.load();
+            let list = h.load(b);
             assert!(list.opt_ins().is_empty());
             assert_eq!(list.warnings().len(), 3, "{:?}", list.warnings());
             assert!(
@@ -1076,7 +1077,7 @@ mod tests {
                     .all(|w| w.contains("not a regular file"))
             );
             assert_eq!(
-                list.check(&h.path("$HOME/org/sub/x.md")),
+                list.check(b, &h.path("$HOME/org/sub/x.md")),
                 denied("personal notes (under ~/org)", Tier::Soft)
             );
         })
@@ -1086,7 +1087,7 @@ mod tests {
     #[test]
     fn a_glob_is_ignored() {
         saman::entry(|b| {
-            let h = Home::new();
+            let h = Home::new(b);
             h.file(b, "org/reading.org");
             h.allow(
                 b,
@@ -1096,11 +1097,11 @@ mod tests {
                     "$HOME/org/[r]eading.org",
                 ],
             );
-            let list = h.load();
+            let list = h.load(b);
             assert!(list.opt_ins().is_empty());
             assert_eq!(list.warnings().len(), 3, "{:?}", list.warnings());
             assert!(matches!(
-                list.check(&h.path("$HOME/org/reading.org")),
+                list.check(b, &h.path("$HOME/org/reading.org")),
                 Verdict::Denied {
                     tier: Tier::Soft,
                     ..
@@ -1160,45 +1161,48 @@ mod tests {
 
     #[test]
     fn an_unknown_source_form_is_denied() {
-        assert_eq!(Source::parse("commit"), Some(Source::Commit));
-        assert_eq!(Source::parse("branch"), Some(Source::Branch));
-        assert_eq!(Source::parse("recorded"), Some(Source::Recorded));
-        assert_eq!(
-            Source::parse("spec /w/s.md"),
-            Some(Source::Spec("/w/s.md".into()))
-        );
-        assert_eq!(
-            Source::parse("/w/p.md"),
-            Some(Source::File("/w/p.md".into()))
-        );
-        for s in [
-            "",
-            "notes.org",
-            "org/notes.org",
-            "~/org/notes.org",
-            "spec org/notes.org",
-            "spec ",
-            "Commit",
-        ] {
-            assert_eq!(Source::parse(s), None, "{s:?}");
-        }
-        // a relative path that reaches a door anyway is denied
-        let h = Home::new();
-        let list = h.load();
-        let source = Source::File("org/notes.org".into());
-        assert!(matches!(
-            list.check_record(&source, "x:1", &Value::Null),
-            Verdict::Denied {
-                tier: Tier::Hard,
-                ..
+        saman::entry(|b| {
+            assert_eq!(Source::parse("commit"), Some(Source::Commit));
+            assert_eq!(Source::parse("branch"), Some(Source::Branch));
+            assert_eq!(Source::parse("recorded"), Some(Source::Recorded));
+            assert_eq!(
+                Source::parse("spec /w/s.md"),
+                Some(Source::Spec("/w/s.md".into()))
+            );
+            assert_eq!(
+                Source::parse("/w/p.md"),
+                Some(Source::File("/w/p.md".into()))
+            );
+            for s in [
+                "",
+                "notes.org",
+                "org/notes.org",
+                "~/org/notes.org",
+                "spec org/notes.org",
+                "spec ",
+                "Commit",
+            ] {
+                assert_eq!(Source::parse(s), None, "{s:?}");
             }
-        ));
+            // a relative path that reaches a door anyway is denied
+            let h = Home::new(b);
+            let list = h.load(b);
+            let source = Source::File("org/notes.org".into());
+            assert!(matches!(
+                list.check_record(b, &source, "x:1", &Value::Null),
+                Verdict::Denied {
+                    tier: Tier::Hard,
+                    ..
+                }
+            ));
+        })
+        .unwrap();
     }
 
     #[test]
     fn user_entries_of_each_kind_are_hard() {
         saman::entry(|b| {
-            let h = Home::new();
+            let h = Home::new(b);
             for rel in [
                 "docs/private.txt",
                 "docs/vault/a/b.txt",
@@ -1216,7 +1220,7 @@ mod tests {
                     {"kind": "glob", "path": "~/docs/*.secret"},
                 ]),
             );
-            let list = h.load();
+            let list = h.load(b);
             assert!(list.warnings().is_empty(), "{:?}", list.warnings());
             assert_eq!(list.user_entries().len(), 3);
             for path in [
@@ -1227,7 +1231,7 @@ mod tests {
             ] {
                 assert!(
                     matches!(
-                        list.check(&h.path(path)),
+                        list.check(b, &h.path(path)),
                         Verdict::Denied {
                             tier: Tier::Hard,
                             ..
@@ -1237,11 +1241,11 @@ mod tests {
                 );
             }
             assert_eq!(
-                list.check(&h.path("$HOME/docs/plain.txt")),
+                list.check(b, &h.path("$HOME/docs/plain.txt")),
                 Verdict::Allowed
             );
             assert!(matches!(
-                list.check(&h.path("$HOME/org/x.md")),
+                list.check(b, &h.path("$HOME/org/x.md")),
                 Verdict::Denied {
                     tier: Tier::Soft,
                     ..
@@ -1254,7 +1258,7 @@ mod tests {
     #[test]
     fn a_broken_deny_file_keeps_the_built_ins_and_opens_nothing() {
         saman::entry(|b| {
-            let h = Home::new();
+            let h = Home::new(b);
             h.file(b, "org/notes.org");
             h.file(b, "org/reading.org");
             h.allow(b, &["$HOME/org/reading.org"]);
@@ -1264,18 +1268,18 @@ mod tests {
                 r#"{"version": 1, "entries": [{"kind": "allow", "path": "~/org/notes.org"}]}"#,
             ] {
                 h.config_file(b, DENY_FILE, text, 0o600);
-                let list = h.load();
+                let list = h.load(b);
                 assert!(list.opt_ins().is_empty(), "{text}");
                 assert_eq!(list.warnings().len(), 2, "{text}: {:?}", list.warnings());
                 assert!(matches!(
-                    list.check(&h.path("$HOME/org/notes.org")),
+                    list.check(b, &h.path("$HOME/org/notes.org")),
                     Verdict::Denied {
                         tier: Tier::Hard,
                         ..
                     }
                 ));
                 assert!(matches!(
-                    list.check(&h.path("$HOME/org/reading.org")),
+                    list.check(b, &h.path("$HOME/org/reading.org")),
                     Verdict::Denied {
                         tier: Tier::Soft,
                         ..
@@ -1348,13 +1352,13 @@ mod tests {
     #[test]
     fn the_clis_past_sessions_are_never_reached() {
         saman::entry(|b| {
-            let h = Home::new();
+            let h = Home::new(b);
             let claude = format!("{CLAUDE_PROJECTS}/-w/a1.jsonl");
             h.file(b, &claude);
             h.file(b, ".codex/sessions/2026/11/03/rollout-x.jsonl");
             h.file(b, ".gemini/tmp/ab12/chats/session-x.jsonl");
             h.file(b, ".claude/settings.json");
-            let list = h.load();
+            let list = h.load(b);
             for p in [
                 claude.as_str(),
                 ".codex/sessions/2026/11/03/rollout-x.jsonl",
@@ -1362,7 +1366,7 @@ mod tests {
             ] {
                 assert!(
                     matches!(
-                        list.check(&h.home.join(p)),
+                        list.check(b, &h.home.join(p)),
                         Verdict::Denied {
                             tier: Tier::Hard,
                             ..
@@ -1372,10 +1376,10 @@ mod tests {
                 );
             }
             assert_eq!(
-                list.check(&h.home.join(".claude/settings.json")),
+                list.check(b, &h.home.join(".claude/settings.json")),
                 Verdict::Allowed
             );
-            match list.check_root(&h.home) {
+            match list.check_root(b, &h.home) {
                 RootVerdict::Contains { denied } => {
                     for p in [".claude/projects", ".codex/sessions", ".gemini/tmp"] {
                         assert!(

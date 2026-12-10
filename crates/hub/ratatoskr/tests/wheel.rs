@@ -20,9 +20,9 @@ fn until(c: &mut Client, done: impl Fn(&Value) -> bool) -> Value {
 }
 
 /// An editor connection: `hello`, then `subscribe`.
-fn editor(socket: &std::path::Path) -> Client {
-    let mut e = Client::open(socket);
-    e.hello(socket);
+fn editor(b: &saman::Blocking, socket: &std::path::Path) -> Client {
+    let mut e = Client::open(b, socket);
+    e.hello(b, socket);
     e.send(json!({"id": 1, "method": "subscribe"}));
     assert_eq!(e.answer(1).0["result"], json!(true));
     e
@@ -35,9 +35,9 @@ fn editor(socket: &std::path::Path) -> Client {
 fn restart_while_held_stays_held() {
     saman::entry(|b| {
     let root = Root::new(b);
-    let socket = root.socket();
+    let socket = root.socket(b);
     let config = root.dir.path().join("h/c");
-    eitri::fs::create_dir_all(&config).unwrap();
+    eitri::fs::create_dir_all(b, &config).unwrap();
     let settings = config.join("settings.toml");
     // `--state`: the mock keeps its sessions on disk, so the second hub's mock can resume the first one's (a Claude-kind
     // mock without it answers a resume of an unknown conversation with -32002, as Claude Code does)
@@ -51,15 +51,15 @@ fn restart_while_held_stays_held() {
         ),
     )
     .unwrap();
-    eitri::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    eitri::fs::set_permissions(b, &settings, std::fs::Permissions::from_mode(0o600)).unwrap();
     let work = root.dir.path().join("h/work");
-    eitri::fs::create_dir_all(&work).unwrap();
+    eitri::fs::create_dir_all(b, &work).unwrap();
 
     let mut hub = Hub::start(b, &root, 1);
     hub.wait_ready(b, &socket);
-    let mut e = editor(&socket);
-    let mut c = Client::open(&socket);
-    c.hello(&socket);
+    let mut e = editor(b, &socket);
+    let mut c = Client::open(b, &socket);
+    c.hello(b, &socket);
     c.send(json!({"id": 1, "method": "agents/start",
         "params": {"profile": "mock", "cwd": work, "role": "worker"}}));
     let (started, _) = c.answer(1);
@@ -82,12 +82,12 @@ fn restart_while_held_stays_held() {
     assert_eq!(c.answer(3).0["result"], json!(true));
     drop((c, e));
     hub.term();
-    assert!(hub.wait_exit().success(), "{}", hub.stderr_text(b));
+    assert!(hub.wait_exit(b).success(), "{}", hub.stderr_text(b));
 
     let mut hub2 = Hub::start(b, &root, 2);
     hub2.wait_ready(b, &socket);
-    let mut c = Client::open(&socket);
-    c.hello(&socket);
+    let mut c = Client::open(b, &socket);
+    c.hello(b, &socket);
     // the session is resumed by the second hub: still held, paused, its queue kept
     let got = skuld::wait_until(
         "the session is resumed",

@@ -154,7 +154,9 @@ fn first_open_registers_every_repo_store() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let state = tempfile::tempdir().unwrap();
-            eitri::fs::create_dir_all(state.path().join("code")).unwrap();
+            eitri::fs::create_dir_all_async(state.path().join("code"))
+                .await
+                .unwrap();
             for name in ["alpha", "beta"] {
                 drop(
                     CodeStore::open(b, &state.path().join("code").join(format!("{name}.db")))

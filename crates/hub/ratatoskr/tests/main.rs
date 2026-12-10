@@ -87,12 +87,12 @@ fn every_test_file_is_a_module_here_or_a_declared_binary() {
     let manifest = include_str!("../Cargo.toml");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     // the group binaries' roots (tests/groups/*.rs) name their member files by `#[path = "../<file>.rs"]`
-    let groups: String = eitri::fs::read_dir(dir.join("groups"))
+    let groups: String = eitri::fs::read_dir(b, dir.join("groups"))
         .unwrap()
         .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
         .collect();
     let mut unlisted = Vec::new();
-    for entry in eitri::fs::read_dir(dir).unwrap() {
+    for entry in eitri::fs::read_dir(b, dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "rs") {
             continue;

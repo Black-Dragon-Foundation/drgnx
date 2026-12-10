@@ -1144,33 +1144,40 @@ mod tests {
 
     #[test]
     fn paths_are_local_and_relative() {
-        let base = Path::new("/nonexistent-norn/repo");
-        assert_eq!(
-            local("src/./a.rs", base).unwrap(),
-            PathBuf::from("/nonexistent-norn/repo/src/a.rs")
-        );
-        assert_eq!(
-            local("/ssh:x:/y", base).unwrap_err(),
-            "/ssh:x:/y is not a local path"
-        );
-        assert_eq!(
-            local("/sudo::/etc", base).unwrap_err(),
-            "/sudo::/etc is not a local path"
-        );
-        assert!(local("a/../b", base).unwrap_err().contains("has a `..'"));
-        assert!(local("a\\..\\b", base).unwrap_err().contains("has a `..'"));
-        assert_eq!(local("  ", base).unwrap_err(), "Not a path: \"  \"");
-        assert!(
-            local("a\u{202e}b", base)
-                .unwrap_err()
-                .starts_with("Not a path")
-        );
-        let root = Path::new("/nonexistent-norn/repo");
-        assert_eq!(relative(&root.join("x/y.rs"), root), "x/y.rs");
-        assert_eq!(relative(root, root), ".");
-        assert!(under(&root.join("x"), root) && under(root, root));
-        assert!(!under(Path::new("/nonexistent-norn/repo2"), root));
-        assert!(too_wide(Path::new("/")));
+        saman::entry(|b| {
+            let base = Path::new("/nonexistent-norn/repo");
+            assert_eq!(
+                local(b, "src/./a.rs", base).unwrap(),
+                PathBuf::from("/nonexistent-norn/repo/src/a.rs")
+            );
+            assert_eq!(
+                local(b, "/ssh:x:/y", base).unwrap_err(),
+                "/ssh:x:/y is not a local path"
+            );
+            assert_eq!(
+                local(b, "/sudo::/etc", base).unwrap_err(),
+                "/sudo::/etc is not a local path"
+            );
+            assert!(local(b, "a/../b", base).unwrap_err().contains("has a `..'"));
+            assert!(
+                local(b, "a\\..\\b", base)
+                    .unwrap_err()
+                    .contains("has a `..'")
+            );
+            assert_eq!(local(b, "  ", base).unwrap_err(), "Not a path: \"  \"");
+            assert!(
+                local(b, "a\u{202e}b", base)
+                    .unwrap_err()
+                    .starts_with("Not a path")
+            );
+            let root = Path::new("/nonexistent-norn/repo");
+            assert_eq!(relative(&root.join("x/y.rs"), root), "x/y.rs");
+            assert_eq!(relative(root, root), ".");
+            assert!(under(&root.join("x"), root) && under(root, root));
+            assert!(!under(Path::new("/nonexistent-norn/repo2"), root));
+            assert!(too_wide(b, Path::new("/")));
+        })
+        .unwrap();
     }
 
     #[test]

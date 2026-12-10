@@ -59,15 +59,15 @@ fn corpus(b: &saman::Blocking, dir: &Path) -> Vec<String> {
     let mut stack = vec![from.clone()];
     let mut files = Vec::new();
     while let Some(d) = stack.pop() {
-        for e in eitri::fs::read_dir(&d).unwrap().flatten() {
+        for e in eitri::fs::read_dir(b, &d).unwrap().flatten() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 let rel = format!("src/{}", p.strip_prefix(&from).unwrap().display());
                 let to = dir.join(&rel);
-                eitri::fs::create_dir_all(to.parent().unwrap()).unwrap();
-                eitri::fs::write(b, &to, eitri::fs::read(&p).unwrap()).unwrap();
+                eitri::fs::create_dir_all(b, to.parent().unwrap()).unwrap();
+                eitri::fs::write(b, &to, eitri::fs::read(b, &p).unwrap()).unwrap();
                 files.push(rel);
             }
         }
@@ -198,7 +198,7 @@ fn edit_to_vector_and_engine_start() {
     saman::entry(|b| saman::Executor::new(4).unwrap().drive(async move {
         let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let root = home.path().join("src/hrafn");
-        eitri::fs::create_dir_all(&root).unwrap();
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
         let files = corpus(b, &root);
         let e = engine();
         let p = Project::open(ProjectSpec {
@@ -208,7 +208,7 @@ fn edit_to_vector_and_engine_start() {
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
-            parsers: ratatoskr::parse_worker::test_parsers(),
+            parsers: ratatoskr::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: Vec::new(),
             power_root: PathBuf::from("/nonexistent"),

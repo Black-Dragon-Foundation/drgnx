@@ -415,24 +415,27 @@ mod tests {
     /// and an approved job is never stopped by the withdrawal (running work stops only on an explicit stop).
     #[test]
     fn every_order_an_approval_and_a_withdrawal_never_stop_a_running_job() {
-        let mut p = skuld::Partial::new();
-        p.source("say", vec![Ev::WithdrawRead, Ev::WithdrawWrite]);
-        p.source("user", vec![Ev::ApproveRead, Ev::ApproveWrite]);
-        let r = skuld::every_order(&p, skuld::Bound::default(), Race::new, |s, order| {
-            let status =
-                s.c.query_row("select status from job where id = 'j'", [], |r| {
-                    r.get::<_, String>(0)
-                });
-            let status = status.map_err(|e| e.to_string())?;
-            if s.approved && status != "running" {
-                return Err(format!("an approved job is {status} in {order:?}"));
-            }
-            if s.approved && s.withdrawn {
-                return Err(format!("approved and withdrawn both in {order:?}"));
-            }
-            Ok(())
-        });
-        assert!(r.orders > 1, "{r:?}");
+        saman::entry(|b| {
+            let mut p = skuld::Partial::new();
+            p.source("say", vec![Ev::WithdrawRead, Ev::WithdrawWrite]);
+            p.source("user", vec![Ev::ApproveRead, Ev::ApproveWrite]);
+            let r = skuld::every_order(b, &p, skuld::Bound::default(), Race::new, |s, order| {
+                let status =
+                    s.c.query_row("select status from job where id = 'j'", [], |r| {
+                        r.get::<_, String>(0)
+                    });
+                let status = status.map_err(|e| e.to_string())?;
+                if s.approved && status != "running" {
+                    return Err(format!("an approved job is {status} in {order:?}"));
+                }
+                if s.approved && s.withdrawn {
+                    return Err(format!("approved and withdrawn both in {order:?}"));
+                }
+                Ok(())
+            });
+            assert!(r.orders > 1, "{r:?}");
+        })
+        .unwrap();
     }
 
     /// The user's stop of a job and the writes it can meet: an approval (which reads the status, then writes), the
@@ -461,10 +464,10 @@ mod tests {
 
     impl skuld::Core for Pauses {
         type Event = PauseEv;
-        fn step(&mut self, _b: &saman::Blocking, ev: PauseEv) -> Vec<PauseEv> {
+        fn step(&mut self, b: &saman::Blocking, ev: PauseEv) -> Vec<PauseEv> {
             match ev {
                 PauseEv::Stop => {
-                    skuld::Core::step(&mut self.0, StopEv::Stop);
+                    skuld::Core::step(&mut self.0, b, StopEv::Stop);
                 }
                 PauseEv::Pause => {
                     self.0.r.write(|tx| pause_running(tx, "j", 4.0).unwrap());
@@ -525,44 +528,52 @@ mod tests {
     /// it is never marked "never approved": `job/resume` can still pick its work up.
     #[test]
     fn every_order_a_stop_never_marks_an_approved_job() {
-        let mut p = skuld::Partial::new();
-        p.source("buffer", vec![StopEv::Stop]);
-        p.source("card", vec![StopEv::ApproveRead, StopEv::ApproveWrite]);
-        let r = skuld::every_order(
-            &p,
-            skuld::Bound::default(),
-            || Stops::at("proposed"),
-            |s, order| {
-                if s.r.approved && s.never_approved() {
-                    return Err(format!(
-                        "an approved job marked never approved in {order:?}"
-                    ));
-                }
-                if s.r.status() != "stopped" {
-                    return Err(format!("a stopped job is {} in {order:?}", s.r.status()));
-                }
-                Ok(())
-            },
-        );
-        assert!(r.orders > 1, "{r:?}");
+        saman::entry(|b| {
+            let mut p = skuld::Partial::new();
+            p.source("buffer", vec![StopEv::Stop]);
+            p.source("card", vec![StopEv::ApproveRead, StopEv::ApproveWrite]);
+            let r = skuld::every_order(
+                b,
+                &p,
+                skuld::Bound::default(),
+                || Stops::at("proposed"),
+                |s, order| {
+                    if s.r.approved && s.never_approved() {
+                        return Err(format!(
+                            "an approved job marked never approved in {order:?}"
+                        ));
+                    }
+                    if s.r.status() != "stopped" {
+                        return Err(format!("a stopped job is {} in {order:?}", s.r.status()));
+                    }
+                    Ok(())
+                },
+            );
+            assert!(r.orders > 1, "{r:?}");
+        })
+        .unwrap();
     }
 
     /// A (every order): a budget limit pauses a running job while the user stops it.  A stopped job stays stopped.
     #[test]
     fn every_order_a_pause_never_undoes_a_stop() {
-        let mut p = skuld::Partial::new();
-        p.source("user", vec![PauseEv::Stop]);
-        p.source("budget", vec![PauseEv::Pause]);
-        let r = skuld::every_order(
-            &p,
-            skuld::Bound::default(),
-            || Pauses(Stops::at("running")),
-            |s, order| match s.0.r.status().as_str() {
-                "stopped" => Ok(()),
-                other => Err(format!("a stopped job is {other} in {order:?}")),
-            },
-        );
-        assert!(r.orders > 1, "{r:?}");
+        saman::entry(|b| {
+            let mut p = skuld::Partial::new();
+            p.source("user", vec![PauseEv::Stop]);
+            p.source("budget", vec![PauseEv::Pause]);
+            let r = skuld::every_order(
+                b,
+                &p,
+                skuld::Bound::default(),
+                || Pauses(Stops::at("running")),
+                |s, order| match s.0.r.status().as_str() {
+                    "stopped" => Ok(()),
+                    other => Err(format!("a stopped job is {other} in {order:?}")),
+                },
+            );
+            assert!(r.orders > 1, "{r:?}");
+        })
+        .unwrap();
     }
 
     /// D: a resume decides in its write: a running job, or a withdrawn proposal, is refused; a stopped job keeps the

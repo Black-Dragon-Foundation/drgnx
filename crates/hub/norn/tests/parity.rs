@@ -429,9 +429,9 @@ fn tables_of(r: &Replayed) -> Value {
     Value::Object(tables)
 }
 
-fn cases() -> Vec<(String, Value, Value)> {
-    let dir = fixtures().join("coord-parity");
-    let mut inputs: Vec<PathBuf> = eitri::fs::read_dir(&dir)
+fn cases(b: &saman::Blocking) -> Vec<(String, Value, Value)> {
+    let dir = fixtures(b).join("coord-parity");
+    let mut inputs: Vec<PathBuf> = eitri::fs::read_dir(b, &dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.to_string_lossy().ends_with(".input.json"))
@@ -453,10 +453,11 @@ fn cases() -> Vec<(String, Value, Value)> {
                 .unwrap()
                 .to_string_lossy()
                 .replace(".input.json", "");
-            let input = expand(serde_json::from_slice(&eitri::fs::read(&path).unwrap()).unwrap());
+            let input =
+                expand(serde_json::from_slice(&eitri::fs::read(b, &path).unwrap()).unwrap());
             let expect_path = dir.join(format!("{name}.expect.json"));
             let expect: Value =
-                serde_json::from_slice(&eitri::fs::read(&expect_path).unwrap()).unwrap();
+                serde_json::from_slice(&eitri::fs::read(b, &expect_path).unwrap()).unwrap();
             (name, input, expect)
         })
         .collect()
@@ -466,7 +467,7 @@ fn cases() -> Vec<(String, Value, Value)> {
 fn every_writer_fixture_replays() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            for (name, input, expect) in cases() {
+            for (name, input, expect) in cases(b) {
                 let replayed = run(b, &input).await;
                 let mut tables = tables_of(&replayed);
                 // Only the tables the case expects are compared.
@@ -496,7 +497,7 @@ fn every_writer_fixture_replays() {
 fn every_write_has_one_tx_row() {
     saman::entry(|b| saman::block_on_current(async {
         let mut checked = 0;
-        for (name, input, _) in cases() {
+        for (name, input, _) in cases(b) {
             // the cases whose setup inserts kept rows by hand leave rows with no tx
             if !input["setup"].as_array().unwrap().is_empty() {
                 continue;

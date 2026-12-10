@@ -322,12 +322,15 @@ fn queue_with_r1(
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    let (q, events) = Queue::for_test(QueueCfg {
-        hub_id: hub.into(),
-        exec_root: dir.to_path_buf(),
-        local: LocalRunner::new(b, Admission::Fixed(1), dir),
-        store: dir.join("runtime.db"),
-    });
+    let (q, events) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: hub.into(),
+            exec_root: dir.to_path_buf(),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
+            store: dir.join("runtime.db"),
+        },
+    );
     q.adopt_on_owner("xbusy", Priority::P1, now());
     let (channels, child) = serve(b, "r1", root, prefix, hub);
     let session = Session::start("r1", channels, q.route(), q.link_events());
@@ -532,12 +535,15 @@ mod queue {
                 let root = root(b, r1, "fl-heavy");
                 let img = image(b, r1);
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events) = Queue::for_test(QueueCfg {
-                    hub_id: hub.into(),
-                    exec_root: dir.path().to_path_buf(),
-                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
-                    store: dir.path().join("runtime.db"),
-                });
+                let (q, mut events) = Queue::for_test(
+                    b,
+                    QueueCfg {
+                        hub_id: hub.into(),
+                        exec_root: dir.path().to_path_buf(),
+                        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                        store: dir.path().join("runtime.db"),
+                    },
+                );
                 q.adopt_on_owner("xbusy", Priority::P1, now());
                 let (channels, _child) = serve(b, r1, &root, prefix, hub);
                 let session = Session::start(r1, channels, q.route(), q.link_events());
@@ -667,12 +673,15 @@ mod drill {
                 let img = image(b, "r1");
                 assert_eq!(image(b, "r2"), img, "both runners hold the same base image");
                 let dir = tempfile::tempdir().unwrap();
-                let (q, mut events) = Queue::for_test(QueueCfg {
-                    hub_id: hub.into(),
-                    exec_root: dir.path().to_path_buf(),
-                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
-                    store: dir.path().join("runtime.db"),
-                });
+                let (q, mut events) = Queue::for_test(
+                    b,
+                    QueueCfg {
+                        hub_id: hub.into(),
+                        exec_root: dir.path().to_path_buf(),
+                        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                        store: dir.path().join("runtime.db"),
+                    },
+                );
                 q.adopt_on_owner("xbusy", Priority::P1, now());
                 let runner = |name: &str, grace_s: u64| RemoteRunner {
                     os: Default::default(),
@@ -886,7 +895,7 @@ mod link {
             })
             .await;
             a.cut().await;
-            let held = eitri::fs::metadata(&path).map_or(0, |m| m.len());
+            let held = eitri::fs::metadata_async(&path).await.map_or(0, |m| m.len());
             let mut again = Link::open(b, r1, &root, prefix, hub, route);
             let listed = again.hello(hub).await;
             assert_eq!(listed.len(), 1, "{listed:?}");
@@ -897,7 +906,7 @@ mod link {
             });
             // the job parks after `started`: release it once the hub's copy shows it
             again.next("the log to show `started`", |e| match e {
-                LinkEvent::Logged { .. } => eitri::fs::read(&path)
+                LinkEvent::Logged { .. } => eitri::fs::read(b, &path)
                     .ok()
                     .filter(|l| l.ends_with(b"started\n"))
                     .map(|_| ()),
@@ -917,7 +926,7 @@ mod link {
                 .await;
             assert_eq!(result["verdict"], "Pass", "{result}");
             let theirs = sh_bytes(b, r1, &format!("cat {root}/jobs/j1.1/log"));
-            let ours = eitri::fs::read(&path).unwrap();
+            let ours = eitri::fs::read_async(&path).await.unwrap();
             assert!(theirs.len() > 3_500_000, "{}", theirs.len());
             assert!(
                 ours == theirs,
@@ -940,11 +949,11 @@ mod watchdog {
     use std::io::{Read, Write};
 
     /// `POST /__mock/NAME` with BODY to the fleet's mock cloud (`fleet.sh up --cloud`).
-    fn knob(name: &str, body: &str) {
+    fn knob(b: &saman::Blocking, name: &str, body: &str) {
         let base = std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
             .expect("a fleet up with --cloud: fleet.sh test passes the mock's endpoint");
         let addr = base.trim_start_matches("http://").trim_end_matches('/');
-        let mut s = eitri::socket::connect_tcp(addr).unwrap();
+        let mut s = eitri::socket::connect_tcp(b, addr).unwrap();
         let req = format!(
             "POST /__mock/{name} HTTP/1.1\r\nHost: mock\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
@@ -970,7 +979,7 @@ mod watchdog {
             let endpoint = std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
                 .expect("a fleet up with --cloud: fleet.sh test passes the mock's endpoint");
             let id = format!("i-spot{}", std::process::id());
-            knob("seed", &format!(r#"{{"provider": "aws", "id": "{id}"}}"#));
+            knob(b, "seed", &format!(r#"{{"provider": "aws", "id": "{id}"}}"#));
             let wd = format!("{root}/watchdog");
             sh(
                 b,
@@ -983,7 +992,7 @@ mod watchdog {
                 ),
             );
             let dir = tempfile::tempdir().unwrap();
-            let (q, mut events) = Queue::for_test(QueueCfg {
+            let (q, mut events) = Queue::for_test(b, QueueCfg {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
@@ -1022,13 +1031,13 @@ mod watchdog {
                 "the job running on r1",
                 |q, _| {
                     let on_r1 = q.row_on_owner("xspot")?.machine.as_deref() == Some("r1");
-                    let started = eitri::fs::read(&log).is_ok_and(|l| l.ends_with(b"started\n"));
+                    let started = eitri::fs::read(b, &log).is_ok_and(|l| l.ends_with(b"started\n"));
                     (on_r1 && started).then_some(())
                 },
             )
             .await;
 
-            knob("spot-notice", &format!(r#"{{"id": "{id}", "in_s": 0}}"#));
+            knob(b, "spot-notice", &format!(r#"{{"id": "{id}", "in_s": 0}}"#));
             // the requeue's reason shows until the next tick says why the job waits now, so each event is looked at as
             // it is taken in, before any tick
             let row =

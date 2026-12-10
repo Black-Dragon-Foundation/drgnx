@@ -153,7 +153,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// A repo of N one-chunk Lisp files (and SHARED, the same in every repo), committed, under HOME/src/NAME.
 fn repo(b: &saman::Blocking, home: &Path, name: &str, n: usize, shared: bool) -> PathBuf {
     let root = home.join("src").join(name);
-    eitri::fs::create_dir_all(root.join("core")).unwrap();
+    eitri::fs::create_dir_all(b, root.join("core")).unwrap();
     git(b, &root, &["init", "-q"]);
     for i in 0..n {
         eitri::fs::write(
@@ -194,7 +194,7 @@ async fn open(
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(),
+        parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
@@ -354,11 +354,11 @@ fn pause_survives_a_hub_restart() {
 
 /// The files of DIR this process holds open (a connection of a store, its WAL or its shared-memory file).
 #[cfg(target_os = "linux")]
-fn open_files_under(dir: &Path) -> Vec<PathBuf> {
-    let dir = eitri::fs::canonicalize(dir).unwrap();
-    let mut held: Vec<PathBuf> = eitri::fs::read_dir("/proc/self/fd")
+fn open_files_under(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
+    let dir = eitri::fs::canonicalize(b, dir).unwrap();
+    let mut held: Vec<PathBuf> = eitri::fs::read_dir(b, "/proc/self/fd")
         .unwrap()
-        .filter_map(|e| eitri::fs::read_link(e.ok()?.path()).ok())
+        .filter_map(|e| eitri::fs::read_link(b, e.ok()?.path()).ok())
         .filter(|p| p.starts_with(&dir))
         .collect();
     held.sort();
@@ -392,12 +392,12 @@ fn a_closed_project_holds_no_connection_on_its_file() {
             until(&p, "done", |t| *t == Tier2::Idle).await;
             assert_eq!(missing(&p, &id).await, 0);
             assert!(
-                !open_files_under(&state.path().join("code")).is_empty(),
+                !open_files_under(b, &state.path().join("code")).is_empty(),
                 "a project in use holds its store's connections"
             );
             p.close().await;
             assert_eq!(
-                open_files_under(&state.path().join("code")),
+                open_files_under(b, &state.path().join("code")),
                 Vec::<PathBuf>::new(),
                 "a closed project holds a connection on its file"
             );
@@ -410,7 +410,7 @@ fn a_closed_project_holds_no_connection_on_its_file() {
                 "a read after the close was answered"
             );
             assert_eq!(
-                open_files_under(&state.path().join("code")),
+                open_files_under(b, &state.path().join("code")),
                 Vec::<PathBuf>::new(),
                 "a read after the close opened a connection"
             );
@@ -596,7 +596,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             "the same text, the same key"
         );
         let packs = ra.join(".drgnx/packs");
-        eitri::fs::create_dir_all(&packs).unwrap();
+        eitri::fs::create_dir_all_async(&packs).await.unwrap();
         eitri::fs::write_async(packs.join("0123456789abcdef.vpack"), b"pack").await.unwrap();
         let a_id = a.id().to_owned();
         drop(a);
@@ -630,14 +630,14 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
         // a's three files: three chunks and three paths, none shared
         assert_eq!(gone.vectors, 6, "{gone:?}");
         assert_eq!(missing(&b, &id).await, 0, "b lost nothing");
-        assert!(!Caches::shared(state.path()).stores().contains(&a_id));
+        assert!(!Caches::shared(state.path()).stores_async().await.contains(&a_id));
     })).unwrap()
 }
 
 /// A stand-in sysfs: one mains supply, ONLINE or not.
 fn power(b: &saman::Blocking, dir: &Path, online: bool) -> PathBuf {
     let ac = dir.join("class/power_supply/AC");
-    eitri::fs::create_dir_all(&ac).unwrap();
+    eitri::fs::create_dir_all(b, &ac).unwrap();
     eitri::fs::write(b, ac.join("type"), "Mains\n").unwrap();
     eitri::fs::write(b, ac.join("online"), if online { "1\n" } else { "0\n" }).unwrap();
     dir.to_path_buf()
@@ -766,7 +766,7 @@ fn machine(
     total: u64,
 ) -> PathBuf {
     let cpu = dir.join("devices/system/cpu");
-    eitri::fs::create_dir_all(&cpu).unwrap();
+    eitri::fs::create_dir_all(b, &cpu).unwrap();
     eitri::fs::write(b, cpu.join("online"), format!("0-{}\n", cpus - 1)).unwrap();
     eitri::fs::write(
         b,

@@ -407,8 +407,8 @@ fn report_rate_holds_the_21st_and_tells_once_an_hour() {
 fn report_edit_records_a_claim() {
     saman::entry(|b| saman::block_on_current(async {
         let w = World::new(b, &[]);
-        let proj = eitri::fs::canonicalize(w.dir.path()).unwrap().join("org");
-        eitri::fs::create_dir(&proj).unwrap();
+        let proj = eitri::fs::canonicalize_async(w.dir.path()).await.unwrap().join("org");
+        eitri::fs::create_dir_async(&proj).await.unwrap();
         let who = session("s-1", None, &proj);
         let (error, text) = w
             .call(
@@ -432,8 +432,11 @@ fn report_edit_path_rules() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let w = World::new(b, &[]);
-            let proj = eitri::fs::canonicalize(w.dir.path()).unwrap().join("proj");
-            eitri::fs::create_dir(&proj).unwrap();
+            let proj = eitri::fs::canonicalize_async(w.dir.path())
+                .await
+                .unwrap()
+                .join("proj");
+            eitri::fs::create_dir_async(&proj).await.unwrap();
             let who = session("s-1", None, &proj);
             let (error, text) = w
                 .call(
@@ -515,8 +518,13 @@ fn hello_cwd_must_be_inside_home() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let w = World::new(b, &[]);
-            let proj = eitri::fs::canonicalize(w.dir.path()).unwrap().join("proj");
-            eitri::fs::create_dir_all(proj.join("sub")).unwrap();
+            let proj = eitri::fs::canonicalize_async(w.dir.path())
+                .await
+                .unwrap()
+                .join("proj");
+            eitri::fs::create_dir_all_async(proj.join("sub"))
+                .await
+                .unwrap();
             let who = session("s-1", None, &proj);
             let (error, text) = w.call(&who, "hello", json!({"cwd": "/"})).await;
             assert_eq!(
@@ -579,13 +587,13 @@ fn script(b: &saman::Blocking, path: &Path, body: &str) {
 }
 
 /// git for the fixture itself: no overrides, `HOME` in the temporary root.
-fn plain_git(home: &Path, cwd: &Path, args: &[&str]) -> String {
+fn plain_git(b: &saman::Blocking, home: &Path, cwd: &Path, args: &[&str]) -> String {
     let env = vec![
         (stig::HOME_VAR.into(), home.as_os_str().to_owned()),
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
     ];
-    let out = crate::run_child("/usr/bin/git", args, cwd, env);
+    let out = crate::run_child(b, "/usr/bin/git", args, cwd, env);
     assert!(out.status.success(), "git {args:?}");
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
@@ -595,16 +603,18 @@ fn hello_git_read_runs_no_hook_or_fsmonitor() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let w = World::new(b, &[]);
-            let root = eitri::fs::canonicalize(w.dir.path()).unwrap();
+            let root = eitri::fs::canonicalize_async(w.dir.path()).await.unwrap();
             let repo = root.join("repo");
             plain_git(
+                b,
                 &root,
                 &root,
                 &["-c", "init.defaultBranch=main", "init", "-q", "repo"],
             );
             crate::put_file(b, repo.join("a"), "a\n");
-            plain_git(&root, &repo, &["add", "a"]);
+            plain_git(b, &root, &repo, &["add", "a"]);
             plain_git(
+                b,
                 &root,
                 &repo,
                 &[
@@ -634,11 +644,12 @@ fn hello_git_read_runs_no_hook_or_fsmonitor() {
             let fsmon = root.join("fsmonitor");
             script(b, &fsmon, &format!("echo fsmonitor >> '{c}'; exit 1"));
             plain_git(
+                b,
                 &root,
                 &repo,
                 &["config", "core.fsmonitor", fsmon.to_str().unwrap()],
             );
-            let head = plain_git(&root, &repo, &["rev-parse", "HEAD"]);
+            let head = plain_git(b, &root, &repo, &["rev-parse", "HEAD"]);
 
             let who = session("s-1", None, &repo);
             let (error, text) = w.call(&who, "hello", json!({})).await;
@@ -656,7 +667,7 @@ fn hello_git_read_runs_no_hook_or_fsmonitor() {
                 eitri::read_string_async(&canary, 1 << 20).await
             );
             // the control: plain git runs the planted fsmonitor
-            plain_git(&root, &repo, &["status", "--porcelain"]);
+            plain_git(b, &root, &repo, &["status", "--porcelain"]);
             assert!(
                 canary.exists(),
                 "the fixture's fsmonitor never ran, so the test proves nothing"
@@ -962,8 +973,9 @@ fn answer(v: &Value) -> Value {
 fn every_tool_fixture_replays() {
     saman::entry(|b| {
         saman::block_on_current(async {
-            let dir = fixtures().join("coord-parity");
-            let mut inputs: Vec<PathBuf> = eitri::fs::read_dir(&dir)
+            let dir = fixtures(b).join("coord-parity");
+            let mut inputs: Vec<PathBuf> = eitri::fs::read_dir_async(&dir)
+                .await
                 .unwrap()
                 .map(|e| e.unwrap().path())
                 .filter(|p| {
@@ -979,11 +991,14 @@ fn every_tool_fixture_replays() {
                     .unwrap()
                     .to_string_lossy()
                     .replace(".input.json", "");
-                let input =
-                    expand(serde_json::from_slice(&eitri::fs::read(&path).unwrap()).unwrap());
+                let input = expand(
+                    serde_json::from_slice(&eitri::fs::read_async(&path).await.unwrap()).unwrap(),
+                );
                 let expect = expand(
                     serde_json::from_slice(
-                        &eitri::fs::read(dir.join(format!("{name}.expect.json"))).unwrap(),
+                        &eitri::fs::read_async(dir.join(format!("{name}.expect.json")))
+                            .await
+                            .unwrap(),
                     )
                     .unwrap(),
                 );
@@ -1203,7 +1218,7 @@ fn a_work_db_made_after_the_start_is_used_by_the_next_tool_call() {
             let (error, text) =
                 call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
             assert!(error && text.contains("cannot open"), "{text}");
-            eitri::fs::create_dir_all(&folder).unwrap();
+            eitri::fs::create_dir_all_async(&folder).await.unwrap();
             crate::seeded_work_db(b, &file, &[]);
             let (error, text) =
                 call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
@@ -1979,8 +1994,11 @@ fn hello_reads_git_at_each_call_and_keeps_nothing() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let w = World::new(b, &[]);
-            let home = eitri::fs::canonicalize(w.dir.path()).unwrap().join("repo");
-            eitri::fs::create_dir_all(&home).unwrap();
+            let home = eitri::fs::canonicalize_async(w.dir.path())
+                .await
+                .unwrap()
+                .join("repo");
+            eitri::fs::create_dir_all_async(&home).await.unwrap();
             let (git, run) = HeldGit::new(true);
             let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
             let (error, text) = hello_in(&coord, "s-1", &home).await;
@@ -2000,8 +2018,11 @@ fn a_hello_waits_for_git_and_answers_when_it_does() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let w = World::new(b, &[]);
-            let home = eitri::fs::canonicalize(w.dir.path()).unwrap().join("repo");
-            eitri::fs::create_dir_all(&home).unwrap();
+            let home = eitri::fs::canonicalize_async(w.dir.path())
+                .await
+                .unwrap()
+                .join("repo");
+            eitri::fs::create_dir_all_async(&home).await.unwrap();
             let (git, run) = HeldGit::new(false);
             let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
             // git is held until it is asked, so the hello waits for it; then it is let go

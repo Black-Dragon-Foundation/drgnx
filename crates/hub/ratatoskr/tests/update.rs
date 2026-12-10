@@ -115,8 +115,8 @@ fn install_of(env: &Env) -> urdr::schema::Install {
 
 /// `t.db` made at number 1 with one row; its path.
 fn old_file(b: &saman::Blocking, env: &Env) -> PathBuf {
-    let path = plan::files_of(env, &AT_1).remove(0);
-    eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let path = plan::files_of(b, env, &AT_1).remove(0);
+    eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
     let (conn, opened) = urdr::schema::open(b, &AT_1, &path, &install_of(env)).unwrap();
     conn.unwrap_or_else(|| panic!("{opened:?} at {}", path.display()))
         .execute_batch("insert into t values (7);")
@@ -125,8 +125,8 @@ fn old_file(b: &saman::Blocking, env: &Env) -> PathBuf {
 }
 
 /// The schema number the file has, and its rows.
-fn look(path: &Path) -> (Option<u32>, i64) {
-    let found = urdr::schema::plan(&AT_2, path).unwrap().found;
+fn look(b: &saman::Blocking, path: &Path) -> (Option<u32>, i64) {
+    let found = urdr::schema::plan(b, &AT_2, path).unwrap().found;
     let conn = urdr::open_readonly(path).unwrap();
     let rows = conn
         .query_row("select count(*) from t", [], |r| r.get::<_, i64>(0))
@@ -139,8 +139,8 @@ fn look(path: &Path) -> (Option<u32>, i64) {
 /// A build folder for COMMIT: `bin/ratatoskr`, `bundle/x86_64/sleipnir` and a manifest naming the commit and build.
 fn build(b2: &saman::Blocking, dir: &Path, commit: &str) -> PathBuf {
     let b = dir.join(format!("build-{commit}"));
-    eitri::fs::create_dir_all(b.join("bin")).unwrap();
-    eitri::fs::create_dir_all(b.join("bundle/x86_64")).unwrap();
+    eitri::fs::create_dir_all(b2, b.join("bin")).unwrap();
+    eitri::fs::create_dir_all(b2, b.join("bundle/x86_64")).unwrap();
     eitri::fs::write(b2, b.join("bin/ratatoskr"), format!("hub of {commit}")).unwrap();
     eitri::fs::write(
         b2,
@@ -237,7 +237,7 @@ impl Fake {
 
     fn current_commit(&self, b: &saman::Blocking) -> String {
         self.layout
-            .current_id()
+            .current_id(b)
             .and_then(|id| Manifest::read(b, &self.layout.version(&id)).ok())
             .map(|m| m.commit)
             .unwrap_or_default()
@@ -273,6 +273,7 @@ impl Host for Fake {
         let dir = bin.parent().and_then(Path::parent).unwrap();
         *self.staged.borrow_mut() = Manifest::read(b, dir)?.commit;
         plan::plan_with(
+            b,
             &self.env,
             &self.schemas.borrow(),
             &|at| plan::free_bytes(b, at),
@@ -287,7 +288,7 @@ impl Host for Fake {
         accept_loss: bool,
     ) -> villa::Result<Vec<Applied>> {
         // which install is current while the new build migrates the stores
-        self.note(format!("apply current={:?}", self.layout.current_id()));
+        self.note(format!("apply current={:?}", self.layout.current_id(b)));
         self.note(format!("apply-holding={}", self.holding.get()));
         let commit = leak(self.staged.borrow().clone());
         plan::apply_with(b, &self.env, &self.schemas.borrow(), commit, accept_loss)
@@ -308,7 +309,7 @@ impl Host for Fake {
         })
     }
 
-    fn lock_free(&self, _b: &saman::Blocking) -> bool {
+    fn lock_free(&self, b: &saman::Blocking) -> bool {
         let held = self.lock_held.get();
         if held > 0 {
             self.lock_held.set(held - 1);
@@ -316,7 +317,7 @@ impl Host for Fake {
         }
         // what the engine had written when the lock came free
         let snap = urdr::schema::snapshot_path(
-            &plan::files_of(&self.env, &AT_1)[0],
+            &plan::files_of(b, &self.env, &AT_1)[0],
             &self.layout.backup_root(),
             &self.staged.borrow(),
         );
@@ -337,8 +338,11 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn start(&self, _b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
-        self.note(format!("start {}", layout.current_id().unwrap_or_default()));
+    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+        self.note(format!(
+            "start {}",
+            layout.current_id(b).unwrap_or_default()
+        ));
         self.note(format!("start-holding={}", self.holding.get()));
         self.holding.set(false);
         self.running.set(true);
@@ -411,8 +415,8 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-fn ids(layout: &Layout) -> (Option<String>, Option<String>) {
-    (layout.current_id(), layout.previous_id())
+fn ids(b: &saman::Blocking, layout: &Layout) -> (Option<String>, Option<String>) {
+    (layout.current_id(b), layout.previous_id(b))
 }
 
 // ---- update
@@ -422,7 +426,7 @@ fn a_second_update_exits_3_with_the_first_pid() {
     saman::entry(|b2| {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
-        eitri::fs::create_dir_all(&fake.layout.root).unwrap();
+        eitri::fs::create_dir_all(b2, &fake.layout.root).unwrap();
         // the first update holds the lock
         let _first =
             ratatoskr::lock::acquire(b2, &fake.layout.lock(), &ratatoskr::lock::System).unwrap();
@@ -434,7 +438,7 @@ fn a_second_update_exits_3_with_the_first_pid() {
             }
             other => panic!("{other:?}"),
         }
-        assert_eq!(fake.layout.current_id(), None);
+        assert_eq!(fake.layout.current_id(b2), None);
     })
     .unwrap();
 }
@@ -448,7 +452,7 @@ fn a_commit_without_a_green_record_is_refused_unless_force() {
         let b = build(b2, d.path(), "c1");
         let end = fake.update(b2, &fake.from(&b));
         assert_eq!(end.code(), 2, "{end:?}");
-        assert_eq!(fake.layout.current_id(), None, "nothing was installed");
+        assert_eq!(fake.layout.current_id(b2), None, "nothing was installed");
         assert!(!fake.layout.versions().exists(), "nothing was staged");
         let mut forced = fake.from(&b);
         forced.force = true;
@@ -476,8 +480,8 @@ fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
             other => panic!("{other:?}"),
         }
         assert!(fake.said().contains("WARNING"), "{}", fake.said());
-        assert_eq!(look(&file), (Some(1), 1), "the file is as it was");
-        assert_eq!(fake.layout.current_id(), None);
+        assert_eq!(look(b2, &file), (Some(1), 1), "the file is as it was");
+        assert_eq!(fake.layout.current_id(b2), None);
         assert!(fake.running.get(), "the hub was never stopped");
         assert!(!fake.called().contains(&"stop".to_string()));
         assert!(!fake.layout.backup_root().exists(), "no backup was made");
@@ -486,9 +490,13 @@ fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
         accept.accept_loss = true;
         let end = fake.update(b2, &accept);
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        assert_eq!(look(&file).0, Some(2));
+        assert_eq!(look(b2, &file).0, Some(2));
         let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
-        assert_eq!(look(&snap), (Some(1), 1), "the backup holds the old row");
+        assert_eq!(
+            look(b2, &snap),
+            (Some(1), 1),
+            "the backup holds the old row"
+        );
     })
     .unwrap();
 }
@@ -513,8 +521,8 @@ fn not_idle_within_wait_exits_4_and_names_the_busy_sessions() {
         }
         assert!(fake.paused.get() >= Duration::from_secs(10), "it waited");
         assert!(fake.running.get());
-        assert_eq!(look(&file), (Some(1), 1));
-        assert_eq!(fake.layout.current_id(), None);
+        assert_eq!(look(b2, &file), (Some(1), 1));
+        assert_eq!(fake.layout.current_id(b2), None);
     })
     .unwrap();
 }
@@ -544,8 +552,8 @@ fn backup_waits_for_the_hub_lock_not_only_for_stop() {
             fake.called()
         );
         let snap = urdr::schema::snapshot_path(&file, &fake.layout.backup_root(), "c1");
-        assert_eq!(look(&snap), (Some(1), 1));
-        assert_eq!(look(&file).0, Some(2), "the file went forward");
+        assert_eq!(look(b2, &snap), (Some(1), 1));
+        assert_eq!(look(b2, &file).0, Some(2), "the file went forward");
     })
     .unwrap();
 }
@@ -560,24 +568,24 @@ fn swap_renames_current_and_keeps_previous() {
             fake.update(b, &fake.from(&b1)),
             UpdateEnd::Done { .. }
         ));
-        assert_eq!(ids(&fake.layout), (Some(version_id("c1", "b-c1")), None));
+        assert_eq!(ids(b, &fake.layout), (Some(version_id("c1", "b-c1")), None));
         assert!(matches!(
             fake.update(b, &fake.from(&b2)),
             UpdateEnd::Done { .. }
         ));
         let (c2, c1) = (version_id("c2", "b-c2"), version_id("c1", "b-c1"));
-        assert_eq!(ids(&fake.layout), (Some(c2.clone()), Some(c1)));
+        assert_eq!(ids(b, &fake.layout), (Some(c2.clone()), Some(c1)));
         // the links are relative and the stable path leads through `current`
         assert_eq!(
-            eitri::fs::read_link(fake.layout.current()).unwrap(),
+            eitri::fs::read_link(b, fake.layout.current()).unwrap(),
             PathBuf::from(format!("versions/{c2}"))
         );
         assert_eq!(
-            eitri::fs::read_link(fake.layout.stable()).unwrap(),
+            eitri::fs::read_link(b, fake.layout.stable()).unwrap(),
             PathBuf::from("../current/bin/ratatoskr")
         );
         assert_eq!(
-            eitri::fs::read_to_string(b, eitri::fs::canonicalize(fake.layout.stable()).unwrap())
+            eitri::fs::read_to_string(b, eitri::fs::canonicalize(b, fake.layout.stable()).unwrap())
                 .unwrap(),
             "hub of c2"
         );
@@ -601,7 +609,7 @@ fn flat_install(b: &saman::Blocking, fake: &Fake) {
         ("bin/ratatoskr.bak-1", "older hub"),
         ("bundle/x86_64.bak-1/sleipnir", "older sleipnir"),
     ] {
-        eitri::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, root.join(rel).parent().unwrap()).unwrap();
         eitri::fs::write(b, root.join(rel), text).unwrap();
     }
 }
@@ -621,7 +629,7 @@ fn the_first_update_from_the_flat_layout_keeps_the_old_binary_as_previous_and_ba
         );
         let prev = fake
             .layout
-            .previous_id()
+            .previous_id(b)
             .expect("the old binary is previous");
         let kept = fake.layout.version(&prev);
         assert_eq!(
@@ -673,7 +681,7 @@ fn a_failed_first_update_from_the_flat_layout_rolls_back_to_the_old_binary() {
         );
         assert_eq!(fake.current_commit(b), "old");
         assert_eq!(
-            eitri::fs::read_to_string(b, eitri::fs::canonicalize(fake.layout.stable()).unwrap())
+            eitri::fs::read_to_string(b, eitri::fs::canonicalize(b, fake.layout.stable()).unwrap())
                 .unwrap(),
             "old hub"
         );
@@ -705,7 +713,7 @@ fn a_check_that_names_another_commit_rolls_back_with_exit_6() {
         );
         assert!(fake.running.get(), "and the old hub runs");
         // the file the new build migrated is the old one again, and the user is told
-        assert_eq!(look(&file), (Some(1), 1));
+        assert_eq!(look(b, &file), (Some(1), 1));
         assert!(fake.said().contains("put back"), "{}", fake.said());
         assert!(fake.said().contains("rolling back"), "{}", fake.said());
     })
@@ -720,8 +728,8 @@ fn shipped_icons() -> PathBuf {
 }
 
 fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) {
-    eitri::fs::create_dir_all(to).unwrap();
-    for e in eitri::fs::read_dir(from).unwrap().flatten() {
+    eitri::fs::create_dir_all(b, to).unwrap();
+    for e in eitri::fs::read_dir(b, from).unwrap().flatten() {
         let dest = to.join(e.file_name());
         if e.path().is_dir() {
             copy_tree(b, &e.path(), &dest);
@@ -748,7 +756,12 @@ fn build_with_editor(
         format!("#!/bin/sh\n[ \"$1\" = --self-check ] || exit 2\necho '{says}' >&2\nexit {code}\n"),
     )
     .unwrap();
-    eitri::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(
+        b2,
+        &bin,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     copy_tree(b2, &shipped_icons(), &b.join("share/icons/hicolor"));
     let mut m = Manifest::compute(b2, &b, &format!("b-{commit}")).unwrap();
     m.commit = commit.into();
@@ -776,7 +789,7 @@ fn an_update_whose_editor_fails_its_self_check_rolls_back_and_keeps_the_session(
         ));
         // a session file of the user: the update must not touch it
         let session = paths::data_dir(&fake.env).join("sessions/s1.json");
-        eitri::fs::create_dir_all(session.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, session.parent().unwrap()).unwrap();
         eitri::fs::write(b, &session, r#"{"open":"notes.md"}"#).unwrap();
         let before = eitri::fs::read(b, &session).unwrap();
         let b2 = build_with_editor(b, d.path(), "c2", 1, "no font was found for the code role");
@@ -925,7 +938,7 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
             let fake = Fake::new(d.path());
             *fake.schemas.borrow_mut() = vec![&AT_2];
             let file = old_file(b2, &fake.env);
-            let before = eitri::fs::read(&file).unwrap();
+            let before = eitri::fs::read(b2, &file).unwrap();
             fake.interrupt_at.set(Some(at));
             let b = build(b2, d.path(), "c1");
             match fake.update(b2, &fake.from(&b)) {
@@ -936,10 +949,10 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
                 }
                 other => panic!("{at:?}: {other:?}"),
             }
-            assert_eq!(fake.layout.current_id(), None, "{at:?}");
+            assert_eq!(fake.layout.current_id(b2), None, "{at:?}");
             assert!(!fake.layout.stable().exists(), "{at:?}");
             assert_eq!(
-                eitri::fs::read(&file).unwrap(),
+                eitri::fs::read(b2, &file).unwrap(),
                 before,
                 "{at:?}: the store file"
             );
@@ -1039,7 +1052,7 @@ fn a_failed_step_keeps_the_old_store_and_the_old_install() {
         }
         assert_eq!(fake.current_commit(b), "c1", "the old build is current");
         assert!(fake.running.get(), "and its hub runs again");
-        assert_eq!(look(&file), (Some(1), 1), "the store is as it was");
+        assert_eq!(look(b, &file), (Some(1), 1), "the store is as it was");
     })
     .unwrap();
 }
@@ -1057,7 +1070,7 @@ fn installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     let file = old_file(b, &fake.env);
     let end = fake.update(b, &fake.from(&build(b, d, "c2")));
     assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(look(&file).0, Some(2));
+    assert_eq!(look(b, &file).0, Some(2));
     (fake, file)
 }
 
@@ -1081,14 +1094,18 @@ fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         assert_eq!(fake.current_commit(b), "c1");
         assert_eq!(
-            ids(&fake.layout),
+            ids(b, &fake.layout),
             (
                 Some(version_id("c1", "b-c1")),
                 Some(version_id("c2", "b-c2"))
             ),
             "the version that was current is `previous`, so another --back returns"
         );
-        assert_eq!(look(&file), (Some(1), 1), "the file as the update found it");
+        assert_eq!(
+            look(b, &file),
+            (Some(1), 1),
+            "the file as the update found it"
+        );
         let said = fake.said();
         assert!(
             said.contains("t.db is put back")
@@ -1175,7 +1192,7 @@ fn runtime_installed_twice(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
     put_allow_row(&file, "p", "tool", &["t1"]);
     let end = fake.update(b, &fake.from(&build(b, d, "c2")));
     assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-    assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(2));
+    assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(2));
     // the user's writes after the update
     put_allow_row(&file, "p", "net", &["new.test:443"]);
     put_allow_row(&file, "q", "host", &["make-docs"]);
@@ -1194,8 +1211,8 @@ fn runtime_at_c1(b: &saman::Blocking, d: &Path) -> (Fake, PathBuf) {
         UpdateEnd::Done { .. }
     ));
     *fake.schemas.borrow_mut() = vec![&RT_2];
-    let file = plan::files_of(&fake.env, &RT_1).remove(0);
-    eitri::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let file = plan::files_of(b, &fake.env, &RT_1).remove(0);
+    eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
     let (conn, opened) = urdr::schema::open(b, &RT_1, &file, &install_of(&fake.env)).unwrap();
     drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
     put_allow_row(&file, "p", "net", &["old.test:443"]);
@@ -1218,7 +1235,7 @@ fn update_back_keeps_the_allow_lists_written_after_the_update() {
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         assert_eq!(fake.current_commit(b), "c1");
         // the file is the one of the update's backup (number 1), with the user's lists written into it
-        assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(1));
+        assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(1));
         assert_eq!(
             allow_rows(&file)
                 .into_iter()
@@ -1275,23 +1292,26 @@ static JOBS_1: Schema = Schema {
 // both list it, and as a live store the update backs it up before a step
 #[test]
 fn store_cli_and_update_know_jobs_db() {
-    let jobs = urdr::schema::all()
-        .find(|s| s.file == "jobs.db")
-        .expect("jobs.db is in the registry");
-    assert!(matches!(jobs.class, Class::Live), "a live store");
-    assert_eq!(ratatoskr::version::schemas()["jobs.db"], jobs.target());
-    let d = tempfile::tempdir().unwrap();
-    let fake = Fake::new(d.path());
-    let file = plan::files_of(&fake.env, jobs).remove(0);
-    assert!(
-        file.ends_with("hub/jobs.db"),
-        "jobs.db lives beside runtime.db: {}",
-        file.display()
-    );
-    assert!(
-        ratatoskr::version::schemas()["runtime.db"] >= 12,
-        "runtime.db is past step 12"
-    );
+    saman::entry(|b| {
+        let jobs = urdr::schema::all()
+            .find(|s| s.file == "jobs.db")
+            .expect("jobs.db is in the registry");
+        assert!(matches!(jobs.class, Class::Live), "a live store");
+        assert_eq!(ratatoskr::version::schemas()["jobs.db"], jobs.target());
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let file = plan::files_of(b, &fake.env, jobs).remove(0);
+        assert!(
+            file.ends_with("hub/jobs.db"),
+            "jobs.db lives beside runtime.db: {}",
+            file.display()
+        );
+        assert!(
+            ratatoskr::version::schemas()["runtime.db"] >= 12,
+            "runtime.db is past step 12"
+        );
+    })
+    .unwrap();
 }
 
 // [D] the allow-lists across step 12 and `update --back`: `runtime.db` at c1 holds `p`'s list; the update takes the table
@@ -1305,8 +1325,8 @@ fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
         *fake.schemas.borrow_mut() = vec![&RT_MOVED, &JOBS_1];
         let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
-        let jobs = plan::files_of(&fake.env, &JOBS_1).remove(0);
-        eitri::fs::create_dir_all(jobs.parent().unwrap()).unwrap();
+        let jobs = plan::files_of(b, &fake.env, &JOBS_1).remove(0);
+        eitri::fs::create_dir_all(b, jobs.parent().unwrap()).unwrap();
         let (conn, opened) = urdr::schema::open(b, &JOBS_1, &jobs, &install_of(&fake.env)).unwrap();
         drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
         // the user's writes after the update go to jobs.db
@@ -1322,7 +1342,7 @@ fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
         );
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         assert_eq!(
-            urdr::schema::plan(&RT_MOVED, &file).unwrap().found,
+            urdr::schema::plan(b, &RT_MOVED, &file).unwrap().found,
             Some(1),
             "runtime.db is the backup's, at its old number"
         );
@@ -1350,7 +1370,7 @@ fn a_rollback_keeps_the_allow_lists_of_the_current_file() {
         let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
         assert_eq!(end.code(), 6, "{end:?}");
         assert_eq!(fake.current_commit(b), "c1");
-        assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(1));
+        assert_eq!(urdr::schema::plan(b, &RT_2, &file).unwrap().found, Some(1));
         assert_eq!(
             allow_rows(&file),
             vec![
@@ -1428,7 +1448,7 @@ fn update_back_needs_accept_loss_without_a_terminal() {
         let end = fake.update(b, &args);
         assert_eq!(end.code(), 2, "{end:?}");
         assert_eq!(fake.current_commit(b), "c2");
-        assert_eq!(look(&file).0, Some(2), "nothing was put back");
+        assert_eq!(look(b, &file).0, Some(2), "nothing was put back");
         assert!(fake.running.get());
     })
     .unwrap();
@@ -1530,19 +1550,19 @@ fn an_offline_runner_is_named_and_gets_no_job_until_upgraded() {
 
 fn version_dir(b: &saman::Blocking, layout: &Layout, id: &str, age: u64) {
     let dir = layout.version(id);
-    eitri::fs::create_dir_all(dir.join("bin")).unwrap();
+    eitri::fs::create_dir_all(b, dir.join("bin")).unwrap();
     eitri::fs::write(b, dir.join("bin/ratatoskr"), id).unwrap();
-    aged(&dir, age);
+    aged(b, &dir, age);
 }
 
 /// DIR's modification time, AGE seconds after a fixed start.
-fn aged(dir: &Path, age: u64) {
+fn aged(b: &saman::Blocking, dir: &Path, age: u64) {
     let when = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + age);
-    eitri::fs::open(dir).unwrap().set_modified(when).unwrap();
+    eitri::fs::open(b, dir).unwrap().set_modified(when).unwrap();
 }
 
-fn names(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = eitri::fs::read_dir(dir)
+fn names(b: &saman::Blocking, dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = eitri::fs::read_dir(b, dir)
         .map(|d| {
             d.flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -1561,9 +1581,9 @@ fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
         for i in 1..=8u64 {
             version_dir(b, &layout, &format!("v{i}"), i);
             let set = layout.backup_root().join(format!("pre-c{i}"));
-            eitri::fs::create_dir_all(&set).unwrap();
+            eitri::fs::create_dir_all(b, &set).unwrap();
             eitri::fs::write(b, set.join("t.db"), "x").unwrap();
-            aged(&set, i);
+            aged(b, &set, i);
         }
         swap(b, &layout, "v7").unwrap();
         swap(b, &layout, "v8").unwrap();
@@ -1574,12 +1594,12 @@ fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
         .unwrap();
         // current v8, previous v7 (held), and of the older ones the newest four: v6, v5, v4, v3
         assert_eq!(
-            names(&layout.versions()),
+            names(b, &layout.versions()),
             ["v3", "v4", "v5", "v6", "v7", "v8"].map(String::from)
         );
         assert_eq!(out.versions.len(), 2);
         assert_eq!(
-            names(&layout.backup_root()),
+            names(b, &layout.backup_root()),
             ["pre-c6", "pre-c7", "pre-c8"].map(String::from)
         );
         assert!(said.iter().any(|l| l.contains("v1")), "{said:?}");
@@ -1605,7 +1625,7 @@ fn update_clean_uses_the_version_rule() {
         let out = clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
         // current v8; previous v2 (held); v9 is newer, so it stays; the older ones keep their newest four: v7 v6 v5 v4
         assert_eq!(
-            names(&layout.versions()),
+            names(b, &layout.versions()),
             ["v2", "v4", "v5", "v6", "v7", "v8", "v9"].map(String::from)
         );
         assert_eq!(out.versions, ["v1", "v3"].map(String::from));
@@ -1616,10 +1636,10 @@ fn update_clean_uses_the_version_rule() {
 /// A backup set of BYTES apparent bytes (a sparse file), AGE seconds old.
 fn big_set(b: &saman::Blocking, layout: &Layout, name: &str, bytes: u64, age: u64) {
     let set = layout.backup_root().join(name);
-    eitri::fs::create_dir_all(&set).unwrap();
+    eitri::fs::create_dir_all(b, &set).unwrap();
     let f = eitri::fs::append(b, set.join("t.db"), true).unwrap();
     f.set_len(bytes).unwrap();
-    aged(&set, age);
+    aged(b, &set, age);
 }
 
 #[test]
@@ -1634,7 +1654,7 @@ fn clean_deletes_the_oldest_backup_set_while_sets_use_more_than_5_gib() {
         }
         clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
         assert_eq!(
-            names(&layout.backup_root()),
+            names(b, &layout.backup_root()),
             ["pre-c2", "pre-c3"].map(String::from)
         );
         // one set that alone is over the cap stays: the newest is never deleted
@@ -1642,7 +1662,7 @@ fn clean_deletes_the_oldest_backup_set_while_sets_use_more_than_5_gib() {
         let layout = Layout::new(&d.path().join("data"));
         big_set(b, &layout, "pre-c1", 6 * gib, 1);
         clean::clean(b, &layout, &d.path().join("state"), &mut |_| {}).unwrap();
-        assert_eq!(names(&layout.backup_root()), ["pre-c1".to_string()]);
+        assert_eq!(names(b, &layout.backup_root()), ["pre-c1".to_string()]);
     })
     .unwrap();
 }
@@ -1661,7 +1681,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
             layout.root.join("bundle/x86_64.bak-20261101"),
         ];
         for p in debris.iter().chain(&theirs) {
-            eitri::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             eitri::fs::write(b, p, "old").unwrap();
         }
         let mut said = Vec::new();
@@ -1706,15 +1726,15 @@ fn bundles_follows_a_symlinked_current() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
-        eitri::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
-        eitri::fs::create_dir_all(layout.version("v1").join("bundle")).unwrap();
+        eitri::fs::create_dir_all(b, layout.version("v1").join("bin")).unwrap();
+        eitri::fs::create_dir_all(b, layout.version("v1").join("bundle")).unwrap();
         eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
         swap(b, &layout, "v1").unwrap();
         // the stable path is a link through `current`: the bundle is the version's, not one beside the link
         let found = manifest::bundle_set(b, &layout.stable(), "c1", 2).dir;
         assert_eq!(
             found,
-            eitri::fs::canonicalize(layout.version("v1").join("bundle")).unwrap()
+            eitri::fs::canonicalize(b, layout.version("v1").join("bundle")).unwrap()
         );
     })
     .unwrap();
@@ -1727,7 +1747,7 @@ fn a_bundle_of_another_build_is_foreign_to_the_hub() {
         let layout = Layout::new(&d.path().join("data"));
         // the version `current` names was built at c1 (a manifest beside its bin and bundle)
         let built = build(b, d.path(), "c1");
-        eitri::fs::create_dir_all(layout.versions()).unwrap();
+        eitri::fs::create_dir_all(b, layout.versions()).unwrap();
         eitri::fs::rename(b, &built, layout.version("v1")).unwrap();
         swap(b, &layout, "v1").unwrap();
         let proto = Manifest::read(b, &layout.version("v1"))
@@ -1757,15 +1777,18 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
         let d = tempfile::tempdir().unwrap();
         let env = env_in(d.path());
         let layout = Layout::new(&paths::data_dir(&env));
-        eitri::fs::create_dir_all(layout.version("v1").join("bin")).unwrap();
+        eitri::fs::create_dir_all(b, layout.version("v1").join("bin")).unwrap();
         eitri::fs::write(b, layout.version("v1").join("bin/ratatoskr"), "x").unwrap();
         swap(b, &layout, "v1").unwrap();
         // the supervisor's unit names the stable path, so a swap of `current` is what its restart starts
-        let exe = eitri::fs::canonicalize(layout.stable()).unwrap();
-        assert_eq!(ratatoskr::supervise::unit_exe(&env, &exe), layout.stable());
+        let exe = eitri::fs::canonicalize(b, layout.stable()).unwrap();
+        assert_eq!(
+            ratatoskr::supervise::unit_exe(b, &env, &exe),
+            layout.stable()
+        );
         // a binary outside the install keeps its own path
         let dev = d.path().join("target/ratatoskr");
-        assert_eq!(ratatoskr::supervise::unit_exe(&env, &dev), dev);
+        assert_eq!(ratatoskr::supervise::unit_exe(b, &env, &dev), dev);
     })
     .unwrap();
 }
@@ -1778,13 +1801,13 @@ fn verify_fails_on_one_changed_byte() {
         let m = Manifest::read(b2, &b).unwrap();
         m.verify(b2, &b).unwrap();
         let file = b.join("bundle/x86_64/sleipnir");
-        let mut bytes = eitri::fs::read(&file).unwrap();
+        let mut bytes = eitri::fs::read(b2, &file).unwrap();
         bytes[0] ^= 1;
         eitri::fs::write(b2, &file, bytes).unwrap();
         let err = m.verify(b2, &b).unwrap_err().to_string();
         assert!(err.contains("sleipnir"), "{err}");
         // a file that is gone is named too
-        eitri::fs::remove_file(&file).unwrap();
+        eitri::fs::remove_file(b2, &file).unwrap();
         assert!(
             m.verify(b2, &b)
                 .unwrap_err()
@@ -1821,16 +1844,16 @@ fn a_foreign_manifest_is_named() {
 // ---- store plan
 
 /// Every file under DIR with its bytes.
-fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+fn tree(b: &saman::Blocking, dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
-    if let Ok(entries) = eitri::fs::read_dir(dir) {
+    if let Ok(entries) = eitri::fs::read_dir(b, dir) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if e.path().is_dir() {
-                out.extend(tree(&e.path()));
+                out.extend(tree(b, &e.path()));
             } else if !name.ends_with("-wal") && !name.ends_with("-shm") {
                 // a read-only open of a WAL file makes its side files; they are no store content
-                out.push((e.path(), eitri::fs::read(e.path()).unwrap_or_default()));
+                out.push((e.path(), eitri::fs::read(b, e.path()).unwrap_or_default()));
             }
         }
     }
@@ -1844,15 +1867,21 @@ fn plan_writes_nothing() {
         let d = tempfile::tempdir().unwrap();
         let env = env_in(d.path());
         old_file(b, &env);
-        let before = (tree(&d.path().join("data")), tree(&d.path().join("state")));
-        let plan = plan::plan_with(&env, &[&AT_2], &|at| plan::free_bytes(b, at), 0).unwrap();
+        let before = (
+            tree(b, &d.path().join("data")),
+            tree(b, &d.path().join("state")),
+        );
+        let plan = plan::plan_with(b, &env, &[&AT_2], &|at| plan::free_bytes(b, at), 0).unwrap();
         assert_eq!(plan.rows.len(), 1);
-        let after = (tree(&d.path().join("data")), tree(&d.path().join("state")));
+        let after = (
+            tree(b, &d.path().join("data")),
+            tree(b, &d.path().join("state")),
+        );
         assert_eq!(before, after, "not a file made, changed or deleted");
         // the registered stores too, in a folder that has none: still nothing made
         let empty = tempfile::tempdir().unwrap();
         plan::plan_all(b, &env_in(empty.path()), 0).unwrap();
-        assert!(tree(empty.path()).is_empty());
+        assert!(tree(b, empty.path()).is_empty());
     })
     .unwrap();
 }
@@ -1868,8 +1897,8 @@ static MIGRATES_OLD: Schema = schema("g.db", 1, &[], Class::Source);
 
 /// A file of SCHEMA's kind made at the schema OLD names.
 fn made_at(b: &saman::Blocking, env: &Env, old: &Schema) {
-    let path = plan::files_of(env, old).remove(0);
-    eitri::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let path = plan::files_of(b, env, old).remove(0);
+    eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
     let (conn, _) = urdr::schema::open(b, old, &path, &install_of(env)).unwrap();
     drop(conn);
 }
@@ -1884,7 +1913,7 @@ fn plan_shows_each_action() {
         made_at(b, &env, &LOSES_OLD);
         made_at(b, &env, &E_NEW);
         let all = [&MADE, &KEPT, &MIGRATES, &LOSES, &E_OLD];
-        let plan = plan::plan_with(&env, &all, &|at| plan::free_bytes(b, at), 0).unwrap();
+        let plan = plan::plan_with(b, &env, &all, &|at| plan::free_bytes(b, at), 0).unwrap();
         let act = |file: &str| plan.rows.iter().find(|r| r.file == file).unwrap().act;
         assert_eq!(act("m.db"), Act::Make);
         assert_eq!(act("k.db"), Act::Keep);
@@ -1921,16 +1950,16 @@ fn plan_stops_when_the_backups_do_not_fit() {
         let env = env_in(d.path());
         made_at(b, &env, &MIGRATES_OLD);
         let nothing_free = |_: &Path| 0;
-        let plan = plan::plan_with(&env, &[&MIGRATES], &nothing_free, 0).unwrap();
+        let plan = plan::plan_with(b, &env, &[&MIGRATES], &nothing_free, 0).unwrap();
         assert!(plan.backup_bytes > 0);
         assert!(!plan.enough_space);
         assert_eq!(plan::exit_code(&plan), 5);
         assert!(plan::text(&plan).contains("NOT ENOUGH SPACE"));
         // the new version's own size counts too
         let roomy = |_: &Path| plan.backup_bytes + 10;
-        let ok = plan::plan_with(&env, &[&MIGRATES], &roomy, 0).unwrap();
+        let ok = plan::plan_with(b, &env, &[&MIGRATES], &roomy, 0).unwrap();
         assert_eq!(plan::exit_code(&ok), 0);
-        let big = plan::plan_with(&env, &[&MIGRATES], &roomy, 100).unwrap();
+        let big = plan::plan_with(b, &env, &[&MIGRATES], &roomy, 100).unwrap();
         assert_eq!(plan::exit_code(&big), 5);
     })
     .unwrap();
@@ -1963,15 +1992,15 @@ fn store_apply_compacts_a_migrated_file_and_not_a_kept_one() {
         c.execute_batch("drop table junk; pragma wal_checkpoint(TRUNCATE);")
             .unwrap();
         drop(c);
-        let big = eitri::fs::metadata(&path).unwrap().len();
+        let big = eitri::fs::metadata(b, &path).unwrap().len();
         // only keeping (the file is at the target): the size stays
         plan::apply_with(b, &env, &[&AT_1], "c1", false).unwrap();
-        assert_eq!(eitri::fs::metadata(&path).unwrap().len(), big);
+        assert_eq!(eitri::fs::metadata(b, &path).unwrap().len(), big);
         // migrating: smaller afterwards, the rows are there
         let done = plan::apply_with(b, &env, &[&AT_2], "c1", false).unwrap();
         assert_eq!(done[0].outcome, "migrated");
-        assert!(eitri::fs::metadata(&path).unwrap().len() < big / 2);
-        assert_eq!(look(&path), (Some(2), 3001));
+        assert!(eitri::fs::metadata(b, &path).unwrap().len() < big / 2);
+        assert_eq!(look(b, &path), (Some(2), 3001));
     })
     .unwrap();
 }
