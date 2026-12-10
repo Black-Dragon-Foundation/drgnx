@@ -198,6 +198,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || browser_endpoint::serve(&out, &l)
                 || real_wait::serve(&out, &l)
                 || block_workers::serve(&out, &l)
+                || dump_hold::serve(&out, &l)
                 || test_group::serve(&out, &l).await
                 || nofile::serve(&out, &l)
                 || buffer_views::serve(&front, &out, &l)
@@ -702,12 +703,43 @@ mod block_workers {
         }
         let ms = req.params["ms"].as_u64().unwrap_or(1000);
         for _ in 0..WORKERS {
-            crate::clock::spawn_untracked(module_path!(), async move {
+            // a named task: the stall check and the dump name the task that holds the worker
+            eykt::stall::spawn("test:block", async move {
                 // the answer first, then the block
                 stund::real::sleep(Duration::from_millis(100)).await;
                 stund::real::sleep_blocking(Duration::from_millis(ms));
             });
         }
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result: json!(true),
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_dump_hold {ms}` (test-hooks): the next task dump holds one of the runtime's workers in sync work for MS of real
+/// time, as a dump that pauses the workers does; answered `true` at once.
+#[cfg(feature = "test-hooks")]
+mod dump_hold {
+    use super::Outbox;
+    use runstav::wire::{Answer, Request};
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_dump_hold` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_dump_hold" {
+            return false;
+        }
+        crate::stacks::hold_next_task_dump(req.params["ms"].as_u64().unwrap_or(1000));
         if let Some(id) = req.id {
             let a = serde_json::to_string(&Answer {
                 id,

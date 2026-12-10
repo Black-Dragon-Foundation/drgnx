@@ -878,6 +878,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // running this task stops the beat
     let accept_beat = saman::beat::Beat::new("accept", &["serve"], Duration::from_secs(1), true);
     accept_beat.busy(0);
+    // a task on the runtime: the hub's own work that holds the runtime (a task dump) makes it late, which is no stall
+    accept_beat.set_runtime_bound(true);
     let mut accept_tick = crate::clock::real_interval(Duration::from_millis(250));
     let exit = loop {
         let parent_gone = async {

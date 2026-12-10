@@ -142,19 +142,36 @@ pub struct OwnBook {
 impl OwnBook {
     /// A hold for CAUSE from NOW that excuses for BOUND at most: its id.
     pub fn enter(&mut self, cause: &'static str, bound: Duration, now: Instant) -> u64 {
-        let _unused = (cause, bound, now);
-        self.next
+        let id = self.next;
+        self.next += 1;
+        self.holds.push(Hold {
+            id,
+            cause,
+            since: now,
+            bound,
+        });
+        match self.counts.iter_mut().find(|(c, _)| *c == cause) {
+            Some((_, n)) => *n += 1,
+            None => self.counts.push((cause, 1)),
+        }
+        id
     }
 
     /// The hold ID ends.
     pub fn leave(&mut self, id: u64) {
-        let _unused = id;
+        self.holds.retain(|h| h.id != id);
     }
 
     /// The oldest hold still under its bound at NOW, if any.
     pub fn now(&self, now: Instant) -> Option<Own> {
-        let _unused = now;
-        None
+        self.holds
+            .iter()
+            .filter(|h| now.saturating_duration_since(h.since) < h.bound)
+            .min_by_key(|h| h.since)
+            .map(|h| Own {
+                cause: h.cause,
+                age: now.saturating_duration_since(h.since),
+            })
     }
 
     /// How many holds each cause made since the process started, in the order the causes were first seen.

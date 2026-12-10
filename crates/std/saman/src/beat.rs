@@ -170,9 +170,17 @@ impl Beat {
     /// The beat as it is now.
     pub fn now(&self) -> BeatNow {
         let label = self.label.load(Ordering::Relaxed);
+        let mut state = State::of(self.state.load(Ordering::Relaxed));
+        // a canary of the runtime that is late while the hub's own work holds the runtime is slow, not stalled
+        if state == State::Busy
+            && self.runtime_bound.load(Ordering::Relaxed)
+            && crate::stall::own_now(stund::real::instant()).is_some()
+        {
+            state = State::Slow;
+        }
         BeatNow {
             name: self.name,
-            state: State::of(self.state.load(Ordering::Relaxed)),
+            state,
             label: self.labels.get(label).copied().unwrap_or(""),
             progress: self.progress.load(Ordering::Relaxed),
             age: Duration::from_millis(

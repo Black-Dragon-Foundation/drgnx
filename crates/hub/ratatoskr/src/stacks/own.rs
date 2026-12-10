@@ -42,11 +42,19 @@ impl Limits {
 
     /// The limits from the two variables' values: a value that is not a number is the default.
     pub fn from_vars(bound_ms: Option<&str>, every_s: Option<&str>) -> Limits {
-        let _unused = (bound_ms, every_s);
+        let number = |v: Option<&str>| v.and_then(|v| v.trim().parse::<u64>().ok());
         Limits {
-            bound: Duration::ZERO,
-            every: Duration::ZERO,
+            bound: number(bound_ms).map_or(Self::DEFAULT.bound, Duration::from_millis),
+            every: number(every_s).map_or(Self::DEFAULT.every, Duration::from_secs),
         }
+    }
+
+    /// The limits from the environment (the two variables above).
+    pub fn from_env() -> Limits {
+        Limits::from_vars(
+            std::env::var(BOUND_VAR).ok().as_deref(),
+            std::env::var(EVERY_VAR).ok().as_deref(),
+        )
     }
 }
 
@@ -68,20 +76,58 @@ pub fn tasks_part(
     limits: Limits,
     dump: impl FnOnce() -> String,
 ) -> String {
-    let _unused = (held, since_last, ask, limits);
+    if !held.is_empty() {
+        let who = held
+            .iter()
+            .map(|(thread, _, task, ms)| format!("{thread} in {task} for {ms} ms"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return format!(
+            "not run: a worker is held in a poll (tokio's task dump cannot finish then): {who}"
+        );
+    }
+    if ask == Ask::Stall
+        && let Some(last) = since_last
+        && last < limits.every
+    {
+        return format!(
+            "not run: the last task dump ran {} s ago (a stall asks at most once in {} s)",
+            last.as_secs(),
+            limits.every.as_secs()
+        );
+    }
+    // the hold lasts as long as the dump runs: the stall check names it and does not judge the lateness it makes
+    let _hold = saman::stall::own(CAUSE, limits.bound);
     dump()
 }
 
 /// The part "own work": the hold now and how many holds each cause made since the start.
 pub fn own_text(now: Option<saman::stall::Own>, counts: &[(&'static str, u64)]) -> String {
-    let _unused = (now, counts);
-    String::new()
+    let mut out = match now {
+        Some(o) => format!("now: {} for {} ms\n", o.cause, o.age.as_millis()),
+        None => "none now\n".to_owned(),
+    };
+    if counts.is_empty() {
+        out.push_str("no holds since the start\n");
+    } else {
+        out.push_str("holds since the start:\n");
+        for (cause, n) in counts {
+            out.push_str(&format!("  {cause}: {n}\n"));
+        }
+    }
+    out
 }
 
 /// `hub_status`'s `own_work`: the hold now (or null) and the holds per cause since the start.
 pub fn own_json(now: Option<saman::stall::Own>, counts: &[(&'static str, u64)]) -> Value {
-    let _unused = (now, counts);
-    json!(null)
+    let holds: serde_json::Map<String, Value> = counts
+        .iter()
+        .map(|(cause, n)| ((*cause).to_owned(), json!(n)))
+        .collect();
+    json!({
+        "now": now.map(|o| json!({"cause": o.cause, "age_ms": o.age.as_millis() as u64})),
+        "holds": holds,
+    })
 }
 
 #[cfg(test)]
