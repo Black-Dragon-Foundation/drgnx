@@ -289,7 +289,11 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
         let cfg = || QueueCfg {
             hub_id: "h".into(),
             exec_root: dir.path().to_path_buf(),
-            local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
+            local: LocalRunner::new(
+                b,
+                super::super::super::local::Admission::Fixed(1),
+                dir.path(),
+            ),
             store: dir.path().join("jobs.db"),
         };
         // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
@@ -323,6 +327,7 @@ fn a_queue_owner_dropped_without_end_panics() {
                 hub_id: "dropped".into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(
+                    b,
                     super::super::super::local::Admission::Fixed(1),
                     dir.path(),
                 ),
@@ -604,12 +609,13 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
 /// How many open file descriptors of this process hold the file PATH with a write mode: each SQLite connection that may
 /// write it holds one.
 #[cfg(target_os = "linux")]
-fn writers_of(path: &std::path::Path) -> usize {
+fn writers_of(b: &saman::Blocking, path: &std::path::Path) -> usize {
     let want = path.canonicalize().unwrap();
     let mut n = 0;
     for fd in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
         if std::fs::read_link(fd.path()).is_ok_and(|to| to == want) {
             let info = eitri::read_string(
+                b,
                 // by pid: `eitri` refuses a link in the path, and `/proc/self` is one
                 std::path::Path::new(&format!(
                     "/proc/{}/fdinfo/{}",
@@ -660,7 +666,7 @@ fn jobs_db_has_one_writing_connection() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.db");
         let (q, mut out) = busy_queue(&rt, dir.path());
-        assert_eq!(writers_of(&file), 1, "the job store's connection only");
+        assert_eq!(writers_of(b, &file), 1, "the job store's connection only");
         // a run the queue learns from is kept in `rq_history`, through that connection
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
@@ -670,7 +676,7 @@ fn jobs_db_has_one_writing_connection() {
         rt.block_on(q.flush());
         assert_eq!(rows_of(b, dir.path(), "rq_history"), 1, "the run is kept");
         assert_eq!(
-            writers_of(&file),
+            writers_of(b, &file),
             1,
             "after a write of the queue's own rows"
         );
@@ -680,7 +686,7 @@ fn jobs_db_has_one_writing_connection() {
             reached("the owner says it rebuilt", || rebuilt_told(&mut out)),
             "the owner rebuilt"
         );
-        assert_eq!(writers_of(&file), 1, "after a rebuild");
+        assert_eq!(writers_of(b, &file), 1, "after a rebuild");
         assert_eq!(
             rows_of(b, dir.path(), "rq_history"),
             1,
@@ -743,7 +749,7 @@ fn a_closed_store_holds_no_connection_to_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("jobs.db");
         let mut store = jb::Store::open_writer(b, &file).unwrap();
-        assert_eq!(writers_of(&file), 1, "open");
+        assert_eq!(writers_of(b, &file), 1, "open");
         assert_eq!(
             store.close(jb::CLOSE_BOUND),
             jb::WriterState::Ended {
@@ -751,7 +757,7 @@ fn a_closed_store_holds_no_connection_to_its_file() {
             },
             "the writer ended in time"
         );
-        assert_eq!(writers_of(&file), 0, "closed");
+        assert_eq!(writers_of(b, &file), 0, "closed");
     })
     .unwrap();
 }

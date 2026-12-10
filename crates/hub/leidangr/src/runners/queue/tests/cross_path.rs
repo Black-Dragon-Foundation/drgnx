@@ -32,11 +32,12 @@ struct Run {
 
 impl Run {
     /// A queue whose one runner is NAME, a real `serve` on [`platform`].
-    fn on(name: &str, dir: &std::path::Path) -> Run {
+    fn on(b: &saman::Blocking, name: &str, dir: &std::path::Path) -> Run {
         let (q, rx) = test_queue(dir, None, true);
         prove(&q, name);
         if name == LOCAL {
             here::start(
+                b,
                 &q,
                 here::Spec {
                     root: dir.join("runner"),

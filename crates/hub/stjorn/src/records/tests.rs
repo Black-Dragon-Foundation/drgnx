@@ -966,7 +966,8 @@ fn a_file_changed_inside_one_tick_is_read_again() {
         eitri::fs::write_async(&p, "# Tick\n\n### Task 1: b\n\n- [ ] x\n")
             .await
             .unwrap();
-        eitri::open_existing(&p)
+        eitri::open_existing_async(&p)
+            .await
             .map_err(std::io::Error::from)
             .unwrap()
             .set_modified(before)

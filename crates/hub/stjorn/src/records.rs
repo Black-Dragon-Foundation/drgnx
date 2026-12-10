@@ -762,9 +762,9 @@ async fn forgotten_below(mirrors: &Mirrors, root: &Path) -> Result<Vec<PathBuf>,
         return Ok(Vec::new());
     };
     let root = lexical(root);
-    crate::clock::blocking(move |_b| {
+    crate::clock::blocking(move |b| {
         settings
-            .forgotten_roots()
+            .forgotten_roots(b)
             .into_iter()
             .filter(|f| f != &root && f.starts_with(&root))
             .collect()

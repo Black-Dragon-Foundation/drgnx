@@ -146,8 +146,8 @@ impl Bound {
 
 /// Whether the bridge process PEER works in HOME, the folder its hello named (both as truenames): `Err` names both
 /// folders.  Where the system cannot tell a process's folder (`Unsupported`), the claimed folder is kept.
-pub(crate) fn folder_check(peer: i32, home: &Path) -> Result<(), String> {
-    let real = match stofn::peer::cwd_of(peer) {
+pub(crate) fn folder_check(b: &saman::Blocking, peer: i32, home: &Path) -> Result<(), String> {
+    let real = match stofn::peer::cwd_of(b, peer) {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(()),
         Err(e) => {
