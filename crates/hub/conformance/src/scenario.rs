@@ -203,6 +203,109 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
     })
 }
 
+/// A row never judges by wall time (docs/develop/conformance.md, "No wall-time waits"):
+/// - `expect_silent` and `count_events` name with `after` the `label` of the last `expect`, `expect_next` or `poll` on
+///   their connection: the event that proves the producer is done, so their window only covers the quiet after it;
+/// - a `run` step never sleeps (an unquoted `sleep` in its `sh -c` script, or `sleep` as its program): it waits for a
+///   named state instead (`file` with `contains`, `poll`, `expect`), with a bound.
+fn no_wall_time(steps: &[Step]) -> Result<(), ParseError> {
+    use std::collections::HashMap;
+    // per connection: the label of its last expect or poll (None: that step has no label)
+    let mut last: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut labels: Vec<&str> = Vec::new();
+    for s in steps {
+        let conn = s.obj.get("conn").and_then(Value::as_str).unwrap_or("");
+        match s.verb.as_str() {
+            "expect" | "expect_next" | "poll" => {
+                let label = match s.obj.get("label") {
+                    None => None,
+                    Some(Value::String(l)) if !l.is_empty() => Some(l.as_str()),
+                    Some(_) => return Err(err(s.line, "\"label\" is a non-empty name")),
+                };
+                if let Some(l) = label {
+                    if labels.contains(&l) {
+                        return Err(err(s.line, format!("the label {l:?} is used twice")));
+                    }
+                    labels.push(l);
+                }
+                last.insert(conn, label);
+            }
+            "expect_silent" | "count_events" => {
+                let after = s.obj.get("after").and_then(Value::as_str);
+                let proof = last.get(conn).copied().flatten();
+                if after.is_none() || after != proof {
+                    let what = match after {
+                        None => "names no event that proves the quiet".to_string(),
+                        Some(a) => format!(
+                            "names {a:?}, which is not the label of the last expect or poll on {conn:?}"
+                        ),
+                    };
+                    return Err(err(
+                        s.line,
+                        format!(
+                            "{} {what}: a wall-time judgement. Wait for the event that proves the producer is \
+                             done (an expect or poll with a \"label\" on {conn:?}), then name it with \"after\"",
+                            s.verb
+                        ),
+                    ));
+                }
+            }
+            "run" if run_sleeps(&s.obj) => {
+                return Err(err(
+                    s.line,
+                    "a run step that sleeps is a wall-time wait: wait for the named state instead (a file with \
+                     \"contains\", a poll, an expect), with a bound",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Does a `run` step's program sleep: `sleep` itself, or an unquoted `sleep` word in its `sh -c` script (a quoted one is
+/// the text of a fixture's own program, written or handed on, not a wait of the row).
+fn run_sleeps(obj: &Map<String, Value>) -> bool {
+    let bin = obj.get("bin").and_then(Value::as_str).unwrap_or("");
+    if bin == "sleep" || bin.ends_with("/sleep") {
+        return true;
+    }
+    let args: Vec<&str> = obj
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let Some(script) = args
+        .iter()
+        .position(|a| *a == "-c")
+        .and_then(|i| args.get(i + 1))
+    else {
+        return false;
+    };
+    let mut quote: Option<char> = None;
+    let mut word = String::new();
+    for c in script.chars().chain([' ']) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                word.clear();
+            }
+            None if c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' => {
+                word.push(c)
+            }
+            None => {
+                if word == "sleep" || word.ends_with("/sleep") {
+                    return true;
+                }
+                word.clear();
+            }
+        }
+    }
+    false
+}
+
 /// Every `*.jsonl` under `dir`, parsed, in path order.  A file that does not parse is an error naming file and line.
 /// A folder holding a `REPLACED.md` is reference for a replaced part and not loaded: all of it, or only the paths
 /// (relative to the folder) that its `files:` line lists.
@@ -456,10 +559,10 @@ mod tests {
 {"do": "pause", "conn": "c"}
 {"do": "expect", "conn": "c", "json": {"id": 1}, "within_ms": 100}
 {"do": "expect_next", "conn": "c", "json": {"id": 2}}
-{"do": "poll", "conn": "c", "json": {"id": 3, "method": "ping"}, "expect": {"id": 3, "result": "$any"}, "within_ms": 100, "every_ms": 10}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "ping"}, "expect": {"id": 3, "result": "$any"}, "within_ms": 100, "every_ms": 10, "label": "pinged"}
 {"do": "expect_closed", "conn": "c"}
-{"do": "expect_silent", "conn": "c", "for_ms": 50}
-{"do": "count_events", "conn": "c", "for_ms": 50, "at_most": {"agent": 30}, "none": ["agent-entries"], "lacks": "rawInput"}
+{"do": "expect_silent", "conn": "c", "for_ms": 50, "after": "pinged"}
+{"do": "count_events", "conn": "c", "for_ms": 50, "at_most": {"agent": 30}, "none": ["agent-entries"], "lacks": "rawInput", "after": "pinged"}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0}
 {"do": "file", "path": "$CAP", "exists": true, "mode": "0600"}
@@ -557,6 +660,105 @@ mod tests {
         .unwrap();
         let verbs: Vec<&str> = s.steps.iter().map(|x| x.verb.as_str()).collect();
         assert_eq!(verbs, ["spawn", "http", "expect_http", "file_grep"]);
+    }
+
+    /// A quiet judged by wall time alone is refused: `expect_silent` and `count_events` name with `after` the labelled
+    /// expect or poll on their connection that proves the producer is done (the last one on it).
+    #[test]
+    fn a_quiet_needs_the_event_that_proves_it() {
+        let head = "{\"scenario\": \"t/q\"}\n\
+                    {\"do\": \"send\", \"conn\": \"c\", \"json\": {\"id\": 1, \"method\": \"ping\"}}\n";
+        let proof =
+            "{\"do\": \"expect\", \"conn\": \"c\", \"json\": {\"id\": 1}, \"label\": \"pong\"}\n";
+        for quiet in [
+            "{\"do\": \"expect_silent\", \"conn\": \"c\", \"for_ms\": 300}\n",
+            "{\"do\": \"count_events\", \"conn\": \"c\", \"for_ms\": 300, \"none\": [\"x\"]}\n",
+        ] {
+            // nothing proves it
+            let e = parse(&format!("{head}{quiet}")).unwrap_err();
+            assert_eq!(e.line, 3, "{quiet}: {}", e.msg);
+            assert!(e.msg.contains("wall-time"), "{}", e.msg);
+            // an expect without a label proves nothing named
+            let bare = "{\"do\": \"expect\", \"conn\": \"c\", \"json\": {\"id\": 1}}\n";
+            assert!(parse(&format!("{head}{bare}{quiet}")).is_err(), "{quiet}");
+            let named = quiet.replace("\"for_ms\"", "\"after\": \"pong\", \"for_ms\"");
+            assert!(parse(&format!("{head}{proof}{named}")).is_ok(), "{named}");
+            // a label of another connection, an unknown one, or one an unlabelled expect followed: refused
+            let other = proof.replace("\"c\"", "\"d\"");
+            assert!(parse(&format!("{head}{other}{named}")).is_err(), "{named}");
+            let unknown = named.replace("pong", "nope");
+            assert!(
+                parse(&format!("{head}{proof}{unknown}")).is_err(),
+                "{unknown}"
+            );
+            assert!(
+                parse(&format!("{head}{proof}{bare}{named}")).is_err(),
+                "the proof must be the last expect on the connection"
+            );
+        }
+        // a label is a name, and used once
+        let twice = format!("{head}{proof}{proof}");
+        assert!(parse(&twice).is_err(), "a label used twice");
+        assert!(
+            parse(&format!(
+                "{head}{{\"do\": \"expect\", \"conn\": \"c\", \"json\": {{}}, \"label\": 1}}\n"
+            ))
+            .is_err()
+        );
+    }
+
+    /// A `run` step that sleeps is a wall-time wait and is refused; a `sleep` quoted in its script is a fixture
+    /// program's own text (a slow `git` written to a file, a server's reply), and a spawned `sleep` is a process kept.
+    #[test]
+    fn a_run_step_never_sleeps() {
+        let run = |bin: &str, script: &str| {
+            parse(&format!(
+                "{{\"scenario\": \"t/r\"}}\n{}\n",
+                serde_json::json!({"do": "run", "bin": bin, "args": ["-c", script], "expect_code": 0})
+            ))
+        };
+        for waits in [
+            "sleep 0.4",
+            "sleep 2; podman kill x",
+            "for i in `seq 100`; do grep -q x f && exit 0; sleep 0.1; done; exit 1",
+            "setsid sleep 300 & p=$!; /bin/sleep 0.3",
+        ] {
+            let e = run("/bin/sh", waits).unwrap_err();
+            assert_eq!(e.line, 2, "{waits}");
+            assert!(e.msg.contains("wall-time"), "{}", e.msg);
+        }
+        assert!(
+            parse(
+                "{\"scenario\": \"t/r\"}\n{\"do\": \"run\", \"bin\": \"/usr/bin/sleep\", \"args\": [\"1\"]}\n"
+            )
+            .is_err()
+        );
+        for fixture in [
+            "printf '#!/bin/sh\\nsleep 3\\n' > $ROOT/git",
+            "podman run -d x nc -lk -p 1 -e sh -c 'sleep 3; echo held'",
+            "mkdir -p $ROOT/sleepy",
+        ] {
+            assert!(run("/bin/sh", fixture).is_ok(), "{fixture}");
+        }
+        assert!(
+            parse(
+                "{\"scenario\": \"t/r\"}\n{\"do\": \"spawn\", \"capture\": \"s\", \"argv\": [\"sleep\", \"60\"]}\n"
+            )
+            .is_ok()
+        );
+    }
+
+    /// Every row in the tree keeps the wall-time rule (and parses): the plain test gate refuses a new wall-time wait
+    /// without a hub.
+    #[test]
+    fn every_row_keeps_the_wall_time_rule() {
+        saman::entry(|b| {
+            let dir =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/conformance");
+            let rows = load_dir(b, &dir).unwrap_or_else(|e| panic!("{e}"));
+            assert!(rows.len() > 100, "{} rows", rows.len());
+        })
+        .unwrap();
     }
 
     #[test]
