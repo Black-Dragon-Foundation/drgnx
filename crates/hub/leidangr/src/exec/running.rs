@@ -568,7 +568,16 @@ impl Inner {
             entity: None,
             at: started,
         };
+        // a networked job's relay answers for as long as the job runs; a graceful hub stop ends it through `nets`. It is
+        // there before the job store shows the launch (the sidecar named in the job's meta): a stop that finds the sidecar
+        // named finds its stop handle too
+        let relay = relay.map(|net| {
+            let (tx, stop) = tokio::sync::oneshot::channel();
+            saman::lock(&self.nets).insert(id.to_string(), tx);
+            Net { net, stop }
+        });
         if let Err(e) = self.queue.launched(id, proc.clone()).await {
+            saman::lock(&self.nets).remove(id);
             let _group_ended =
                 draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
             return Err(setup(format!(
@@ -586,12 +595,6 @@ impl Inner {
         let me = self.clone();
         let id = id.to_string();
         self.watch_progress(&id, &spec.argv);
-        // a networked job's relay answers for as long as the job runs; a graceful hub stop ends it through `nets`
-        let relay = relay.map(|net| {
-            let (tx, stop) = tokio::sync::oneshot::channel();
-            saman::lock(&self.nets).insert(id.clone(), tx);
-            Net { net, stop }
-        });
         let guard = guard_of(&spec);
         // the room is the process's now: released at its exit, never by a hub that stops while it runs (the next
         // hub's restart adopts it, or ends it when it is gone)
