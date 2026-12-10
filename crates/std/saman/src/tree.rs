@@ -212,6 +212,12 @@ struct Inner {
 #[derive(Clone)]
 pub struct Tree(Arc<Inner>);
 
+impl fmt::Debug for Tree {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tree").field("name", &self.0.name).finish()
+    }
+}
+
 impl Tree {
     /// An empty tree NAME that ends its owners as MODE says. A tree dropped with live owners logs an error and asks each
     /// to end ([`Tree::strict`] panics instead).
