@@ -122,13 +122,15 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
         project.clone(),
         f.settings().values_for(None).work_integration_branches,
     );
-    crate::clock::blocking(move |b| {
-        for branch in &branches {
-            watched.watch_ref(b, branch);
-        }
-    })
-    .await
-    .ok();
+    annall::done(
+        crate::clock::blocking(move |b| {
+            for branch in &branches {
+                watched.watch_ref(b, branch);
+            }
+        })
+        .await,
+        "the integration branches' ref watches",
+    );
     // the files that change reach the project's overlays (once per project): one thread owns the blocking read of the tap
     let (tx, rx) = tokio::sync::broadcast::channel(1024);
     // the feed's task and the tap's thread are the project's own: its close ends them (the tap's channel closes then)
