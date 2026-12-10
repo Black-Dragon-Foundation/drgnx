@@ -21,7 +21,8 @@
 //! - **A miss** never improvises: the unmatched request is answered with JSON-RPC error -32099 (`replay miss: …;
 //!   re-record`), the expected and received lines and their first differing path go to the misses file, and the
 //!   process exits 3.  With `--strict`, recorded lines left unused when stdin closes are a miss too.  A SIGTERM (the
-//!   hub ending the session's process group) ends the replay as stdin's close does.
+//!   hub ending the session's process group) ends the replay as stdin's close does, except that a hub notification
+//!   left unread is not a miss then: the hub queues one (`session/cancel`) and signals at once, so they race.
 
 use runstav::recording::{self as rec, Normalizer, Roots, Scrub};
 use serde_json::{Map, Value, json};
@@ -147,27 +148,35 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
         let mut sig = 0;
         // SAFETY: TERM is an initialised signal set, SIG a valid out-pointer
         if unsafe { libc::sigwait(&term, &mut sig) } == 0 {
-            annall::done(on_term.send(None), "the end by SIGTERM");
+            annall::done(on_term.send(Input::Term), "the end by SIGTERM");
         }
     });
     crate::go(move |_b| {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&line)
-                && tx.send(Some(v)).is_err()
+                && tx.send(Input::Line(v)).is_err()
             {
                 return;
             }
         }
-        annall::done(tx.send(None), "the end of stdin");
+        annall::done(tx.send(Input::Eof), "the end of stdin");
     });
     loop {
         r.act(b);
         match rx.recv() {
-            Ok(Some(m)) => r.receive(b, &m),
-            Ok(None) | Err(_) => r.finish(b),
+            Ok(Input::Line(m)) => r.receive(b, &m),
+            Ok(Input::Term) => r.finish(b, true),
+            Ok(Input::Eof) | Err(_) => r.finish(b, false),
         }
     }
+}
+
+/// What the main loop is told: a line from stdin, stdin's close, or the hub's SIGTERM.
+enum Input {
+    Line(Value),
+    Eof,
+    Term,
 }
 
 /// Blocks SIGTERM in this thread (and so in the threads it spawns after): the set, for `sigwait`.
@@ -698,14 +707,18 @@ impl Replay {
         std::process::exit(3)
     }
 
-    /// Stdin closed: with `--strict`, recorded lines never used are a miss; else the recorded clean exit.
-    fn finish(&mut self, b: &saman::Blocking) -> ! {
+    /// Stdin closed, or the hub's SIGTERM (BY_TERM): with `--strict`, recorded lines never used are a miss; else the
+    /// recorded clean exit. At a SIGTERM a hub notification left unread is not one: the hub queues a notification
+    /// (`agents/kill`'s `session/cancel`) and signals the group at once, so it may arrive after the signal. At stdin's
+    /// close every line the hub sent has arrived.
+    fn finish(&mut self, b: &saman::Blocking, by_term: bool) -> ! {
         if self.strict && self.claimed {
             let c = &self.conns[0];
+            let raced = |l: &Line| by_term && l.dir == "in" && l.msg.get("id").is_none();
             let left: Vec<u64> = c
                 .lines
                 .iter()
-                .filter(|l| !l.done && l.dir != "exit")
+                .filter(|l| !l.done && l.dir != "exit" && !raced(l))
                 .map(|l| l.seq)
                 .collect();
             if let Some(first) = left.first() {
