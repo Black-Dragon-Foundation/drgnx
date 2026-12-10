@@ -894,7 +894,7 @@ impl HubGit {
 /// DIR and its parents made, on the blocking pool.
 async fn make_dir(dir: &Path) -> std::io::Result<()> {
     let dir = dir.to_path_buf();
-    crate::clock::blocking(move |_b| std::fs::create_dir_all(&dir))
+    crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, &dir))
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?
 }
@@ -903,7 +903,7 @@ async fn make_dir(dir: &Path) -> std::io::Result<()> {
 async fn remove_tree(path: &Path) {
     let path = path.to_path_buf();
     annall::done(
-        crate::clock::blocking(move |_b| std::fs::remove_dir_all(&path)).await,
+        crate::clock::blocking(move |b| eitri::fs::remove_dir_all(b, &path)).await,
         "std::fs::remove_dir_all",
     );
 }

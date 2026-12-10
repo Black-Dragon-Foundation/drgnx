@@ -13,7 +13,7 @@ use kanna::install::fetch;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 pub(crate) use stofn::unpack::unpack_tgz;
@@ -175,13 +175,34 @@ pub fn pip_commands(
     ))
 }
 
-/// Removes a path when dropped.
+/// A path removed by [`Gone::end`] or [`Gone::end_async`] at the end of its owner (a drop removes it only while a panic
+/// unwinds).
 struct Gone(PathBuf);
+
+impl Gone {
+    fn end(self, b: &saman::Blocking) {
+        annall::done(eitri::fs::remove_dir_all(b, &self.0), "fs::remove_dir_all");
+        annall::done(eitri::fs::remove_file(b, &self.0), "fs::remove_file");
+    }
+
+    async fn end_async(self) {
+        annall::done(
+            eitri::fs::remove_dir_all_async(&self.0).await,
+            "fs::remove_dir_all",
+        );
+        annall::done(
+            eitri::fs::remove_file_async(&self.0).await,
+            "fs::remove_file",
+        );
+    }
+}
 
 impl Drop for Gone {
     fn drop(&mut self) {
-        annall::done(fs::remove_dir_all(&self.0), "fs::remove_dir_all");
-        annall::done(fs::remove_file(&self.0), "fs::remove_file");
+        saman::unwinding(|b| {
+            annall::done(eitri::fs::remove_dir_all(b, &self.0), "fs::remove_dir_all");
+            annall::done(eitri::fs::remove_file(b, &self.0), "fs::remove_file");
+        });
     }
 }
 
@@ -232,23 +253,37 @@ pub async fn install(
             let staged = stage(plan, tools, source).await?;
             let done = format!("{into} installed in {}", staged.dest.display());
             saman::blocking::FS
-                .run("commit", move |b| commit(b, &staged))
+                .run("commit", move |b| {
+                    let put = commit(b, &staged);
+                    staged.end(b);
+                    put
+                })
                 .await??;
             Ok(done)
         }
         Plan::Parts(parts) => {
             let mut staged: Vec<Staged> = Vec::new();
-            for part in parts {
-                let (Plan::Archive { into, .. } | Plan::File { into, .. }) = part else {
-                    return Err(villa::Error::invalid("a part of an :install is a download"));
-                };
-                if staged.iter().any(|s| &s.into == into) {
-                    return Err(villa::Error::invalid(format!(
-                        "two parts of an :install go into {into}"
-                    )));
+            let staging: villa::Result<()> = async {
+                for part in parts {
+                    let (Plan::Archive { into, .. } | Plan::File { into, .. }) = part else {
+                        return Err(villa::Error::invalid("a part of an :install is a download"));
+                    };
+                    if staged.iter().any(|s| &s.into == into) {
+                        return Err(villa::Error::invalid(format!(
+                            "two parts of an :install go into {into}"
+                        )));
+                    }
+                    // nothing is put in place until every part is downloaded, checked and unpacked
+                    staged.push(stage(part, tools, source).await?);
                 }
-                // nothing is put in place until every part is downloaded, checked and unpacked
-                staged.push(stage(part, tools, source).await?);
+                Ok(())
+            }
+            .await;
+            if let Err(e) = staging {
+                for s in staged {
+                    s.end_async().await;
+                }
+                return Err(e);
             }
             let names = staged
                 .iter()
@@ -258,17 +293,24 @@ pub async fn install(
             // every part is put in place, or none: a part that fails rolls back the ones before it
             saman::blocking::FS
                 .run("commit", move |b| {
-                    let mut done: Vec<&Staged> = Vec::new();
-                    for s in &staged {
-                        if let Err(e) = commit(b, s) {
-                            for d in done.iter().rev() {
-                                rollback(b, d);
+                    let mut result = Ok(());
+                    {
+                        let mut done: Vec<&Staged> = Vec::new();
+                        for s in &staged {
+                            if let Err(e) = commit(b, s) {
+                                for d in done.iter().rev() {
+                                    rollback(b, d);
+                                }
+                                result = Err(e);
+                                break;
                             }
-                            return Err(e);
+                            done.push(s);
                         }
-                        done.push(s);
                     }
-                    Ok(())
+                    for s in staged {
+                        s.end(b);
+                    }
+                    result
                 })
                 .await??;
             Ok(format!("{} installed in {}", names, tools.display()))
@@ -286,9 +328,24 @@ struct Staged {
     dest: PathBuf,
     old: PathBuf,
     /// Removed when the install ends, whichever way: the download, the unpacked folder, the replaced folder.
-    _guards: Vec<Gone>,
+    guards: Vec<Gone>,
     /// Held until the install ends (declared after the guards, so it is released last).
     _lock: Lock,
+}
+
+impl Staged {
+    /// The install ended: the guarded paths go, then the lock is released.
+    fn end(self, b: &saman::Blocking) {
+        for g in self.guards {
+            g.end(b);
+        }
+    }
+
+    async fn end_async(self) {
+        for g in self.guards {
+            g.end_async().await;
+        }
+    }
 }
 
 /// An exclusive `flock` on `.NAME.lock` beside the target: two installs of one adapter (their staging names are the same)
@@ -338,93 +395,106 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
     let partial = tools.join(format!(".{into}.partial"));
     let old = tools.join(format!(".{into}.old"));
     for p in [&download, &partial, &old] {
-        drop(Gone(p.clone()));
+        Gone(p.clone()).end_async().await;
     }
     let guards = vec![
         Gone(download.clone()),
         Gone(partial.clone()),
         Gone(old.clone()),
     ];
-    let limits = Limits::default();
-    let got = match source {
-        Source::Https => fetch(url, &download, limits)
-            .await
-            .map_err(|e| villa::Error::invalid(e.to_string()))?,
-        Source::Dir(dir) => {
-            let name = url.rsplit('/').next().unwrap_or(url);
-            let (from, to) = (dir.join(name), download.clone());
-            crate::clock::blocking(move |b| copy_hashed(b, &from, &to))
+    // a failure ends the guards here; success hands them to the staged install
+    let made = async {
+        let limits = Limits::default();
+        let got = match source {
+            Source::Https => fetch(url, &download, limits)
                 .await
-                .map_err(|e| villa::Error::io(format!("the copy: {e}")))??
-        }
-    };
-    if &got != sha256 {
-        return Err(villa::Error::invalid(
-            InstallError::DigestMismatch {
-                expected: sha256.clone(),
-                got,
+                .map_err(|e| villa::Error::invalid(e.to_string()))?,
+            Source::Dir(dir) => {
+                let name = url.rsplit('/').next().unwrap_or(url);
+                let (from, to) = (dir.join(name), download.clone());
+                crate::clock::blocking(move |b| copy_hashed(b, &from, &to))
+                    .await
+                    .map_err(|e| villa::Error::io(format!("the copy: {e}")))??
             }
-            .to_string(),
-        ));
-    }
-    let new_dir = partial.clone();
-    crate::clock::blocking(move |_b| fs::create_dir(&new_dir))
-        .await
-        .map_err(|e| villa::Error::invalid(e.to_string()))?
-        .map_err(|e| io_err(&partial, e))?;
-    let made = if let Some(file) = file {
-        // one file: the download itself, in a folder of its own
-        let to = partial.join(file);
-        eitri::fs::rename_async(&download, &to)
-            .await
-            .map_err(|e| io_err(&to, e))?;
-        partial.clone()
-    } else {
-        let dl = download.clone();
-        let to = partial.clone();
-        let tarball = url.ends_with(".tar.gz") || url.ends_with(".tgz");
-        let root_dir = root.map(PathBuf::from);
-        crate::clock::blocking(move |b| {
-            if tarball {
-                unpack_tgz(b, &dl, &to, limits, root_dir.as_deref())
-            } else {
-                unpack(b, &dl, &to, limits)
-            }
-        })
-        .await
-        .map_err(|e| villa::Error::invalid(e.to_string()))?
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let made = match root {
-            Some(r) => partial.join(r),
-            None => partial.clone(),
         };
-        if !made.is_dir() {
-            return Err(villa::Error::invalid(format!(
-                "the archive has no folder {}",
-                root.map(String::as_str).unwrap_or_default()
-            )));
+        if &got != sha256 {
+            return Err(villa::Error::invalid(
+                InstallError::DigestMismatch {
+                    expected: sha256.clone(),
+                    got,
+                }
+                .to_string(),
+            ));
         }
-        made
-    };
-    // what is installed says which pin it is, for the doctor: `VERSION`, then the digest
-    let marker = made.join(INSTALLED_MARKER);
-    eitri::fs::write_async(
-        &marker,
-        format!(
-            "{}\n{sha256}\n",
-            version.as_deref().unwrap_or("unversioned")
-        ),
-    )
-    .await
-    .map_err(|e| io_err(&marker, e))?;
-    Ok(Staged {
-        into: into.clone(),
-        made,
-        dest: tools.join(into),
-        old,
-        _guards: guards,
-        _lock: lock,
-    })
+        let new_dir = partial.clone();
+        crate::clock::blocking(move |b| eitri::fs::create_dir(b, &new_dir))
+            .await
+            .map_err(|e| villa::Error::invalid(e.to_string()))?
+            .map_err(|e| io_err(&partial, e))?;
+        let made = if let Some(file) = file {
+            // one file: the download itself, in a folder of its own
+            let to = partial.join(file);
+            eitri::fs::rename_async(&download, &to)
+                .await
+                .map_err(|e| io_err(&to, e))?;
+            partial.clone()
+        } else {
+            let dl = download.clone();
+            let to = partial.clone();
+            let tarball = url.ends_with(".tar.gz") || url.ends_with(".tgz");
+            let root_dir = root.map(PathBuf::from);
+            crate::clock::blocking(move |b| {
+                if tarball {
+                    unpack_tgz(b, &dl, &to, limits, root_dir.as_deref())
+                } else {
+                    unpack(b, &dl, &to, limits)
+                }
+            })
+            .await
+            .map_err(|e| villa::Error::invalid(e.to_string()))?
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let made = match root {
+                Some(r) => partial.join(r),
+                None => partial.clone(),
+            };
+            if !made.is_dir() {
+                return Err(villa::Error::invalid(format!(
+                    "the archive has no folder {}",
+                    root.map(String::as_str).unwrap_or_default()
+                )));
+            }
+            made
+        };
+        // what is installed says which pin it is, for the doctor: `VERSION`, then the digest
+        let marker = made.join(INSTALLED_MARKER);
+        eitri::fs::write_async(
+            &marker,
+            format!(
+                "{}\n{sha256}\n",
+                version.as_deref().unwrap_or("unversioned")
+            ),
+        )
+        .await
+        .map_err(|e| io_err(&marker, e))?;
+        Ok::<PathBuf, villa::Error>(made)
+    }
+    .await;
+    match made {
+        Ok(made) => Ok(Staged {
+            into: into.clone(),
+            made,
+            dest: tools.join(into),
+            old,
+            guards,
+            _lock: lock,
+        }),
+        Err(e) => {
+            for g in guards {
+                g.end_async().await;
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Puts a staged folder in place, the one it replaces kept aside until the install ends.
@@ -441,7 +511,7 @@ fn commit(b: &saman::Blocking, s: &Staged) -> villa::Result<()> {
 
 /// Takes a committed folder out again and brings back the one it replaced.
 fn rollback(b: &saman::Blocking, s: &Staged) {
-    annall::done(fs::remove_dir_all(&s.dest), "fs::remove_dir_all");
+    annall::done(eitri::fs::remove_dir_all(b, &s.dest), "fs::remove_dir_all");
     if s.old.exists() {
         annall::done(eitri::fs::rename(b, &s.old, &s.dest), "eitri::fs::rename");
     }
@@ -449,7 +519,7 @@ fn rollback(b: &saman::Blocking, s: &Staged) {
 
 /// FROM copied to the new file TO: its sha256.
 fn copy_hashed(b2: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<String> {
-    let mut src = File::open(from).map_err(|e| io_err(from, e))?;
+    let mut src = eitri::fs::open(b2, from).map_err(|e| io_err(from, e))?;
     let mut out = eitri::create_exclusive(b2, to, 0o600)
         .map_err(std::io::Error::from)
         .map_err(|e| io_err(to, e))?;

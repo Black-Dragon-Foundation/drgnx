@@ -288,7 +288,7 @@ pub async fn put_parsed(
     let (d, r) = (deny, req.clone());
     let dirs = g
         .pool
-        .with(move |_b, conn| parsed::dirs(conn, &d, &r))
+        .with(move |b, conn| parsed::dirs(b, conn, &d, &r))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(|e| internal(e.to_string()))?;
@@ -306,7 +306,9 @@ pub async fn put_parsed(
     let now = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
         let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
-        parsed::put_with(tx, &deny, &mut projects, req)
+        // the writer's thread is no runtime's: it takes its own token
+        saman::entry(|b| parsed::put_with(b, tx, &deny, &mut projects, req))
+            .map_err(|e| WriteError::Sql(e.to_string()))?
     })
     .await?;
     w.signals.wrote();
@@ -321,7 +323,11 @@ pub async fn record(
     p: api::RecordParams,
 ) -> Result<Value, Error> {
     let (g, deny) = store(tools)?;
-    let mut projects = resolve(parsed::record_dir(&deny, &p).into_iter().collect()).await?;
+    let (d, repo) = (deny.clone(), p.clone());
+    let dir = crate::clock::blocking(move |b| parsed::record_dir(b, &d, &repo))
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    let mut projects = resolve(dir.into_iter().collect()).await?;
     #[cfg(test)]
     hooks::between_resolve_and_write(g.writer.path()).await;
     let mut meta = coord::tx_meta(caller, "graph/record");
@@ -330,7 +336,9 @@ pub async fn record(
     let now = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
         let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
-        parsed::record(tx, &deny, &mut projects, p)
+        // the writer's thread is no runtime's: it takes its own token
+        saman::entry(|b| parsed::record(b, tx, &deny, &mut projects, p))
+            .map_err(|e| WriteError::Sql(e.to_string()))?
     })
     .await?;
     if !written.replayed {
@@ -790,15 +798,15 @@ async fn proposed(w: &Writer, caller: &Caller, p: api::ProposedParams) -> Result
 }
 
 /// The regular `*.jsonl` files in DIR (the session transcripts), sorted.
-fn transcripts(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn transcripts(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+        .filter(|p| eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file()))
         .collect();
     out.sort();
     out
@@ -901,11 +909,16 @@ async fn excise_of(
         }
         Err(e) => tracing::warn!("the scrub after an excise failed: {e}"),
     }
-    let holding = excise::holding(&excise::kept_copies(writer.path()), &rep.needles);
+    let (work_db, kept_needles) = (writer.path().to_path_buf(), rep.needles.clone());
+    let holding = crate::clock::blocking(move |b| {
+        excise::holding(b, &excise::kept_copies(b, &work_db), &kept_needles)
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?;
     for f in holding {
         if p.rotate_backups == Some(true) {
             let gone = f.clone();
-            match crate::clock::blocking(move |_b| std::fs::remove_file(&gone)).await {
+            match crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await {
                 Ok(Ok(())) => {
                     a.backups_removed.push(show(&f));
                     continue;
@@ -922,8 +935,8 @@ async fn excise_of(
         let (sessions, needles) = (d.hub.join("sessions"), rep.needles.clone());
         let rewrite = p.transcripts == Some(true);
         let found = crate::clock::blocking(move |b| {
-            let files = transcripts(&sessions);
-            excise::holding(&files, &needles)
+            let files = transcripts(b, &sessions);
+            excise::holding(b, &files, &needles)
                 .into_iter()
                 .map(|f| {
                     let done = rewrite
@@ -1947,8 +1960,8 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
         with_activity: p.with_activity == Some(true),
     };
     // door 5: the personal-notes deny-list (`norn::deny::may_export`)
-    let allow: export::Allow = Arc::new(move |e: &Ent| {
-        may_export(&deny, e.source.as_deref(), &e.id, &e.data)
+    let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        may_export(b, &deny, e.source.as_deref(), &e.id, &e.data)
             && project.is_none_or(|n| e.project == Some(n))
     });
     Ok(port(export::export(&g.pool, dir, opts, allow).await))
@@ -1958,8 +1971,8 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
 async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value, Error> {
     let (g, deny) = store(tools)?;
     // door 2: the personal-notes deny-list (`norn::deny::may_import`)
-    let allow: export::Allow = Arc::new(move |e: &Ent| {
-        e.kind != "grant" && may_import(&deny, e.source.as_deref(), &e.id, &e.data)
+    let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        e.kind != "grant" && may_import(b, &deny, e.source.as_deref(), &e.id, &e.data)
     });
     let r = export::import(&g.writer, PathBuf::from(p.dir.as_str()), allow).await;
     w.signals.wrote();
@@ -1989,10 +2002,18 @@ pub async fn run_backup(g: &GraphStore, hub: &hattr::Settings) -> api::BackupAns
         .collect();
     let r = backup::vacuum_into(&g.pool, dir.join(format!("work-{day}.db"))).await;
     let removed = if r.ok {
-        backup::rotate(&dir, policy).unwrap_or_else(|e| {
-            tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
-            Vec::new()
-        })
+        let at = dir.clone();
+        match crate::clock::blocking(move |b| backup::rotate(b, &at, policy)).await {
+            Ok(Ok(gone)) => gone,
+            Ok(Err(e)) => {
+                tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
+                Vec::new()
+            }
+            Err(e) => {
+                tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
+                Vec::new()
+            }
+        }
     } else {
         Vec::new()
     };
@@ -2052,7 +2073,7 @@ async fn privacy(
     let d = dirs.ok_or_else(|| internal("the store's folders are not known yet"))?;
     let (home, config) = (d.home.clone(), d.config.clone());
     let new = Arc::new(
-        crate::clock::blocking(move |_b| DenyList::load(&home, &config))
+        crate::clock::blocking(move |b| DenyList::load(b, &home, &config))
             .await
             .map_err(|e| internal(e.to_string()))?,
     );
@@ -2072,7 +2093,7 @@ async fn privacy(
         Vec::new()
     } else {
         let db = g.writer.path().to_path_buf();
-        crate::clock::blocking(move |_b| norn::privacy::delete_copies(&db, &wanted))
+        crate::clock::blocking(move |b| norn::privacy::delete_copies(b, &db, &wanted))
             .await
             .map_err(|e| internal(e.to_string()))?
     };

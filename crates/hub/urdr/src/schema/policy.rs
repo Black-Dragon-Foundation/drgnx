@@ -140,8 +140,8 @@ fn classify(e: rusqlite::Error) -> Result<Probe> {
 }
 
 /// Read PATH read-only: its application id and schema number.
-pub(super) fn probe(s: &Schema, path: &Path) -> Result<Probe> {
-    match std::fs::metadata(path) {
+pub(super) fn probe(b: &saman::Blocking, s: &Schema, path: &Path) -> Result<Probe> {
+    match eitri::fs::metadata(b, path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Probe::Missing),
         Err(e) => return Err(e.into()),
         Ok(m) if m.len() == 0 => return Ok(Probe::Empty),

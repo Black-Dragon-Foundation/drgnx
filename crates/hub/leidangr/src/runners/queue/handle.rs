@@ -24,8 +24,8 @@ impl QueueOwner {
     /// The queue's stop, the one way it ends (it blocks: off the runtime): see [`Queue::end_inner`]'s account in
     /// the owner module. What it gives is the file's end ([`jb::Ended`], what [`Queue::open_after`] takes); none when the
     /// writer did not end.
-    pub fn end(mut self) -> Option<jb::Ended> {
-        self.queue.take()?.end_inner()
+    pub fn end(mut self, b: &saman::Blocking) -> Option<jb::Ended> {
+        self.queue.take()?.end_inner(b)
     }
 }
 
@@ -74,15 +74,15 @@ impl TestQueue {
     }
 
     /// The queue's end now ([`QueueOwner::end`]); none the second time.
-    pub fn end(&self) -> Option<jb::Ended> {
+    pub fn end(&self, b: &saman::Blocking) -> Option<jb::Ended> {
         let owner = saman::lock(&self.owner).take()?;
-        owner.end()
+        owner.end(b)
     }
 
     /// [`TestQueue::end`] for a test that runs on the runtime: the blocking end runs through the clock's blocking hop.
     pub async fn end_off_runtime(&self) -> Option<jb::Ended> {
         let owner = saman::lock(&self.owner).take()?;
-        crate::clock::blocking(move |_b| owner.end())
+        crate::clock::blocking(move |b| owner.end(b))
             .await
             .ok()
             .flatten()
@@ -101,6 +101,14 @@ impl std::ops::Deref for TestQueue {
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for TestQueue {
     fn drop(&mut self) {
-        drop(self.end());
+        let Some(owner) = saman::lock(&self.owner).take() else {
+            return;
+        };
+        // a drop never blocks: the end runs on a thread of its own, which the test does not wait for (a test that needs
+        // the file free calls `end`)
+        annall::done(
+            saman::spawn_thread("leidangr-test-queue-end", move |b| drop(owner.end(b))).map(drop),
+            "end the test queue",
+        );
     }
 }

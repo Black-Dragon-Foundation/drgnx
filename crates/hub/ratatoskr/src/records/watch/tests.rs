@@ -29,7 +29,9 @@ fn a_mirror_edit_is_seen_without_a_poll() {
     saman::block_on_current(async move {
         let f = fix().await;
         let p = f.root.join("docs/plans/x/w.md");
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
         eitri::fs::write_async(&p, PLAN).await.unwrap();
         let r = stjorn::records::adopt::adopt(
             f.mirrors.lane(),
@@ -77,7 +79,9 @@ fn an_edit_made_before_the_folders_watch_began_is_seen_when_it_begins() {
     saman::block_on_current(async move {
         let f = fix().await;
         let p = f.root.join("docs/plans/x/w.md");
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
         eitri::fs::write_async(&p, PLAN).await.unwrap();
         stjorn::records::adopt::adopt(
             f.mirrors.lane(),
@@ -115,7 +119,9 @@ fn the_hooks_list_follows_the_mirror_rows() {
     saman::block_on_current(async move {
         let f = fix().await;
         let p = f.root.join("docs/plans/x/w.md");
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
         eitri::fs::write_async(&p, PLAN).await.unwrap();
         let worker = Worker::start(
             f.mirrors.clone(),

@@ -754,13 +754,13 @@ fn the_pin_holds_until_the_devices_the_driver_or_the_engine_change() {
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pin.json");
-        let mut pin = Pin::load(&path, &k);
+        let mut pin = Pin::load(b, &path, &k);
         assert!(pin.rates.is_empty());
         pin.rates.insert("ROCm0".into(), 56.0);
         pin.save(b, &path).unwrap();
-        assert_eq!(Pin::load(&path, &k).rates["ROCm0"], 56.0);
+        assert_eq!(Pin::load(b, &path, &k).rates["ROCm0"], 56.0);
         assert!(
-            Pin::load(&path, "another key").rates.is_empty(),
+            Pin::load(b, &path, "another key").rates.is_empty(),
             "a changed list measures again"
         );
     })
@@ -939,13 +939,13 @@ fn the_consent_names_every_asset_the_total_and_the_command() {
 fn fake_engine(b: &saman::Blocking, cache: &Path, asset: &hrafn_embed::EngineAsset, devices: &str) {
     let dir = ratatoskr::search::engine_install::dir_for(cache, asset);
     let exe = dir.join("bin").join(asset.binary);
-    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, exe.parent().unwrap()).unwrap();
     eitri::fs::write(b,
         &exe,
         format!("#!/bin/sh\nif [ \"$1\" = --list-devices ]; then\ncat <<'EOF'\nAvailable devices:\n{devices}EOF\nfi\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(b, &exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     eitri::fs::write(
         b,
         dir.join(ratatoskr::search::engine_install::MARKER),

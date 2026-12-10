@@ -76,7 +76,7 @@ pub trait Core {
     type Event: Events;
     /// Steps the core. The returned events re-enter: the helper feeds them, depth first, before the next external
     /// event (an effect that runs a handler at once, such as a sentinel run by `delete-process`).
-    fn step(&mut self, ev: Self::Event) -> Vec<Self::Event>;
+    fn step(&mut self, b: &saman::Blocking, ev: Self::Event) -> Vec<Self::Event>;
 }
 
 pub(crate) struct Source<E> {

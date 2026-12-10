@@ -114,8 +114,8 @@ pub enum Stamp {
 }
 
 /// PATH's stamp, through a link.
-pub fn stamp(path: &Path) -> Stamp {
-    match std::fs::metadata(path) {
+pub fn stamp(b: &saman::Blocking, path: &Path) -> Stamp {
+    match eitri::fs::metadata(b, path) {
         Ok(m) => Stamp::File {
             dev: m.dev(),
             ino: m.ino(),

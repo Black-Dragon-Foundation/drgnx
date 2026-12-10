@@ -576,7 +576,7 @@ impl ShellBackend for WaylandShell {
 
     /// A `wl_display.sync` on the reader's queue: the reader handles its answer after every event before it, so
     /// their records are posted and the main queue's events wait for `next_event`.
-    fn reader_roundtrip(&self, timeout: std::time::Duration) -> ShellResult {
+    fn reader_roundtrip(&self, b: &saman::Blocking, timeout: std::time::Duration) -> ShellResult {
         self.live()?;
         let qh = self.main.reader_qh.as_ref().ok_or(ShellError::State)?;
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -584,7 +584,7 @@ impl ShellBackend for WaylandShell {
             .display()
             .sync(qh, crate::wayland::reader::Synced(tx));
         self.flush()?;
-        rx.recv_timeout(timeout).map_err(|_| ShellError::Timeout)
+        saman::recv_timeout(b, &rx, timeout).map_err(|_| ShellError::Timeout)
     }
 
     /// Works on a lost connection too: it touches nothing.

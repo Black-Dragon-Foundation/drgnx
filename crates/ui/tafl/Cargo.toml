@@ -17,6 +17,7 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+eitri.workspace = true  # the benches' report files
 annall.workspace = true
 raun.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }

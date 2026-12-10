@@ -278,7 +278,8 @@ mod tests {
                 .unwrap();
             assert_eq!(pruned.messages, 1);
             assert_eq!(pruned.events, 1);
-            let month_file = std::fs::read_dir(&archive)
+            let month_file = eitri::fs::read_dir_async(&archive)
+                .await
                 .unwrap()
                 .map(|e| e.unwrap().path())
                 .next()

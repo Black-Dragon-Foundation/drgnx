@@ -113,8 +113,8 @@ fn seg_name(n: u32) -> String {
 }
 
 /// The numbers of the segments in `dir`, ascending (a missing folder has none).
-fn segments_in(dir: &Path) -> villa::Result<Vec<u32>> {
-    let rd = match std::fs::read_dir(dir) {
+fn segments_in(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<u32>> {
+    let rd = match eitri::fs::read_dir(b, dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
@@ -158,7 +158,7 @@ fn read_inner(
         pos: from,
         ..Intake::default()
     };
-    for num in segments_in(&dir)?
+    for num in segments_in(b, &dir)?
         .into_iter()
         .filter(|n| *n >= from.segment)
     {
@@ -209,15 +209,15 @@ impl Journal {
     /// segment before the last with no `End`; this writer ends it, so the hub's reader can move on.
     pub fn open(b2: &saman::Blocking, root: &Path, doc: DocId) -> villa::Result<Journal> {
         let dir = doc_dir(root, doc);
-        std::fs::create_dir_all(&dir)?;
+        eitri::fs::create_dir_all(b2, &dir)?;
         let lock = Held::take(b2, &dir)?;
-        let nums = segments_in(&dir)?;
+        let nums = segments_in(b2, &dir)?;
         let num = nums.last().copied().unwrap_or(0);
         if let Some(before) = num.checked_sub(1).filter(|b| nums.contains(b)) {
             let seg = Segment::open(b2, &dir, &seg_name(before))?;
             if !seg.ends_with_end(b2)? {
                 seg.append(&Record::End)?;
-                seg.sync()?;
+                seg.sync(b2)?;
             }
         }
         let seg = Segment::open(b2, &dir, &seg_name(num))?;
@@ -313,7 +313,7 @@ impl Journal {
         let dir = doc_dir(root, doc);
         let mut out = Unsaved::default();
         let mut pending: Option<(Option<EventId>, [u8; 32])> = None;
-        for num in segments_in(&dir)? {
+        for num in segments_in(b, &dir)? {
             for item in Segment::reader(b, &dir, &seg_name(num), 0) {
                 match item?.1 {
                     Record::Event(ev) | Record::Applied(ev) => {
@@ -348,7 +348,7 @@ impl Journal {
     /// Each writer's next event number over every journal under `root` (all documents): the larger of any saved record's
     /// numbers and one more than any event's number. A new document set starts its counters at or above it (spec 4.7.1).
     pub fn next_seqs(b: &saman::Blocking, root: &Path) -> villa::Result<BTreeMap<WriterId, u64>> {
-        let rd = match std::fs::read_dir(root) {
+        let rd = match eitri::fs::read_dir(b, root) {
             Ok(rd) => rd,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
             Err(e) => return Err(e.into()),
@@ -364,7 +364,7 @@ impl Journal {
                 continue;
             };
             let dir = doc_dir(root, DocId(doc));
-            for num in segments_in(&dir)? {
+            for num in segments_in(b, &dir)? {
                 for item in Segment::reader(b, &dir, &seg_name(num), 0).tolerant() {
                     match item?.1 {
                         Record::Event(ev) | Record::Applied(ev) => {
@@ -393,9 +393,9 @@ impl Journal {
     }
 
     /// Waits until everything appended so far is on disk (shutdown; a save).
-    pub fn sync(&self) -> villa::Result<()> {
+    pub fn sync(&self, b: &saman::Blocking) -> villa::Result<()> {
         let seg = saman::lock(&self.cur).seg.clone();
-        seg.sync()
+        seg.sync(b)
     }
 
     /// Where the next event goes: the writer's position.
@@ -425,9 +425,9 @@ impl Journal {
     /// written is never removed. Returns how many were removed. The editor is the journal's one remover.
     pub fn retire(&self, b: &saman::Blocking, taken: JournalPos) -> villa::Result<u32> {
         // the records are read from the files: what is queued must be on disk first, or the newest save point is missed
-        self.sync()?;
+        self.sync(b)?;
         let current = saman::lock(&self.cur).num;
-        let nums = segments_in(&self.dir)?;
+        let nums = segments_in(b, &self.dir)?;
         // the newest save point: the last `Saved` of the newest segment that has one
         let mut saved: Option<(u32, Option<EventId>)> = None;
         for &num in nums.iter().rev() {

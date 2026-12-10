@@ -183,19 +183,19 @@ pub enum Found {
     Python(PathBuf),
 }
 
-fn executable(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+fn executable(b: &saman::Blocking, p: &Path) -> bool {
+    eitri::fs::metadata(b, p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Where ADAPTER is, or `None` when it is not installed.
-pub fn find(adapter: &Adapter, env: &Env) -> Option<Found> {
+pub fn find(b: &saman::Blocking, adapter: &Adapter, env: &Env) -> Option<Found> {
     let f = adapter.find.as_ref()?;
     if let Some(prog) = &f.path {
         return env
             .path
             .iter()
             .map(|d| d.join(prog))
-            .find(|p| executable(p))
+            .find(|p| executable(b, p))
             .map(Found::Program);
     }
     if let Some(rel) = &f.tools {
@@ -204,10 +204,10 @@ pub fn find(adapter: &Adapter, env: &Env) -> Option<Found> {
     }
     if let Some(module) = &f.python_module {
         let py = env.tools.join("venv/bin/python3");
-        if !executable(&py) {
+        if !executable(b, &py) {
             return None;
         }
-        let lib = std::fs::read_dir(env.tools.join("venv/lib")).ok()?;
+        let lib = eitri::fs::read_dir(b, env.tools.join("venv/lib")).ok()?;
         let has = lib
             .flatten()
             .any(|d| d.path().join("site-packages").join(module).is_dir());
@@ -400,15 +400,15 @@ mod pack_tests {
             let adapter = table.for_type("fixturedbg").unwrap();
             assert_eq!(adapter.id, "fixture-dap");
             let dir = std::env::temp_dir().join(format!("fixture-dap-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(b, &dir).unwrap();
             let prog = dir.join("fixture-dap");
             eitri::fs::write(b, &prog, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(b, &prog, std::fs::Permissions::from_mode(0o755)).unwrap();
             let env = Env {
                 path: vec![dir.clone()],
                 tools: dir.join("tools"),
             };
-            let found = find(adapter, &env).expect("found on PATH");
+            let found = find(b, adapter, &env).expect("found on PATH");
             assert_eq!(found, Found::Program(prog.clone()));
             let (how, argv) = command(adapter, &found, &env, None).unwrap();
             assert_eq!(
@@ -418,7 +418,7 @@ mod pack_tests {
                     vec![prog.display().to_string(), "--dap".to_string()]
                 )
             );
-            std::fs::remove_dir_all(&dir).unwrap();
+            eitri::fs::remove_dir_all(b, &dir).unwrap();
         })
         .unwrap();
     }

@@ -17,6 +17,7 @@
 
 use crate::chunk::{Ref, Symbol};
 use crate::files::Lang;
+use crate::rules::Allow;
 use crate::store::{CodeStore, StoreError};
 use crate::tree::View;
 use std::path::Path;
@@ -68,7 +69,7 @@ pub async fn read(
     store: &CodeStore,
     view: View,
     root: &Path,
-    allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    allow: Arc<Allow<'static>>,
 ) -> Result<Live, StoreError> {
     let v = view.tree();
     // the view's owed rows: its own row of a path, else the base's (a tombstone has no blob and is owed nothing)
@@ -85,13 +86,17 @@ pub async fn read(
             .collect::<Result<_, _>>()?)
         })
         .await?;
-    let owed: Vec<(String, String)> = owed.into_iter().filter(|(p, _)| allow(p)).collect();
     if owed.is_empty() {
         return Ok(Live::default());
     }
     let (set, root) = (store.parsers().current(), root.to_path_buf());
+    // the deny-list reads files: it is asked on the blocking thread
     let live = saman::blocking::GIT
-        .run("hrafn-live", move |b| parse_owed(b, &set, &root, owed))
+        .run("hrafn-live", move |b| {
+            let owed: Vec<(String, String)> =
+                owed.into_iter().filter(|(p, _)| allow(b, p)).collect();
+            parse_owed(b, &set, &root, owed)
+        })
         .await
         .map_err(|e| StoreError::Io(std::io::Error::other(e.to_string())))?;
     Ok(live)

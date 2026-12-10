@@ -18,7 +18,7 @@ const PLAN: &str = "# Plan\n\n## Task 1: first\n\nDo one.\n\n## Task 2: second\n
 async fn setup() -> (tempfile::TempDir, CoordDb, String) {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
-    std::fs::create_dir(&repo).unwrap();
+    eitri::fs::create_dir_async(&repo).await.unwrap();
     let plan = dir.path().join("plan.md");
     let (r, p, at) = (repo.clone(), plan.clone(), dir.path().join("work.db"));
     let db = saman::blocking::FS

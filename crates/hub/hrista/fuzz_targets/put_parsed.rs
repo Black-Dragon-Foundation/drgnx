@@ -24,8 +24,11 @@ struct World {
 fn world() -> World {
     let dir = std::env::temp_dir().join(format!("drgnx-fuzz-put-{}", std::process::id()));
     let (home, config): (PathBuf, PathBuf) = (dir.join("home"), dir.join("config"));
-    std::fs::create_dir_all(home.join("org")).unwrap();
-    std::fs::create_dir_all(&config).unwrap();
+    saman::entry(|b| {
+        eitri::fs::create_dir_all(b, home.join("org")).unwrap();
+        eitri::fs::create_dir_all(b, &config).unwrap();
+    })
+    .unwrap();
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(GRAPH_DDL).unwrap();
     // the two hub-owned tables a put writes

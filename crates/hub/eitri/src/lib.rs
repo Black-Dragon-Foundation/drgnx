@@ -17,6 +17,7 @@
 //!   (`nocow_of`); no other file system has the flag, and nothing is set there.
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
 //!   removal of a whole tree beneath a root (`remove_tree`): every cleanup uses these two (runner disk spec §12).
+//! - `socket`: the plain socket calls, `listen_unix` and the connects (the sockets standard's one owner).
 //! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange`, with their async forms. The `fs` module's
 //!   calls (the `io::Result` shape) take the token too.
 //! - `trusted`: a program that only root can change, found by fixed candidates and never through `PATH`; and
@@ -34,6 +35,7 @@ mod cow;
 pub mod fs;
 mod open;
 mod read;
+pub mod socket;
 mod token;
 mod tree;
 mod trusted;

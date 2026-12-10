@@ -184,7 +184,10 @@ fn imageio_pixels(arg: &str) -> ShellResult<String> {
         .trim_start_matches('(')
         .trim_end_matches(')')
         .trim();
-    let bytes = std::fs::read(path).map_err(|_| ShellError::Arg)?;
+    // a test hook on the UI thread, which holds no token: the read takes one of its own
+    let bytes = saman::entry(|b| eitri::fs::read(b, path))
+        .map_err(|_| ShellError::Arg)?
+        .map_err(|_| ShellError::Arg)?;
     Ok(match super::super::images::decode(&bytes, 0) {
         Some(d) => {
             let px: Vec<String> = d.argb.iter().map(u32::to_string).collect();

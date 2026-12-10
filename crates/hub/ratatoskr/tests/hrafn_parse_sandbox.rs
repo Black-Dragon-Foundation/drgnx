@@ -28,14 +28,14 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Fx {
+    fn new(b2: &saman::Blocking) -> Fx {
         let dir = tempfile::Builder::new()
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = std::fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         for d in ["home", "run", "t"] {
-            std::fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
         }
         Fx { _dir: dir, b }
     }
@@ -62,11 +62,11 @@ fn launcher(b: &saman::Blocking, fx: &Fx) -> Sandboxed {
     let bin = PathBuf::from(BIN);
     let sb = Sandbox::detect(b, Tier::Full, ratatoskr::sandbox::helper_at(&bin), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
-    Sandboxed::new(sb, ratatoskr::sandbox::context(&fx.env()), bin)
+    Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin)
 }
 
 /// (library path, sha256) of the grammar NAME the pack job built, or of `fixture:NAME` beside the lock.
-fn lib_of(name: &str) -> (PathBuf, String) {
+fn lib_of(b: &saman::Blocking, name: &str) -> (PathBuf, String) {
     let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
     let grammars =
         PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
@@ -76,14 +76,14 @@ fn lib_of(name: &str) -> (PathBuf, String) {
             .join("fixtures")
             .join(format!("lib{fx}.so"))
     } else {
-        skald::registry::from_lock(&std::fs::read(&lock).unwrap(), &grammars)
+        skald::registry::from_lock(&eitri::fs::read(b, &lock).unwrap(), &grammars)
             .unwrap()
             .into_iter()
             .find(|e| e.name == name)
             .unwrap_or_else(|| panic!("{name} is not in the lock"))
             .lib
     };
-    let sha = skald::job::file_sha256(&path).unwrap();
+    let sha = skald::job::file_sha256(b, &path).unwrap();
     (path, sha)
 }
 
@@ -97,8 +97,8 @@ fn csharp_init(b: &saman::Blocking) -> Init {
     )
 }
 
-fn spec(pack: &str, grammar: &str, name: &str) -> WorkerSpec {
-    let (lib, sha256) = lib_of(name);
+fn spec(b: &saman::Blocking, pack: &str, grammar: &str, name: &str) -> WorkerSpec {
+    let (lib, sha256) = lib_of(b, name);
     WorkerSpec {
         pack: pack.into(),
         lib,
@@ -111,14 +111,14 @@ fn spec(pack: &str, grammar: &str, name: &str) -> WorkerSpec {
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does() {
     saman::entry(|b| {
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let text = eitri::fs::read_to_string(
             b,
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrafn/tests/fixtures/langs/Cache.cs"),
         )
         .unwrap();
         let mut w = Worker::new(
-            spec("csharp", "c-sharp", "c-sharp"),
+            spec(b, "csharp", "c-sharp", "c-sharp"),
             csharp_init(b),
             Arc::new(launcher(b, &fx)),
         );
@@ -126,7 +126,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
         let (chunks, symbols, refs) = got.unwrap_or_else(|e| panic!("{e}"));
         let (c2, s2, r2) = chunk_file_refs(
             b,
-            &ratatoskr::parse_worker::test_set(),
+            &ratatoskr::parse_worker::test_set(b),
             "Cache.cs",
             Lang::Csharp,
             false,
@@ -137,7 +137,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
         // structural search and inline values over the same sandboxed process
         let probe = "class G { void M() { Foo(2); Foo(3); } }";
         let own = hrafn::structural::Pattern::new(
-            &ratatoskr::parse_worker::test_set(),
+            &ratatoskr::parse_worker::test_set(b),
             Lang::Csharp,
             "Foo($A)",
             None,
@@ -176,7 +176,7 @@ fn bait(b: &saman::Blocking, fx: &Fx) -> Bait {
     eitri::fs::write(b, &secret, "do not read me").unwrap();
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let sock = fx.p("run/bait.sock");
-    let unix = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let unix = eitri::socket::listen_unix(b, &sock).unwrap();
     let env = vec![
         (
             "PROBE_SECRET".to_owned(),
@@ -202,9 +202,9 @@ fn bait(b: &saman::Blocking, fx: &Fx) -> Bait {
 fn the_probe_started_plainly_reaches_what_it_tries_so_its_silence_in_the_sandbox_means_something() {
     saman::entry(|b2| {
         use ratatoskr::proc::Command;
-        let fx = Fx::new();
+        let fx = Fx::new(b2);
         let b = bait(b2, &fx);
-        let w = spec("probe", "probe", "fixture:probe");
+        let w = spec(b2, "probe", "probe", "fixture:probe");
         let out = Command::new(BIN)
             .arg("hrafn-parse")
             .arg("--lib")
@@ -233,16 +233,16 @@ fn the_probe_started_plainly_reaches_what_it_tries_so_its_silence_in_the_sandbox
         // and it wrote beside its library and in /var/tmp, where the test sees the files
         assert!(said.contains("PROBE WROTE"), "{said}");
         assert!(
-            !leftovers(&w.lib).is_empty(),
+            !leftovers(b2, &w.lib).is_empty(),
             "the plain probe left no file"
         );
-        clean(&w.lib);
+        clean(b2, &w.lib);
     })
     .unwrap();
 }
 
 /// The files the probe creates when it can, on the outside: beside LIB and in /etc, /usr and /var/tmp.
-fn leftovers(lib: &Path) -> Vec<PathBuf> {
+fn leftovers(b: &saman::Blocking, lib: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for dir in [
         lib.parent().unwrap(),
@@ -250,7 +250,7 @@ fn leftovers(lib: &Path) -> Vec<PathBuf> {
         Path::new("/usr"),
         Path::new("/var/tmp"),
     ] {
-        if let Ok(rd) = std::fs::read_dir(dir) {
+        if let Ok(rd) = eitri::fs::read_dir(b, dir) {
             out.extend(rd.flatten().map(|e| e.path()).filter(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
@@ -261,9 +261,9 @@ fn leftovers(lib: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn clean(lib: &Path) {
-    for p in leftovers(lib) {
-        annall::done(std::fs::remove_file(p), "std::fs::remove_file");
+fn clean(b: &saman::Blocking, lib: &Path) {
+    for p in leftovers(b, lib) {
+        annall::done(eitri::fs::remove_file(b, p), "std::fs::remove_file");
     }
 }
 
@@ -273,21 +273,21 @@ fn clean(lib: &Path) {
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn a_grammar_that_tries_to_write_read_secrets_or_connect_gets_nowhere() {
     saman::entry(|b2| {
-        let fx = Fx::new();
+        let fx = Fx::new(b2);
         let b = bait(b2, &fx);
         let mut l = launcher(b2, &fx);
         l.extra_env = b.env.clone();
-        let wspec = spec("probe", "probe", "fixture:probe");
+        let wspec = spec(b2, "probe", "probe", "fixture:probe");
         let lib = wspec.lib.clone();
         let mut w = Worker::new(wspec, probe_init(), Arc::new(l));
         w.request_deadline = Duration::from_secs(20);
-        clean(&lib);
+        clean(b2, &lib);
         w.chunk(b2, "a.json", false, "{\"a\": 1}", BUDGET)
             .unwrap_or_else(|e| panic!("the probe was not held: {e}"));
         w.stop();
         // nothing it created is on the outside: a write the sandbox let through would be a file here
-        let left = leftovers(&lib);
-        clean(&lib);
+        let left = leftovers(b2, &lib);
+        clean(b2, &lib);
         assert!(
             left.is_empty(),
             "the sandboxed probe wrote outside: {left:?}"
@@ -301,15 +301,15 @@ fn a_grammar_that_tries_to_write_read_secrets_or_connect_gets_nowhere() {
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn the_reduced_tier_starts_nothing_and_says_why() {
     saman::entry(|b| {
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let bin = PathBuf::from(BIN);
         let Ok(sb) = Sandbox::detect(b, Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None)
         else {
             annall::err_line("SKIP: no reduced tier here");
             return;
         };
-        let l = Sandboxed::new(sb, ratatoskr::sandbox::context(&fx.env()), bin);
-        let w = spec("csharp", "c-sharp", "c-sharp");
+        let l = Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin);
+        let w = spec(b, "csharp", "c-sharp", "c-sharp");
         match l.start(b, &w) {
             Ok(_) => panic!("a worker started on the reduced tier"),
             Err(e) => assert!(e.contains("reduced tier"), "{e}"),

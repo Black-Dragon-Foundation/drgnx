@@ -81,8 +81,8 @@ fn crates_hub() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn rs_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
@@ -90,7 +90,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let name = e.file_name().to_string_lossy().into_owned();
         if p.is_dir() {
             if name != "tests" {
-                rs_files(&p, out);
+                rs_files(b, &p, out);
             }
         } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
             out.push(p);
@@ -132,7 +132,7 @@ fn hits(b: &saman::Blocking) -> Vec<String> {
     let mut hits = vec![];
     for tree in TREES {
         let mut files = vec![];
-        rs_files(&root.join(tree), &mut files);
+        rs_files(b, &root.join(tree), &mut files);
         for f in files {
             let rel = f
                 .strip_prefix(&root)

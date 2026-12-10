@@ -531,11 +531,11 @@ pub use stofn::socket::{bind_socket, bind_socket_async};
 
 /// A session's directory gone with what is in it, unless its agent `hub.sock` is still there (13b's: the stop
 /// removes it).
-fn remove_dir(dir: &Path) {
-    if std::fs::symlink_metadata(dir.join(paths::SESSION_HUB_SOCKET)).is_ok() {
+fn remove_dir(b: &saman::Blocking, dir: &Path) {
+    if eitri::fs::symlink_metadata(b, dir.join(paths::SESSION_HUB_SOCKET)).is_ok() {
         return;
     }
-    match std::fs::remove_dir_all(dir) {
+    match eitri::fs::remove_dir_all(b, dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             tracing::warn!("cannot remove {}: {e}", dir.display());
         }
@@ -543,8 +543,16 @@ fn remove_dir(dir: &Path) {
     }
 }
 
-fn remove_socket(path: &Path) {
-    match std::fs::remove_file(path) {
+/// [`remove_dir`] for an async caller: one run of the files class.
+async fn remove_dir_async(dir: PathBuf) {
+    annall::done(
+        crate::clock::blocking(move |b| remove_dir(b, &dir)).await,
+        "crate::clock::blocking",
+    );
+}
+
+fn remove_socket(b: &saman::Blocking, path: &Path) {
+    match eitri::fs::remove_file(b, path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             tracing::warn!("cannot remove {}: {e}", path.display());
         }
@@ -1048,7 +1056,7 @@ impl Sessions {
             Err(e) => {
                 delete(&store.db, &sid).await;
                 if p.sid.is_none() {
-                    remove_dir(&dir);
+                    remove_dir_async(dir.clone()).await;
                 }
                 return Err(internal(format!("cannot bind {}: {e}", path.display())));
             }
@@ -1453,7 +1461,7 @@ impl Sessions {
             if !kept {
                 // the session ended meanwhile (its token is cancelled with it): its directory is gone
                 annall::done(
-                    crate::clock::blocking(move |_b| remove_socket(&path)).await,
+                    crate::clock::blocking(move |b| remove_socket(b, &path)).await,
                     "crate::clock::blocking",
                 );
                 return Err(none());
@@ -1496,9 +1504,9 @@ impl Sessions {
             .collect();
         let dir = live.dir.clone();
         annall::done(
-            crate::clock::blocking(move |_b| {
-                socks.iter().for_each(|s| remove_socket(s));
-                remove_dir(&dir);
+            crate::clock::blocking(move |b| {
+                socks.iter().for_each(|s| remove_socket(b, s));
+                remove_dir(b, &dir);
             })
             .await,
             "crate::clock::blocking",
@@ -1599,7 +1607,7 @@ impl Sessions {
         for (i, row) in all.into_iter().enumerate() {
             if !alive.get(i).copied().unwrap_or(true) {
                 if let Ok(dir) = paths::session_dir(&store.env, &store.socket, &row.sid) {
-                    remove_dir(&dir);
+                    remove_dir_async(dir).await;
                 }
                 delete(&store.db, &row.sid).await;
                 tracing::info!(
@@ -1638,15 +1646,25 @@ impl Sessions {
 
     /// At the stop, under the lock: every socket unbound and its connections ended.  Rows and directories stay: the
     /// next start binds them again.
-    pub fn unbind_all(&self) {
-        self.unbind_all_with(remove_socket);
+    pub async fn unbind_all(&self) {
+        let socks = self.take_socks();
+        annall::done(
+            crate::clock::blocking(move |b| socks.iter().for_each(|s| remove_socket(b, s))).await,
+            "crate::clock::blocking",
+        );
     }
 
-    /// [`Sessions::unbind_all`] with each socket removed by REMOVE (the tests look at the table during a removal). The
-    /// table is held for a look only: the stop runs on the main thread, which the stall watchdog does not see, and a
-    /// removal that waits on the disk must not hold a worker that reads the table (the prune, the status).
+    /// [`Sessions::unbind_all`] with each socket removed by REMOVE (the tests look at the table during a removal).
+    #[cfg(test)]
     fn unbind_all_with(&self, remove: impl Fn(&Path)) {
-        let socks: Vec<PathBuf> = saman::lock(&self.live)
+        self.take_socks().iter().for_each(|s| remove(s));
+    }
+
+    /// Every socket's connections ended, and the sockets' paths. The table is held for a look only: the stop runs on the
+    /// main thread, which the stall watchdog does not see, and a removal that waits on the disk must not hold a worker
+    /// that reads the table (the prune, the status).
+    fn take_socks(&self) -> Vec<PathBuf> {
+        saman::lock(&self.live)
             .values()
             .flat_map(|live| {
                 live.cancel.cancel();
@@ -1655,8 +1673,7 @@ impl Sessions {
                     .chain(live.search.clone())
                     .chain(live.plugins.clone())
             })
-            .collect();
-        socks.iter().for_each(|s| remove(s));
+            .collect()
     }
 
     /// An outside bridge's connection, after `mcp/attach`'s answer: the tools as WHO until it closes, or until the
@@ -1890,8 +1907,8 @@ mod tests {
         std::process::id()
     }
 
-    fn mode(p: &Path) -> u32 {
-        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    fn mode(b: &saman::Blocking, p: &Path) -> u32 {
+        eitri::fs::metadata(b, p).unwrap().permissions().mode() & 0o777
     }
 
     fn count(db: &Path, sql: &str) -> i64 {
@@ -1903,98 +1920,106 @@ mod tests {
 
     #[test]
     fn the_row_is_written_before_the_bind() {
-        saman::block_on_current(async move {
-            let h = hub_on().await;
-            let db = h.dir.path().join("runtime.db");
-            let at_bind = Arc::new(Mutex::new(None));
-            let (seen, file) = (at_bind.clone(), db.clone());
-            let a = h
-                .front
-                .mcp
-                .open_with(
-                    params(json!({"agent": "s-0000000a", "job": "j1", "cwd": "/w", "owner": me()})),
-                    move |b, path| {
-                        let n = count(
-                            &file,
-                            "select count(*) from msession where agent = 's-0000000a'",
-                        );
-                        *saman::lock(&seen) = Some(n);
-                        bind_socket(b, path)
-                    },
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                *saman::lock(&at_bind),
-                Some(1),
-                "the row is there when the socket is bound"
-            );
-            assert!(
-                a.sid.len() == SID_HEX
-                    && a.sid
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-                "{}",
-                a.sid
-            );
-            let path = PathBuf::from(&a.socket);
-            assert_eq!(path.file_name().unwrap(), paths::SESSION_MCP_SOCKET);
-            assert_eq!(
-                path.parent().unwrap(),
-                paths::session_dir(&h.env, &h.socket, &a.sid).unwrap()
-            );
-            assert_eq!((mode(path.parent().unwrap()), mode(&path)), (0o700, 0o600));
-            assert_eq!(h.front.mcp.status().sessions, 1);
-            // a bind that fails takes its row (and the directory it made) back
-            let e = h
-                .front
-                .mcp
-                .open_with(params(json!({"agent": "s-b", "owner": me()})), |_b, _| {
-                    Err(io::Error::other("no"))
-                })
-                .await
-                .unwrap_err();
-            assert_eq!(e.code, ErrorCode::Internal);
-            assert_eq!(count(&db, "select count(*) from msession"), 1);
-            assert_eq!(h.front.mcp.status().sessions, 1);
-            // what the socket's tools act as is the row's
-            {
-                let live = saman::lock(&h.front.mcp.live);
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub_on().await;
+                let db = h.dir.path().join("runtime.db");
+                let at_bind = Arc::new(Mutex::new(None));
+                let (seen, file) = (at_bind.clone(), db.clone());
+                let a = h
+                    .front
+                    .mcp
+                    .open_with(
+                        params(
+                            json!({"agent": "s-0000000a", "job": "j1", "cwd": "/w", "owner": me()}),
+                        ),
+                        move |b, path| {
+                            let n = count(
+                                &file,
+                                "select count(*) from msession where agent = 's-0000000a'",
+                            );
+                            *saman::lock(&seen) = Some(n);
+                            bind_socket(b, path)
+                        },
+                    )
+                    .await
+                    .unwrap();
                 assert_eq!(
-                    live[&a.sid].row.identity(),
-                    Identity::Session {
-                        agent: "s-0000000a".into(),
-                        sid: a.sid.clone(),
-                        profile: None,
-                        job: Some("j1".into()),
-                        task: None,
-                        home: PathBuf::from("/w"),
-                    }
+                    *saman::lock(&at_bind),
+                    Some(1),
+                    "the row is there when the socket is bound"
                 );
-            }
-            // a profile and its tool sets are kept with the row, and the profile is the identity's
-            let p = h
-                .front
-                .mcp
-                .open(params(
-                    json!({"agent": "s-c", "owner": me(), "job": "j2", "task": "3",
+                assert!(
+                    a.sid.len() == SID_HEX
+                        && a.sid
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                    "{}",
+                    a.sid
+                );
+                let path = PathBuf::from(&a.socket);
+                assert_eq!(path.file_name().unwrap(), paths::SESSION_MCP_SOCKET);
+                assert_eq!(
+                    path.parent().unwrap(),
+                    paths::session_dir(&h.env, &h.socket, &a.sid).unwrap()
+                );
+                assert_eq!(
+                    (mode(b2, path.parent().unwrap()), mode(b2, &path)),
+                    (0o700, 0o600)
+                );
+                assert_eq!(h.front.mcp.status().sessions, 1);
+                // a bind that fails takes its row (and the directory it made) back
+                let e = h
+                    .front
+                    .mcp
+                    .open_with(params(json!({"agent": "s-b", "owner": me()})), |_b, _| {
+                        Err(io::Error::other("no"))
+                    })
+                    .await
+                    .unwrap_err();
+                assert_eq!(e.code, ErrorCode::Internal);
+                assert_eq!(count(&db, "select count(*) from msession"), 1);
+                assert_eq!(h.front.mcp.status().sessions, 1);
+                // what the socket's tools act as is the row's
+                {
+                    let live = saman::lock(&h.front.mcp.live);
+                    assert_eq!(
+                        live[&a.sid].row.identity(),
+                        Identity::Session {
+                            agent: "s-0000000a".into(),
+                            sid: a.sid.clone(),
+                            profile: None,
+                            job: Some("j1".into()),
+                            task: None,
+                            home: PathBuf::from("/w"),
+                        }
+                    );
+                }
+                // a profile and its tool sets are kept with the row, and the profile is the identity's
+                let p = h
+                    .front
+                    .mcp
+                    .open(params(
+                        json!({"agent": "s-c", "owner": me(), "job": "j2", "task": "3",
                                 "profile": "p1", "tools": {"tracker": false}}),
-                ))
-                .await
-                .unwrap();
-            let kept = rows(&h.db).await.unwrap();
-            let row = kept.iter().find(|r| r.sid == p.sid).unwrap();
-            assert_eq!(
-                (row.profile.as_deref(), row.tracker),
-                (Some("p1"), Some(false))
-            );
-            assert_eq!(row.task_entity().as_deref(), Some("task:j2#3"));
-            assert!(matches!(
-                row.identity(),
-                Identity::Session { profile: Some(ref n), .. } if n == "p1"
-            ));
-            h.front.end_now().await;
+                    ))
+                    .await
+                    .unwrap();
+                let kept = rows(&h.db).await.unwrap();
+                let row = kept.iter().find(|r| r.sid == p.sid).unwrap();
+                assert_eq!(
+                    (row.profile.as_deref(), row.tracker),
+                    (Some("p1"), Some(false))
+                );
+                assert_eq!(row.task_entity().as_deref(), Some("task:j2#3"));
+                assert!(matches!(
+                    row.identity(),
+                    Identity::Session { profile: Some(ref n), .. } if n == "p1"
+                ));
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -2092,9 +2117,9 @@ mod tests {
             saman::block_on_current(async move {
                 let h = hub_on().await;
                 let dir = paths::make_session_dir(b2, &h.env, &h.socket, "s1").unwrap();
-                let _agent =
-                    std::os::unix::net::UnixListener::bind(dir.join(paths::SESSION_HUB_SOCKET))
-                        .unwrap();
+                let _agent = eitri::socket::listen_unix_async(dir.join(paths::SESSION_HUB_SOCKET))
+                    .await
+                    .unwrap();
                 let a = h
                     .front
                     .mcp
@@ -2186,48 +2211,51 @@ mod tests {
     // The round runs on a thread so a round that waits for the lock fails the test instead of hanging it.
     #[test]
     fn the_publisher_round_ends_while_the_session_table_is_held() {
-        saman::block_on_current(async move {
-            let h = Arc::new(hub_on().await);
-            h.front
-                .mcp
-                .open(params(json!({"agent": "s-1", "owner": me()})))
-                .await
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = Arc::new(hub_on().await);
+                h.front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "owner": me()})))
+                    .await
+                    .unwrap();
+                let published = crate::control::Published::new("test");
+                let mut sessions = 0;
+                crate::server::publish_once(&h.front, &published, &mut sessions);
+                assert_eq!(
+                    published
+                        .sessions
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    1
+                );
+                let held = saman::lock(&h.front.mcp.live);
+                let (done_tx, done) = std::sync::mpsc::channel::<usize>();
+                let (hub, p) = (h.clone(), published.clone());
+                let round = saman::spawn_thread("publisher-test-round", move |_b| {
+                    crate::server::publish_once(&hub.front, &p, &mut sessions);
+                    saman::delivered(done_tx.send(sessions), "test: the round ended");
+                })
                 .unwrap();
-            let published = crate::control::Published::new("test");
-            let mut sessions = 0;
-            crate::server::publish_once(&h.front, &published, &mut sessions);
-            assert_eq!(
-                published
-                    .sessions
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                1
-            );
-            let held = saman::lock(&h.front.mcp.live);
-            let (done_tx, done) = std::sync::mpsc::channel::<usize>();
-            let (hub, p) = (h.clone(), published.clone());
-            let round = saman::spawn_thread("publisher-test-round", move |_b| {
-                crate::server::publish_once(&hub.front, &p, &mut sessions);
-                saman::delivered(done_tx.send(sessions), "test: the round ended");
+                // a bound on a failure only: the round ends at once when it does not wait
+                let ended = saman::recv_timeout(b2, &done, std::time::Duration::from_secs(30));
+                // the table is let go before any assert, so a failure does not leave a thread waiting
+                drop(held);
+                assert_eq!(
+                    ended.ok(),
+                    Some(1),
+                    "the round waited for the table's holder"
+                );
+                saman::join(b2, round).unwrap();
+                assert_eq!(
+                    published
+                        .sessions
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    1
+                );
+                h.front.end_now().await;
             })
-            .unwrap();
-            // a bound on a failure only: the round ends at once when it does not wait
-            let ended = done.recv_timeout(std::time::Duration::from_secs(30));
-            // the table is let go before any assert, so a failure does not leave a thread waiting
-            drop(held);
-            assert_eq!(
-                ended.ok(),
-                Some(1),
-                "the round waited for the table's holder"
-            );
-            round.join().unwrap();
-            assert_eq!(
-                published
-                    .sessions
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                1
-            );
-            h.front.end_now().await;
         })
+        .unwrap();
     }
 
     // a session's gateway socket is bound and served outside the session table's lock: the table answers while the serve
@@ -2235,56 +2263,64 @@ mod tests {
     // asks run on threads, so a wait that never ends fails the test at its bound.
     #[test]
     fn the_gateway_socket_is_bound_outside_the_session_table() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::Duration;
-        saman::block_on_current(async move {
-            let h = Arc::new(hub_on().await);
-            let a = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "owner": me()})))
-                .await
-                .unwrap();
-            let rt = tokio::runtime::Handle::current();
-            let (in_serve_tx, in_serve) = std::sync::mpsc::channel::<()>();
-            let (release_tx, release) = std::sync::mpsc::channel::<()>();
-            let first = {
-                let (h, rt, sid) = (h.clone(), rt.clone(), a.sid.clone());
-                saman::spawn_thread("gateway-test-first", move |_b| {
-                    rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
-                        saman::delivered(in_serve_tx.send(()), "test: in serve");
-                        release
-                            .recv_timeout(Duration::from_secs(30))
-                            .unwrap_or_default();
-                    }))
-                    .ok()
-                })
-                .unwrap()
-            };
-            let in_step = in_serve.recv_timeout(Duration::from_secs(30)).is_ok();
-            // the table is asked while the serve step is held: a try, so a held table answers none and never waits
-            let during = h.front.mcp.sessions_now();
-            let served_again = Arc::new(AtomicUsize::new(0));
-            let second = {
-                let (h, rt, sid, n) = (h.clone(), rt.clone(), a.sid.clone(), served_again.clone());
-                saman::spawn_thread("gateway-test-second", move |_b| {
-                    rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
-                        n.fetch_add(1, Ordering::AcqRel);
-                    }))
-                    .ok()
-                })
-                .unwrap()
-            };
-            saman::delivered(release_tx.send(()), "test: release the serve step");
-            let (one, two) = (first.join().unwrap(), second.join().unwrap());
-            assert!(in_step, "the serve step was never reached");
-            assert_eq!(during, Some(1), "the table was held across the serve step");
-            assert!(one.is_some(), "the first ask got no socket");
-            assert_eq!(one, two, "the second ask got another socket");
-            assert_eq!(served_again.load(Ordering::Acquire), 0, "served twice");
-            assert!(h.front.mcp.is_live(&a.sid));
-            h.front.end_now().await;
+        saman::entry(|b2| {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::time::Duration;
+            saman::block_on_current(async move {
+                let h = Arc::new(hub_on().await);
+                let a = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "owner": me()})))
+                    .await
+                    .unwrap();
+                let rt = tokio::runtime::Handle::current();
+                let (in_serve_tx, in_serve) = std::sync::mpsc::channel::<()>();
+                // the serve step waits for the gate, which this test holds until the second ask is made (a step that runs
+                // in async code takes no token, so it waits on the lock)
+                let gate = Arc::new(std::sync::Mutex::new(()));
+                let held = saman::lock(&gate);
+                let first = {
+                    let (h, rt, sid, gate) = (h.clone(), rt.clone(), a.sid.clone(), gate.clone());
+                    saman::spawn_thread("gateway-test-first", move |_b| {
+                        rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
+                            saman::delivered(in_serve_tx.send(()), "test: in serve");
+                            drop(saman::lock(&gate));
+                        }))
+                        .ok()
+                    })
+                    .unwrap()
+                };
+                let in_step = saman::recv_timeout(b2, &in_serve, Duration::from_secs(30)).is_ok();
+                // the table is asked while the serve step is held: a try, so a held table answers none and never waits
+                let during = h.front.mcp.sessions_now();
+                let served_again = Arc::new(AtomicUsize::new(0));
+                let second = {
+                    let (h, rt, sid, n) =
+                        (h.clone(), rt.clone(), a.sid.clone(), served_again.clone());
+                    saman::spawn_thread("gateway-test-second", move |_b| {
+                        rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
+                            n.fetch_add(1, Ordering::AcqRel);
+                        }))
+                        .ok()
+                    })
+                    .unwrap()
+                };
+                drop(held);
+                let (one, two) = (
+                    saman::join(b2, first).unwrap(),
+                    saman::join(b2, second).unwrap(),
+                );
+                assert!(in_step, "the serve step was never reached");
+                assert_eq!(during, Some(1), "the table was held across the serve step");
+                assert!(one.is_some(), "the first ask got no socket");
+                assert_eq!(one, two, "the second ask got another socket");
+                assert_eq!(served_again.load(Ordering::Acquire), 0, "served twice");
+                assert!(h.front.mcp.is_live(&a.sid));
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     // the stop removes each socket outside the session table's lock: the stop runs on the main thread, where the stall
@@ -2292,32 +2328,35 @@ mod tests {
     // prune, the status). Each removal looks at the table with a try, so a held table answers none and never waits.
     #[test]
     fn the_stop_removes_the_sockets_outside_the_session_table() {
-        saman::block_on_current(async move {
-            let h = hub_on().await;
-            let a = h
-                .front
-                .mcp
-                .open(params(json!({"agent": "s-1", "owner": me()})))
-                .await
-                .unwrap();
-            let seen = std::cell::RefCell::new(Vec::new());
-            h.front.mcp.unbind_all_with(|p| {
-                seen.borrow_mut()
-                    .push((p.to_owned(), h.front.mcp.sessions_now()));
-                remove_socket(p);
-            });
-            let seen = seen.into_inner();
-            assert!(
-                seen.iter().any(|(p, _)| p.to_string_lossy() == a.socket),
-                "the session's socket was not removed: {seen:?}"
-            );
-            assert!(
-                seen.iter().all(|(_, n)| *n == Some(1)),
-                "a socket was removed while the table was held: {seen:?}"
-            );
-            assert!(!Path::new(&a.socket).exists());
-            h.front.end_now().await;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = hub_on().await;
+                let a = h
+                    .front
+                    .mcp
+                    .open(params(json!({"agent": "s-1", "owner": me()})))
+                    .await
+                    .unwrap();
+                let seen = std::cell::RefCell::new(Vec::new());
+                h.front.mcp.unbind_all_with(|p| {
+                    seen.borrow_mut()
+                        .push((p.to_owned(), h.front.mcp.sessions_now()));
+                    remove_socket(b, p);
+                });
+                let seen = seen.into_inner();
+                assert!(
+                    seen.iter().any(|(p, _)| p.to_string_lossy() == a.socket),
+                    "the session's socket was not removed: {seen:?}"
+                );
+                assert!(
+                    seen.iter().all(|(_, n)| *n == Some(1)),
+                    "a socket was removed while the table was held: {seen:?}"
+                );
+                assert!(!Path::new(&a.socket).exists());
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -2349,7 +2388,7 @@ mod tests {
                 insert(&h.db, &gone).await.unwrap();
                 let gone_dir = paths::make_session_dir(b2, &h.env, &h.socket, &gone.sid).unwrap();
                 // the stop
-                h.front.mcp.unbind_all();
+                h.front.mcp.unbind_all().await;
                 assert!(!Path::new(&a.socket).exists());
                 // the next start
                 let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());

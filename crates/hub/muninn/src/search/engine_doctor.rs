@@ -29,7 +29,7 @@ pub struct Host {
 impl Host {
     /// This machine's facts.
     pub fn read(b: &saman::Blocking) -> Host {
-        let mut render_nodes: Vec<(PathBuf, bool)> = std::fs::read_dir("/dev/dri")
+        let mut render_nodes: Vec<(PathBuf, bool)> = eitri::fs::read_dir(b, "/dev/dri")
             .into_iter()
             .flatten()
             .flatten()
@@ -48,7 +48,7 @@ impl Host {
         render_nodes.sort();
         let icds = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"]
             .iter()
-            .filter_map(|d| std::fs::read_dir(d).ok())
+            .filter_map(|d| eitri::fs::read_dir(b, d).ok())
             .flatten()
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
@@ -138,18 +138,18 @@ pub fn lines_of(v: &Value) -> String {
 
 /// The library path an engine runs with: its own folder and every folder beside that one which holds shared libraries
 /// (a CUDA build's runtime archive unpacks next to the release's folder).
-pub fn lib_path(server: &Path) -> std::ffi::OsString {
+pub fn lib_path(b: &saman::Blocking, server: &Path) -> std::ffi::OsString {
     let own = server.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut dirs = vec![own.clone()];
     if let Some(bin) = own.parent() {
-        let mut siblings: Vec<PathBuf> = std::fs::read_dir(bin)
+        let mut siblings: Vec<PathBuf> = eitri::fs::read_dir(b, bin)
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.is_dir() && p != &own)
             .filter(|p| {
-                std::fs::read_dir(p)
+                eitri::fs::read_dir(b, p)
                     .into_iter()
                     .flatten()
                     .flatten()
@@ -162,13 +162,27 @@ pub fn lib_path(server: &Path) -> std::ffi::OsString {
     std::env::join_paths(dirs).unwrap_or_else(|_| own.into_os_string())
 }
 
+/// [`lib_path`] for async code: it runs on a blocking class.
+pub async fn lib_path_async(server: &Path) -> std::ffi::OsString {
+    let server = server.to_path_buf();
+    let own = server
+        .parent()
+        .unwrap_or(Path::new("."))
+        .as_os_str()
+        .to_owned();
+    saman::blocking::FS
+        .run("muninn-lib-path", move |b| lib_path(b, &server))
+        .await
+        .unwrap_or(own)
+}
+
 /// The text of `SERVER --list-devices` (stdout and stderr), empty when it did not run.
 pub fn list_devices(b: &saman::Blocking, server: &Path) -> String {
     ask(
         b,
         Command::new(server)
             .arg("--list-devices")
-            .env("LD_LIBRARY_PATH", lib_path(server)),
+            .env("LD_LIBRARY_PATH", lib_path(b, server)),
     )
     .map(|(o, e)| format!("{o}\n{e}"))
     .unwrap_or_default()
@@ -347,7 +361,7 @@ pub fn check(b: &saman::Blocking, server: &Path, backend: &str, ldd: &Path, host
         b,
         Command::new(ldd)
             .arg(server)
-            .env("LD_LIBRARY_PATH", lib_path(server)),
+            .env("LD_LIBRARY_PATH", lib_path(b, server)),
     ) {
         for l in out.lines().filter(|l| l.contains("=> not found")) {
             if let Some(name) = l.split_whitespace().next() {
@@ -446,7 +460,7 @@ mod tests {
     fn script(b: &saman::Blocking, dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
         eitri::fs::write(b, &p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(b, &p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
 

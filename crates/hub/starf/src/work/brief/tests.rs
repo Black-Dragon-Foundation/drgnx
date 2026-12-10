@@ -18,7 +18,9 @@ fn a_lane_brief_names_branch_worktree_last_run_and_next_step() {
     saman::block_on_current(async move {
         let f = fixed().await;
         let p = f.root.join("docs/plans/drgnx/w.md");
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
         eitri::fs::write_async(&p, PLAN).await.unwrap();
         let r = stjorn::records::adopt::adopt(
             f.mirrors.lane(),

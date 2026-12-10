@@ -7,7 +7,7 @@ use crate::spec::{
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::{fmt, fs, io};
+use std::{fmt, io};
 
 /// What validation compares a spec's paths with. Every path is a true name (absolute, canonical, no link); a
 /// context that is not is refused as [`Rule::Malformed`], never read loosely.
@@ -82,14 +82,19 @@ impl Checked {
 /// Check `spec` for `target` against `ctx`. The rules apply in [`Rule`]'s order, each over the whole spec, and the
 /// first that applies wins. `read` and `hide` entries that do not exist pass every rule like the others (a closed
 /// path is refused even while it is absent) and are then dropped from the result: there is nothing to bind.
-pub fn validate(mut spec: Spec, ctx: &Context, target: Target) -> Result<ValidSpec, Refusal> {
+pub fn validate(
+    b: &saman::Blocking,
+    mut spec: Spec,
+    ctx: &Context,
+    target: Target,
+) -> Result<ValidSpec, Refusal> {
     let cmp = Cmp {
         fold: target == Target::Macos,
     };
-    let ctx = prepare(ctx, cmp, target)?;
+    let ctx = prepare(b, ctx, cmp, target)?;
     let paths = all_paths(&spec, target);
     forms(&paths)?;
-    let absent = true_names(&paths)?;
+    let absent = true_names(b, &paths)?;
     let sources = sources(&spec, cmp);
     exposes_user(&sources, &ctx)?;
     closed(&sources, &ctx)?;
@@ -101,7 +106,7 @@ pub fn validate(mut spec: Spec, ctx: &Context, target: Target) -> Result<ValidSp
     env_denied(&spec, ctx.env_deny)?;
     dests_differ(&spec, target)?;
     reserved_dests(&spec, cmp)?;
-    browser(&mut spec, target)?;
+    browser(b, &mut spec, target)?;
     drop_absent(&mut spec, &absent);
     Ok(ValidSpec::new(spec, target, Checked(())))
 }
@@ -182,7 +187,12 @@ struct Ctx<'a> {
     env_deny: &'a [String],
 }
 
-fn prepare(ctx: &Context, cmp: Cmp, target: Target) -> Result<Ctx<'_>, Refusal> {
+fn prepare<'a>(
+    b: &saman::Blocking,
+    ctx: &'a Context,
+    cmp: Cmp,
+    target: Target,
+) -> Result<Ctx<'a>, Refusal> {
     let lists: [(&str, &[PathBuf]); 6] = [
         ("home", std::slice::from_ref(&ctx.home)),
         ("closed", &ctx.closed),
@@ -213,7 +223,7 @@ fn prepare(ctx: &Context, cmp: Cmp, target: Target) -> Result<Ctx<'_>, Refusal> 
     }
     // True names on disk too (GL-T2-2): a home or closed dir given through a link would weaken every prefix rule.
     // One that does not exist needs a true-named deepest existing ancestor, as a spec's paths do.
-    true_names(&named).map_err(|r| Refusal {
+    true_names(b, &named).map_err(|r| Refusal {
         rule: Rule::Malformed,
         ..r
     })?;
@@ -318,12 +328,12 @@ fn forms(paths: &[Named<'_>]) -> Result<(), Refusal> {
 /// Rule 1, its true name: a host path that exists equals its `canonicalize`, so a link anywhere in it is refused.
 /// One that does not exist has a deepest existing ancestor, which must equal its own (a link above a missing tail
 /// would otherwise widen every prefix check). Returns the host paths that do not exist.
-fn true_names(paths: &[Named<'_>]) -> Result<HashSet<PathBuf>, Refusal> {
+fn true_names(b: &saman::Blocking, paths: &[Named<'_>]) -> Result<HashSet<PathBuf>, Refusal> {
     let mut absent = HashSet::new();
     for n in paths.iter().filter(|n| n.host) {
         let mut probe = n.path;
         loop {
-            match fs::symlink_metadata(probe) {
+            match eitri::fs::symlink_metadata(b, probe) {
                 Ok(_) => break,
                 Err(e) if is_absent(&e) => {
                     absent.insert(n.path.to_path_buf());
@@ -337,7 +347,7 @@ fn true_names(paths: &[Named<'_>]) -> Result<HashSet<PathBuf>, Refusal> {
                 }
             }
         }
-        match fs::canonicalize(probe) {
+        match eitri::fs::canonicalize(b, probe) {
             Ok(true_name) if true_name == probe => {}
             Ok(true_name) => {
                 let what = if probe == n.path {
@@ -787,7 +797,7 @@ pub const BROWSER_HOST_ARGS_MAX: usize = 4096;
 /// the provider or the CDP relay), the program lies under a read root the browser layer grants, its own dir is
 /// [`BROWSER_DIR_FULL`], and its host flags carry no secret. The spec's Landlock floor is raised to
 /// [`LANDLOCK_FLOOR_BROWSER`]: the browser layer is no boundary below it, and the agent's own layer is applied first.
-fn browser(spec: &mut Spec, target: Target) -> Result<(), Refusal> {
+fn browser(b2: &saman::Blocking, spec: &mut Spec, target: Target) -> Result<(), Refusal> {
     let Some(b) = &spec.browser else {
         return Ok(());
     };
@@ -848,7 +858,7 @@ fn browser(spec: &mut Spec, target: Target) -> Result<(), Refusal> {
             ),
         );
     }
-    if !fs::metadata(&b.program).is_ok_and(|m| m.is_file()) {
+    if !eitri::fs::metadata(b2, &b.program).is_ok_and(|m| m.is_file()) {
         return bad(
             Some(&b.program),
             format!("browser.program: {} is not a file", b.program.display()),
@@ -895,7 +905,6 @@ mod tests {
     use super::*;
     use crate::spec::{BASE_ENV_DENY, Bind, Layers, Mode, Net, RelayPort, Rlimits};
     use std::ffi::OsStr;
-    use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
@@ -914,7 +923,7 @@ mod tests {
     impl Fx {
         fn new(b2: &saman::Blocking) -> Fx {
             let dir = tempfile::Builder::new().prefix("glp-").tempdir().unwrap();
-            let b = fs::canonicalize(dir.path()).unwrap();
+            let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
             for d in [
                 "home/u/proj/docs",
                 "home/u/.ssh",
@@ -930,7 +939,7 @@ mod tests {
                 "agent",
                 "other",
             ] {
-                fs::create_dir_all(b.join(d)).unwrap();
+                eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
             }
             for f in [
                 "home/u/proj/.env",
@@ -1021,8 +1030,8 @@ mod tests {
     const TARGETS: [Target; 3] = [Target::LinuxBwrap, Target::LinuxReduced, Target::Macos];
 
     /// Validate `spec` for `target`; it must be refused by `rule`. Names the row on failure.
-    fn refused(fx: &Fx, row: &str, target: Target, spec: Spec, rule: Rule) {
-        match validate(spec, &fx.ctx(), target) {
+    fn refused(b: &saman::Blocking, fx: &Fx, row: &str, target: Target, spec: Spec, rule: Rule) {
+        match validate(b, spec, &fx.ctx(), target) {
             Ok(_) => panic!("{row} ({target:?}): accepted, expected {rule:?}"),
             Err(r) => {
                 assert_eq!(r.rule, rule, "{row} ({target:?}): {}", r.message);
@@ -1032,9 +1041,9 @@ mod tests {
     }
 
     /// The base spec of every target passes, so each refusal below is its row's change (no vacuous oracle).
-    fn base_passes(fx: &Fx) {
+    fn base_passes(b: &saman::Blocking, fx: &Fx) {
         for t in TARGETS {
-            if let Err(r) = validate(fx.spec(t), &fx.ctx(), t) {
+            if let Err(r) = validate(b, fx.spec(t), &fx.ctx(), t) {
                 panic!("the base spec for {t:?} is refused: {r:?}");
             }
         }
@@ -1100,10 +1109,10 @@ mod tests {
     fn hostile_paths_table() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
-            fs::create_dir_all(fx.p("other/a b")).unwrap();
-            fs::create_dir_all(fx.p("other/q\"x\\y")).unwrap();
-            std::os::unix::fs::symlink(fx.p("other"), fx.p("lnk")).unwrap();
+            base_passes(b, &fx);
+            eitri::fs::create_dir_all(b, fx.p("other/a b")).unwrap();
+            eitri::fs::create_dir_all(b, fx.p("other/q\"x\\y")).unwrap();
+            eitri::fs::symlink(b, fx.p("other"), fx.p("lnk")).unwrap();
             let s = |rel: &str| format!("{}/{rel}", fx.b.display());
             let rows: Vec<(&str, PathBuf, Option<Rule>)> = vec![
                 ("a space", s("other/a b").into(), None),
@@ -1159,9 +1168,9 @@ mod tests {
                 ),
             ];
             // `run` must be a session's dir, so its rows live in a sessions dir (x/sess), through the link `lnks`.
-            fs::create_dir_all(fx.p("x/sess/a b")).unwrap();
-            fs::create_dir_all(fx.p("x/sess/q\"x\\y")).unwrap();
-            std::os::unix::fs::symlink(fx.p("x/sess"), fx.p("lnks")).unwrap();
+            eitri::fs::create_dir_all(b, fx.p("x/sess/a b")).unwrap();
+            eitri::fs::create_dir_all(b, fx.p("x/sess/q\"x\\y")).unwrap();
+            eitri::fs::symlink(b, fx.p("x/sess"), fx.p("lnks")).unwrap();
             let run_rows: Vec<(&str, PathBuf, Option<Rule>)> = vec![
                 ("a space", s("x/sess/a b").into(), None),
                 ("a quote and a backslash", s("x/sess/q\"x\\y").into(), None),
@@ -1194,7 +1203,9 @@ mod tests {
                     .chain(run_rows.iter().map(|r| (Place::Run, r)));
                 for (key, (row, p, want)) in cases {
                     let spec = put(fx.spec(t), key, p, t);
-                    let got = validate(spec, &fx.ctx(), t).map(|_| ()).map_err(|r| r.rule);
+                    let got = validate(b, spec, &fx.ctx(), t)
+                        .map(|_| ())
+                        .map_err(|r| r.rule);
                     assert_eq!(got, want.map_or(Ok(()), Err), "{row} as {key:?} ({t:?})");
                 }
             }
@@ -1244,7 +1255,7 @@ mod tests {
                 }),
             ];
             for (row, spec) in rows {
-                refused(&fx, row, t, spec, Rule::NotCanonical);
+                refused(b, &fx, row, t, spec, Rule::NotCanonical);
             }
         })
         .unwrap();
@@ -1256,14 +1267,15 @@ mod tests {
     fn bwrap_dests_are_not_host_paths() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            std::os::unix::fs::symlink(fx.p("other"), fx.p("lnk")).unwrap();
+            eitri::fs::symlink(b, fx.p("other"), fx.p("lnk")).unwrap();
             let mut spec = fx.spec(Target::LinuxBwrap);
             spec.home.as_mut().unwrap().dest = fx.p("lnk/agent");
             spec.chdir = fx.p("lnk/agent");
-            validate(spec, &fx.ctx(), Target::LinuxBwrap).unwrap();
+            validate(b, spec, &fx.ctx(), Target::LinuxBwrap).unwrap();
             let mut spec = fx.spec(Target::LinuxReduced);
             spec.chdir = fx.p("lnk");
             refused(
+                b,
                 &fx,
                 "chdir through a link",
                 Target::LinuxReduced,
@@ -1279,9 +1291,9 @@ mod tests {
         saman::entry(|b| {
             // SB-T3-2: /home → /var/home. The caller passes the true name; a spec through the link is refused.
             let fx = Fx::new(b);
-            base_passes(&fx);
-            fs::create_dir_all(fx.p("var/hm/v/proj")).unwrap();
-            std::os::unix::fs::symlink(fx.p("var/hm"), fx.p("vhm")).unwrap();
+            base_passes(b, &fx);
+            eitri::fs::create_dir_all(b, fx.p("var/hm/v/proj")).unwrap();
+            eitri::fs::symlink(b, fx.p("var/hm"), fx.p("vhm")).unwrap();
             let ctx = Context {
                 home: fx.p("var/hm/v"),
                 ..fx.ctx()
@@ -1289,9 +1301,9 @@ mod tests {
             for t in TARGETS {
                 let mut spec = fx.spec(t);
                 spec.write = vec![fx.p("var/hm/v/proj")];
-                validate(spec.clone(), &ctx, t).expect("the true name passes");
+                validate(b, spec.clone(), &ctx, t).expect("the true name passes");
                 spec.write = vec![fx.p("vhm/v/proj")];
-                let r = validate(spec, &ctx, t).unwrap_err();
+                let r = validate(b, spec, &ctx, t).unwrap_err();
                 assert_eq!(r.rule, Rule::NotCanonical, "{t:?}: {}", r.message);
                 assert_eq!(r.path, Some(fx.p("vhm/v/proj")));
             }
@@ -1303,7 +1315,7 @@ mod tests {
     fn never_home_runtime_or_their_parents() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             let rows = [
                 ("the home", fx.p("home/u"), Rule::ExposesUser),
                 ("/", PathBuf::from("/"), Rule::ExposesUser),
@@ -1322,6 +1334,7 @@ mod tests {
                 for (row, p, rule) in &rows {
                     for key in SOURCE_KEYS {
                         refused(
+                            b,
                             &fx,
                             &format!("{row} as {key:?}"),
                             t,
@@ -1339,11 +1352,12 @@ mod tests {
     fn ssh_agent_socket_dir_refused() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in TARGETS {
                 for p in [fx.p("agent"), fx.p("agent/agent.1")] {
                     for key in SOURCE_KEYS {
                         refused(
+                            b,
                             &fx,
                             &format!("{p:?} as {key:?}"),
                             t,
@@ -1361,7 +1375,7 @@ mod tests {
     fn secret_dirs_refused() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             let t = Target::LinuxBwrap;
             for (row, p) in [
                 ("~/.ssh", fx.p("home/u/.ssh")),
@@ -1371,15 +1385,16 @@ mod tests {
             ] {
                 let mut spec = fx.spec(t);
                 spec.read.push(p);
-                refused(&fx, row, t, spec, Rule::SecretDir);
+                refused(b, &fx, row, t, spec, Rule::SecretDir);
             }
             // macOS adds Library/…; the target decides, not the host.
             let mut spec = fx.spec(Target::LinuxBwrap);
             spec.read.push(fx.p("home/u/Library/Keychains"));
-            validate(spec, &fx.ctx(), Target::LinuxBwrap).expect("not a secret dir on Linux");
+            validate(b, spec, &fx.ctx(), Target::LinuxBwrap).expect("not a secret dir on Linux");
             let mut spec = fx.spec(Target::Macos);
             spec.read.push(fx.p("home/u/Library/Keychains"));
             refused(
+                b,
                 &fx,
                 "~/Library/Keychains",
                 Target::Macos,
@@ -1405,16 +1420,16 @@ mod tests {
             };
             let mut spec = fx.spec(Target::Macos);
             spec.write.push(fx.p("home/w"));
-            let r = validate(spec, &ctx, Target::Macos).unwrap_err();
+            let r = validate(b, spec, &ctx, Target::Macos).unwrap_err();
             assert_eq!(r.rule, Rule::ExposesUser, "{}", r.message);
             let mut spec = fx.spec(Target::Macos);
             spec.read.push(fx.p("home/w/.SSH"));
-            let r = validate(spec, &ctx, Target::Macos).unwrap_err();
+            let r = validate(b, spec, &ctx, Target::Macos).unwrap_err();
             assert_eq!(r.rule, Rule::SecretDir, "{}", r.message);
             // An existing secret dir spelled in another case is refused either way: as a secret dir where the volume
             // keeps `.SSH` apart (Linux), as no true name where it is `.ssh` itself (macOS).
             let folds = fx.p("HOME/u").exists();
-            fs::create_dir_all(fx.p("home/u/.SSH")).unwrap();
+            eitri::fs::create_dir_all(b, fx.p("home/u/.SSH")).unwrap();
             let mut spec = fx.spec(Target::Macos);
             spec.read.push(fx.p("home/u/.SSH"));
             let rule = if folds {
@@ -1422,14 +1437,14 @@ mod tests {
             } else {
                 Rule::SecretDir
             };
-            refused(&fx, "~/.SSH", Target::Macos, spec, rule);
+            refused(b, &fx, "~/.SSH", Target::Macos, spec, rule);
             if folds {
                 // So is a context home spelled in another case than the one on disk: `Malformed`, never read loosely.
                 let ctx = Context {
                     home: fx.p("home/U"),
                     ..fx.ctx()
                 };
-                let r = validate(fx.spec(Target::Macos), &ctx, Target::Macos).unwrap_err();
+                let r = validate(b, fx.spec(Target::Macos), &ctx, Target::Macos).unwrap_err();
                 assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
             }
         })
@@ -1441,7 +1456,7 @@ mod tests {
         saman::entry(|b| {
             // SB-T3-6: the state dir is closed; only what lies inside this job's dir may be bound.
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in TARGETS {
                 for (row, p, rule) in [
                     (
@@ -1463,16 +1478,16 @@ mod tests {
                     ("the sandbox dir", fx.p("state/sandbox"), Rule::Closed),
                     ("the state dir", fx.p("state"), Rule::ExposesUser),
                 ] {
-                    refused(&fx, row, t, put(fx.spec(t), Place::BindRw, &p, t), rule);
+                    refused(b, &fx, row, t, put(fx.spec(t), Place::BindRw, &p, t), rule);
                 }
             }
             // The context opens only its own closed dirs: a system dir stays closed whatever it says.
             let mut ctx = fx.ctx();
             ctx.open_inside_closed.push("/proc/sys".into());
             let t = Target::LinuxBwrap;
-            validate(fx.spec(t), &ctx, t).expect("the base passes with this context");
+            validate(b, fx.spec(t), &ctx, t).expect("the base passes with this context");
             let spec = put(fx.spec(t), Place::Read, Path::new("/proc/sys/kernel"), t);
-            assert_eq!(validate(spec, &ctx, t).unwrap_err().rule, Rule::Closed);
+            assert_eq!(validate(b, spec, &ctx, t).unwrap_err().rule, Rule::Closed);
         })
         .unwrap();
     }
@@ -1481,7 +1496,7 @@ mod tests {
     fn run_must_be_one_session_dir() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in TARGETS {
                 let with_run = |src: PathBuf| put(fx.spec(t), Place::Run, &src, t);
                 let rows: Vec<(&str, Spec)> = vec![
@@ -1520,12 +1535,12 @@ mod tests {
                     }),
                 ];
                 for (row, spec) in rows {
-                    refused(&fx, row, t, spec, Rule::SessionDir);
+                    refused(b, &fx, row, t, spec, Rule::SessionDir);
                 }
                 // A session dir in a sessions dir that lies in no closed dir passes too.
                 let mut s = with_run(fx.p("x/sess/S3"));
                 s.sockets = vec![fx.p("x/sess/S3/proxy.sock")];
-                validate(s, &fx.ctx(), t).expect("S3 is one session's dir");
+                validate(b, s, &fx.ctx(), t).expect("S3 is one session's dir");
             }
         })
         .unwrap();
@@ -1535,11 +1550,12 @@ mod tests {
     fn program_dir_never_writable() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in TARGETS {
                 for p in [fx.p("home/u/go"), fx.p("home/u/go/bin")] {
                     for key in [Place::Write, Place::BindRw, Place::Home, Place::Tmp] {
                         refused(
+                            b,
                             &fx,
                             &format!("{p:?} as {key:?}"),
                             t,
@@ -1549,7 +1565,7 @@ mod tests {
                     }
                     for key in [Place::Read, Place::BindRo] {
                         let spec = put(fx.spec(t), key, &p, t);
-                        validate(spec, &fx.ctx(), t)
+                        validate(b, spec, &fx.ctx(), t)
                             .unwrap_or_else(|r| panic!("{key:?} {p:?}: {r:?}"));
                     }
                 }
@@ -1562,10 +1578,11 @@ mod tests {
     fn missing_write_refused() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in TARGETS {
                 for key in [Place::Write, Place::BindRo, Place::BindRw, Place::Home] {
                     refused(
+                        b,
                         &fx,
                         &format!("{key:?}"),
                         t,
@@ -1575,9 +1592,10 @@ mod tests {
                 }
                 let mut spec = put(fx.spec(t), Place::Run, &fx.p("x/sess/S9"), t);
                 spec.sockets.clear();
-                refused(&fx, "run", t, spec, Rule::Missing);
+                refused(b, &fx, "run", t, spec, Rule::Missing);
                 // tmp may be made later.
                 validate(
+                    b,
                     put(fx.spec(t), Place::Tmp, &fx.p("other/nope"), t),
                     &fx.ctx(),
                     t,
@@ -1596,17 +1614,24 @@ mod tests {
                 let mut spec = fx.spec(t);
                 spec.read.insert(0, fx.p("other/nope"));
                 spec.hide.insert(0, fx.p("other/gone/deeper"));
-                let v = validate(spec, &fx.ctx(), t).unwrap();
+                let v = validate(b, spec, &fx.ctx(), t).unwrap();
                 assert_eq!(v.spec().read, vec![fx.p("home/u/proj/docs")], "{t:?}");
                 assert_eq!(v.spec().hide, vec![fx.p("home/u/proj/.env")], "{t:?}");
                 assert_eq!(v.target(), t);
                 // Absent is no excuse: every rule still applies before the drop.
                 let mut spec = fx.spec(t);
                 spec.read.push(fx.p("rt/drgnx/nope"));
-                refused(&fx, "an absent read in a closed dir", t, spec, Rule::Closed);
+                refused(
+                    b,
+                    &fx,
+                    "an absent read in a closed dir",
+                    t,
+                    spec,
+                    Rule::Closed,
+                );
                 let mut spec = fx.spec(t);
                 spec.read.push(fx.p("home/u/.aws"));
-                refused(&fx, "an absent secret dir", t, spec, Rule::SecretDir);
+                refused(b, &fx, "an absent secret dir", t, spec, Rule::SecretDir);
             }
         })
         .unwrap();
@@ -1616,7 +1641,7 @@ mod tests {
     fn floors_refused() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             let abi = |t, n| Spec {
                 layers: Layers {
                     landlock_min_abi: n,
@@ -1624,6 +1649,7 @@ mod tests {
                 ..fx.spec(t)
             };
             refused(
+                b,
                 &fx,
                 "bwrap, ABI 0",
                 Target::LinuxBwrap,
@@ -1631,6 +1657,7 @@ mod tests {
                 Rule::Malformed,
             );
             refused(
+                b,
                 &fx,
                 "reduced, ABI 6",
                 Target::LinuxReduced,
@@ -1638,6 +1665,7 @@ mod tests {
                 Rule::Malformed,
             );
             refused(
+                b,
                 &fx,
                 "reduced, ABI 8",
                 Target::LinuxReduced,
@@ -1645,6 +1673,7 @@ mod tests {
                 Rule::Malformed,
             );
             refused(
+                b,
                 &fx,
                 "reduced without tmp",
                 Target::LinuxReduced,
@@ -1655,9 +1684,10 @@ mod tests {
                 Rule::Malformed,
             );
             for t in TARGETS {
-                refused(&fx, "ABI 10", t, abi(t, 10), Rule::Malformed);
+                refused(b, &fx, "ABI 10", t, abi(t, 10), Rule::Malformed);
             }
             refused(
+                b,
                 &fx,
                 "macOS asks for Landlock",
                 Target::Macos,
@@ -1669,10 +1699,11 @@ mod tests {
                 (Target::LinuxBwrap, 9),
                 (Target::LinuxReduced, 9),
             ] {
-                validate(abi(t, n), &fx.ctx(), t)
+                validate(b, abi(t, n), &fx.ctx(), t)
                     .unwrap_or_else(|r| panic!("{t:?} ABI {n}: {r:?}"));
             }
             validate(
+                b,
                 Spec {
                     tmp: None,
                     ..fx.spec(Target::LinuxBwrap)
@@ -1691,7 +1722,7 @@ mod tests {
     fn no_network_and_resource_caps() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             let caps = Rlimits {
                 address_space: Some(64 << 20),
                 open_files: Some(32),
@@ -1701,23 +1732,23 @@ mod tests {
                 let mut s = fx.spec(t);
                 s.net = Net::None;
                 s.extra_tcp_ports = vec![];
-                validate(s.clone(), &fx.ctx(), t)
+                validate(b, s.clone(), &fx.ctx(), t)
                     .unwrap_or_else(|r| panic!("net none for {t:?}: {r:?}"));
                 s.extra_tcp_ports = vec![8080];
-                refused(&fx, "net none with ports", t, s, Rule::Malformed);
+                refused(b, &fx, "net none with ports", t, s, Rule::Malformed);
                 let mut s = fx.spec(t);
                 s.rlimits = Some(caps.clone());
                 if t == Target::Macos {
-                    refused(&fx, "rlimits on macOS", t, s, Rule::Malformed);
+                    refused(b, &fx, "rlimits on macOS", t, s, Rule::Malformed);
                 } else {
-                    validate(s, &fx.ctx(), t)
+                    validate(b, s, &fx.ctx(), t)
                         .unwrap_or_else(|r| panic!("rlimits for {t:?}: {r:?}"));
                     let mut s = fx.spec(t);
                     s.rlimits = Some(Rlimits {
                         cpu_seconds: Some(0),
                         ..Rlimits::default()
                     });
-                    refused(&fx, "a cap of 0", t, s, Rule::Malformed);
+                    refused(b, &fx, "a cap of 0", t, s, Rule::Malformed);
                 }
             }
         })
@@ -1728,7 +1759,7 @@ mod tests {
     fn malformed_net_and_ports() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in [Target::LinuxBwrap, Target::LinuxReduced] {
                 let mut s = fx.spec(t);
                 s.net = Net::Isolated {
@@ -1737,18 +1768,19 @@ mod tests {
                     loopback: false,
                     mac_loopback_ports: vec![],
                 };
-                refused(&fx, "isolated without a relay", t, s, Rule::Malformed);
+                refused(b, &fx, "isolated without a relay", t, s, Rule::Malformed);
                 let mut s = fx.spec(t);
                 if let Net::Isolated { mac_tcp_ports, .. } = &mut s.net {
                     mac_tcp_ports.push(3128);
                 }
-                refused(&fx, "mac_tcp_ports on Linux", t, s, Rule::Malformed);
+                refused(b, &fx, "mac_tcp_ports on Linux", t, s, Rule::Malformed);
                 let mut s = fx.spec(t);
                 if let Net::Isolated { relay, .. } = &mut s.net {
                     relay[0].port = 0;
                 }
-                refused(&fx, "relay port 0", t, s, Rule::Malformed);
+                refused(b, &fx, "relay port 0", t, s, Rule::Malformed);
                 validate(
+                    b,
                     Spec {
                         net: Net::Shared,
                         ..fx.spec(t)
@@ -1760,6 +1792,7 @@ mod tests {
             }
             for t in TARGETS {
                 refused(
+                    b,
                     &fx,
                     "extra port 0",
                     t,
@@ -1786,6 +1819,7 @@ mod tests {
             let mut s = fx.spec(Target::LinuxReduced);
             flag(&mut s, true, vec![]);
             refused(
+                b,
                 &fx,
                 "loopback in the reduced tier",
                 Target::LinuxReduced,
@@ -1794,7 +1828,7 @@ mod tests {
             );
             let mut s = fx.spec(Target::LinuxBwrap);
             flag(&mut s, true, vec![]);
-            validate(s, &fx.ctx(), Target::LinuxBwrap)
+            validate(b, s, &fx.ctx(), Target::LinuxBwrap)
                 .expect("the full tier keeps loopback in its namespace");
             // a sealed debug fork: its own loopback and no way out at all (no relay), the full tier only
             let no_relay = |s: &mut Spec| {
@@ -1805,11 +1839,12 @@ mod tests {
             let mut s = fx.spec(Target::LinuxBwrap);
             flag(&mut s, true, vec![]);
             no_relay(&mut s);
-            validate(s, &fx.ctx(), Target::LinuxBwrap)
+            validate(b, s, &fx.ctx(), Target::LinuxBwrap)
                 .expect("loopback in the namespace with no relay: a sealed fork");
             let mut s = fx.spec(Target::LinuxBwrap);
             no_relay(&mut s);
             refused(
+                b,
                 &fx,
                 "no relay without the loopback flag",
                 Target::LinuxBwrap,
@@ -1820,6 +1855,7 @@ mod tests {
             flag(&mut s, true, vec![]);
             no_relay(&mut s);
             refused(
+                b,
                 &fx,
                 "no relay with loopback in the reduced tier",
                 Target::LinuxReduced,
@@ -1829,6 +1865,7 @@ mod tests {
             let mut s = fx.spec(Target::LinuxBwrap);
             flag(&mut s, true, vec![47001]);
             refused(
+                b,
                 &fx,
                 "mac_loopback_ports on Linux",
                 Target::LinuxBwrap,
@@ -1838,6 +1875,7 @@ mod tests {
             let mut s = fx.spec(Target::Macos);
             flag(&mut s, false, vec![47001]);
             refused(
+                b,
                 &fx,
                 "loopback ports without the flag",
                 Target::Macos,
@@ -1846,10 +1884,10 @@ mod tests {
             );
             let mut s = fx.spec(Target::Macos);
             flag(&mut s, true, vec![0]);
-            refused(&fx, "loopback port 0", Target::Macos, s, Rule::Malformed);
+            refused(b, &fx, "loopback port 0", Target::Macos, s, Rule::Malformed);
             let mut s = fx.spec(Target::Macos);
             flag(&mut s, true, vec![47001]);
-            validate(s, &fx.ctx(), Target::Macos).expect("macOS loopback on its own ports");
+            validate(b, s, &fx.ctx(), Target::Macos).expect("macOS loopback on its own ports");
             let mut s = fx.spec(Target::Macos);
             s.net = Net::Isolated {
                 relay: vec![],
@@ -1857,7 +1895,7 @@ mod tests {
                 loopback: false,
                 mac_loopback_ports: vec![],
             };
-            refused(&fx, "mac port 0", Target::Macos, s, Rule::Malformed);
+            refused(b, &fx, "mac port 0", Target::Macos, s, Rule::Malformed);
         })
         .unwrap();
     }
@@ -1868,14 +1906,14 @@ mod tests {
     fn run_mode_rw_refused() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in TARGETS {
                 let mut s = fx.spec(t);
                 s.run.as_mut().unwrap().mode = Mode::Rw;
-                refused(&fx, "run rw", t, s, Rule::Malformed);
+                refused(b, &fx, "run rw", t, s, Rule::Malformed);
                 let mut s = fx.spec(t);
                 s.home.as_mut().unwrap().mode = Mode::Ro;
-                let v = validate(s, &fx.ctx(), t).unwrap();
+                let v = validate(b, s, &fx.ctx(), t).unwrap();
                 assert_eq!(v.spec().home.as_ref().unwrap().mode, Mode::Ro);
             }
         })
@@ -1888,7 +1926,7 @@ mod tests {
     fn trace_needs_its_socket_and_a_linux_tier() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             let sock = fx.p("rt/drgnx/s/S1/proxy.sock");
             let per = Trace::PerStep {
                 socket: sock.clone(),
@@ -1901,15 +1939,17 @@ mod tests {
                 ..fx.spec(t)
             };
             validate(
+                b,
                 with(Target::LinuxBwrap, &per),
                 &fx.ctx(),
                 Target::LinuxBwrap,
             )
             .expect("per step in the full tier");
             for t in [Target::LinuxBwrap, Target::LinuxReduced] {
-                validate(with(t, &tree), &fx.ctx(), t).expect("the whole tree on Linux");
+                validate(b, with(t, &tree), &fx.ctx(), t).expect("the whole tree on Linux");
             }
             refused(
+                b,
                 &fx,
                 "per step reduced",
                 Target::LinuxReduced,
@@ -1918,6 +1958,7 @@ mod tests {
             );
             for trace in [&per, &tree] {
                 refused(
+                    b,
                     &fx,
                     "trace on macOS",
                     Target::Macos,
@@ -1929,6 +1970,7 @@ mod tests {
                 socket: fx.p("rt/drgnx/s/S1/trace.sock"),
             };
             refused(
+                b,
                 &fx,
                 "a socket not listed",
                 Target::LinuxBwrap,
@@ -1943,12 +1985,12 @@ mod tests {
     fn env_denied_names() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in TARGETS {
                 for name in BASE_ENV_DENY.iter().copied().chain(["DRGNX_AGENT"]) {
                     let mut s = fx.spec(t);
                     s.env.push((name.into(), "x".into()));
-                    refused(&fx, name, t, s, Rule::EnvDenied);
+                    refused(b, &fx, name, t, s, Rule::EnvDenied);
                 }
             }
         })
@@ -1959,22 +2001,22 @@ mod tests {
     fn env_name_shape() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             let t = Target::LinuxBwrap;
             for name in ["", "1A", "A-B", "A=B", "A B", "Ä", "A\0", "PATH\n"] {
                 let mut s = fx.spec(t);
                 s.env.push((name.into(), "x".into()));
-                refused(&fx, &format!("{name:?}"), t, s, Rule::Malformed);
+                refused(b, &fx, &format!("{name:?}"), t, s, Rule::Malformed);
             }
             let mut s = fx.spec(t);
             s.env.push(("A".into(), "a\0b".into()));
-            refused(&fx, "a NUL in a value", t, s, Rule::Malformed);
+            refused(b, &fx, "a NUL in a value", t, s, Rule::Malformed);
             let mut s = fx.spec(t);
             s.env.extend([
                 ("_a1".into(), String::new()),
                 ("Z_9".into(), "\"x\"\n".into()),
             ]);
-            validate(s, &fx.ctx(), t).expect("good names, any value without NUL");
+            validate(b, s, &fx.ctx(), t).expect("good names, any value without NUL");
         })
         .unwrap();
     }
@@ -1983,19 +2025,19 @@ mod tests {
     fn dest_must_equal_source_without_mounts() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             for t in [Target::LinuxReduced, Target::Macos] {
                 let mut s = fx.spec(t);
                 s.binds[0].dest = "/mnt/other".into();
-                refused(&fx, "bind", t, s, Rule::DestDiffers);
+                refused(b, &fx, "bind", t, s, Rule::DestDiffers);
                 // A dest inside the fixture, not `/home/agent`: these targets look dests up on the host, and `/home` is a
                 // link on macOS (to /System/Volumes/Data/home) and on Silverblue, which rule 1 refuses first.
                 let mut s = fx.spec(t);
                 s.home.as_mut().unwrap().dest = fx.p("elsewhere/agent");
-                refused(&fx, "home", t, s, Rule::DestDiffers);
+                refused(b, &fx, "home", t, s, Rule::DestDiffers);
                 let mut s = fx.spec(t);
                 s.run.as_mut().unwrap().dest = "/run/drgnx".into();
-                refused(&fx, "run", t, s, Rule::DestDiffers);
+                refused(b, &fx, "run", t, s, Rule::DestDiffers);
             }
         })
         .unwrap();
@@ -2005,7 +2047,7 @@ mod tests {
     fn reserved_dests_refused() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             let t = Target::LinuxBwrap;
             for dest in [
                 "/run/gleipnir",
@@ -2018,27 +2060,48 @@ mod tests {
             ] {
                 let mut s = fx.spec(t);
                 s.binds[0].dest = dest.into();
-                refused(&fx, &format!("bind dest {dest}"), t, s, Rule::ReservedDest);
+                refused(
+                    b,
+                    &fx,
+                    &format!("bind dest {dest}"),
+                    t,
+                    s,
+                    Rule::ReservedDest,
+                );
                 let mut s = fx.spec(t);
                 s.home.as_mut().unwrap().dest = dest.into();
-                refused(&fx, &format!("home dest {dest}"), t, s, Rule::ReservedDest);
+                refused(
+                    b,
+                    &fx,
+                    &format!("home dest {dest}"),
+                    t,
+                    s,
+                    Rule::ReservedDest,
+                );
             }
             for dest in ["/run/gleipnir", "/run/gleipnir/helper", "/run"] {
                 let mut s = fx.spec(t);
                 s.run.as_mut().unwrap().dest = dest.into();
                 s.net = Net::Shared;
-                refused(&fx, &format!("run dest {dest}"), t, s, Rule::ReservedDest);
+                refused(
+                    b,
+                    &fx,
+                    &format!("run dest {dest}"),
+                    t,
+                    s,
+                    Rule::ReservedDest,
+                );
             }
             // A hide, a read and a write are mounted at their own path: the run dest is the base spec's source here.
             for t in [Target::LinuxReduced, Target::Macos] {
                 let run = fx.p("rt/drgnx/s/S1");
                 let mut s = fx.spec(t);
                 s.hide.push(run.join("proxy.sock"));
-                refused(&fx, "hide under the run dest", t, s, Rule::ReservedDest);
+                refused(b, &fx, "hide under the run dest", t, s, Rule::ReservedDest);
             }
             let mut s = fx.spec(t);
             s.binds[0].dest = "/run/gleipnirx".into();
-            validate(s, &fx.ctx(), t).expect("a sibling with a longer name is no child");
+            validate(b, s, &fx.ctx(), t).expect("a sibling with a longer name is no child");
         })
         .unwrap();
     }
@@ -2057,7 +2120,9 @@ mod tests {
             relay.push(RelayPort { port: 3130, socket });
         }
         let own_dir = if no_mounts(target) {
-            fs::canonicalize("/tmp").unwrap().join("drgnx-browser")
+            eitri::fs::canonicalize(b, "/tmp")
+                .unwrap()
+                .join("drgnx-browser")
         } else {
             BROWSER_DIR_FULL.into()
         };
@@ -2078,8 +2143,9 @@ mod tests {
     fn browser_table() {
         saman::entry(|b2| {
             let fx = Fx::new(b2);
-            base_passes(&fx);
+            base_passes(b2, &fx);
             let ok = validate(
+                b2,
                 with_browser(b2, &fx, Target::LinuxBwrap),
                 &fx.ctx(),
                 Target::LinuxBwrap,
@@ -2182,7 +2248,7 @@ mod tests {
                 ),
             ];
             for (row, target, spec, want) in rows {
-                match validate(spec, &fx.ctx(), target) {
+                match validate(b2, spec, &fx.ctx(), target) {
                     Ok(_) => panic!("{row}: accepted"),
                     Err(r) => {
                         assert_eq!(r.rule, Rule::Browser, "{row}: {}", r.message);
@@ -2192,14 +2258,16 @@ mod tests {
             }
             // Rule 1 sees the browser's paths first: a relative program or one through a link is not canonical.
             refused(
+                b2,
                 &fx,
                 "program relative",
                 Target::LinuxBwrap,
                 change(&|b| b.program = "chrome".into()),
                 Rule::NotCanonical,
             );
-            std::os::unix::fs::symlink(fx.p("other/chrome"), fx.p("other/link")).unwrap();
+            eitri::fs::symlink(b2, fx.p("other/chrome"), fx.p("other/link")).unwrap();
             refused(
+                b2,
                 &fx,
                 "program through a link",
                 Target::LinuxBwrap,
@@ -2214,7 +2282,7 @@ mod tests {
     fn a_malformed_context_is_refused() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
+            base_passes(b, &fx);
             let t = Target::LinuxBwrap;
             for (row, ctx) in [
                 (
@@ -2275,7 +2343,7 @@ mod tests {
                     },
                 ),
             ] {
-                let r = validate(fx.spec(t), &ctx, t).unwrap_err();
+                let r = validate(b, fx.spec(t), &ctx, t).unwrap_err();
                 assert_eq!(r.rule, Rule::Malformed, "{row}: {}", r.message);
             }
         })
@@ -2289,15 +2357,15 @@ mod tests {
     fn context_paths_are_true_names() {
         saman::entry(|b| {
             let fx = Fx::new(b);
-            base_passes(&fx);
-            std::os::unix::fs::symlink(fx.p("home"), fx.p("hlink")).unwrap();
-            std::os::unix::fs::symlink(fx.p("state"), fx.p("slink")).unwrap();
+            base_passes(b, &fx);
+            eitri::fs::symlink(b, fx.p("home"), fx.p("hlink")).unwrap();
+            eitri::fs::symlink(b, fx.p("state"), fx.p("slink")).unwrap();
             let ok = Context {
                 closed: vec![fx.p("state"), fx.p("rt"), fx.p("rt/not-yet/there")],
                 ..fx.ctx()
             };
             for t in TARGETS {
-                validate(fx.spec(t), &ok, t).expect("a missing tail under a true name passes");
+                validate(b, fx.spec(t), &ok, t).expect("a missing tail under a true name passes");
             }
             for (row, ctx) in [
                 (
@@ -2323,7 +2391,7 @@ mod tests {
                 ),
             ] {
                 for t in TARGETS {
-                    let r = validate(fx.spec(t), &ctx, t).unwrap_err();
+                    let r = validate(b, fx.spec(t), &ctx, t).unwrap_err();
                     assert_eq!(r.rule, Rule::Malformed, "{row} {t:?}: {}", r.message);
                     assert!(r.message.contains("the context's"), "{row}: {}", r.message);
                 }
@@ -2339,7 +2407,7 @@ mod tests {
             use proptest::prelude::*;
             use proptest::test_runner::{Config, TestRunner};
             let fx = Fx::new(b2);
-            base_passes(&fx);
+            base_passes(b2, &fx);
             let base = fx.b.to_str().unwrap().as_bytes().to_vec();
             let part = prop_oneof![
                 Just(b"".to_vec()),
@@ -2395,7 +2463,7 @@ mod tests {
                         }
                         _ => s.read.push(p),
                     }
-                    match validate(s, &fx.ctx(), t) {
+                    match validate(b2, s, &fx.ctx(), t) {
                         Err(r) => prop_assert!(!r.message.is_empty()),
                         Ok(v) => {
                             let s = v.spec();

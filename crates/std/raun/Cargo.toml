@@ -15,9 +15,7 @@ tempfile.workspace = true
 villa.workspace = true
 draugr.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-eitri = { path = "../../hub/eitri", version = "0.1.0" }
+eitri = { path = "../../hub/eitri", version = "0.1.0" }  # a fixture's folders and files
 
 [lints]
 workspace = true

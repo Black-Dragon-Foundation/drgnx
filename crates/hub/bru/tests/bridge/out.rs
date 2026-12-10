@@ -189,7 +189,7 @@ fn a_push_runs_the_repos_leak_check_first() {
     let c = bru::mirror(b, &r, &mut st, s, "t1").unwrap();
     let marker = dir.path().join("hook-ran");
     let hook = r.git_dir().join("hooks").join("pre-commit");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, hook.parent().unwrap()).unwrap();
     let script = |code: i32| {
         format!(
             "#!/bin/sh\necho \"$BRU_MIRROR_REF $BRU_MIRROR_COMMIT\" >> '{}'\necho 'leak: a secret' >&2\nexit {code}\n",

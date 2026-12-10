@@ -159,8 +159,8 @@ pub fn run(
         }
         stund::real::sleep_blocking(Duration::from_millis(5));
     };
-    let out = out.join().unwrap_or_default();
-    let err = err.join().unwrap_or_default();
+    let out = saman::join(b, out).unwrap_or_default();
+    let err = saman::join(b, err).unwrap_or_default();
     if status.success() {
         return Ok(out);
     }

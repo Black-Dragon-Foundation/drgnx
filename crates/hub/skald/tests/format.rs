@@ -351,7 +351,7 @@ fn highlights_use_only_the_portable_subset() {
 
 fn write(b: &saman::Blocking, dir: &std::path::Path, rel: &str, text: &str) {
     let p = dir.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, text.as_bytes()).unwrap();
 }
 
@@ -378,7 +378,7 @@ fn a_pack_folder_is_checked_whole() {
         assert_eq!(r.manifest.unwrap().pack, "scala");
 
         // a named query that is missing
-        std::fs::remove_file(d.path().join("queries/chunks.scm")).unwrap();
+        eitri::fs::remove_file(b, d.path().join("queries/chunks.scm")).unwrap();
         let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
         assert!(
             r.problems.iter().any(|p| p.path == "hrafn.chunks"),
@@ -400,7 +400,7 @@ fn a_pack_folder_is_checked_whole() {
                 .iter()
                 .any(|p| p.kind == ProblemKind::Highlights && p.path == "queries/highlights.scm")
         );
-        std::fs::remove_file(d.path().join("queries/highlights.scm")).unwrap();
+        eitri::fs::remove_file(b, d.path().join("queries/highlights.scm")).unwrap();
         let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
         assert!(
             r.problems
@@ -420,8 +420,9 @@ fn a_symlink_leaving_the_pack_is_refused() {
         write(b, d.path(), "pack.eld", &scala());
         write(b, d.path(), "queries/chunks.scm", "");
         write(b, d.path(), "queries/highlights.scm", "");
-        std::fs::create_dir_all(d.path().join("queries")).unwrap();
-        std::os::unix::fs::symlink(
+        eitri::fs::create_dir_all(b, d.path().join("queries")).unwrap();
+        eitri::fs::symlink(
+            b,
             outside.path().join("secret.scm"),
             d.path().join("queries/tags.scm"),
         )

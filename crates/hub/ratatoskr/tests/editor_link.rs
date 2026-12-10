@@ -21,7 +21,7 @@ const CALL: Duration = Duration::from_secs(30);
 
 /// A git repository at DIR holding one file.
 fn repo(b: &saman::Blocking, dir: &Path) {
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(b, dir).unwrap();
     eitri::fs::write(b, dir.join("a.rs"), "fn alpha() {}\n").unwrap();
     for args in [
         &["init", "-q"][..],
@@ -45,7 +45,7 @@ fn machine(b: &saman::Blocking) -> (Root, PathBuf, Hub) {
     let proj = root.dir.path().join("h").join("proj");
     repo(b, &proj);
     let mut hub = Hub::start(b, &root, 1);
-    hub.wait_ready(b, &root.socket());
+    hub.wait_ready(b, &root.socket(b));
     (root, proj, hub)
 }
 
@@ -78,7 +78,7 @@ fn erindi_follows_a_bus_change_of_the_real_hub() {
         saman::Executor::new(2).unwrap().drive(async {
             let (root, proj, hub) = machine(b);
             let link = Link::open_at(
-                root.socket(),
+                root.socket(b),
                 Opts::default(),
                 &saman::Handle::current().unwrap(),
             );
@@ -133,20 +133,20 @@ fn the_link_waits_in_backoff_while_the_real_hub_is_down_and_dials_it_again() {
         saman::Executor::new(2).unwrap().drive(async {
             let (root, proj, mut hub) = machine(b);
             let link = Link::open_at(
-                root.socket(),
+                root.socket(b),
                 Opts::default(),
                 &saman::Handle::current().unwrap(),
             );
             until(&link, "the link is ready", State::is_ready).await;
             let id = status(&link, &proj).await.id;
             hub.term();
-            assert!(hub.wait_exit().success());
+            assert!(hub.wait_exit(b).success());
             until(&link, "the link waits to dial again", |s| {
                 matches!(s, State::Backoff { .. })
             })
             .await;
             let mut second = Hub::start(b, &root, 2);
-            second.wait_ready(b, &root.socket());
+            second.wait_ready(b, &root.socket(b));
             until(&link, "the link is ready again", State::is_ready).await;
             assert_eq!(
                 status(&link, &proj).await.id,

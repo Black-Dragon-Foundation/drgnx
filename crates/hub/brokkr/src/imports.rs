@@ -60,9 +60,9 @@ pub trait HostIo: Send + Sync {
 
 /// One plugin's key-value store. The hub caps the sum of key and value lengths at the manifest's `kv_bytes`.
 pub trait Kv: Send + Sync {
-    fn get(&self, key: &str) -> Option<Vec<u8>>;
-    fn put(&self, key: &str, value: &[u8]) -> Result<(), String>;
-    fn delete(&self, key: &str) -> Result<(), String>;
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Option<Vec<u8>>>;
+    fn put<'a>(&'a self, key: &'a str, value: &'a [u8]) -> BoxFuture<'a, Result<(), String>>;
+    fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), String>>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,11 +475,8 @@ impl State {
         })
     }
 
-    fn kv_write(
-        &mut self,
-        key: &str,
-        op: impl FnOnce(&dyn Kv) -> Result<(), String>,
-    ) -> Result<(), String> {
+    /// Counts one key-value write of this call and refuses it past the call's limits (before any store access).
+    fn kv_admit(&mut self, key: &str) -> Result<(), String> {
         if self.kv_writes >= MAX_KV_WRITES {
             return Err(format!("at most {MAX_KV_WRITES} key-value writes per call"));
         }
@@ -487,7 +484,7 @@ impl State {
         if key.len() > MAX_KV_KEY_BYTES {
             return Err(format!("a key is at most {MAX_KV_KEY_BYTES} bytes"));
         }
-        op(self.io.kv(&self.plugin))
+        Ok(())
     }
 }
 
@@ -513,7 +510,7 @@ impl host::Host for State {
         if key.len() > MAX_KV_KEY_BYTES {
             return Ok(None);
         }
-        Ok(self.io.kv(&self.plugin).get(&key))
+        Ok(self.io.kv(&self.plugin).get(&key).await)
     }
 
     async fn kv_put(
@@ -521,11 +518,17 @@ impl host::Host for State {
         key: String,
         value: Vec<u8>,
     ) -> wasmtime::Result<Result<(), String>> {
-        Ok(self.kv_write(&key, |kv| kv.put(&key, &value)))
+        if let Err(e) = self.kv_admit(&key) {
+            return Ok(Err(e));
+        }
+        Ok(self.io.kv(&self.plugin).put(&key, &value).await)
     }
 
     async fn kv_delete(&mut self, key: String) -> wasmtime::Result<Result<(), String>> {
-        Ok(self.kv_write(&key, |kv| kv.delete(&key)))
+        if let Err(e) = self.kv_admit(&key) {
+            return Ok(Err(e));
+        }
+        Ok(self.io.kv(&self.plugin).delete(&key).await)
     }
 
     async fn log(&mut self, level: types::Level, text: String) -> wasmtime::Result<()> {

@@ -44,11 +44,11 @@ struct Sandbox {
     env: Env,
 }
 
-fn sandbox() -> Sandbox {
+fn sandbox(b: &saman::Blocking) -> Sandbox {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let state = dir.path().join("state");
-    std::fs::create_dir_all(&home).unwrap();
+    eitri::fs::create_dir_all(b, &home).unwrap();
     let env = Env::new(
         &[
             (stig::HOME_VAR, home.to_str().unwrap()),
@@ -80,7 +80,7 @@ fn transcript(b: &saman::Blocking, s: &Sandbox, name: &str, lines: &[&str]) -> S
 #[test]
 fn an_edit_of_a_memory_file_becomes_a_record_write() {
     saman::entry(|b| {
-    let s = sandbox();
+    let s = sandbox(b);
     let file = s.dir.path().join("kb/memory/slot-queue.md");
     let mut hub = FakeHub::default()
         .answering("records/mirror-kind", json!({"kind": "memory"}))
@@ -114,7 +114,7 @@ fn an_edit_of_a_memory_file_becomes_a_record_write() {
 #[test]
 fn the_session_start_hook_injects_the_bootstrap_and_the_index() {
     saman::entry(|b| {
-        let s = sandbox();
+        let s = sandbox(b);
         let mut hub =
             FakeHub::default().answering("memory/read", json!({"text": "INDEX: slot-queue"}));
         let input = json!({"session_id": "s1", "cwd": s.dir.path()});
@@ -145,7 +145,7 @@ fn the_session_start_hook_injects_the_bootstrap_and_the_index() {
 #[test]
 fn the_stop_hook_asks_what_was_decided_and_remembers_it_asked() {
     saman::entry(|b| {
-        let s = sandbox();
+        let s = sandbox(b);
         let t = transcript(
             b,
             &s,
@@ -172,7 +172,7 @@ fn the_stop_hook_asks_what_was_decided_and_remembers_it_asked() {
 #[test]
 fn a_compaction_tells_the_hub_where_the_session_was() {
     saman::entry(|b| {
-        let s = sandbox();
+        let s = sandbox(b);
         let t = transcript(b, &s, "c.jsonl", &["{}", "{}", "{}"]);
         let mut hub = FakeHub::default();
         let input = json!({"session_id": "s1", "transcript_path": t, "cwd": s.dir.path()});
@@ -193,7 +193,7 @@ fn a_compaction_tells_the_hub_where_the_session_was() {
 #[test]
 fn a_session_start_gets_the_brief_and_a_prompt_gets_a_recall() {
     saman::entry(|b| {
-        let s = sandbox();
+        let s = sandbox(b);
         let mut hub = FakeHub::default()
             .answering("memory/read", json!({"text": "the brief of the session"}));
         let d = run(

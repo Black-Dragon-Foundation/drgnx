@@ -85,7 +85,7 @@ impl Records {
             .map_err(|u| u.why())
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let from = from.to_owned();
-        let (meta, frames, pack) = crate::clock::blocking(move |_b| open(&from, &key))
+        let (meta, frames, pack) = crate::clock::blocking(move |b| open(b, &from, &key))
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))?
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -238,7 +238,7 @@ fn export(
     let cipher = runkey::FileKey::new(&key, &salt);
     let tmp = to.with_extension("drgnx-tmp");
     // one a failed run left is gone first: the new one is made exclusively
-    annall::done(std::fs::remove_file(&tmp), "remove_file");
+    annall::done(eitri::fs::remove_file(b, &tmp), "remove_file");
     let mut out = eitri::create_exclusive(b, &tmp, 0o666)
         .map_err(std::io::Error::from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
@@ -269,11 +269,15 @@ fn export(
 
 /// The run in FROM opened with KEY: its record, its frames, the pack of the files that ran.
 #[allow(clippy::type_complexity)]
-fn open(from: &Path, key: &runkey::Key) -> villa::Result<(RunMeta, Vec<Frame>, Option<Vec<u8>>)> {
+fn open(
+    b2: &saman::Blocking,
+    from: &Path,
+    key: &runkey::Key,
+) -> villa::Result<(RunMeta, Vec<Frame>, Option<Vec<u8>>)> {
     let wrong = || {
         villa::Error::invalid("the share code does not open this file (or the file was changed)")
     };
-    let mut f = std::fs::File::open(from)
+    let mut f = eitri::fs::open(b2, from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
     let mut head = vec![0u8; MAGIC.len() + runkey::SALT_LEN];
     f.read_exact(&mut head)
@@ -428,7 +432,7 @@ fn git(
     let out = child
         .wait_with_output()
         .map_err(|e| villa::Error::io(format!("git: {e}")))?;
-    annall::done(writer.join(), "share");
+    annall::done(saman::join(b2, writer), "share");
     if !out.status.success() {
         return Err(villa::Error::invalid(format!(
             "git {}: {}",

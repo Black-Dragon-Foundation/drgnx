@@ -9,21 +9,21 @@ use super::{Ctx, Mount};
 
 /// Adds bcachefs's findings to R.
 pub fn read(b: &saman::Blocking, m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
-    let Some(dev) = super::block_name(&m.source).or_else(|| {
+    let Some(dev) = super::block_name(b, &m.source).or_else(|| {
         Path::new(&m.source)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
     }) else {
         return;
     };
-    let Ok(fss) = std::fs::read_dir(ctx.roots.sys.join("fs/bcachefs")) else {
+    let Ok(fss) = eitri::fs::read_dir(b, ctx.roots.sys.join("fs/bcachefs")) else {
         return;
     };
     let is_member = |fs: &Path| {
-        std::fs::read_dir(fs).is_ok_and(|d| {
+        eitri::fs::read_dir(b, fs).is_ok_and(|d| {
             d.filter_map(|e| e.ok()).any(|e| {
                 e.file_name().to_string_lossy().starts_with("dev-")
-                    && std::fs::read_link(e.path().join("block"))
+                    && eitri::fs::read_link(b, e.path().join("block"))
                         .ok()
                         .and_then(|t| t.file_name().map(|n| n.to_string_lossy() == dev))
                         .unwrap_or(false)
@@ -67,8 +67,9 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let fs = d.path().join("sys/fs/bcachefs/aaaa-bbbb");
-            std::fs::create_dir_all(fs.join("dev-0")).unwrap();
-            std::os::unix::fs::symlink(
+            eitri::fs::create_dir_all(b, fs.join("dev-0")).unwrap();
+            eitri::fs::symlink(
+                b,
                 "../../../devices/pci0/nvme/nvme1n1",
                 fs.join("dev-0/block"),
             )
@@ -95,7 +96,7 @@ mod tests {
                     r.notes
                 );
             });
-            std::fs::remove_file(fs.join("rebalance_status")).unwrap();
+            eitri::fs::remove_file(b, fs.join("rebalance_status")).unwrap();
             m.ctx(&roots, |ctx| {
                 let r = super::super::read(b, Path::new("/pool/x"), &mounts, ctx).unwrap();
                 assert!(r.adapter && r.notes.is_empty(), "{:?}", r.notes);

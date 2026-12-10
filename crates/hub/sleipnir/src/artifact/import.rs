@@ -62,8 +62,8 @@ impl Import {
     }
 
     /// Whether every byte of the stream is here.
-    pub fn complete(&self) -> bool {
-        self.total > 0 && self.have() == self.total
+    pub fn complete(&self, b: &saman::Blocking) -> bool {
+        self.total > 0 && self.have(b) == self.total
     }
 
     /// The artifact's kind.
@@ -72,13 +72,13 @@ impl Import {
     }
 
     /// The bytes here: the offset the next chunk must have.
-    pub fn have(&self) -> u64 {
-        std::fs::metadata(&self.file).map_or(0, |m| m.len())
+    pub fn have(&self, b: &saman::Blocking) -> u64 {
+        eitri::fs::metadata(b, &self.file).map_or(0, |m| m.len())
     }
 
     /// Adds BYTES at OFFSET (refused unless OFFSET is [`Import::have`]). Returns the bytes here after.
     pub fn write(&mut self, b: &saman::Blocking, offset: u64, bytes: &[u8]) -> villa::Result<u64> {
-        let have = self.have();
+        let have = self.have(b);
         if offset != have {
             return Err(villa::Error::refused(format!(
                 "a chunk at {offset}: the copy has {have} bytes"
@@ -92,17 +92,17 @@ impl Import {
             )));
         }
         let dir = self.store.dir();
-        std::fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+        eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err(&dir, e))?;
         let mut f = eitri::open_append(b, &self.file, Some(0o600))
             .map_err(|e| villa::Error::io(format!("{}: {e}", self.file.display())))?;
         std::io::Write::write_all(&mut f, bytes).map_err(|e| io_err(&self.file, e))?;
         f.sync_data().map_err(|e| io_err(&self.file, e))?;
-        Ok(self.have())
+        Ok(self.have(b))
     }
 
     /// The whole stream is here, or an error that says how much is.
-    fn whole(&self) -> villa::Result<()> {
-        let have = self.have();
+    fn whole(&self, b: &saman::Blocking) -> villa::Result<()> {
+        let have = self.have(b);
         if have == self.total {
             Ok(())
         } else {
@@ -114,8 +114,8 @@ impl Import {
     }
 
     /// The stream file is removed (the copy ended, well or not).
-    fn drop_stream(&self) {
-        if let Err(e) = std::fs::remove_file(&self.file)
+    fn drop_stream(&self, b: &saman::Blocking) {
+        if let Err(e) = eitri::fs::remove_file(b, &self.file)
             && e.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(file = %self.file.display(), error = %e, "an import's stream stays");
@@ -130,9 +130,9 @@ impl Import {
         reg: &mut Register,
         now: u64,
     ) -> villa::Result<PathBuf> {
-        self.whole()?;
+        self.whole(b)?;
         let out = self.unpack_and_commit(b, reg, now);
-        self.drop_stream();
+        self.drop_stream(b);
         out
     }
 
@@ -144,26 +144,35 @@ impl Import {
     ) -> villa::Result<PathBuf> {
         let part = match self
             .store
-            .begin(&self.project, self.variant, &self.kind, &self.key)?
+            .begin(b, &self.project, self.variant, &self.kind, &self.key)?
         {
             Begun::Present(at) => return Ok(at),
             Begun::Part(p) => p,
         };
-        let f = std::fs::File::open(&self.file).map_err(|e| io_err(&self.file, e))?;
+        if let Err(e) = self.unpack_into(b, part.path()) {
+            // the part is removed with nothing committed
+            part.abandon(b);
+            return Err(e);
+        }
+        part.commit(b, reg, now)
+    }
+
+    /// The stream's archive unpacked into PART, and its digest checked.
+    fn unpack_into(&self, b: &saman::Blocking, part: &Path) -> villa::Result<()> {
+        let f = eitri::fs::open(b, &self.file).map_err(|e| io_err(&self.file, e))?;
         let mut a = tar::Archive::new(f);
         a.set_preserve_permissions(true);
         a.set_preserve_mtime(false);
         a.set_unpack_xattrs(false);
-        a.unpack(part.path()).map_err(|e| io_err(part.path(), e))?;
-        let got = content_digest(part.path())?;
+        a.unpack(part).map_err(|e| io_err(part, e))?;
+        let got = content_digest(b, part)?;
         if got != self.digest {
-            // the part is dropped with nothing committed
             return Err(villa::Error::invalid(format!(
                 "the copy of {} has digest {got}, not the source's {}",
                 self.key.0, self.digest
             )));
         }
-        part.commit(b, reg, now)
+        Ok(())
     }
 
     /// Makes the stream an image artifact: LOAD loads the archive at the path it is given and answers the image id,
@@ -175,9 +184,9 @@ impl Import {
         load: &dyn Fn(&Path) -> villa::Result<String>,
         now: u64,
     ) -> villa::Result<String> {
-        self.whole()?;
+        self.whole(b)?;
         let out = self.load_and_commit(b, reg, load, now);
-        self.drop_stream();
+        self.drop_stream(b);
         out
     }
 
@@ -197,7 +206,7 @@ impl Import {
         }
         let part = match self
             .store
-            .begin(&self.project, self.variant, "image", &self.key)?
+            .begin(b, &self.project, self.variant, "image", &self.key)?
         {
             Begun::Present(_) => return Ok(id),
             Begun::Part(p) => p,
@@ -234,7 +243,7 @@ mod tests {
         let store = Store::at(t);
         let mut reg = Register::open(b, t).unwrap();
         let part = store
-            .begin("p", Variant::Gate, "command", &key(c))
+            .begin(b, "p", Variant::Gate, "command", &key(c))
             .unwrap()
             .part()
             .unwrap();
@@ -244,14 +253,14 @@ mod tests {
             ("z", "zz", 0o600),
         ] {
             let p = part.path().join(path);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             eitri::replace_file(b, &p, text.as_bytes()).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::set_permissions(b, &p, fs::Permissions::from_mode(mode)).unwrap();
         }
         let done = part.commit(b, &mut reg, 10).unwrap();
-        let digest = content_digest(&done).unwrap();
+        let digest = content_digest(b, &done).unwrap();
         let mut tar = vec![];
-        let n = write_tar(&done, &mut tar).unwrap();
+        let n = write_tar(b, &done, &mut tar).unwrap();
         assert_eq!(n, tar.len() as u64);
         (done, digest, tar)
     }
@@ -266,7 +275,7 @@ mod tests {
             assert!(!tar.is_empty(), "an empty stream");
             let again = {
                 let mut t = vec![];
-                write_tar(&done, &mut t).unwrap();
+                write_tar(b2, &done, &mut t).unwrap();
                 t
             };
             assert_eq!(again, tar, "one folder, one stream");
@@ -281,16 +290,19 @@ mod tests {
             assert_eq!(i.write(b2, half as u64, &tar[half..]).unwrap(), total);
             let there = i.finish(b2, &mut reg, 20).unwrap();
             assert_eq!(
-                store.path("p", Variant::Gate, "command", &k),
+                store.path(b2, "p", Variant::Gate, "command", &k),
                 Some(there.clone())
             );
-            assert_eq!(content_digest(&there).unwrap(), digest);
-            let mode = fs::metadata(there.join("bin/tool"))
+            assert_eq!(content_digest(b2, &there).unwrap(), digest);
+            let mode = eitri::fs::metadata(b2, there.join("bin/tool"))
                 .unwrap()
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o111, 0o111, "{mode:o}");
-            assert_eq!(fs::read(there.join("share/a.txt")).unwrap(), b"a");
+            assert_eq!(
+                eitri::fs::read(b2, there.join("share/a.txt")).unwrap(),
+                b"a"
+            );
             assert!(reg.get(&item_id(Variant::Gate, "p", &k)).is_some());
         })
         .unwrap();
@@ -321,9 +333,9 @@ mod tests {
                 i.finish(b2, &mut reg, 20).is_err(),
                 "a wrong digest is committed"
             );
-            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+            assert_eq!(store.path(b2, "p", Variant::Gate, "command", &k), None);
             assert!(reg.get(&item_id(Variant::Gate, "p", &k)).is_none());
-            let left: Vec<_> = fs::read_dir(store.dir())
+            let left: Vec<_> = eitri::fs::read_dir(b2, store.dir())
                 .map(|d| d.flatten().map(|e| e.file_name()).collect())
                 .unwrap_or_default();
             assert!(left.is_empty(), "{left:?}");
@@ -351,14 +363,14 @@ mod tests {
             }
             let mut i =
                 Import::begin(&store, "p", Variant::Gate, "command", &k, total, &digest).unwrap();
-            assert_eq!(i.have(), third as u64);
+            assert_eq!(i.have(b2), third as u64);
             assert!(
                 i.write(b2, 0, &tar[..third]).is_err(),
                 "a chunk at an old offset"
             );
             assert_eq!(i.write(b2, third as u64, &tar[third..]).unwrap(), total);
             let there = i.finish(b2, &mut reg, 30).unwrap();
-            assert_eq!(content_digest(&there).unwrap(), digest);
+            assert_eq!(content_digest(b2, &there).unwrap(), digest);
         })
         .unwrap();
     }

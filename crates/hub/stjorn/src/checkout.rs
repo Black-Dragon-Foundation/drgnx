@@ -20,7 +20,7 @@ fn top_and_main(b: &saman::Blocking, file: &Path) -> Option<(PathBuf, PathBuf)> 
     let mut dir = file.parent()?;
     loop {
         let dotgit = dir.join(".git");
-        if let Ok(meta) = std::fs::symlink_metadata(&dotgit) {
+        if let Ok(meta) = eitri::fs::symlink_metadata(b, &dotgit) {
             let common = if meta.is_dir() {
                 dotgit
             } else {
@@ -32,7 +32,7 @@ fn top_and_main(b: &saman::Blocking, file: &Path) -> Option<(PathBuf, PathBuf)> 
                     Err(_) => gitdir,
                 }
             };
-            let common = std::fs::canonicalize(common).ok()?;
+            let common = eitri::fs::canonicalize(b, common).ok()?;
             let main = match common.file_name() {
                 Some(n) if n == ".git" => common.parent()?.to_path_buf(),
                 _ => common,

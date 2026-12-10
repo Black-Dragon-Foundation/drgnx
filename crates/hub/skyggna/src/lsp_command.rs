@@ -74,7 +74,7 @@ pub fn file_uri(p: &Path) -> String {
 
 /// S with `{tools}`, `{root}`, `{root-uri}`, `{session}`, `{os}`, `{arch-suffix}` and `{glob:DIR/PATTERN}` (relative to the
 /// tools folder, one `*` in the last part, exactly one match) filled in. Another brace word is an error naming it.
-pub fn expand(s: &str, v: &Vars) -> villa::Result<String> {
+pub fn expand(b: &saman::Blocking, s: &str, v: &Vars) -> villa::Result<String> {
     let mut out = String::new();
     let mut rest = s;
     while let Some(open) = rest.find('{') {
@@ -102,7 +102,7 @@ pub fn expand(s: &str, v: &Vars) -> villa::Result<String> {
             })
             .into(),
             g if g.starts_with("glob:") => {
-                glob(&v.tools, &g[5..]).map_err(|e| villa::Error::invalid(e.to_string()))?
+                glob(b, &v.tools, &g[5..]).map_err(|e| villa::Error::invalid(e.to_string()))?
             }
             other => return Err(villa::Error::invalid(format!("{s:?}: unknown {{{other}}}"))),
         });
@@ -113,7 +113,7 @@ pub fn expand(s: &str, v: &Vars) -> villa::Result<String> {
 }
 
 /// The one file `REL` (a path under TOOLS whose last part may hold one `*`) names.
-fn glob(tools: &Path, rel: &str) -> villa::Result<String> {
+fn glob(b: &saman::Blocking, tools: &Path, rel: &str) -> villa::Result<String> {
     let rel = Path::new(rel);
     if rel
         .components()
@@ -134,7 +134,7 @@ fn glob(tools: &Path, rel: &str) -> villa::Result<String> {
             rel.display()
         ))
     })?;
-    let mut hits: Vec<String> = std::fs::read_dir(&dir)
+    let mut hits: Vec<String> = eitri::fs::read_dir(b, &dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
@@ -157,17 +157,17 @@ fn glob(tools: &Path, rel: &str) -> villa::Result<String> {
 }
 
 /// VALUE with every string in it filled in by [`expand`].
-fn expand_value(value: &Value, v: &Vars) -> villa::Result<Value> {
+fn expand_value(b: &saman::Blocking, value: &Value, v: &Vars) -> villa::Result<Value> {
     Ok(match value {
-        Value::String(s) => Value::String(expand(s, v)?),
+        Value::String(s) => Value::String(expand(b, s, v)?),
         Value::Array(a) => Value::Array(
             a.iter()
-                .map(|x| expand_value(x, v))
+                .map(|x| expand_value(b, x, v))
                 .collect::<Result<_, _>>()?,
         ),
         Value::Object(o) => Value::Object(
             o.iter()
-                .map(|(k, x)| Ok((k.clone(), expand_value(x, v)?)))
+                .map(|(k, x)| Ok((k.clone(), expand_value(b, x, v)?)))
                 .collect::<villa::Result<Map<_, _>>>()
                 .map_err(|e| villa::Error::invalid(e.to_string()))?,
         ),
@@ -190,11 +190,11 @@ pub(super) fn optional_config(s: &str, arguments: &Value) -> Option<villa::Resul
 
 /// A fill argument: `${config:KEY}` (a string key of the launch arguments), `${file}`, then [`expand`]'s braces. A value
 /// put in is never read for variables again.
-fn fill_arg(s: &str, arguments: &Value, v: &Vars) -> villa::Result<Value> {
+fn fill_arg(b: &saman::Blocking, s: &str, arguments: &Value, v: &Vars) -> villa::Result<Value> {
     let mut out = String::new();
     let mut rest = s;
     while let Some(at) = rest.find("${") {
-        out.push_str(&expand(&rest[..at], v)?);
+        out.push_str(&expand(b, &rest[..at], v)?);
         let tail = &rest[at + 2..];
         let close = tail
             .find('}')
@@ -227,7 +227,7 @@ fn fill_arg(s: &str, arguments: &Value, v: &Vars) -> villa::Result<Value> {
         }
         rest = &tail[close + 1..];
     }
-    out.push_str(&expand(rest, v)?);
+    out.push_str(&expand(b, rest, v)?);
     Ok(Value::String(out))
 }
 
@@ -293,14 +293,18 @@ pub async fn fill_arguments(
         {
             continue;
         }
-        let args = step
-            .args
-            .iter()
-            .map(|a| match optional_config(a, &arguments) {
-                Some(x) => x,
-                None => fill_arg(a, &arguments, v),
+        let (templates, current, owned) = (step.args.clone(), arguments.clone(), v.clone());
+        let args = saman::blocking::FS
+            .run("skyggna-fill-args", move |b| {
+                templates
+                    .iter()
+                    .map(|a| match optional_config(a, &current) {
+                        Some(x) => x,
+                        None => fill_arg(b, a, &current, &owned),
+                    })
+                    .collect::<Result<Vec<_>, _>>()
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .await??;
         // an adapter's answer that is empty until it has indexed: a lease on it (the step's own seconds), ending with
         // the empty answer
         let mut lease = stund::Lease::new(
@@ -324,7 +328,12 @@ pub async fn fill_arguments(
         };
         let picked = match &step.select {
             Some(sel) => {
-                let want = fill_arg(&sel.equals, &arguments, v)?;
+                let (equals, current, owned) = (sel.equals.clone(), arguments.clone(), v.clone());
+                let want = saman::blocking::FS
+                    .run("skyggna-fill-select", move |b| {
+                        fill_arg(b, &equals, &current, &owned)
+                    })
+                    .await??;
                 let want = want.as_str().unwrap_or_default();
                 answer
                     .as_array()
@@ -381,12 +390,28 @@ pub async fn fill_arguments(
     Ok(arguments)
 }
 
-/// A folder of the session's own, removed when dropped.
+/// A folder of the session's own, removed by [`Work::end_async`] when the server ended (a drop removes it only while a
+/// panic unwinds).
 struct Work(PathBuf);
+
+impl Work {
+    /// The folder removed, at the end of its owner.
+    async fn end_async(&self) {
+        annall::done(
+            eitri::fs::remove_dir_all_async(&self.0).await,
+            "std::fs::remove_dir_all",
+        );
+    }
+}
 
 impl Drop for Work {
     fn drop(&mut self) {
-        annall::done(std::fs::remove_dir_all(&self.0), "std::fs::remove_dir_all");
+        saman::unwinding(|b| {
+            annall::done(
+                eitri::fs::remove_dir_all(b, &self.0),
+                "std::fs::remove_dir_all",
+            )
+        });
     }
 }
 
@@ -435,6 +460,7 @@ impl Proc for LspProc {
         Box::pin(async move {
             Proc::wait(&mut self.child).await;
             self.ended = true;
+            self._work.end_async().await;
         })
     }
     fn stderr_tail(&self) -> String {
@@ -504,20 +530,17 @@ impl LspLauncher {
             .map(|l| (l.pid, l.session.clone()))
     }
 
-    async fn start(&self) -> villa::Result<Connected> {
-        let work = work_dir(&self.work_base)?;
-        let vars = Vars {
-            tools: self.tools.clone(),
-            root: self.root.clone(),
-            session: work.0.clone(),
-            file: self.file.clone(),
-        };
-        let argv: Vec<String> = self
-            .spec
-            .server
-            .iter()
-            .map(|a| expand(a, &vars))
-            .collect::<Result<_, _>>()?;
+    /// The server's process, with its stdio taken into a client.
+    async fn spawn_server(&self, vars: &Vars) -> villa::Result<(draugr::Child, Arc<Client>)> {
+        let (server, owned) = (self.spec.server.clone(), vars.clone());
+        let argv: Vec<String> = saman::blocking::FS
+            .run("skyggna-expand-server", move |b| {
+                server
+                    .iter()
+                    .map(|a| expand(b, a, &owned))
+                    .collect::<Result<Vec<String>, _>>()
+            })
+            .await??;
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| villa::Error::invalid("an empty server command"))?;
@@ -540,7 +563,24 @@ impl LspLauncher {
         let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
             return Err(villa::Error::invalid(format!("{program}: no stdio")));
         };
-        let client = Client::new(stdout, stdin);
+        Ok((child, Client::new(stdout, stdin)))
+    }
+
+    async fn start(&self) -> villa::Result<Connected> {
+        let work = work_dir(&self.work_base)?;
+        let vars = Vars {
+            tools: self.tools.clone(),
+            root: self.root.clone(),
+            session: work.0.clone(),
+            file: self.file.clone(),
+        };
+        let (child, client) = match self.spawn_server(&vars).await {
+            Ok(started) => started,
+            Err(e) => {
+                work.end_async().await;
+                return Err(e);
+            }
+        };
         let mut proc = LspProc {
             child,
             _work: work,
@@ -584,19 +624,32 @@ impl LspLauncher {
         vars: &Vars,
         proc: &LspProc,
     ) -> villa::Result<(u16, tokio::net::TcpStream)> {
-        let root = self
-            .spec
-            .root
-            .as_deref()
-            .map(|r| expand(r, vars))
-            .transpose()?
-            .map(PathBuf::from)
-            .unwrap_or_else(|| vars.root.clone());
+        let (spec_root, init_options, debug_args, owned) = (
+            self.spec.root.clone(),
+            self.spec.init_options.clone(),
+            self.spec.debug_args.clone(),
+            vars.clone(),
+        );
+        let (root, options, args) = saman::blocking::FS
+            .run("skyggna-expand-bootstrap", move |b| {
+                let root = spec_root
+                    .as_deref()
+                    .map(|r| expand(b, r, &owned))
+                    .transpose()?
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| owned.root.clone());
+                let options = match &init_options {
+                    Some(o) => expand_value(b, o, &owned)?,
+                    None => Value::Null,
+                };
+                let args = debug_args
+                    .iter()
+                    .map(|a| expand(b, a, &owned).map(Value::String))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, villa::Error>((root, options, args))
+            })
+            .await??;
         let uri = file_uri(&root);
-        let options = match &self.spec.init_options {
-            Some(o) => expand_value(o, vars)?,
-            None => Value::Null,
-        };
         let step = |what: &'static str| move |f: Failure| format!("{what}: {f}");
         client
             .request(
@@ -625,7 +678,7 @@ impl LspLauncher {
         if let (Some(open), Some(file)) = (&self.spec.open_file, &self.file) {
             // the file as it is on disk (at most 1 MiB): a server makes a lone file's project when the file is opened
             let path = file.clone();
-            let text = crate::clock::blocking(move |_b| std::fs::read(path))
+            let text = crate::clock::blocking(move |b| eitri::fs::read(b, path))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -640,12 +693,6 @@ impl LspLauncher {
                 .await
                 .map_err(step("didOpen")).map_err(|e| villa::Error::invalid(e.to_string()))?;
         }
-        let args = self
-            .spec
-            .debug_args
-            .iter()
-            .map(|a| expand(a, vars).map(Value::String))
-            .collect::<Result<Vec<_>, _>>()?;
         let answer = client
             .command(
                 &self.spec.debug_command,

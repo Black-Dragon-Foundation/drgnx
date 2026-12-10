@@ -38,7 +38,7 @@ mod trace {
     #[test]
     fn cat_and_sed_reads_and_a_redirect_write() {
         saman::entry(|b2| {
-            let s = Sup::new();
+            let s = Sup::new(b2);
             let a = s.file(b2, "a", "one\n");
             let b = s.file(b2, "b", "1\n2\n3\n4\n5\n6\n");
             let cmd = "cat a; sed -n 1,5p b > c";
@@ -69,7 +69,7 @@ mod trace {
     #[test]
     fn output_is_unchanged() {
         saman::entry(|b| {
-            let s = Sup::new();
+            let s = Sup::new(b);
             s.file(b, "a", "alpha\n");
             s.file(b, "b", "1\n2\n3\n");
             let cmd = r#"cat a; printf 'x%sy\n' "$(wc -l < b)"; ls; echo to-stderr >&2; exit 3"#;
@@ -96,7 +96,7 @@ mod trace {
     #[test]
     fn a_denied_call_is_never_notified() {
         saman::entry(|b| {
-            let s = Sup::new();
+            let s = Sup::new(b);
             let f = s.file(b, "f", "data\n");
             let jail = Kid {
                 mode: "jail".into(),
@@ -147,7 +147,7 @@ mod trace {
                 annall::cli_err("SKIP landlock_still_refuses: the kernel has no Landlock").unwrap();
                 return;
             }
-            let s = Sup::new();
+            let s = Sup::new(b);
             s.file(b, "in/a", "inside\n");
             s.file(b, "out/x", "outside\n");
             let bin = std::path::Path::new(WRAPPER)
@@ -193,51 +193,58 @@ mod trace {
     /// io_uring cannot open behind the listener's back: Gleipnir's deny-list still refuses its setup (EPERM).
     #[test]
     fn io_uring_stays_refused() {
-        let s = Sup::new();
-        let jail = Kid {
-            mode: "jail".into(),
-            deny: true,
-            exec: vec![
-                WRAPPER.into(),
-                child_line(&Kid {
-                    mode: "io_uring".into(),
-                    ..Kid::default()
-                }),
-            ],
-            ..Kid::default()
-        };
-        let mut cmd = child_command(&jail);
-        cmd.current_dir(&s.root).env(gt::SOCK_ENV, &s.sock);
-        let mut child = spawn(cmd);
-        let t = s.trace(&mut child, ListenOptions::default());
-        assert_eq!(t.handed, "listener");
-        let out = run(child);
-        t.finish();
-        assert_eq!(
-            marker_value(&out.stdout, "io_uring: errno ").as_deref(),
-            Some("1"),
-            "{}",
-            text(&out.stderr)
-        );
+        saman::entry(|b| {
+            let s = Sup::new(b);
+            let jail = Kid {
+                mode: "jail".into(),
+                deny: true,
+                exec: vec![
+                    WRAPPER.into(),
+                    child_line(&Kid {
+                        mode: "io_uring".into(),
+                        ..Kid::default()
+                    }),
+                ],
+                ..Kid::default()
+            };
+            let mut cmd = child_command(&jail);
+            cmd.current_dir(&s.root).env(gt::SOCK_ENV, &s.sock);
+            let mut child = spawn(cmd);
+            let t = s.trace(&mut child, ListenOptions::default());
+            assert_eq!(t.handed, "listener");
+            let out = run(child);
+            t.finish();
+            assert_eq!(
+                marker_value(&out.stdout, "io_uring: errno ").as_deref(),
+                Some("1"),
+                "{}",
+                text(&out.stderr)
+            );
+        })
+        .unwrap();
     }
 
     /// The listener's fd and the hand-off socket never reach the traced command: close-on-exec, sent by `SCM_RIGHTS`.
     #[test]
     fn the_fd_never_reaches_the_agent() {
-        let s = Sup::new();
-        let cmd = r#"for f in /proc/$$/fd/*; do printf '%s %s\n' "$f" "$(readlink "$f")"; done"#;
-        let mut child = spawn(s.wrapper(cmd));
-        let t = s.trace(&mut child, ListenOptions::default());
-        assert_eq!(t.handed, "listener");
-        let out = run(child);
-        t.finish();
-        let fds = text(&out.stdout);
-        assert!(fds.lines().count() >= 3, "{fds}");
-        assert!(!fds.contains("seccomp"), "the listener leaked: {fds}");
-        assert!(
-            !fds.contains("socket:"),
-            "the hand-off socket leaked: {fds}"
-        );
+        saman::entry(|b| {
+            let s = Sup::new(b);
+            let cmd =
+                r#"for f in /proc/$$/fd/*; do printf '%s %s\n' "$f" "$(readlink "$f")"; done"#;
+            let mut child = spawn(s.wrapper(cmd));
+            let t = s.trace(&mut child, ListenOptions::default());
+            assert_eq!(t.handed, "listener");
+            let out = run(child);
+            t.finish();
+            let fds = text(&out.stdout);
+            assert!(fds.lines().count() >= 3, "{fds}");
+            assert!(!fds.contains("seccomp"), "the listener leaked: {fds}");
+            assert!(
+                !fds.contains("socket:"),
+                "the hand-off socket leaked: {fds}"
+            );
+        })
+        .unwrap();
     }
 
     /// A command that already runs under a listener (the whole tree is traced) cannot install a second one: the
@@ -245,7 +252,7 @@ mod trace {
     #[test]
     fn a_second_listener_is_ebusy_and_reported() {
         saman::entry(|b| {
-            let s = Sup::new();
+            let s = Sup::new(b);
             let a = s.file(b, "a", "one\n");
             let jail = Kid {
                 mode: "jail".into(),
@@ -278,7 +285,7 @@ mod trace {
     #[test]
     fn falls_back_without_sync_wakeup() {
         saman::entry(|b| {
-            let s = Sup::new();
+            let s = Sup::new(b);
             let a = s.file(b, "a", "one\n");
             let mut child = spawn(s.wrapper("cat a"));
             let t = s.trace(&mut child, ListenOptions::default());
@@ -306,29 +313,32 @@ mod trace {
     /// (the loader's opens, the same in both runs).
     #[test]
     fn other_syscalls_never_notify() {
-        let s = Sup::new();
-        let mut counts = Vec::new();
-        for n in [0, 1_000_000] {
-            let line = child_line(&Kid {
-                mode: "spin".into(),
-                n,
-                ..Kid::default()
-            });
-            let mut child = spawn(s.wrapper(&line));
-            let t = s.trace(&mut child, ListenOptions::default());
-            let out = run(child);
-            assert_eq!(marker_value(&out.stdout, "spin: ").as_deref(), Some("done"));
-            counts.push(t.finish().notifications);
-        }
-        assert!(counts[0] > 0, "{counts:?}");
-        assert_eq!(counts[0], counts[1], "the spin's calls were notified");
+        saman::entry(|b| {
+            let s = Sup::new(b);
+            let mut counts = Vec::new();
+            for n in [0, 1_000_000] {
+                let line = child_line(&Kid {
+                    mode: "spin".into(),
+                    n,
+                    ..Kid::default()
+                });
+                let mut child = spawn(s.wrapper(&line));
+                let t = s.trace(&mut child, ListenOptions::default());
+                let out = run(child);
+                assert_eq!(marker_value(&out.stdout, "spin: ").as_deref(), Some("done"));
+                counts.push(t.finish().notifications);
+            }
+            assert!(counts[0] > 0, "{counts:?}");
+            assert_eq!(counts[0], counts[1], "the spin's calls were notified");
+        })
+        .unwrap();
     }
 
     /// `skip`, or no supervisor at all, runs the command untraced and unchanged; a listener is never installed.
     #[test]
     fn a_skip_or_no_supervisor_runs_untraced() {
         saman::entry(|b| {
-            let s = Sup::new();
+            let s = Sup::new(b);
             s.file(b, "a", "one\n");
             let mut child =
                 spawn(s.wrapper("cat a; grep -c '^Seccomp_filters:' /proc/self/status"));

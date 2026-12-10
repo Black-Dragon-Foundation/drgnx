@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dev-dependencies]
+eitri.workspace = true  # the conformance test reads the log file
+saman.workspace = true  # the token that read takes
 annall.workspace = true
 raun.workspace = true
 stig.workspace = true

@@ -1031,7 +1031,7 @@ pub fn install(
             "{name} is installed already: install it with --replace to put these files in its place"
         )));
     }
-    private_dir(root).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    private_dir(b, root).map_err(|e| villa::Error::invalid(e.to_string()))?;
     // ROOT by its true name, as SRC: a link above it (macOS's /var, a moved home) is the system's; the files below
     // it are written with none followed
     let root = &root
@@ -1043,10 +1043,16 @@ pub fn install(
     })?;
     let stage = parent.join(format!(".plugin-new-{name}-{}", std::process::id()));
     let old = parent.join(format!(".plugin-old-{name}-{}", std::process::id()));
-    annall::done(std::fs::remove_dir_all(&stage), "std::fs::remove_dir_all");
-    annall::done(std::fs::remove_dir_all(&old), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b, &stage),
+        "std::fs::remove_dir_all",
+    );
+    annall::done(
+        eitri::fs::remove_dir_all(b, &old),
+        "std::fs::remove_dir_all",
+    );
     let made = (|| -> villa::Result<()> {
-        private_dir(&stage)?;
+        private_dir(b, &stage)?;
         let pinned =
             eitri::open_path(b, &stage, Kind::Dir).map_err(|e| villa::Error::io(e.to_string()))?;
         for (file, bytes) in [("plugin.json", &manifest_bytes), ("plugin.wasm", &wasm)] {
@@ -1060,9 +1066,15 @@ pub fn install(
         eitri::fs::rename(b, &stage, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))
     })();
-    annall::done(std::fs::remove_dir_all(&old), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b, &old),
+        "std::fs::remove_dir_all",
+    );
     if let Err(e) = made {
-        annall::done(std::fs::remove_dir_all(&stage), "std::fs::remove_dir_all");
+        annall::done(
+            eitri::fs::remove_dir_all(b, &stage),
+            "std::fs::remove_dir_all",
+        );
         return Err(e);
     }
     Ok(Installation {
@@ -1073,19 +1085,19 @@ pub fn install(
 }
 
 /// DIR made (with its parents) and set to 0700.
-fn private_dir(dir: &Path) -> villa::Result<()> {
+fn private_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
 }
 
 /// Delete the installed plugin NAME's folder. The hub forgets its approval at its next look.
-pub fn remove(root: &Path, name: &str) -> villa::Result<()> {
+pub fn remove(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<()> {
     if brokkr::PluginName::try_from(name.to_owned()).is_err() {
         return Err(villa::Error::invalid(format!(
             "{name:?} is not a plugin name"
@@ -1097,5 +1109,6 @@ pub fn remove(root: &Path, name: &str) -> villa::Result<()> {
             "no plugin {name} is installed"
         )));
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
+    eitri::fs::remove_dir_all(b, &dir)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
 }

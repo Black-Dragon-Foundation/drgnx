@@ -323,7 +323,7 @@ mod tests {
                     "6-11,18-23"
                 };
                 let dir = d.path().join(format!("cpu{cpu}/cache/index3"));
-                std::fs::create_dir_all(&dir).unwrap();
+                eitri::fs::create_dir_all(b, &dir).unwrap();
                 eitri::replace_file(
                     b,
                     std::path::Path::new(&dir.join("shared_cpu_list")),
@@ -368,7 +368,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let said = AtomicBool::new(false);
             let at = |s: &str| d.path().join(super::super::probe::slice_path(s));
-            std::fs::create_dir_all(at("t-timing.slice")).unwrap();
+            eitri::fs::create_dir_all(b, at("t-timing.slice")).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&at("t-timing.slice").join("cpuset.cpus.partition")),
@@ -381,7 +381,8 @@ mod tests {
             );
             assert!(!said.load(Ordering::Relaxed));
             // a directory where the file is: no write takes
-            std::fs::create_dir_all(at("u-timing.slice").join("cpuset.cpus.partition")).unwrap();
+            eitri::fs::create_dir_all(b, at("u-timing.slice").join("cpuset.cpus.partition"))
+                .unwrap();
             assert_eq!(
                 set_partition(b, d.path(), "u-timing.slice", &said),
                 Partition::Member
@@ -402,7 +403,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let m = d.path();
             let work = m.join("t.slice/t-work.slice");
-            std::fs::create_dir_all(&work).unwrap();
+            eitri::fs::create_dir_all(b, &work).unwrap();
             eitri::replace_file(
                 b,
                 std::path::Path::new(&m.join("cgroup.subtree_control")),

@@ -50,12 +50,12 @@ impl Owner {
         n
     }
 
-    fn sync(&self, id: DocId) {
+    fn sync(&self, b: &saman::Blocking, id: DocId) {
         saman::lock(&self.0)
             .docs
             .get(id)
             .expect("open")
-            .sync_journal()
+            .sync_journal(b)
             .expect("sync");
     }
 }
@@ -162,7 +162,7 @@ fn luau_edit_lands_as_an_event_by_the_extension_writer() {
             ),
         )
         .unwrap_or_else(|e| panic!("the script: {e:?}"));
-        owner.sync(id);
+        owner.sync(b, id);
         let (events, _) = Journal::read_from(b, &root, id, JournalPos::default()).expect("reads");
         assert_eq!(events.len(), 1, "one edit, one event");
         assert_eq!(events[0].id.writer, writer, "by the extension's writer");

@@ -63,7 +63,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
     let i = docs
         .open(&mut e, "pane", Args::new(), at(1920.0))
         .expect("open the pane");
-    common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    common::frame(tk, &mut docs, &mut e, &mut w, 1.0, &[i]);
     let root = docs.root(i).expect("the root");
     let views = docs.find(root, "view");
     let tops = |docs: &Documents| -> Vec<String> {
@@ -86,7 +86,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
         .collect();
     for width in widths {
         docs.place(i, at(width)).expect("the resize");
-        let (_, took) = common::ms(|| common::frame(&mut docs, &mut e, &mut w, 1.0, &[i]));
+        let (_, took) = common::ms(|| common::frame(tk, &mut docs, &mut e, &mut w, 1.0, &[i]));
         ui.push(took);
         if tops(&docs) != first {
             moved += 1;

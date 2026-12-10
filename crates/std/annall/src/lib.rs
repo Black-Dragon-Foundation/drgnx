@@ -45,11 +45,11 @@ pub struct Guard {
 }
 
 /// Logging to `<state>/log/drgnx.log` (or stderr, by `cfg.sink`), for the rest of the process. A second call is a [`villa::Kind::Conflict`].
-pub fn init(cfg: LogConfig) -> villa::Result<Guard> {
+pub fn init(b: &saman::Blocking, cfg: LogConfig) -> villa::Result<Guard> {
     let (writer, worker) = match cfg.sink {
         Sink::File => {
             let dir = stig::state().join("log");
-            std::fs::create_dir_all(&dir).map_err(|e| {
+            eitri::fs::create_dir_all(b, &dir).map_err(|e| {
                 villa::Error::from(e)
                     .with_detail(format!("creating the log folder {}", dir.display()))
             })?;

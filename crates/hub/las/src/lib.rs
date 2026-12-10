@@ -862,8 +862,8 @@ const GEMINI_POLICY_DROPPED: &str =
     "drgnx's admin policy would not load in Gemini CLI, which would run without it";
 
 /// Whether DIR (Gemini's system policies) holds a `.toml`, which makes Gemini ignore `--admin-policy`.
-fn gemini_shadowed(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
+fn gemini_shadowed(b: &saman::Blocking, dir: &Path) -> bool {
+    eitri::fs::read_dir(b, dir).is_ok_and(|entries| {
         entries
             .flatten()
             .any(|e| e.path().extension().is_some_and(|x| x == "toml"))
@@ -957,7 +957,7 @@ impl LaunchPlan {
             Some(Provider::Gemini) if !kinds.is_empty() => {
                 let policy = gemini_policy(&kinds);
                 let dropped = gemini_policy_problem(&String::from_utf8_lossy(&policy));
-                if gemini_shadowed(&at.gemini_policies) {
+                if gemini_shadowed(b, &at.gemini_policies) {
                     self.enforced = Enforced::No(GEMINI_SHADOWED);
                 } else if let Some(why) = dropped {
                     // never passed: Gemini would drop it and run on, so the kinds are unhooked and the session refused
@@ -1057,7 +1057,7 @@ impl LaunchPlan {
         else {
             return Ok(());
         };
-        std::fs::create_dir_all(home)?;
+        eitri::fs::create_dir_all(b, home)?;
         runstav::paths::private_dir(b, home)?;
         for (path, _) in self.ro_files.iter().filter(|(p, _)| p.starts_with(home)) {
             if path.symlink_metadata().is_err() {
@@ -1367,19 +1367,23 @@ pub fn claude_project(login_dir: &Path, cwd: &Path) -> Option<PathBuf> {
 
 /// The deny and ask rules of one Claude settings file, `(deny, ask)`; none when it is not a regular file (a link is
 /// not followed), is over [`SETTINGS_MAX`], is outside WITHIN (when given, links resolved) or does not parse.
-fn rules_of(file: &Path, within: Option<&Path>) -> Option<(Vec<String>, Vec<String>)> {
-    let meta = std::fs::symlink_metadata(file).ok()?;
+fn rules_of(
+    b: &saman::Blocking,
+    file: &Path,
+    within: Option<&Path>,
+) -> Option<(Vec<String>, Vec<String>)> {
+    let meta = eitri::fs::symlink_metadata(b, file).ok()?;
     if !meta.is_file() || meta.len() > SETTINGS_MAX {
         return None;
     }
     if let Some(w) = within
-        && !std::fs::canonicalize(file)
+        && !eitri::fs::canonicalize(b, file)
             .ok()?
-            .starts_with(std::fs::canonicalize(w).ok()?)
+            .starts_with(eitri::fs::canonicalize(b, w).ok()?)
     {
         return None;
     }
-    let v: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let v: Value = serde_json::from_slice(&eitri::fs::read(b, file).ok()?).ok()?;
     let perms = v.get("permissions")?.as_object()?;
     let strings = |k: &str| -> Vec<String> {
         perms
@@ -1398,13 +1402,17 @@ fn rules_of(file: &Path, within: Option<&Path>) -> Option<(Vec<String>, Vec<Stri
 /// The deny and ask rules of Claude's user settings (`settings.json` in CONFIG_DIR; a link there is followed, as
 /// dotfile managers make one) and of CWD's `.claude/settings.json` and `.claude/settings.local.json` (never through
 /// a link), without duplicates (`drgnx-agents--claude-deny-ask`).
-pub fn claude_deny_ask(config_dir: &Path, cwd: &Path) -> (Vec<String>, Vec<String>) {
-    let user = std::fs::canonicalize(config_dir.join("settings.json"))
+pub fn claude_deny_ask(
+    b: &saman::Blocking,
+    config_dir: &Path,
+    cwd: &Path,
+) -> (Vec<String>, Vec<String>) {
+    let user = eitri::fs::canonicalize(b, config_dir.join("settings.json"))
         .unwrap_or_else(|_| config_dir.join("settings.json"));
     let all = [
-        rules_of(&user, None),
-        rules_of(&cwd.join(".claude/settings.json"), Some(cwd)),
-        rules_of(&cwd.join(".claude/settings.local.json"), Some(cwd)),
+        rules_of(b, &user, None),
+        rules_of(b, &cwd.join(".claude/settings.json"), Some(cwd)),
+        rules_of(b, &cwd.join(".claude/settings.local.json"), Some(cwd)),
     ];
     let (mut deny, mut ask) = (Vec::<String>::new(), Vec::<String>::new());
     for (d, a) in all.into_iter().flatten() {

@@ -13,6 +13,10 @@ disallowed-methods = [
     { path = "tokio::time::interval", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
     { path = "tokio::time::interval_at", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
     { path = "tokio::time::Instant::now", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+    { path = "std::os::unix::net::UnixListener::bind", reason = "sockets: through eitri (docs/develop/standards/sockets.md)" },
+    { path = "std::os::unix::net::UnixStream::connect", reason = "sockets: through eitri (docs/develop/standards/sockets.md)" },
+    { path = "std::net::TcpStream::connect", reason = "sockets: through eitri (docs/develop/standards/sockets.md)" },
+    { path = "std::net::TcpStream::connect_timeout", reason = "sockets: through eitri (docs/develop/standards/sockets.md)" },
     { path = "std::thread::spawn", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
     { path = "std::thread::Builder::spawn", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
     { path = "tokio::spawn", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)", allow-invalid = true },
@@ -21,6 +25,9 @@ disallowed-methods = [
     { path = "tokio::runtime::Builder::new_multi_thread", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)", allow-invalid = true },
     { path = "tokio::runtime::Builder::new_current_thread", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)", allow-invalid = true },
     { path = "std::sync::Mutex::lock", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::thread::JoinHandle::join", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
 ]
 disallowed-types = [
     { path = "std::time::Instant", reason = "time: through stund (docs/develop/standards/time.md)" },

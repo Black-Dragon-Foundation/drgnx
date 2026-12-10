@@ -355,7 +355,7 @@ impl Live {
         let Ok(Some((top, main, rel))) = crate::clock::blocking(move |b| {
             let top = crate::checkout::checkout_top(b, &file)?;
             let main = crate::checkout::main_checkout(b, &file)?;
-            let real = std::fs::canonicalize(&tree2).ok()?;
+            let real = eitri::fs::canonicalize(b, &tree2).ok()?;
             let rel = file
                 .strip_prefix(&real)
                 .or_else(|_| file.strip_prefix(&tree2))

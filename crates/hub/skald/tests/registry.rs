@@ -7,15 +7,15 @@ use std::sync::Arc;
 use skald::job::{Options, Unit, run, tree_hash};
 use skald::registry::{Entry, Grammars, MissingWhy, from_lock};
 
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
+fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
+    eitri::fs::create_dir_all(b, to).unwrap();
+    for e in eitri::fs::read_dir(b, from).unwrap() {
         let e = e.unwrap();
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
-            copy_dir(&src, &dst);
+            copy_dir(b, &src, &dst);
         } else {
-            std::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(b, &src, &dst).unwrap();
         }
     }
 }
@@ -65,6 +65,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 fn built(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
     let repo = root.join("repo");
     copy_dir(
+        b,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/json-grammar"),
         &repo.join("src"),
     );
@@ -72,7 +73,7 @@ fn built(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
     git(b, &repo, &["add", "."]);
     git(b, &repo, &["commit", "-q", "-m", "json"]);
     let commit = git(b, &repo, &["rev-parse", "HEAD"]);
-    let tree = tree_hash(&repo).unwrap();
+    let tree = tree_hash(b, &repo).unwrap();
     let unit = Unit {
         name: "json".into(),
         repo: repo.display().to_string(),
@@ -85,8 +86,8 @@ fn built(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
     let s = &staged[0];
     let grammars = root.join("data/grammars");
     let dir = grammars.join("json").join(&commit);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(&s.lib, dir.join(s.lib.file_name().unwrap())).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
+    eitri::fs::copy(b, &s.lib, dir.join(s.lib.file_name().unwrap())).unwrap();
     let lock = format!(
         "(:version 1 :packages nil :grammars ((json :commit \"{commit}\" :lib-sha256 \"{}\")))",
         s.lib_sha256
@@ -107,7 +108,7 @@ fn a_set_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
         // the lock's grammars load, parse and are the same library the second time
         let lock_file = dir.path().join("drgnx.lock.eld");
         eitri::replace_file(b, &lock_file, lock.as_bytes()).unwrap();
-        let set = Grammars::load_lock(&lock_file, &grammars).unwrap();
+        let set = Grammars::load_lock(b, &lock_file, &grammars).unwrap();
         let l = set.get("json").unwrap();
         let mut p = tree_sitter::Parser::new();
         p.set_language(l.language()).unwrap();
@@ -124,13 +125,16 @@ fn a_set_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
         let mut entries = from_lock(lock.as_bytes(), &grammars).unwrap();
         assert_eq!(entries.len(), 1);
         entries[0].sha256 = "0".repeat(64);
-        let e = Grammars::load(entries.clone()).get("json").err().unwrap();
+        let e = Grammars::load(b, entries.clone())
+            .get("json")
+            .err()
+            .unwrap();
         assert!(matches!(e.why, MissingWhy::Hash { .. }), "{e}");
         entries[0] = Entry {
             lib: grammars.join("json/none/libtree-sitter-json.so"),
             ..entries[0].clone()
         };
-        let e = Grammars::load(entries).get("json").err().unwrap();
+        let e = Grammars::load(b, entries).get("json").err().unwrap();
         assert!(matches!(e.why, MissingWhy::NoFile(_)), "{e}");
 
         // the packs you removed
@@ -149,7 +153,7 @@ fn a_set_loads_what_the_lock_names_and_says_why_it_cannot_otherwise() {
                 .is_empty()
         );
         assert_eq!(
-            Grammars::load_lock(&dir.path().join("none.eld"), &grammars)
+            Grammars::load_lock(b, &dir.path().join("none.eld"), &grammars)
                 .unwrap()
                 .names()
                 .count(),
@@ -167,12 +171,12 @@ fn two_grammar_sets_coexist_in_one_process() {
         let dir = tempfile::tempdir().unwrap();
         let (grammars, lock) = built(b, dir.path());
         let entries = from_lock(lock.as_bytes(), &grammars).unwrap();
-        let with = Grammars::load(entries.clone());
-        let without = Grammars::load(Vec::new());
+        let with = Grammars::load(b, entries.clone());
+        let without = Grammars::load(b, Vec::new());
         assert!(with.get("json").is_ok());
         assert!(without.get("json").is_err());
         // a second set from the same lock holds its own handle
-        let again = Grammars::load(entries);
+        let again = Grammars::load(b, entries);
         assert!(!Arc::ptr_eq(
             &with.get("json").unwrap(),
             &again.get("json").unwrap()

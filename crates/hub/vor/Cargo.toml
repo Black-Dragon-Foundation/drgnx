@@ -25,9 +25,9 @@ tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+eitri.workspace = true  # the mock's files
 
 [dev-dependencies]
-eitri.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }
 tokio = { workspace = true, features = ["test-util"] }
 

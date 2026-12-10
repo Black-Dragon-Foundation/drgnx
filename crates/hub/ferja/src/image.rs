@@ -322,7 +322,7 @@ mod tests {
             } else {
                 "amd64"
             };
-            let px = std::fs::read(binary_for(&dir, arch)).unwrap();
+            let px = eitri::fs::read(b, binary_for(&dir, arch)).unwrap();
             let tar = image_tar(&px);
             let env: Vec<(OsString, OsString)> = ["PATH", stig::HOME_VAR, stig::SYSTEM_RUNTIME_VAR]
                 .iter()

@@ -208,7 +208,7 @@ pub fn scan(
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &crate::rules::Allow<'_>,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
     scan_with(b, snap, root, door, allow, q, None)
@@ -228,7 +228,7 @@ pub fn scan_with(
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &crate::rules::Allow<'_>,
     q: &ExactQuery,
     narrow: Option<&Candidates>,
 ) -> Result<ExactAnswer, ExactError> {
@@ -331,7 +331,7 @@ pub struct Reads<'a> {
     pub snap: &'a Snapshot,
     pub root: &'a Path,
     pub door: &'a dyn TreeGit,
-    pub allow: &'a dyn Fn(&str) -> bool,
+    pub allow: &'a crate::rules::Allow<'a>,
     pub narrow: Option<&'a Candidates>,
 }
 

@@ -506,8 +506,8 @@ fn the_pause_dance_swaps_a_path_for_a_link() {
         let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let (task, target) = (root.join("task"), root.join("elsewhere"));
-        std::fs::create_dir(&task).unwrap();
-        std::fs::create_dir(&target).unwrap();
+        eitri::fs::create_dir(b, &task).unwrap();
+        eitri::fs::create_dir(b, &target).unwrap();
         // A stand-in for `ratatoskr --pause-before-spawn`: writes "opened", waits for a line.
         let f2 = fifo.clone();
         let pool = saman::Executor::new(1).unwrap();
@@ -676,7 +676,7 @@ fn macos_row_specs_validate_and_make_a_profile() {
                 program_dirs: vec!["/usr/bin".into()],
                 ..gleipnir::Context::default()
             };
-            let valid = gleipnir::validate(spec, &ctx, gleipnir::Target::Macos)
+            let valid = gleipnir::validate(b, spec, &ctx, gleipnir::Target::Macos)
                 .unwrap_or_else(|e| panic!("{}: {e}", r.row));
             let profile = gleipnir::sbpl::profile(&valid, &gleipnir::sbpl::MacContext::default())
                 .unwrap_or_else(|e| panic!("{}: {e}", r.row));
@@ -798,7 +798,7 @@ fn browser_row_specs_validate_for_the_full_tier() {
                 program_dirs: vec!["/usr/bin".into()],
                 ..gleipnir::Context::default()
             };
-            let valid = gleipnir::validate(spec, &ctx, gleipnir::Target::LinuxBwrap)
+            let valid = gleipnir::validate(b, spec, &ctx, gleipnir::Target::LinuxBwrap)
                 .unwrap_or_else(|e| panic!("{}: {e}", r.row));
             assert_eq!(valid.spec().layers.landlock_min_abi, 9, "{}", r.row);
             assert!(valid.spec().sockets.contains(&run("cdp.sock")), "{}", r.row);

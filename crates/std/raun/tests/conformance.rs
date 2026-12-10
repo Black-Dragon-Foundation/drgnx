@@ -12,9 +12,12 @@ fn sandbox_home_is_not_real_home() {
         let sb = raun::Sandbox::new();
         // a test writes where the paths say: inside the sandbox (were the sandbox's paths skipped, this would land in the
         // sentinel HOME of `cargo xtask test-sandbox`)
-        std::fs::create_dir_all(stig::state()).unwrap();
+        eitri::fs::create_dir_all(b, stig::state()).unwrap();
         eitri::replace_file(b, &stig::state().join("probe"), b"x").unwrap();
-        assert_eq!(std::fs::read(stig::state().join("probe")).unwrap(), b"x");
+        assert_eq!(
+            eitri::fs::read(b, stig::state().join("probe")).unwrap(),
+            b"x"
+        );
         assert_eq!(stig::profile(), stig::Profile::Test);
         for d in [
             stig::config(),

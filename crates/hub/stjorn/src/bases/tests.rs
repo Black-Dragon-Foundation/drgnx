@@ -47,10 +47,10 @@ fn sh_in(b: &saman::Blocking, env: &Path, dir: &Path, args: &[&str]) -> String {
 /// A repository on `main` with one commit.
 fn env_in(b: &saman::Blocking) -> Env {
     let dir = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let base = eitri::fs::canonicalize(b, dir.path()).unwrap();
     let (home, repo) = (base.join("home"), base.join("repo"));
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
+    eitri::fs::create_dir_all(b, &home).unwrap();
+    eitri::fs::create_dir_all(b, &repo).unwrap();
     sh_in(b, &home, &repo, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, repo.join("a.txt"), "one\n").unwrap();
     sh_in(b, &home, &repo, &["add", "-A"]);
@@ -205,7 +205,7 @@ fn docs_agent_measures_from_the_org_head() {
         let e = env_in(b);
         let head = sh_in(b, &e.home, &e.repo, &["rev-parse", "HEAD"]);
         // a docs agent works in the folder itself, here a subfolder of the repository
-        std::fs::create_dir_all(e.repo.join("docs")).unwrap();
+        eitri::fs::create_dir_all(b, e.repo.join("docs")).unwrap();
         let cwd = e.repo.join("docs");
         let r = session_base(b, &e.snaps, &cwd, "s1").expect("inside a repository");
         assert_eq!(r.repo, e.repo.to_string_lossy());

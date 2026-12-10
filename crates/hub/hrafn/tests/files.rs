@@ -2,8 +2,8 @@ use hrafn::{Class, Config, CoverageError, GitCli, Lang, Listed, coverage, list};
 use std::collections::HashMap;
 use std::path::Path;
 
-fn git(dir: &Path, args: &[&str]) {
-    crate::gitfx::git(dir, args);
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    crate::gitfx::git(b, dir, args);
 }
 
 /// A repository in a temp dir, built from a manifest of (path, content); everything is added to the index. The temp dir
@@ -11,17 +11,17 @@ fn git(dir: &Path, args: &[&str]) {
 /// (it canonicalizes the root first), and macOS's temp dir is under /var, a link to /private/var.
 fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    git(dir.path(), &["init", "-q"]);
+    git(b, dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
-    git(dir.path(), &["add", "-A"]);
+    git(b, dir.path(), &["add", "-A"]);
     dir
 }
 
-fn all(_: &str) -> bool {
+fn all(_: &saman::Blocking, _: &str) -> bool {
     true
 }
 
@@ -120,8 +120,8 @@ fn nested_repo_left_out() {
     saman::entry(|b| {
         let d = repo(b, &[("a.el", "a\n")]);
         let inner = d.path().join("vendor/inner");
-        std::fs::create_dir_all(&inner).unwrap();
-        git(&inner, &["init", "-q"]);
+        eitri::fs::create_dir_all(b, &inner).unwrap();
+        git(b, &inner, &["init", "-q"]);
         eitri::replace_file(b, &inner.join("b.el"), b"b\n").unwrap();
         let l = run(b, d.path(), &Config::default()).unwrap();
         assert_eq!(paths(&l), ["a.el"]);
@@ -197,9 +197,13 @@ fn no_embed_lists_the_file_without_embedding() {
 fn denied_path_never_listed() {
     saman::entry(|b| {
         let d = repo(b, &[("a.el", "a\n"), ("private/b.el", "b\n")]);
-        let l = list(b, d.path(), &GitCli, &Config::default(), &|p: &str| {
-            !p.starts_with("private/")
-        })
+        let l = list(
+            b,
+            d.path(),
+            &GitCli,
+            &Config::default(),
+            &|_: &saman::Blocking, p: &str| !p.starts_with("private/"),
+        )
         .unwrap();
         assert_eq!(paths(&l), ["a.el"]);
     })
@@ -276,9 +280,16 @@ fn off_lists_nothing() {
 fn fifo_and_symlink_never_listed() {
     saman::entry(|b| {
         let d = repo(b, &[("a.el", "a\n"), ("target.el", "t\n")]);
-        std::os::unix::fs::symlink("target.el", d.path().join("link.el")).unwrap();
+        eitri::fs::symlink(b, "target.el", d.path().join("link.el")).unwrap();
         let pipe = d.path().join("pipe.el");
-        let st = crate::gitfx::run("mkfifo", None, &[&pipe.to_string_lossy()], &[], Vec::new());
+        let st = crate::gitfx::run(
+            b,
+            "mkfifo",
+            None,
+            &[&pipe.to_string_lossy()],
+            &[],
+            Vec::new(),
+        );
         assert!(st.status.success());
         let l = run(b, d.path(), &Config::default()).unwrap();
         assert_eq!(paths(&l), ["a.el", "target.el"]);
@@ -291,6 +302,7 @@ fn uncommitted_edit_changes_blob() {
     saman::entry(|b| {
         let d = repo(b, &[("a.el", "one\n")]);
         git(
+            b,
             d.path(),
             &[
                 "-c",
@@ -423,7 +435,7 @@ fn a_second_listing_hashes_only_what_changed() {
         backdate(b, &file("d.el"));
         assert_eq!(list_again().1, ["d.el"]);
         assert!(list_again().1.is_empty());
-        std::fs::remove_file(file("a.el")).unwrap();
+        eitri::fs::remove_file(b, file("a.el")).unwrap();
         let (l, hashed) = list_again();
         assert_eq!(
             (paths(&l), hashed.len()),

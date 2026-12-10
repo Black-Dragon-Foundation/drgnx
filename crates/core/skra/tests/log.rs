@@ -25,9 +25,9 @@ fn ev(seq: u64, text: &str) -> Event {
     }
 }
 
-fn dir(sb: &raun::Sandbox, name: &str) -> PathBuf {
+fn dir(b: &saman::Blocking, sb: &raun::Sandbox, name: &str) -> PathBuf {
     let d = sb.home().join(name);
-    std::fs::create_dir_all(&d).expect("a folder in the sandbox");
+    eitri::fs::create_dir_all(b, &d).expect("a folder in the sandbox");
     d
 }
 
@@ -44,14 +44,14 @@ fn seqs(b: &saman::Blocking, seg: &Segment) -> Vec<u64> {
 fn append_then_reopen_returns_every_event_in_order() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let d = dir(&sb, "log");
+        let d = dir(b, &sb, "log");
         let seg = Segment::open(b, &d, "a.seg").expect("open");
         let mut offs = Vec::new();
         for i in 0..10_000 {
             offs.push(seg.append(&Record::Event(ev(i, "x"))).expect("append"));
         }
         assert!(offs.windows(2).all(|w| w[0] < w[1]), "offsets grow");
-        seg.sync().expect("sync");
+        seg.sync(b).expect("sync");
         assert_eq!(seg.flushed(), seg.next_offset());
         drop(seg);
         let again = Segment::open(b, &d, "a.seg").expect("reopen");
@@ -66,12 +66,12 @@ fn append_then_reopen_returns_every_event_in_order() {
 fn torn_tail_is_dropped_on_reopen() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let d = dir(&sb, "log");
+        let d = dir(b, &sb, "log");
         let seg = Segment::open(b, &d, "a.seg").expect("open");
         for i in 0..10 {
             seg.append(&Record::Event(ev(i, "x"))).expect("append");
         }
-        seg.sync().expect("sync");
+        seg.sync(b).expect("sync");
         let good = seg.next_offset();
         drop(seg);
         let mut raw = eitri::open_append(b, &d.join("a.seg"), None).expect("append handle");
@@ -86,7 +86,7 @@ fn torn_tail_is_dropped_on_reopen() {
             "the torn tail is cut off the file"
         );
         again.append(&Record::Event(ev(10, "y"))).expect("append");
-        again.sync().expect("sync");
+        again.sync(b).expect("sync");
         assert_eq!(seqs(b, &again).len(), 11, "the log goes on after the cut");
     })
     .unwrap();
@@ -107,10 +107,10 @@ fn child_writer() {
             i += 1;
             if i.is_multiple_of(1_000) {
                 // keep the queue short: a flush every 1,000 events
-                seg.sync().expect("the child syncs");
+                seg.sync(b).expect("the child syncs");
             }
             if i == 100 {
-                seg.sync().expect("the child syncs");
+                seg.sync(b).expect("the child syncs");
                 annall::cli_out("skra-child-ready").expect("the child says it is ready");
             }
         }
@@ -122,7 +122,7 @@ fn child_writer() {
 fn a_killed_writer_reopens_with_whole_events_only() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let d = dir(&sb, "killed");
+        let d = dir(b, &sb, "killed");
         let spec = draugr::spawn::Spec {
             program: std::env::current_exe().expect("this test binary"),
             args: ["--exact", "child_writer", "--nocapture"]
@@ -171,7 +171,7 @@ fn a_killed_writer_reopens_with_whole_events_only() {
 fn retire_removes_only_segments_taken_and_saved() {
     saman::entry(|b| {
     let sb = raun::Sandbox::new();
-    let root = dir(&sb, "journals");
+    let root = dir(b, &sb, "journals");
     let j = Journal::open(b, &root, DocId(2)).expect("open");
     let folder = root.join(format!("{:016x}", 2));
     let at = |segment| JournalPos { segment, offset: 0 };
@@ -187,7 +187,7 @@ fn retire_removes_only_segments_taken_and_saved() {
     j.append(b, &ev(2, "c")).expect("append");
     j.mark_saved(b, DocId(2), Some(ev(2, "c").id), Vec::new())
         .expect("save point 2");
-    j.sync().expect("sync");
+    j.sync(b).expect("sync");
     assert_eq!(j.pos().segment, 2, "each save point starts a segment");
 
     assert_eq!(
@@ -221,12 +221,12 @@ fn retire_removes_only_segments_taken_and_saved() {
 fn a_journal_segment_is_never_opened_through_a_link() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let root = dir(&sb, "journals");
-        let folder = dir(&sb, "journals/0000000000000003");
+        let root = dir(b, &sb, "journals");
+        let folder = dir(b, &sb, "journals/0000000000000003");
         let target = sb.home().join("elsewhere.seg");
         let mut f = eitri::create_exclusive(b, &target, 0o600).expect("a file");
         f.flush().expect("flush");
-        std::os::unix::fs::symlink(&target, folder.join("0000.seg")).expect("a link");
+        eitri::fs::symlink(b, &target, folder.join("0000.seg")).expect("a link");
         let e =
             Journal::open(b, &root, DocId(3)).expect_err("a link at the segment's path is refused");
         assert_eq!(e.kind(), villa::Kind::Refused);

@@ -91,10 +91,10 @@ impl Core {
 pub(super) struct QRoute(pub(super) Weak<Queue>);
 
 /// Where attempt R's log goes (its folder made), when the route says LATE.
-fn path_of(q: &Queue, r: &JobRef, late: bool) -> Option<PathBuf> {
+fn path_of(b: &saman::Blocking, q: &Queue, r: &JobRef, late: bool) -> Option<PathBuf> {
     let path = log_file(&q.exec_root, r, late);
     if let Some(dir) = path.parent()
-        && let Err(e) = std::fs::create_dir_all(dir)
+        && let Err(e) = eitri::fs::create_dir_all(b, dir)
     {
         tracing::warn!("runners: {}: {e}", dir.display());
         return None;
@@ -103,10 +103,10 @@ fn path_of(q: &Queue, r: &JobRef, late: bool) -> Option<PathBuf> {
 }
 
 impl Route for QRoute {
-    fn log_path(&self, runner: &str, r: &JobRef) -> Option<PathBuf> {
+    fn log_path(&self, b: &saman::Blocking, runner: &str, r: &JobRef) -> Option<PathBuf> {
         let q = self.0.upgrade()?;
         let route = q.routes.find(runner, r)?;
-        path_of(&q, r, route.late)
+        path_of(b, &q, r, route.late)
     }
 
     /// A keyed job's log goes through its attempt's redactor: every key sent to it masked before the hub's copy holds
@@ -122,7 +122,7 @@ impl Route for QRoute {
     ) -> Option<std::io::Result<Appended>> {
         let q = self.0.upgrade()?;
         let route = q.routes.find(runner, r)?;
-        let path = path_of(&q, r, route.late)?;
+        let path = path_of(b, &q, r, route.late)?;
         let appended = if route.keyed {
             self.write_keyed(
                 b,
@@ -194,7 +194,7 @@ impl QRoute {
             )));
         }
         let skip = (rd.consumed - offset) as usize;
-        let before = std::fs::metadata(path).map_or(0, |m| m.len());
+        let before = eitri::fs::metadata(b, path).map_or(0, |m| m.len());
         if skip < bytes.len() {
             let out = rd.r.redact(&bytes[skip..]);
             rd.consumed += (bytes.len() - skip) as u64;
@@ -205,7 +205,7 @@ impl QRoute {
             }
         }
         // the copy's own offsets: a redacted log may be shorter or longer than the runner's
-        let after = std::fs::metadata(path).map_or(before, |m| m.len());
+        let after = eitri::fs::metadata(b, path).map_or(before, |m| m.len());
         Some(Ok(Appended {
             from: before,
             to: after,

@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// A bundle folder whose `sleipnir` appends `PID ARGS` to a marker and then runs BODY; the marker's path.
-fn bundle(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
+fn bundle(b2: &saman::Blocking, dir: &Path, body: &str) -> (PathBuf, PathBuf) {
     let arch = dir.join("bundles").join(std::env::consts::ARCH);
-    std::fs::create_dir_all(&arch).unwrap();
+    eitri::fs::create_dir_all(b2, &arch).unwrap();
     let marker = dir.join("marker");
     let sleipnir = arch.join("sleipnir");
     let (at, text) = (
@@ -23,25 +23,27 @@ fn bundle(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
             marker.display()
         ),
     );
-    crate::blocking(move |b| eitri::fs::write(b, &at, text)).unwrap();
-    std::fs::set_permissions(&sleipnir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::blocking(b2, move |b| eitri::fs::write(b, &at, text)).unwrap();
+    eitri::fs::set_permissions(b2, &sleipnir, std::fs::Permissions::from_mode(0o755)).unwrap();
     (dir.join("bundles"), marker)
 }
 
 /// The lines of the marker (one per start of the child).
-fn starts(marker: &Path) -> Vec<String> {
+fn starts(b2: &saman::Blocking, marker: &Path) -> Vec<String> {
     let marker = marker.to_path_buf();
-    crate::blocking(move |b| eitri::read_string(b, &marker, eitri::SMALL_FILE))
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_string)
-        .collect()
+    crate::blocking(b2, move |b| {
+        eitri::read_string(b, &marker, eitri::SMALL_FILE)
+    })
+    .unwrap_or_default()
+    .lines()
+    .map(str::to_string)
+    .collect()
 }
 
 /// Waits (bounded) until the child has started N times.
-async fn started(marker: &Path, n: usize) -> Vec<String> {
+async fn started(b: &saman::Blocking, marker: &Path, n: usize) -> Vec<String> {
     skuld::wait_until_async(&format!("the child's start number {n}"), 20, || async {
-        let lines = starts(marker);
+        let lines = starts(b, marker);
         (lines.len() >= n).then_some(lines)
     })
     .await
@@ -52,9 +54,9 @@ fn pid_of(line: &str) -> i32 {
 }
 
 /// This process's thread names.
-fn threads() -> Vec<String> {
-    crate::blocking(|b| {
-        std::fs::read_dir("/proc/self/task")
+fn threads(b2: &saman::Blocking) -> Vec<String> {
+    crate::blocking(b2, |b| {
+        eitri::fs::read_dir(b, "/proc/self/task")
             .unwrap()
             .flatten()
             .filter_map(|t| eitri::read_string(b, &t.path().join("comm"), eitri::SMALL_FILE).ok())
@@ -86,87 +88,95 @@ async fn in_backoff(beat: &saman::beat::Beat, clock: &stund::Manual) {
 // `serve` (link, telemetry, the runner itself) in the hub
 #[test]
 fn the_local_runner_is_a_child_process() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(d.path(), None, true);
-        let (bundles, marker) = bundle(d.path(), "exec cat > /dev/null");
-        start_here(
-            &q,
-            here::Spec {
-                root: d.path().join("runner"),
-                bundles: Some(bundles),
-                platform: None,
-            },
-        )
-        .unwrap();
-        let lines = started(&marker, 1).await;
-        let (pid, args) = lines[0].split_once(' ').unwrap();
-        assert_ne!(pid.parse::<i32>().unwrap(), std::process::id() as i32);
-        let args: Vec<&str> = args.split(' ').collect();
-        assert_eq!(args[0], "serve", "{args:?}");
-        for (flag, value) in [
-            ("--prefix", "local"),
-            ("--name", "local"),
-            ("--scheduler", here::SCHEDULER),
-            ("--profile", "workstation"),
-        ] {
-            let at = args.iter().position(|a| *a == flag);
-            assert!(
-                at.is_some_and(|i| args.get(i + 1) == Some(&value)),
-                "{flag} {value} in {args:?}"
-            );
-        }
-        assert!(args.contains(&"--light"), "{args:?}");
-        let ours = threads();
-        for gone in ["local-runner", "serve-link", "serve-telemetry"] {
-            assert!(
-                !ours.iter().any(|t| t == gone),
-                "no thread {gone} in the hub: {ours:?}"
-            );
-        }
-        assert!(q.runner_on_owner(LOCAL).is_some());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, d.path(), None, true);
+            let (bundles, marker) = bundle(b, d.path(), "exec cat > /dev/null");
+            start_here(
+                b,
+                &q,
+                here::Spec {
+                    root: d.path().join("runner"),
+                    bundles: Some(bundles),
+                    platform: None,
+                },
+            )
+            .unwrap();
+            let lines = started(b, &marker, 1).await;
+            let (pid, args) = lines[0].split_once(' ').unwrap();
+            assert_ne!(pid.parse::<i32>().unwrap(), std::process::id() as i32);
+            let args: Vec<&str> = args.split(' ').collect();
+            assert_eq!(args[0], "serve", "{args:?}");
+            for (flag, value) in [
+                ("--prefix", "local"),
+                ("--name", "local"),
+                ("--scheduler", here::SCHEDULER),
+                ("--profile", "workstation"),
+            ] {
+                let at = args.iter().position(|a| *a == flag);
+                assert!(
+                    at.is_some_and(|i| args.get(i + 1) == Some(&value)),
+                    "{flag} {value} in {args:?}"
+                );
+            }
+            assert!(args.contains(&"--light"), "{args:?}");
+            let ours = threads(b);
+            for gone in ["local-runner", "serve-link", "serve-telemetry"] {
+                assert!(
+                    !ours.iter().any(|t| t == gone),
+                    "no thread {gone} in the hub: {ours:?}"
+                );
+            }
+            assert!(q.runner_on_owner(LOCAL).is_some());
+        })
     })
+    .unwrap();
 }
 
 // a runner that is killed (SIGKILL) comes back after its backoff: a new process, the same arguments
 #[test]
 fn a_killed_local_runner_comes_back() {
-    let clock = stund::Manual::default();
-    let _guard = clock.on_this_thread();
-    let beats = saman::beat::listen();
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(d.path(), None, true);
-        let (bundles, marker) = bundle(d.path(), "exec cat > /dev/null");
-        start_here(
-            &q,
-            here::Spec {
-                root: d.path().join("runner"),
-                bundles: Some(bundles),
-                platform: None,
-            },
-        )
-        .unwrap();
-        let beat = runner_beat(&beats).expect("the supervisor's beat");
-        let first = started(&marker, 1).await;
-        let pid = pid_of(&first[0]);
-        // SAFETY: kill(2) on the child the hub started (its own process group leader)
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-        in_backoff(&beat, &clock).await;
-        clock.advance(Duration::from_secs(8));
-        let both = started(&marker, 2).await;
-        assert_ne!(pid_of(&both[1]), pid, "a new process: {both:?}");
-        assert_eq!(
-            both[0].split_once(' ').unwrap().1,
-            both[1].split_once(' ').unwrap().1,
-            "the same arguments"
-        );
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        let _guard = clock.on_this_thread();
+        let beats = saman::beat::listen();
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, d.path(), None, true);
+            let (bundles, marker) = bundle(b, d.path(), "exec cat > /dev/null");
+            start_here(
+                b,
+                &q,
+                here::Spec {
+                    root: d.path().join("runner"),
+                    bundles: Some(bundles),
+                    platform: None,
+                },
+            )
+            .unwrap();
+            let beat = runner_beat(&beats).expect("the supervisor's beat");
+            let first = started(b, &marker, 1).await;
+            let pid = pid_of(&first[0]);
+            // SAFETY: kill(2) on the child the hub started (its own process group leader)
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+            in_backoff(&beat, &clock).await;
+            clock.advance(Duration::from_secs(8));
+            let both = started(b, &marker, 2).await;
+            assert_ne!(pid_of(&both[1]), pid, "a new process: {both:?}");
+            assert_eq!(
+                both[0].split_once(' ').unwrap().1,
+                both[1].split_once(' ').unwrap().1,
+                "the same arguments"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// Whether process PID runs (a zombie does not: it is dead and waits for its parent's wait).
-fn runs(pid: i32) -> bool {
-    crate::blocking(move |b| {
+fn runs(b2: &saman::Blocking, pid: i32) -> bool {
+    crate::blocking(b2, move |b| {
         eitri::read_string(
             b,
             Path::new(&format!("/proc/{pid}/stat")),
@@ -184,68 +194,76 @@ fn runs(pid: i32) -> bool {
 // hub started ends (its control channel closes with the queue's state). Red before the stop owned the task.
 #[test]
 fn the_queue_stop_ends_the_local_runner() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(d.path(), None, true);
-        let (bundles, marker) = bundle(d.path(), "exec cat > /dev/null");
-        start_here(
-            &q,
-            here::Spec {
-                root: d.path().join("runner"),
-                bundles: Some(bundles),
-                platform: None,
-            },
-        )
-        .unwrap();
-        let pid = pid_of(&started(&marker, 1).await[0]);
-        assert!(runs(pid), "the runner process runs");
-        assert!(q.end().is_some(), "the queue ended");
-        assert!(q.is_stopped());
-        skuld::wait_until_async("the runner process ended with the queue", 20, || async {
-            (!runs(pid)).then_some(())
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, d.path(), None, true);
+            let (bundles, marker) = bundle(b, d.path(), "exec cat > /dev/null");
+            start_here(
+                b,
+                &q,
+                here::Spec {
+                    root: d.path().join("runner"),
+                    bundles: Some(bundles),
+                    platform: None,
+                },
+            )
+            .unwrap();
+            let pid = pid_of(&started(b, &marker, 1).await[0]);
+            assert!(runs(b, pid), "the runner process runs");
+            assert!(q.end(b).is_some(), "the queue ended");
+            assert!(q.is_stopped());
+            skuld::wait_until_async("the runner process ended with the queue", 20, || async {
+                (!runs(b, pid)).then_some(())
+            })
+            .await;
+            assert_eq!(starts(b, &marker).len(), 1, "no second process started");
         })
-        .await;
-        assert_eq!(starts(&marker).len(), 1, "no second process started");
     })
+    .unwrap();
 }
 
 // a runner that dies at each start is started three times again, then it stays down: no fifth process, and its beat
 // says so
 #[test]
 fn a_local_runner_that_keeps_crashing_stays_down() {
-    let clock = stund::Manual::default();
-    let _guard = clock.on_this_thread();
-    let beats = saman::beat::listen();
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(d.path(), None, true);
-        let (bundles, marker) = bundle(d.path(), "exit 1");
-        start_here(
-            &q,
-            here::Spec {
-                root: d.path().join("runner"),
-                bundles: Some(bundles),
-                platform: None,
-            },
-        )
-        .unwrap();
-        // the beat is made when the supervisor is: taken once (the listener hands each beat out once)
-        let beat = runner_beat(&beats).expect("the supervisor's beat");
-        for n in 1..=3 {
-            started(&marker, n).await;
-            in_backoff(&beat, &clock).await;
-            clock.advance(Duration::from_secs(8));
-        }
-        started(&marker, 4).await;
-        skuld::wait_until_async("the runner is down", 20, || async {
-            (beat.now().label == "down").then_some(())
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        let _guard = clock.on_this_thread();
+        let beats = saman::beat::listen();
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, d.path(), None, true);
+            let (bundles, marker) = bundle(b, d.path(), "exit 1");
+            start_here(
+                b,
+                &q,
+                here::Spec {
+                    root: d.path().join("runner"),
+                    bundles: Some(bundles),
+                    platform: None,
+                },
+            )
+            .unwrap();
+            // the beat is made when the supervisor is: taken once (the listener hands each beat out once)
+            let beat = runner_beat(&beats).expect("the supervisor's beat");
+            for n in 1..=3 {
+                started(b, &marker, n).await;
+                in_backoff(&beat, &clock).await;
+                clock.advance(Duration::from_secs(8));
+            }
+            started(b, &marker, 4).await;
+            skuld::wait_until_async("the runner is down", 20, || async {
+                (beat.now().label == "down").then_some(())
+            })
+            .await;
+            assert_eq!(clock.sleepers(), 0, "no wait is left: it stays down");
+            assert_eq!(
+                starts(b, &marker).len(),
+                4,
+                "the first start and three restarts"
+            );
         })
-        .await;
-        assert_eq!(clock.sleepers(), 0, "no wait is left: it stays down");
-        assert_eq!(
-            starts(&marker).len(),
-            4,
-            "the first start and three restarts"
-        );
     })
+    .unwrap();
 }

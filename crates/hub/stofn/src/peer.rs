@@ -199,8 +199,8 @@ mod listen {
     use std::os::fd::AsRawFd;
     use std::path::Path;
 
-    pub(super) fn listener(_b: &saman::Blocking, socket: &Path) -> Result<Listener, String> {
-        let sock = std::os::unix::net::UnixStream::connect(socket)
+    pub(super) fn listener(b: &saman::Blocking, socket: &Path) -> Result<Listener, String> {
+        let sock = eitri::socket::connect_unix(b, socket)
             .map_err(|e| format!("nothing listens on {} ({e})", socket.display()))?;
         let mut pid: libc::pid_t = 0;
         let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
@@ -340,8 +340,8 @@ mod os {
         number(field(&fields(pid)?, 4)?)
     }
 
-    pub(super) fn cwd(_b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
-        std::fs::read_link(format!("/proc/{pid}/cwd"))
+    pub(super) fn cwd(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
+        eitri::fs::read_link(b, format!("/proc/{pid}/cwd"))
     }
 
     pub(super) fn zombie(pid: i32) -> io::Result<bool> {
@@ -518,8 +518,8 @@ mod tests {
             kid.kill().unwrap();
             kid.wait().unwrap();
             assert_eq!(
-                std::fs::canonicalize(got.unwrap()).unwrap(),
-                std::fs::canonicalize(dir.path()).unwrap()
+                eitri::fs::canonicalize(b, got.unwrap()).unwrap(),
+                eitri::fs::canonicalize(b, dir.path()).unwrap()
             );
             assert!(cwd_of(b, 0).is_err());
         })
@@ -532,9 +532,10 @@ mod tests {
         saman::entry(|b| {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
-            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
             let path = dir.path().join("hub-x.sock");
-            let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            let _listening = eitri::socket::listen_unix(b, &path).unwrap();
             let l = listener_of(b, &path).unwrap();
             assert_eq!(l.pid, std::process::id());
             assert_eq!(l.uid, rustix::process::geteuid().as_raw());
@@ -542,7 +543,8 @@ mod tests {
             // nothing listening, and a directory open to others: refused, with why
             let gone = listener_of(b, &dir.path().join("none.sock")).err().unwrap();
             assert!(gone.message().contains("is gone"), "{gone}");
-            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
             let open = listener_of(b, &path).err().unwrap();
             assert!(open.message().contains("open to other users"), "{open}");
         })

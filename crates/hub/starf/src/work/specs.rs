@@ -78,7 +78,7 @@ pub async fn on_written(
     }
     let owned = path.to_path_buf();
     let read = crate::clock::blocking(move |b| {
-        let meta = std::fs::metadata(&owned).ok()?;
+        let meta = eitri::fs::metadata(b, &owned).ok()?;
         if !meta.is_file() || meta.len() > READ_MAX {
             return None;
         }

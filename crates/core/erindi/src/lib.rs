@@ -99,8 +99,13 @@ pub struct Hub {
 
 impl Hub {
     /// The link to the hub of ENV's data dir, dialling at once in the background. Returns without waiting for anything.
-    pub fn open(env: &runstav::paths::Env, opts: Opts, pool: &saman::Handle) -> Hub {
-        Hub::open_at(runstav::paths::socket_path(env), opts, pool)
+    pub fn open(
+        b: &saman::Blocking,
+        env: &runstav::paths::Env,
+        opts: Opts,
+        pool: &saman::Handle,
+    ) -> Hub {
+        Hub::open_at(runstav::paths::socket_path(b, env), opts, pool)
     }
 
     /// The link to the hub at SOCKET.

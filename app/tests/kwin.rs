@@ -100,8 +100,8 @@ fn the_real_window_opens_on_kwin_and_idles() {
 
         // idle again: our threads never wake
         let pid = u32::try_from(editor.pid()).unwrap();
-        vag::wakeups(pid, Duration::from_secs(1)).unwrap();
-        let w = vag::wakeups(pid, Duration::from_secs(10)).unwrap();
+        vag::wakeups(b, pid, Duration::from_secs(1)).unwrap();
+        let w = vag::wakeups(b, pid, Duration::from_secs(10)).unwrap();
         assert_eq!(w.total, 0, "{:?}", w.per_thread);
     })
     .unwrap();

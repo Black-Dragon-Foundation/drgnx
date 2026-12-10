@@ -6,7 +6,6 @@
 use crate::models::{ModelFile, ModelSpec, download_bytes};
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -56,8 +55,8 @@ pub fn is_pinned(name: &str) -> bool {
 }
 
 /// The hex sha256 of a file.
-pub fn sha256_file(path: &Path) -> io::Result<String> {
-    let mut file = fs::File::open(path)?;
+pub fn sha256_file(b2: &saman::Blocking, path: &Path) -> io::Result<String> {
+    let mut file = eitri::fs::open(b2, path)?;
     let mut hash = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -76,10 +75,10 @@ pub fn part_path(dir: &Path, file: &ModelFile) -> PathBuf {
 
 /// What the cache holds for `spec`. A file of the wrong size or sum is `Corrupt`, and a directory with only some files, or
 /// with `.part` files, is `Partial`.
-pub fn state(spec: &ModelSpec, dir: &Path) -> ModelState {
+pub fn state(b: &saman::Blocking, spec: &ModelSpec, dir: &Path) -> ModelState {
     let (mut have, mut complete, mut any) = (0, true, false);
     for file in spec.files {
-        match fs::metadata(dir.join(file.name)) {
+        match eitri::fs::metadata(b, dir.join(file.name)) {
             Ok(m) if m.len() == file.bytes => {
                 have += file.bytes;
                 any = true;
@@ -91,7 +90,7 @@ pub fn state(spec: &ModelSpec, dir: &Path) -> ModelState {
             }
             Err(_) => {
                 complete = false;
-                if let Ok(m) = fs::metadata(part_path(dir, file)) {
+                if let Ok(m) = eitri::fs::metadata(b, part_path(dir, file)) {
                     have += m.len().min(file.bytes);
                     any = true;
                 }
@@ -107,7 +106,7 @@ pub fn state(spec: &ModelSpec, dir: &Path) -> ModelState {
             total: download_bytes(spec),
         };
     }
-    match verify(spec, dir) {
+    match verify(b, spec, dir) {
         Ok(()) => ModelState::Ready,
         Err(CacheError::Corrupt(file)) => ModelState::Corrupt { file },
         Err(CacheError::Missing(file)) | Err(CacheError::Io(file)) => ModelState::Corrupt { file },
@@ -115,13 +114,14 @@ pub fn state(spec: &ModelSpec, dir: &Path) -> ModelState {
 }
 
 /// Every file of `spec` is there and matches its sum.
-pub fn verify(spec: &ModelSpec, dir: &Path) -> Result<(), CacheError> {
+pub fn verify(b: &saman::Blocking, spec: &ModelSpec, dir: &Path) -> Result<(), CacheError> {
     for file in spec.files {
         let path = dir.join(file.name);
         if !path.exists() {
             return Err(CacheError::Missing(file.name.to_string()));
         }
-        let sum = sha256_file(&path).map_err(|e| CacheError::Io(format!("{}: {e}", file.name)))?;
+        let sum =
+            sha256_file(b, &path).map_err(|e| CacheError::Io(format!("{}: {e}", file.name)))?;
         if sum != file.sha256 {
             return Err(CacheError::Corrupt(file.name.to_string()));
         }
@@ -145,12 +145,12 @@ pub fn import(
         }
         let dest = dir.join(file.name);
         if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(io_err)?;
+            eitri::fs::create_dir_all(b, parent).map_err(io_err)?;
         }
         let part = part_path(dir, file);
-        fs::copy(&source, &part).map_err(io_err)?;
-        if sha256_file(&part).map_err(io_err)? != file.sha256 {
-            fs::remove_file(&part).map_err(io_err)?;
+        eitri::fs::copy(b, &source, &part).map_err(io_err)?;
+        if sha256_file(b, &part).map_err(io_err)? != file.sha256 {
+            eitri::fs::remove_file(b, &part).map_err(io_err)?;
             return Err(CacheError::Corrupt(file.name.to_string()));
         }
         eitri::rename_file(b, &part, &dest).map_err(|e| CacheError::Io(e.to_string()))?;

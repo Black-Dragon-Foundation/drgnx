@@ -271,7 +271,10 @@ impl CacheServe {
 impl Serve for CacheServe {
     fn fingerprints(&self) -> BoxFuture<'_, Vec<Identity>> {
         Box::pin(async move {
-            let mut out = self.caches.stored();
+            let mut out = self.caches.stored_async().await.unwrap_or_else(|e| {
+                tracing::warn!("embed serve: the cache files were not listed: {e}");
+                Vec::new()
+            });
             for e in &self.embedders {
                 if let Some(id) = Self::identity_of(e).await
                     && !out.iter().any(|o| o.fp == id.fp)
@@ -530,7 +533,7 @@ fn certificate(
             .and_then(|()| write_private(b, dir, "cert.der", made.cert.der()))
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let read = |p: &Path| eitri::fs::read(b, p).map_err(|e| format!("{}: {e}", p.display()));
     Ok((
         CertificateDer::from(read(&cert)?),
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(read(&key)?)),

@@ -39,7 +39,7 @@ impl Pool {
     /// `serve` before still run and may hold its tokens) it counts the tokens that `serve` recorded as existing less
     /// those it found in the fifo: the ones those jobs still hold, which come back as they return them. Without, none.
     pub fn open(b: &saman::Blocking, dir: &Path, alive: bool) -> villa::Result<Pool> {
-        std::fs::create_dir_all(dir).map_err(|e| {
+        eitri::fs::create_dir_all(b, dir).map_err(|e| {
             villa::Error::io(format!("the jobserver: {}: {e}", dir.display())).with_source(e)
         })?;
         let path = dir.join(FIFO);

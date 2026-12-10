@@ -175,21 +175,23 @@ impl LocalEmbedder {
     /// Refuses a model that is not `Ready` (this hashes it), a family with no engine, and an adapter whose limits are too
     /// small.
     pub fn load(
+        b: &saman::Blocking,
         spec: &'static ModelSpec,
         dir: &Path,
         device: &Device,
     ) -> Result<LocalEmbedder, LoadError> {
-        Self::load_tuned(spec, dir, device, Tuning::default())
+        Self::load_tuned(b, spec, dir, device, Tuning::default())
     }
 
     #[doc(hidden)]
     pub fn load_tuned(
+        b: &saman::Blocking,
         spec: &'static ModelSpec,
         dir: &Path,
         device: &Device,
         tuning: Tuning,
     ) -> Result<LocalEmbedder, LoadError> {
-        match cache::state(spec, dir) {
+        match cache::state(b, spec, dir) {
             ModelState::Ready => {}
             other => return Err(LoadError::NotReady(format!("{}: {other:?}", spec.id))),
         }
@@ -199,9 +201,9 @@ impl LocalEmbedder {
                 spec.id, spec.arch
             )));
         }
-        let config = ModelConfig::read(dir)?;
+        let config = ModelConfig::read(b, dir)?;
         config.check_engine_shape(spec.dims)?;
-        let weights = Weights::read(dir)?;
+        let weights = Weights::read(b, dir)?;
         let tokens = Tokens::load(spec, dir)?;
         let engine: Box<dyn Engine> = match device {
             Device::Cpu { threads } => Box::new(CpuEngine::load(

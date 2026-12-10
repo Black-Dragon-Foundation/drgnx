@@ -213,11 +213,11 @@ impl MainState {
 impl WaylandShell {
     /// Connect, round-trip the registry, bind what exists at `min(advertised, supported)`, fill the capabilities and
     /// start the reader.  `NHSHELL_E_UNSUPPORTED` when no compositor answers or a required global is missing.
-    pub fn open(display: Option<&CStr>) -> ShellResult<WaylandShell> {
+    pub fn open(b: &saman::Blocking, display: Option<&CStr>) -> ShellResult<WaylandShell> {
         fn lost<E>(_: E) -> ShellError {
             ShellError::Unsupported
         }
-        let conn = conn::connect(display)?;
+        let conn = conn::connect(b, display)?;
         let socket_path = conn::socket_path(display);
         let socket_dup = rustix::io::fcntl_dupfd_cloexec(conn.backend().poll_fd(), 0).ok();
         let shared = Arc::new(Shared::new()?);

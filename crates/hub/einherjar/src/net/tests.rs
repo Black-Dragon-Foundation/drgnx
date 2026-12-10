@@ -224,7 +224,9 @@ fn the_keychain_bus_is_ready_at_start_and_ends_with_its_holder() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let dir = d.path();
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions_async(dir, std::fs::Permissions::from_mode(0o700))
+            .await
+            .unwrap();
         let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
         let log = dir.join("bus.log");
         let cmd: Vec<std::ffi::OsString> = vec![
@@ -239,7 +241,8 @@ fn the_keychain_bus_is_ready_at_start_and_ends_with_its_holder() {
         let sock = dir.join(runstav::paths::SESSION_SECRETS_SOCKET);
         assert_eq!(bus.socket(), sock.as_path());
         assert!(
-            std::fs::symlink_metadata(&sock)
+            eitri::fs::symlink_metadata_async(&sock)
+                .await
                 .unwrap()
                 .file_type()
                 .is_socket(),
@@ -260,7 +263,7 @@ fn the_keychain_bus_is_ready_at_start_and_ends_with_its_holder() {
             "it was killed, not ended: {status:?}"
         );
         assert!(
-            std::fs::symlink_metadata(&sock).is_err(),
+            eitri::fs::symlink_metadata_async(&sock).await.is_err(),
             "the socket stays"
         );
     })
@@ -301,7 +304,9 @@ fn an_unended_network_is_reported_not_cleaned_by_its_drop() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let dir = d.path();
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions_async(dir, std::fs::Permissions::from_mode(0o700))
+            .await
+            .unwrap();
         let sock = dir.join(runstav::paths::SESSION_PROXY_SOCKET);
         let net = SessionNet::start(dir, "s1", vec![], vec![], None)
             .await
@@ -309,7 +314,7 @@ fn an_unended_network_is_reported_not_cleaned_by_its_drop() {
         let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(net)));
         assert!(dropped.is_err(), "an unended network was dropped quietly");
         assert!(
-            std::fs::symlink_metadata(&sock).is_ok(),
+            eitri::fs::symlink_metadata_async(&sock).await.is_ok(),
             "the drop removed the socket"
         );
     })
@@ -322,7 +327,9 @@ fn socket_is_0600_and_closed_with_the_session() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let dir = d.path();
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions_async(dir, std::fs::Permissions::from_mode(0o700))
+            .await
+            .unwrap();
         let sock = dir.join(runstav::paths::SESSION_PROXY_SOCKET);
         eitri::fs::write_async(&sock, b"stale").await.unwrap();
 
@@ -334,7 +341,8 @@ fn socket_is_0600_and_closed_with_the_session() {
             .await
             .unwrap();
         assert_eq!(net.socket(), sock.as_path());
-        let mode = std::fs::symlink_metadata(&sock)
+        let mode = eitri::fs::symlink_metadata_async(&sock)
+            .await
             .unwrap()
             .permissions()
             .mode();
@@ -362,7 +370,7 @@ fn socket_is_0600_and_closed_with_the_session() {
 
         net.end().await;
         assert!(
-            std::fs::symlink_metadata(&sock).is_err(),
+            eitri::fs::symlink_metadata_async(&sock).await.is_err(),
             "the socket stays"
         );
         assert!(tokio::net::UnixStream::connect(&sock).await.is_err());
@@ -380,10 +388,10 @@ fn socket_is_0600_and_closed_with_the_session() {
             .unwrap();
         old.end().await;
         assert!(
-            std::fs::symlink_metadata(&sock).is_ok(),
+            eitri::fs::symlink_metadata_async(&sock).await.is_ok(),
             "the newer socket went"
         );
         new.end().await;
-        assert!(std::fs::symlink_metadata(&sock).is_err());
+        assert!(eitri::fs::symlink_metadata_async(&sock).await.is_err());
     })
 }

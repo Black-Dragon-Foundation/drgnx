@@ -105,7 +105,7 @@ async fn with_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
         .snapshot_narrowed(View::Base, need(query))
         .await
         .unwrap();
-    let a = crate::scan_on(&snap, &r.root, |_| true, query, narrow.as_ref())
+    let a = crate::scan_on(&snap, &r.root, |_, _| true, query, narrow.as_ref())
         .await
         .unwrap();
     (began.elapsed(), a.hits.len())
@@ -114,7 +114,7 @@ async fn with_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
 /// The same without the index: every file read.
 async fn without_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
     let began = stund::real::instant();
-    let a = crate::scan_on(&r.snap().await, &r.root, |_| true, query, None)
+    let a = crate::scan_on(&r.snap().await, &r.root, |_, _| true, query, None)
         .await
         .unwrap();
     (began.elapsed(), a.hits.len())
@@ -298,7 +298,9 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
         let t = stund::real::instant();
         let mut bytes = 0usize;
         for p in &paths {
-            bytes += std::fs::read(r.root.join(p)).map_or(0, |b| b.len());
+            bytes += eitri::fs::read_async(r.root.join(p))
+                .await
+                .map_or(0, |b| b.len());
         }
         say(&format!(
             "profile: {} candidate files read ({bytes} bytes): {:?}",
@@ -308,7 +310,7 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
         let mut whole = Vec::new();
         for _ in 0..ROUNDS {
             let t = stund::real::instant();
-            crate::scan_on(&snap_c, &r.root, |_| true, query, Some(&narrow))
+            crate::scan_on(&snap_c, &r.root, |_, _| true, query, Some(&narrow))
                 .await
                 .unwrap();
             whole.push(t.elapsed());
@@ -317,7 +319,7 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
     }
 }
 
-async fn row(b: &Budget) {
+async fn row(b2: &saman::Blocking, b: &Budget) {
     let built = stund::real::instant();
     let owned: Vec<(String, Vec<u8>)> = (0..b.files)
         .map(|f| (format!("src/d{}/m{f}.rs", f % 200), text(f).into_bytes()))
@@ -327,7 +329,7 @@ async fn row(b: &Budget) {
         .map(|(p, t)| (p.as_str(), t.as_slice()))
         .collect();
     let source: u64 = owned.iter().map(|(_, t)| t.len() as u64).sum();
-    let r = Repo::new(&refs).await;
+    let r = Repo::new(b2, &refs).await;
     let build = built.elapsed();
     say(&format!("{} files built and indexed in {build:?}", b.files));
     let mut missed: Vec<String> = Vec::new();
@@ -373,7 +375,7 @@ async fn row(b: &Budget) {
             None => snap.len(),
         });
         let began = stund::real::instant();
-        crate::scan_on(&snap, &r.root, |_| true, query, narrow.as_ref())
+        crate::scan_on(&snap, &r.root, |_, _| true, query, narrow.as_ref())
             .await
             .unwrap();
         scan_t.push(began.elapsed());
@@ -436,10 +438,10 @@ async fn row(b: &Budget) {
         eitri::replace_file_async(&r.root.join(&rel), body.as_bytes())
             .await
             .unwrap();
-        crate::gitfx::git(&r.root, &["add", "-f", &rel]);
+        crate::gitfx::git(b2, &r.root, &["add", "-f", &rel]);
         let query = q(&format!("marker_{k}_zq"), false, 10);
         let began = stund::real::instant();
-        r.index().await;
+        r.index(b2).await;
         let (_, hits) = with_index(&r, &query).await;
         edits.push(began.elapsed());
         assert_eq!(hits, 1, "the edit {k} is found at once");
@@ -491,15 +493,21 @@ async fn row(b: &Budget) {
 #[test]
 #[ignore = "timing: exact search speed gates on a tree of 4,000 files"]
 fn exact_speed_tree() {
-    saman::Executor::new(PARALLEL)
-        .unwrap()
-        .block_on(async { row(&TREE).await });
+    saman::entry(|b| {
+        saman::Executor::new(PARALLEL)
+            .unwrap()
+            .block_on(async { row(b, &TREE).await });
+    })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "timing: exact search speed gates on a tree of 400,000 files"]
 fn exact_speed_chromium() {
-    saman::Executor::new(PARALLEL)
-        .unwrap()
-        .block_on(async { row(&CHROMIUM).await });
+    saman::entry(|b| {
+        saman::Executor::new(PARALLEL)
+            .unwrap()
+            .block_on(async { row(b, &CHROMIUM).await });
+    })
+    .unwrap();
 }

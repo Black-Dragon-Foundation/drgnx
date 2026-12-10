@@ -60,8 +60,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The hardened git on the user's worktree at TOP.
-fn user_git(top: &Path) -> villa::Result<Git> {
-    Git::for_worktree(top)
+fn user_git(b: &saman::Blocking, top: &Path) -> villa::Result<Git> {
+    Git::for_worktree(b, top)
         .map_err(|e| villa::Error::invalid(format!("{}: not a git worktree: {e}", top.display())))
 }
 
@@ -123,7 +123,7 @@ pub struct Origin {
 
 /// The origin of the worktree at TOP, read through the hardened git.
 pub fn origin_of(b: &saman::Blocking, top: &Path) -> villa::Result<Origin> {
-    let git = user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let git = user_git(b, top).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let url = draugr::run(
         b,
         git.cmd(["config", "--get", "remote.origin.url"]),
@@ -175,7 +175,7 @@ pub fn not_on(
             "{commit:?} is not an object id"
         )));
     }
-    let git = user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let git = user_git(b, top).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let mut args = vec!["rev-list".to_string(), "--count".into(), commit.into()];
     let refs = present(b, &git, refs);
     if !refs.is_empty() {
@@ -373,13 +373,13 @@ impl Frozen {
             .iter()
             .any(|e| matches!(e, ManifestEntry::File { sha256, .. } if sha256.0 == EMPTY_SHA256))
         {
-            let store = sleipnir::sync::blobs::Store::open(&self.blobs).map_err(|e| {
+            let store = sleipnir::sync::blobs::Store::open(b, &self.blobs).map_err(|e| {
                 villa::Error::invalid(format!(
                     "the hub's blob store {}: {e}",
                     self.blobs.display()
                 ))
             })?;
-            if !store.missing(&[EMPTY_SHA256]).is_empty() {
+            if !store.missing(b, &[EMPTY_SHA256]).is_empty() {
                 store
                     .put(b, &EMPTY_SHA256, b"")
                     .map_err(|e| villa::Error::io(format!("the empty file's blob: {e}")))?;
@@ -473,7 +473,7 @@ pub fn freeze(
     inputs.extras.retain(|e| !protected(e.path()));
     let origin = origin_of(b, top)?;
     let not_on_origin = not_on(b, top, &inputs.commit, &origin.refs)?;
-    let store = sleipnir::sync::blobs::Store::open(blobs).map_err(|e| {
+    let store = sleipnir::sync::blobs::Store::open(b, blobs).map_err(|e| {
         villa::Error::invalid(format!("the hub's blob store {}: {e}", blobs.display()))
     })?;
     for e in inputs.manifest.iter().chain(&inputs.extras) {
@@ -483,14 +483,14 @@ pub fn freeze(
         else {
             continue;
         };
-        if store.missing(&[*sha256]).is_empty() {
+        if store.missing(b, &[*sha256]).is_empty() {
             continue;
         }
         let full = top.join(OsStr::from_bytes(path));
         let bytes = if *mode == MODE_LINK {
-            std::fs::read_link(&full).map(|t| t.into_os_string().into_vec())
+            eitri::fs::read_link(b, &full).map(|t| t.into_os_string().into_vec())
         } else {
-            std::fs::read(&full)
+            eitri::fs::read(b, &full)
         };
         let named = || String::from_utf8_lossy(path).escape_debug().to_string();
         let bytes = bytes.map_err(|e| villa::Error::io(format!("{}: {e}", named())))?;
@@ -506,7 +506,7 @@ pub fn freeze(
     }
     let tree_bytes = tree_bytes(
         b,
-        &user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?,
+        &user_git(b, top).map_err(|e| villa::Error::invalid(e.to_string()))?,
         &inputs.tree,
     )
     .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -541,18 +541,18 @@ pub fn freeze_pack_overlay(
     dir: &Path,
     blobs: &Path,
 ) -> villa::Result<Vec<ManifestEntry>> {
-    let store = sleipnir::sync::blobs::Store::open(blobs).map_err(|e| {
+    let store = sleipnir::sync::blobs::Store::open(b2, blobs).map_err(|e| {
         villa::Error::invalid(format!("the hub's blob store {}: {e}", blobs.display()))
     })?;
     let mut out = vec![];
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
-        let read = std::fs::read_dir(&d)
+        let read = eitri::fs::read_dir(b2, &d)
             .map_err(|e| villa::Error::io(format!("the overlay folder {}: {e}", d.display())))?;
         for e in read {
             let e = e.map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
             let path = e.path();
-            let meta = std::fs::symlink_metadata(&path)
+            let meta = eitri::fs::symlink_metadata(b2, &path)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
             if meta.is_dir() {
                 todo.push(path);
@@ -571,7 +571,7 @@ pub fn freeze_pack_overlay(
                     OVERLAY_FILE_BYTES >> 20
                 )));
             }
-            let bytes = std::fs::read(&path)
+            let bytes = eitri::fs::read(b2, &path)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
             let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
             store
@@ -620,7 +620,7 @@ pub fn tree_listing(
     }
     let out = git_out(
         b2,
-        &user_git(top)?,
+        &user_git(b2, top)?,
         "list the tree",
         &["ls-tree", "-r", "-z", "--full-tree", tree],
     )?;
@@ -649,7 +649,7 @@ pub fn show_file(
             "{commit:?} is not an object id"
         )));
     }
-    let git = user_git(top)?;
+    let git = user_git(b, top)?;
     let spec = format!("{commit}:{path}");
     let exists = draugr::run(b, git.cmd(["cat-file", "-e", &spec]), GIT_LIMIT)
         .map_err(|e| villa::Error::invalid(format!("git (look for {path}): {e}")))?;
@@ -675,7 +675,7 @@ pub fn base_file_entry(
         .ok_or_else(|| villa::Error::not_found(format!("{path} is not at the base commit")))?;
     let bytes = text.into_bytes();
     let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
-    let store = sleipnir::sync::blobs::Store::open(blobs).map_err(|e| {
+    let store = sleipnir::sync::blobs::Store::open(b, blobs).map_err(|e| {
         villa::Error::invalid(format!("the hub's blob store {}: {e}", blobs.display()))
     })?;
     store
@@ -712,7 +712,7 @@ fn entry(e: Entry) -> ManifestEntry {
 fn repo_id(b: &saman::Blocking, top: &Path, url: Option<&str>) -> villa::Result<String> {
     let common = git_out(
         b,
-        &user_git(top)?,
+        &user_git(b, top)?,
         "find the repository",
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
@@ -830,7 +830,7 @@ pub fn missing_bytes(
             "{commit:?} is not an object id"
         )));
     }
-    let git = user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let git = user_git(b, top).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let mut args = vec![
         "rev-list".to_string(),
         "--objects".into(),
@@ -853,7 +853,11 @@ pub fn missing_bytes(
 /// What of JOB's overlay and extras a runner of trust RUNNER gets: never a file of the lock's protected paths
 /// (`.envrc`, `mise.toml`, `.claude`, `.codex`, `.gemini`, `.git/hooks`). A `shared` runner gets an overlay only with
 /// `runners.shared-overlay` on and every file passing `looks_like_secret`; otherwise why the job runs elsewhere.
-pub fn overlay_for(job: &Frozen, runner: RunnerTrust) -> villa::Result<Vec<ManifestEntry>> {
+pub fn overlay_for(
+    b: &saman::Blocking,
+    job: &Frozen,
+    runner: RunnerTrust,
+) -> villa::Result<Vec<ManifestEntry>> {
     let path = |e: &ManifestEntry| match e {
         ManifestEntry::File { path, .. } | ManifestEntry::Deleted { path } => path.clone(),
     };
@@ -885,7 +889,7 @@ pub fn overlay_for(job: &Frozen, runner: RunnerTrust) -> villa::Result<Vec<Manif
             continue;
         };
         let named = String::from_utf8_lossy(path).escape_debug().to_string();
-        let bytes = std::fs::read(blob_path(job, sha)).map_err(|e| {
+        let bytes = eitri::fs::read(b, blob_path(job, sha)).map_err(|e| {
             villa::Error::io(format!("runs here: the frozen bytes of {named}: {e}"))
         })?;
         if let Some(kind) = runstav::secrets::looks_like_secret(&String::from_utf8_lossy(&bytes)) {
@@ -905,14 +909,15 @@ pub fn blob_path(job: &Frozen, sha: &[u8; 32]) -> PathBuf {
 /// Sends JOB's blob SHA for attempt R through SEND, in chunks of at most 1 MiB, each with its offset and the total.
 /// False when the link ended first.
 pub fn send_blob(
+    b: &saman::Blocking,
     send: &dyn Fn(Frame) -> bool,
     r: &JobRef,
     job: &Frozen,
     sha: &[u8; 32],
 ) -> villa::Result<bool> {
     let path = blob_path(job, sha);
-    let bytes =
-        std::fs::read(&path).map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+    let bytes = eitri::fs::read(b, &path)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     let total = bytes.len() as u64;
     let mut offset = 0;
     // an empty blob is one empty chunk
@@ -935,7 +940,8 @@ pub fn send_blob(
     Ok(true)
 }
 
-/// A bundle file the hub made for a runner: removed when it is dropped.
+/// A bundle file the hub made for a runner: its owner removes it with [`BundleFile::end`]. A drop removes it only while
+/// a panic unwinds.
 #[derive(Debug)]
 pub struct BundleFile {
     pub path: PathBuf,
@@ -943,9 +949,24 @@ pub struct BundleFile {
     pub size: u64,
 }
 
+impl BundleFile {
+    /// The file removed.
+    pub fn end(self, b: &saman::Blocking) {
+        annall::done(
+            eitri::fs::remove_file(b, &self.path),
+            "std::fs::remove_file",
+        );
+    }
+}
+
 impl Drop for BundleFile {
     fn drop(&mut self) {
-        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        saman::unwinding(|b| {
+            annall::done(
+                eitri::fs::remove_file(b, &self.path),
+                "std::fs::remove_file",
+            );
+        });
     }
 }
 
@@ -965,7 +986,7 @@ pub fn make_bundle(
             "{commit:?} is not an object id"
         )));
     }
-    let user = user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let user = user_git(b, top).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let common = git_out(
         b,
         &user,
@@ -978,7 +999,7 @@ pub fn make_bundle(
     let name = format!("{}-{}-{n}", &commit[..12], std::process::id());
     let work = dir.join(format!("{name}.git"));
     let made = (|| {
-        std::fs::create_dir_all(&work)
+        eitri::fs::create_dir_all(b, &work)
             .map_err(|e| villa::Error::io(format!("{}: {e}", work.display())))?;
         let bare = Git {
             git_dir: work.clone(),
@@ -1016,9 +1037,12 @@ pub fn make_bundle(
         git_out(b, &bare, "make the bundle", &args)?;
         Ok::<PathBuf, villa::Error>(file)
     })();
-    annall::done(std::fs::remove_dir_all(&work), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b, &work),
+        "std::fs::remove_dir_all",
+    );
     let path = made?;
-    let mut f = std::fs::File::open(&path)
+    let mut f = eitri::fs::open(b, &path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     let mut h = sha2::Sha256::new();
     let mut buf = vec![0u8; sleipnir::sync::bundle::CHUNK];
@@ -1041,13 +1065,14 @@ pub fn make_bundle(
 /// Sends FILE as bundle ID of attempt R through SEND, in 1 MiB chunks from FROM_OFFSET; each chunk carries the total
 /// and the bundle's sha256. False when the link ended first.
 pub fn send_bundle(
+    b: &saman::Blocking,
     send: &dyn Fn(Frame) -> bool,
     r: &JobRef,
     id: &str,
     file: &BundleFile,
     from_offset: u64,
 ) -> villa::Result<bool> {
-    let mut f = std::fs::File::open(&file.path)
+    let mut f = eitri::fs::open(b, &file.path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", file.path.display())))?;
     f.seek(SeekFrom::Start(from_offset))
         .map_err(|e| villa::Error::io(e.to_string()))?;
@@ -1385,7 +1410,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let (work, a) = cloned(b, t.path());
             let other = t.path().join("other");
-            std::fs::create_dir_all(&other).unwrap();
+            eitri::fs::create_dir_all(b, &other).unwrap();
             git(b, &other, &["init", "-q"]);
             let o = commit(b, &other, "o", "o\n");
             assert_ne!(a, o);
@@ -1522,8 +1547,8 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (work, _) = cloned(b, t.path());
-            std::fs::create_dir_all(work.join(".claude")).unwrap();
-            std::fs::create_dir_all(work.join("src")).unwrap();
+            eitri::fs::create_dir_all(b, work.join(".claude")).unwrap();
+            eitri::fs::create_dir_all(b, work.join("src")).unwrap();
             for (f, text) in [
                 (".envrc", "export TOKEN=x\n"),
                 ("mise.toml", "[tools]\n"),
@@ -1545,27 +1570,33 @@ mod tests {
                 ManifestEntry::File { path, .. } | ManifestEntry::Deleted { path } => path.clone(),
             };
             for r in [RunnerTrust::Mine, RunnerTrust::MyCloud, RunnerTrust::Shared] {
-                let sent: Vec<Vec<u8>> = overlay_for(&f, r).unwrap().iter().map(path).collect();
+                let sent: Vec<Vec<u8>> = overlay_for(b, &f, r).unwrap().iter().map(path).collect();
                 assert_eq!(sent, vec![b"src/a.rs".to_vec()], "{r:?}");
             }
             // only protected files changed: nothing to send, so a shared runner may take it even with the overlay off
-            std::fs::remove_file(work.join("src/a.rs")).unwrap();
+            eitri::fs::remove_file(b, work.join("src/a.rs")).unwrap();
             f = freeze(b, &work, &[], Visibility::Public, false, &blobs).unwrap();
-            assert_eq!(overlay_for(&f, RunnerTrust::Shared).unwrap(), vec![]);
+            assert_eq!(overlay_for(b, &f, RunnerTrust::Shared).unwrap(), vec![]);
             // the bytes of every sent file are in the hub's store, under their hash
             eitri::fs::write(b, work.join("src/a.rs"), "fn a() {}\n").unwrap();
             f = freeze(b, &work, &[], Visibility::Public, true, &blobs).unwrap();
             let Some(ManifestEntry::File {
                 sha256: Sha256(sha),
                 ..
-            }) = overlay_for(&f, RunnerTrust::Mine).unwrap().first().cloned()
+            }) = overlay_for(b, &f, RunnerTrust::Mine)
+                .unwrap()
+                .first()
+                .cloned()
             else {
                 panic!("a file")
             };
-            assert_eq!(std::fs::read(blob_path(&f, &sha)).unwrap(), b"fn a() {}\n");
+            assert_eq!(
+                eitri::fs::read(b, blob_path(&f, &sha)).unwrap(),
+                b"fn a() {}\n"
+            );
             assert_eq!(blob_path(&f, &sha), blobs.join("blobs").join(hex(&sha)));
             // a protected file's bytes never reach the store
-            let kept = std::fs::read_dir(blobs.join("blobs")).unwrap().count();
+            let kept = eitri::fs::read_dir(b, blobs.join("blobs")).unwrap().count();
             assert_eq!(kept, 1, "only src/a.rs's bytes are kept");
         })
         .unwrap();
@@ -1604,7 +1635,7 @@ mod tests {
                 true
             };
             let from = (1 << 20) + 5;
-            assert!(send_bundle(&send, &r, "b1", &file, from).unwrap());
+            assert!(send_bundle(b2, &send, &r, "b1", &file, from).unwrap());
             let mut at = from;
             let mut bytes = vec![];
             for f in sent.borrow().iter() {
@@ -1626,9 +1657,12 @@ mod tests {
                 bytes.extend_from_slice(chunk);
             }
             assert_eq!(at, file.size);
-            assert_eq!(bytes, std::fs::read(&file.path).unwrap()[from as usize..]);
+            assert_eq!(
+                bytes,
+                eitri::fs::read(b2, &file.path).unwrap()[from as usize..]
+            );
             let path = file.path.clone();
-            drop(file);
+            file.end(b2);
             assert!(!path.exists(), "the hub's temporary file goes with it");
         })
         .unwrap();

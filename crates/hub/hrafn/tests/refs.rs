@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 /// PATH's references in LANG, by name.
 fn refs(b: &saman::Blocking, path: &str, lang: Lang, text: &str) -> HashMap<String, Ref> {
-    let (_, _, refs) = chunk_file_refs(b, crate::set(), path, lang, false, text, BUDGET);
+    let (_, _, refs) = chunk_file_refs(b, crate::set(b), path, lang, false, text, BUDGET);
     refs.into_iter().map(|r| (r.name.clone(), r)).collect()
 }
 

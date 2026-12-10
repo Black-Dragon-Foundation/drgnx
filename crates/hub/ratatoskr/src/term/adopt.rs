@@ -70,10 +70,10 @@ pub async fn connect_started(
     within: Duration,
 ) -> io::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello)> {
     let path = socket.to_owned();
-    let s = crate::clock::blocking(move |_b| {
+    let s = crate::clock::blocking(move |b| {
         let deadline = crate::clock::real_now() + bind_within;
         loop {
-            match std::os::unix::net::UnixStream::connect(&path) {
+            match eitri::socket::connect_unix(b, &path) {
                 Ok(s) => return Ok(s),
                 Err(e) if crate::clock::real_now() >= deadline => return Err(e),
                 Err(_) => stund::real::sleep_blocking(Duration::from_millis(20)),

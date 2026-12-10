@@ -17,12 +17,12 @@ fn set(include: &[&str], ignore: &[&str], no_embed: &[&str]) -> RuleSet {
     }
 }
 
-fn allow_all(_: &str) -> bool {
+fn allow_all(_: &saman::Blocking, _: &str) -> bool {
     true
 }
 
 fn decide(r: &Rules, path: &str) -> Decision {
-    r.decide(path, &allow_all)
+    saman::entry(|b| r.decide(b, path, &allow_all)).unwrap()
 }
 
 fn none() -> RuleSet {
@@ -121,21 +121,24 @@ fn deny_list_beats_every_layer() {
         &[],
     );
     let r = Rules::new(&all, &all, &all, &["sub/nested".to_string()]);
-    let deny = |p: &str| !p.starts_with("private/");
-    for path in [
-        "private/a.rs",
-        ".env",
-        "id_rsa",
-        ".hidden/x.rs",
-        "dir/.dot.rs",
-        "sub/nested/a.rs",
-        "new\nline.rs",
-    ] {
-        let d = r.decide(path, &deny);
-        assert_eq!(vl(&d), (Verdict::Ignored, Layer::Builtin), "{path}: {d:?}");
-        assert!(d.rule.is_some(), "{path} says why");
-    }
-    assert_eq!(r.decide("ok.rs", &deny).verdict, Verdict::Index);
+    let deny = |_: &saman::Blocking, p: &str| !p.starts_with("private/");
+    saman::entry(|b| {
+        for path in [
+            "private/a.rs",
+            ".env",
+            "id_rsa",
+            ".hidden/x.rs",
+            "dir/.dot.rs",
+            "sub/nested/a.rs",
+            "new\nline.rs",
+        ] {
+            let d = r.decide(b, path, &deny);
+            assert_eq!(vl(&d), (Verdict::Ignored, Layer::Builtin), "{path}: {d:?}");
+            assert!(d.rule.is_some(), "{path} says why");
+        }
+        assert_eq!(r.decide(b, "ok.rs", &deny).verdict, Verdict::Index);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -204,20 +207,20 @@ fn defaults_list_is_the_designs() {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    crate::gitfx::git(dir, args);
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    crate::gitfx::git(b, dir, args);
 }
 
 /// A repository of MANIFEST (everything added to the index) under the real path of the temp dir.
 fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    git(dir.path(), &["init", "-q"]);
+    git(b, dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::replace_file(b, &f, c.as_bytes()).unwrap();
     }
-    git(dir.path(), &["add", "-A"]);
+    git(b, dir.path(), &["add", "-A"]);
     dir
 }
 
@@ -305,9 +308,9 @@ async fn store_of(d: &Path) -> CodeStore {
     crate::open_store_on(&d.join(".git/code.db")).await.unwrap()
 }
 
-async fn index(s: &CodeStore, d: &Path, l: &[Listed]) {
+async fn index(_b: &saman::Blocking, s: &CodeStore, d: &Path, l: &[Listed]) {
     let root = d.to_path_buf();
-    let read = hrafn::read_with(move |_, p| std::fs::read(root.join(p)));
+    let read = hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p)));
     refresh(s, l, &read, &[]).await.unwrap();
 }
 
@@ -329,69 +332,75 @@ async fn chunk_counts(s: &CodeStore, path: &str) -> (i64, i64) {
 
 #[test]
 fn no_embed_is_listed_without_vectors() {
-    saman::block_on_current(async {
-        let d = repo_async(&[
-            ("a.rs", "fn alpha_thing() {}\n"),
-            (
-                "data/table.json",
-                "{\"words\": \"several words of plain text for one chunk\"}\n",
-            ),
-        ])
-        .await;
-        let cfg = user(set(&[], &[], &["*.json"]));
-        let l = run_on(d.path(), &cfg).await.unwrap();
-        assert_eq!(
-            names(&l),
-            ["a.rs", "data/table.json"],
-            "listed, not ignored"
-        );
-        let s = store_of(d.path()).await;
-        index(&s, d.path(), &l).await;
-        let (n, embedded) = chunk_counts(&s, "data/table.json").await;
-        assert!(n > 0, "keyword and symbol search have its chunks");
-        assert_eq!(embedded, 0, "no vectors wanted");
-        assert!(chunk_counts(&s, "a.rs").await.1 > 0);
-        let cache = crate::open_writer_on(
-            d.path().join(".git/vectors"),
-            "7ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee5",
-            "{}",
-        )
-        .await
-        .unwrap();
-        let wanted = missing(&s, &cache, 100).await.unwrap();
-        assert!(!wanted.is_empty());
-        assert!(
-            wanted.iter().all(|(_, _, t)| !t.contains("plain text")),
-            "missing() never offers a no-embed file: {wanted:?}"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let d = repo_async(&[
+                ("a.rs", "fn alpha_thing() {}\n"),
+                (
+                    "data/table.json",
+                    "{\"words\": \"several words of plain text for one chunk\"}\n",
+                ),
+            ])
+            .await;
+            let cfg = user(set(&[], &[], &["*.json"]));
+            let l = run_on(d.path(), &cfg).await.unwrap();
+            assert_eq!(
+                names(&l),
+                ["a.rs", "data/table.json"],
+                "listed, not ignored"
+            );
+            let s = store_of(d.path()).await;
+            index(b, &s, d.path(), &l).await;
+            let (n, embedded) = chunk_counts(&s, "data/table.json").await;
+            assert!(n > 0, "keyword and symbol search have its chunks");
+            assert_eq!(embedded, 0, "no vectors wanted");
+            assert!(chunk_counts(&s, "a.rs").await.1 > 0);
+            let cache = crate::open_writer_on(
+                d.path().join(".git/vectors"),
+                "7ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee5",
+                "{}",
+            )
+            .await
+            .unwrap();
+            let wanted = missing(&s, &cache, 100).await.unwrap();
+            assert!(!wanted.is_empty());
+            assert!(
+                wanted.iter().all(|(_, _, t)| !t.contains("plain text")),
+                "missing() never offers a no-embed file: {wanted:?}"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// The rule moves, the file's blob does not: its chunks are written again, with the flag the rule now says.
 #[test]
 fn a_no_embed_rule_added_later_rewrites_the_chunks() {
-    saman::block_on_current(async {
-        let d = repo_async(&[(
-            "data/table.json",
-            "{\"words\": \"several words of plain text for one chunk\"}\n",
-        )])
-        .await;
-        let s = store_of(d.path()).await;
-        let l = run_on(d.path(), &Config::default()).await.unwrap();
-        index(&s, d.path(), &l).await;
-        let (n, embedded) = chunk_counts(&s, "data/table.json").await;
-        assert!(n > 0 && embedded == n, "embedded at first");
-        let l = run_on(d.path(), &user(set(&[], &[], &["*.json"])))
-            .await
-            .unwrap();
-        index(&s, d.path(), &l).await;
-        assert_eq!(chunk_counts(&s, "data/table.json").await.1, 0);
-        // and taken away again
-        let l = run_on(d.path(), &Config::default()).await.unwrap();
-        index(&s, d.path(), &l).await;
-        let (n, embedded) = chunk_counts(&s, "data/table.json").await;
-        assert!(n > 0 && embedded == n);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let d = repo_async(&[(
+                "data/table.json",
+                "{\"words\": \"several words of plain text for one chunk\"}\n",
+            )])
+            .await;
+            let s = store_of(d.path()).await;
+            let l = run_on(d.path(), &Config::default()).await.unwrap();
+            index(b, &s, d.path(), &l).await;
+            let (n, embedded) = chunk_counts(&s, "data/table.json").await;
+            assert!(n > 0 && embedded == n, "embedded at first");
+            let l = run_on(d.path(), &user(set(&[], &[], &["*.json"])))
+                .await
+                .unwrap();
+            index(b, &s, d.path(), &l).await;
+            assert_eq!(chunk_counts(&s, "data/table.json").await.1, 0);
+            // and taken away again
+            let l = run_on(d.path(), &Config::default()).await.unwrap();
+            index(b, &s, d.path(), &l).await;
+            let (n, embedded) = chunk_counts(&s, "data/table.json").await;
+            assert!(n > 0 && embedded == n);
+        })
     })
+    .unwrap();
 }
 
 #[test]
@@ -400,10 +409,10 @@ fn toml_that_cannot_be_read_turns_search_off() {
         let d = repo(b, &[("a.rs", "fn a() {}\n")]);
         let toml = d.path().join(".drgnx/search.toml");
         // a directory where the file should be
-        std::fs::create_dir_all(&toml).unwrap();
+        eitri::fs::create_dir_all(b, &toml).unwrap();
         let e = run(b, d.path(), &Config::default()).unwrap_err();
         assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
-        std::fs::remove_dir(&toml).unwrap();
+        eitri::fs::remove_dir(b, &toml).unwrap();
         // the other ways a file is unreadable: empty, not TOML, a key that is none of the three, a list that holds a
         // number, a value that is no list, over 64 KiB
         let big = format!("ignore = [\"{}\"]\n", "x".repeat(70 * 1024));
@@ -443,7 +452,7 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
         ("licence-check/LICENSE", "text\n"),
     ]);
     let toml = d.path().join(".drgnx/search.toml");
-    std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, toml.parent().unwrap()).unwrap();
     eitri::replace_file(b, &toml, b"# the team's rules\nignore = [\"notes/\", \"!licence-check/LICENSE\"]\nno-embed = [\"*.json\"]\n")
     .unwrap();
     let mut snap = Snapshot::default();
@@ -482,7 +491,7 @@ fn why_names_the_layer_that_decided() {
                 ("data/t.json", "{}\n"),
             ],
         );
-        std::fs::create_dir_all(d.path().join(".drgnx")).unwrap();
+        eitri::fs::create_dir_all(b2, d.path().join(".drgnx")).unwrap();
         eitri::replace_file(
             b2,
             &d.path().join(".drgnx/search.toml"),

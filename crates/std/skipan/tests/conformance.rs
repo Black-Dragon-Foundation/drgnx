@@ -495,10 +495,10 @@ fn project_files_are_read_per_project_and_project_local_wins() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("repo");
-        std::fs::create_dir_all(root.join(".drgnx")).expect("a dir");
+        eitri::fs::create_dir_all(b, root.join(".drgnx")).expect("a dir");
         let shared = root.join(".drgnx/settings.toml");
         let private = sb.home().join("config/projects/ab12/settings.toml");
-        std::fs::create_dir_all(private.parent().expect("a parent")).expect("a dir");
+        eitri::fs::create_dir_all(b, private.parent().expect("a parent")).expect("a dir");
         put(
             b,
             &shared,
@@ -609,7 +609,7 @@ fn set_writes_atomically() {
     saman::entry(|b2| {
     let sb = raun::Sandbox::new();
     let dir = sb.home().join("cfg");
-    std::fs::create_dir_all(&dir).expect("a dir");
+    eitri::fs::create_dir_all(b2, &dir).expect("a dir");
     let path = dir.join("user.toml");
     let s = settings();
     s.attach(Level::User, &path).expect("attaches");
@@ -623,7 +623,7 @@ fn set_writes_atomically() {
         .expect("an integer fits a float");
 
     // the file is whole and the folder holds nothing else (no temporary file is left)
-    let names: Vec<_> = std::fs::read_dir(&dir)
+    let names: Vec<_> = eitri::fs::read_dir(b2, &dir)
         .expect("lists")
         .flatten()
         .map(|e| e.file_name())
@@ -1072,10 +1072,10 @@ fn a_denied_key_is_skipped_in_a_project_file_and_refused_by_set() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("repo");
-        std::fs::create_dir_all(root.join(".drgnx")).expect("a dir");
+        eitri::fs::create_dir_all(b, root.join(".drgnx")).expect("a dir");
         let shared = root.join(".drgnx/settings.toml");
         let private = sb.home().join("config/projects/ab12/settings.toml");
-        std::fs::create_dir_all(private.parent().expect("a parent")).expect("a dir");
+        eitri::fs::create_dir_all(b, private.parent().expect("a parent")).expect("a dir");
         put(
             b,
             &shared,
@@ -1153,10 +1153,10 @@ fn a_path_that_leaves_the_project_is_skipped() {
     let sb = raun::Sandbox::new();
     let root = sb.home().join("repo");
     let outside = sb.home().join("outside");
-    std::fs::create_dir_all(root.join(".drgnx")).expect("a dir");
-    std::fs::create_dir_all(root.join("src")).expect("a dir");
-    std::fs::create_dir_all(&outside).expect("a dir");
-    std::os::unix::fs::symlink(&outside, root.join("link")).expect("a link");
+    eitri::fs::create_dir_all(b, root.join(".drgnx")).expect("a dir");
+    eitri::fs::create_dir_all(b, root.join("src")).expect("a dir");
+    eitri::fs::create_dir_all(b, &outside).expect("a dir");
+    eitri::fs::symlink(b, &outside, root.join("link")).expect("a link");
     let shared = root.join(".drgnx/settings.toml");
     put(b,
         &shared,

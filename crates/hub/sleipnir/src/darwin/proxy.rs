@@ -145,12 +145,11 @@ pub fn serve(l: TcpListener, allow: Vec<AllowEntry>) -> villa::Result<Proxy> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::io::{Read, Write};
     use std::os::fd::IntoRawFd;
 
-    fn answer(port: u16, target: &str) -> String {
-        let mut c = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    fn answer(b: &saman::Blocking, port: u16, target: &str) -> String {
+        let mut c = eitri::socket::connect_tcp(b, (Ipv4Addr::LOCALHOST, port)).unwrap();
         write!(c, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").unwrap();
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
@@ -186,12 +185,15 @@ mod tests {
     /// is needed to show either).
     #[test]
     fn the_proxy_refuses_what_the_list_doesnt_hold() {
-        let p = bind().unwrap();
-        let _p = serve(p.v4, crate::net::allow_list("example.com:443\n").unwrap()).unwrap();
-        for target in ["other.example:443", "example.com:80", "10.1.2.3:443"] {
-            let a = answer(p.port, target);
-            assert!(a.starts_with("HTTP/1.1 403"), "{target}: {a}");
-        }
+        saman::entry(|b| {
+            let p = bind().unwrap();
+            let _p = serve(p.v4, crate::net::allow_list("example.com:443\n").unwrap()).unwrap();
+            for target in ["other.example:443", "example.com:80", "10.1.2.3:443"] {
+                let a = answer(b, p.port, target);
+                assert!(a.starts_with("HTTP/1.1 403"), "{target}: {a}");
+            }
+        })
+        .unwrap();
     }
 
     /// [D] Job-exec takes its inherited sockets only when they listen on the loopback port the profile names: they
@@ -212,7 +214,7 @@ mod tests {
             let p = take(b, fd, v6, port, d.path()).unwrap();
             assert!(cloexec(fd));
             assert!(v6.is_none_or(cloexec));
-            assert!(answer(port, "other.example:443").starts_with("HTTP/1.1 403"));
+            assert!(answer(b, port, "other.example:443").starts_with("HTTP/1.1 403"));
             drop(p);
 
             let (fd, port) = v4_only();
@@ -226,7 +228,9 @@ mod tests {
             let e = take(b, fd, Some(not_v6), port, d.path()).err().unwrap();
             assert!(e.message().contains(&format!("not [::1]:{port}")), "{e}");
 
-            let file = fs::File::open(d.path().join(ALLOW)).unwrap().into_raw_fd();
+            let file = eitri::fs::open(b, d.path().join(ALLOW))
+                .unwrap()
+                .into_raw_fd();
             assert!(take(b, file, None, port, d.path()).is_err());
             assert!(take(b, 1_000_000, None, port, d.path()).is_err());
 

@@ -3,8 +3,6 @@
 //! macOS, xcode-select naming the Command Line Tools (Xcode under `/Applications` is refused; CI selects the CLT).
 
 use std::ffi::OsString;
-use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -12,9 +10,9 @@ use draugr::git::{GitCall, GitRefusal, Place, check_trusted_repo, command, git_p
 use eitri::FsError;
 
 /// A temporary root with no link in its path (macOS's `/var` is one), so eitri's opens accept it.
-fn root() -> (tempfile::TempDir, PathBuf) {
+fn root(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::Builder::new().prefix("glp-").tempdir().unwrap();
-    let path = fs::canonicalize(dir.path()).unwrap();
+    let path = eitri::fs::canonicalize(b, dir.path()).unwrap();
     (dir, path)
 }
 
@@ -101,7 +99,7 @@ fn planted_repo(b: &saman::Blocking, home: &Path, name: &str, canary: &Path) -> 
 #[test]
 fn a_planted_fsmonitor_and_hook_never_run() {
     saman::entry(|b| {
-        let (_dir, home) = root();
+        let (_dir, home) = root(b);
         // The control: plain git runs both.
         let canary = home.join("canary-control");
         let repo = planted_repo(b, &home, "control", &canary);
@@ -128,7 +126,7 @@ fn a_planted_fsmonitor_and_hook_never_run() {
 
 /// A bare-looking git dir: just a directory with a `config` file.
 fn git_dir(b: &saman::Blocking, path: &Path) {
-    fs::create_dir_all(path).unwrap();
+    eitri::fs::create_dir_all(b, path).unwrap();
     eitri::replace_file(b, &path.join("config"), b"[core]\n").unwrap();
 }
 
@@ -142,7 +140,7 @@ fn refused_in_ledger(r: Result<(), GitRefusal>) -> PathBuf {
 #[test]
 fn a_gitdir_file_into_a_ledger_folder_is_refused() {
     saman::entry(|b| {
-        let (_dir, t) = root();
+        let (_dir, t) = root(b);
         let ledger = t.join("ledger");
         git_dir(b, &ledger.join("gd"));
         let in_ledger = |p: &Path| p == ledger;
@@ -152,7 +150,7 @@ fn a_gitdir_file_into_a_ledger_folder_is_refused() {
             "gitdir: ../repo/../ledger/gd".to_string(),
         ] {
             let repo = t.join("repo");
-            fs::create_dir_all(&repo).unwrap();
+            eitri::fs::create_dir_all(b, &repo).unwrap();
             eitri::replace_file(b, &repo.join(".git"), line.as_bytes()).unwrap();
             // The control: with no ledger folder, the same repository passes.
             check_trusted_repo(b, &repo, &|_| false).unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -177,7 +175,7 @@ fn a_gitdir_file_into_a_ledger_folder_is_refused() {
 #[test]
 fn a_commondir_in_a_ledger_folder_is_refused() {
     saman::entry(|b| {
-        let (_dir, t) = root();
+        let (_dir, t) = root(b);
         let ledger = t.join("ledger");
         git_dir(b, &ledger.join("common"));
         let gd = t.join("outside/gd");
@@ -188,7 +186,7 @@ fn a_commondir_in_a_ledger_folder_is_refused() {
         ] {
             eitri::replace_file(b, &gd.join("commondir"), line.as_bytes()).unwrap();
             let repo = t.join("repo");
-            fs::create_dir_all(&repo).unwrap();
+            eitri::fs::create_dir_all(b, &repo).unwrap();
             eitri::replace_file(
                 b,
                 &repo.join(".git"),
@@ -209,7 +207,7 @@ fn a_commondir_in_a_ledger_folder_is_refused() {
 #[test]
 fn a_real_worktree_passes_and_its_main_repository_in_a_ledger_is_refused() {
     saman::entry(|b| {
-        let (_dir, home) = root();
+        let (_dir, home) = root(b);
         let canary = home.join("canary");
         let main = planted_repo(b, &home, "main", &canary);
         plain_git(&home, &main, &["worktree", "add", "-q", "../wt", "b"]);
@@ -228,15 +226,15 @@ fn a_real_worktree_passes_and_its_main_repository_in_a_ledger_is_refused() {
 #[test]
 fn links_in_the_git_metadata_are_refused() {
     saman::entry(|b| {
-        let (_dir, t) = root();
+        let (_dir, t) = root(b);
         let ledger = t.join("ledger");
         git_dir(b, &ledger);
         // `config` a link (it could point into a ledger folder).
         let gd = t.join("gd");
-        fs::create_dir_all(&gd).unwrap();
-        symlink(ledger.join("config"), gd.join("config")).unwrap();
+        eitri::fs::create_dir_all(b, &gd).unwrap();
+        eitri::fs::symlink(b, ledger.join("config"), gd.join("config")).unwrap();
         let repo = t.join("repo");
-        fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all(b, &repo).unwrap();
         eitri::replace_file(
             b,
             &repo.join(".git"),
@@ -255,11 +253,12 @@ fn links_in_the_git_metadata_are_refused() {
             check_trusted_repo(b, &repo, &|_| false)
         );
         // A worktree's `config.worktree` a link.
-        fs::remove_file(gd.join("config")).unwrap();
+        eitri::fs::remove_file(b, gd.join("config")).unwrap();
         eitri::replace_file(b, &gd.join("config"), b"[core]\n").unwrap();
         check_trusted_repo(b, &repo, &|_| false).unwrap();
-        fs::create_dir_all(gd.join("worktrees/w")).unwrap();
-        symlink(
+        eitri::fs::create_dir_all(b, gd.join("worktrees/w")).unwrap();
+        eitri::fs::symlink(
+            b,
             ledger.join("config"),
             gd.join("worktrees/w/config.worktree"),
         )
@@ -272,10 +271,10 @@ fn links_in_the_git_metadata_are_refused() {
             })
         ));
         // `worktrees` itself a link, then `commondir` a link: neither is read as absent.
-        fs::remove_dir_all(gd.join("worktrees")).unwrap();
+        eitri::fs::remove_dir_all(b, gd.join("worktrees")).unwrap();
         check_trusted_repo(b, &repo, &|_| false).unwrap();
-        fs::create_dir_all(ledger.join("wts")).unwrap();
-        symlink(ledger.join("wts"), gd.join("worktrees")).unwrap();
+        eitri::fs::create_dir_all(b, ledger.join("wts")).unwrap();
+        eitri::fs::symlink(b, ledger.join("wts"), gd.join("worktrees")).unwrap();
         assert!(matches!(
             check_trusted_repo(b, &repo, &|_| false),
             Err(GitRefusal::Fs {
@@ -283,9 +282,9 @@ fn links_in_the_git_metadata_are_refused() {
                 ..
             })
         ));
-        fs::remove_file(gd.join("worktrees")).unwrap();
+        eitri::fs::remove_file(b, gd.join("worktrees")).unwrap();
         eitri::replace_file(b, &ledger.join("commondir"), b"../gd\n").unwrap();
-        symlink(ledger.join("commondir"), gd.join("commondir")).unwrap();
+        eitri::fs::symlink(b, ledger.join("commondir"), gd.join("commondir")).unwrap();
         assert!(matches!(
             check_trusted_repo(b, &repo, &|_| false),
             Err(GitRefusal::Fs {
@@ -295,8 +294,8 @@ fn links_in_the_git_metadata_are_refused() {
         ));
         // `.git` itself a link.
         let repo2 = t.join("repo2");
-        fs::create_dir_all(&repo2).unwrap();
-        symlink(&gd, repo2.join(".git")).unwrap();
+        eitri::fs::create_dir_all(b, &repo2).unwrap();
+        eitri::fs::symlink(b, &gd, repo2.join(".git")).unwrap();
         assert!(matches!(
             check_trusted_repo(b, &repo2, &|_| false),
             Err(GitRefusal::Fs {
@@ -311,9 +310,9 @@ fn links_in_the_git_metadata_are_refused() {
 #[test]
 fn a_tramp_looking_gitdir_is_just_a_missing_path() {
     saman::entry(|b| {
-        let (_dir, t) = root();
+        let (_dir, t) = root(b);
         let repo = t.join("repo");
-        fs::create_dir_all(&repo).unwrap();
+        eitri::fs::create_dir_all(b, &repo).unwrap();
         eitri::replace_file(b, &repo.join(".git"), b"gitdir: /ssh:canary:/x\n").unwrap();
         match check_trusted_repo(b, &repo, &|_| false) {
             Err(GitRefusal::Fs {

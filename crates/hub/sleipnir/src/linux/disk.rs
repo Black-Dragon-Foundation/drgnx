@@ -11,7 +11,6 @@ use crate::linux::jobexec::{self, KILL_REASON};
 use crate::linux::probe::Probe;
 use crate::linux::result::RESULT;
 use forseti::classify::infra;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,15 +21,17 @@ pub const EVERY: Duration = Duration::from_secs(10);
 pub const DISK_START: &str = "disk-start";
 
 /// The bytes of the regular files under DIR, never following a link.
-pub fn size(dir: &Path) -> u64 {
-    let Ok(rd) = fs::read_dir(dir) else { return 0 };
+pub fn size(b: &saman::Blocking, dir: &Path) -> u64 {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return 0;
+    };
     let mut n = 0;
     for e in rd.flatten() {
-        let Ok(m) = fs::symlink_metadata(e.path()) else {
+        let Ok(m) = eitri::fs::symlink_metadata(b, e.path()) else {
             continue;
         };
         if m.is_dir() {
-            n += size(&e.path());
+            n += size(b, &e.path());
         } else if m.is_file() {
             n += m.len();
         }
@@ -53,7 +54,7 @@ pub fn growth(b: &saman::Blocking, dir: &Path) -> Option<u64> {
     .trim()
     .parse()
     .ok()?;
-    Some(size(dir).saturating_sub(start))
+    Some(size(b, dir).saturating_sub(start))
 }
 
 /// The running attempt in DIR grew past its own cap (`disk_gib`, [`crate::linux::overlay::DISK_CAP`]): what it wrote in
@@ -67,7 +68,7 @@ pub fn over_cap(b: &saman::Blocking, dir: &Path) -> bool {
 
 /// The running attempt under `<root>/jobs/` that grew most.
 pub fn grew_most(b2: &saman::Blocking, root: &Path) -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = fs::read_dir(root.join("jobs"))
+    let mut dirs: Vec<PathBuf> = eitri::fs::read_dir(b2, root.join("jobs"))
         .ok()?
         .flatten()
         .map(|e| e.path())
@@ -130,7 +131,7 @@ pub fn check(
         let Some(most) = grew_most(b, root) else {
             return false;
         };
-        if fs::canonicalize(&most).ok() != fs::canonicalize(dir).ok() {
+        if eitri::fs::canonicalize(b, &most).ok() != eitri::fs::canonicalize(b, dir).ok() {
             return false;
         }
         format!("infra: {}", infra::DISK)
@@ -160,7 +161,7 @@ pub fn watch(b2: &saman::Blocking, root: PathBuf, dir: PathBuf, container: Optio
     if let Err(e) = eitri::replace_file(
         b2,
         std::path::Path::new(&dir.join(DISK_START)),
-        AsRef::<[u8]>::as_ref(&size(&dir).to_string()),
+        AsRef::<[u8]>::as_ref(&size(b2, &dir).to_string()),
     ) {
         tracing::warn!(error = %e, "the disk watch could not record its start size");
     }
@@ -204,7 +205,7 @@ mod tests {
             let jobs = t.path().join("jobs");
             let mk = |n: &str, start: Option<u64>, add: usize| {
                 let d = jobs.join(n);
-                fs::create_dir_all(d.join("target")).unwrap();
+                eitri::fs::create_dir_all(b2, d.join("target")).unwrap();
                 eitri::replace_file(
                     b2,
                     std::path::Path::new(&d.join("target/out")),
@@ -259,7 +260,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let d = t.path().join("a1.1");
-            fs::create_dir_all(d.join("tree.upper")).unwrap();
+            eitri::fs::create_dir_all(b, d.join("tree.upper")).unwrap();
             eitri::replace_file(b, std::path::Path::new(&d.join(DISK_START)), "0".as_bytes())
                 .unwrap();
             eitri::replace_file(
@@ -340,7 +341,7 @@ mod tests {
             };
             let mk = |n: &str, add: usize| {
                 let d = root.join("jobs").join(n);
-                fs::create_dir_all(&d).unwrap();
+                eitri::fs::create_dir_all(b, &d).unwrap();
                 eitri::replace_file(b, std::path::Path::new(&d.join(DISK_START)), "0".as_bytes())
                     .unwrap();
                 eitri::replace_file(

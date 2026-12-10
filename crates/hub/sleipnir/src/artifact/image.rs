@@ -264,6 +264,19 @@ pub fn digest_of(id: &str) -> String {
     format!("sha256:{}", id.strip_prefix("sha256:").unwrap_or(id))
 }
 
+/// The record REC written into the part folder PART.
+fn write_record(b: &saman::Blocking, part: &std::path::Path, rec: &Recorded) -> villa::Result<()> {
+    eitri::replace_file(
+        b,
+        std::path::Path::new(&part.join(RECORD)),
+        AsRef::<[u8]>::as_ref(
+            &serde_json::to_vec_pretty(rec).map_err(|e| villa::Error::internal(e.to_string()))?,
+        ),
+    )
+    .map_err(|e| villa::Error::io(e.to_string()))?;
+    Ok(())
+}
+
 /// Commits the image artifact PART with its record REC into REG at NOW: one artifact item, whose part the podman image
 /// is (artifact placement spec §7.1), so the guard removes the folder and the image together. Returns its folder.
 pub fn commit(
@@ -273,14 +286,10 @@ pub fn commit(
     reg: &mut crate::sync::register::Register,
     now: u64,
 ) -> villa::Result<std::path::PathBuf> {
-    eitri::replace_file(
-        b,
-        std::path::Path::new(&part.path().join(RECORD)),
-        AsRef::<[u8]>::as_ref(
-            &serde_json::to_vec_pretty(rec).map_err(|e| villa::Error::internal(e.to_string()))?,
-        ),
-    )
-    .map_err(|e| villa::Error::io(e.to_string()))?;
+    if let Err(e) = write_record(b, part.path(), rec) {
+        part.abandon(b);
+        return Err(e);
+    }
     let id = part.item_id();
     let done = part.commit(b, reg, now)?;
     reg.transition(
@@ -401,6 +410,7 @@ pub fn built_id(b: &saman::Blocking, iidfile: &std::path::Path) -> villa::Result
 /// only when RA allows `build-net`, and FROM (its base input's image ID here) as its base.
 #[cfg(feature = "linux")]
 pub fn job_argv(
+    b2: &saman::Blocking,
     b: &forseti::ArtifactBuild,
     src: &std::path::Path,
     cache: &std::path::Path,
@@ -440,7 +450,7 @@ pub fn job_argv(
                 proxy: None,
                 from: from.map(str::to_string),
             };
-            std::fs::create_dir_all(&req.cache)
+            eitri::fs::create_dir_all(b2, &req.cache)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", req.cache.display())))?;
             strings(podman::build_argv(&req, ra).map_err(|r| bad(r.message))?)
         }
@@ -500,7 +510,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         for (p, c) in files {
             let f = t.path().join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
             eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&c)).unwrap();
         }
         let script =

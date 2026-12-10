@@ -166,7 +166,14 @@ pub fn replay(history: &[(u64, String)]) -> Vec<Value> {
 }
 
 /// One `agy:` word of a turn; true when the turn was cancelled.
-pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) -> bool {
+pub(super) fn word(
+    b: &saman::Blocking,
+    a: &mut Agent,
+    sid: &str,
+    turn: u64,
+    what: &str,
+    rest: &str,
+) -> bool {
     let (kind, arg) = rest
         .split_once(char::is_whitespace)
         .map_or((rest, ""), |(k, r)| (k, r.trim()));
@@ -211,7 +218,7 @@ pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) 
             let tid = open_call(a, sid, turn, kind, arg);
             // two minutes at most, so a hub that is gone does not leave it running
             for _ in 0..2400 {
-                if a.sleep(sid, Duration::from_millis(50)) {
+                if a.sleep(b, sid, Duration::from_millis(50)) {
                     a.update(
                         sid,
                         json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "failed",
@@ -268,7 +275,7 @@ pub(super) fn word(a: &mut Agent, sid: &str, turn: u64, what: &str, rest: &str) 
                 json!({"sessionId": sid, "message": rest,
                     "requestedSchema": {"type": "object", "properties": {"answer": {"type": "string"}}}}),
             );
-            let said = match a.response(rid) {
+            let said = match a.response(b, rid) {
                 Some(r) if r.get("error").is_some() => {
                     format!("elicitation: {}", r["error"]["message"])
                 }

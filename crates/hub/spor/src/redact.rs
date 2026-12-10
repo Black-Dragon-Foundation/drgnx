@@ -109,7 +109,7 @@ pub fn redact(
             });
             if let Err(e) = st.run(id, &rewrite, &[id], std::collections::BTreeSet::new()) {
                 if let Some(log) = st.logs.get(&id) {
-                    log.discard(&prepared)?;
+                    log.discard(b, &prepared)?;
                 }
                 return Err(e);
             }

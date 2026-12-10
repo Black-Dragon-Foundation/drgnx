@@ -8,8 +8,8 @@ use stafr::{FontSettings, Fonts, Role};
 use std::process::ExitCode;
 
 /// Run the check: the exit code, with the one line of a failure on stderr.
-pub fn run() -> ExitCode {
-    match check() {
+pub fn run(b: &saman::Blocking) -> ExitCode {
+    match check(b) {
         Ok(()) => ExitCode::SUCCESS,
         Err(line) => {
             annall::cli_err(&format!("drgnx: self-check failed: {line}")).unwrap_or_default();
@@ -19,11 +19,11 @@ pub fn run() -> ExitCode {
 }
 
 /// The parts, in order; the first that fails names itself.
-pub fn check() -> villa::Result<()> {
+pub fn check(b: &saman::Blocking) -> villa::Result<()> {
     let settings = FontSettings::default();
     let fonts = Fonts::open(&settings)?;
     let scale = Scale::default();
-    if let Some(line) = missing_face(|r| fonts.metrics(r, &scale).ascent.0) {
+    if let Some(line) = missing_face(|r| fonts.metrics(b, r, &scale).ascent.0) {
         return Err(villa::Error::unavailable(line));
     }
     if mot::Theme::builtin().is_empty() {
@@ -46,8 +46,11 @@ mod tests {
 
     #[test]
     fn self_check_exits_0_headless_and_opens_no_window() {
-        // no display, no hub and no settings here: the check needs none of them
-        check().unwrap();
+        saman::entry(|b| {
+            // no display, no hub and no settings here: the check needs none of them
+            check(b).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]

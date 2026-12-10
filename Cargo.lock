@@ -2110,6 +2110,7 @@ name = "forseti"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "saman",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -3584,11 +3585,13 @@ dependencies = [
  "draugr",
  "eitri",
  "runstav",
+ "rustix",
  "saman",
  "serde",
  "serde_json",
  "skuld",
  "stund",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -3762,7 +3765,9 @@ name = "hulda"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
  "raun",
+ "saman",
  "stig",
  "tracing",
  "villa",
@@ -4599,6 +4604,7 @@ version = "0.1.0"
 dependencies = [
  "annall",
  "bytemuck",
+ "eitri",
  "glitnir",
  "kvardi",
  "mot",
@@ -6635,6 +6641,7 @@ version = "0.1.0"
 dependencies = [
  "huginn",
  "runstav",
+ "saman",
  "serde",
  "serde_json",
  "skald",
@@ -6646,8 +6653,10 @@ dependencies = [
 name = "saga"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "proptest",
  "pulldown-cmark",
+ "saman",
  "stund",
  "villa",
 ]
@@ -7152,6 +7161,7 @@ dependencies = [
  "saman",
  "stig",
  "stund",
+ "tempfile",
  "villa",
  "wayland-backend",
  "wayland-client",
@@ -7835,6 +7845,7 @@ name = "tafl"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "eitri",
  "proptest",
  "raun",
  "saman",

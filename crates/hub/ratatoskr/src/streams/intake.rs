@@ -56,8 +56,8 @@ fn now_ms() -> u64 {
 }
 
 /// The documents that have a journal under `root`: one folder for each, named by the document's id in 16 hex digits.
-pub(super) fn docs_in(root: &Path) -> villa::Result<Vec<DocId>> {
-    let rd = match std::fs::read_dir(root) {
+pub(super) fn docs_in(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<DocId>> {
+    let rd = match eitri::fs::read_dir(b, root) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
@@ -215,7 +215,7 @@ pub(super) fn intake_all(
     let mut sum = Taken::default();
     for (root, branch) in projects {
         let cause = saman::lock(noted).get(root).cloned().unwrap_or_default();
-        let docs = match docs_in(root) {
+        let docs = match docs_in(b, root) {
             Ok(d) => d,
             Err(e) => {
                 tracing::warn!(root = %root.display(), "streams: a journal folder is not read: {e}");

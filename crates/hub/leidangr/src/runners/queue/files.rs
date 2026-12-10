@@ -34,7 +34,7 @@ impl Files {
     pub(crate) fn start() -> villa::Result<Files> {
         let (tx, rx) = std::sync::mpsc::channel::<Work>();
         let thread = saman::spawn_thread("queue-files", move |b| {
-            while let Ok(w) = rx.recv() {
+            while let Ok(w) = saman::recv(b, &rx) {
                 w(b);
             }
         })?;
@@ -54,12 +54,12 @@ impl Files {
 
     /// The thread ends after the work sent before this call, and is joined: no file work is lost, and no thread stays.
     /// False when it ended in a panic.
-    pub(crate) fn stop(&self) -> bool {
+    pub(crate) fn stop(&self, b: &saman::Blocking) -> bool {
         saman::lock(&self.tx).take();
         let Some(thread) = saman::lock(&self.thread).take() else {
             return true;
         };
-        thread.join().is_ok()
+        saman::join(b, thread).is_ok()
     }
 }
 

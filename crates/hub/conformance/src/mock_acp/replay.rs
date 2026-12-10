@@ -164,7 +164,7 @@ pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     });
     loop {
         r.act(b);
-        match rx.recv() {
+        match saman::recv(b, &rx) {
             Ok(Input::Line(m)) => r.receive(b, &m),
             Ok(Input::Term) => r.finish(b, true),
             Ok(Input::Eof) | Err(_) => r.finish(b, false),
@@ -203,7 +203,7 @@ fn read_jsonl(b: &saman::Blocking, path: &Path) -> Vec<Value> {
 fn load(b: &saman::Blocking, dir: &Path, manifest: &Value) -> Result<Vec<Conn>, String> {
     let llm = read_jsonl(b, &dir.join("llm.jsonl"));
     let mut conns = Vec::new();
-    let entries = std::fs::read_dir(dir.join("acp"))
+    let entries = eitri::fs::read_dir(b, dir.join("acp"))
         .map_err(|e| format!("no agent connections in {}: {e}", dir.display()))?;
     for e in entries.flatten() {
         let path = e.path();
@@ -437,7 +437,7 @@ impl Replay {
     /// Take the lowest connection still possible whose claim file this process can make.
     fn claim(&mut self, b: &saman::Blocking, m: &Value) {
         annall::done(
-            std::fs::create_dir_all(&self.claims),
+            eitri::fs::create_dir_all(b, &self.claims),
             "make the claims folder",
         );
         let pick = self.conns.iter().position(|c| {
@@ -558,16 +558,16 @@ impl Replay {
         let files = from.join("files");
         let mut dirs = vec![files.clone()];
         while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            for e in eitri::fs::read_dir(b2, &d).into_iter().flatten().flatten() {
                 let p = e.path();
                 if p.is_dir() {
                     dirs.push(p);
                 } else if let Ok(rel) = p.strip_prefix(&files) {
                     let to = wt.join(rel);
                     if let Some(parent) = to.parent() {
-                        annall::done(std::fs::create_dir_all(parent), "make a folder");
+                        annall::done(eitri::fs::create_dir_all(b2, parent), "make a folder");
                     }
-                    if let Err(e) = std::fs::copy(&p, &to) {
+                    if let Err(e) = eitri::fs::copy(b2, &p, &to) {
                         annall::err_line(&format!(
                             "ratatoskr-mock: cannot write {}: {e}",
                             to.display()
@@ -583,7 +583,7 @@ impl Replay {
         {
             // already gone is as deleted
             annall::done(
-                std::fs::remove_file(wt.join(gone)),
+                eitri::fs::remove_file(b2, wt.join(gone)),
                 "delete a recorded file",
             );
         }
@@ -653,7 +653,7 @@ impl Replay {
             }
         }
         head.push_str("\r\n");
-        let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
+        let Ok(mut s) = eitri::socket::connect_tcp(b, hostport) else {
             annall::err_line(&format!(
                 "ratatoskr-mock: cannot reach the gateway at {hostport}"
             ));
@@ -687,7 +687,10 @@ impl Replay {
         let line = json!({"connection": n, "code": MISS, "why": why, "path": path,
             "expected": expected, "received": Scrub::default().value(m)});
         if let Some(parent) = self.misses.parent() {
-            annall::done(std::fs::create_dir_all(parent), "make the misses folder");
+            annall::done(
+                eitri::fs::create_dir_all(b, parent),
+                "make the misses folder",
+            );
         }
         match crate::append_to(b, &self.misses.to_string_lossy()) {
             Ok(mut f) => {

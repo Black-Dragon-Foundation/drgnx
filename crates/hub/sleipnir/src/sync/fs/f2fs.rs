@@ -9,7 +9,7 @@ use super::{Ctx, Mount};
 
 /// Adds f2fs's findings to R.
 pub fn read(b: &saman::Blocking, m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
-    let Some(dev) = super::block_name(&m.source).or_else(|| {
+    let Some(dev) = super::block_name(b, &m.source).or_else(|| {
         Path::new(&m.source)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

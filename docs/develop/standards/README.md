@@ -153,7 +153,12 @@ the edits that do not overlap and checks the tree again.
   - **A name that is taken.** The token's name is `b`, or the first of `b2`, `b3`, … that no parameter or binding of
     the function already uses; the same for the closure of a root's `saman::entry` and of a class call. An unused
     token is `_` and that name, and it loses the `_` when a call starts to use it.
-- **Rules.** `blocking` (the `&Blocking` token, [concurrency](concurrency.md)). A new rule is one file in
+- **Rules.** `blocking` (the `&Blocking` token, [concurrency](concurrency.md)). `paths` (the blocking-IO lint): a
+  call of a banned `std` function (`clippy::disallowed_methods`) becomes the owner's token form (`std::fs::remove_file(p)`
+  becomes `eitri::fs::remove_file(p)`, `h.join()` becomes `saman::join(h)`, `rx.recv()` becomes `saman::recv(&rx)`), the
+  import it leaves unused goes, and a `&` that a receiver does not need goes; run it with `blocking`
+  (`fix=paths,blocking`) so the new call takes the token or its async form. A banned function that is not called is
+  reported. A new rule is one file in
   `xtask/src/fix/rules/` and a fixture in `xtask/tests/fix/`; a rule never edits what it cannot prove, it reports.
 
 ## No allowlist
@@ -164,7 +169,7 @@ site outside its owner. Code that cannot meet a standard yet sits in a crate tha
 
 ## The pages
 
-[errors](errors.md) · [logging](logging.md) · [paths](paths.md) · [files](files.md) · [processes](processes.md) ·
+[errors](errors.md) · [logging](logging.md) · [paths](paths.md) · [files](files.md) · [processes](processes.md) · [sockets](sockets.md) ·
 [time](time.md) · [concurrency](concurrency.md) · [data-hygiene](data-hygiene.md) · [test-harness](test-harness.md) ·
 [commands](commands.md) · [keys](keys.md) · [settings](settings.md) · [prompts](prompts.md) · [attention](attention.md) ·
 [api-versioning](api-versioning.md) · [ui-reactivity](ui-reactivity.md) · [lists-views](lists-views.md) ·

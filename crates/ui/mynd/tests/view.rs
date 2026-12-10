@@ -77,9 +77,9 @@ fn view_block(docs: &Documents, i: InstanceId) -> BlockId {
 }
 
 /// The code role's line height at scale 1, device px.
-fn line_h(w: &common::Win) -> i32 {
+fn line_h(b: &saman::Blocking, w: &common::Win) -> i32 {
     w.fonts
-        .metrics(stafr::Role::Code, &scale(1.0))
+        .metrics(b, stafr::Role::Code, &scale(1.0))
         .line_height
         .0
 }
@@ -121,7 +121,7 @@ fn a_keystroke_in_100k_lines_damages_one_row() {
             }],
         )
         .expect("the cursor");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let b = view_block(&docs, i);
         let (before, laid) = (docs.counters(), docs.layouts_of(b));
         docs.edit(
@@ -136,9 +136,9 @@ fn a_keystroke_in_100k_lines_damages_one_row() {
             },
         )
         .expect("the keystroke");
-        let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let commits = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let after = docs.counters();
-        let lh = line_h(&w);
+        let lh = line_h(b2, &w);
         let damage = content_damage(&commits);
         assert!(!damage.is_empty(), "the keystroke damaged nothing");
         for r in &damage {
@@ -176,17 +176,17 @@ fn a_cursor_blink_rasters_no_text() {
         docs.set_user_writer(ME);
         docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 3, head: 3 }])
             .expect("the cursor");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let b = view_block(&docs, i);
         assert!(docs.set_focus(1, b), "a view does not take the focus");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let on = docs.caret(b);
         assert!(on.is_some(), "a focused view shows no caret");
         let budget = Duration::from_millis(8);
         e.frame(&[], budget);
         sb.clock().advance(Duration::from_millis(530));
         e.frame(&[], budget);
-        let blinked = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let blinked = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert_ne!(docs.caret(b), on, "the caret did not blink");
         assert!(
             content_damage(&blinked).is_empty(),
@@ -220,12 +220,12 @@ fn a_selection_change_damages_only_its_rows() {
         let ten = row(&docs, 10);
         docs.set_cursors(&mut e, v, ME, &[ten])
             .expect("the selection");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let twenty = row(&docs, 20);
         docs.set_cursors(&mut e, v, ME, &[twenty])
             .expect("the selection");
-        let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-        let lh = line_h(&w);
+        let commits = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let lh = line_h(b, &w);
         let damage = content_damage(&commits);
         for r in &damage {
             assert!(
@@ -292,7 +292,7 @@ fn an_edit_above_moves_decorations_by_anchor() {
                 .height(Lp(600.0))
                 .decorate(marks, Deco::Match);
         });
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let b = view_block(&docs, i);
         let was = docs.view_decorations(b);
         assert_eq!(was.len(), 1, "the match was not drawn: {was:?}");
@@ -308,10 +308,10 @@ fn an_edit_above_moves_decorations_by_anchor() {
             },
         )
         .expect("the edit above");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let now = docs.view_decorations(b);
         assert_eq!(now.len(), 1, "the match was lost: {now:?}");
-        let lh = line_h(&w) as f32;
+        let lh = line_h(b2, &w) as f32;
         assert_eq!(
             now[0].1.y.0 - was[0].1.y.0,
             2.0 * lh,
@@ -337,7 +337,7 @@ fn preedit_is_display_only_and_commits_one_edit() {
         docs.set_user_writer(ME);
         docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 0, head: 0 }])
             .expect("the cursor");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let b = view_block(&docs, i);
         assert!(docs.set_focus(1, b), "a view does not take the focus");
         let version = |docs: &Documents| {
@@ -346,7 +346,7 @@ fn preedit_is_display_only_and_commits_one_edit() {
         };
         let v0 = version(&docs);
         docs.text_input(b2, &mut e, 1, TextEv::Preedit("ni".into()));
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert_eq!(version(&docs), v0, "the preedit edited the document");
         assert_eq!(text_of(&docs, doc), "hello\nworld\n");
         let rows = docs.view_rows(b);
@@ -356,7 +356,7 @@ fn preedit_is_display_only_and_commits_one_edit() {
             "the preedit is not shown in its row"
         );
         docs.text_input(b2, &mut e, 1, TextEv::Commit("\u{4f60}".into()));
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert_eq!(version(&docs), v0 + 1, "the commit was not one edit");
         assert_eq!(text_of(&docs, doc), "\u{4f60}hello\nworld\n");
         assert_eq!(
@@ -410,7 +410,7 @@ fn a11y_text_runs_split_at_255_and_window_500_lines() {
         )
         .expect("the cursor");
         docs.set_user_writer(ME);
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let mut t = greidi::Tree::detached(1, true);
         docs.meaning(&mut e, &mut t);
         let root = t.root(TreeId::ROOT).expect("the tree's root");
@@ -471,7 +471,7 @@ fn an_excerpt_view_is_a_view_over_excerpts() {
         let i = docs
             .open(&mut e, "results", Args::new(), at(800.0, 400.0))
             .expect("open");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let blk = view_block(&docs, i);
         let rows: Vec<String> = docs.view_rows(blk).into_iter().map(|r| r.1).collect();
         assert_eq!(
@@ -492,7 +492,7 @@ fn an_excerpt_view_is_a_view_over_excerpts() {
             },
         )
         .expect("the edit in the excerpt");
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         assert_eq!(
             text_of(&docs, b),
             "Xb0\nb1\n",
@@ -551,7 +551,7 @@ fn a_diagnostic_decoration_has_its_types_menu() {
                 .height(Lp(600.0))
                 .decorate(set, Deco::Presented);
         });
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let b = view_block(&docs, i);
         let drawn = docs.view_decorations(b);
         let Some((_, r)) = drawn.iter().find(|d| d.0 == Deco::Presented) else {
@@ -612,7 +612,7 @@ fn a_name_tag_goes_below_on_the_first_row_and_shifts_past_a_neighbour() {
             )
             .expect("a cursor");
         }
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let b = view_block(&docs, i);
         let tags = docs.name_tags(b);
         let tag = |n: &str| {
@@ -621,7 +621,7 @@ fn a_name_tag_goes_below_on_the_first_row_and_shifts_past_a_neighbour() {
                 .map(|t| t.1)
                 .unwrap_or_else(|| panic!("no name tag for {n}: {tags:?}"))
         };
-        let lh = line_h(&w) as f32;
+        let lh = line_h(b2, &w) as f32;
         let (alice, bob, carol) = (tag("alice"), tag("bob"), tag("carol"));
         assert!(
             alice.y.0 >= lh,
@@ -659,10 +659,10 @@ fn a_selection_highlight_is_inset_and_rounded() {
             }],
         )
         .expect("the selection");
-        let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+        let commits = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let sel = w.theme.colour(mot::Token::SelQuiet).to_argb();
         let radius = w.theme.metric(mot::Token::RChip).to_px_f32(&scale(1.0));
-        let lh = line_h(&w);
+        let lh = line_h(b, &w);
         let quads: Vec<(Rect, f32)> = content_prims(&commits)
             .into_iter()
             .filter_map(|p| match p {

@@ -209,7 +209,7 @@ async fn an_idle_editor_with_no_hub_wakes_zero_times_after_the_give_up() {
     .await;
     let dialled = hub.dials();
     let folder = socket.parent().unwrap().to_path_buf();
-    std::fs::create_dir_all(&folder).unwrap();
+    eitri::fs::create_dir_all_async(&folder).await.unwrap();
     for i in 0..5 {
         write_file(folder.join(format!("other-{i}.txt")), "x".into()).await;
     }
@@ -414,8 +414,10 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     // own folder, where programs may run (a temp folder may be `noexec`)
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("drgnx");
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    eitri::fs::create_dir_async(&dir).await.unwrap();
+    eitri::fs::set_permissions_async(&dir, std::fs::Permissions::from_mode(0o700))
+        .await
+        .unwrap();
     let log = dir.join("ensure.log");
     let bins = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let bin = bins.path().join("ratatoskr");
@@ -424,7 +426,9 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
         format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display()),
     )
     .await;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions_async(&bin, std::fs::Permissions::from_mode(0o755))
+        .await
+        .unwrap();
     let hub = Hub::open_at(
         dir.join("none.sock"),
         Opts {

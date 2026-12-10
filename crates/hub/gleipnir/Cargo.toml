@@ -30,6 +30,7 @@ draugr = { path = "../draugr", version = "0.1.0" }  # `bwrap --version` and the 
 stund = { path = "../stund", version = "0.1.0" }  # the proxy's head and idle timeouts wait on the installed clock
 rustix.workspace = true
 libc.workspace = true
+tempfile.workspace = true  # the self-check's probe folder, removed with its owner
 
 # Linux only. Android: no backend (apps get no user namespaces), so neither layer is built there; fails closed.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -41,7 +42,6 @@ stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }
 skuld = { path = "../skuld", version = "0.1.0" }
 insta.workspace = true
 proptest.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

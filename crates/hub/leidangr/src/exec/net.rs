@@ -126,8 +126,8 @@ pub fn podman_arch() -> &'static str {
 }
 
 /// The relay image the binary in PX_DIR makes (its content tag), or none without the binary.
-pub fn px_image_ref(px_dir: &Path) -> Option<String> {
-    let px = std::fs::read(ferja::image::binary_for(px_dir, podman_arch())).ok()?;
+pub fn px_image_ref(b: &saman::Blocking, px_dir: &Path) -> Option<String> {
+    let px = eitri::fs::read(b, ferja::image::binary_for(px_dir, podman_arch())).ok()?;
     Some(ferja::image::image_ref(&ferja::image::image_tar(&px)))
 }
 
@@ -276,7 +276,7 @@ pub async fn prepare_net(
     let binary = ferja::image::binary_for(px_dir, podman_arch());
     let (p, e) = (podman.to_path_buf(), env.clone());
     let image = crate::clock::blocking(move |b| {
-        let px = std::fs::read(&binary).map_err(|err| {
+        let px = eitri::fs::read(b, &binary).map_err(|err| {
             format!(
                 "drgnx could not build its proxy image: {}: {err}",
                 binary.display()

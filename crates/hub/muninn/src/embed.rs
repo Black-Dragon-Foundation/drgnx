@@ -31,6 +31,7 @@ use norn::deny::{DenyList, Source, Verdict};
 use norn::store::{CoordDb, CoordError};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 use stund::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -580,14 +581,14 @@ struct Row {
 }
 
 /// Whether R may be sent to a provider (door 4): the deny-list passes its source, id and `data.path`.
-fn allowed(deny: &DenyList, r: &Row) -> bool {
+fn allowed(b: &saman::Blocking, deny: &DenyList, r: &Row) -> bool {
     let src = match &r.source {
         None => Some(Source::Recorded),
         Some(s) => Source::parse(s),
     };
     src.is_some_and(|s| {
         !matches!(
-            deny.check_record(&s, &r.id, &r.data),
+            deny.check_record(b, &s, &r.id, &r.data),
             Verdict::Denied { .. }
         )
     })
@@ -634,7 +635,7 @@ pub use crate::chain::{BACKOFF, Chain, Change, Health, backoff};
 pub async fn fill_chain(
     db: &CoordDb,
     embedders: &[&dyn Embedder],
-    deny: &DenyList,
+    deny: &Arc<DenyList>,
     chain: &mut Chain,
     now: Instant,
     changes: &mut Vec<Change>,
@@ -728,8 +729,29 @@ pub async fn fill_chain(
         // for the model at its version (F6), so no round lists it again until it changes
         let mut send = Vec::new();
         let mut refused = Vec::new();
-        for r in loaded {
-            if allowed(deny, &r) {
+        let kept = Arc::clone(deny);
+        let judged = saman::blocking::FS
+            .run("muninn-embed-deny", move |b| {
+                loaded
+                    .into_iter()
+                    .map(|r| {
+                        let ok = allowed(b, &kept, &r);
+                        (r, ok)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        let judged = match judged {
+            Ok(v) => v,
+            Err(e) => {
+                return Outcome::Stopped {
+                    embedded,
+                    why: e.to_string(),
+                };
+            }
+        };
+        for (r, ok) in judged {
+            if ok {
                 send.push(r);
             } else {
                 refused.push((r.n, r.ver));
@@ -812,7 +834,7 @@ pub async fn fill_chain(
 
 /// Give the stale entities of E's model their vectors, BATCH at a time, until none is left that may be sent; a failure
 /// stops it.
-pub async fn fill(db: &CoordDb, e: &dyn Embedder, deny: &DenyList) -> Outcome {
+pub async fn fill(db: &CoordDb, e: &dyn Embedder, deny: &Arc<DenyList>) -> Outcome {
     let mut chain = Chain::default();
     chain.sync(&[e.model()]);
     fill_chain(
@@ -874,7 +896,7 @@ impl Timer {
 pub async fn run(
     db: &CoordDb,
     embedders: &[&dyn Embedder],
-    deny: &DenyList,
+    deny: &Arc<DenyList>,
     chain: &mut Chain,
     now: Instant,
     changes: &mut Vec<Change>,
@@ -958,7 +980,7 @@ impl Driver {
         &mut self,
         db: &CoordDb,
         embedders: &[&dyn Embedder],
-        deny: &DenyList,
+        deny: &Arc<DenyList>,
         texts: u64,
         now: Instant,
     ) -> Step {
@@ -1175,12 +1197,14 @@ pub(crate) mod tests {
 
     /// The project table in DIR (`work.db`), opened on a thread of its own, which gives the open its token: the async
     /// tests call it inside their `block_on`.
-    fn coord_db(dir: &Path) -> CoordDb {
+    fn coord_db(b2: &saman::Blocking, dir: &Path) -> CoordDb {
         let path = dir.join("work.db");
-        saman::spawn_thread("muninn-test-db", move |b| CoordDb::spawn(b, path))
-            .expect("the open's thread")
-            .join()
-            .expect("the open ended")
+        saman::join(
+            b2,
+            saman::spawn_thread("muninn-test-db", move |b| CoordDb::spawn(b, path))
+                .expect("the open's thread"),
+        )
+        .expect("the open ended")
     }
 
     async fn put(db: &CoordDb, id: &str, source: Option<&str>, title: &str, data: Value) {
@@ -1214,8 +1238,8 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    fn allow_all(dir: &Path) -> DenyList {
-        DenyList::load(&dir.join("home"), &dir.join("config"))
+    fn allow_all(b: &saman::Blocking, dir: &Path) -> Arc<DenyList> {
+        Arc::new(DenyList::load(b, &dir.join("home"), &dir.join("config")))
     }
 
     /// An embedder without a provider: each text's vector is made from its bytes (64 signs of an FNV-1a hash), so a
@@ -1329,89 +1353,95 @@ pub(crate) mod tests {
     /// answering gets no vector of the text that was sent; the vector each one has afterwards is of its text now.
     #[test]
     fn a_text_changed_while_the_provider_answers_gets_no_old_vector() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            put(&db, "task:keep", None, "kept as it is", json!({})).await;
-            put(&db, "task:gone", None, "a text to excise now", json!({})).await;
-            put(&db, "task:moved", None, "the first text", json!({})).await;
-            put(&db, "task:retired", None, "retired meanwhile", json!({})).await;
-            let e = Fake::new(true);
-            let writer = db.graph_writer().unwrap().clone();
-            let deny = allow_all(dir.path());
-            let (out, ()) = tokio::join!(fill(&db, &e, &deny), async {
-                e.called.notified().await;
-                urdr::graph::excise::excise(
-                    &writer,
-                    TxMeta::new("user", Class::User, "test"),
-                    urdr::graph::excise::Target::Entity("task:gone".into()),
-                    None,
-                    "a test".into(),
-                    Vec::new(),
-                )
-                .await
-                .unwrap();
-                retitle(&db, "task:moved", "the second text").await;
-                db.write(meta(), |tx| {
-                    let n = urdr::graph::entity::by_id(tx.sql(), "task:retired")?
-                        .expect("stored")
-                        .n;
-                    urdr::graph::entity::retire(tx, n)?;
-                    Ok(())
-                })
-                .await
-                .unwrap();
-                e.go.notify_one();
-            });
-            assert!(matches!(out, Outcome::Filled { .. }), "{out:?}");
-            let old = |t: &str| Some(urdr::graph::search::vec::quantize(&Fake::vector(t)).0);
-            assert_ne!(bits_of(&db, "task:gone").await, old("a text to excise now"));
-            assert_ne!(bits_of(&db, "task:moved").await, old("the first text"));
-            assert_eq!(bits_of(&db, "task:retired").await, None);
-            assert_eq!(bits_of(&db, "task:keep").await, old("kept as it is"));
-            let all = vectors_and_texts(&db).await;
-            assert!(all.iter().all(|(_, _, current)| *current), "{all:?}");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:keep", None, "kept as it is", json!({})).await;
+                put(&db, "task:gone", None, "a text to excise now", json!({})).await;
+                put(&db, "task:moved", None, "the first text", json!({})).await;
+                put(&db, "task:retired", None, "retired meanwhile", json!({})).await;
+                let e = Fake::new(true);
+                let writer = db.graph_writer().unwrap().clone();
+                let deny = allow_all(b, dir.path());
+                let (out, ()) = tokio::join!(fill(&db, &e, &deny), async {
+                    e.called.notified().await;
+                    urdr::graph::excise::excise(
+                        &writer,
+                        TxMeta::new("user", Class::User, "test"),
+                        urdr::graph::excise::Target::Entity("task:gone".into()),
+                        None,
+                        "a test".into(),
+                        Vec::new(),
+                    )
+                    .await
+                    .unwrap();
+                    retitle(&db, "task:moved", "the second text").await;
+                    db.write(meta(), |tx| {
+                        let n = urdr::graph::entity::by_id(tx.sql(), "task:retired")?
+                            .expect("stored")
+                            .n;
+                        urdr::graph::entity::retire(tx, n)?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                    e.go.notify_one();
+                });
+                assert!(matches!(out, Outcome::Filled { .. }), "{out:?}");
+                let old = |t: &str| Some(urdr::graph::search::vec::quantize(&Fake::vector(t)).0);
+                assert_ne!(bits_of(&db, "task:gone").await, old("a text to excise now"));
+                assert_ne!(bits_of(&db, "task:moved").await, old("the first text"));
+                assert_eq!(bits_of(&db, "task:retired").await, None);
+                assert_eq!(bits_of(&db, "task:keep").await, old("kept as it is"));
+                let all = vectors_and_texts(&db).await;
+                assert!(all.iter().all(|(_, _, current)| *current), "{all:?}");
+            })
         })
+        .unwrap();
     }
 
     /// Stale vectors (review finding 7): a changed title drops the vector in the same tx, so the next round embeds
     /// the new text, and no vector is left of the old one.
     #[test]
     fn an_edited_text_is_embedded_again() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            put(&db, "task:note", None, "the old words", json!({})).await;
-            let e = Fake::new(false);
-            let deny = allow_all(dir.path());
-            assert_eq!(
-                fill(&db, &e, &deny).await,
-                Outcome::Filled {
-                    embedded: 1,
-                    denied: 0
-                }
-            );
-            retitle(&db, "task:note", "the new words").await;
-            assert_eq!(
-                vectors(&db).await,
-                0,
-                "the edit dropped the old text's vector"
-            );
-            assert_eq!(
-                fill(&db, &e, &deny).await,
-                Outcome::Filled {
-                    embedded: 1,
-                    denied: 0
-                }
-            );
-            let all = vectors_and_texts(&db).await;
-            assert_eq!(
-                all,
-                [("task:note".to_owned(), "the new words".to_owned(), true)]
-            );
-            let old = urdr::graph::search::vec::quantize(&Fake::vector("the old words")).0;
-            assert_ne!(bits_of(&db, "task:note").await, Some(old));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:note", None, "the old words", json!({})).await;
+                let e = Fake::new(false);
+                let deny = allow_all(b, dir.path());
+                assert_eq!(
+                    fill(&db, &e, &deny).await,
+                    Outcome::Filled {
+                        embedded: 1,
+                        denied: 0
+                    }
+                );
+                retitle(&db, "task:note", "the new words").await;
+                assert_eq!(
+                    vectors(&db).await,
+                    0,
+                    "the edit dropped the old text's vector"
+                );
+                assert_eq!(
+                    fill(&db, &e, &deny).await,
+                    Outcome::Filled {
+                        embedded: 1,
+                        denied: 0
+                    }
+                );
+                let all = vectors_and_texts(&db).await;
+                assert_eq!(
+                    all,
+                    [("task:note".to_owned(), "the new words".to_owned(), true)]
+                );
+                let old = urdr::graph::search::vec::quantize(&Fake::vector("the old words")).0;
+                assert_ne!(bits_of(&db, "task:note").await, Some(old));
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -1506,92 +1536,98 @@ pub(crate) mod tests {
     /// no text, so a round still starts after the quiet minute.  Counted by every write, it never would.
     #[test]
     fn housekeeping_every_minute_still_lets_a_round_start() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            claimed_job(&db).await;
-            let t0 = Instant::ORIGIN;
-            let mut t = Timer::new(t0);
-            let mut by_writes = Timer::new(t0);
-            let (w0, x0) = counts(&db);
-            assert!(x0 > 0, "the job's tasks put text");
-            assert!(!t.due(x0, t0));
-            assert!(!by_writes.due(w0, t0));
-            for minute in 1..=3u32 {
-                let unix = 1.0 + 60.0 * f64::from(minute);
-                housekeeping(&db, unix).await;
-                let (w, x) = counts(&db);
-                assert_eq!(
-                    w,
-                    w0 + 2 * u64::from(minute),
-                    "both housekeeping writes committed"
-                );
-                assert_eq!(x, x0, "the housekeeping put no text");
-                assert_eq!(
-                    lease_of(&db).await,
-                    (
-                        Some("agent-a".into()),
-                        Some(unix + norn::write::tasks::LEASE_SECS)
-                    ),
-                    "the lease was renewed: an entity write"
-                );
-                let now = t0 + IDLE * minute;
-                assert!(!by_writes.due(w, now), "every write restarts its minute");
-                // each minute is quiet: its round starts (and ends, which starts the next minute)
-                assert!(t.due(x, now), "minute {minute}: no round");
-                t.finish(now);
-            }
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                claimed_job(&db).await;
+                let t0 = Instant::ORIGIN;
+                let mut t = Timer::new(t0);
+                let mut by_writes = Timer::new(t0);
+                let (w0, x0) = counts(&db);
+                assert!(x0 > 0, "the job's tasks put text");
+                assert!(!t.due(x0, t0));
+                assert!(!by_writes.due(w0, t0));
+                for minute in 1..=3u32 {
+                    let unix = 1.0 + 60.0 * f64::from(minute);
+                    housekeeping(&db, unix).await;
+                    let (w, x) = counts(&db);
+                    assert_eq!(
+                        w,
+                        w0 + 2 * u64::from(minute),
+                        "both housekeeping writes committed"
+                    );
+                    assert_eq!(x, x0, "the housekeeping put no text");
+                    assert_eq!(
+                        lease_of(&db).await,
+                        (
+                            Some("agent-a".into()),
+                            Some(unix + norn::write::tasks::LEASE_SECS)
+                        ),
+                        "the lease was renewed: an entity write"
+                    );
+                    let now = t0 + IDLE * minute;
+                    assert!(!by_writes.due(w, now), "every write restarts its minute");
+                    // each minute is quiet: its round starts (and ends, which starts the next minute)
+                    assert!(t.due(x, now), "minute {minute}: no round");
+                    t.finish(now);
+                }
+            })
         })
+        .unwrap();
     }
 
     /// A write that puts text (a new entity, a changed title) restarts the quiet minute; the housekeeping between them
     /// does not.
     #[test]
     fn a_content_write_restarts_the_quiet_minute() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            claimed_job(&db).await;
-            let t0 = Instant::ORIGIN;
-            let mut t = Timer::new(t0);
-            let (_, x0) = counts(&db);
-            assert!(!t.due(x0, t0));
-            // half a minute in, an entity with text is stored
-            put(&db, "task:new", None, "new text", json!({})).await;
-            let (_, x1) = counts(&db);
-            assert_eq!(x1, x0 + 1);
-            assert!(!t.due(x1, t0 + IDLE / 2));
-            housekeeping(&db, 61.0).await;
-            assert_eq!(counts(&db).1, x1);
-            assert!(
-                !t.due(x1, t0 + IDLE),
-                "a minute after the start, half a minute after the text"
-            );
-            // its title changes: the minute starts over again
-            db.write(meta(), |tx| {
-                let n = urdr::graph::entity::by_id(tx.sql(), "task:new")?
-                    .expect("stored")
-                    .n;
-                urdr::graph::entity::update(
-                    tx,
-                    n,
-                    None,
-                    urdr::graph::entity::Changes {
-                        title: Some(Some("newer text".into())),
-                        ..Default::default()
-                    },
-                )?;
-                Ok(())
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                claimed_job(&db).await;
+                let t0 = Instant::ORIGIN;
+                let mut t = Timer::new(t0);
+                let (_, x0) = counts(&db);
+                assert!(!t.due(x0, t0));
+                // half a minute in, an entity with text is stored
+                put(&db, "task:new", None, "new text", json!({})).await;
+                let (_, x1) = counts(&db);
+                assert_eq!(x1, x0 + 1);
+                assert!(!t.due(x1, t0 + IDLE / 2));
+                housekeeping(&db, 61.0).await;
+                assert_eq!(counts(&db).1, x1);
+                assert!(
+                    !t.due(x1, t0 + IDLE),
+                    "a minute after the start, half a minute after the text"
+                );
+                // its title changes: the minute starts over again
+                db.write(meta(), |tx| {
+                    let n = urdr::graph::entity::by_id(tx.sql(), "task:new")?
+                        .expect("stored")
+                        .n;
+                    urdr::graph::entity::update(
+                        tx,
+                        n,
+                        None,
+                        urdr::graph::entity::Changes {
+                            title: Some(Some("newer text".into())),
+                            ..Default::default()
+                        },
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+                let (_, x2) = counts(&db);
+                assert_eq!(x2, x1 + 1);
+                let at = t0 + IDLE + IDLE / 4;
+                assert!(!t.due(x2, at));
+                assert!(!t.due(x2, at + IDLE / 2));
+                assert!(t.due(x2, at + IDLE), "a quiet minute after the last text");
             })
-            .await
-            .unwrap();
-            let (_, x2) = counts(&db);
-            assert_eq!(x2, x1 + 1);
-            let at = t0 + IDLE + IDLE / 4;
-            assert!(!t.due(x2, at));
-            assert!(!t.due(x2, at + IDLE / 2));
-            assert!(t.due(x2, at + IDLE), "a quiet minute after the last text");
         })
+        .unwrap();
     }
 
     // ---- the chain (Task 192): fallback in the user's order, backoff per embedder, nothing done while all are down ----
@@ -1676,7 +1712,7 @@ pub(crate) mod tests {
         d: &mut Driver,
         db: &CoordDb,
         chain: &[&Toy],
-        deny: &DenyList,
+        deny: &Arc<DenyList>,
         texts: u64,
         from: Instant,
         until: Instant,
@@ -1700,50 +1736,53 @@ pub(crate) mod tests {
 
     #[test]
     fn a_down_provider_falls_through_to_the_next_in_the_users_order() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            for (id, title) in [("task:a", "one"), ("task:b", "two"), ("task:c", "three")] {
-                put(&db, id, None, title, json!({})).await;
-            }
-            let (tei, builtin) = (Toy::new("tei:tei", false), Toy::new("builtin", true));
-            let mut chain = Chain::default();
-            chain.sync(&["tei:tei".to_owned(), "builtin".to_owned()]);
-            let mut changes = Vec::new();
-            let mut reads = 0;
-            let now = Instant::ORIGIN;
-            let out = fill_chain(
-                &db,
-                &[&tei, &builtin],
-                &allow_all(dir.path()),
-                &mut chain,
-                now,
-                &mut changes,
-                &mut reads,
-            )
-            .await;
-            assert_eq!(
-                out,
-                Outcome::Filled {
-                    embedded: 3,
-                    denied: 0
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                for (id, title) in [("task:a", "one"), ("task:b", "two"), ("task:c", "three")] {
+                    put(&db, id, None, title, json!({})).await;
                 }
-            );
-            // the same batch, in the same round: TEI was asked first, then the built-in model with the same texts, and
-            // the store was read for it once (the stale list and the rows, then the empty stale list that ends the round)
-            assert_eq!(reads, 3);
-            assert_eq!(tei.texts().len(), 1);
-            assert_eq!(builtin.texts(), tei.texts());
-            assert_eq!(models_of_vectors(&db).await, [("builtin".to_owned(), 3)]);
-            assert_eq!(
-                changes,
-                [Change::Down {
-                    model: "tei:tei".into(),
-                    why: "tei:tei answered 502: connection refused".into()
-                }]
-            );
-            assert!(!chain.answering("tei:tei") && chain.answering("builtin"));
+                let (tei, builtin) = (Toy::new("tei:tei", false), Toy::new("builtin", true));
+                let mut chain = Chain::default();
+                chain.sync(&["tei:tei".to_owned(), "builtin".to_owned()]);
+                let mut changes = Vec::new();
+                let mut reads = 0;
+                let now = Instant::ORIGIN;
+                let out = fill_chain(
+                    &db,
+                    &[&tei, &builtin],
+                    &allow_all(b, dir.path()),
+                    &mut chain,
+                    now,
+                    &mut changes,
+                    &mut reads,
+                )
+                .await;
+                assert_eq!(
+                    out,
+                    Outcome::Filled {
+                        embedded: 3,
+                        denied: 0
+                    }
+                );
+                // the same batch, in the same round: TEI was asked first, then the built-in model with the same texts, and
+                // the store was read for it once (the stale list and the rows, then the empty stale list that ends the round)
+                assert_eq!(reads, 3);
+                assert_eq!(tei.texts().len(), 1);
+                assert_eq!(builtin.texts(), tei.texts());
+                assert_eq!(models_of_vectors(&db).await, [("builtin".to_owned(), 3)]);
+                assert_eq!(
+                    changes,
+                    [Change::Down {
+                        model: "tei:tei".into(),
+                        why: "tei:tei answered 502: connection refused".into()
+                    }]
+                );
+                assert!(!chain.answering("tei:tei") && chain.answering("builtin"));
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -1834,129 +1873,139 @@ pub(crate) mod tests {
 
     #[test]
     fn backoff_is_1_5_30_min_then_6_h_on_the_virtual_clock() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            put(&db, "task:a", None, "one", json!({})).await;
-            let tei = Toy::new("tei:tei", false);
-            let t0 = Instant::ORIGIN;
-            let mut d = Driver::new(t0);
-            let deny = allow_all(dir.path());
-            ticks(&mut d, &db, &[&tei], &deny, 0, t0, t0 + MIN * 60 * 13).await;
-            let times = tei.times();
-            // the first round after a quiet minute fails at F; then one text each wait: 1, 5, 30 min, then every 6 h
-            let f = times[0];
-            assert_eq!(f, t0 + MIN);
-            let waits: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
-            assert_eq!(
-                waits,
-                [MIN, MIN * 5, MIN * 30, MIN * 360, MIN * 360],
-                "{times:?}"
-            );
-            // each probe is one text
-            assert!(tei.texts()[1..].iter().all(|t| t.len() == 1));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:a", None, "one", json!({})).await;
+                let tei = Toy::new("tei:tei", false);
+                let t0 = Instant::ORIGIN;
+                let mut d = Driver::new(t0);
+                let deny = allow_all(b, dir.path());
+                ticks(&mut d, &db, &[&tei], &deny, 0, t0, t0 + MIN * 60 * 13).await;
+                let times = tei.times();
+                // the first round after a quiet minute fails at F; then one text each wait: 1, 5, 30 min, then every 6 h
+                let f = times[0];
+                assert_eq!(f, t0 + MIN);
+                let waits: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
+                assert_eq!(
+                    waits,
+                    [MIN, MIN * 5, MIN * 30, MIN * 360, MIN * 360],
+                    "{times:?}"
+                );
+                // each probe is one text
+                assert!(tei.texts()[1..].iter().all(|t| t.len() == 1));
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn an_answer_resets_the_backoff_and_the_preferred_model_takes_over() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            put(&db, "task:a", None, "one", json!({})).await;
-            put(&db, "task:b", None, "two", json!({})).await;
-            let (tei, builtin) = (Toy::new("tei:tei", false), Toy::new("builtin", true));
-            let t0 = Instant::ORIGIN;
-            let mut d = Driver::new(t0);
-            let deny = allow_all(dir.path());
-            // TEI down: the built-in model fills; its probes at +1 and +6 min fail
-            ticks(&mut d, &db, &[&tei, &builtin], &deny, 0, t0, t0 + MIN * 3).await;
-            assert_eq!(models_of_vectors(&db).await, [("builtin".to_owned(), 2)]);
-            tei.set_up(true);
-            let changes = ticks(
-                &mut d,
-                &db,
-                &[&tei, &builtin],
-                &deny,
-                0,
-                t0 + MIN * 3,
-                t0 + MIN * 10,
-            )
-            .await;
-            // it answered the probe at +7 min (1 + 1 + 5): it is back, and the same step's round filled its own vectors
-            assert_eq!(
-                changes,
-                [Change::Up {
-                    model: "tei:tei".into()
-                }]
-            );
-            assert_eq!(tei.times()[2], t0 + MIN * 7);
-            assert_eq!(
-                models_of_vectors(&db).await,
-                [("builtin".to_owned(), 2), ("tei:tei".to_owned(), 2)]
-            );
-            // it fails again: the wait starts over at 1 minute, not 30
-            tei.set_up(false);
-            put(&db, "task:c", None, "three", json!({})).await;
-            let n = tei.times().len();
-            ticks(
-                &mut d,
-                &db,
-                &[&tei, &builtin],
-                &deny,
-                1,
-                t0 + MIN * 10,
-                t0 + MIN * 20,
-            )
-            .await;
-            let times = tei.times();
-            assert_eq!(times[n + 1] - times[n], MIN, "{times:?}");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:a", None, "one", json!({})).await;
+                put(&db, "task:b", None, "two", json!({})).await;
+                let (tei, builtin) = (Toy::new("tei:tei", false), Toy::new("builtin", true));
+                let t0 = Instant::ORIGIN;
+                let mut d = Driver::new(t0);
+                let deny = allow_all(b, dir.path());
+                // TEI down: the built-in model fills; its probes at +1 and +6 min fail
+                ticks(&mut d, &db, &[&tei, &builtin], &deny, 0, t0, t0 + MIN * 3).await;
+                assert_eq!(models_of_vectors(&db).await, [("builtin".to_owned(), 2)]);
+                tei.set_up(true);
+                let changes = ticks(
+                    &mut d,
+                    &db,
+                    &[&tei, &builtin],
+                    &deny,
+                    0,
+                    t0 + MIN * 3,
+                    t0 + MIN * 10,
+                )
+                .await;
+                // it answered the probe at +7 min (1 + 1 + 5): it is back, and the same step's round filled its own vectors
+                assert_eq!(
+                    changes,
+                    [Change::Up {
+                        model: "tei:tei".into()
+                    }]
+                );
+                assert_eq!(tei.times()[2], t0 + MIN * 7);
+                assert_eq!(
+                    models_of_vectors(&db).await,
+                    [("builtin".to_owned(), 2), ("tei:tei".to_owned(), 2)]
+                );
+                // it fails again: the wait starts over at 1 minute, not 30
+                tei.set_up(false);
+                put(&db, "task:c", None, "three", json!({})).await;
+                let n = tei.times().len();
+                ticks(
+                    &mut d,
+                    &db,
+                    &[&tei, &builtin],
+                    &deny,
+                    1,
+                    t0 + MIN * 10,
+                    t0 + MIN * 20,
+                )
+                .await;
+                let times = tei.times();
+                assert_eq!(times[n + 1] - times[n], MIN, "{times:?}");
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn all_down_does_no_record_work() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            for i in 0..10 {
-                put(
-                    &db,
-                    &format!("task:e{i}"),
-                    None,
-                    &format!("text {i}"),
-                    json!({}),
-                )
-                .await;
-            }
-            let (a, b) = (Toy::new("tei:a", false), Toy::new("ollama:b:m", false));
-            let t0 = Instant::ORIGIN;
-            let mut d = Driver::new(t0);
-            let deny = allow_all(dir.path());
-            // the first round reads its batch and both fail it
-            ticks(&mut d, &db, &[&a, &b], &deny, 0, t0, t0 + MIN).await;
-            let read = d.reads();
-            assert!(read > 0);
-            assert!(!d.chain().any_answering());
-            // 60 virtual minutes with every embedder down: the probes only, no store read
-            ticks(&mut d, &db, &[&a, &b], &deny, 0, t0 + MIN, t0 + MIN * 61).await;
-            assert_eq!(d.reads(), read, "record work while every embedder was down");
-            // the probes: the round, then +1, +6 and +36 min, each one text
-            assert_eq!(a.times().len(), 4);
-            assert_eq!(b.times().len(), 4);
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b2, dir.path());
+                for i in 0..10 {
+                    put(
+                        &db,
+                        &format!("task:e{i}"),
+                        None,
+                        &format!("text {i}"),
+                        json!({}),
+                    )
+                    .await;
+                }
+                let (a, b) = (Toy::new("tei:a", false), Toy::new("ollama:b:m", false));
+                let t0 = Instant::ORIGIN;
+                let mut d = Driver::new(t0);
+                let deny = allow_all(b2, dir.path());
+                // the first round reads its batch and both fail it
+                ticks(&mut d, &db, &[&a, &b], &deny, 0, t0, t0 + MIN).await;
+                let read = d.reads();
+                assert!(read > 0);
+                assert!(!d.chain().any_answering());
+                // 60 virtual minutes with every embedder down: the probes only, no store read
+                ticks(&mut d, &db, &[&a, &b], &deny, 0, t0 + MIN, t0 + MIN * 61).await;
+                assert_eq!(d.reads(), read, "record work while every embedder was down");
+                // the probes: the round, then +1, +6 and +36 min, each one text
+                assert_eq!(a.times().len(), 4);
+                assert_eq!(b.times().len(), 4);
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn one_log_line_per_state_change() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
+            let db = coord_db(b, dir.path());
             put(&db, "task:a", None, "one", json!({})).await;
             let tei = Toy::new("tei:tei", false);
             let t0 = Instant::ORIGIN;
             let mut d = Driver::new(t0);
-            let deny = allow_all(dir.path());
+            let deny = allow_all(b, dir.path());
             // 60 failing minutes: one change (it went down), whatever the probes
             let changes = ticks(&mut d, &db, &[&tei], &deny, 0, t0, t0 + MIN * 61).await;
             assert_eq!(changes.len(), 1, "{changes:?}");
@@ -1972,29 +2021,33 @@ pub(crate) mod tests {
                 )
             );
         })
+    }).unwrap();
     }
 
     #[test]
     fn retry_now_probes_at_once() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = coord_db(dir.path());
-            put(&db, "task:a", None, "one", json!({})).await;
-            let tei = Toy::new("tei:tei", false);
-            let t0 = Instant::ORIGIN;
-            let mut d = Driver::new(t0);
-            let deny = allow_all(dir.path());
-            ticks(&mut d, &db, &[&tei], &deny, 0, t0, t0 + MIN * 2).await;
-            assert_eq!(tei.times().len(), 2); // the round at +1, the probe at +2
-            // 10 s later the next wait is 5 minutes away; Retry now asks at the next tick
-            let at = t0 + MIN * 2 + Duration::from_secs(10);
-            assert!(!d.wants(at, false));
-            assert!(d.wants(at, true));
-            d.retry_now(at);
-            *saman::lock(&tei.at) = at;
-            d.step(&db, &[&tei], &deny, 0, at).await;
-            assert_eq!(tei.times().last(), Some(&at));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:a", None, "one", json!({})).await;
+                let tei = Toy::new("tei:tei", false);
+                let t0 = Instant::ORIGIN;
+                let mut d = Driver::new(t0);
+                let deny = allow_all(b, dir.path());
+                ticks(&mut d, &db, &[&tei], &deny, 0, t0, t0 + MIN * 2).await;
+                assert_eq!(tei.times().len(), 2); // the round at +1, the probe at +2
+                // 10 s later the next wait is 5 minutes away; Retry now asks at the next tick
+                let at = t0 + MIN * 2 + Duration::from_secs(10);
+                assert!(!d.wants(at, false));
+                assert!(d.wants(at, true));
+                d.retry_now(at);
+                *saman::lock(&tei.at) = at;
+                d.step(&db, &[&tei], &deny, 0, at).await;
+                assert_eq!(tei.times().last(), Some(&at));
+            })
         })
+        .unwrap();
     }
 
     // the perf row `embed-idle-dead-provider` (a TEI down, through the gateway) is `ratatoskr::embed::gate_tests`

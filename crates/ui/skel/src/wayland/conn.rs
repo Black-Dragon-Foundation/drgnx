@@ -32,7 +32,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 
 /// Connect to `display`: a socket name in `$XDG_RUNTIME_DIR` or an absolute path; `None` (or empty) uses the
 /// environment (`WAYLAND_SOCKET`, `WAYLAND_DISPLAY`).
-pub fn connect(display: Option<&CStr>) -> ShellResult<Connection> {
+pub fn connect(b: &saman::Blocking, display: Option<&CStr>) -> ShellResult<Connection> {
     install_log_handler();
     let name = display.map(|d| Path::new(OsStr::from_bytes(d.to_bytes())));
     let Some(name) = name.filter(|n| !n.as_os_str().is_empty()) else {
@@ -45,7 +45,7 @@ pub fn connect(display: Option<&CStr>) -> ShellResult<Connection> {
             .ok_or(ShellError::Unsupported)?
             .join(name)
     };
-    let stream = UnixStream::connect(path).map_err(|_| ShellError::Unsupported)?;
+    let stream = eitri::socket::connect_unix(b, path).map_err(|_| ShellError::Unsupported)?;
     Connection::from_socket(stream).map_err(|_| ShellError::Unsupported)
 }
 

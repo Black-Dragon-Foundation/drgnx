@@ -3,7 +3,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
@@ -14,15 +13,19 @@ struct Recorder {
     child: raun::proc::TestChild,
     dir: PathBuf,
     socket: String,
+    /// The scratch folder: removed when the recorder goes (after its drop has killed the child).
+    _scratch: tempfile::TempDir,
 }
 
 impl Recorder {
     fn start(b: &saman::Blocking, profile: &Value) -> Recorder {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let socket = format!("nh-test-{}-{n}", std::process::id());
-        let dir = std::env::temp_dir().join(&socket);
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = tempfile::Builder::new()
+            .prefix("nh-test-")
+            .tempdir()
+            .unwrap();
+        let dir = scratch.path().to_path_buf();
+        // the wayland socket's name: the scratch folder's own
+        let socket = dir.file_name().unwrap().to_string_lossy().into_owned();
         let profile_path = dir.join("profile.json");
         eitri::replace_file(b, &profile_path, profile.to_string().as_bytes()).unwrap();
         let control = dir.join("control");
@@ -40,26 +43,33 @@ impl Recorder {
         )
         .expect("spawn nh-recorder");
         assert_eq!(child.read_line().unwrap(), "READY\n");
-        Recorder { child, dir, socket }
+        Recorder {
+            child,
+            dir,
+            socket,
+            _scratch: scratch,
+        }
     }
 
-    fn control(&self, req: Value) -> Value {
-        let mut s = UnixStream::connect(self.dir.join("control")).unwrap();
+    fn control(&self, b: &saman::Blocking, req: Value) -> Value {
+        let mut s = eitri::socket::connect_unix(b, self.dir.join("control")).unwrap();
         writeln!(s, "{req}").unwrap();
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     }
 
-    fn connect(&self) -> Connection {
-        Connection::from_socket(UnixStream::connect(self.dir.join(&self.socket)).unwrap()).unwrap()
+    fn connect(&self, b: &saman::Blocking) -> Connection {
+        Connection::from_socket(
+            eitri::socket::connect_unix(b, self.dir.join(&self.socket)).unwrap(),
+        )
+        .unwrap()
     }
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -125,7 +135,7 @@ fn core_ready_line_then_both_sockets() {
 fn core_globals_follow_profile() {
     saman::entry(|b| {
         let r = Recorder::start(b, &six());
-        let conn = r.connect();
+        let conn = r.connect(b);
         let mut queue = conn.new_event_queue::<Client>();
         let qh = queue.handle();
         let _registry = conn.display().get_registry(&qh, ());
@@ -143,7 +153,7 @@ fn core_globals_follow_profile() {
         .map(|(k, v)| (k.to_string(), v))
         .collect();
         assert_eq!(client.globals, want);
-        let reply = r.control(json!({"cmd": "globals"}));
+        let reply = r.control(b, json!({"cmd": "globals"}));
         assert_eq!(reply["ok"], true);
         assert_eq!(reply["globals"], serde_json::to_value(&want).unwrap());
     })
@@ -159,7 +169,7 @@ fn core_profiles_serve_a_data_device_manager() {
             let profile: Value =
                 serde_json::from_str(&eitri::read_string(b, &path, 1 << 20).unwrap()).unwrap();
             let r = Recorder::start(b, &profile);
-            let conn = r.connect();
+            let conn = r.connect(b);
             let mut queue = conn.new_event_queue::<Client>();
             let _registry = conn.display().get_registry(&queue.handle(), ());
             let mut client = Client::default();
@@ -178,7 +188,7 @@ fn core_profiles_serve_a_data_device_manager() {
 fn core_commit_is_logged() {
     saman::entry(|b| {
         let r = Recorder::start(b, &six());
-        let conn = r.connect();
+        let conn = r.connect(b);
         let mut queue = conn.new_event_queue::<Client>();
         let qh = queue.handle();
         let registry = conn.display().get_registry(&qh, ());
@@ -196,7 +206,7 @@ fn core_commit_is_logged() {
         surface.damage(0, 0, 64, 32);
         surface.commit();
         queue.roundtrip(&mut client).unwrap();
-        let reply = r.control(json!({"cmd": "log", "since": 0}));
+        let reply = r.control(b, json!({"cmd": "log", "since": 0}));
         assert_eq!(reply["ok"], true);
         let commits = reply["commits"].as_array().unwrap();
         assert_eq!(commits.len(), 1, "{reply}");
@@ -211,7 +221,7 @@ fn core_commit_is_logged() {
         assert_eq!(c["role"], "none");
         assert_eq!(c["seq"], 1);
         assert_eq!(reply["next"], 2);
-        let later = r.control(json!({"cmd": "log", "since": 2}));
+        let later = r.control(b, json!({"cmd": "log", "since": 2}));
         assert_eq!(later["commits"], json!([]));
     })
     .unwrap();
@@ -221,7 +231,7 @@ fn core_commit_is_logged() {
 fn core_quit_exits_zero() {
     saman::entry(|b| {
         let mut r = Recorder::start(b, &six());
-        let reply = r.control(json!({"cmd": "quit"}));
+        let reply = r.control(b, json!({"cmd": "quit"}));
         assert_eq!(reply["ok"], true);
         let status = r.child.wait().unwrap();
         assert_eq!(status.code(), Some(0));

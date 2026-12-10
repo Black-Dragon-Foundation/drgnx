@@ -34,7 +34,7 @@ fn socket() -> OsString {
 }
 
 /// Connects to SOCK: `@NAME` is an abstract name (Linux), anything else a path.
-fn connect(sock: &OsStr) -> io::Result<UnixStream> {
+fn connect(b: &saman::Blocking, sock: &OsStr) -> io::Result<UnixStream> {
     match sock.as_bytes().strip_prefix(b"@") {
         #[cfg(target_os = "linux")]
         Some(name) => {
@@ -46,7 +46,7 @@ fn connect(sock: &OsStr) -> io::Result<UnixStream> {
             io::ErrorKind::Unsupported,
             "abstract sockets are Linux's",
         )),
-        None => UnixStream::connect(sock),
+        None => eitri::socket::connect_unix(b, sock),
     }
 }
 
@@ -56,9 +56,9 @@ fn not_delivered(message: String) -> Error {
 }
 
 /// Key NAME's bytes from the helper.
-fn fetch(name: &str) -> villa::Result<Vec<u8>> {
+fn fetch(b: &saman::Blocking, name: &str) -> villa::Result<Vec<u8>> {
     let sock = socket();
-    let mut s = connect(&sock)
+    let mut s = connect(b, &sock)
         .map_err(|e| not_delivered(format!("the key socket {}: {e}", sock.to_string_lossy())))?;
     s.set_read_timeout(Some(WAIT))
         .map_err(|e| not_delivered(format!("the key socket: {e}")))?;
@@ -108,7 +108,7 @@ fn plain(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
 }
 
-fn exec(args: &[String]) -> ExitCode {
+fn exec(b: &saman::Blocking, args: &[String]) -> ExitCode {
     let Some(sep) = args.iter().position(|a| a == "--") else {
         return usage();
     };
@@ -124,7 +124,7 @@ fn exec(args: &[String]) -> ExitCode {
         if !plain(name) || var.is_empty() || var.contains(['=', '\0']) {
             return usage();
         }
-        match fetch(name) {
+        match fetch(b, name) {
             Ok(v) if v.contains(&0) => {
                 return fail(&Error::invalid(format!("key {name}: a NUL in it")));
             }
@@ -147,11 +147,11 @@ fn exec(args: &[String]) -> ExitCode {
     ExitCode::from(NOT_RUN)
 }
 
-fn get(name: &str) -> ExitCode {
+fn get(b: &saman::Blocking, name: &str) -> ExitCode {
     if !plain(name) {
         return usage();
     }
-    match fetch(name) {
+    match fetch(b, name) {
         Ok(mut v) => {
             let mut out = annall::raw_out();
             let r = out.write_all(&v).and_then(|()| out.flush());
@@ -173,9 +173,11 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("exec") => exec(&args[1..]),
-        Some("get") if args.len() == 2 => get(&args[1]),
+    // the process's main thread is no runtime's: it takes the token
+    saman::entry(|b| match args.first().map(String::as_str) {
+        Some("exec") => exec(b, &args[1..]),
+        Some("get") if args.len() == 2 => get(b, &args[1]),
         _ => usage(),
-    }
+    })
+    .unwrap_or_else(|e| fail(&e))
 }

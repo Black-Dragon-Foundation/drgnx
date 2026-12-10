@@ -316,14 +316,14 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn modified(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+fn modified(b: &saman::Blocking, p: &Path) -> Option<SystemTime> {
+    eitri::fs::metadata(b, p).and_then(|m| m.modified()).ok()
 }
 
 /// The files of the git work tree around CWD that changed since STAMP's time: the tracked ones modified and the new
 /// ones git does not ignore. None without a stamp (the session's first call), or outside a repository.
 pub fn changed_since(b: &saman::Blocking, cwd: &Path, stamp: &Path) -> Vec<Changed> {
-    let Some(since) = modified(stamp) else {
+    let Some(since) = modified(b, stamp) else {
         return Vec::new();
     };
     let Some(top) = git(b, cwd, &["rev-parse", "--show-toplevel"]) else {
@@ -337,7 +337,7 @@ pub fn changed_since(b: &saman::Blocking, cwd: &Path, stamp: &Path) -> Vec<Chang
     ] {
         for f in git(b, &top, args).unwrap_or_default().lines() {
             let p = top.join(f);
-            if modified(&p).is_some_and(|t| t > since) {
+            if modified(b, &p).is_some_and(|t| t > since) {
                 out.push(Changed { path: p, tracked });
             }
         }
@@ -362,7 +362,7 @@ pub fn stamp_path(state: &Path, kind: &str, session: &str) -> PathBuf {
 /// The stamp at P touched: written again, so its time is now.
 pub fn touch(b: &saman::Blocking, p: &Path) -> villa::Result<()> {
     if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(b, dir)?;
     }
     eitri::fs::write(b, p, b"")?;
     Ok(())

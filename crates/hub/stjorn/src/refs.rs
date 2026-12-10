@@ -110,8 +110,8 @@ fn watch_repo(
     // The watcher's own events are the wake: one thread owns the blocking read and hands each event on, so the task
     // waits on a channel (parked, never inside a real wait that a barrier would wait out).
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-    if let Err(e) = saman::spawn_thread("refs:tap", move |_b| {
-        while let Ok(ev) = rx.recv() {
+    if let Err(e) = saman::spawn_thread("refs:tap", move |b| {
+        while let Ok(ev) = saman::recv(b, &rx) {
             if tx.send(ev).is_err() {
                 return;
             }

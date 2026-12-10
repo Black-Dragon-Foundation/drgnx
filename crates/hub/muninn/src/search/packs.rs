@@ -111,7 +111,7 @@ pub async fn export_with(
         }
     }
     let mut best: Option<(Identity, Vec<(KeyKind, QuantRow)>)> = None;
-    for id in caches.stored() {
+    for id in joined(caches.stored_async().await)? {
         let cache = caches.get(&id).await?;
         let mut rows = Vec::new();
         for kind in [KeyKind::Chunk, KeyKind::Path] {
@@ -376,7 +376,7 @@ async fn hold_all(
         hrafn::hold(h.store, cache, h.root, now_ms).await?;
     }
     let open_ids: Vec<String> = open.iter().map(|h| h.store.holder_id()).collect();
-    for id in caches.stores() {
+    for id in joined(caches.stores_async().await)? {
         if open_ids.contains(&id) {
             continue;
         }

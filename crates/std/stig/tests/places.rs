@@ -52,10 +52,10 @@ fn os_release_follows_the_link() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        std::fs::create_dir_all(root.join("etc")).unwrap();
-        std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+        eitri::fs::create_dir_all(b, root.join("etc")).unwrap();
+        eitri::fs::create_dir_all(b, root.join("usr/lib")).unwrap();
         eitri::replace_file(b, &root.join("usr/lib/os-release"), ARCH.as_bytes()).unwrap();
-        std::os::unix::fs::symlink("../usr/lib/os-release", root.join("etc/os-release")).unwrap();
+        eitri::fs::symlink(b, "../usr/lib/os-release", root.join("etc/os-release")).unwrap();
         assert_eq!(
             places::os_release_in(b, root).unwrap().id,
             "arch",
@@ -63,7 +63,7 @@ fn os_release_follows_the_link() {
         );
 
         // with no `etc/os-release`, `usr/lib/os-release` answers
-        std::fs::remove_file(root.join("etc/os-release")).unwrap();
+        eitri::fs::remove_file(b, root.join("etc/os-release")).unwrap();
         assert_eq!(places::os_release_in(b, root).unwrap().id, "arch");
 
         // a plain file in `etc` wins over `usr/lib`

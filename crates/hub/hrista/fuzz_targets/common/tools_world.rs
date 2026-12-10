@@ -32,7 +32,9 @@ struct World {
 
 fn make(dir: &Path) -> World {
     let home = dir.join("work/alpha");
-    std::fs::create_dir_all(&home).unwrap();
+    saman::entry(|b| eitri::fs::create_dir_all(b, &home))
+        .unwrap()
+        .unwrap();
     let file = dir.join("work.db");
     let rt = saman::Executor::new(1).unwrap();
     let coord = rt.block_on(async {
@@ -115,5 +117,6 @@ pub fn run(tool: &str, data: &[u8]) {
     }
     drop(w);
     // the folder may be gone already (a failed start made none)
-    annall::done(std::fs::remove_dir_all(&dir), "remove the fuzz folder");
+    let removed = saman::entry(|b| eitri::fs::remove_dir_all(b, &dir)).unwrap();
+    annall::done(removed, "remove the fuzz folder");
 }

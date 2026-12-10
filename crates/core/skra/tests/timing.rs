@@ -25,9 +25,9 @@ fn ev(seq: u64, text: &str) -> Event {
     }
 }
 
-fn dir(sb: &raun::Sandbox, name: &str) -> std::path::PathBuf {
+fn dir(b: &saman::Blocking, sb: &raun::Sandbox, name: &str) -> std::path::PathBuf {
     let d = sb.home().join(name);
-    std::fs::create_dir_all(&d).expect("a folder in the sandbox");
+    eitri::fs::create_dir_all(b, &d).expect("a folder in the sandbox");
     d
 }
 
@@ -41,7 +41,7 @@ fn p99(mut us: Vec<f64>) -> f64 {
 fn append_p99_under_50us() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let d = dir(&sb, "perf");
+        let d = dir(b, &sb, "perf");
         let seg = Segment::open(b, &d, "a.seg").expect("open");
         let mut us = Vec::new();
         for i in 0..20_000 {
@@ -50,7 +50,7 @@ fn append_p99_under_50us() {
                 .expect("append");
             us.push(t.elapsed().as_secs_f64() * 1e6);
             if i % 1_000 == 999 {
-                seg.sync().expect("sync");
+                seg.sync(b).expect("sync");
             }
         }
         let p = p99(us);
@@ -63,7 +63,7 @@ fn append_p99_under_50us() {
 fn append_never_waits_on_a_stalled_reader() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let root = dir(&sb, "journals");
+        let root = dir(b, &sb, "journals");
         let j = Journal::open(b, &root, DocId(1)).expect("open");
         let seg_path = root.join(format!("{:016x}", 1)).join("0000.seg");
         // a reader that holds the file open and reads nothing
@@ -75,10 +75,10 @@ fn append_never_waits_on_a_stalled_reader() {
             j.append(b, &ev(i, "x")).expect("append");
             us.push(t.elapsed().as_secs_f64() * 1e6);
             if i % 1_000 == 999 {
-                j.sync().expect("sync");
+                j.sync(b).expect("sync");
             }
         }
-        j.sync().expect("sync");
+        j.sync(b).expect("sync");
         let p = p99(us);
         assert!(p < 50.0, "append p99 is {p} us with a stalled reader");
         let (events, pos) =
@@ -95,7 +95,7 @@ fn append_never_waits_on_a_stalled_reader() {
 fn history_open_overhead_within_10ms_every_rep() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
-        let d = dir(&sb, "scene");
+        let d = dir(b, &sb, "scene");
         let s = scene::prepare(b, &d, 100 << 20, 200_000).expect("the scene");
         let t0 = stund::real::Instant::now();
         let now = move || t0.elapsed().as_secs_f64();

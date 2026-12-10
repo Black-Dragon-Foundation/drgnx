@@ -128,7 +128,7 @@ pub fn render(
     // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts
     let mut app = App::new(b)?;
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
-    let commits = app.scene_frame(WINDOW, &theme)?;
+    let commits = app.scene_frame(b, WINDOW, &theme)?;
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
     let mut backing = Backing::new(size.0, size.1);
     backing.compose_layers(&layers, theme.colour(Token::Gap).to_argb(), None);

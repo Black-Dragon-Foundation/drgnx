@@ -52,11 +52,11 @@ fn holdings(b: &saman::Blocking, root: &Path, items: &[DiskItem]) -> Vec<crate::
             // its kind is the one its committed folder has; an item whose folder is gone is no holding
             let (kind, dir) = crate::artifact::store::KINDS
                 .iter()
-                .find_map(|k| store.path(&project, variant, k, &key).map(|d| (*k, d)))?;
+                .find_map(|k| store.path(b, &project, variant, k, &key).map(|d| (*k, d)))?;
             let digest = reg
                 .as_ref()
                 .and_then(|r| r.digest_of(&i.id))
-                .or_else(|| crate::artifact::store::content_digest(&dir).ok())
+                .or_else(|| crate::artifact::store::content_digest(b, &dir).ok())
                 .unwrap_or_default();
             Some(crate::proto::Held {
                 project,
@@ -80,7 +80,7 @@ fn digest_and_bytes(
     kind: &str,
     key: &forseti::ArtifactKey,
 ) -> (String, u64) {
-    let Some(dir) = crate::artifact::store::Store::at(root).path(project, variant, kind, key)
+    let Some(dir) = crate::artifact::store::Store::at(root).path(b, project, variant, kind, key)
     else {
         return (String::new(), 0);
     };
@@ -88,7 +88,7 @@ fn digest_and_bytes(
     let digest = Register::open(b, root)
         .ok()
         .and_then(|r| r.digest_of(&id))
-        .or_else(|| crate::artifact::store::content_digest(&dir).ok())
+        .or_else(|| crate::artifact::store::content_digest(b, &dir).ok())
         .unwrap_or_default();
     (digest, blocks_bytes(b, &dir))
 }
@@ -222,7 +222,7 @@ pub fn image_pins(b: &saman::Blocking, root: &Path, ids: &BTreeSet<String>) -> B
     let store = crate::artifact::store::Store::at(root);
     ids.iter()
         .filter_map(|id| forseti::artifact::parse_item_id(id))
-        .filter_map(|(variant, project, key)| store.path(&project, variant, "image", &key))
+        .filter_map(|(variant, project, key)| store.path(b, &project, variant, "image", &key))
         .filter_map(|dir| {
             let text = eitri::read_string(
                 b,
@@ -932,7 +932,7 @@ impl Ctx {
             annall::eline!("sleipnir serve: the legacy build dirs: {e}");
         }
         // the runner bundles and the telemetry day files are items too (spec §12)
-        let bundles = super::cleanup::bundles(root);
+        let bundles = super::cleanup::bundles(b2, root);
         super::note(
             "the disk register",
             super::cleanup::register_bundles(b2, &mut reg, &bundles),
@@ -944,7 +944,7 @@ impl Ctx {
                 .map(|_| ()),
         );
         // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
-        let folders = super::attempts::scan(root, &|u| self.platform.active(b2, u));
+        let folders = super::attempts::scan(b2, root, &|u| self.platform.active(b2, u));
         let (running, uncollected) = job_folder_holds(root, &folders, policy.keep_uncollected_s);
         let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
         let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
@@ -1511,14 +1511,14 @@ mod tests {
                 ("pnew", Variant::Any, "fetch"),
             ] {
                 let part = store
-                    .begin(project, variant, kind, &k)
+                    .begin(b, project, variant, kind, &k)
                     .unwrap()
                     .part()
                     .unwrap();
                 eitri::replace_file(b, &part.path().join("f"), project.as_bytes()).unwrap();
                 dirs.push(part.commit(b, &mut reg, 1).unwrap());
             }
-            std::fs::create_dir_all(t.path().join("jobs/x1")).unwrap();
+            eitri::fs::create_dir_all(b, t.path().join("jobs/x1")).unwrap();
             reg.add(
                 b,
                 item("jobs/x1".into(), ItemKind::JobFolder),
@@ -1539,8 +1539,8 @@ mod tests {
                 })
                 .collect();
             let (d0, d1) = (
-                content_digest(&dirs[0]).unwrap(),
-                content_digest(&dirs[1]).unwrap(),
+                content_digest(b, &dirs[0]).unwrap(),
+                content_digest(b, &dirs[1]).unwrap(),
             );
             assert!(!d0.is_empty() && d0 != d1, "{d0:?} {d1:?}");
             let mut want = vec![
@@ -1567,7 +1567,7 @@ mod tests {
             let k = ArtifactKey("e".repeat(64));
             let image_id = format!("36ed{}", "0".repeat(60));
             let part = Store::at(t.path())
-                .begin("p", forseti::artifact::Variant::Gate, "image", &k)
+                .begin(b, "p", forseti::artifact::Variant::Gate, "image", &k)
                 .unwrap()
                 .part()
                 .unwrap();
@@ -1595,7 +1595,7 @@ mod tests {
                 image_pins(b, t.path(), &pinned),
                 BTreeSet::from([format!("image:{image_id}")])
             );
-            std::fs::create_dir_all(t.path().join("cache/c")).unwrap();
+            eitri::fs::create_dir_all(b, t.path().join("cache/c")).unwrap();
             reg.add(
                 b,
                 DiskItem {
@@ -1746,7 +1746,7 @@ mod tests {
             };
             let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
             let mut s = Serve::with_platform(b, cfg, Sink(out.clone()), Box::new(fake)).unwrap();
-            std::fs::create_dir_all(root.join("caches/big")).unwrap();
+            eitri::fs::create_dir_all(b, root.join("caches/big")).unwrap();
             let mut reg = Register::open(b, &root).unwrap();
             reg.add(
                 b,
@@ -1854,7 +1854,7 @@ mod tests {
         // the user's paths
         let d = tempfile::tempdir().unwrap();
         let there = d.path().join("builder");
-        std::fs::create_dir_all(&there).unwrap();
+        eitri::fs::create_dir_all(b, &there).unwrap();
         eitri::replace_file(b, &there.join("big"), &vec![1u8; 64 * 1024]).unwrap();
         let missing = d.path().join("missing");
         let paths = [there.clone(), missing];
@@ -1980,7 +1980,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let mut reg = Register::open(b, t.path()).unwrap();
-            std::fs::create_dir_all(t.path().join("jobs/old.1")).unwrap();
+            eitri::fs::create_dir_all(b, t.path().join("jobs/old.1")).unwrap();
             reg.add(
                 b,
                 DiskItem {
@@ -2028,7 +2028,7 @@ mod tests {
             const DEC1: u64 = 1_796_083_200;
             let t = tempfile::tempdir().unwrap();
             let dir = t.path().join("telemetry");
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(b, &dir).unwrap();
             for f in ["2026-11-01.bin", "2026-12-01.bin"] {
                 eitri::fs::write(b, dir.join(f), "x").unwrap();
             }
@@ -2097,7 +2097,7 @@ mod tests {
             let k = ArtifactKey("b".repeat(64));
             let mut reg = Register::open(b, t.path()).unwrap();
             let part = Store::at(t.path())
-                .begin("pnew", Variant::Any, "fetch", &k)
+                .begin(b, "pnew", Variant::Any, "fetch", &k)
                 .unwrap()
                 .part()
                 .unwrap();
@@ -2118,12 +2118,12 @@ mod tests {
                     key: k.0.clone(),
                     variant: Variant::Any,
                     kind: "fetch".into(),
-                    digest: content_digest(&dir).unwrap(),
+                    digest: content_digest(b, &dir).unwrap(),
                     bytes: blocks_bytes(b, &dir),
                     cost_s: 12.5,
                 }
             );
-            assert!(!content_digest(&dir).unwrap().is_empty());
+            assert!(!content_digest(b, &dir).unwrap().is_empty());
         })
         .unwrap();
     }

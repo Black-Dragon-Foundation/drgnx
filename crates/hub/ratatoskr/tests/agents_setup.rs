@@ -21,7 +21,7 @@ fn json_of(b: &saman::Blocking, p: &Path) -> Value {
 }
 
 fn write(b: &saman::Blocking, p: &Path, text: &str) {
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::fs::write(b, p, text).unwrap();
 }
 
@@ -31,12 +31,12 @@ struct Place {
     proj: PathBuf,
 }
 
-fn place() -> Place {
+fn place(b: &saman::Blocking) -> Place {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let proj = dir.path().join("proj");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(proj.join("app")).unwrap();
+    eitri::fs::create_dir_all(b, &home).unwrap();
+    eitri::fs::create_dir_all(b, proj.join("app")).unwrap();
     Place {
         _dir: dir,
         home,
@@ -89,7 +89,7 @@ fn block(text: &str) -> &str {
 #[test]
 fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     saman::entry(|b| {
-    let p = place();
+    let p = place(b);
     let mcp = p.proj.join(".mcp.json");
     let settings = p.proj.join(".claude/settings.json");
     let claude_md = p.proj.join("CLAUDE.md");
@@ -235,7 +235,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
 #[test]
 fn a_project_with_nothing_of_its_own_is_left_with_nothing() {
     saman::entry(|b| {
-        let p = place();
+        let p = place(b);
         let s = project(&p, Kind::Claude, BIN);
         run(b, &s);
         remove(b, &s);
@@ -249,7 +249,7 @@ fn a_project_with_nothing_of_its_own_is_left_with_nothing() {
 #[test]
 fn the_user_scope_serves_every_folder() {
     saman::entry(|b| {
-        let p = place();
+        let p = place(b);
         let state = p.home.join(".claude.json");
         write(
             b,
@@ -296,7 +296,7 @@ fn the_user_scope_serves_every_folder() {
 #[test]
 fn opencode_gets_its_servers_plugin_and_instructions() {
     saman::entry(|b2| {
-    let p = place();
+    let p = place(b2);
     let conf = p.proj.join("opencode.json");
     write(b2,
         &conf,
@@ -353,7 +353,7 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
 #[test]
 fn zed_gets_its_context_servers_and_the_rules_in_its_instructions() {
     saman::entry(|b2| {
-        let p = place();
+        let p = place(b2);
         let conf = p.proj.join(".zed/settings.json");
         write(b2, &conf, r#"{"theme": "One Dark"}"#);
         let s = project(&p, Kind::Zed, BIN);
@@ -387,7 +387,7 @@ fn zed_gets_its_context_servers_and_the_rules_in_its_instructions() {
 #[test]
 fn opencode_and_zed_share_one_block_in_agents_md() {
     saman::entry(|b2| {
-        let p = place();
+        let p = place(b2);
         let agents = p.proj.join("AGENTS.md");
         write(b2, &agents, "# Mine\n");
         let open = project(&p, Kind::Opencode, BIN);
@@ -430,7 +430,7 @@ fn opencode_and_zed_get_skills_in_agents_skills_and_a_listing_block() {
     saman::entry(|b2| {
         use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
         for kind in [Kind::Opencode, Kind::Zed] {
-            let p = place();
+            let p = place(b2);
             let s = project(&p, kind, BIN);
             run(b2, &s);
             let skills = p.proj.join(".agents/skills");
@@ -469,7 +469,7 @@ fn opencode_and_zed_get_skills_in_agents_skills_and_a_listing_block() {
 fn setups_apply_outside_writes_the_eight_skills_and_a_second_apply_changes_nothing() {
     saman::entry(|b| {
         use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
-        let p = place();
+        let p = place(b);
         let s = project(&p, Kind::Claude, BIN);
         run(b, &s);
         let skills = p.proj.join(".claude/skills");
@@ -508,7 +508,7 @@ fn setups_apply_outside_writes_the_eight_skills_and_a_second_apply_changes_nothi
 #[test]
 fn the_design_text_is_in_the_kit() {
     saman::entry(|b2| {
-        let p = place();
+        let p = place(b2);
         let claude = setup::plan(b2, &project(&p, Kind::Claude, BIN)).unwrap();
         let shown = setup::render(&claude);
         assert!(
@@ -544,7 +544,7 @@ fn the_design_text_is_in_the_kit() {
 #[test]
 fn the_doctor_says_whether_the_kit_is_current() {
     saman::entry(|b| {
-        let p = place();
+        let p = place(b);
         let none = setup::report(b, &p.home, Some(&p.proj), Path::new(BIN));
         assert!(
             none.iter().any(|l| l.contains("ratatoskr agents setup")),
@@ -572,7 +572,7 @@ fn the_doctor_says_whether_the_kit_is_current() {
 #[test]
 fn a_file_that_does_not_read_stops_the_setup_before_anything_is_written() {
     saman::entry(|b| {
-        let p = place();
+        let p = place(b);
         write(b, &p.proj.join(".mcp.json"), "{ not json");
         let s = project(&p, Kind::Claude, BIN);
         let e = setup::plan(b, &s).unwrap_err();

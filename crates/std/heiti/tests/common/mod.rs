@@ -154,7 +154,7 @@ pub fn golden(b: &saman::Blocking, name: &str, actual: &str) {
     let path = golden_dir().join(name);
     if golden_dir().join("UPDATE").exists() {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
+            eitri::fs::create_dir_all(b, parent).unwrap();
         }
         eitri::replace_file(b, &path, actual.as_bytes()).unwrap();
         return;
@@ -176,7 +176,7 @@ pub fn find_program(name: &str) -> PathBuf {
 /// A fake `prog` in DIR/bin: `prog complete KIND PREFIX -- WORDS` prints the values of KIND that start with PREFIX.
 pub fn install_fake_prog(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    eitri::fs::create_dir_all(b, &bin).unwrap();
     let script = r#"#!/bin/sh
 [ "$1" = complete ] || exit 0
 kind=$2
@@ -203,7 +203,7 @@ pub fn run(b: &saman::Blocking, program: &str, args: &[&str], dir: &Path) -> (St
     ));
     let joined = std::env::join_paths(path).unwrap();
     let home = dir.join("home");
-    std::fs::create_dir_all(&home).unwrap();
+    eitri::fs::create_dir_all(b, &home).unwrap();
     let spec = draugr::Spec {
         program: find_program(program),
         args: args.iter().map(OsString::from).collect(),

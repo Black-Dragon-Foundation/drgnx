@@ -56,7 +56,7 @@ fn check(b: &saman::Blocking, dir: &Path) -> (i32, String) {
 fn repo(b: &saman::Blocking) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let wit = dir.path().join("crates/ext/mal/drgnx.wit");
-    std::fs::create_dir_all(wit.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, wit.parent().unwrap()).unwrap();
     put(b, &wit, V1).unwrap();
     git(b, dir.path(), &["init", "-q"]);
     git(b, dir.path(), &["add", "."]);
@@ -100,7 +100,7 @@ fn wit_check_passes_without_a_tag() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let wit = dir.path().join("crates/ext/mal/drgnx.wit");
-        std::fs::create_dir_all(wit.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, wit.parent().unwrap()).unwrap();
         put(b, &wit, V1).unwrap();
         git(b, dir.path(), &["init", "-q"]);
         let (code, out) = check(b, dir.path());
@@ -121,7 +121,7 @@ fn wit_check_ignores_other_tags_and_fails_when_the_baseline_lacks_the_file() {
         git(b, dir.path(), &["commit", "-q", "-m", "first"]);
         git(b, dir.path(), &["tag", "v9.9.9"]);
         let wit = dir.path().join("crates/ext/mal/drgnx.wit");
-        std::fs::create_dir_all(wit.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, wit.parent().unwrap()).unwrap();
         put(b, &wit, V1).unwrap();
         let (code, out) = check(b, dir.path());
         assert_eq!(code, 0, "{out}");

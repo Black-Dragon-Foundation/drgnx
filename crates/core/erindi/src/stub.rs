@@ -58,8 +58,8 @@ impl Stub {
         saman::blocking::FS
             .run("stub:cap", move |b| {
                 let hub_dir = at.parent().expect("a socket in a folder");
-                std::fs::create_dir_all(hub_dir).expect("the hub folder");
-                std::fs::set_permissions(hub_dir, std::fs::Permissions::from_mode(0o700))
+                eitri::fs::create_dir_all(b, hub_dir).expect("the hub folder");
+                eitri::fs::set_permissions(b, hub_dir, std::fs::Permissions::from_mode(0o700))
                     .expect("the hub folder is private");
                 eitri::fs::write(b, at.with_extension("cap"), &text).expect("the cap file");
             })

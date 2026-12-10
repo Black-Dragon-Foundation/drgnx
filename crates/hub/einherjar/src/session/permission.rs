@@ -123,7 +123,7 @@ impl Session {
                 s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
                 return;
             }
-            let (action, facts) = classify(req.get("toolCall"), s.cwd_trusted());
+            let (action, facts) = classify(req.get("toolCall"), s.cwd_trusted().await);
             // the push gate: a job's push waits for one full run on each commit it sends (the matrix still decides
             // after)
             if matches!(action, Action::PushCi | Action::PushMain)

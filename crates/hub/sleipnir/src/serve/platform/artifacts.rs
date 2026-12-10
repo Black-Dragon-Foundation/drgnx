@@ -68,6 +68,7 @@ fn bad(why: impl Into<String>) -> villa::Error {
 /// The folder of the committed artifact of USE for a job of ROLE: the first variant that serves it
 /// ([`forseti::artifact::serving`]: a fetch is `any`; an author's job may be served from the gate's build).
 fn committed(
+    b: &saman::Blocking,
     store: &Store,
     project: &str,
     role: Role,
@@ -76,7 +77,7 @@ fn committed(
 ) -> Option<PathBuf> {
     forseti::artifact::serving(kind, role)
         .iter()
-        .find_map(|v| store.path(project, *v, kind, key))
+        .find_map(|v| store.path(b, project, *v, kind, key))
 }
 
 /// The variant a build of KIND by SPEC's job makes ([`forseti::artifact::variant_of`]).
@@ -208,6 +209,7 @@ pub(super) fn attempt_ended(
 /// lists the pins name in SRC and downloads them through a proxy of its own into the artifact's part. None for any other
 /// job.
 pub(super) fn files_job(
+    b2: &saman::Blocking,
     root: &Path,
     exe: &Path,
     dir: &Path,
@@ -222,6 +224,7 @@ pub(super) fn files_job(
         return Ok(None);
     }
     let part = match Store::at(root).begin(
+        b2,
         spec.project.as_str(),
         variant(spec, &b.kind),
         &b.kind,
@@ -231,7 +234,7 @@ pub(super) fn files_job(
         // the key is here already: the download goes to a folder of its attempt's, which [`done`] never commits
         Begun::Present(_) => {
             let spare = dir.join(OUTPUTS_DIR).join("present");
-            std::fs::create_dir_all(&spare)
+            eitri::fs::create_dir_all(b2, &spare)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
             spare
         }
@@ -292,7 +295,7 @@ pub(super) fn prepare(
         });
     }
     if spec.derived.host {
-        return host_stage(root, dir, src, spec, at);
+        return host_stage(b2, root, dir, src, spec, at);
     }
     let mut image = ImageRef::Name("job".into());
     let mut uses: Vec<UseMount> = vec![];
@@ -329,7 +332,7 @@ pub(super) fn prepare(
         job_dir: dir,
     };
     for u in &spec.artifacts {
-        use_of(&using, u, &mut image, &mut uses, &mut ctx.arts)?;
+        use_of(b2, &using, u, &mut image, &mut uses, &mut ctx.arts)?;
     }
     // the caches, by role
     let outputs_dir = dir.join(OUTPUTS_DIR);
@@ -353,13 +356,13 @@ pub(super) fn prepare(
         outputs = in_layer(outputs, &spec.derived.outputs, &spec.cwd);
     }
     for o in &outputs {
-        std::fs::create_dir_all(&o.host)
+        eitri::fs::create_dir_all(b2, &o.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", o.host.display())))?;
     }
     // an artifact build writes its build folder (`{build}`), which `done` reads its `keep` from
     if spec.derived.build.is_some() {
         let host = build_dir(dir);
-        std::fs::create_dir_all(&host)
+        eitri::fs::create_dir_all(b2, &host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
         outputs.push(OutputMount {
             host,
@@ -369,7 +372,7 @@ pub(super) fn prepare(
     let mut caches = vec![];
     for m in mounts.iter().filter(|m| m.kind == MountKind::Cache) {
         for d in std::iter::once(&m.host).chain(m.gate_ro.as_ref().map(|(h, _)| h)) {
-            std::fs::create_dir_all(d)
+            eitri::fs::create_dir_all(b2, d)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
         }
         caches.push(CacheMount {
@@ -393,12 +396,12 @@ pub(super) fn prepare(
     let build = spec.derived.build.as_ref();
     let mut out = None;
     if let Some(b) = build {
-        let part = match store.begin(project, variant(spec, &b.kind), &b.kind, &b.key)? {
+        let part = match store.begin(b2, project, variant(spec, &b.kind), &b.kind, &b.key)? {
             Begun::Part(p) => p.release(),
             // the key is here already: the build writes a folder of its attempt's, which [`done`] never commits
             Begun::Present(_) => {
                 let spare = dir.join(OUTPUTS_DIR).join("present");
-                std::fs::create_dir_all(&spare)
+                eitri::fs::create_dir_all(b2, &spare)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", spare.display())))?;
                 spare
             }
@@ -447,6 +450,7 @@ pub(super) fn prepare(
 /// container job would mount), run in the attempt's transient scope with no container. It uses no artifact and holds no
 /// key: neither has a place without a container.
 fn host_stage(
+    b: &saman::Blocking,
     root: &Path,
     dir: &Path,
     src: &Path,
@@ -475,7 +479,7 @@ fn host_stage(
         ..Ctx::default()
     };
     for (o, m) in spec.derived.outputs.iter().zip(&outputs) {
-        std::fs::create_dir_all(&m.host)
+        eitri::fs::create_dir_all(b, &m.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", m.host.display())))?;
         ctx.outputs
             .insert(o.name.clone(), m.host.display().to_string());
@@ -486,7 +490,7 @@ fn host_stage(
         .iter()
         .zip(mounts.iter().filter(|m| m.kind == MountKind::Cache))
     {
-        std::fs::create_dir_all(&m.host)
+        eitri::fs::create_dir_all(b, &m.host)
             .map_err(|e| villa::Error::io(format!("{}: {e}", m.host.display())))?;
         ctx.caches
             .insert(c.name.clone(), m.host.display().to_string());
@@ -529,6 +533,7 @@ struct Using<'a> {
 /// One use U of an artifact by the job of J: a read-only mount (into USES, its path inside in ARTS), or the IMAGE the
 /// job runs in.
 fn use_of(
+    b2: &saman::Blocking,
     j: &Using<'_>,
     u: &ArtifactUse,
     image: &mut ImageRef,
@@ -554,7 +559,7 @@ fn use_of(
             u.name, u.key.0
         ))
     };
-    let dir = committed(store, project, spec.role, &u.kind, &u.key).ok_or_else(missing)?;
+    let dir = committed(b2, store, project, spec.role, &u.kind, &u.key).ok_or_else(missing)?;
     // `at` places a `command` or `fetch` artifact under the job's tree: no other use takes it
     if u.at.is_some()
         && !(matches!(u.kind.as_str(), "command" | "fetch")
@@ -587,7 +592,7 @@ fn use_of(
             let cow = job_dir.join("cow").join(&u.name);
             let (upper, work) = (cow.join("upper"), cow.join("work"));
             for d in [&upper, &work] {
-                std::fs::create_dir_all(d)
+                eitri::fs::create_dir_all(b2, d)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
             }
             uses.push(UseMount::Cow {
@@ -676,7 +681,7 @@ fn image_job(
     }];
     let mounts = cache::mounts_for(&job, &[], &specs);
     let host = &mounts[0].host;
-    std::fs::create_dir_all(host)
+    eitri::fs::create_dir_all(b2, host)
         .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
     cache::register(
         b2,
@@ -695,19 +700,26 @@ fn image_job(
         .find(|u| u.kind == "image" && u.use_ == "base")
     {
         Some(u) => {
-            let at = committed(&store, spec.project.as_str(), spec.role, &u.kind, &u.key)
-                .ok_or_else(|| {
-                    villa::Error::unavailable(format!(
-                        "the base {} ({}) is not on this runner",
-                        u.name, u.key.0
-                    ))
-                })?;
+            let at = committed(
+                b2,
+                &store,
+                spec.project.as_str(),
+                spec.role,
+                &u.kind,
+                &u.key,
+            )
+            .ok_or_else(|| {
+                villa::Error::unavailable(format!(
+                    "the base {} ({}) is not on this runner",
+                    u.name, u.key.0
+                ))
+            })?;
             Some(image_of(b2, &at, &u.key)?.0)
         }
         None => None,
     };
     let mut argv = vec!["podman".to_string()];
-    argv.extend(image::job_argv(b, src, host, dir, ra, from.as_deref())?);
+    argv.extend(image::job_argv(b2, b, src, host, dir, ra, from.as_deref())?);
     Ok(argv)
 }
 
@@ -761,37 +773,48 @@ pub(super) fn done(
         }
         "image" => {
             let Begun::Part(part) =
-                store.begin(project, variant(spec, "image"), "image", &b.key)?
+                store.begin(b2, project, variant(spec, "image"), "image", &b.key)?
             else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
             if !passed {
+                part.abandon(b2);
                 return Ok(super::ArtifactEnd::Committed);
             }
-            let i = b.image.as_ref().ok_or_else(|| bad("no image recipe"))?;
-            let (id, source, reference) = match &i.digest {
-                Some(d) => {
-                    let r = format!("{}@{d}", i.repo);
-                    (image::id_of(b2, &r)?, "pulled", Some(r))
+            let recorded = (|| {
+                let i = b.image.as_ref().ok_or_else(|| bad("no image recipe"))?;
+                let (id, source, reference) = match &i.digest {
+                    Some(d) => {
+                        let r = format!("{}@{d}", i.repo);
+                        (image::id_of(b2, &r)?, "pulled", Some(r))
+                    }
+                    None => (
+                        image::built_id(b2, &dir.join(image::IIDFILE))?,
+                        "built",
+                        None,
+                    ),
+                };
+                if source == "built"
+                    && image::label_of(b2, &id)?.as_deref() != Some(b.key.0.as_str())
+                {
+                    return Err(bad(format!(
+                        "the image built for {} does not carry its key's label",
+                        b.key.0
+                    )));
                 }
-                None => (
-                    image::built_id(b2, &dir.join(image::IIDFILE))?,
-                    "built",
-                    None,
-                ),
-            };
-            if source == "built" && image::label_of(b2, &id)?.as_deref() != Some(b.key.0.as_str()) {
-                return Err(bad(format!(
-                    "the image built for {} does not carry its key's label",
-                    b.key.0
-                )));
+                Ok(Recorded {
+                    id,
+                    source: source.into(),
+                    reference,
+                })
+            })();
+            match recorded {
+                Ok(rec) => commit_image(b2, part, &rec, &mut reg, now)?,
+                Err(e) => {
+                    part.abandon(b2);
+                    return Err(e);
+                }
             }
-            let rec = Recorded {
-                id,
-                source: source.into(),
-                reference,
-            };
-            commit_image(b2, part, &rec, &mut reg, now)?;
         }
         _ => {}
     }
@@ -893,8 +916,8 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (root, dir) = (t.path().join("runner"), t.path().join("job"));
-            std::fs::create_dir_all(&root).unwrap();
-            std::fs::create_dir_all(&dir).unwrap();
+            eitri::fs::create_dir_all(b, &root).unwrap();
+            eitri::fs::create_dir_all(b, &dir).unwrap();
             let store = Store::at(&root);
             for (kind, c) in [("command", 'a'), ("image", 'b')] {
                 let key = ArtifactKey(c.to_string().repeat(64));
@@ -909,7 +932,7 @@ mod tests {
                 });
                 let mut reg = Register::open(b, &root).unwrap();
                 let part = store
-                    .begin(spec.project.as_str(), variant(&spec, kind), kind, &key)
+                    .begin(b, spec.project.as_str(), variant(&spec, kind), kind, &key)
                     .unwrap()
                     .part()
                     .unwrap();
@@ -921,7 +944,7 @@ mod tests {
                 .unwrap();
                 let at = part.commit(b, &mut reg, 1).unwrap();
                 let before = (
-                    std::fs::read_dir(store.dir()).unwrap().count(),
+                    eitri::fs::read_dir(b, store.dir()).unwrap().count(),
                     Register::open(b, &root).unwrap().items(),
                 );
                 let end = done(b, &root, &dir, &spec, true);
@@ -939,7 +962,7 @@ mod tests {
                     "first"
                 );
                 let after = (
-                    std::fs::read_dir(store.dir()).unwrap().count(),
+                    eitri::fs::read_dir(b, store.dir()).unwrap().count(),
                     Register::open(b, &root).unwrap().items(),
                 );
                 assert_eq!(before, after, "{kind}: the store is unchanged");
@@ -955,11 +978,11 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let root = t.path().join("runner");
-            std::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(b, &root).unwrap();
             let store = Store::at(&root);
             let key = ArtifactKey("b".repeat(64));
             let part = store
-                .begin("p", forseti::artifact::Variant::Gate, "image", &key)
+                .begin(b, "p", forseti::artifact::Variant::Gate, "image", &key)
                 .unwrap()
                 .part()
                 .unwrap();
@@ -980,7 +1003,7 @@ mod tests {
             );
             assert_eq!(reg.image_of(&id), Some(rec.id.clone()));
             let dir = store
-                .path("p", forseti::artifact::Variant::Gate, "image", &key)
+                .path(b, "p", forseti::artifact::Variant::Gate, "image", &key)
                 .unwrap();
             assert!(dir.join(RECORD).is_file());
         })
@@ -988,10 +1011,10 @@ mod tests {
     }
 
     /// The folders of a runner, a job and a source, made.
-    fn folders(t: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    fn folders(b: &saman::Blocking, t: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let f = (t.join("runner"), t.join("job"), t.join("src"));
         for d in [&f.0, &f.1, &f.2] {
-            std::fs::create_dir_all(d).unwrap();
+            eitri::fs::create_dir_all(b, d).unwrap();
         }
         f
     }
@@ -1015,62 +1038,73 @@ mod tests {
     /// output. A fetch with steps, a `command` build and a stage run in a container as before.
     #[test]
     fn a_fetch_with_no_steps_is_the_files_download_and_runs_the_runners_own_command() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir, src) = folders(t.path());
-        let exe = t.path().join("sleipnir");
-        let hosts = vec!["dl.example.test:443".to_string()];
-        let mut files = fetch_spec('f');
-        files.derived.hosts = hosts.clone();
-        if let Some(b) = files.derived.build.as_mut() {
-            b.steps = vec![];
-        }
-        files.derived.fetch = Some(forseti::FetchKeep {
-            pins: vec!["lists/*.txt".into()],
-            ..Default::default()
-        });
-        let argv = files_job(&root, &exe, &dir, &src, &files, &hosts)
-            .unwrap()
-            .expect("a files job");
-        let at = |flag: &str| {
-            let i = argv
-                .iter()
-                .position(|a| a == flag)
-                .unwrap_or_else(|| panic!("{flag}: {argv:?}"));
-            argv[i + 1].clone()
-        };
-        assert_eq!(
-            &argv[..2],
-            [exe.display().to_string(), "files-fetch".to_string()]
-        );
-        assert_eq!(at("--pin"), "lists/*.txt");
-        assert_eq!(at("--host"), "dl.example.test:443");
-        assert_eq!(at("--src"), src.display().to_string());
-        assert_eq!(
-            at("--reached"),
-            dir.join(crate::net::REACHED_FILE).display().to_string()
-        );
-        assert_eq!(
-            at("--refused"),
-            dir.join(crate::net::REFUSED_FILE).display().to_string()
-        );
-        let out = std::path::PathBuf::from(at("--out"));
-        assert!(
-            out.starts_with(&root) && out.is_dir(),
-            "the artifact's part: {out:?}"
-        );
-        // steps: a container job; no build: none
-        assert!(
-            files_job(&root, &exe, &dir, &src, &fetch_spec('g'), &hosts)
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(b2, t.path());
+            let exe = t.path().join("sleipnir");
+            let hosts = vec!["dl.example.test:443".to_string()];
+            let mut files = fetch_spec('f');
+            files.derived.hosts = hosts.clone();
+            if let Some(b) = files.derived.build.as_mut() {
+                b.steps = vec![];
+            }
+            files.derived.fetch = Some(forseti::FetchKeep {
+                pins: vec!["lists/*.txt".into()],
+                ..Default::default()
+            });
+            let argv = files_job(b2, &root, &exe, &dir, &src, &files, &hosts)
+                .unwrap()
+                .expect("a files job");
+            let at = |flag: &str| {
+                let i = argv
+                    .iter()
+                    .position(|a| a == flag)
+                    .unwrap_or_else(|| panic!("{flag}: {argv:?}"));
+                argv[i + 1].clone()
+            };
+            assert_eq!(
+                &argv[..2],
+                [exe.display().to_string(), "files-fetch".to_string()]
+            );
+            assert_eq!(at("--pin"), "lists/*.txt");
+            assert_eq!(at("--host"), "dl.example.test:443");
+            assert_eq!(at("--src"), src.display().to_string());
+            assert_eq!(
+                at("--reached"),
+                dir.join(crate::net::REACHED_FILE).display().to_string()
+            );
+            assert_eq!(
+                at("--refused"),
+                dir.join(crate::net::REFUSED_FILE).display().to_string()
+            );
+            let out = std::path::PathBuf::from(at("--out"));
+            assert!(
+                out.starts_with(&root) && out.is_dir(),
+                "the artifact's part: {out:?}"
+            );
+            // steps: a container job; no build: none
+            assert!(
+                files_job(b2, &root, &exe, &dir, &src, &fetch_spec('g'), &hosts)
+                    .unwrap()
+                    .is_none(),
+                "a fetch with steps"
+            );
+            assert!(
+                files_job(
+                    b2,
+                    &root,
+                    &exe,
+                    &dir,
+                    &src,
+                    &crate::serve::tests_spec(),
+                    &[]
+                )
                 .unwrap()
                 .is_none(),
-            "a fetch with steps"
-        );
-        assert!(
-            files_job(&root, &exe, &dir, &src, &crate::serve::tests_spec(), &[])
-                .unwrap()
-                .is_none(),
-            "a stage"
-        );
+                "a stage"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root. A fetch build writes its part under the kind `fetch` and commits there, with its record; a
@@ -1079,7 +1113,7 @@ mod tests {
     fn a_fetch_build_commits_under_kind_fetch_and_a_command_use_does_not_find_it() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let (root, dir, src) = folders(t.path());
+            let (root, dir, src) = folders(b, t.path());
             let spec = fetch_spec('e');
             let key = spec.derived.build.as_ref().unwrap().key.clone();
             let at = Attempt {
@@ -1107,12 +1141,12 @@ mod tests {
             );
             let store = Store::at(&root);
             let p = spec.project.as_str();
-            let found = committed(&store, p, spec.role, "fetch", &key);
+            let found = committed(b, &store, p, spec.role, "fetch", &key);
             assert!(found.is_some(), "not committed under `fetch`");
             let found = found.unwrap();
             assert!(found.join("pkg").exists());
             assert!(found.join(crate::artifact::fetch::RECORD).exists());
-            assert!(committed(&store, p, spec.role, "command", &key).is_none());
+            assert!(committed(b, &store, p, spec.role, "command", &key).is_none());
             // the record names the hosts the job's proxy connected to, not the ones its entry allows
             let rec =
                 eitri::fs::read_to_string(b, found.join(crate::artifact::fetch::RECORD)).unwrap();
@@ -1127,10 +1161,10 @@ mod tests {
                 jobs: 1,
             };
             let dir2 = t.path().join("job2");
-            std::fs::create_dir_all(&dir2).unwrap();
+            eitri::fs::create_dir_all(b, &dir2).unwrap();
             prepare(b, &root, &dir2, &src, &bad, &at2, &ra).unwrap();
             done(b, &root, &dir2, &bad, false).unwrap();
-            assert!(committed(&store, p, bad.role, "fetch", &bkey).is_none());
+            assert!(committed(b, &store, p, bad.role, "fetch", &bkey).is_none());
         })
         .unwrap();
     }
@@ -1141,7 +1175,7 @@ mod tests {
     fn a_networked_stage_with_a_shared_cache_gets_a_private_one() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let (root, dir, src) = folders(t.path());
+            let (root, dir, src) = folders(b, t.path());
             let mut spec = crate::serve::tests_spec();
             spec.derived.hosts = vec!["crates.io:443".into()];
             spec.derived.caches = vec![forseti::CacheSpec {
@@ -1210,7 +1244,7 @@ mod tests {
     fn a_container_job_gets_its_caches_size_vars() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let (root, dir, src) = folders(t.path());
+            let (root, dir, src) = folders(b, t.path());
             let spec = sized_cache_spec();
             let at = Attempt {
                 id: "t.1",
@@ -1243,22 +1277,26 @@ mod tests {
     /// [D] tmpfs root (runner disk spec §5.3): a host stage's env sets each cache's `size-env` too.
     #[test]
     fn a_host_stage_gets_its_caches_size_vars() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir, src) = folders(t.path());
-        let spec = sized_cache_spec();
-        let at = Attempt {
-            id: "t.1",
-            pooled: &[],
-            jobs: 1,
-        };
-        let Plan::Host { env, .. } = host_stage(&root, &dir, &src, &spec, &at).unwrap() else {
-            panic!("a host stage")
-        };
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "SCCACHE_CACHE_SIZE" && v == "2048M"),
-            "{env:?}"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(b, t.path());
+            let spec = sized_cache_spec();
+            let at = Attempt {
+                id: "t.1",
+                pooled: &[],
+                jobs: 1,
+            };
+            let Plan::Host { env, .. } = host_stage(b, &root, &dir, &src, &spec, &at).unwrap()
+            else {
+                panic!("a host stage")
+            };
+            assert!(
+                env.iter()
+                    .any(|(k, v)| k == "SCCACHE_CACHE_SIZE" && v == "2048M"),
+                "{env:?}"
+            );
+        })
+        .unwrap();
     }
 
     fn image_spec(c: char, role: Role) -> JobSpec {
@@ -1301,9 +1339,9 @@ mod tests {
     fn image_builds_share_one_package_cache_per_role_under_the_runners_cache_tree() {
         saman::entry(|b2| {
             let t = tempfile::tempdir().unwrap();
-            let (root, dir_a, src) = folders(t.path());
+            let (root, dir_a, src) = folders(b2, t.path());
             let dir_b = t.path().join("job2");
-            std::fs::create_dir_all(&dir_b).unwrap();
+            eitri::fs::create_dir_all(b2, &dir_b).unwrap();
             let plan = |dir: &Path, c: char, role: Role, id: &str| {
                 let at = Attempt {
                     id,
@@ -1348,13 +1386,14 @@ mod tests {
     fn a_cow_and_an_at_use_become_their_mounts() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let (root, dir, _src) = folders(t.path());
+            let (root, dir, _src) = folders(b, t.path());
             let store = Store::at(&root);
             let key = ArtifactKey("a".repeat(64));
             let mut spec = crate::serve::tests_spec();
             let mut reg = Register::open(b, &root).unwrap();
             let part = store
                 .begin(
+                    b,
                     spec.project.as_str(),
                     variant(&spec, "command"),
                     "command",
@@ -1383,7 +1422,7 @@ mod tests {
                     spec: &spec,
                     job_dir: &dir,
                 };
-                use_of(&using, &u, &mut image, &mut uses, &mut arts).map(|()| uses)
+                use_of(b, &using, &u, &mut image, &mut uses, &mut arts).map(|()| uses)
             };
             let m = mounts(use_("cow", None)).unwrap();
             assert!(
@@ -1422,7 +1461,7 @@ mod tests {
                 t.path().join("src"),
             );
             for d in [&root, &dir, &src] {
-                std::fs::create_dir_all(d).unwrap();
+                eitri::fs::create_dir_all(b, d).unwrap();
             }
             let mut spec = crate::serve::tests_spec();
             spec.derived.tools = vec!["gotestsum".into()];
@@ -1538,36 +1577,40 @@ mod tests {
     /// output folders), runs in the source folder with no container, and refuses an artifact or a key.
     #[test]
     fn a_host_stage_expands_with_host_paths_and_takes_no_artifact() {
-        let d = tempfile::tempdir().unwrap();
-        let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/j.1"));
-        let mut spec = crate::serve::tests_spec();
-        spec.derived.host = true;
-        spec.derived.expand = true;
-        spec.derived.outputs = vec![decl("target")];
-        spec.command = vec!["bench".into(), "{src}/x".into(), "{out:target}".into()];
-        spec.derived.env = vec![("OUT".into(), "{out:target}".into())];
-        let at = Attempt {
-            id: "j.1",
-            pooled: &[],
-            jobs: 1,
-        };
-        let src = d.path().join("src");
-        let Plan::Host { argv, env, cwd } = host_stage(&root, &dir, &src, &spec, &at).unwrap()
-        else {
-            panic!("not a host plan");
-        };
-        let out = dir.join("outputs/target").display().to_string();
-        assert_eq!(
-            argv,
-            [
-                "bench".to_string(),
-                format!("{}/x", src.display()),
-                out.clone()
-            ]
-        );
-        assert_eq!(env, [("OUT".to_string(), out)]);
-        assert_eq!(cwd, Some(src.clone()));
-        spec.keys = vec!["K".into()];
-        assert!(host_stage(&root, &dir, &src, &spec, &at).is_err());
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/j.1"));
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.host = true;
+            spec.derived.expand = true;
+            spec.derived.outputs = vec![decl("target")];
+            spec.command = vec!["bench".into(), "{src}/x".into(), "{out:target}".into()];
+            spec.derived.env = vec![("OUT".into(), "{out:target}".into())];
+            let at = Attempt {
+                id: "j.1",
+                pooled: &[],
+                jobs: 1,
+            };
+            let src = d.path().join("src");
+            let Plan::Host { argv, env, cwd } =
+                host_stage(b, &root, &dir, &src, &spec, &at).unwrap()
+            else {
+                panic!("not a host plan");
+            };
+            let out = dir.join("outputs/target").display().to_string();
+            assert_eq!(
+                argv,
+                [
+                    "bench".to_string(),
+                    format!("{}/x", src.display()),
+                    out.clone()
+                ]
+            );
+            assert_eq!(env, [("OUT".to_string(), out)]);
+            assert_eq!(cwd, Some(src.clone()));
+            spec.keys = vec!["K".into()];
+            assert!(host_stage(b, &root, &dir, &src, &spec, &at).is_err());
+        })
+        .unwrap();
     }
 }

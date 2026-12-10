@@ -397,15 +397,16 @@ impl Buffers {
         if !agents.iter().any(|a| a.line.is_some()) && gutter.is_empty() {
             return;
         }
-        let Some(text) = text.or_else(|| read_capped(Path::new(file))) else {
-            return;
-        };
         let names = self.names.clone();
         let file = file.to_string();
         // the names are the set's: kept under its version, so a new set misses
         let set = front.search.parsers().current();
         let (mut a, mut g) = (agents.to_vec(), gutter.to_vec());
         let placed = crate::clock::blocking(move |b| {
+            let text = match text {
+                Some(t) => t,
+                None => read_capped(b, Path::new(&file))?,
+            };
             let lines = marks::Lines::of(&text)?;
             let key = {
                 use std::hash::{Hash, Hasher};
@@ -494,7 +495,7 @@ impl Buffers {
             if Some(&top) == user_top.as_ref() {
                 continue;
             }
-            let theirs = presence::true_name(&top.join(&rel).to_string_lossy());
+            let theirs = presence::true_name_async(&top.join(&rel).to_string_lossy()).await;
             let entry = front
                 .core
                 .presence
@@ -525,8 +526,8 @@ impl Buffers {
             };
             if user.is_none() {
                 let (path, m) = (file.to_string(), mirror.take());
-                user = crate::clock::blocking(move |_b| {
-                    project::user_text(m, || read_capped(Path::new(&path)))
+                user = crate::clock::blocking(move |b| {
+                    project::user_text(m, || read_capped(b, Path::new(&path)))
                 })
                 .await
                 .ok()
@@ -541,8 +542,8 @@ impl Buffers {
                 .and_then(|e| e.line)
                 .map(|line| project::Pos { line });
             let has_entry = entry.is_some();
-            let Ok(Some(p)) = crate::clock::blocking(move |_b| {
-                let agent = read_capped(Path::new(&theirs))?;
+            let Ok(Some(p)) = crate::clock::blocking(move |b| {
+                let agent = read_capped(b, Path::new(&theirs))?;
                 if !has_entry && agent == *base {
                     return None;
                 }
@@ -680,10 +681,10 @@ pub(crate) async fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lin
 }
 
 /// FILE's text, CRLF and all; none past [`crate::work::detail::EDIT_TEXT_MAX`] bytes, empty when it is not there.
-fn read_capped(file: &Path) -> Option<String> {
-    match std::fs::metadata(file) {
+fn read_capped(b2: &saman::Blocking, file: &Path) -> Option<String> {
+    match eitri::fs::metadata(b2, file) {
         Ok(m) if m.len() > crate::work::detail::EDIT_TEXT_MAX => None,
-        Ok(_) => std::fs::read(file)
+        Ok(_) => eitri::fs::read(b2, file)
             .ok()
             .map(|b| String::from_utf8_lossy(&b).into_owned()),
         Err(_) => Some(String::new()),
@@ -712,7 +713,7 @@ fn frame_of(
 /// `agents/buffer/watch`.
 pub async fn watch(f: &Front, c: &Caller, p: BufferWatch) -> Result<BufferFrame, Error> {
     let b = f.core.buffers.clone();
-    let file = presence::true_name(&p.file);
+    let file = presence::true_name_async(&p.file).await;
     // the keys wait for the file's project: found before the views' lock is taken
     let keys = keys(f, &file).await;
     let outs = lock(&b.views).step(ViewEv::Watch {

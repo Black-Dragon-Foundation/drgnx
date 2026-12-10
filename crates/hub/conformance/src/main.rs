@@ -47,7 +47,7 @@ fn parse_shard(v: &str) -> Result<(usize, usize), String> {
     Ok((k, n))
 }
 
-fn parse_args(argv: &[String]) -> Result<Args, String> {
+fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
     let (mut hub_bin, mut scenarios, mut only_tag, mut perf) = (None, None, None, None);
     let mut only: Vec<String> = Vec::new();
     let mut require_all = false;
@@ -74,7 +74,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         }
     }
     // hubs run with their root as the working directory: paths must not be relative to this one
-    let absolute = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let absolute = |p: PathBuf| eitri::fs::canonicalize(b, &p).unwrap_or(p);
     Ok(Args {
         hub_bin: absolute(hub_bin.ok_or("--hub-bin is required")?),
         scenarios: scenarios.ok_or("--scenarios is required")?,
@@ -124,7 +124,7 @@ fn hub_json(
     bin: &std::path::Path,
     args: &[&str],
 ) -> Option<serde_json::Value> {
-    let root = hub::Root::new().ok()?;
+    let root = hub::Root::new(b).ok()?;
     let out = Command::new(bin)
         .args(args)
         .env_clear()
@@ -171,12 +171,12 @@ fn no_playwright() -> Option<String> {
     }
 }
 
-fn connect_as(argv: &[String]) -> Result<(), String> {
+fn connect_as(b2: &saman::Blocking, argv: &[String]) -> Result<(), String> {
     let path = match argv {
         [flag, p] if flag == "--socket" => p,
         _ => return Err("connect-as --socket PATH".into()),
     };
-    let sock = std::os::unix::net::UnixStream::connect(path)
+    let sock = eitri::socket::connect_unix(b2, path)
         .map_err(|e| format!("cannot connect to {path}: {e}"))?;
     let mut to_hub = sock.try_clone().map_err(|e| e.to_string())?;
     // detached: it ends with stdin
@@ -239,7 +239,7 @@ fn main() -> ExitCode {
 fn run(b: &saman::Blocking) -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "connect-as") {
-        return match connect_as(&argv[1..]) {
+        return match connect_as(b, &argv[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 err_line(&format!("connect-as: {e}"));
@@ -261,7 +261,7 @@ fn run(b: &saman::Blocking) -> ExitCode {
             }
         };
     }
-    let args = match parse_args(&argv) {
+    let args = match parse_args(b, &argv) {
         Ok(a) => a,
         Err(e) => {
             err_line(&format!("domr: {e}\n{USAGE}"));
@@ -315,7 +315,7 @@ fn run(b: &saman::Blocking) -> ExitCode {
     };
     let cfg = exec::Config {
         hub_bin: args.hub_bin.clone(),
-        scenarios: std::fs::canonicalize(&args.scenarios)
+        scenarios: eitri::fs::canonicalize(b, &args.scenarios)
             .unwrap_or_else(|_| args.scenarios.clone()),
         evidence: std::env::var_os("DRGNX_CONFORMANCE_EVIDENCE").map_or_else(
             || PathBuf::from("target/conformance-evidence"),
@@ -375,21 +375,27 @@ mod tests {
     /// gives several: all of them select, in either spelling.
     #[test]
     fn only_takes_the_equals_form_and_may_repeat() {
-        let a = parse_args(&words(&[
-            "--hub-bin",
-            "/bin/true",
-            "--scenarios",
-            "/tmp",
-            "--only=records/*",
-            "--only",
-            "hooks/*",
-        ]))
-        .unwrap_or_else(|e| panic!("refused: {e}"));
-        assert_eq!(a.only, ["records/*", "hooks/*"]);
-        assert!(selected_by(&a.only, "hooks/x"));
-        assert!(selected_by(&a.only, "records/y"));
-        assert!(!selected_by(&a.only, "mcp/z"));
-        assert!(selected_by(&[], "mcp/z"));
+        saman::entry(|b| {
+            let a = parse_args(
+                b,
+                &words(&[
+                    "--hub-bin",
+                    "/bin/true",
+                    "--scenarios",
+                    "/tmp",
+                    "--only=records/*",
+                    "--only",
+                    "hooks/*",
+                ]),
+            )
+            .unwrap_or_else(|e| panic!("refused: {e}"));
+            assert_eq!(a.only, ["records/*", "hooks/*"]);
+            assert!(selected_by(&a.only, "hooks/x"));
+            assert!(selected_by(&a.only, "records/y"));
+            assert!(!selected_by(&a.only, "mcp/z"));
+            assert!(selected_by(&[], "mcp/z"));
+        })
+        .unwrap();
     }
 
     /// A filter that selects no row is refused with the filter named (a gate's `conformance=GROUP/*` with a wrong

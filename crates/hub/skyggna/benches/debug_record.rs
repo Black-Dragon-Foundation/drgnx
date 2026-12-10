@@ -30,7 +30,7 @@ fn debug_launch_snapshot() {
     let project = d.path().join("project");
     for i in 0..5000 {
         let dir = project.join(format!("pkg{}", i / 100));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         let body: String = (0..40)
             .map(|l| format!("def f_{i}_{l}(x):\n    return x * {l} + {i}\n"))
             .collect();

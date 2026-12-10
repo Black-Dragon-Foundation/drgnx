@@ -50,7 +50,7 @@ pub fn open_document(
                 len,
             },
         )) => {
-            if file_stamp(&path)? != (mtime_ns, len) {
+            if file_stamp(b, &path)? != (mtime_ns, len) {
                 return Err(villa::Error::conflict(
                     "the file changed since the document was saved",
                 ));

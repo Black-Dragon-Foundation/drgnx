@@ -2,7 +2,7 @@ use hrafn::Lang;
 use hrafn::chunk::{BUDGET, Chunk, Symbol, chunk_file};
 
 fn run(b: &saman::Blocking, lang: Lang, text: &str, budget: usize) -> (Vec<Chunk>, Vec<Symbol>) {
-    chunk_file(b, crate::set(), "src/sample", lang, false, text, budget)
+    chunk_file(b, crate::set(b), "src/sample", lang, false, text, budget)
 }
 
 /// The chunks put together give back the text.

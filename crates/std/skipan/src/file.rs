@@ -119,7 +119,13 @@ pub(crate) fn denied(rules: &[Rule], key: &str) -> bool {
 }
 
 /// Whether KEY's value names a path that leaves ROOT (after `..` and links), or ROOT is not known.
-pub(crate) fn escapes(rules: &[Rule], key: &str, value: &Value, root: Option<&Path>) -> bool {
+pub(crate) fn escapes(
+    b: &saman::Blocking,
+    rules: &[Rule],
+    key: &str,
+    value: &Value,
+    root: Option<&Path>,
+) -> bool {
     if !rules
         .iter()
         .any(|r| matches!(r, Rule::InsideProject(k) if k == key))
@@ -134,17 +140,17 @@ pub(crate) fn escapes(rules: &[Rule], key: &str, value: &Value, root: Option<&Pa
         Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };
-    !paths.into_iter().all(|p| inside(root, Path::new(p)))
+    !paths.into_iter().all(|p| inside(b, root, Path::new(p)))
 }
 
 /// Whether P, read from ROOT, stays inside ROOT once `..` and links are followed. The part of P that does not exist
 /// yet is resolved by name, since a missing name is not a link.
-fn inside(root: &Path, p: &Path) -> bool {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+fn inside(b: &saman::Blocking, root: &Path, p: &Path) -> bool {
+    let root = eitri::fs::canonicalize(b, root).unwrap_or_else(|_| root.to_path_buf());
     let mut existing = root.join(p);
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let base = loop {
-        if let Ok(c) = std::fs::canonicalize(&existing) {
+        if let Ok(c) = eitri::fs::canonicalize(b, &existing) {
             break c;
         }
         let Some(name) = existing.components().next_back() else {
@@ -207,7 +213,7 @@ impl Reader<'_> {
             .push(format!("{}:{line}: {message}", self.path.display()));
     }
 
-    fn walk(&mut self, table: &Table, prefix: &str, depth: usize) {
+    fn walk(&mut self, b: &saman::Blocking, table: &Table, prefix: &str, depth: usize) {
         for (name, item) in table.iter() {
             let key = if prefix.is_empty() {
                 name.to_string()
@@ -227,7 +233,7 @@ impl Reader<'_> {
             }
             let defs = self.defs;
             if let Some(def) = defs.get(&key) {
-                self.accept(&key, def, item, line);
+                self.accept(b, &key, def, item, line);
                 continue;
             }
             if let Some(base) = key.strip_suffix(REMOVE_SUFFIX)
@@ -237,14 +243,14 @@ impl Reader<'_> {
                 continue;
             }
             match item {
-                Item::Table(t) => self.walk(t, &key, depth + 1),
+                Item::Table(t) => self.walk(b, t, &key, depth + 1),
                 _ if self.lenient => {}
                 _ => self.problem(line, format!("there is no setting `{key}`")),
             }
         }
     }
 
-    fn accept(&mut self, key: &str, def: &Def, item: &Item, line: u32) {
+    fn accept(&mut self, b: &saman::Blocking, key: &str, def: &Def, item: &Item, line: u32) {
         if denied(self.rules, key) {
             self.problem(
                 line,
@@ -273,7 +279,7 @@ impl Reader<'_> {
             self.out.bad.push(key.to_string());
             return;
         }
-        if escapes(self.rules, key, &value, self.root) {
+        if escapes(b, self.rules, key, &value, self.root) {
             self.problem(
                 line,
                 format!("`{key}` names a path outside the project; skipped"),
@@ -303,16 +309,28 @@ impl Reader<'_> {
     }
 }
 
-/// Read TEXT (the file at PATH, holding LEVEL) as settings. An error is a file that does not parse, as one problem.
-pub(crate) fn read(
-    defs: &BTreeMap<String, Def>,
-    level: Level,
-    path: &Path,
-    text: &str,
-    rules: &[Rule],
-    root: Option<&Path>,
-    lenient: bool,
-) -> Result<Parsed, String> {
+/// What [`read`] reads: TEXT (the file at PATH, holding LEVEL) against the definitions DEFS.
+pub(crate) struct Input<'a> {
+    pub defs: &'a BTreeMap<String, Def>,
+    pub level: Level,
+    pub path: &'a Path,
+    pub text: &'a str,
+    pub rules: &'a [Rule],
+    pub root: Option<&'a Path>,
+    pub lenient: bool,
+}
+
+/// Read the file INPUT names as settings. An error is a file that does not parse, as one problem.
+pub(crate) fn read(b: &saman::Blocking, input: Input<'_>) -> Result<Parsed, String> {
+    let Input {
+        defs,
+        level,
+        path,
+        text,
+        rules,
+        root,
+        lenient,
+    } = input;
     let doc = Document::parse(text).map_err(|e| {
         let line = e.span().map_or(1, |s| line_of(text, s.start));
         format!("{}:{line}: {}", path.display(), e.message())
@@ -332,7 +350,7 @@ pub(crate) fn read(
         },
         removes: BTreeMap::new(),
     };
-    r.walk(doc.as_table(), "", 0);
+    r.walk(b, doc.as_table(), "", 0);
     let removes = std::mem::take(&mut r.removes);
     let mut out = r.out;
     for (base, (items, line)) in removes {

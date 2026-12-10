@@ -579,7 +579,7 @@ proptest! {
                 run.check();
             }
             run.store.seal();
-            run.store.flush();
+            run.store.flush(b);
             run.settle(b);
         })
         .unwrap();
@@ -590,7 +590,7 @@ impl Run {
     /// The case's file opened again by a writer-thread store: what a restarted hub reads. The old writer's connection ends
     /// first (one writing connection at a time; a crashed writer's thread is joined).
     fn reopen(&mut self, b: &saman::Blocking) {
-        let closed = self.store.close(super::CLOSE_BOUND);
+        let closed = self.store.close(b, super::CLOSE_BOUND);
         assert!(
             matches!(closed, super::WriterState::Ended { .. }),
             "the old writer ends: {closed:?}"
@@ -603,13 +603,13 @@ impl Run {
     /// process, which ends the writer with no commit of what it held. The restart then reads the file as the last ack
     /// left it.
     fn stuck(&mut self, b: &saman::Blocking, op: &Op) {
-        self.acked();
+        self.acked(b);
         let before = snapshot(&self.store);
         let tracked = (self.stopped.clone(), self.ran_here.clone());
-        let hold = self.store.pause_writer();
+        let hold = self.store.pause_writer(b);
         self.step(b, op);
         self.store.seal();
-        let state = self.store.close(std::time::Duration::ZERO);
+        let state = self.store.close(b, std::time::Duration::ZERO);
         assert!(
             matches!(
                 state,
@@ -631,7 +631,7 @@ impl Run {
         // the forced end: the process ends, and the writer with it, with no commit of what it held
         hold.crash();
         assert_eq!(
-            self.store.join_writer(),
+            self.store.join_writer(b),
             super::WriterState::Ended {
                 reason: super::WriterEnd::Crashed
             }
@@ -646,25 +646,25 @@ impl Run {
     }
 
     /// The store sealed and every batch acknowledged.
-    fn acked(&mut self) {
+    fn acked(&mut self, b: &saman::Blocking) {
         self.store.seal();
-        self.store.flush();
+        self.store.flush(b);
     }
 
     /// OP, and the process ends at POINT of the writer's protocol: 0, before the ack of OP's batch (it never reaches the
     /// file); 1, after that ack; 2, after that ack and the store's restart (run twice: the second changes nothing).
     fn crash(&mut self, b: &saman::Blocking, op: &Op, point: u8) {
-        self.acked();
+        self.acked(b);
         let before = snapshot(&self.store);
         let tracked = (self.stopped.clone(), self.ran_here.clone());
         if point == 0 {
-            let hold = self.store.pause_writer();
+            let hold = self.store.pause_writer(b);
             self.step(b, op);
             self.store.seal();
             hold.crash();
         } else {
             self.step(b, op);
-            self.acked();
+            self.acked(b);
         }
         let after = snapshot(&self.store);
         self.reopen(b);
@@ -686,11 +686,11 @@ impl Run {
         if point == 2 {
             let alive = |_: &str| false;
             self.store.restart(&alive, &ctx(self.now)).unwrap();
-            self.acked();
+            self.acked(b);
             let once = snapshot(&self.store);
             self.reopen(b);
             self.store.restart(&alive, &ctx(self.now)).unwrap();
-            self.acked();
+            self.acked(b);
             assert_eq!(
                 snapshot(&self.store),
                 once,

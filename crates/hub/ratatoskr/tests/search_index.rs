@@ -124,20 +124,18 @@ impl Worker {
     }
 
     /// The next line; `None` at the end of the output.
-    fn line(&self) -> Option<Value> {
-        self.lines
-            .recv_timeout(BOUND)
-            .expect("the worker said nothing")
+    fn line(&self, b: &saman::Blocking) -> Option<Value> {
+        saman::recv_timeout(b, &self.lines, BOUND).expect("the worker said nothing")
     }
 
-    fn exit(&mut self) -> ExitStatus {
+    fn exit(&mut self, b2: &saman::Blocking) -> ExitStatus {
         let mut child = self.child.take().unwrap();
         let (tx, rx) = channel();
         saman::spawn_thread("search-index-wait", move |_b| {
             annall::done(tx.send(child.wait()), "tx send");
         })
         .unwrap();
-        rx.recv_timeout(BOUND)
+        saman::recv_timeout(b2, &rx, BOUND)
             .expect("the worker never exited")
             .unwrap()
     }
@@ -161,9 +159,9 @@ fn doc(id: u64, texts: &[&str]) -> Value {
 fn worker_unloads_after_idle() {
     saman::entry(|b| {
         let mut w = Worker::start(b, "cpu", &["--idle-ms", "50"]);
-        assert!(w.line().unwrap().get("ready").is_some());
-        assert!(w.exit().success());
-        assert_eq!(w.line(), None);
+        assert!(w.line(b).unwrap().get("ready").is_some());
+        assert!(w.exit(b).success());
+        assert_eq!(w.line(b), None);
         assert!(
             w.stdin.is_some(),
             "it went by itself, not at the end of its stdin"
@@ -177,10 +175,10 @@ fn worker_unloads_after_idle() {
 fn worker_exits_when_the_hub_goes() {
     saman::entry(|b| {
         let mut w = Worker::start(b, "cpu", &[]);
-        assert!(w.line().unwrap().get("ready").is_some());
+        assert!(w.line(b).unwrap().get("ready").is_some());
         drop(w.stdin.take());
-        assert!(w.exit().success());
-        assert_eq!(w.line(), None);
+        assert!(w.exit(b).success());
+        assert_eq!(w.line(b), None);
     })
     .unwrap();
 }
@@ -190,7 +188,7 @@ fn worker_exits_when_the_hub_goes() {
 fn worker_says_its_device_first() {
     saman::entry(|b| {
         let w = Worker::start(b, "cpu", &[]);
-        let first = w.line().unwrap();
+        let first = w.line(b).unwrap();
         let ready = &first["ready"];
         assert_eq!(ready["device"], "cpu", "{first}");
         assert!(
@@ -212,21 +210,21 @@ fn worker_says_its_device_first() {
 fn device_loss_requeues_on_cpu() {
     saman::entry(|b| {
     let mut w = Worker::start(b, &format!("gpu:{}", adapter()), &[]);
-    let first = w.line().unwrap();
+    let first = w.line(b).unwrap();
     assert_eq!(first["ready"]["device"], "gpu", "{first}");
     let text =
         "(defun drgnx-hub-call (method params) \"Send METHOD to the hub.\" (ignore method params))";
     w.send(doc(1, &[text]));
-    let on_gpu = vectors(&w.line().unwrap()).remove(0);
+    let on_gpu = vectors(&w.line(b).unwrap()).remove(0);
     assert_eq!(on_gpu.len(), DIMS);
     w.send(doc(2, &[text]));
-    let fallback = w.line().unwrap();
+    let fallback = w.line(b).unwrap();
     assert_eq!(fallback["fallback"]["from"], "gpu", "{fallback}");
     assert!(
         fallback["fallback"]["reason"].as_str().is_some(),
         "{fallback}"
     );
-    let answer = w.line().unwrap();
+    let answer = w.line(b).unwrap();
     assert_eq!(answer["id"], 2, "{answer}");
     let on_cpu = vectors(&answer).remove(0);
     assert!(
@@ -243,16 +241,16 @@ fn device_loss_requeues_on_cpu() {
 fn query_runs_before_the_next_batch() {
     saman::entry(|b| {
         let mut w = Worker::start(b, "cpu", &["--test-park"]);
-        assert!(w.line().unwrap().get("ready").is_some());
+        assert!(w.line(b).unwrap().get("ready").is_some());
         // three chunks of about 900 tokens: two batches at the starting budget of 2,048
         let long = "word ".repeat(900);
         w.send(doc(1, &[&long, &long, &long]));
-        assert_eq!(w.line().unwrap(), json!({"parked": 1}));
+        assert_eq!(w.line(b).unwrap(), json!({"parked": 1}));
         w.send(json!({"id": 2, "kind": "query", "texts": ["where does the editor call the hub"]}));
-        let query = w.line().unwrap();
+        let query = w.line(b).unwrap();
         assert_eq!(query["id"], 2, "the query first: {query}");
         assert_eq!(vectors(&query).len(), 1);
-        let docs = w.line().unwrap();
+        let docs = w.line(b).unwrap();
         assert_eq!(docs["id"], 1, "{docs}");
         assert_eq!(vectors(&docs).len(), 3);
     })
@@ -274,18 +272,18 @@ fn gpu_worker_exits_over_its_rss_cap() {
             &format!("gpu:{}", adapter()),
             &["--test-rss-cap-mb", "1"],
         );
-        let first = w.line().unwrap();
+        let first = w.line(b).unwrap();
         assert_eq!(first["ready"]["device"], "gpu", "{first}");
         let long = "word ".repeat(900);
         w.send(doc(1, &[&long, &long, &long]));
-        let answer = w.line().unwrap();
+        let answer = w.line(b).unwrap();
         assert_eq!(answer["id"], 1, "{answer}");
         let why = answer["error"]
             .as_str()
             .unwrap_or_else(|| panic!("{answer}"));
         assert!(why.contains("memory") && why.contains("cap"), "{why}");
-        assert!(w.exit().success());
-        assert_eq!(w.line(), None);
+        assert!(w.exit(b).success());
+        assert_eq!(w.line(b), None);
     })
     .unwrap();
 }
@@ -352,7 +350,7 @@ fn power(b: &saman::Blocking, on_ac: bool) -> TempDir {
         ("AC", "Mains", if on_ac { "1" } else { "0" }),
         ("BAT0", "Battery", "1"),
     ] {
-        std::fs::create_dir_all(ps.join(name)).unwrap();
+        eitri::fs::create_dir_all(b, ps.join(name)).unwrap();
         eitri::fs::write(b, ps.join(name).join("type"), format!("{ty}\n")).unwrap();
         eitri::fs::write(b, ps.join(name).join("online"), format!("{online}\n")).unwrap();
     }
@@ -495,11 +493,11 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 }
 
 fn repo_at(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(b, dir).unwrap();
     git(b, dir, &["init", "-q"]);
     for (p, c) in files {
         let f = dir.join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
         eitri::fs::write(b, f, c).unwrap();
     }
     git(b, dir, &["add", "-A"]);
@@ -552,7 +550,7 @@ fn project_spec(
         state: f.state.path().to_path_buf(),
         home: f.home.path().to_path_buf(),
         config_dir: f.home.path().join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(),
+        parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: embedders
             .into_iter()
@@ -650,7 +648,10 @@ fn worktree_maps_to_the_main_store() {
             let (wt_root, wt_id) = project_id(&door, &wt).await.unwrap();
             assert_eq!(wt_id, main_id);
             assert_eq!(wt_root, main_root);
-            assert_eq!(main_root, std::fs::canonicalize(&f.root).unwrap());
+            assert_eq!(
+                main_root,
+                eitri::fs::canonicalize_async(&f.root).await.unwrap()
+            );
             // minted: `p` and 12 hex
             assert_eq!(main_id.len(), 13);
             assert!(
@@ -680,20 +681,20 @@ fn worktree_without_its_main_checkout_is_its_own_root() {
                 &f.root,
                 &["worktree", "add", "-q", "-b", "alone", wt.to_str().unwrap()],
             );
-            for e in std::fs::read_dir(&f.root).unwrap().flatten() {
+            for e in eitri::fs::read_dir_async(&f.root).await.unwrap().flatten() {
                 if e.file_name() != ".git" {
                     let p = e.path();
                     if p.is_dir() {
-                        std::fs::remove_dir_all(p).unwrap();
+                        eitri::fs::remove_dir_all_async(p).await.unwrap();
                     } else {
-                        std::fs::remove_file(p).unwrap();
+                        eitri::fs::remove_file_async(p).await.unwrap();
                     }
                 }
             }
             let (root, _) = project_id(&norn::project::Door::in_dir(b, f.state.path()), &wt)
                 .await
                 .unwrap();
-            assert_eq!(root, std::fs::canonicalize(&wt).unwrap());
+            assert_eq!(root, eitri::fs::canonicalize_async(&wt).await.unwrap());
             let mut s = project_spec(b, &f, vec![], Path::new("/nonexistent"));
             s.root = root;
             let p = Project::open(s).await.unwrap();
@@ -727,7 +728,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             state: state.path().to_path_buf(),
             home: home.path().to_path_buf(),
             config_dir: home.path().join(".config/drgnx"),
-            parsers: ratatoskr::parse_worker::test_parsers(),
+            parsers: ratatoskr::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: vec![],
             power_root: PathBuf::from("/nonexistent"),
@@ -746,7 +747,7 @@ fn denied_root_refused_and_canary_never_embedded() {
         );
 
         // HOME as a repository holding ~/org
-        std::fs::remove_dir_all(home.path().join("org/proj/.git")).unwrap();
+        eitri::fs::remove_dir_all_async(home.path().join("org/proj/.git")).await.unwrap();
         eitri::fs::write_async(home.path().join("org/notes.org"), format!("* {canary}\n")).await.unwrap();
         repo_at(b, home.path(), &[("src/a.el", "(defun a-home () 1)\n")]);
         let p = Project::open(spec_for(home.path().to_path_buf()))
@@ -1098,13 +1099,18 @@ fn a_worktree_named_through_a_link_is_seeded() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (f, p, trees) = with_trees(b, 1).await;
             let link = f.home.path().join("link");
-            std::os::unix::fs::symlink(f.home.path().join("src"), &link).unwrap();
+            eitri::fs::symlink_async(f.home.path().join("src"), &link)
+                .await
+                .unwrap();
             let via = link.join(trees[0].file_name().unwrap());
             edit(b, &trees[0], "core/f1.el", "wt-only-fn");
             let key = seeded(&p, &via).await;
             let v = p.view_for(&via, false).await.unwrap();
             assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
-            assert_eq!(v.root, std::fs::canonicalize(&trees[0]).unwrap());
+            assert_eq!(
+                v.root,
+                eitri::fs::canonicalize_async(&trees[0]).await.unwrap()
+            );
             assert_eq!(tree_rows(&p, &key).await.len(), 1);
         })
     })
@@ -1257,7 +1263,7 @@ fn files_in_new_directories_are_in_the_next_answer() {
 /// A file ROOT/REL, its directories made.
 fn edit_new(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
     let dir = root.join(rel).parent().unwrap().to_path_buf();
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(b, dir).unwrap();
     edit(b, root, rel, name);
 }
 
@@ -1442,29 +1448,34 @@ fn an_evicted_tree_never_answers_as_exact_from_base_data() {
 }
 
 /// Every regular file under ROOT (not `.git`), relative, with its bytes.
-fn files_of(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
-    fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
+fn files_of(b3: &saman::Blocking, root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(
+        b2: &saman::Blocking,
+        root: &Path,
+        dir: &Path,
+        out: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    ) {
+        for e in eitri::fs::read_dir(b2, dir).unwrap().flatten() {
             let p = e.path();
             if p.file_name().is_some_and(|n| n == ".git") {
                 continue;
             }
             if p.is_dir() {
-                walk(root, &p, out);
-            } else if let Ok(b) = std::fs::read(&p) {
+                walk(b2, root, &p, out);
+            } else if let Ok(b) = eitri::fs::read(b2, &p) {
                 let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
                 out.insert(rel, b);
             }
         }
     }
     let mut out = Default::default();
-    walk(root, root, &mut out);
+    walk(b3, root, root, &mut out);
     out
 }
 
 /// The oracle: the paths where TREE's files differ from the base checkout's, from the two checkouts on disk.
-fn differing(base: &Path, tree: &Path) -> Vec<String> {
-    let (b, t) = (files_of(base), files_of(tree));
+fn differing(b2: &saman::Blocking, base: &Path, tree: &Path) -> Vec<String> {
+    let (b, t) = (files_of(b2, base), files_of(b2, tree));
     let mut all: Vec<&String> = b.keys().chain(t.keys()).collect();
     all.sort();
     all.dedup();
@@ -1535,12 +1546,12 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                         4 => {
                             // a directory that lives for no time
                             let d = t.join(format!("short-{step}"));
-                            std::fs::create_dir(&d).unwrap();
+                            eitri::fs::create_dir_async(&d).await.unwrap();
                             eitri::fs::write_async(d.join("x.el"), ";;; x\n")
                                 .await
                                 .unwrap();
-                            std::fs::remove_file(d.join("x.el")).unwrap();
-                            std::fs::remove_dir(&d).unwrap();
+                            eitri::fs::remove_file_async(d.join("x.el")).await.unwrap();
+                            eitri::fs::remove_dir_async(&d).await.unwrap();
                         }
                         5 => {
                             git(b, &t, &["add", "-A"]);
@@ -1577,13 +1588,17 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                         }
                         _ => {}
                     }
-                    let b = settled_view(&p, &f.root).await;
+                    let base_v = settled_view(&p, &f.root).await;
                     let v = settled_view(&p, &t).await;
-                    assert!(b.fresh.exact(), "seed {seed} step {step}: {:?}", b.fresh);
+                    assert!(
+                        base_v.fresh.exact(),
+                        "seed {seed} step {step}: {:?}",
+                        base_v.fresh
+                    );
                     assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
                     assert_eq!(
                         row_paths(&p, &key).await,
-                        differing(&f.root, &t),
+                        differing(b, &f.root, &t),
                         "seed {seed} step {step} (op {what})"
                     );
                 }
@@ -1846,7 +1861,9 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
             assert_eq!(p.refresh_now().await.unwrap().files_changed, 3);
             assert!(base_names(&p).await.contains(&"f1-run".to_string()));
             let toml = f.root.join(".drgnx/search.toml");
-            std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all_async(toml.parent().unwrap())
+                .await
+                .unwrap();
             eitri::fs::write_async(&toml, "ignore = [\"core/f1.el\"]\n")
                 .await
                 .unwrap();
@@ -1859,7 +1876,7 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
             eitri::fs::write_async(&toml, "ignore = [\n").await.unwrap();
             let e = p.refresh_now().await.unwrap_err();
             assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
-            std::fs::remove_file(&toml).unwrap();
+            eitri::fs::remove_file_async(&toml).await.unwrap();
             // f1 back, the rules file gone
             assert_eq!(p.refresh_now().await.unwrap().files_changed, 2);
             assert!(base_names(&p).await.contains(&"f1-run".to_string()));
@@ -1969,7 +1986,11 @@ fn a_grammar_built_later_makes_the_tick_parse_again_without_an_edit() {
             );
 
             // the grammar is built: the next tick parses the unedited file again
-            assert!(parsers.replace(ratatoskr::parse_worker::test_set()).moved());
+            assert!(
+                parsers
+                    .replace(ratatoskr::parse_worker::test_set(b))
+                    .moved()
+            );
             assert!(
                 p.tick().await.unwrap().is_some(),
                 "the moved stamp runs tier 1"

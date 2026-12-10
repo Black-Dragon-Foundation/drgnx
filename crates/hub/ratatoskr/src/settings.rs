@@ -43,7 +43,7 @@ pub fn watch(front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
             // an edit made before the folders were watched, or while they were looked at again, is seen here
             let changed = {
                 let settings = settings.clone();
-                crate::clock::blocking(move |_b| settings.files_changed())
+                crate::clock::blocking(move |b| settings.files_changed(b))
                     .await
                     .unwrap_or(false)
             };

@@ -8,8 +8,8 @@ use skel::api::{ShellBackend, ShellError};
 use std::time::Duration;
 use stund::Instant;
 
-fn fds() -> usize {
-    std::fs::read_dir("/proc/self/fd").unwrap().count()
+fn fds(b: &saman::Blocking) -> usize {
+    eitri::fs::read_dir(b, "/proc/self/fd").unwrap().count()
 }
 
 fn tasks(b: &saman::Blocking) -> usize {
@@ -30,11 +30,11 @@ fn rss_kib(b: &saman::Blocking) -> u64 {
 
 /// One cycle: open, a mapped window (one presented buffer), the compositor drops every client (a restart in place, the
 /// socket kept), `DISCONNECTED`, close.
-fn cycle(rec: &Recorder) {
-    let mut shell = rec.open();
+fn cycle(b: &saman::Blocking, rec: &Recorder) {
+    let mut shell = rec.open(b);
     // 470 KiB of drawn buffer: a kept mapping would show in VmRSS
     let w = mapped_window(&mut shell, 400, 300);
-    let reply = rec.control(r#"{"cmd":"restart","mode":"keep-socket"}"#);
+    let reply = rec.control(b, r#"{"cmd":"restart","mode":"keep-socket"}"#);
     assert!(reply.contains("\"ok\":true"), "{reply}");
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -68,16 +68,16 @@ mod reader {
     #[test]
     fn close_joins_the_reader_and_frees() {
         saman::entry(|b| {
-            let rec = Recorder::start("sway");
+            let rec = Recorder::start(b, "sway");
             // the first cycles fill what lives as long as the process (libwayland's log handler, allocator arenas)
             for _ in 0..3 {
-                cycle(&rec);
+                cycle(b, &rec);
             }
-            let (fd0, task0, rss0) = (fds(), tasks(b), rss_kib(b));
+            let (fd0, task0, rss0) = (fds(b), tasks(b), rss_kib(b));
             for _ in 0..50 {
-                cycle(&rec);
+                cycle(b, &rec);
             }
-            let (fd1, task1, rss1) = (fds(), tasks(b), rss_kib(b));
+            let (fd1, task1, rss1) = (fds(b), tasks(b), rss_kib(b));
             assert_eq!(fd1, fd0, "descriptors");
             assert_eq!(task1, task0, "threads");
             assert!(
@@ -88,7 +88,7 @@ mod reader {
             // the compositor saw every client go
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                let c = rec.control(r#"{"cmd":"connections"}"#);
+                let c = rec.control(b, r#"{"cmd":"connections"}"#);
                 if number(&c, "live") == Some(0) {
                     break;
                 }

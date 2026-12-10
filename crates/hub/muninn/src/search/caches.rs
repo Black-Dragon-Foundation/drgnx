@@ -142,11 +142,17 @@ impl Caches {
         if saman::lock(&self.registered).contains(&hex) {
             return Ok(c);
         }
-        for store in repo_stores(&self.state) {
+        let state = self.state.clone();
+        let (stores, histories) = saman::blocking::FS
+            .run("muninn-cache-holders", move |b| {
+                (repo_stores(b, &state), db_stems(b, &state.join("history")))
+            })
+            .await?;
+        for store in stores {
             c.register(&store).await?;
         }
         // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
-        for stem in db_stems(&self.state.join("history")) {
+        for stem in histories {
             c.register(&super::history::holder_id(&stem)).await?;
         }
         saman::lock(&self.registered).insert(hex);
@@ -172,30 +178,29 @@ impl Caches {
     }
 
     /// The ids of the repo stores on disk (`<state>/code/*.db`), sorted.
-    pub fn stores(&self) -> Vec<String> {
-        repo_stores(&self.state)
+    pub fn stores(&self, b: &saman::Blocking) -> Vec<String> {
+        repo_stores(b, &self.state)
     }
 
     /// The identity (record and a label) of every cache file on disk, opened or not.
-    pub fn stored(&self) -> Vec<Identity> {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let mut out: Vec<Identity> = rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "db"))
-            .filter_map(|p| {
-                let c = urdr::open_readonly(&p).ok()?;
-                let record = hrafn_embed::fingerprint::FingerprintRecord::from_json(
-                    &urdr::meta(&c, "record").ok()??,
-                )
-                .ok()?;
-                let id = Identity::new(record.clone(), record.model_id.clone());
-                (urdr::meta(&c, "fingerprint").ok()?? == id.fp.hex()).then_some(id)
-            })
-            .collect();
-        out.sort_by_key(|i| i.fp);
-        out
+    pub fn stored(&self, b: &saman::Blocking) -> Vec<Identity> {
+        stored_in(b, &self.dir)
+    }
+
+    /// [`Caches::stored`] for async code: it runs on a blocking class.
+    pub async fn stored_async(&self) -> villa::Result<Vec<Identity>> {
+        let dir = self.dir.clone();
+        saman::blocking::FS
+            .run("muninn-cache-files", move |b| stored_in(b, &dir))
+            .await
+    }
+
+    /// [`Caches::stores`] for async code: it runs on a blocking class.
+    pub async fn stores_async(&self) -> villa::Result<Vec<String>> {
+        let state = self.state.clone();
+        saman::blocking::FS
+            .run("muninn-cache-stores", move |b| repo_stores(b, &state))
+            .await
     }
 
     /// `search.cache-cap`: the bytes of unheld keys a collection keeps (none: MP-7's rule).
@@ -231,14 +236,36 @@ impl Caches {
     }
 }
 
+/// The identity of every cache file in DIR (`<state>/vectors/`), sorted by fingerprint.
+fn stored_in(b: &saman::Blocking, dir: &Path) -> Vec<Identity> {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Identity> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "db"))
+        .filter_map(|p| {
+            let c = urdr::open_readonly(&p).ok()?;
+            let record = hrafn_embed::fingerprint::FingerprintRecord::from_json(
+                &urdr::meta(&c, "record").ok()??,
+            )
+            .ok()?;
+            let id = Identity::new(record.clone(), record.model_id.clone());
+            (urdr::meta(&c, "fingerprint").ok()?? == id.fp.hex()).then_some(id)
+        })
+        .collect();
+    out.sort_by_key(|i| i.fp);
+    out
+}
+
 /// The ids (file stems) of STATE's repo stores, `<state>/code/*.db`.
-fn repo_stores(state: &Path) -> Vec<String> {
-    hrafn::CodeStore::projects(state)
+fn repo_stores(b: &saman::Blocking, state: &Path) -> Vec<String> {
+    hrafn::CodeStore::projects(b, state)
 }
 
 /// The stems of the `*.db` files in DIR, sorted.
-fn db_stems(dir: &Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn db_stems(b: &saman::Blocking, dir: &Path) -> Vec<String> {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
     let mut out: Vec<String> = rd

@@ -22,7 +22,15 @@ fn main() -> ExitCode {
     if std::path::Path::new(&argv0).file_name()
         == Some(std::ffi::OsStr::new(gleipnir::trace::WRAPPER_NAME))
     {
-        return code(gleipnir::trace::wrapper_main(std::env::args_os().collect()));
+        return match saman::entry(|b| {
+            gleipnir::trace::wrapper_main(b, std::env::args_os().collect())
+        }) {
+            Ok(c) => code(c),
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr: cannot start: {e}"));
+                ExitCode::from(Exit::CannotStart as u8)
+            }
+        };
     }
     let command = match cli::parse(std::env::args_os().skip(1)) {
         Ok(c) => c,
@@ -50,7 +58,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
     match command {
         Command::Status { json } => code(doctor::status(b, &Env::process(), json)),
         Command::Doctor { json } => code(doctor::doctor(b, &Env::process(), json)),
-        Command::SandboxCheck(args) => code(ratatoskr::sandbox::check_command(args)),
+        Command::SandboxCheck(args) => code(ratatoskr::sandbox::check_command(b, args)),
         Command::Restart => code(doctor::restart(b, &Env::process())),
         // Before any thread or runtime exists: the helper asserts it is single-threaded. Not Linux: it exits 125 with
         // "the inner helper is Linux only" (Android: no backend; apps get no user namespaces; fails closed).
@@ -65,6 +73,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
             grammar,
             sha256,
         } => code(hrafn::chunk::worker::serve(
+            b,
             &lib,
             &grammar,
             &sha256,
@@ -82,7 +91,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
         }
         // Test builds only: the mock debug adapter on stdio.
         #[cfg(feature = "test-hooks")]
-        Command::DebugMock { script } => ratatoskr::debug::mock_main(&script),
+        Command::DebugMock { script } => ratatoskr::debug::mock_main(b, &script),
         Command::Serve(args) => serve(args),
         // `kvedja::run_client` ran every other command: none is left to reach this arm
         other => {

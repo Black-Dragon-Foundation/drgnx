@@ -90,7 +90,7 @@ impl Queue {
                 Self::put_attempts(st, id);
             }
             jb::Effect::Kill => {}
-            jb::Effect::Forget { attempt } => self.forget(st, id, attempt),
+            jb::Effect::Forget { attempt } => self.forget(b, st, id, attempt),
         }
     }
 
@@ -127,9 +127,11 @@ impl Queue {
 
     /// Attempt ATTEMPT of job ID left its job (requeued, or the job ended): what the queue kept for it goes. The
     /// attempt protocol keeps a requeued attempt, whose late result is kept as that attempt's.
-    fn forget(&self, st: &mut Core, id: &str, attempt: u32) {
+    fn forget(&self, b: &saman::Blocking, st: &mut Core, id: &str, attempt: u32) {
         let key = (id.to_string(), attempt);
-        st.syncs.remove(&key);
+        if let Some(bundle) = st.syncs.remove(&key).and_then(|s| s.bundle) {
+            bundle.end(b);
+        }
         st.keyed.remove(&key);
         st.on.remove(id);
         self.redactors().remove(&key);
@@ -204,7 +206,14 @@ impl Queue {
     /// A job that runs here since before a hub restart (its unit adopted): it counts against this machine's room until
     /// it ends, with the room its placing kept on the store. One the store doesn't hold as running here (it never knew
     /// it) enters as running here, holding a small room (512 MiB, one core) from NOW.
-    pub(super) fn adopt_in(&self, st: &mut Core, id: &str, own: Priority, now: u64) {
+    pub(super) fn adopt_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        own: Priority,
+        now: u64,
+    ) {
         if st.job(id).is_some_and(|j| j.phase.here()) {
             return;
         }
@@ -220,7 +229,7 @@ impl Queue {
         let ctx = st.ctx(now);
         let entered = st
             .store
-            .submit(new_job(&s, now), &ctx)
+            .submit(new_job(b, &s, now), &ctx)
             .and_then(|_| {
                 st.store.apply(
                     id,
@@ -261,7 +270,7 @@ impl Queue {
             ))));
         }
         let ctx = st.ctx(now);
-        let fx = st.store.serve(new_job(&s, now), &ctx)?;
+        let fx = st.store.serve(new_job(b, &s, now), &ctx)?;
         let mut out = vec![];
         self.carry(b, st, fx, Some(&s.id), now, &mut out);
         st.outbox.extend(out);
@@ -368,7 +377,7 @@ impl Queue {
         let mut out = vec![];
         self.carry(b, st, fx, Some(id), now, &mut out);
         st.outbox.extend(out);
-        self.local.release(id);
+        self.local.release(b, id);
     }
 
     /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after (ended cancelled when it was queued,

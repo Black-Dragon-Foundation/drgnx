@@ -9,7 +9,6 @@ use runstav::paths::{self, Env};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
@@ -29,14 +28,18 @@ impl Root {
     pub fn new(b: &saman::Blocking) -> Root {
         let dir = tempfile::Builder::new().prefix("r").tempdir().unwrap();
         for sub in ["h", "r", "s", "d", "t"] {
-            std::fs::create_dir(dir.path().join(sub)).unwrap();
+            eitri::fs::create_dir(b, dir.path().join(sub)).unwrap();
         }
-        std::fs::set_permissions(dir.path().join("r"), std::fs::Permissions::from_mode(0o700))
-            .unwrap();
+        eitri::fs::set_permissions(
+            b,
+            dir.path().join("r"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
         // the stand-in machine the hub reads for the battery, the load and the disk floor (`search::power::root`): on AC,
         // quiet, and a disk with room, whatever the build machine's own state (a full desktop disk paused tier 2)
         let q = dir.path().join("q");
-        std::fs::create_dir_all(q.join("devices/system/cpu")).unwrap();
+        eitri::fs::create_dir_all(b, q.join("devices/system/cpu")).unwrap();
         eitri::fs::write(b, q.join("devices/system/cpu/online"), "0-3\n").unwrap();
         eitri::fs::write(b, q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
         eitri::fs::write(b, q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
@@ -73,10 +76,10 @@ impl Root {
         v
     }
 
-    pub fn socket(&self) -> PathBuf {
+    pub fn socket(&self, b: &saman::Blocking) -> PathBuf {
         let vars = self.vars();
         let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        paths::socket_path(&Env::new(&pairs, unsafe { libc::geteuid() }))
+        paths::socket_path(b, &Env::new(&pairs, unsafe { libc::geteuid() }))
     }
 
     /// Where the hub's stall detector writes (`DRGNX_RATATOSKR_STALL_FILE`).
@@ -158,9 +161,9 @@ impl Hub {
     pub fn end(mut self, b: &saman::Blocking) {
         self.done = true;
         self.term();
-        if self.status.is_none() && self.ended.recv_timeout(FAILED_AFTER).is_err() {
+        if self.status.is_none() && saman::recv_timeout(b, &self.ended, FAILED_AFTER).is_err() {
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
-            annall::done(self.ended.recv_timeout(FAILED_AFTER), "hub");
+            annall::done(saman::recv_timeout(b, &self.ended, FAILED_AFTER), "hub");
         }
         if let Some(said) = stalled_in(b, &self.stalls)
             && !self.stalls_expected
@@ -193,7 +196,7 @@ impl Hub {
             "the hub answers a ping (its stderr is in the hub's log)",
             FAILED_AFTER.as_secs(),
             || {
-                if ping(socket) {
+                if ping(b, socket) {
                     return Some(());
                 }
                 if let Some(s) = self.exited() {
@@ -232,8 +235,8 @@ impl Drop for Hub {
 }
 
 /// Whether the hub at SOCKET answers `ping` with its pid (the challenge line comes first).
-pub fn ping(socket: &Path) -> bool {
-    let Ok(mut stream) = UnixStream::connect(socket) else {
+pub fn ping(b: &saman::Blocking, socket: &Path) -> bool {
+    let Ok(mut stream) = eitri::socket::connect_unix(b, socket) else {
         return false;
     };
     annall::done(

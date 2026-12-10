@@ -1104,7 +1104,7 @@ fn is_test_file(file: &Path) -> bool {
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (a.canonicalize(), b.canonicalize()),
             (Ok(x), Ok(y)) if x == y
         )
 }

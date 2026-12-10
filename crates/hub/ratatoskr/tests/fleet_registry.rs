@@ -82,17 +82,24 @@ fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let dir = tempfile::tempdir().unwrap();
     let bundles: PathBuf = dir.path().join("bundles").join(std::env::consts::ARCH);
-    std::fs::create_dir_all(&bundles).unwrap();
-    std::fs::copy(Path::new(&share).join("sleipnir"), bundles.join("sleipnir"))
-        .expect("fleet.sh test puts sleipnir in the share");
-    let (queue, events) = Queue::for_test(QueueCfg {
-        hub_id: "hub".into(),
-        exec_root: dir.path().to_path_buf(),
-        local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
-        store: dir.path().join("runtime.db"),
-    });
+    eitri::fs::create_dir_all(b, &bundles).unwrap();
+    eitri::fs::copy(
+        b,
+        Path::new(&share).join("sleipnir"),
+        bundles.join("sleipnir"),
+    )
+    .expect("fleet.sh test puts sleipnir in the share");
+    let (queue, events) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: "hub".into(),
+            exec_root: dir.path().to_path_buf(),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+            store: dir.path().join("runtime.db"),
+        },
+    );
     let run = dir.path().join("run");
-    std::fs::create_dir_all(&run).unwrap();
+    eitri::fs::create_dir_all(b, &run).unwrap();
     let store = Arc::new(MemStore::default());
     let owners = saman::tree::Tree::strict("fleet-test", saman::tree::Mode::InOrder);
     let reg = Arc::new(Registry::new(Cfg {

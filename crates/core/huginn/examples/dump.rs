@@ -10,19 +10,23 @@ use huginn::read::{Limits, read_all};
 use serde_json::json;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [path] = args.as_slice() else {
-        usage_error("usage: dump FILE");
-    };
-    let bytes = std::fs::read(path).unwrap_or_else(|e| usage_error(&format!("dump: {path}: {e}")));
-    match read_all(&bytes, Limits::default()) {
-        Ok(nodes) => {
-            for node in &nodes {
-                out(&common::dump(node).to_string());
+    saman::entry(|b| {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let [path] = args.as_slice() else {
+            usage_error("usage: dump FILE");
+        };
+        let bytes =
+            eitri::fs::read(b, path).unwrap_or_else(|e| usage_error(&format!("dump: {path}: {e}")));
+        match read_all(&bytes, Limits::default()) {
+            Ok(nodes) => {
+                for node in &nodes {
+                    out(&common::dump(node).to_string());
+                }
             }
+            Err(r) => out(&json!(["refused", format!("{:?}", r.kind), r.span.start]).to_string()),
         }
-        Err(r) => out(&json!(["refused", format!("{:?}", r.kind), r.span.start]).to_string()),
-    }
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// One line of the dump on stdout; a closed pipe ends the run.

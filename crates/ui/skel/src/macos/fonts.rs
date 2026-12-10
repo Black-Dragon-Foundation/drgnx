@@ -320,10 +320,14 @@ pub fn file(handle: u64) -> Option<String> {
 /// the first face would read another face's advances, so no file is named for it.
 fn collection(path: &str) -> bool {
     use std::io::Read;
-    let mut tag = [0u8; 4];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut tag))
-        .map_or(true, |()| &tag == b"ttcf")
+    // the UI thread holds no token: this one 4-byte read takes one of its own
+    let head = saman::entry(|b| {
+        let mut tag = [0u8; 4];
+        eitri::fs::open(b, path)?.read_exact(&mut tag)?;
+        Ok::<_, std::io::Error>(tag)
+    });
+    // a file that cannot be read is no font to name
+    !matches!(head, Ok(Ok(tag)) if &tag != b"ttcf")
 }
 
 /// `f` on the open font `handle`'s `cmap` table (`CTFontCopyTable`, read once; empty when it has none); `None`: not

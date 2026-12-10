@@ -170,47 +170,50 @@ fn build_passes(q: &Queue, runner: &str, c: char, variant: Variant, kind: &str, 
 // no copy; the same frame on the current link does
 #[test]
 fn a_stale_session_frame_changes_nothing() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        let old = link_of(&q, "r1");
-        assert!(q.set_session_on_owner(
-            "r1",
-            Session::start("r1", idle(), q.route(), q.link_events())
-        ));
-        hello(&q, "r1", true, 101);
-        assert_ne!(old, link_of(&q, "r1"), "a new link has a new number");
-        ensure(&q, row('c', Variant::Gate, "command"));
-        q.on_link(
-            LinkEvent::Frame {
-                runner: "r1".into(),
-                link: old,
-                frame: committed(P, &key('c'), Variant::Gate, "command"),
-            },
-            102,
-        );
-        assert_eq!(
-            copies(&q, 'c', Variant::Gate),
-            vec![],
-            "the old link's frame"
-        );
-        frame(
-            &q,
-            "r1",
-            committed(P, &key('c'), Variant::Gate, "command"),
-            103,
-        );
-        assert!(
-            matches!(
-                copy_on(&q, 'c', Variant::Gate, "r1"),
-                Some(CopyState::Present { ref digest, .. }) if *digest == digest_of(&key('c'))
-            ),
-            "{:?}",
-            copies(&q, 'c', Variant::Gate)
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let old = link_of(&q, "r1");
+            assert!(q.set_session_on_owner(
+                "r1",
+                Session::start("r1", idle(), q.route(), q.link_events())
+            ));
+            hello(&q, "r1", true, 101);
+            assert_ne!(old, link_of(&q, "r1"), "a new link has a new number");
+            ensure(&q, row('c', Variant::Gate, "command"));
+            q.on_link(
+                LinkEvent::Frame {
+                    runner: "r1".into(),
+                    link: old,
+                    frame: committed(P, &key('c'), Variant::Gate, "command"),
+                },
+                102,
+            );
+            assert_eq!(
+                copies(&q, 'c', Variant::Gate),
+                vec![],
+                "the old link's frame"
+            );
+            frame(
+                &q,
+                "r1",
+                committed(P, &key('c'), Variant::Gate, "command"),
+                103,
+            );
+            assert!(
+                matches!(
+                    copy_on(&q, 'c', Variant::Gate, "r1"),
+                    Some(CopyState::Present { ref digest, .. }) if *digest == digest_of(&key('c'))
+                ),
+                "{:?}",
+                copies(&q, 'c', Variant::Gate)
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §12): at a runner's hello its inventory is the truth: a copy it lists with the digest stays present, one
@@ -218,81 +221,84 @@ fn a_stale_session_frame_changes_nothing() {
 // verified what it holds), and one the hub never knew becomes a row and a present copy with the listed digest
 #[test]
 fn a_hello_lists_held_copies_and_ends_the_rest() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        for c in ['a', 'b', 'c'] {
-            ensure(&q, row(c, Variant::Gate, "command"));
-            frame(
-                &q,
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            for c in ['a', 'b', 'c'] {
+                ensure(&q, row(c, Variant::Gate, "command"));
+                frame(
+                    &q,
+                    "r1",
+                    committed(P, &key(c), Variant::Gate, "command"),
+                    101,
+                );
+            }
+            lost(&q, "r1", 110);
+            assert!(q.set_session_on_owner(
                 "r1",
-                committed(P, &key(c), Variant::Gate, "command"),
-                101,
+                Session::start("r1", idle(), q.route(), q.link_events())
+            ));
+            hello(&q, "r1", true, 111);
+            let listed = vec![
+                held(
+                    P,
+                    &key('a'),
+                    Variant::Gate,
+                    "command",
+                    &digest_of(&key('a')),
+                ),
+                held(P, &key('c'), Variant::Gate, "command", "sha256:other"),
+                held(P, &key('d'), Variant::Any, "fetch", &digest_of(&key('d'))),
+            ];
+            frame(&q, "r1", Frame::Inventory { artifacts: listed }, 112);
+            assert!(
+                matches!(
+                    copy_on(&q, 'a', Variant::Gate, "r1"),
+                    Some(CopyState::Present { .. })
+                ),
+                "a: {:?}",
+                copies(&q, 'a', Variant::Gate)
             );
-        }
-        lost(&q, "r1", 110);
-        assert!(q.set_session_on_owner(
-            "r1",
-            Session::start("r1", idle(), q.route(), q.link_events())
-        ));
-        hello(&q, "r1", true, 111);
-        let listed = vec![
-            held(
-                P,
-                &key('a'),
-                Variant::Gate,
-                "command",
-                &digest_of(&key('a')),
-            ),
-            held(P, &key('c'), Variant::Gate, "command", "sha256:other"),
-            held(P, &key('d'), Variant::Any, "fetch", &digest_of(&key('d'))),
-        ];
-        frame(&q, "r1", Frame::Inventory { artifacts: listed }, 112);
-        assert!(
-            matches!(
-                copy_on(&q, 'a', Variant::Gate, "r1"),
-                Some(CopyState::Present { .. })
-            ),
-            "a: {:?}",
-            copies(&q, 'a', Variant::Gate)
-        );
-        assert!(
-            matches!(
-                copy_on(&q, 'b', Variant::Gate, "r1"),
-                Some(CopyState::Gone {
-                    why: GoneWhy::NotHeldAtHello,
-                    ..
-                })
-            ),
-            "b: {:?}",
-            copies(&q, 'b', Variant::Gate)
-        );
-        assert!(
-            matches!(
-                copy_on(&q, 'c', Variant::Gate, "r1"),
-                Some(CopyState::Present { ref digest, .. }) if digest == "sha256:other"
-            ),
-            "c: {:?}",
-            copies(&q, 'c', Variant::Gate)
-        );
-        assert!(
-            matches!(
-                copy_on(&q, 'd', Variant::Any, "r1"),
-                Some(CopyState::Present { .. })
-            ),
-            "d: {:?}",
-            copies(&q, 'd', Variant::Any)
-        );
-        let d = key('d');
-        let found = q.core(move |st| astore::row(&st.store, P, &d, Variant::Any));
-        assert_eq!(
-            found.and_then(|r| r.digest),
-            Some(digest_of(&key('d'))),
-            "the runner's word is the row's anchor"
-        );
+            assert!(
+                matches!(
+                    copy_on(&q, 'b', Variant::Gate, "r1"),
+                    Some(CopyState::Gone {
+                        why: GoneWhy::NotHeldAtHello,
+                        ..
+                    })
+                ),
+                "b: {:?}",
+                copies(&q, 'b', Variant::Gate)
+            );
+            assert!(
+                matches!(
+                    copy_on(&q, 'c', Variant::Gate, "r1"),
+                    Some(CopyState::Present { ref digest, .. }) if digest == "sha256:other"
+                ),
+                "c: {:?}",
+                copies(&q, 'c', Variant::Gate)
+            );
+            assert!(
+                matches!(
+                    copy_on(&q, 'd', Variant::Any, "r1"),
+                    Some(CopyState::Present { .. })
+                ),
+                "d: {:?}",
+                copies(&q, 'd', Variant::Any)
+            );
+            let d = key('d');
+            let found = q.core(move |st| astore::row(&st.store, P, &d, Variant::Any));
+            assert_eq!(
+                found.and_then(|r| r.digest),
+                Some(digest_of(&key('d'))),
+                "the runner's word is the row's anchor"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §12, Review Focus 4): the hub restarts while a consumer is held for its input and the input's build
@@ -300,124 +306,133 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
 // runner's hello lists the attempt and the build then commits and passes, the consumer runs on r1
 #[test]
 fn a_hub_restart_keeps_held_consumers_and_their_builds() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let s = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
-        let v = variant_of(&s, "command");
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        assert_eq!(
-            held_on(&q, "x1"),
-            Some(("r1".to_string(), vec!["tool".to_string()]))
-        );
-        let b = building(&q, 'c', v, "r1");
-        let rb = current(&q, &b);
-        admitted(&q, "r1", &rb, 64, 101);
-        started(&q, "r1", &rb, 102);
-        assert!(q.end().is_some(), "the queue ended and gave its file's end");
-        // the hub restarts
-        let (q, _rx) = test_queue_unrestored(dir.path(), None, true);
-        let alive = ["xbusy".to_string()].into_iter().collect();
-        assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
-        add(&q, "r1", 600);
-        frame(
-            &q,
-            "r1",
-            Frame::HelloOk {
-                version: PROTO_VERSION,
-                bundle: String::new(),
-                hub_id: "h".into(),
-                runner_id: String::new(),
-                boot_id: String::new(),
-                linger: true,
-                attempts: vec![AttemptInfo {
-                    r: rb.clone(),
-                    state: AttemptState::Running,
-                    log_offset: 0,
-                }],
-                missing: vec![],
-            },
-            120,
-        );
-        ready(&q, "r1", 8000, &[], &[], 120);
-        q.tick(121);
-        assert_eq!(
-            held_on(&q, "x1"),
-            Some(("r1".to_string(), vec!["tool".to_string()])),
-            "held across the restart"
-        );
-        assert_eq!(building(&q, 'c', v, "r1"), b, "the same build");
-        frame(&q, "r1", committed(P, &key('c'), v, "command"), 122);
-        frame(
-            &q,
-            "r1",
-            Frame::Finished {
-                r: rb,
-                result: json!({ "verdict": "Pass" }),
-            },
-            123,
-        );
-        q.tick(124);
-        assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r1"));
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let s = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&s, "command");
+            let (q, _rx) = test_queue(b2, dir.path(), None, true);
+            up(&q, "r1");
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            assert_eq!(
+                held_on(&q, "x1"),
+                Some(("r1".to_string(), vec!["tool".to_string()]))
+            );
+            let b = building(&q, 'c', v, "r1");
+            let rb = current(&q, &b);
+            admitted(&q, "r1", &rb, 64, 101);
+            started(&q, "r1", &rb, 102);
+            assert!(
+                q.end(b2).is_some(),
+                "the queue ended and gave its file's end"
+            );
+            // the hub restarts
+            let (q, _rx) = test_queue_unrestored(b2, dir.path(), None, true);
+            let alive = ["xbusy".to_string()].into_iter().collect();
+            assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
+            add(&q, "r1", 600);
+            frame(
+                &q,
+                "r1",
+                Frame::HelloOk {
+                    version: PROTO_VERSION,
+                    bundle: String::new(),
+                    hub_id: "h".into(),
+                    runner_id: String::new(),
+                    boot_id: String::new(),
+                    linger: true,
+                    attempts: vec![AttemptInfo {
+                        r: rb.clone(),
+                        state: AttemptState::Running,
+                        log_offset: 0,
+                    }],
+                    missing: vec![],
+                },
+                120,
+            );
+            ready(&q, "r1", 8000, &[], &[], 120);
+            q.tick(121);
+            assert_eq!(
+                held_on(&q, "x1"),
+                Some(("r1".to_string(), vec!["tool".to_string()])),
+                "held across the restart"
+            );
+            assert_eq!(building(&q, 'c', v, "r1"), b, "the same build");
+            frame(&q, "r1", committed(P, &key('c'), v, "command"), 122);
+            frame(
+                &q,
+                "r1",
+                Frame::Finished {
+                    r: rb,
+                    result: json!({ "verdict": "Pass" }),
+                },
+                123,
+            );
+            q.tick(124);
+            assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §12): a runner that has said no hello to this hub is no candidate, its copies are no source, and it
 // hears no pins: the consumer is held on the runner that did, its input built there; the pins come with the hello
 #[test]
 fn no_placement_and_no_pins_before_a_runners_first_hello() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        let (mut heard, _answer) = add_heard(&q, "r1");
-        up(&q, "r2");
-        let s = consumer("x1", 'c', "command", Machine::Auto);
-        let v = variant_of(&s, "command");
-        // the store says r1 holds it (from before a restart): no source until r1 says so again
-        ensure(&q, row('c', v, "command"));
-        let ck = CopyId {
-            project: P.into(),
-            key: key('c'),
-            variant: v,
-            machine: "r1".into(),
-        };
-        let digest = digest_of(&key('c'));
-        q.core(move |st| {
-            astore::apply(
-                &mut st.store,
-                &ck,
-                crate::runners::artifact::Event::Held { digest },
-                99,
-            )
-            .unwrap();
-        });
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        assert_eq!(
-            held_on(&q, "x1"),
-            Some(("r2".to_string(), vec!["tool".to_string()]))
-        );
-        assert!(
-            matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Building { .. })),
-            "{:?}",
-            copies(&q, 'c', v)
-        );
-        assert!(
-            frames_heard(&q, "r1", &mut heard, 1, "pins")
-                .await
-                .is_empty(),
-            "pins before the hello"
-        );
-        hello(&q, "r1", true, 101);
-        assert!(
-            !frames_heard(&q, "r1", &mut heard, 2, "pins")
-                .await
-                .is_empty(),
-            "no pins at the hello"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            up(&q, "r2");
+            let s = consumer("x1", 'c', "command", Machine::Auto);
+            let v = variant_of(&s, "command");
+            // the store says r1 holds it (from before a restart): no source until r1 says so again
+            ensure(&q, row('c', v, "command"));
+            let ck = CopyId {
+                project: P.into(),
+                key: key('c'),
+                variant: v,
+                machine: "r1".into(),
+            };
+            let digest = digest_of(&key('c'));
+            q.core(move |st| {
+                astore::apply(
+                    &mut st.store,
+                    &ck,
+                    crate::runners::artifact::Event::Held { digest },
+                    99,
+                )
+                .unwrap();
+            });
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            assert_eq!(
+                held_on(&q, "x1"),
+                Some(("r2".to_string(), vec!["tool".to_string()]))
+            );
+            assert!(
+                matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Building { .. })),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+            assert!(
+                frames_heard(&q, "r1", &mut heard, 1, "pins")
+                    .await
+                    .is_empty(),
+                "pins before the hello"
+            );
+            hello(&q, "r1", true, 101);
+            assert!(
+                !frames_heard(&q, "r1", &mut heard, 2, "pins")
+                    .await
+                    .is_empty(),
+                "no pins at the hello"
+            );
+        })
     })
+    .unwrap();
 }
 
 // ---- Task 7: consumer-first placement
@@ -426,70 +441,73 @@ fn no_placement_and_no_pins_before_a_runners_first_hello() {
 // stage that uses it is held, a rebuild starts on its machine, and it runs there: it never ends for the eviction
 #[test]
 fn the_switch_rel10_case_rebuilds_and_never_ends() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        let s = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
-        let v = variant_of(&s, "command");
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        build_passes(&q, "r1", 'c', v, "command", 105);
-        q.tick(106);
-        assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r1"));
-        finished_on(&q, "r1", "x1", "Pass", 110);
-        // the runner's guard takes it: it says so first, then removes it
-        let id = forseti::artifact::item_id(v, P, &forseti::ArtifactKey(key('c')));
-        frame(
-            &q,
-            "r1",
-            Frame::Evicting {
-                items: vec![(id.clone(), forseti::disk::plan::Why::Step(1))],
-            },
-            111,
-        );
-        frame(
-            &q,
-            "r1",
-            Frame::Evicted {
-                order: None,
-                done: vec![forseti::disk::Evicted {
-                    id,
-                    kind: forseti::disk::ItemKind::Artifact,
-                    bytes: 1 << 20,
-                    why: forseti::disk::Why::Floor,
-                    at: 112,
-                    refused: None,
-                    freed: Some(1 << 20),
-                }],
-            },
-            112,
-        );
-        assert!(
-            matches!(
-                copy_on(&q, 'c', v, "r1"),
-                Some(CopyState::Gone {
-                    why: GoneWhy::Evicted(_),
-                    ..
-                })
-            ),
-            "{:?}",
-            copies(&q, 'c', v)
-        );
-        q.submit_on_owner(
-            consumer("x2", 'c', "command", Machine::Runner("r1".into())),
-            120,
-        );
-        q.tick(120);
-        assert_eq!(
-            held_on(&q, "x2"),
-            Some(("r1".to_string(), vec!["tool".to_string()]))
-        );
-        build_passes(&q, "r1", 'c', v, "command", 125);
-        q.tick(126);
-        assert!(phase(&q, "x2").ended().is_none(), "{:?}", phase(&q, "x2"));
-        assert_eq!(q.row_on_owner("x2").unwrap().machine.as_deref(), Some("r1"));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let s = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&s, "command");
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            build_passes(&q, "r1", 'c', v, "command", 105);
+            q.tick(106);
+            assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r1"));
+            finished_on(&q, "r1", "x1", "Pass", 110);
+            // the runner's guard takes it: it says so first, then removes it
+            let id = forseti::artifact::item_id(v, P, &forseti::ArtifactKey(key('c')));
+            frame(
+                &q,
+                "r1",
+                Frame::Evicting {
+                    items: vec![(id.clone(), forseti::disk::plan::Why::Step(1))],
+                },
+                111,
+            );
+            frame(
+                &q,
+                "r1",
+                Frame::Evicted {
+                    order: None,
+                    done: vec![forseti::disk::Evicted {
+                        id,
+                        kind: forseti::disk::ItemKind::Artifact,
+                        bytes: 1 << 20,
+                        why: forseti::disk::Why::Floor,
+                        at: 112,
+                        refused: None,
+                        freed: Some(1 << 20),
+                    }],
+                },
+                112,
+            );
+            assert!(
+                matches!(
+                    copy_on(&q, 'c', v, "r1"),
+                    Some(CopyState::Gone {
+                        why: GoneWhy::Evicted(_),
+                        ..
+                    })
+                ),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+            q.submit_on_owner(
+                consumer("x2", 'c', "command", Machine::Runner("r1".into())),
+                120,
+            );
+            q.tick(120);
+            assert_eq!(
+                held_on(&q, "x2"),
+                Some(("r1".to_string(), vec!["tool".to_string()]))
+            );
+            build_passes(&q, "r1", 'c', v, "command", 125);
+            q.tick(126);
+            assert!(phase(&q, "x2").ended().is_none(), "{:?}", phase(&q, "x2"));
+            assert_eq!(q.row_on_owner("x2").unwrap().machine.as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §10, Review Focus 2): a fetch is shared by key (`any`): a gate's stage on r1 and an author's on r2 use
@@ -497,145 +515,154 @@ fn the_switch_rel10_case_rebuilds_and_never_ends() {
 // r2; neither stage ends
 #[test]
 fn a_fetch_with_one_grant_builds_once_and_is_copied() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        up(&q, "r2");
-        q.set_features_on_owner("r1", vec!["podman".into(), "kvm".into()]);
-        q.set_features_on_owner("r2", vec!["podman".into()]);
-        let with_kvm = |mut s: Submit, role| {
-            s.spec.role = role;
-            if let Some(b) = s.spec.artifacts[0].build.as_mut() {
-                b.features = vec!["kvm".into()];
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b2, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            q.set_features_on_owner("r1", vec!["podman".into(), "kvm".into()]);
+            q.set_features_on_owner("r2", vec!["podman".into()]);
+            let with_kvm = |mut s: Submit, role| {
+                s.spec.role = role;
+                if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+                    b.features = vec!["kvm".into()];
+                }
+                s
+            };
+            let gate = with_kvm(
+                consumer("x1", 'f', "fetch", Machine::Runner("r1".into())),
+                forseti::Role::Gate,
+            );
+            let author = with_kvm(
+                consumer("x2", 'f', "fetch", Machine::Runner("r2".into())),
+                forseti::Role::Author,
+            );
+            q.submit_on_owner(gate, 100);
+            q.submit_on_owner(author, 100);
+            q.tick(100);
+            let v = Variant::Any;
+            assert!(
+                matches!(copy_on(&q, 'f', v, "r1"), Some(CopyState::Building { .. })),
+                "{:?}",
+                copies(&q, 'f', v)
+            );
+            assert!(
+                !matches!(copy_on(&q, 'f', v, "r2"), Some(CopyState::Building { .. })),
+                "r2 may not build it: {:?}",
+                copies(&q, 'f', v)
+            );
+            build_passes(&q, "r1", 'f', v, "fetch", 105);
+            q.tick(106);
+            assert!(
+                matches!(
+                    copy_on(&q, 'f', v, "r2"),
+                    Some(CopyState::Copying { ref from, .. }) if from == "r1"
+                ),
+                "{:?}",
+                copies(&q, 'f', v)
+            );
+            let builds = q.core(|st| {
+                st.store
+                    .live()
+                    .iter()
+                    .filter(|j| j.kind == jb::Kind::Build)
+                    .count()
+            });
+            assert_eq!(builds, 0, "one build, ended");
+            for id in ["x1", "x2"] {
+                assert!(phase(&q, id).ended().is_none(), "{id}: {:?}", phase(&q, id));
             }
-            s
-        };
-        let gate = with_kvm(
-            consumer("x1", 'f', "fetch", Machine::Runner("r1".into())),
-            forseti::Role::Gate,
-        );
-        let author = with_kvm(
-            consumer("x2", 'f', "fetch", Machine::Runner("r2".into())),
-            forseti::Role::Author,
-        );
-        q.submit_on_owner(gate, 100);
-        q.submit_on_owner(author, 100);
-        q.tick(100);
-        let v = Variant::Any;
-        assert!(
-            matches!(copy_on(&q, 'f', v, "r1"), Some(CopyState::Building { .. })),
-            "{:?}",
-            copies(&q, 'f', v)
-        );
-        assert!(
-            !matches!(copy_on(&q, 'f', v, "r2"), Some(CopyState::Building { .. })),
-            "r2 may not build it: {:?}",
-            copies(&q, 'f', v)
-        );
-        build_passes(&q, "r1", 'f', v, "fetch", 105);
-        q.tick(106);
-        assert!(
-            matches!(
-                copy_on(&q, 'f', v, "r2"),
-                Some(CopyState::Copying { ref from, .. }) if from == "r1"
-            ),
-            "{:?}",
-            copies(&q, 'f', v)
-        );
-        let builds = q.core(|st| {
-            st.store
-                .live()
-                .iter()
-                .filter(|j| j.kind == jb::Kind::Build)
-                .count()
-        });
-        assert_eq!(builds, 0, "one build, ended");
-        for id in ["x1", "x2"] {
-            assert!(phase(&q, id).ended().is_none(), "{id}: {:?}", phase(&q, id));
-        }
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §5.3 step 4): two stages that want one input on one machine share its way: one build, both held
 // for it, both run when it is there
 #[test]
 fn two_consumers_share_one_way() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
-        let v = variant_of(&a, "command");
-        q.submit_on_owner(a, 100);
-        q.submit_on_owner(
-            consumer("x2", 'c', "command", Machine::Runner("r1".into())),
-            100,
-        );
-        q.tick(100);
-        for id in ["x1", "x2"] {
-            assert_eq!(
-                held_on(&q, id),
-                Some(("r1".to_string(), vec!["tool".to_string()])),
-                "{id}"
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
+            let v = variant_of(&a, "command");
+            q.submit_on_owner(a, 100);
+            q.submit_on_owner(
+                consumer("x2", 'c', "command", Machine::Runner("r1".into())),
+                100,
             );
-        }
-        let builds = q.core(|st| {
-            st.store
-                .live()
-                .iter()
-                .filter(|j| j.kind == jb::Kind::Build)
-                .count()
-        });
-        assert_eq!(builds, 1);
-        match copy_on(&q, 'c', v, "r1") {
-            Some(CopyState::Building { by, .. }) => {
-                assert_eq!(by, ["x1", "x2"].map(String::from).into_iter().collect())
+            q.tick(100);
+            for id in ["x1", "x2"] {
+                assert_eq!(
+                    held_on(&q, id),
+                    Some(("r1".to_string(), vec!["tool".to_string()])),
+                    "{id}"
+                );
             }
-            other => panic!("{other:?}"),
-        }
-        build_passes(&q, "r1", 'c', v, "command", 105);
-        q.tick(106);
-        for id in ["x1", "x2"] {
-            assert!(held_on(&q, id).is_none(), "{id}: {:?}", phase(&q, id));
-        }
+            let builds = q.core(|st| {
+                st.store
+                    .live()
+                    .iter()
+                    .filter(|j| j.kind == jb::Kind::Build)
+                    .count()
+            });
+            assert_eq!(builds, 1);
+            match copy_on(&q, 'c', v, "r1") {
+                Some(CopyState::Building { by, .. }) => {
+                    assert_eq!(by, ["x1", "x2"].map(String::from).into_iter().collect())
+                }
+                other => panic!("{other:?}"),
+            }
+            build_passes(&q, "r1", 'c', v, "command", 105);
+            q.tick(106);
+            for id in ["x1", "x2"] {
+                assert!(held_on(&q, id).is_none(), "{id}: {:?}", phase(&q, id));
+            }
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §5.3 step 5): a stage on r2 waits for its input's copy from r1; r1 goes (its link is lost): the copy
 // fails, the stage stays held, and the next plan rebuilds the input on r2
 #[test]
 fn a_failed_way_replans() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        up(&q, "r2");
-        let s = consumer("x1", 'c', "command", Machine::Runner("r2".into()));
-        let v = variant_of(&s, "command");
-        ensure(&q, row('c', v, "command"));
-        frame(&q, "r1", committed(P, &key('c'), v, "command"), 100);
-        // 1 MiB at the static rate is a second's copy: cheaper than a build with no history (ten minutes)
-        q.submit_on_owner(s, 101);
-        q.tick(101);
-        assert!(
-            matches!(
-                copy_on(&q, 'c', v, "r2"),
-                Some(CopyState::Copying { ref from, .. }) if from == "r1"
-            ),
-            "{:?}",
-            copies(&q, 'c', v)
-        );
-        lost(&q, "r1", 110);
-        q.tick(111);
-        assert!(phase(&q, "x1").ended().is_none(), "{:?}", phase(&q, "x1"));
-        assert_eq!(held_on(&q, "x1").map(|(m, _)| m).as_deref(), Some("r2"));
-        assert!(
-            matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Building { .. })),
-            "{:?}",
-            copies(&q, 'c', v)
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            let s = consumer("x1", 'c', "command", Machine::Runner("r2".into()));
+            let v = variant_of(&s, "command");
+            ensure(&q, row('c', v, "command"));
+            frame(&q, "r1", committed(P, &key('c'), v, "command"), 100);
+            // 1 MiB at the static rate is a second's copy: cheaper than a build with no history (ten minutes)
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            assert!(
+                matches!(
+                    copy_on(&q, 'c', v, "r2"),
+                    Some(CopyState::Copying { ref from, .. }) if from == "r1"
+                ),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+            lost(&q, "r1", 110);
+            q.tick(111);
+            assert!(phase(&q, "x1").ended().is_none(), "{:?}", phase(&q, "x1"));
+            assert_eq!(held_on(&q, "x1").map(|(m, _)| m).as_deref(), Some("r2"));
+            assert!(
+                matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Building { .. })),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §6.3 verify, Review Focus 5; the manager's ruling, 2026-12-08): a copy from r1 to r2 whose target
@@ -643,143 +670,156 @@ fn a_failed_way_replans() {
 // held, and the next plan rebuilds on r2: r1 is never its source again, though it is cheaper
 #[test]
 fn a_digest_mismatch_rebuilds_and_never_copies_from_that_source_again() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        up(&q, "r2");
-        let s = consumer("x1", 'c', "command", Machine::Runner("r2".into()));
-        let v = variant_of(&s, "command");
-        ensure(&q, row('c', v, "command"));
-        frame(&q, "r1", committed(P, &key('c'), v, "command"), 100);
-        q.submit_on_owner(s, 101);
-        q.tick(101);
-        let job = match copy_on(&q, 'c', v, "r2") {
-            Some(CopyState::Copying { job, from, .. }) if from == "r1" => job,
-            other => panic!("no copy from r1: {other:?}"),
-        };
-        frame(
-            &q,
-            "r2",
-            Frame::Imported {
-                copy: job,
-                digest: Some("sha256:bad".into()),
-                error: None,
-            },
-            110,
-        );
-        assert!(
-            matches!(
-                copy_on(&q, 'c', v, "r2"),
-                Some(CopyState::Gone {
-                    why: GoneWhy::DigestMismatch { .. },
-                    ..
-                })
-            ),
-            "{:?}",
-            copies(&q, 'c', v)
-        );
-        assert!(
-            copy_on(&q, 'c', v, "r1").is_some_and(|c| c.suspect()),
-            "{:?}",
-            copies(&q, 'c', v)
-        );
-        // the hub restarts: the mark is the store's, so it stays
-        assert!(q.end().is_some(), "the queue ended and gave its file's end");
-        let (q, _rx) = test_queue_unrestored(dir.path(), None, true);
-        assert!(
-            super::super::hand::block(q.restore_owned(Kept::default(), Default::default())).is_ok()
-        );
-        up(&q, "r1");
-        up(&q, "r2");
-        for now in [111, 112] {
-            q.tick(now);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            let s = consumer("x1", 'c', "command", Machine::Runner("r2".into()));
+            let v = variant_of(&s, "command");
+            ensure(&q, row('c', v, "command"));
+            frame(&q, "r1", committed(P, &key('c'), v, "command"), 100);
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            let job = match copy_on(&q, 'c', v, "r2") {
+                Some(CopyState::Copying { job, from, .. }) if from == "r1" => job,
+                other => panic!("no copy from r1: {other:?}"),
+            };
+            frame(
+                &q,
+                "r2",
+                Frame::Imported {
+                    copy: job,
+                    digest: Some("sha256:bad".into()),
+                    error: None,
+                },
+                110,
+            );
             assert!(
-                matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Building { .. })),
-                "{now}: {:?}",
+                matches!(
+                    copy_on(&q, 'c', v, "r2"),
+                    Some(CopyState::Gone {
+                        why: GoneWhy::DigestMismatch { .. },
+                        ..
+                    })
+                ),
+                "{:?}",
                 copies(&q, 'c', v)
             );
-        }
-        assert!(phase(&q, "x1").ended().is_none(), "{:?}", phase(&q, "x1"));
+            assert!(
+                copy_on(&q, 'c', v, "r1").is_some_and(|c| c.suspect()),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+            // the hub restarts: the mark is the store's, so it stays
+            assert!(
+                q.end(b).is_some(),
+                "the queue ended and gave its file's end"
+            );
+            let (q, _rx) = test_queue_unrestored(b, dir.path(), None, true);
+            assert!(
+                super::super::hand::block(q.restore_owned(Kept::default(), Default::default()))
+                    .is_ok()
+            );
+            up(&q, "r1");
+            up(&q, "r2");
+            for now in [111, 112] {
+                q.tick(now);
+                assert!(
+                    matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Building { .. })),
+                    "{now}: {:?}",
+                    copies(&q, 'c', v)
+                );
+            }
+            assert!(phase(&q, "x1").ended().is_none(), "{:?}", phase(&q, "x1"));
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §5.4): the consumer of a copy in flight is stopped: the copy is stopping until its job's end, then gone
 // (unwanted); no consumer is left waiting on it
 #[test]
 fn a_stopped_consumer_ends_its_copy_stopping_then_gone() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        up(&q, "r2");
-        let s = consumer("x1", 'c', "command", Machine::Runner("r2".into()));
-        let v = variant_of(&s, "command");
-        ensure(&q, row('c', v, "command"));
-        frame(&q, "r1", committed(P, &key('c'), v, "command"), 100);
-        q.submit_on_owner(s, 101);
-        q.tick(101);
-        assert!(
-            matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Copying { .. })),
-            "{:?}",
-            copies(&q, 'c', v)
-        );
-        q.stop_on_owner("x1", "test", 102).unwrap();
-        let job = match copy_on(&q, 'c', v, "r2") {
-            Some(CopyState::Stopping { job, .. }) => job,
-            other => panic!("not stopping: {other:?}"),
-        };
-        frame(
-            &q,
-            "r2",
-            Frame::Imported {
-                copy: job,
-                digest: None,
-                error: Some("cancelled".into()),
-            },
-            103,
-        );
-        q.tick(104);
-        assert!(
-            matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Gone { .. })),
-            "{:?}",
-            copies(&q, 'c', v)
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            let s = consumer("x1", 'c', "command", Machine::Runner("r2".into()));
+            let v = variant_of(&s, "command");
+            ensure(&q, row('c', v, "command"));
+            frame(&q, "r1", committed(P, &key('c'), v, "command"), 100);
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            assert!(
+                matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Copying { .. })),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+            q.stop_on_owner("x1", "test", 102).unwrap();
+            let job = match copy_on(&q, 'c', v, "r2") {
+                Some(CopyState::Stopping { job, .. }) => job,
+                other => panic!("not stopping: {other:?}"),
+            };
+            frame(
+                &q,
+                "r2",
+                Frame::Imported {
+                    copy: job,
+                    digest: None,
+                    error: Some("cancelled".into()),
+                },
+                103,
+            );
+            q.tick(104);
+            assert!(
+                matches!(copy_on(&q, 'c', v, "r2"), Some(CopyState::Gone { .. })),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §8, F2): a stage whose two inputs are on two machines is held on one of them while the other is made
 // present there; no text says "different machines"
 #[test]
 fn no_text_says_different_machines() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        up(&q, "r2");
-        let mut s = consumer("x1", 'a', "command", Machine::Auto);
-        let mut second = s.spec.artifacts[0].clone();
-        second.name = "lib".into();
-        second.key = forseti::ArtifactKey(key('b'));
-        second.build = Some(Box::new(build_spec(&second.key, "command")));
-        s.spec.artifacts.push(second);
-        let v = variant_of(&s, "command");
-        for (c, on) in [('a', "r1"), ('b', "r2")] {
-            ensure(&q, row(c, v, "command"));
-            frame(&q, on, committed(P, &key(c), v, "command"), 100);
-        }
-        q.submit_on_owner(s, 101);
-        q.tick(101);
-        let (machine, waits) = held_on(&q, "x1").expect("held on one machine");
-        assert!(machine == "r1" || machine == "r2", "{machine}");
-        assert_eq!(waits.len(), 1, "{waits:?}");
-        let lines = q.wait_lines_on_owner("x1", 102);
-        let text = format!(
-            "{lines:?} {:?}",
-            q.row_on_owner("x1").and_then(|r| r.waiting)
-        );
-        assert!(!text.contains("different machines"), "{text}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            let mut s = consumer("x1", 'a', "command", Machine::Auto);
+            let mut second = s.spec.artifacts[0].clone();
+            second.name = "lib".into();
+            second.key = forseti::ArtifactKey(key('b'));
+            second.build = Some(Box::new(build_spec(&second.key, "command")));
+            s.spec.artifacts.push(second);
+            let v = variant_of(&s, "command");
+            for (c, on) in [('a', "r1"), ('b', "r2")] {
+                ensure(&q, row(c, v, "command"));
+                frame(&q, on, committed(P, &key(c), v, "command"), 100);
+            }
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            let (machine, waits) = held_on(&q, "x1").expect("held on one machine");
+            assert!(machine == "r1" || machine == "r2", "{machine}");
+            assert_eq!(waits.len(), 1, "{waits:?}");
+            let lines = q.wait_lines_on_owner("x1", 102);
+            let text = format!(
+                "{lines:?} {:?}",
+                q.row_on_owner("x1").and_then(|r| r.waiting)
+            );
+            assert!(!text.contains("different machines"), "{text}");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §5.3 step 5, §8): an input no machine may make (an image built from the tree needs build-net, which
@@ -787,56 +827,59 @@ fn no_text_says_different_machines() {
 // the consent; no build job is made
 #[test]
 fn an_input_no_machine_may_make_names_the_consent() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &["podman"]);
-        let mut s = consumer("x1", 'i', "image", Machine::Auto);
-        if let Some(b) = s.spec.artifacts[0].build.as_mut()
-            && let Some(ab) = b.derived.build.as_mut()
-        {
-            ab.steps = vec![];
-            ab.image = Some(forseti::ImageBuild {
-                containerfile: "Containerfile".into(),
-                context: ".".into(),
-                repo: "localhost/ci".into(),
-                digest: None,
-                index: None,
-                allow: vec![],
-            });
-        }
-        s.spec.artifacts[0].use_ = "toolchain".into();
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        // no machine is transient: it ends at once, as any job no machine can take, and its end names the consent
-        let refusals = match phase(&q, "x1") {
-            Phase::Ended(End {
-                how: How::NoMachine(each),
-                ..
-            }) => each,
-            p => panic!("{p:?}"),
-        };
-        let local = refusals
-            .iter()
-            .find(|r| r.machine == LOCAL)
-            .unwrap_or_else(|| panic!("{refusals:?}"));
-        assert!(
-            matches!(local.reason, WaitReason::InputUnreachable { .. }),
-            "{local:?}"
-        );
-        assert_eq!(
-            local.class,
-            Class::NeedsUser("drgnx jobs allow p build-net mine".into())
-        );
-        let builds = q.core(|st| {
-            st.store
-                .live()
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b2, dir.path(), None, false);
+            local_runner(&q, &["podman"]);
+            let mut s = consumer("x1", 'i', "image", Machine::Auto);
+            if let Some(b) = s.spec.artifacts[0].build.as_mut()
+                && let Some(ab) = b.derived.build.as_mut()
+            {
+                ab.steps = vec![];
+                ab.image = Some(forseti::ImageBuild {
+                    containerfile: "Containerfile".into(),
+                    context: ".".into(),
+                    repo: "localhost/ci".into(),
+                    digest: None,
+                    index: None,
+                    allow: vec![],
+                });
+            }
+            s.spec.artifacts[0].use_ = "toolchain".into();
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            // no machine is transient: it ends at once, as any job no machine can take, and its end names the consent
+            let refusals = match phase(&q, "x1") {
+                Phase::Ended(End {
+                    how: How::NoMachine(each),
+                    ..
+                }) => each,
+                p => panic!("{p:?}"),
+            };
+            let local = refusals
                 .iter()
-                .filter(|j| j.kind == jb::Kind::Build)
-                .count()
-        });
-        assert_eq!(builds, 0, "no build that can't run");
+                .find(|r| r.machine == LOCAL)
+                .unwrap_or_else(|| panic!("{refusals:?}"));
+            assert!(
+                matches!(local.reason, WaitReason::InputUnreachable { .. }),
+                "{local:?}"
+            );
+            assert_eq!(
+                local.class,
+                Class::NeedsUser("drgnx jobs allow p build-net mine".into())
+            );
+            let builds = q.core(|st| {
+                st.store
+                    .live()
+                    .iter()
+                    .filter(|j| j.kind == jb::Kind::Build)
+                    .count()
+            });
+            assert_eq!(builds, 0, "no build that can't run");
+        })
     })
+    .unwrap();
 }
 
 // ---- Task 11: base images are pull artifacts
@@ -861,53 +904,59 @@ fn base_consumer(id: &str, on: Machine, bases: Vec<forseti::ArtifactUse>) -> Sub
 // (pulled there before), it is copied to r2, where its user runs: no one pulls it there by hand.
 #[test]
 fn a_base_on_one_runner_is_copied_to_the_other() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        up(&q, "r2");
-        let bases = base_of('b', &[]);
-        assert_eq!(bases.len(), 1, "{bases:?}");
-        let s = base_consumer("x1", Machine::Runner("r2".into()), bases);
-        let v = variant_of(&s, "image");
-        ensure(&q, row('b', v, "image"));
-        frame(&q, "r1", committed(P, &key('b'), v, "image"), 100);
-        q.submit_on_owner(s, 101);
-        q.tick(101);
-        assert!(
-            matches!(
-                copy_on(&q, 'b', v, "r2"),
-                Some(CopyState::Copying { ref from, .. }) if from == "r1"
-            ),
-            "{:?}",
-            copies(&q, 'b', v)
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            up(&q, "r2");
+            let bases = base_of('b', &[]);
+            assert_eq!(bases.len(), 1, "{bases:?}");
+            let s = base_consumer("x1", Machine::Runner("r2".into()), bases);
+            let v = variant_of(&s, "image");
+            ensure(&q, row('b', v, "image"));
+            frame(&q, "r1", committed(P, &key('b'), v, "image"), 100);
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            assert!(
+                matches!(
+                    copy_on(&q, 'b', v, "r2"),
+                    Some(CopyState::Copying { ref from, .. }) if from == "r1"
+                ),
+                "{:?}",
+                copies(&q, 'b', v)
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (spec §11 M2, M4): a base no machine holds is pulled only where its digest is on the project's `image` list:
 // off it, the stage waits naming the command that allows it, and no pull is made
 #[test]
 fn a_base_not_allowed_names_the_allow_command() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        up(&q, "r1");
-        add(&q, "r9", 600);
-        let bases = base_of('c', &[]);
-        assert_eq!(bases.len(), 1, "{bases:?}");
-        let s = base_consumer("x1", Machine::Auto, bases);
-        let v = variant_of(&s, "image");
-        q.submit_on_owner(s, 101);
-        q.tick(101);
-        let w = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
-        let digest = digest_of(&key('c'));
-        assert!(
-            w.contains(&format!("drgnx jobs allow p image {digest}")),
-            "{w}"
-        );
-        assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            add(&q, "r9", 600);
+            let bases = base_of('c', &[]);
+            assert_eq!(bases.len(), 1, "{bases:?}");
+            let s = base_consumer("x1", Machine::Auto, bases);
+            let v = variant_of(&s, "image");
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            let w = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            let digest = digest_of(&key('c'));
+            assert!(
+                w.contains(&format!("drgnx jobs allow p image {digest}")),
+                "{w}"
+            );
+            assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
+        })
     })
+    .unwrap();
 }
 
 // ---- An input's build goes where it can start (the W3 row's fault 2)
@@ -963,43 +1012,49 @@ fn built_on_r1_and_copied_here(q: &Arc<Queue>, c: char, v: Variant) {
 // consumer never waits on a build pinned where it can't run
 #[test]
 fn a_heavy_build_the_light_runner_cant_start_is_made_on_another_and_copied() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        local_runner(&q, &[]);
-        up(&q, "r1");
-        let s = heavy_build(consumer(
-            "x1",
-            'h',
-            "command",
-            Machine::Runner(LOCAL.into()),
-        ));
-        let v = variant_of(&s, "command");
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        built_on_r1_and_copied_here(&q, 'h', v);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            local_runner(&q, &[]);
+            up(&q, "r1");
+            let s = heavy_build(consumer(
+                "x1",
+                'h',
+                "command",
+                Machine::Runner(LOCAL.into()),
+            ));
+            let v = variant_of(&s, "command");
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            built_on_r1_and_copied_here(&q, 'h', v);
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (placement spec §5.3 step 2): the same when this machine lacks the memory the build needs to start (its last
 // `ready`): the build runs on r1, which has it, and is copied here
 #[test]
 fn a_build_short_of_memory_here_is_made_on_another_and_copied() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        local_runner(&q, &[]);
-        ready(&q, LOCAL, 300, &[], &[], 100);
-        up(&q, "r1");
-        let s = build_needs(
-            consumer("x1", 'm', "command", Machine::Runner(LOCAL.into())),
-            512,
-        );
-        let v = variant_of(&s, "command");
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        built_on_r1_and_copied_here(&q, 'm', v);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            local_runner(&q, &[]);
+            ready(&q, LOCAL, 300, &[], &[], 100);
+            up(&q, "r1");
+            let s = build_needs(
+                consumer("x1", 'm', "command", Machine::Runner(LOCAL.into())),
+                512,
+            );
+            let v = variant_of(&s, "command");
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            built_on_r1_and_copied_here(&q, 'm', v);
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (placement spec §5.3 step 2, the pick): a consumer free to move, whose heavy input this machine can't build,
@@ -1007,25 +1062,28 @@ fn a_build_short_of_memory_here_is_made_on_another_and_copied() {
 // here
 #[test]
 fn a_consumer_free_to_move_goes_where_its_input_can_be_built() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        local_runner(&q, &[]);
-        up(&q, "r1");
-        let s = heavy_build(consumer("x1", 'g', "command", Machine::Auto));
-        let v = variant_of(&s, "command");
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        assert!(
-            !matches!(copy_on(&q, 'g', v, LOCAL), Some(CopyState::Building { .. })),
-            "{:?}",
-            copies(&q, 'g', v)
-        );
-        assert!(
-            matches!(copy_on(&q, 'g', v, "r1"), Some(CopyState::Building { .. })),
-            "{:?}",
-            copies(&q, 'g', v)
-        );
-        assert_eq!(held_on(&q, "x1").map(|(m, _)| m).as_deref(), Some("r1"));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            local_runner(&q, &[]);
+            up(&q, "r1");
+            let s = heavy_build(consumer("x1", 'g', "command", Machine::Auto));
+            let v = variant_of(&s, "command");
+            q.submit_on_owner(s, 100);
+            q.tick(100);
+            assert!(
+                !matches!(copy_on(&q, 'g', v, LOCAL), Some(CopyState::Building { .. })),
+                "{:?}",
+                copies(&q, 'g', v)
+            );
+            assert!(
+                matches!(copy_on(&q, 'g', v, "r1"), Some(CopyState::Building { .. })),
+                "{:?}",
+                copies(&q, 'g', v)
+            );
+            assert_eq!(held_on(&q, "x1").map(|(m, _)| m).as_deref(), Some("r1"));
+        })
     })
+    .unwrap();
 }

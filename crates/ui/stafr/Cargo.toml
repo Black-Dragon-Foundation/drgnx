@@ -16,12 +16,12 @@ yeslogic-fontconfig-sys.workspace = true
 freetype-rs.workspace = true
 skrifa.workspace = true
 unicode-segmentation.workspace = true
+eitri.workspace = true  # a font file's bytes
+saman.workspace = true  # the blocking token that read takes
 
 [dev-dependencies]
 vag = { path = "../../std/vag", version = "0.1.0" }
 toml.workspace = true
-eitri.workspace = true
-saman.workspace = true  # the blocking token the tests' file calls take
 stund.workspace = true
 
 [lints]

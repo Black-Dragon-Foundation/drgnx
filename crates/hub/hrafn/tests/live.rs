@@ -19,8 +19,8 @@ const BEFORE: &str = "pub fn old_name() {}\n";
 /// on line 5.
 const AFTER: &str = "\n\npub fn fresh_name() {}\n\npub fn another() { fresh_name(); }\n";
 
-fn allow_all() -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
-    Arc::new(|_: &str| true)
+fn allow_all() -> Arc<hrafn::rules::Allow<'static>> {
+    Arc::new(|_: &saman::Blocking, _: &str| true)
 }
 
 fn exact(name: &str) -> Find {
@@ -51,7 +51,7 @@ async fn store(b: &saman::Blocking, root: &Path) -> (tempfile::TempDir, CodeStor
 
 fn write(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, text.as_bytes()).unwrap();
 }
 
@@ -83,7 +83,7 @@ async fn owe_and_pass(s: &CodeStore, view: View, path: &str, text: &str, passed:
         };
         let bytes = text.as_bytes().to_vec();
         let (chunks, symbols) =
-            crate::on_class(move |b| hrafn::index::built(b, crate::set(), &listed, &bytes)).await;
+            crate::on_class(move |b| hrafn::index::built(b, crate::set(b), &listed, &bytes)).await;
         s.write_file(view, row, chunks, symbols).await.unwrap();
     } else {
         s.apply(vec![Change::Saved {
@@ -253,7 +253,7 @@ fn a_denied_path_is_never_read() {
                 &s,
                 View::Base,
                 root.path(),
-                Arc::new(|p: &str| p != "src/secret.rs"),
+                Arc::new(|_: &saman::Blocking, p: &str| p != "src/secret.rs"),
             )
             .await
             .unwrap();

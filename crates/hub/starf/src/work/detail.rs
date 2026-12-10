@@ -206,16 +206,16 @@ pub fn edit_lines_now(
     if d.kind.as_deref() != Some("edit") {
         return None;
     }
-    let file = place(dir, d.path.as_deref()?);
+    let file = place(b, dir, d.path.as_deref()?);
     let items: Vec<(Option<String>, String)> = diffs
         .into_iter()
-        .filter(|(p, _, _)| place(dir, p) == file)
+        .filter(|(p, _, _)| place(b, dir, p) == file)
         .map(|(_, o, n)| (o, n))
         .collect();
     if items.is_empty() {
         return None;
     }
-    let text = match std::fs::metadata(&file) {
+    let text = match eitri::fs::metadata(b, &file) {
         Ok(m) if m.len() > EDIT_TEXT_MAX => return None,
         Ok(_) => eitri::fs::read_to_string(b, &file).ok()?,
         // not there yet: a new file

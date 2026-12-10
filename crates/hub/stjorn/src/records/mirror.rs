@@ -413,6 +413,14 @@ fn coord(e: CoordError) -> villa::Error {
     villa_of(fail(e))
 }
 
+/// F in a store writer's transaction, with the token of that thread: the writer's thread is no runtime's, so it takes
+/// its own.
+fn with_token<T>(
+    f: impl FnOnce(&saman::Blocking) -> Result<T, CoordError>,
+) -> Result<T, CoordError> {
+    saman::entry(f).map_err(|e| CoordError::Sql(e.to_string()))?
+}
+
 fn hub_meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "records:mirror")
 }
@@ -909,13 +917,15 @@ fn pushed(renders: &[Digest], d: &Digest) -> Vec<Digest> {
 /// the file already holds it (then the mirror is clean).  A file that became git-ignored is detached instead, in this
 /// move, and never written (RF5); an adoption is not asked (the import adopts no ignored file).
 fn begin_render(
+    b: &saman::Blocking,
     tx: &mut WTx<'_>,
     row: &Row,
     event: &'static str,
     cause: Cause,
     base: Base,
 ) -> Result<Option<String>, CoordError> {
-    if event != "adopt" && super::ignore::git_ignored(row.root.as_deref().map(Path::new), &row.path)
+    if event != "adopt"
+        && super::ignore::git_ignored(b, row.root.as_deref().map(Path::new), &row.path)
     {
         put(
             tx,
@@ -1001,7 +1011,7 @@ async fn write_render(
     crate::clock::blocking(move |b| -> villa::Result<()> {
         f.hit();
         if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+            eitri::fs::create_dir_all(b, dir).map_err(|e| io(dir, e))?;
         }
         eitri::fs::write(b, &s, &text).map_err(|e| io(&s, e))
     })
@@ -1116,7 +1126,7 @@ async fn render(
     let p = path.to_path_buf();
     let text = db
         .write(meta, move |tx| match row_of(tx.sql(), &p)? {
-            Some(row) => begin_render(tx, &row, event, cause, base),
+            Some(row) => with_token(|b| begin_render(b, tx, &row, event, cause, base)),
             None => Ok(None),
         })
         .await
@@ -1367,7 +1377,9 @@ fn decide(
 async fn apply(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()> {
     let p = path.to_path_buf();
     let text = db
-        .write(user_meta("records:mirror"), move |tx| apply_in(tx, &p))
+        .write(user_meta("records:mirror"), move |tx| {
+            with_token(|b| apply_in(b, tx, &p))
+        })
         .await
         .map_err(coord)?;
     match text {
@@ -1377,7 +1389,11 @@ async fn apply(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()
 }
 
 /// [`apply`]'s transaction: the text to write next, when the apply ends in a render.
-fn apply_in(tx: &mut WTx<'_>, path: &Path) -> Result<Option<String>, CoordError> {
+fn apply_in(
+    b: &saman::Blocking,
+    tx: &mut WTx<'_>,
+    path: &Path,
+) -> Result<Option<String>, CoordError> {
     let Some(row) = row_of(tx.sql(), path)? else {
         return Ok(None);
     };
@@ -1393,7 +1409,14 @@ fn apply_in(tx: &mut WTx<'_>, path: &Path) -> Result<Option<String>, CoordError>
     };
     let Some((text, _)) = edit_text(tx.sql(), edit)? else {
         // the edit is gone (it cannot be, but nothing is lost): the file is rendered from the records
-        return begin_render(tx, &row, "file-seen", Cause::Applied, disk.unwrap_or(base));
+        return begin_render(
+            b,
+            tx,
+            &row,
+            "file-seen",
+            Cause::Applied,
+            disk.unwrap_or(base),
+        );
     };
     match decide(tx, &row, &text, &author, &base, force)? {
         Outcome::Hold(why) => {
@@ -1407,7 +1430,7 @@ fn apply_in(tx: &mut WTx<'_>, path: &Path) -> Result<Option<String>, CoordError>
                 .execute("delete from mirror_edit where id = ?1", [edit])?;
             let now_base = disk.unwrap_or(on_disk);
             let row = row_of(tx.sql(), path)?.unwrap_or(row);
-            begin_render(tx, &row, "file-seen", Cause::Applied, now_base)
+            begin_render(b, tx, &row, "file-seen", Cause::Applied, now_base)
         }
     }
 }
@@ -1649,16 +1672,19 @@ async fn resolved(
                     let row = row_of(tx.sql(), &p)?.ok_or_else(|| {
                         CoordError::Refused(format!("{} is no mirror", p.display()))
                     })?;
-                    begin_render(
-                        tx,
-                        &row,
-                        "resolve",
-                        Cause::Resolved,
-                        Base {
-                            on_disk: held,
-                            ..base
-                        },
-                    )
+                    with_token(|b| {
+                        begin_render(
+                            b,
+                            tx,
+                            &row,
+                            "resolve",
+                            Cause::Resolved,
+                            Base {
+                                on_disk: held,
+                                ..base
+                            },
+                        )
+                    })
                 })
                 .await
                 .map_err(coord)?;
@@ -1733,7 +1759,7 @@ async fn attach_in(
     );
     let text = db
         .write(user_meta("records:mirror"), move |tx| {
-            attach_row(tx, &p, head, kind, root, now_disk)
+            with_token(|b| attach_row(b, tx, &p, head, kind, root, now_disk))
         })
         .await
         .map_err(coord)?;
@@ -1746,6 +1772,7 @@ async fn attach_in(
 /// [`attach_in`]'s transaction: the row of P (HEAD, KIND, ROOT; the file holding NOW_DISK) made or taken again, and its
 /// first render committed: the text to write next.  A mirror that is one already is left as it is.
 fn attach_row(
+    b: &saman::Blocking,
     tx: &mut WTx<'_>,
     p: &Path,
     head: String,
@@ -1776,6 +1803,7 @@ fn attach_row(
         },
     };
     begin_render(
+        b,
         tx,
         &row,
         "adopt",
@@ -1825,7 +1853,8 @@ async fn created<T: Send + 'static>(
     let (text, t) = db
         .write(meta, move |tx| {
             let (head, t) = import(tx)?;
-            Ok((attach_row(tx, &p, head, kind, root, now_disk)?, t))
+            let row = with_token(|b| attach_row(b, tx, &p, head, kind, root, now_disk))?;
+            Ok((row, t))
         })
         .await
         .map_err(coord)?;

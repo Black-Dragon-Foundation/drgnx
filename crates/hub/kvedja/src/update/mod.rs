@@ -414,7 +414,7 @@ pub fn run(
     layout: &Layout,
     args: &Args,
 ) -> UpdateEnd {
-    if let Err(e) = std::fs::create_dir_all(&layout.root) {
+    if let Err(e) = eitri::fs::create_dir_all(b, &layout.root) {
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
     }
     // step 1: one update at a time; the kernel drops the lock with the process
@@ -545,7 +545,7 @@ fn forward(
         Ok(s) => s,
         Err(e) => return refused(Step::Stage, 1, e.to_string()),
     };
-    let old_id = layout.current_id();
+    let old_id = layout.current_id(b);
     if old_id.as_deref() == Some(staged.id.as_str()) {
         host.say(&format!("update: already at {commit}"));
         return UpdateEnd::Done { warnings: 0 };
@@ -914,7 +914,7 @@ fn back(
     if let Some(end) = early(host, Step::Choose) {
         return end;
     }
-    let (Some(cur), Some(prev)) = (layout.current_id(), layout.previous_id()) else {
+    let (Some(cur), Some(prev)) = (layout.current_id(b), layout.previous_id(b)) else {
         return refused(
             Step::Choose,
             2,
@@ -933,7 +933,7 @@ fn back(
         .schemas()
         .into_iter()
         .flat_map(|s| {
-            plan::files_of(env, s)
+            plan::files_of(b, env, s)
                 .into_iter()
                 .map(move |path| (s, path))
         })

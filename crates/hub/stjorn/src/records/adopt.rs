@@ -227,39 +227,45 @@ pub async fn readopt(
     lane: &super::mirror::MirrorLane,
     db: &CoordDb,
     root: &Path,
-    deny: &norn::deny::DenyList,
+    deny: &std::sync::Arc<norn::deny::DenyList>,
 ) -> villa::Result<AdoptReport> {
     use norn::deny::{RootVerdict, Verdict};
-    if let RootVerdict::Denied { .. } = deny.check_root(root) {
-        return Err(villa::Error::new(
-            villa::Kind::Refused,
-            super::PERSONAL_NOTES_REFUSAL,
-        ));
-    }
-    let ign = super::Ignore::load(root)?;
-    let git = super::GitIgnore::load(root)?;
-    let at = root.to_path_buf();
-    let (found, _skipped) =
-        crate::clock::blocking(move |b| super::discover(b, &at, None, &ign, &git)).await?;
-    let mut paths: Vec<(bool, PathBuf)> = found
-        .into_iter()
-        .filter(|f| {
-            matches!(
-                f.kind,
-                RecordKind::Plans | RecordKind::Specs | RecordKind::Decisions | RecordKind::Ledgers
-            )
-        })
-        .filter(|f| matches!(deny.check(&f.path), Verdict::Allowed | Verdict::OptedIn))
-        .map(|f| (f.kind == RecordKind::Ledgers, f.path))
-        .collect();
-    paths.sort();
-    let mut paths: Vec<PathBuf> = paths.into_iter().map(|(_, p)| p).collect();
-    // the memories and the research come back from their files too
-    paths.extend(
-        super::memories::discover(root)
+    let (at, deny) = (root.to_path_buf(), deny.clone());
+    let paths = crate::clock::blocking(move |b| -> villa::Result<Vec<PathBuf>> {
+        if let RootVerdict::Denied { .. } = deny.check_root(b, &at) {
+            return Err(villa::Error::new(
+                villa::Kind::Refused,
+                super::PERSONAL_NOTES_REFUSAL,
+            ));
+        }
+        let ign = super::Ignore::load(b, &at)?;
+        let git = super::GitIgnore::load(b, &at)?;
+        let (found, _skipped) = super::discover(b, &at, None, &ign, &git);
+        let mut paths: Vec<(bool, PathBuf)> = found
             .into_iter()
-            .filter(|p| matches!(deny.check(p), Verdict::Allowed | Verdict::OptedIn)),
-    );
+            .filter(|f| {
+                matches!(
+                    f.kind,
+                    RecordKind::Plans
+                        | RecordKind::Specs
+                        | RecordKind::Decisions
+                        | RecordKind::Ledgers
+                )
+            })
+            .filter(|f| matches!(deny.check(b, &f.path), Verdict::Allowed | Verdict::OptedIn))
+            .map(|f| (f.kind == RecordKind::Ledgers, f.path))
+            .collect();
+        paths.sort();
+        let mut paths: Vec<PathBuf> = paths.into_iter().map(|(_, p)| p).collect();
+        // the memories and the research come back from their files too
+        paths.extend(
+            super::memories::discover(b, &at)
+                .into_iter()
+                .filter(|p| matches!(deny.check(b, p), Verdict::Allowed | Verdict::OptedIn)),
+        );
+        Ok(paths)
+    })
+    .await??;
     adopt(lane, db, root, &paths, false, true).await
 }
 

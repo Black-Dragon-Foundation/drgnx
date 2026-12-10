@@ -194,7 +194,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             pid
         }
     };
-    let measured = measure(pid);
+    let measured = measure(b, pid);
     if let Some(mut c) = child {
         // the measured child is ours to end; one that already exited is no failure of the measurement
         annall::done(c.kill(), "end the measured child");
@@ -238,9 +238,9 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     })
 }
 
-fn measure(pid: u32) -> villa::Result<(u64, vag::ThreadWakeups)> {
-    let pss = pss_kib(pid).map_err(|e| villa::Error::io(e.to_string()))?;
-    let w = wakeups(pid, WINDOW).map_err(|e| villa::Error::io(e.to_string()))?;
+fn measure(b: &saman::Blocking, pid: u32) -> villa::Result<(u64, vag::ThreadWakeups)> {
+    let pss = pss_kib(b, pid).map_err(|e| villa::Error::io(e.to_string()))?;
+    let w = wakeups(b, pid, WINDOW).map_err(|e| villa::Error::io(e.to_string()))?;
     Ok((pss, w))
 }
 

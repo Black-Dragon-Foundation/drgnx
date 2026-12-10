@@ -491,9 +491,11 @@ mod openssh_impl {
                 m.stop_listening().await;
             }
         }
-        let dir = ssh_config::control_dir(runtime_dir, &l.cfg.name).map_err(|e| {
-            LinkError::Refused(format!("{}'s master socket folder: {e}", l.cfg.name))
-        })?;
+        let dir = control_dir_async(runtime_dir, &l.cfg.name)
+            .await
+            .map_err(|e| {
+                LinkError::Refused(format!("{}'s master socket folder: {e}", l.cfg.name))
+            })?;
         let m = match resume(&dir).await {
             Some(m) => m,
             None => {
@@ -521,6 +523,17 @@ mod openssh_impl {
                 }
             }
         }
+    }
+
+    /// [`ssh_config::control_dir`], run on the `FS` class.
+    async fn control_dir_async(runtime_dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+        let (runtime_dir, name) = (runtime_dir.to_path_buf(), name.to_string());
+        saman::blocking::FS
+            .run("leidangr-control-dir", move |b| {
+                ssh_config::control_dir(b, &runtime_dir, &name)
+            })
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?
     }
 
     /// A master a previous hub left in DIR whose socket still answers. The folders of masters that have gone are
@@ -561,7 +574,7 @@ mod openssh_impl {
     /// The login or host-key failure the logs of the masters being dialled in DIR show, if any: what ssh printed to
     /// its `-E` file while the dial has not ended.
     fn waiting_on_login(b: &saman::Blocking, dir: &Path) -> Option<LinkError> {
-        for e in std::fs::read_dir(dir).ok()?.flatten() {
+        for e in eitri::fs::read_dir(b, dir).ok()?.flatten() {
             if !e
                 .file_name()
                 .to_string_lossy()
@@ -814,7 +827,8 @@ mod openssh_impl {
         if let Some(m) = l.master.take() {
             m.stop_listening().await;
         }
-        let dir = ssh_config::control_dir(runtime_dir, r)
+        let dir = control_dir_async(runtime_dir, r)
+            .await
             .map_err(|e| LinkError::Refused(format!("{r}'s master socket folder: {e}")))?;
         let config = ssh_config::path(runtime_dir, r);
         let owner = dial(&config, &dir, &l.cfg.host)

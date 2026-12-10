@@ -86,8 +86,8 @@ fn peer_uid(s: &UnixStream) -> std::io::Result<u32> {
 }
 
 /// The control socket bound at PATH, mode 0600: a stale file removed first (the hub holds the lock).
-fn bind(path: &Path) -> villa::Result<UnixListener> {
-    match std::fs::remove_file(path) {
+fn bind(b: &saman::Blocking, path: &Path) -> villa::Result<UnixListener> {
+    match eitri::fs::remove_file(b, path) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -96,9 +96,9 @@ fn bind(path: &Path) -> villa::Result<UnixListener> {
         }
         _ => {}
     }
-    let listener = UnixListener::bind(path)
+    let listener = eitri::socket::listen_unix(b, path)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", path.display())))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(b, path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", path.display())))?;
     listener
         .set_nonblocking(true)
@@ -120,7 +120,7 @@ pub(super) fn start(
 ) -> villa::Result<Control> {
     let path = runstav::paths::ctl_path(socket);
     published.fd_limit.store(raise_nofile(), Ordering::Relaxed);
-    let listener = bind(&path)?;
+    let listener = bind(b2, &path)?;
     let notifier = Arc::new(notifier);
     // the file is read here, once; the control thread reads and writes none after this
     let hangs = Hangs::start(b2, state_dir);
@@ -140,7 +140,7 @@ pub(super) fn start(
     let server = Server {
         listener,
         clients: Vec::new(),
-        reserve: File::open("/dev/null").ok(),
+        reserve: eitri::fs::open(b2, "/dev/null").ok(),
         stop,
         published: published.clone(),
         notifier: notifier.clone(),
@@ -232,10 +232,10 @@ impl Server {
                 panic!("--test-control-panic");
             }
             self.wait();
-            self.accept();
+            self.accept(b);
             self.serve_clients();
             self.look(b);
-            self.count_fds();
+            self.count_fds(b);
             self.stopping(b);
         }
     }
@@ -260,10 +260,10 @@ impl Server {
         }
     }
 
-    fn accept(&mut self) {
+    fn accept(&mut self, b: &saman::Blocking) {
         // a reserve closed for the last client is opened again as soon as a descriptor is free
         if self.reserve.is_none() {
-            self.reserve = File::open("/dev/null").ok();
+            self.reserve = eitri::fs::open(b, "/dev/null").ok();
         }
         loop {
             match self.listener.accept() {
@@ -500,7 +500,7 @@ impl Server {
     }
 
     /// The open descriptors and the limit, once a second.
-    fn count_fds(&mut self) {
+    fn count_fds(&mut self, b: &saman::Blocking) {
         if self.last_count.is_some_and(|t| t.elapsed() < FD_EVERY) {
             return;
         }
@@ -517,7 +517,7 @@ impl Server {
         self.published.fd_limit.store(limit, Ordering::Relaxed);
         // the reserve stays open: another thread would take a descriptor freed for the count, and the next client could
         // not be accepted. Without a descriptor for the directory, the process has all it may have open.
-        match std::fs::read_dir(dir) {
+        match eitri::fs::read_dir(b, dir) {
             Ok(d) => self
                 .published
                 .fds

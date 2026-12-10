@@ -51,8 +51,8 @@ impl DarwinPlatform {
     }
 
     /// The attempt folders of job ID.
-    fn dirs_of(&self, id: &str) -> Vec<PathBuf> {
-        let Ok(rd) = fs::read_dir(attempts::jobs(&self.root)) else {
+    fn dirs_of(&self, b: &saman::Blocking, id: &str) -> Vec<PathBuf> {
+        let Ok(rd) = eitri::fs::read_dir(b, attempts::jobs(&self.root)) else {
             return vec![];
         };
         rd.flatten()
@@ -185,7 +185,7 @@ impl Platform for DarwinPlatform {
     }
 
     /// Under the runner root (a Mac has no `$XDG_RUNTIME_DIR`).
-    fn reservations(&self) -> Reservations {
+    fn reservations(&self, _b: &saman::Blocking) -> Reservations {
         Reservations::at(&self.root.join("run"))
     }
 
@@ -234,7 +234,7 @@ impl Platform for DarwinPlatform {
             Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
         let (home, tmp) = sandbox::home_tmp(dir);
         for d in [&home, &tmp] {
-            fs::create_dir_all(d)
+            eitri::fs::create_dir_all(b, d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }
         let marker = format!("{}/{id}/{}", self.hub_id, meta.r.attempt);
@@ -379,8 +379,8 @@ impl Platform for DarwinPlatform {
         attempt::active(Path::new(unit))
     }
 
-    fn kill(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
-        for d in self.dirs_of(id) {
+    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        for d in self.dirs_of(b, id) {
             attempt::kill(&d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }
@@ -419,7 +419,13 @@ impl Platform for DarwinPlatform {
         Err(villa::Error::unavailable("a Mac runner has no CPU weights"))
     }
 
-    fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
+    fn hand_key(
+        &self,
+        _b: &saman::Blocking,
+        _dir: &Path,
+        _name: &str,
+        _value: &[u8],
+    ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "a Mac runner never gets keys",
@@ -430,6 +436,7 @@ impl Platform for DarwinPlatform {
     /// launchd's group cleanup); no units or containers on a Mac. Attempt folders and bundles are the disk engine's.
     fn cleanup_pass(
         &self,
+        _b2: &saman::Blocking,
         root: &Path,
         owner: &cleanup::Owner,
     ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {

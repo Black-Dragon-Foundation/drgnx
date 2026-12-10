@@ -3,7 +3,7 @@
 //! Git is behind the [`Git`] trait (`GitCli` under the `host` feature), file bytes are read through `eitri` (pinned
 //! fds, bounded, never following a link), and the hub's deny-list check is the `allow` closure.
 
-use crate::rules::{Admit, Decision, Layer, List, RuleSet, Rules, Verdict, builtin_rules};
+use crate::rules::{Admit, Allow, Decision, Layer, List, RuleSet, Rules, Verdict, builtin_rules};
 use std::collections::HashSet;
 use std::io;
 use std::os::fd::AsFd;
@@ -981,7 +981,7 @@ pub fn why(
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
     path: &str,
 ) -> io::Result<Decision> {
     let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
@@ -991,7 +991,7 @@ pub fn why(
     let d = if config.off {
         refusal("search is off for this project")
     } else {
-        rules.decide(path, allow)
+        rules.decide(b, path, allow)
     };
     if d.verdict == Verdict::Ignored {
         return Ok(d);
@@ -1073,7 +1073,7 @@ pub(crate) fn judge(
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
     files: &[(&str, &[u8])],
 ) -> io::Result<Vec<Option<Listed>>> {
     let mut out: Vec<Option<Listed>> = files.iter().map(|_| None).collect();
@@ -1089,7 +1089,7 @@ pub(crate) fn judge(
         if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
             continue;
         }
-        if let Admit::Parse { embed } = rules.admit(path, allow) {
+        if let Admit::Parse { embed } = rules.admit(b, path, allow) {
             parse.push((i, embed));
         }
     }
@@ -1195,12 +1195,12 @@ pub fn ignored_admitted(
     b: &saman::Blocking,
     root: &Path,
     git: &dyn Git,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
 ) -> io::Result<Vec<String>> {
     let none = RuleSet::default();
     let rules = Rules::new(&none, &none, &none, &git.nested(b, root)?);
     let mut paths = git.ignored(b, root)?;
-    paths.retain(|p| !rules.out_whatever(p, allow));
+    paths.retain(|p| !rules.out_whatever(b, p, allow));
     Ok(paths)
 }
 
@@ -1214,7 +1214,7 @@ pub fn list(
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
 ) -> io::Result<Vec<Listed>> {
     list_with(b, root, git, config, allow, &mut Snapshot::default())
 }
@@ -1228,7 +1228,7 @@ pub fn list_with(
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
     snap: &mut Snapshot,
 ) -> io::Result<Vec<Listed>> {
     let began = stund::wall()
@@ -1287,7 +1287,7 @@ pub fn list_with(
         if !seen.insert(path.clone()) {
             continue;
         }
-        match rules.admit(&path, allow) {
+        match rules.admit(b2, &path, allow) {
             Admit::Out => {}
             a => admitted.push((path, a)),
         }

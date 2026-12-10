@@ -74,7 +74,7 @@ fn stage(
         key,
     } = *of;
     let dir = Store::at(root)
-        .path(project, variant, kind, key)
+        .path(b, project, variant, kind, key)
         .ok_or_else(|| villa::Error::not_found(format!("the artifact {item} is gone")))?;
     let mut reg = Register::open(b, root)?;
     let now = epoch_s();
@@ -122,7 +122,7 @@ fn finish(b: &saman::Blocking, root: &Path, copy: String, imp: Import) -> Frame 
             .map(|id| crate::artifact::image::digest_of(&id))
         } else {
             imp.finish(b, &mut reg, epoch_s())
-                .and_then(|d| content_digest(&d))
+                .and_then(|d| content_digest(b, &d))
         }
     });
     match done {
@@ -152,7 +152,7 @@ fn take_chunk(
         imp.expect(total);
     }
     // a chunk an older stream still sends is not this one's
-    if offset != imp.have() {
+    if offset != imp.have(b) {
         return Chunked::Kept(imp);
     }
     if let Err(e) = imp.write(b, offset, &bytes) {
@@ -162,7 +162,7 @@ fn take_chunk(
             error: Some(room_words(&e.to_string())),
         });
     }
-    if !imp.complete() {
+    if !imp.complete(b) {
         return Chunked::Kept(imp);
     }
     Chunked::Ended(finish(b, root, copy, imp))
@@ -170,11 +170,11 @@ fn take_chunk(
 
 /// The next chunks of the staging file at PATH (TOTAL bytes) from OFFSET, up to [`CHUNKS_PER_TICK`]; a failed read
 /// ends them.
-fn read_chunks(path: &Path, offset: u64, total: u64) -> Reads {
+fn read_chunks(b: &saman::Blocking, path: &Path, offset: u64, total: u64) -> Reads {
     let mut out = vec![];
     let mut at = offset;
     while out.len() < CHUNKS_PER_TICK && at < total {
-        match read_at(path, at, MAX_CHUNK) {
+        match read_at(b, path, at, MAX_CHUNK) {
             Ok(bytes) => {
                 let n = bytes.len() as u64;
                 out.push(Ok((at, bytes)));
@@ -226,10 +226,10 @@ impl<W: Write + 'static> Serve<W> {
                     &calls::COPY,
                     "import-begin",
                     Some(hold),
-                    move |_b| {
+                    move |b| {
                         Import::begin(&store, &project, variant, &kind, &key, total, &digest).map(
                             |i| {
-                                let have = i.have();
+                                let have = i.have(b);
                                 (i, have)
                             },
                         )
@@ -389,10 +389,10 @@ impl<W: Write + 'static> Serve<W> {
             &calls::COPY,
             "copies",
             None,
-            move |_b| {
+            move |b| {
                 asks.into_iter()
                     .map(|(copy, path, offset, total)| {
-                        (copy, offset, read_chunks(&path, offset, total))
+                        (copy, offset, read_chunks(b, &path, offset, total))
                     })
                     .collect::<Vec<_>>()
             },
@@ -499,8 +499,8 @@ impl<W: Write + 'static> Serve<W> {
 }
 
 /// Up to MAX bytes of the file at PATH from OFFSET.
-fn read_at(path: &Path, offset: u64, max: usize) -> std::io::Result<Vec<u8>> {
-    let mut f = std::fs::File::open(path)?;
+fn read_at(b: &saman::Blocking, path: &Path, offset: u64, max: usize) -> std::io::Result<Vec<u8>> {
+    let mut f = eitri::fs::open(b, path)?;
     f.seek(SeekFrom::Start(offset))?;
     let mut buf = Vec::with_capacity(max);
     f.take(max as u64).read_to_end(&mut buf)?;

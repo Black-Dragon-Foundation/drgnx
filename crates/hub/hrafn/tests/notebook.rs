@@ -367,7 +367,7 @@ fn ipynb_is_a_notebook_and_its_cells_are_chunked_by_their_languages_in_the_views
         let text = fixture(b, "with-code.ipynb");
         let (chunks, symbols, refs) = chunk_file_refs(
             b,
-            crate::set(),
+            crate::set(b),
             "work/cache.ipynb",
             Lang::Notebook,
             false,
@@ -403,7 +403,7 @@ fn ipynb_is_a_notebook_and_its_cells_are_chunked_by_their_languages_in_the_views
         // a file that is not a notebook reads as text
         let (tc, ts, _) = chunk_file_refs(
             b,
-            crate::set(),
+            crate::set(b),
             "x.ipynb",
             Lang::Notebook,
             false,
@@ -421,7 +421,7 @@ fn notebook_chunks_and_their_vector_keys_stay_as_designed() {
         let text = fixture(b2, "with-code.ipynb");
         let (chunks, symbols, _) = chunk_file_refs(
             b2,
-            crate::set(),
+            crate::set(b2),
             "work/cache.ipynb",
             Lang::Notebook,
             false,

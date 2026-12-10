@@ -9,7 +9,6 @@
 use crate::spec::{Layers, Net, SECRET_DIRS, Spec, Target};
 use crate::validate::{Context, validate};
 use std::collections::BTreeSet;
-use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -45,16 +44,17 @@ const CONFIG_AREAS: &[&str] = &[".config", ".local/share", ".local/state", ".cac
 /// is mise's data dir when it is not `~/.local/share/mise`. `exclude` holds drgnx's own checkout and data dir: a
 /// link into one gives nothing.
 pub fn roots(
+    b: &saman::Blocking,
     path_dirs: &[PathBuf],
     home: &Path,
     mise_data_dir: Option<&Path>,
     exclude: &[PathBuf],
 ) -> Roots {
-    let home = canon(home);
+    let home = canon(b, home);
     let mise = mise_data_dir
-        .map(canon)
+        .map(|d| canon(b, d))
         .unwrap_or_else(|| home.join(".local/share/mise"));
-    let exclude: Vec<PathBuf> = exclude.iter().map(|e| canon(e)).collect();
+    let exclude: Vec<PathBuf> = exclude.iter().map(|e| canon(b, e)).collect();
     let ctx = Ctx {
         home,
         mise,
@@ -66,13 +66,13 @@ pub fn roots(
         if !pd.is_absolute() {
             continue;
         }
-        let Ok(dir) = fs::canonicalize(pd) else {
+        let Ok(dir) = eitri::fs::canonicalize(b, pd) else {
             continue;
         };
         if !dir.starts_with(&ctx.home) || ctx.excluded(&dir) || ctx.closed(&dir) {
             continue;
         }
-        let from_layout = ctx.layout(&dir);
+        let from_layout = ctx.layout(b, &dir);
         if from_layout.is_empty() {
             if ctx.plain_dir_ok(&dir) {
                 dirs.insert(dir.clone());
@@ -80,22 +80,24 @@ pub fn roots(
         } else {
             dirs.extend(from_layout);
         }
-        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        let Ok(rd) = eitri::fs::read_dir(b, &dir) else {
+            continue;
+        };
         for entry in rd.flatten() {
             let p = entry.path();
-            if !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            if !eitri::fs::symlink_metadata(b, &p).is_ok_and(|m| m.file_type().is_symlink()) {
                 continue;
             }
-            let Ok(target) = fs::canonicalize(&p) else {
+            let Ok(target) = eitri::fs::canonicalize(b, &p) else {
                 continue;
             };
             if !target.starts_with(&ctx.home) || ctx.excluded(&target) || ctx.closed(&target) {
                 continue;
             }
-            let lay = ctx.layout(&target);
+            let lay = ctx.layout(b, &target);
             if !lay.is_empty() {
                 dirs.extend(lay);
-            } else if ctx.program_file_ok(&target) {
+            } else if ctx.program_file_ok(b, &target) {
                 files.insert(target);
             }
         }
@@ -123,16 +125,16 @@ pub const SCAN_DEPTH: usize = 3;
 ///   [`SCAN_DEPTH`], following no link while walking. The plain names (`credentials`, `auth.json`, …) are common
 ///   file names inside packages, and hiding a package's own data file would break it, so they count only at their
 ///   fixed place.
-pub fn hide_list(roots: &Roots) -> Vec<PathBuf> {
+pub fn hide_list(b: &saman::Blocking, roots: &Roots) -> Vec<PathBuf> {
     let mut out = BTreeSet::new();
     for root in &roots.dirs {
         for name in SECRET_FILES {
             let p = root.join(name);
-            if let Ok(t) = fs::canonicalize(&p) {
+            if let Ok(t) = eitri::fs::canonicalize(b, &p) {
                 out.insert(t);
             }
         }
-        scan(root, 1, &mut out);
+        scan(b, root, 1, &mut out);
     }
     out.into_iter().collect()
 }
@@ -146,18 +148,20 @@ fn scanned(name: &std::ffi::OsStr) -> bool {
 
 /// Every entry of `dir` named by [`scanned`], and the directories below it down to [`SCAN_DEPTH`]. A link is
 /// hidden at its true name, as the fixed places are, but never walked into.
-fn scan(dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
+fn scan(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
     for entry in rd.flatten() {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         if scanned(&entry.file_name()) && !kind.is_dir() {
-            if let Ok(t) = fs::canonicalize(entry.path()) {
+            if let Ok(t) = eitri::fs::canonicalize(b, entry.path()) {
                 out.insert(t);
             }
         } else if kind.is_dir() && depth < SCAN_DEPTH {
-            scan(&entry.path(), depth + 1, out);
+            scan(b, &entry.path(), depth + 1, out);
         }
     }
 }
@@ -166,7 +170,7 @@ fn scan(dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>) {
 /// and one that is refused (it holds the home, a closed or secret dir, a session dir, …) or no longer exists is
 /// dropped. A context that is itself refused drops every root. The read rules do not depend on the Linux tier, so
 /// the reduced tier is checked as the full one.
-pub fn readable(roots: Roots, ctx: &Context, target: Target) -> Roots {
+pub fn readable(b: &saman::Blocking, roots: Roots, ctx: &Context, target: Target) -> Roots {
     let target = match target {
         Target::Macos => Target::Macos,
         Target::LinuxBwrap | Target::LinuxReduced => Target::LinuxBwrap,
@@ -190,7 +194,7 @@ pub fn readable(roots: Roots, ctx: &Context, target: Target) -> Roots {
             trace: Default::default(),
             browser: None,
         };
-        validate(spec, ctx, target).is_ok_and(|v| v.spec().read.len() == 1)
+        validate(b, spec, ctx, target).is_ok_and(|v| v.spec().read.len() == 1)
     };
     Roots {
         dirs: roots.dirs.into_iter().filter(ok).collect(),
@@ -198,8 +202,8 @@ pub fn readable(roots: Roots, ctx: &Context, target: Target) -> Roots {
     }
 }
 
-fn canon(p: &Path) -> PathBuf {
-    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+fn canon(b: &saman::Blocking, p: &Path) -> PathBuf {
+    eitri::fs::canonicalize(b, p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 struct Ctx {
@@ -231,7 +235,7 @@ impl Ctx {
 
     /// A file from a link into no layout: an executable regular file, not directly in `~`, not a credential
     /// name, and not in a config area.
-    fn program_file_ok(&self, p: &Path) -> bool {
+    fn program_file_ok(&self, b: &saman::Blocking, p: &Path) -> bool {
         if p.parent() == Some(self.home.as_path()) {
             return false;
         }
@@ -242,11 +246,11 @@ impl Ctx {
         if name_secret || !self.plain_dir_ok(p) {
             return false;
         }
-        fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        eitri::fs::metadata(b, p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
 
     /// The roots of the layout `p` (a true name under the home) lies in; empty when it lies in none.
-    fn layout(&self, p: &Path) -> Vec<PathBuf> {
+    fn layout(&self, b: &saman::Blocking, p: &Path) -> Vec<PathBuf> {
         let h = &self.home;
         // mise: DATA/installs/TOOL/VER
         if let Ok(rel) = p.strip_prefix(self.mise.join("installs")) {
@@ -261,7 +265,7 @@ impl Ctx {
             let mut v = vec![h.join(".cargo/bin")];
             let tc = h.join(".rustup/toolchains");
             if tc.is_dir() {
-                v.push(canon(&tc));
+                v.push(canon(b, &tc));
             }
             return v;
         }
@@ -301,17 +305,16 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     struct Fx {
         _t: tempfile::TempDir,
         home: PathBuf,
     }
 
-    fn fx() -> Fx {
+    fn fx(b: &saman::Blocking) -> Fx {
         let t = tempfile::Builder::new().prefix("glt-").tempdir().unwrap();
-        let home = fs::canonicalize(t.path()).unwrap().join("home");
-        fs::create_dir_all(&home).unwrap();
+        let home = eitri::fs::canonicalize(b, t.path()).unwrap().join("home");
+        eitri::fs::create_dir_all(b, &home).unwrap();
         Fx { _t: t, home }
     }
 
@@ -319,42 +322,43 @@ mod tests {
         fn p(&self, rel: &str) -> PathBuf {
             self.home.join(rel)
         }
-        fn dir(&self, rel: &str) -> PathBuf {
-            fs::create_dir_all(self.p(rel)).unwrap();
+        fn dir(&self, b: &saman::Blocking, rel: &str) -> PathBuf {
+            eitri::fs::create_dir_all(b, self.p(rel)).unwrap();
             self.p(rel)
         }
         fn file(&self, b: &saman::Blocking, rel: &str, mode: u32) -> PathBuf {
             let p = self.p(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             eitri::replace_file(b, &p, b"x").unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::set_permissions(b, &p, std::fs::Permissions::from_mode(mode)).unwrap();
             p
         }
-        fn link(&self, rel: &str, to: &Path) {
+        fn link(&self, b: &saman::Blocking, rel: &str, to: &Path) {
             let p = self.p(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            symlink(to, p).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+            eitri::fs::symlink(b, to, p).unwrap();
         }
     }
 
     #[test]
     fn roots_from_path() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             f.file(b, ".local/share/mise/installs/node/22.1/bin/node", 0o755);
             f.file(b, ".local/share/mise/installs/node/22.1/lib/x.js", 0o644);
-            f.dir(".cargo/bin");
-            f.dir(".rustup/toolchains/stable");
+            f.dir(b, ".cargo/bin");
+            f.dir(b, ".rustup/toolchains/stable");
             let py = f.file(
                 b,
                 ".local/share/mise/installs/python/3.13/bin/python",
                 0o755,
             );
-            f.link(".local/bin/python", &py);
+            f.link(b, ".local/bin/python", &py);
             let sync = f.file(b, "dotfiles/sync.sh", 0o755);
-            f.link(".local/bin/sync", &sync);
+            f.link(b, ".local/bin/sync", &sync);
             f.file(b, "dotfiles/id_ed25519", 0o755);
             let r = roots(
+                b,
                 &[
                     f.p(".local/share/mise/installs/node/22.1/bin"),
                     f.p(".cargo/bin"),
@@ -384,28 +388,32 @@ mod tests {
 
     #[test]
     fn local_bin_plain_dir_is_a_root() {
-        let f = fx();
-        f.dir(".local/bin");
-        let r = roots(&[f.p(".local/bin")], &f.home, None, &[]);
-        assert_eq!(r.dirs, vec![f.p(".local/bin")]);
+        saman::entry(|b| {
+            let f = fx(b);
+            f.dir(b, ".local/bin");
+            let r = roots(b, &[f.p(".local/bin")], &f.home, None, &[]);
+            assert_eq!(r.dirs, vec![f.p(".local/bin")]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn hide_credentials() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             f.file(b, ".cargo/bin/cargo", 0o755);
             f.file(b, ".cargo/credentials.toml", 0o600);
             f.file(b, ".npm-global/bin/tool", 0o755);
             let npmrc = f.file(b, ".npm-global/etc/npmrc", 0o600);
             let r = roots(
+                b,
                 &[f.p(".cargo/bin"), f.p(".npm-global/bin")],
                 &f.home,
                 None,
                 &[],
             );
             assert_eq!(r.dirs, vec![f.p(".cargo/bin"), f.p(".npm-global")]);
-            assert_eq!(hide_list(&r), vec![npmrc]);
+            assert_eq!(hide_list(b, &r), vec![npmrc]);
         })
         .unwrap();
     }
@@ -415,7 +423,7 @@ mod tests {
     #[test]
     fn nested_dot_credentials_hidden_to_depth_3() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             f.file(b, ".local/share/mise/installs/node/22.1/bin/node", 0o755);
             let n = ".local/share/mise/installs/node/22.1";
             let d1 = f.file(b, &format!("{n}/.npmrc"), 0o600);
@@ -425,15 +433,15 @@ mod tests {
             f.file(b, &format!("{n}/lib/node_modules/auth.json"), 0o644); // a plain name, not at its place
             let fixed = f.file(b, &format!("{n}/auth.json"), 0o600);
             let outside = f.file(b, "elsewhere/deep/.netrc", 0o600);
-            f.link(&format!("{n}/lib/linked"), &f.p("elsewhere"));
+            f.link(b, &format!("{n}/lib/linked"), &f.p("elsewhere"));
             let linked = f.file(b, "other/.git-credentials", 0o600);
-            f.link(&format!("{n}/lib/.git-credentials"), &linked);
-            let r = roots(&[f.p(&format!("{n}/bin"))], &f.home, None, &[]);
+            f.link(b, &format!("{n}/lib/.git-credentials"), &linked);
+            let r = roots(b, &[f.p(&format!("{n}/bin"))], &f.home, None, &[]);
             assert_eq!(r.dirs, vec![f.p(n)]);
             let mut want = vec![d1, d2, d3, fixed, linked];
             want.sort();
-            assert_eq!(hide_list(&r), want);
-            assert!(!hide_list(&r).contains(&outside));
+            assert_eq!(hide_list(b, &r), want);
+            assert!(!hide_list(b, &r).contains(&outside));
         })
         .unwrap();
     }
@@ -442,7 +450,7 @@ mod tests {
     #[test]
     fn readable_drops_what_validation_refuses() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             f.file(b, ".cargo/bin/cargo", 0o755);
             f.file(b, ".local/share/mise/installs/node/22.1/bin/node", 0o755);
             f.file(b, "state/drgnx/bin/x", 0o755);
@@ -463,7 +471,7 @@ mod tests {
                 ..Context::default()
             };
             for t in [Target::LinuxBwrap, Target::LinuxReduced, Target::Macos] {
-                let kept = readable(r.clone(), &ctx, t);
+                let kept = readable(b, r.clone(), &ctx, t);
                 assert_eq!(
                     kept,
                     Roots {
@@ -481,7 +489,7 @@ mod tests {
                 program_dirs: vec![".".into()],
                 ..ctx
             };
-            assert_eq!(readable(r, &bad, Target::LinuxBwrap), Roots::default());
+            assert_eq!(readable(b, r, &bad, Target::LinuxBwrap), Roots::default());
         })
         .unwrap();
     }
@@ -489,10 +497,11 @@ mod tests {
     #[test]
     fn never_home_or_local() {
         saman::entry(|b| {
-            let f = fx();
-            f.dir(".local/bin");
+            let f = fx(b);
+            f.dir(b, ".local/bin");
             f.file(b, "x", 0o755);
             let r = roots(
+                b,
                 &[
                     f.home.clone(),
                     f.p(".local"),
@@ -504,9 +513,9 @@ mod tests {
             );
             assert_eq!(r, Roots::default());
             // A secret dir on PATH, and a link into one.
-            f.dir(".ssh/bin");
-            f.dir(".gnupg");
-            let r = roots(&[f.p(".ssh/bin"), f.p(".gnupg")], &f.home, None, &[]);
+            f.dir(b, ".ssh/bin");
+            f.dir(b, ".gnupg");
+            let r = roots(b, &[f.p(".ssh/bin"), f.p(".gnupg")], &f.home, None, &[]);
             assert_eq!(r, Roots::default());
         })
         .unwrap();
@@ -515,18 +524,18 @@ mod tests {
     #[test]
     fn link_to_secret_gives_nothing() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             let netrc = f.file(b, ".netrc", 0o755);
-            f.link(".local/bin/x", &netrc);
+            f.link(b, ".local/bin/x", &netrc);
             let key = f.file(b, "dotfiles/.npmrc", 0o755);
-            f.link(".local/bin/y", &key);
+            f.link(b, ".local/bin/y", &key);
             let ssh = f.file(b, ".ssh/id_ed25519", 0o755);
-            f.link(".local/bin/z", &ssh);
+            f.link(b, ".local/bin/z", &ssh);
             let data = f.file(b, "dotfiles/notes.txt", 0o644);
-            f.link(".local/bin/w", &data);
-            let dir = f.dir("dotfiles/tools");
-            f.link(".local/bin/v", &dir);
-            let r = roots(&[f.p(".local/bin")], &f.home, None, &[]);
+            f.link(b, ".local/bin/w", &data);
+            let dir = f.dir(b, "dotfiles/tools");
+            f.link(b, ".local/bin/v", &dir);
+            let r = roots(b, &[f.p(".local/bin")], &f.home, None, &[]);
             assert_eq!(r.files, Vec::<PathBuf>::new());
             assert_eq!(r.dirs, vec![f.p(".local/bin")]);
         })
@@ -536,13 +545,14 @@ mod tests {
     #[test]
     fn link_into_excluded_gives_nothing() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             let bin = f.file(b, ".local/share/drgnx/drgnx/bin/drgnx", 0o755);
-            f.link(".local/bin/drgnx", &bin);
+            f.link(b, ".local/bin/drgnx", &bin);
             let other = f.file(b, "dotfiles/ok.sh", 0o755);
-            f.link(".local/bin/ok", &other);
+            f.link(b, ".local/bin/ok", &other);
             let ex = f.p(".local/share/drgnx");
             let r = roots(
+                b,
                 &[f.p(".local/bin")],
                 &f.home,
                 None,
@@ -550,7 +560,13 @@ mod tests {
             );
             assert_eq!(r.files, vec![other]);
             // An excluded PATH dir gives nothing either.
-            let r = roots(&[f.p(".local/share/drgnx/drgnx/bin")], &f.home, None, &[ex]);
+            let r = roots(
+                b,
+                &[f.p(".local/share/drgnx/drgnx/bin")],
+                &f.home,
+                None,
+                &[ex],
+            );
             assert_eq!(r, Roots::default());
         })
         .unwrap();
@@ -559,7 +575,7 @@ mod tests {
     #[test]
     fn config_dirs_dropped_unless_layout() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             f.file(b, ".config/emacs/bin/doom", 0o755);
             f.file(b, ".cache/tool/bin/x", 0o755);
             f.file(b, ".local/state/s/bin/x", 0o755);
@@ -567,8 +583,9 @@ mod tests {
             f.file(b, ".local/share/uv/tools/ruff/bin/ruff", 0o755);
             f.file(b, ".local/share/pipx/venvs/black/bin/black", 0o755);
             let tool = f.file(b, ".config/emacs/bin/runner", 0o755);
-            f.link(".local/bin/runner", &tool);
+            f.link(b, ".local/bin/runner", &tool);
             let r = roots(
+                b,
                 &[
                     f.p(".config/emacs/bin"),
                     f.p(".cache/tool/bin"),
@@ -598,10 +615,11 @@ mod tests {
     #[test]
     fn mise_data_dir_honoured() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             f.file(b, "mise-data/installs/go/1.23/bin/go", 0o755);
             f.file(b, ".local/share/mise/installs/go/1.22/bin/go", 0o755);
             let r = roots(
+                b,
                 &[
                     f.p("mise-data/installs/go/1.23/bin"),
                     f.p(".local/share/mise/installs/go/1.22/bin"),
@@ -619,15 +637,15 @@ mod tests {
     #[test]
     fn links_into_other_layouts() {
         saman::entry(|b| {
-            let f = fx();
+            let f = fx(b);
             f.file(b, ".local/share/claude/versions/2.1/claude", 0o755);
             let c = f.p(".local/share/claude/versions/2.1/claude");
-            f.link(".local/bin/claude", &c);
+            f.link(b, ".local/bin/claude", &c);
             let n = f.file(b, ".nvm/versions/node/v22/bin/node", 0o755);
-            f.link(".local/bin/node", &n);
+            f.link(b, ".local/bin/node", &n);
             let g = f.file(b, "go/bin/gofmt", 0o755);
-            f.link(".local/bin/gofmt", &g);
-            let r = roots(&[f.p(".local/bin")], &f.home, None, &[]);
+            f.link(b, ".local/bin/gofmt", &g);
+            let r = roots(b, &[f.p(".local/bin")], &f.home, None, &[]);
             assert_eq!(
                 r.dirs,
                 vec![

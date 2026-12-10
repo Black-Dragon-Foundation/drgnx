@@ -233,7 +233,7 @@ impl Shell {
 
 impl Core for Shell {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         self.feed(ev)
     }
 }
@@ -242,7 +242,7 @@ struct ShellC(Shell);
 
 impl Core for ShellC {
     type Event = EvC;
-    fn step(&mut self, ev: EvC) -> Vec<EvC> {
+    fn step(&mut self, _b: &saman::Blocking, ev: EvC) -> Vec<EvC> {
         match ev {
             EvC::E(e) => self.0.feed(e).into_iter().map(EvC::E).collect(),
             EvC::Cancel => {
@@ -323,9 +323,12 @@ fn sources() -> Partial<Ev> {
 // [A] every order
 #[test]
 fn every_order_one_attempt_one_ending() {
-    let r = every_order(&sources(), Bound::default(), Shell::new, |s, _| check(s));
-    assert_eq!(r.mode, skuld::Mode::Exhaustive);
-    assert_eq!(r.orders, 5040);
+    saman::entry(|b| {
+        let r = every_order(b, &sources(), Bound::default(), Shell::new, |s, _| check(s));
+        assert_eq!(r.mode, skuld::Mode::Exhaustive);
+        assert_eq!(r.orders, 5040);
+    })
+    .unwrap();
 }
 
 /// Rows from two attempts. j1's attempt 1 ran on runner `a` with no grace, and its link was lost after rows r1 and r2:
@@ -406,7 +409,7 @@ impl RowShell {
 
 impl Core for RowShell {
     type Event = RowEv;
-    fn step(&mut self, ev: RowEv) -> Vec<RowEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: RowEv) -> Vec<RowEv> {
         let row = |runner: &str, x: JobRef, name: &str, verdict: &str| {
             (runner.to_string(), x, name.to_string(), verdict.to_string())
         };
@@ -454,74 +457,81 @@ impl Core for RowShell {
 // late `finished` come in
 #[test]
 fn every_order_each_row_counted_once_latest_wins() {
-    let mut p = Partial::new();
-    p.source(
-        "a",
-        vec![RowEv::RowA1, RowEv::RowA2, RowEv::RowA3, RowEv::FinishedA],
-    );
-    p.source("b", vec![RowEv::RowB3, RowEv::RowB4, RowEv::FinishedB]);
-    p.source("stray", vec![RowEv::RowBad]);
-    let r = every_order(&p, Bound::default(), RowShell::new, |s, _| {
-        let Some(v) = &s.recorded else {
-            return Err("attempt 2 got no verdict".into());
-        };
-        let rows: Vec<(String, u64)> = v["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|x| {
-                (
-                    x["name"].as_str().unwrap_or_default().to_string(),
-                    x["attempt"].as_u64().unwrap_or(0),
-                )
-            })
-            .collect();
-        let want: Vec<(String, u64)> = [("r1", 1), ("r2", 1), ("r3", 2), ("r4", 2)]
-            .iter()
-            .map(|(n, a)| (n.to_string(), *a))
-            .collect();
-        if rows != want {
-            return Err(format!("each_row_counted_once_latest_wins: {rows:?}"));
-        }
-        if v["counts"] != json!({"ran": 4, "passed": 4, "failed": 0, "skipped": 0, "crashed": 0})
-            || v["verdict"] != "Pass"
-        {
-            return Err(format!("the union's counts and verdict: {v}"));
-        }
-        // the late rows that came after the verdict change no row's winner
-        let after: Vec<(String, u32)> = s
-            .rows
-            .union()
-            .into_iter()
-            .map(|(n, x)| (n, x.attempt))
-            .collect();
-        if after
-            .iter()
-            .map(|(n, a)| (n.clone(), u64::from(*a)))
-            .collect::<Vec<_>>()
-            != want
-        {
-            return Err(format!("after every frame: {after:?}"));
-        }
-        Ok(())
-    });
-    assert_eq!(r.mode, skuld::Mode::Exhaustive);
-    assert_eq!(r.orders, 280);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "a",
+            vec![RowEv::RowA1, RowEv::RowA2, RowEv::RowA3, RowEv::FinishedA],
+        );
+        p.source("b", vec![RowEv::RowB3, RowEv::RowB4, RowEv::FinishedB]);
+        p.source("stray", vec![RowEv::RowBad]);
+        let r = every_order(b, &p, Bound::default(), RowShell::new, |s, _| {
+            let Some(v) = &s.recorded else {
+                return Err("attempt 2 got no verdict".into());
+            };
+            let rows: Vec<(String, u64)> = v["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| {
+                    (
+                        x["name"].as_str().unwrap_or_default().to_string(),
+                        x["attempt"].as_u64().unwrap_or(0),
+                    )
+                })
+                .collect();
+            let want: Vec<(String, u64)> = [("r1", 1), ("r2", 1), ("r3", 2), ("r4", 2)]
+                .iter()
+                .map(|(n, a)| (n.to_string(), *a))
+                .collect();
+            if rows != want {
+                return Err(format!("each_row_counted_once_latest_wins: {rows:?}"));
+            }
+            if v["counts"]
+                != json!({"ran": 4, "passed": 4, "failed": 0, "skipped": 0, "crashed": 0})
+                || v["verdict"] != "Pass"
+            {
+                return Err(format!("the union's counts and verdict: {v}"));
+            }
+            // the late rows that came after the verdict change no row's winner
+            let after: Vec<(String, u32)> = s
+                .rows
+                .union()
+                .into_iter()
+                .map(|(n, x)| (n, x.attempt))
+                .collect();
+            if after
+                .iter()
+                .map(|(n, a)| (n.clone(), u64::from(*a)))
+                .collect::<Vec<_>>()
+                != want
+            {
+                return Err(format!("after every frame: {after:?}"));
+            }
+            Ok(())
+        });
+        assert_eq!(r.mode, skuld::Mode::Exhaustive);
+        assert_eq!(r.orders, 280);
+    })
+    .unwrap();
 }
 
 // [A] every order, drawn: the same with the user's cancel anywhere
 #[test]
 fn random_orders_with_a_cancel() {
-    let mut p = Partial::new();
-    p.source("link", vec![EvC::E(Ev::LinkLost), EvC::E(Ev::HelloListed)]);
-    p.source(
-        "restart",
-        vec![EvC::E(Ev::HubRestarted), EvC::E(Ev::HelloNotListed)],
-    );
-    p.source("runner", vec![EvC::E(Ev::WrongNonce), EvC::E(Ev::Finished)]);
-    p.source("timer", vec![EvC::E(Ev::GraceEnded)]);
-    p.source("cloud", vec![EvC::E(Ev::Preempting)]);
-    p.source("user", vec![EvC::Cancel]);
-    let r = random_orders(&p, 0..2000, || ShellC(Shell::new()), |s, _| check(&s.0));
-    assert_eq!(r.orders, 2000);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("link", vec![EvC::E(Ev::LinkLost), EvC::E(Ev::HelloListed)]);
+        p.source(
+            "restart",
+            vec![EvC::E(Ev::HubRestarted), EvC::E(Ev::HelloNotListed)],
+        );
+        p.source("runner", vec![EvC::E(Ev::WrongNonce), EvC::E(Ev::Finished)]);
+        p.source("timer", vec![EvC::E(Ev::GraceEnded)]);
+        p.source("cloud", vec![EvC::E(Ev::Preempting)]);
+        p.source("user", vec![EvC::Cancel]);
+        let r = random_orders(b, &p, 0..2000, || ShellC(Shell::new()), |s, _| check(&s.0));
+        assert_eq!(r.orders, 2000);
+    })
+    .unwrap();
 }

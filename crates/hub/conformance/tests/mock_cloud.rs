@@ -6,7 +6,6 @@
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
 use std::process::Child;
 use std::time::Duration;
 use stofn::proc::Io;
@@ -75,8 +74,15 @@ impl Cloud {
         Cloud { child, port }
     }
 
-    fn raw(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Reply {
-        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+    fn raw(
+        &self,
+        b: &saman::Blocking,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Reply {
+        let mut s = eitri::socket::connect_tcp(b, ("127.0.0.1", self.port)).unwrap();
         let mut req = format!("{method} {path} HTTP/1.1\r\nHost: mock\r\nConnection: close\r\n");
         for (k, v) in headers {
             req += &format!("{k}: {v}\r\n");
@@ -99,16 +105,23 @@ impl Cloud {
     }
 
     /// An EC2 Query call; `params` are `k=v` pairs, values are not escaped (the tests use plain ones).
-    fn ec2(&self, action: &str, params: &[(&str, &str)]) -> Reply {
-        self.ec2_in("us-east-1", action, params)
+    fn ec2(&self, b: &saman::Blocking, action: &str, params: &[(&str, &str)]) -> Reply {
+        self.ec2_in(b, "us-east-1", action, params)
     }
 
-    fn ec2_in(&self, region: &str, action: &str, params: &[(&str, &str)]) -> Reply {
+    fn ec2_in(
+        &self,
+        b: &saman::Blocking,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> Reply {
         let mut body = format!("Action={action}&Version=2016-11-15");
         for (k, v) in params {
             body += &format!("&{k}={v}");
         }
         self.raw(
+            b,
             "POST",
             "/",
             &[
@@ -119,13 +132,21 @@ impl Cloud {
         )
     }
 
-    fn gce(&self, method: &str, path: &str, body: Option<Value>) -> Reply {
-        self.gce_tok(method, path, body, "any")
+    fn gce(&self, b: &saman::Blocking, method: &str, path: &str, body: Option<Value>) -> Reply {
+        self.gce_tok(b, method, path, body, "any")
     }
 
-    fn gce_tok(&self, method: &str, path: &str, body: Option<Value>, tok: &str) -> Reply {
+    fn gce_tok(
+        &self,
+        b2: &saman::Blocking,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        tok: &str,
+    ) -> Reply {
         let auth = format!("Bearer {tok}");
         self.raw(
+            b2,
             method,
             path,
             &[
@@ -136,14 +157,20 @@ impl Cloud {
         )
     }
 
-    fn knob(&self, name: &str, body: Value) -> Value {
-        let r = self.raw("POST", &format!("/__mock/{name}"), &[], &body.to_string());
+    fn knob(&self, b: &saman::Blocking, name: &str, body: Value) -> Value {
+        let r = self.raw(
+            b,
+            "POST",
+            &format!("/__mock/{name}"),
+            &[],
+            &body.to_string(),
+        );
         assert_eq!(r.status, 200, "knob {name}: {}", r.body);
         r.json()
     }
 
-    fn resources(&self) -> Value {
-        self.raw("GET", "/__mock/resources", &[], "").json()
+    fn resources(&self, b: &saman::Blocking) -> Value {
+        self.raw(b, "GET", "/__mock/resources", &[], "").json()
     }
 }
 
@@ -184,13 +211,13 @@ fn run_with(extra: &[(&str, &str)]) -> Vec<(String, String)> {
     v
 }
 
-fn ec2_run(c: &Cloud, extra: &[(&str, &str)]) -> Reply {
+fn ec2_run(b2: &saman::Blocking, c: &Cloud, extra: &[(&str, &str)]) -> Reply {
     let owned = run_with(extra);
     let p: Vec<(&str, &str)> = owned
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
-    c.ec2("RunInstances", &p)
+    c.ec2(b2, "RunInstances", &p)
 }
 
 const GCE_ZONE: &str = "/compute/v1/projects/p1/zones/us-central1-a";
@@ -219,11 +246,12 @@ fn ec2_dry_run_answers_like_ec2() {
             .iter()
             .map(|(a, b)| (a.as_str(), b.as_str()))
             .collect();
-        let ok = c.ec2("RunInstances", &p);
+        let ok = c.ec2(b2, "RunInstances", &p);
         assert_eq!(ok.status, 412, "{}", ok.body);
         assert_eq!(xml(&ok.body, "Code"), "DryRunOperation");
         // denied (no hub tag): UnauthorizedOperation, even with DryRun
         let denied = c.ec2(
+            b2,
             "RunInstances",
             &[
                 ("ImageId", "ami-base0fedora45x86"),
@@ -235,7 +263,7 @@ fn ec2_dry_run_answers_like_ec2() {
         );
         assert_eq!(denied.status, 403, "{}", denied.body);
         assert_eq!(xml(&denied.body, "Code"), "UnauthorizedOperation");
-        assert_eq!(c.resources()["instances"].as_array().unwrap().len(), 0);
+        assert_eq!(c.resources(b2)["instances"].as_array().unwrap().len(), 0);
     })
     .unwrap();
 }
@@ -244,15 +272,16 @@ fn ec2_dry_run_answers_like_ec2() {
 fn client_token_returns_the_same_instance() {
     saman::entry(|b2| {
         let c = Cloud::start(b2, &[]);
-        let a = ec2_run(&c, &[("ClientToken", "tok-1")]);
-        let b = ec2_run(&c, &[("ClientToken", "tok-1")]);
+        let a = ec2_run(b2, &c, &[("ClientToken", "tok-1")]);
+        let b = ec2_run(b2, &c, &[("ClientToken", "tok-1")]);
         assert_eq!(a.status, 200, "{}", a.body);
         assert_eq!(xml(&a.body, "instanceId"), xml(&b.body, "instanceId"));
-        assert_eq!(c.resources()["instances"].as_array().unwrap().len(), 1);
-        let other = ec2_run(&c, &[("ClientToken", "tok-2")]);
+        assert_eq!(c.resources(b2)["instances"].as_array().unwrap().len(), 1);
+        let other = ec2_run(b2, &c, &[("ClientToken", "tok-2")]);
         assert_ne!(xml(&a.body, "instanceId"), xml(&other.body, "instanceId"));
         // the same token with other parameters is the real error
         let clash = c.ec2(
+            b2,
             "RunInstances",
             &[
                 ("ClientToken", "tok-1"),
@@ -272,40 +301,45 @@ fn untagged_terminate_is_denied_under_the_fixture_policy() {
     saman::entry(|b| {
         let c = Cloud::start(b, &["--hub", HUB]);
         c.knob(
+            b,
             "seed",
             json!({"provider": "aws", "id": "i-foreign000000001", "tags": {"Name": "not ours"}}),
         );
-        let ours = ec2_run(&c, &[]);
+        let ours = ec2_run(b, &c, &[]);
         let ours_id = xml(&ours.body, "instanceId").to_string();
 
         let denied = c.ec2(
+            b,
             "TerminateInstances",
             &[("InstanceId.1", "i-foreign000000001")],
         );
         assert_eq!(denied.status, 403, "{}", denied.body);
         assert_eq!(xml(&denied.body, "Code"), "UnauthorizedOperation");
         let denied_dry = c.ec2(
+            b,
             "TerminateInstances",
             &[("InstanceId.1", "i-foreign000000001"), ("DryRun", "true")],
         );
         assert_eq!(xml(&denied_dry.body, "Code"), "UnauthorizedOperation");
 
-        let ok = c.ec2("TerminateInstances", &[("InstanceId.1", &ours_id)]);
+        let ok = c.ec2(b, "TerminateInstances", &[("InstanceId.1", &ours_id)]);
         assert_eq!(ok.status, 200, "{}", ok.body);
         assert_eq!(xml(&ok.body, "name"), "shutting-down");
 
         // the explicit denies hold whatever the tags say
         let r = c.ec2(
+            b,
             "ModifyImageAttribute",
             &[("ImageId", "ami-base0fedora45x86")],
         );
         assert_eq!(xml(&r.body, "Code"), "UnauthorizedOperation");
-        let r = c.ec2("ModifySnapshotAttribute", &[("SnapshotId", "snap-x")]);
+        let r = c.ec2(b, "ModifySnapshotAttribute", &[("SnapshotId", "snap-x")]);
         assert_eq!(xml(&r.body, "Code"), "UnauthorizedOperation");
-        let r = ec2_run(&c, &[("IamInstanceProfile.Name", "p")]);
+        let r = ec2_run(b, &c, &[("IamInstanceProfile.Name", "p")]);
         assert_eq!(xml(&r.body, "Code"), "UnauthorizedOperation");
         // the foreign instance is untouched
         let d = c.ec2(
+            b,
             "DescribeInstances",
             &[("InstanceId.1", "i-foreign000000001")],
         );
@@ -319,13 +353,14 @@ fn gce_stop_clears_termination_time() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
         let ins = c.gce(
+            b,
             "POST",
             &format!("{GCE_ZONE}/instances?requestId=00000000-0000-0000-0000-000000000001"),
             Some(gce_body("drgnx-a")),
         );
         assert_eq!(ins.status, 200, "{}", ins.body);
         let got = c
-            .gce("GET", &format!("{GCE_ZONE}/instances/drgnx-a"), None)
+            .gce(b, "GET", &format!("{GCE_ZONE}/instances/drgnx-a"), None)
             .json();
         assert_eq!(got["scheduling"]["terminationTime"], "2026-11-06T06:00:00Z");
         assert_eq!(got["scheduling"]["instanceTerminationAction"], "DELETE");
@@ -335,16 +370,21 @@ fn gce_stop_clears_termination_time() {
         );
         assert_eq!(got["labels"]["drgnx-hub"], HUB);
 
-        let stop = c.gce("POST", &format!("{GCE_ZONE}/instances/drgnx-a/stop"), None);
+        let stop = c.gce(
+            b,
+            "POST",
+            &format!("{GCE_ZONE}/instances/drgnx-a/stop"),
+            None,
+        );
         assert_eq!(stop.status, 200, "{}", stop.body);
         let got = c
-            .gce("GET", &format!("{GCE_ZONE}/instances/drgnx-a"), None)
+            .gce(b, "GET", &format!("{GCE_ZONE}/instances/drgnx-a"), None)
             .json();
         assert_eq!(got["status"], "TERMINATED");
         assert!(got["scheduling"].get("terminationTime").is_none(), "{got}");
         // time passing the old deadline deletes nothing now
-        c.knob("clock", json!({"advance_s": 86400}));
-        let got = c.gce("GET", &format!("{GCE_ZONE}/instances/drgnx-a"), None);
+        c.knob(b, "clock", json!({"advance_s": 86400}));
+        let got = c.gce(b, "GET", &format!("{GCE_ZONE}/instances/drgnx-a"), None);
         assert_eq!(got.status, 200, "{}", got.body);
     })
     .unwrap();
@@ -355,12 +395,13 @@ fn gce_request_id_is_idempotent() {
     saman::entry(|b2| {
         let c = Cloud::start(b2, &[]);
         let path = format!("{GCE_ZONE}/instances?requestId=00000000-0000-0000-0000-0000000000aa");
-        let a = c.gce("POST", &path, Some(gce_body("drgnx-b"))).json();
-        let b = c.gce("POST", &path, Some(gce_body("drgnx-b"))).json();
+        let a = c.gce(b2, "POST", &path, Some(gce_body("drgnx-b"))).json();
+        let b = c.gce(b2, "POST", &path, Some(gce_body("drgnx-b"))).json();
         assert_eq!(a["name"], b["name"], "the same operation comes back");
-        assert_eq!(c.resources()["instances"].as_array().unwrap().len(), 1);
+        assert_eq!(c.resources(b2)["instances"].as_array().unwrap().len(), 1);
         // without the id the same name is a conflict
         let again = c.gce(
+            b2,
             "POST",
             &format!("{GCE_ZONE}/instances"),
             Some(gce_body("drgnx-b")),
@@ -374,20 +415,22 @@ fn gce_request_id_is_idempotent() {
 fn a_401_until_the_token_is_accepted() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
-        c.knob("expire", json!({}));
+        c.knob(b, "expire", json!({}));
         let r = c.gce_tok(
+            b,
             "GET",
             "/compute/v1/projects/p1/aggregated/instances",
             None,
             "old",
         );
         assert_eq!(r.status, 401, "{}", r.body);
-        let r = c.ec2("DescribeInstances", &[]);
+        let r = c.ec2(b, "DescribeInstances", &[]);
         assert_eq!(r.status, 401, "{}", r.body);
         assert_eq!(xml(&r.body, "Code"), "ExpiredToken");
         // the token the user's command now prints
-        c.knob("token", json!({"accept": "fresh-token"}));
+        c.knob(b, "token", json!({"accept": "fresh-token"}));
         let r = c.gce_tok(
+            b,
             "GET",
             "/compute/v1/projects/p1/aggregated/instances",
             None,
@@ -395,6 +438,7 @@ fn a_401_until_the_token_is_accepted() {
         );
         assert_eq!(r.status, 401, "an old token stays refused");
         let r = c.gce_tok(
+            b,
             "GET",
             "/compute/v1/projects/p1/aggregated/instances",
             None,
@@ -409,19 +453,20 @@ fn a_401_until_the_token_is_accepted() {
 fn a_spot_notice_shows_in_the_metadata_and_ends_the_instance() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
-        c.knob("spot-notice", json!({"id": "next", "in_s": 600}));
-        let r = ec2_run(&c, &[("InstanceMarketOptions.MarketType", "spot")]);
+        c.knob(b, "spot-notice", json!({"id": "next", "in_s": 600}));
+        let r = ec2_run(b, &c, &[("InstanceMarketOptions.MarketType", "spot")]);
         let id = xml(&r.body, "instanceId").to_string();
         let md = |c: &Cloud, token: Option<&str>| {
             let path = format!("/__metadata/{id}/latest/meta-data/spot/instance-action");
             match token {
-                Some(t) => c.raw("GET", &path, &[("X-aws-ec2-metadata-token", t)], ""),
-                None => c.raw("GET", &path, &[], ""),
+                Some(t) => c.raw(b, "GET", &path, &[("X-aws-ec2-metadata-token", t)], ""),
+                None => c.raw(b, "GET", &path, &[], ""),
             }
         };
         // IMDSv2: no token, no answer
         assert_eq!(md(&c, None).status, 401);
         let tok = c.raw(
+            b,
             "PUT",
             &format!("/__metadata/{id}/latest/api/token"),
             &[("X-aws-ec2-metadata-token-ttl-seconds", "60")],
@@ -429,12 +474,13 @@ fn a_spot_notice_shows_in_the_metadata_and_ends_the_instance() {
         );
         assert_eq!(tok.status, 200);
         assert_eq!(md(&c, Some(&tok.body)).status, 404, "no notice yet");
-        c.knob("clock", json!({"advance_s": 600}));
+        c.knob(b, "clock", json!({"advance_s": 600}));
         let n = md(&c, Some(&tok.body));
         assert_eq!(n.status, 200, "{}", n.body);
         assert_eq!(n.json()["action"], "terminate");
         // a request that crossed a hop (a container behind the host's network) gets no token
         let hop = c.raw(
+            b,
             "PUT",
             &format!("/__metadata/{id}/latest/api/token"),
             &[
@@ -445,8 +491,8 @@ fn a_spot_notice_shows_in_the_metadata_and_ends_the_instance() {
         );
         assert_eq!(hop.status, 0, "the connection is dropped: {}", hop.body);
         // two minutes later the instance is gone
-        c.knob("clock", json!({"advance_s": 120}));
-        let d = c.ec2("DescribeInstances", &[("InstanceId.1", &id)]);
+        c.knob(b, "clock", json!({"advance_s": 120}));
+        let d = c.ec2(b, "DescribeInstances", &[("InstanceId.1", &id)]);
         assert_eq!(xml(&d.body, "name"), "terminated");
     })
     .unwrap();
@@ -456,14 +502,20 @@ fn a_spot_notice_shows_in_the_metadata_and_ends_the_instance() {
 fn a_gce_preemption_shows_in_the_metadata() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
-        c.knob("spot-notice", json!({"id": "next", "at": 1_793_926_800u64}));
+        c.knob(
+            b,
+            "spot-notice",
+            json!({"id": "next", "at": 1_793_926_800u64}),
+        );
         c.gce(
+            b,
             "POST",
             &format!("{GCE_ZONE}/instances"),
             Some(gce_body("drgnx-c")),
         );
         let get = |c: &Cloud| {
             c.raw(
+                b,
                 "GET",
                 "/__metadata/drgnx-c/computeMetadata/v1/instance/preempted",
                 &[("Metadata-Flavor", "Google")],
@@ -471,9 +523,10 @@ fn a_gce_preemption_shows_in_the_metadata() {
             )
         };
         assert_eq!(get(&c).body, "FALSE");
-        c.knob("clock", json!({"set": 1_793_926_800u64}));
+        c.knob(b, "clock", json!({"set": 1_793_926_800u64}));
         assert_eq!(get(&c).body, "TRUE");
         let bad = c.raw(
+            b,
             "GET",
             "/__metadata/drgnx-c/computeMetadata/v1/instance/preempted",
             &[],
@@ -488,21 +541,22 @@ fn a_gce_preemption_shows_in_the_metadata() {
 fn capacity_and_quota_errors_come_n_times_then_stop() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
-        c.knob("capacity", json!({"times": 2}));
+        c.knob(b, "capacity", json!({"times": 2}));
         for _ in 0..2 {
-            let r = ec2_run(&c, &[]);
+            let r = ec2_run(b, &c, &[]);
             assert_eq!(xml(&r.body, "Code"), "InsufficientInstanceCapacity");
         }
-        assert_eq!(ec2_run(&c, &[]).status, 200);
-        c.knob("quota", json!({"times": 1}));
-        let r = ec2_run(&c, &[]);
+        assert_eq!(ec2_run(b, &c, &[]).status, 200);
+        c.knob(b, "quota", json!({"times": 1}));
+        let r = ec2_run(b, &c, &[]);
         assert_eq!(xml(&r.body, "Code"), "VcpuLimitExceeded");
-        assert_eq!(ec2_run(&c, &[]).status, 200);
+        assert_eq!(ec2_run(b, &c, &[]).status, 200);
 
         // GCE says it in the operation
-        c.knob("capacity", json!({"times": 1}));
+        c.knob(b, "capacity", json!({"times": 1}));
         let op = c
             .gce(
+                b,
                 "POST",
                 &format!("{GCE_ZONE}/instances"),
                 Some(gce_body("drgnx-d")),
@@ -515,6 +569,7 @@ fn capacity_and_quota_errors_come_n_times_then_stop() {
         );
         let ops = c
             .gce(
+                b,
                 "GET",
                 &format!("{GCE_ZONE}/operations/{}", op["name"].as_str().unwrap()),
                 None,
@@ -525,7 +580,7 @@ fn capacity_and_quota_errors_come_n_times_then_stop() {
             "ZONE_RESOURCE_POOL_EXHAUSTED"
         );
         assert_eq!(
-            c.gce("GET", &format!("{GCE_ZONE}/instances/drgnx-d"), None)
+            c.gce(b, "GET", &format!("{GCE_ZONE}/instances/drgnx-d"), None)
                 .status,
             404
         );
@@ -537,8 +592,8 @@ fn capacity_and_quota_errors_come_n_times_then_stop() {
 fn a_timeout_never_answers_and_a_generic_failure_answers() {
     saman::entry(|b| {
     let c = Cloud::start(b, &[]);
-    c.knob("timeout", json!({"op": "DescribeInstances", "times": 1}));
-    let mut s = TcpStream::connect(("127.0.0.1", c.port)).unwrap();
+    c.knob(b, "timeout", json!({"op": "DescribeInstances", "times": 1}));
+    let mut s = eitri::socket::connect_tcp(b, ("127.0.0.1", c.port)).unwrap();
     s.set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
     let body = "Action=DescribeInstances";
@@ -559,10 +614,10 @@ fn a_timeout_never_answers_and_a_generic_failure_answers() {
     );
     drop(s);
     // used up: the next call answers
-    assert_eq!(c.ec2("DescribeInstances", &[]).status, 200);
+    assert_eq!(c.ec2(b, "DescribeInstances", &[]).status, 200);
 
-    c.knob("fail", json!({"op": "GetConsoleOutput", "status": 503, "code": "RequestLimitExceeded", "times": 1}));
-    let r = c.ec2("GetConsoleOutput", &[("InstanceId.1", "i-x")]);
+    c.knob(b, "fail", json!({"op": "GetConsoleOutput", "status": 503, "code": "RequestLimitExceeded", "times": 1}));
+    let r = c.ec2(b, "GetConsoleOutput", &[("InstanceId.1", "i-x")]);
     assert_eq!(
         (r.status, xml(&r.body, "Code")),
         (503, "RequestLimitExceeded")
@@ -574,12 +629,12 @@ fn a_timeout_never_answers_and_a_generic_failure_answers() {
 fn boot_delay_stuck_instances_and_the_console() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
-        c.knob("boot-delay", json!({"seconds": 30}));
-        let r = ec2_run(&c, &[]);
+        c.knob(b, "boot-delay", json!({"seconds": 30}));
+        let r = ec2_run(b, &c, &[]);
         let id = xml(&r.body, "instanceId").to_string();
         let state = |c: &Cloud| {
             xml(
-                &c.ec2("DescribeInstances", &[("InstanceId.1", &id)]).body,
+                &c.ec2(b, "DescribeInstances", &[("InstanceId.1", &id)]).body,
                 "name",
             )
             .to_string()
@@ -591,10 +646,10 @@ fn boot_delay_stuck_instances_and_the_console() {
             if latest {
                 p.push(("Latest", "true"));
             }
-            c.ec2("GetConsoleOutput", &p)
+            c.ec2(b, "GetConsoleOutput", &p)
         };
         assert_eq!(xml(&console(&c, true).body, "output"), "");
-        c.knob("clock", json!({"advance_s": 30}));
+        c.knob(b, "clock", json!({"advance_s": 30}));
         assert_eq!(state(&c), "running");
         assert_eq!(
             xml(&console(&c, false).body, "output"),
@@ -607,15 +662,15 @@ fn boot_delay_stuck_instances_and_the_console() {
         assert!(text.contains("SHA256:"), "{text}");
 
         // a stuck instance never leaves pending, and one stuck in the end never leaves shutting-down
-        c.knob("stuck", json!({"id": "next", "on": "start"}));
-        let s = ec2_run(&c, &[]);
+        c.knob(b, "stuck", json!({"id": "next", "on": "start"}));
+        let s = ec2_run(b, &c, &[]);
         let sid = xml(&s.body, "instanceId").to_string();
-        c.knob("clock", json!({"advance_s": 100000}));
-        let d = c.ec2("DescribeInstances", &[("InstanceId.1", &sid)]);
+        c.knob(b, "clock", json!({"advance_s": 100000}));
+        let d = c.ec2(b, "DescribeInstances", &[("InstanceId.1", &sid)]);
         assert_eq!(xml(&d.body, "name"), "pending");
-        c.knob("stuck", json!({"id": id, "on": "end"}));
-        c.ec2("TerminateInstances", &[("InstanceId.1", &id)]);
-        c.knob("clock", json!({"advance_s": 100000}));
+        c.knob(b, "stuck", json!({"id": id, "on": "end"}));
+        c.ec2(b, "TerminateInstances", &[("InstanceId.1", &id)]);
+        c.knob(b, "clock", json!({"advance_s": 100000}));
         assert_eq!(state(&c), "shutting-down");
     })
     .unwrap();
@@ -625,10 +680,11 @@ fn boot_delay_stuck_instances_and_the_console() {
 fn shutdown_attribute_mismatch_and_poweroff() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
-        let r = ec2_run(&c, &[]);
+        let r = ec2_run(b, &c, &[]);
         let id = xml(&r.body, "instanceId").to_string();
         let attr = |c: &Cloud| {
             let r = c.ec2(
+                b,
                 "DescribeInstanceAttribute",
                 &[
                     ("InstanceId", &id),
@@ -638,11 +694,11 @@ fn shutdown_attribute_mismatch_and_poweroff() {
             xml(&r.body, "value").to_string()
         };
         assert_eq!(attr(&c), "terminate");
-        c.knob("shutdown-mismatch", json!({"value": "stop"}));
+        c.knob(b, "shutdown-mismatch", json!({"value": "stop"}));
         assert_eq!(attr(&c), "stop");
         // a poweroff on the instance as it was started ends it
-        c.knob("poweroff", json!({"id": id}));
-        let d = c.ec2("DescribeInstances", &[("InstanceId.1", &id)]);
+        c.knob(b, "poweroff", json!({"id": id}));
+        let d = c.ec2(b, "DescribeInstances", &[("InstanceId.1", &id)]);
         assert_eq!(xml(&d.body, "name"), "terminated");
     })
     .unwrap();
@@ -652,8 +708,8 @@ fn shutdown_attribute_mismatch_and_poweroff() {
 fn prices_are_a_knob_and_a_rise_is_visible() {
     saman::entry(|b| {
     let c = Cloud::start(b, &[]);
-    c.knob("prices", json!({"aws": {"spot": {"m7g.large": 0.03}, "ondemand": {"m7g.large": 0.08}}, "gcp": {"spot": {"n2-standard-4": 0.05}}}));
-    let h = c.ec2(
+    c.knob(b, "prices", json!({"aws": {"spot": {"m7g.large": 0.03}, "ondemand": {"m7g.large": 0.08}}, "gcp": {"spot": {"n2-standard-4": 0.05}}}));
+    let h = c.ec2(b,
         "DescribeSpotPriceHistory",
         &[
             ("InstanceType.1", "m7g.large"),
@@ -661,18 +717,18 @@ fn prices_are_a_knob_and_a_rise_is_visible() {
         ],
     );
     assert_eq!(xml(&h.body, "spotPrice"), "0.030000");
-    let p = c.raw("POST", "/", &[("Authorization", &aws_auth("us-east-1")), ("X-Amz-Target", "AWSPriceListService.GetProducts")], &json!({"ServiceCode": "AmazonEC2", "Filters": [{"Type": "TERM_MATCH", "Field": "instanceType", "Value": "m7g.large"}]}).to_string());
+    let p = c.raw(b, "POST", "/", &[("Authorization", &aws_auth("us-east-1")), ("X-Amz-Target", "AWSPriceListService.GetProducts")], &json!({"ServiceCode": "AmazonEC2", "Filters": [{"Type": "TERM_MATCH", "Field": "instanceType", "Value": "m7g.large"}]}).to_string());
     assert_eq!(p.status, 200, "{}", p.body);
     assert!(p.json()["PriceList"][0].as_str().unwrap().contains("0.08"));
     // the overrun: the same call, a higher price
-    c.knob("prices", json!({"aws": {"spot": {"m7g.large": 0.9}}}));
-    let h = c.ec2(
+    c.knob(b, "prices", json!({"aws": {"spot": {"m7g.large": 0.9}}}));
+    let h = c.ec2(b,
         "DescribeSpotPriceHistory",
         &[("InstanceType.1", "m7g.large")],
     );
     assert_eq!(xml(&h.body, "spotPrice"), "0.900000");
     let sk = c
-        .gce("GET", "/v1/services/6F81-5844-456A/skus", None)
+        .gce(b, "GET", "/v1/services/6F81-5844-456A/skus", None)
         .json();
     assert!(
         sk["skus"]
@@ -690,6 +746,7 @@ fn the_security_group_rule_is_stored_and_tagged() {
     saman::entry(|b| {
         let c = Cloud::start(b, &["--hub", HUB]);
         let g = c.ec2(
+            b,
             "CreateSecurityGroup",
             &[
                 ("GroupName", "drgnx-hub-1"),
@@ -702,6 +759,7 @@ fn the_security_group_rule_is_stored_and_tagged() {
         assert_eq!(g.status, 200, "{}", g.body);
         let gid = xml(&g.body, "groupId").to_string();
         let a = c.ec2(
+            b,
             "AuthorizeSecurityGroupIngress",
             &[
                 ("GroupId", &gid),
@@ -714,6 +772,7 @@ fn the_security_group_rule_is_stored_and_tagged() {
         );
         assert_eq!(a.status, 200, "{}", a.body);
         let d = c.ec2(
+            b,
             "DescribeSecurityGroups",
             &[
                 ("Filter.1.Name", "tag:drgnx-hub"),
@@ -731,16 +790,16 @@ fn the_security_group_rule_is_stored_and_tagged() {
 fn requests_the_mock_does_not_know_fail_loudly() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
-        let r = c.ec2("RebootInstances", &[("InstanceId.1", "i-x")]);
+        let r = c.ec2(b, "RebootInstances", &[("InstanceId.1", "i-x")]);
         assert_eq!(r.status, 501, "{}", r.body);
         assert!(r.body.contains("RebootInstances"), "{}", r.body);
-        let r = c.gce("GET", "/compute/v1/projects/p1/regions", None);
+        let r = c.gce(b, "GET", "/compute/v1/projects/p1/regions", None);
         assert_eq!(r.status, 501, "{}", r.body);
-        let r = c.raw("GET", "/nowhere", &[], "");
+        let r = c.raw(b, "GET", "/nowhere", &[], "");
         assert_eq!(r.status, 501);
-        let r = c.raw("POST", "/__mock/nonsense", &[], "{}");
+        let r = c.raw(b, "POST", "/__mock/nonsense", &[], "{}");
         assert_eq!(r.status, 501);
-        let seen = c.resources()["unknown_requests"].as_array().unwrap().len();
+        let seen = c.resources(b)["unknown_requests"].as_array().unwrap().len();
         assert_eq!(seen, 4);
     })
     .unwrap();
@@ -750,13 +809,13 @@ fn requests_the_mock_does_not_know_fail_loudly() {
 fn gce_serial_output_firewall_images_and_permissions() {
     saman::entry(|b| {
     let c = Cloud::start(b, &[]);
-    c.gce(
+    c.gce(b,
         "POST",
         &format!("{GCE_ZONE}/instances"),
         Some(gce_body("drgnx-e")),
     );
     let s = c
-        .gce(
+        .gce(b,
             "GET",
             &format!("{GCE_ZONE}/instances/drgnx-e/serialPort?port=1"),
             None,
@@ -764,7 +823,7 @@ fn gce_serial_output_firewall_images_and_permissions() {
         .json();
     assert!(s["contents"].as_str().unwrap().contains("SHA256:"), "{s}");
     let agg = c
-        .gce(
+        .gce(b,
             "GET",
             "/compute/v1/projects/p1/aggregated/instances?filter=labels.drgnx-hub%3Dhub-1",
             None,
@@ -773,7 +832,7 @@ fn gce_serial_output_firewall_images_and_permissions() {
     let items = &agg["items"]["zones/us-central1-a"]["instances"];
     assert_eq!(items.as_array().unwrap().len(), 1, "{agg}");
     let none = c
-        .gce(
+        .gce(b,
             "GET",
             "/compute/v1/projects/p1/aggregated/instances?filter=labels.drgnx-hub%3Dother",
             None,
@@ -787,12 +846,12 @@ fn gce_serial_output_firewall_images_and_permissions() {
 
     let fw = json!({"name": "drgnx-ssh", "direction": "INGRESS", "allowed": [{"IPProtocol": "tcp", "ports": ["22"]}], "sourceRanges": ["0.0.0.0/0", "::/0"]});
     assert_eq!(
-        c.gce("POST", "/compute/v1/projects/p1/global/firewalls", Some(fw))
+        c.gce(b, "POST", "/compute/v1/projects/p1/global/firewalls", Some(fw))
             .status,
         200
     );
     let got = c
-        .gce(
+        .gce(b,
             "GET",
             "/compute/v1/projects/p1/global/firewalls/drgnx-ssh",
             None,
@@ -800,7 +859,7 @@ fn gce_serial_output_firewall_images_and_permissions() {
         .json();
     assert_eq!(got["allowed"][0]["ports"][0], "22");
     assert_eq!(
-        c.gce(
+        c.gce(b,
             "DELETE",
             "/compute/v1/projects/p1/global/firewalls/drgnx-ssh",
             None
@@ -809,7 +868,7 @@ fn gce_serial_output_firewall_images_and_permissions() {
         200
     );
     assert_eq!(
-        c.gce(
+        c.gce(b,
             "GET",
             "/compute/v1/projects/p1/global/firewalls/drgnx-ssh",
             None
@@ -818,7 +877,7 @@ fn gce_serial_output_firewall_images_and_permissions() {
         404
     );
 
-    let fam = c.gce(
+    let fam = c.gce(b,
         "GET",
         "/compute/v1/projects/fedora-coreos-cloud/global/images/family/fedora-coreos-stable",
         None,
@@ -828,19 +887,19 @@ fn gce_serial_output_firewall_images_and_permissions() {
 
     let perms = json!({"permissions": ["compute.instances.create", "compute.instances.delete"]});
     let p = c
-        .gce(
+        .gce(b,
             "POST",
             "/v1/projects/p1:testIamPermissions",
             Some(perms.clone()),
         )
         .json();
     assert_eq!(p["permissions"].as_array().unwrap().len(), 2);
-    c.knob(
+    c.knob(b,
         "deny-permissions",
         json!({"permissions": ["compute.instances.delete"]}),
     );
     let p = c
-        .gce("POST", "/v1/projects/p1:testIamPermissions", Some(perms))
+        .gce(b, "POST", "/v1/projects/p1:testIamPermissions", Some(perms))
         .json();
     assert_eq!(p["permissions"], json!(["compute.instances.create"]));
 }).unwrap();
@@ -851,26 +910,28 @@ fn a_missing_termination_time_knob_and_the_deadline_deleting() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
         c.gce(
+            b,
             "POST",
             &format!("{GCE_ZONE}/instances"),
             Some(gce_body("drgnx-f")),
         );
         // the deadline (2026-11-06T06:00:00Z) passes: DELETE removes the instance
-        c.knob("clock", json!({"set": 1_793_944_800u64}));
+        c.knob(b, "clock", json!({"set": 1_793_944_800u64}));
         assert_eq!(
-            c.gce("GET", &format!("{GCE_ZONE}/instances/drgnx-f"), None)
+            c.gce(b, "GET", &format!("{GCE_ZONE}/instances/drgnx-f"), None)
                 .status,
             404
         );
 
-        c.knob("no-termination-time", json!({}));
+        c.knob(b, "no-termination-time", json!({}));
         c.gce(
+            b,
             "POST",
             &format!("{GCE_ZONE}/instances"),
             Some(gce_body("drgnx-g")),
         );
         let got = c
-            .gce("GET", &format!("{GCE_ZONE}/instances/drgnx-g"), None)
+            .gce(b, "GET", &format!("{GCE_ZONE}/instances/drgnx-g"), None)
             .json();
         assert!(got["scheduling"].get("terminationTime").is_none(), "{got}");
     })
@@ -881,27 +942,34 @@ fn a_missing_termination_time_knob_and_the_deadline_deleting() {
 fn only_our_region_and_our_images_are_listed() {
     saman::entry(|b| {
         let c = Cloud::start(b, &[]);
-        ec2_run(&c, &[]);
-        let here = c.ec2_in("us-east-1", "DescribeInstances", &[]);
+        ec2_run(b, &c, &[]);
+        let here = c.ec2_in(b, "us-east-1", "DescribeInstances", &[]);
         assert!(here.body.contains("<instanceId>"), "{}", here.body);
-        let there = c.ec2_in("eu-west-1", "DescribeInstances", &[]);
+        let there = c.ec2_in(b, "eu-west-1", "DescribeInstances", &[]);
         assert!(!there.body.contains("<instanceId>"), "{}", there.body);
 
         let img = c.ec2(
+            b,
             "CreateImage",
             &[("InstanceId", &first_id(&here.body)), ("Name", "drgnx-img")],
         );
         assert_eq!(img.status, 200, "{}", img.body);
         let ami = xml(&img.body, "imageId").to_string();
-        let d = c.ec2("DescribeImages", &[("ImageId.1", &ami)]);
+        let d = c.ec2(b, "DescribeImages", &[("ImageId.1", &ami)]);
         assert_eq!(xml(&d.body, "imageState"), "available");
-        assert_eq!(c.ec2("DeregisterImage", &[("ImageId", &ami)]).status, 200);
-        assert_eq!(c.ec2("DescribeImages", &[("ImageId.1", &ami)]).status, 400);
         assert_eq!(
-            xml(&c.ec2("GetCallerIdentity", &[]).body, "Account"),
+            c.ec2(b, "DeregisterImage", &[("ImageId", &ami)]).status,
+            200
+        );
+        assert_eq!(
+            c.ec2(b, "DescribeImages", &[("ImageId.1", &ami)]).status,
+            400
+        );
+        assert_eq!(
+            xml(&c.ec2(b, "GetCallerIdentity", &[]).body, "Account"),
             "000000000000"
         );
-        assert!(c.ec2("DescribeSubnets", &[]).body.contains("subnet-"));
+        assert!(c.ec2(b, "DescribeSubnets", &[]).body.contains("subnet-"));
     })
     .unwrap();
 }
@@ -956,9 +1024,10 @@ fn the_console_prints_host_keys_as_cloud_init_does() {
     saman::entry(|b| {
         use sha2::Digest;
         let c = Cloud::start(b, &[]);
-        let id = first_id(&ec2_run(&c, &[]).body);
+        let id = first_id(&ec2_run(b, &c, &[]).body);
         let console = |c: &Cloud| {
             let out = c.ec2(
+                b,
                 "GetConsoleOutput",
                 &[("InstanceId", &id), ("Latest", "true")],
             );
@@ -992,16 +1061,18 @@ fn the_console_prints_host_keys_as_cloud_init_does() {
             assert!(fps.contains(&fp), "{fp} is not among {fps:?}");
         }
         // new host keys: new blocks
-        c.knob("rotate-hostkey", json!({"id": id}));
+        c.knob(b, "rotate-hostkey", json!({"id": id}));
         assert_ne!(host_key_blocks(&console(&c)).1, keys);
         // GCE's serial port prints the same blocks
         c.gce(
+            b,
             "POST",
             &format!("{GCE_ZONE}/instances"),
             Some(gce_body("drgnx-k")),
         );
         let s = c
             .gce(
+                b,
                 "GET",
                 &format!("{GCE_ZONE}/instances/drgnx-k/serialPort?port=1"),
                 None,

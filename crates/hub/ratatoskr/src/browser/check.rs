@@ -47,17 +47,17 @@ pub fn write(b: &saman::Blocking, env: &Env, result: &CheckResult) -> std::io::R
     use std::os::unix::fs::PermissionsExt;
     let path = result_path(env);
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(b, dir)?;
     }
     let tmp = path.with_extension("json.tmp");
     eitri::fs::write(b, &tmp, serde_json::to_vec(result)?)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    eitri::fs::set_permissions(b, &tmp, std::fs::Permissions::from_mode(0o600))?;
     eitri::fs::rename(b, &tmp, &path)
 }
 
 /// The last result, when there is one and it reads.
-pub fn read(env: &Env) -> Option<CheckResult> {
-    serde_json::from_slice(&std::fs::read(result_path(env)).ok()?).ok()
+pub fn read(b: &saman::Blocking, env: &Env) -> Option<CheckResult> {
+    serde_json::from_slice(&eitri::fs::read(b, result_path(env)).ok()?).ok()
 }
 
 fn failed(browser: Option<Value>, why: String) -> CheckResult {
@@ -137,7 +137,10 @@ async fn attempt(
     .map_err(|e| format!("the browser lookup failed: {e}"))?;
     *browser = found.as_ref().ok().map(|f| json!(f));
     let backend = launch::detect().await.ok().map(|s| s.kind());
-    let secret = crate::browser::Secret::new().map_err(|e| format!("no random bytes: {e}"))?;
+    let secret = crate::clock::blocking(crate::browser::Secret::new)
+        .await
+        .map_err(|e| format!("no random bytes: {e}"))?
+        .map_err(|e| format!("no random bytes: {e}"))?;
     let shape = crate::sandbox::browser_for(
         Verdict::Allow,
         backend,
@@ -154,7 +157,7 @@ async fn attempt(
     let sid = format!("check-{}", &secret.hex()[..8]);
     let (made_env, made_sid) = (env.clone(), sid.clone());
     let dir = crate::clock::blocking(move |b| {
-        paths::make_session_dir(b, &made_env, &paths::socket_path(&made_env), &made_sid)
+        paths::make_session_dir(b, &made_env, &paths::socket_path(b, &made_env), &made_sid)
     })
     .await
     .map_err(|e| format!("the check's session directory: {e}"))?
@@ -167,10 +170,16 @@ async fn attempt(
             .ok()
             .flatten();
     annall::done(
-        crate::clock::blocking(move |_b| {
-            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+        crate::clock::blocking(move |b| {
+            annall::done(
+                eitri::fs::remove_dir_all(b, &dir),
+                "std::fs::remove_dir_all",
+            );
             if let Some(scratch) = scratch {
-                annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+                annall::done(
+                    eitri::fs::remove_dir_all(b, scratch),
+                    "std::fs::remove_dir_all",
+                );
             }
         })
         .await,
@@ -460,7 +469,7 @@ mod tests {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let env = env(dir.path());
-            assert!(read(&env).is_none());
+            assert!(read(b, &env).is_none());
             let r = CheckResult {
                 ok: true,
                 browser: Some(json!({"path": "/usr/bin/x", "kind": "headless-shell"})),
@@ -472,13 +481,13 @@ mod tests {
                 at: "2026-11-04T10:00:00Z".into(),
             };
             write(b, &env, &r).unwrap();
-            assert_eq!(read(&env), Some(r.clone()));
+            assert_eq!(read(b, &env), Some(r.clone()));
             // a newer result replaces it; a file that does not parse is no result
             let failed = failed(None, "no browser".into());
             write(b, &env, &failed).unwrap();
-            assert_eq!(read(&env).unwrap().why.as_deref(), Some("no browser"));
+            assert_eq!(read(b, &env).unwrap().why.as_deref(), Some("no browser"));
             eitri::fs::write(b, result_path(&env), b"{").unwrap();
-            assert!(read(&env).is_none());
+            assert!(read(b, &env).is_none());
         })
         .unwrap();
     }

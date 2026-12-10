@@ -5,7 +5,6 @@
 //! them still hold an excised value (a byte search), and [`redact`] rewrites a file (a transcript) without them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -439,25 +438,25 @@ fn run(
 /// The files outside WORK_DB that may keep copies of its content, sorted: every regular file under `<data>/backup/`
 /// (the dated copies) and every regular file under `<data>/export/` (`<data>` is WORK_DB's directory). Links are not
 /// followed.
-pub fn kept_copies(work_db: &Path) -> Vec<PathBuf> {
-    fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = fs::read_dir(dir) else {
+pub fn kept_copies(b2: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
+    fn files_under(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = eitri::fs::read_dir(b, dir) else {
             return;
         };
         let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         paths.sort();
         for p in paths {
-            match fs::symlink_metadata(&p) {
+            match eitri::fs::symlink_metadata(b, &p) {
                 Ok(m) if m.is_file() => out.push(p),
-                Ok(m) if m.is_dir() => files_under(&p, out),
+                Ok(m) if m.is_dir() => files_under(b, &p, out),
                 _ => {}
             }
         }
     }
     let data = work_db.parent().unwrap_or(Path::new("."));
     let mut out = Vec::new();
-    files_under(&data.join("backup"), &mut out);
-    files_under(&data.join("export"), &mut out);
+    files_under(b2, &data.join("backup"), &mut out);
+    files_under(b2, &data.join("export"), &mut out);
     out
 }
 
@@ -469,8 +468,8 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Whether the file at PATH holds any of NEEDLES, read a chunk at a time (a needle across two chunks is found).
-fn holds(path: &Path, needles: &[&[u8]]) -> io::Result<bool> {
-    let mut f = fs::File::open(path)?;
+fn holds(b: &saman::Blocking, path: &Path, needles: &[&[u8]]) -> io::Result<bool> {
+    let mut f = eitri::fs::open(b, path)?;
     let keep = needles.iter().map(|n| n.len()).max().unwrap_or(1) - 1;
     let mut chunk = vec![0u8; CHUNK];
     let mut buf: Vec<u8> = Vec::with_capacity(CHUNK + keep);
@@ -492,7 +491,7 @@ fn holds(path: &Path, needles: &[&[u8]]) -> io::Result<bool> {
 
 /// The FILES that hold any of NEEDLES (a byte search over backups and exports). A file that is gone is left out; one
 /// that cannot be read is listed, since it cannot be shown not to hold them.
-pub fn holding(files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
+pub fn holding(b: &saman::Blocking, files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
     let needles: Vec<&[u8]> = needles
         .iter()
         .filter(|n| !n.is_empty())
@@ -503,7 +502,7 @@ pub fn holding(files: &[PathBuf], needles: &[Vec<u8>]) -> Vec<PathBuf> {
     }
     files
         .iter()
-        .filter(|f| match holds(f, &needles) {
+        .filter(|f| match holds(b, f, &needles) {
             Ok(held) => held,
             Err(e) => e.kind() != ErrorKind::NotFound,
         })
@@ -520,7 +519,7 @@ pub fn redact(
     needles: &[Vec<u8>],
     marker: &str,
 ) -> io::Result<bool> {
-    let mut text = fs::read(path)?;
+    let mut text = eitri::fs::read(b, path)?;
     let mut sorted: Vec<&[u8]> = needles
         .iter()
         .filter(|n| !n.is_empty())
@@ -566,9 +565,9 @@ mod tests {
     use crate::graph::writer::tests::{keyed, opts, rule, stop};
     use std::os::unix::fs::PermissionsExt;
 
-    fn spawn(dir: &tempfile::TempDir) -> (Writer, WriterHandle, PathBuf) {
+    fn spawn(b: &saman::Blocking, dir: &tempfile::TempDir) -> (Writer, WriterHandle, PathBuf) {
         let path = dir.path().join("work.db");
-        let (w, h) = Writer::spawn(&path, opts(16, 1), rule()).unwrap();
+        let (w, h) = Writer::spawn(b, &path, opts(16, 1), rule()).unwrap();
         (w, h, path)
     }
 
@@ -636,8 +635,8 @@ mod tests {
         crate::open_readonly(path).unwrap()
     }
 
-    fn bytes(path: &Path) -> Vec<u8> {
-        fs::read(path).unwrap_or_default()
+    fn bytes(b: &saman::Blocking, path: &Path) -> Vec<u8> {
+        eitri::fs::read(b, path).unwrap_or_default()
     }
 
     fn wal(path: &Path) -> PathBuf {
@@ -663,152 +662,158 @@ mod tests {
 
     #[test]
     fn fields_blanked_in_every_version() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let c = canary();
-            let (n, _) = create(
-                &h,
-                agent(),
-                task("task:a", &format!("t {c}"), "b1", json!({ "k": c })),
-            )
-            .await;
-            change(&h, agent(), n, body(format!("b2 {c}"))).await;
-            change(&h, agent(), n, body(format!("b3 {c}"))).await;
-            let report = excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "pasted by mistake".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let m = marker(report.tx);
-            let dm = json!({ "excised": report.tx }).to_string();
-            let rows = stored(&path, n);
-            assert_eq!(rows.len(), 3, "the versions stay");
-            for (ver, title, body, data) in rows {
-                assert_eq!(title.as_deref(), Some(m.as_str()), "title of ver {ver}");
-                assert_eq!(body.as_deref(), Some(m.as_str()), "body of ver {ver}");
-                assert_eq!(data, dm, "data of ver {ver}");
-            }
-            assert_eq!((report.entities, report.versions), (1, 3));
-            // Who changed what stays: the status was not named, and field_tx still names the writers.
-            let (status, ver, field_tx): (String, i64, String) = ro(&path)
-                .query_row(
-                    "select status, ver, field_tx from entity where n = ?1",
-                    [n],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let c = canary();
+                let (n, _) = create(
+                    &h,
+                    agent(),
+                    task("task:a", &format!("t {c}"), "b1", json!({ "k": c })),
                 )
+                .await;
+                change(&h, agent(), n, body(format!("b2 {c}"))).await;
+                change(&h, agent(), n, body(format!("b3 {c}"))).await;
+                let report = excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "pasted by mistake".into(),
+                    vec![],
+                )
+                .await
                 .unwrap();
-            assert_eq!((status.as_str(), ver), ("open", 3));
-            let field_tx: BTreeMap<String, i64> = serde_json::from_str(&field_tx).unwrap();
-            assert!(field_tx.values().all(|t| *t != report.tx), "{field_tx:?}");
-            // Only named fields: a second excise of the status alone leaves the rest as they are.
-            let r2 = excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                Some(vec!["status".into()]),
-                "again".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let (status, title): (String, String) = ro(&path)
-                .query_row("select status, title from entity where n = ?1", [n], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
+                let m = marker(report.tx);
+                let dm = json!({ "excised": report.tx }).to_string();
+                let rows = stored(&path, n);
+                assert_eq!(rows.len(), 3, "the versions stay");
+                for (ver, title, body, data) in rows {
+                    assert_eq!(title.as_deref(), Some(m.as_str()), "title of ver {ver}");
+                    assert_eq!(body.as_deref(), Some(m.as_str()), "body of ver {ver}");
+                    assert_eq!(data, dm, "data of ver {ver}");
+                }
+                assert_eq!((report.entities, report.versions), (1, 3));
+                // Who changed what stays: the status was not named, and field_tx still names the writers.
+                let (status, ver, field_tx): (String, i64, String) = ro(&path)
+                    .query_row(
+                        "select status, ver, field_tx from entity where n = ?1",
+                        [n],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap();
+                assert_eq!((status.as_str(), ver), ("open", 3));
+                let field_tx: BTreeMap<String, i64> = serde_json::from_str(&field_tx).unwrap();
+                assert!(field_tx.values().all(|t| *t != report.tx), "{field_tx:?}");
+                // Only named fields: a second excise of the status alone leaves the rest as they are.
+                let r2 = excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    Some(vec!["status".into()]),
+                    "again".into(),
+                    vec![],
+                )
+                .await
                 .unwrap();
-            assert_eq!((status, title), (marker(r2.tx), m));
-            // Unknown fields, an empty reason and an agent are refused before anything is written.
-            for (meta, fields, reason) in [
-                (user(), Some(vec!["id".to_string()]), "r"),
-                (user(), Some(vec![]), "r"),
-                (user(), None, "  "),
-                (agent(), None, "r"),
-            ] {
+                let (status, title): (String, String) = ro(&path)
+                    .query_row("select status, title from entity where n = ?1", [n], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .unwrap();
+                assert_eq!((status, title), (marker(r2.tx), m));
+                // Unknown fields, an empty reason and an agent are refused before anything is written.
+                for (meta, fields, reason) in [
+                    (user(), Some(vec!["id".to_string()]), "r"),
+                    (user(), Some(vec![]), "r"),
+                    (user(), None, "  "),
+                    (agent(), None, "r"),
+                ] {
+                    let e = excise(
+                        &h,
+                        meta,
+                        Target::Entity("task:a".into()),
+                        fields,
+                        reason.into(),
+                        vec![],
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(matches!(e, WriteError::Refused(_)), "{e:?}");
+                }
                 let e = excise(
                     &h,
-                    meta,
-                    Target::Entity("task:a".into()),
-                    fields,
-                    reason.into(),
+                    user(),
+                    Target::Entity("task:none".into()),
+                    None,
+                    "r".into(),
                     vec![],
                 )
                 .await
                 .unwrap_err();
-                assert!(matches!(e, WriteError::Refused(_)), "{e:?}");
-            }
-            let e = excise(
-                &h,
-                user(),
-                Target::Entity("task:none".into()),
-                None,
-                "r".into(),
-                vec![],
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(e, WriteError::Refused("no entity task:none".into()));
-            stop(w).await;
+                assert_eq!(e, WriteError::Refused("no entity task:none".into()));
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_tx_target_blanks_only_what_it_wrote() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let c = canary();
-            let (n, _) = create(
-                &h,
-                agent(),
-                task("task:a", "a plain title", "b1", json!({})),
-            )
-            .await;
-            let t = change(&h, agent(), n, body(format!("b2 {c}"))).await;
-            change(
-                &h,
-                agent(),
-                n,
-                Changes {
-                    status: Some(Some("done".into())),
-                    ..Default::default()
-                },
-            )
-            .await;
-            let report = excise(&h, user(), Target::Tx(t), None, "secret".into(), vec![])
-                .await
-                .unwrap();
-            let m = marker(report.tx);
-            let rows = stored(&path, n);
-            let bodies: Vec<Option<String>> = rows.iter().map(|r| r.2.clone()).collect();
-            // ver 1 (b1) stays; ver 2 (written by t) and ver 3 (the status change, body still t's) are blanked.
-            assert_eq!(
-                bodies,
-                [Some("b1".into()), Some(m.clone()), Some(m.clone())]
-            );
-            assert!(rows.iter().all(|r| r.1.as_deref() == Some("a plain title")));
-            let status: String = ro(&path)
-                .query_row("select status from entity where n = ?1", [n], |r| r.get(0))
-                .unwrap();
-            assert_eq!(status, "done", "a field the tx did not write stays");
-            assert_eq!((report.entities, report.versions), (1, 2));
-            assert!(
-                report
-                    .needles
-                    .iter()
-                    .any(|x| x == format!("b2 {c}").as_bytes())
-            );
-            let e = excise(&h, user(), Target::Tx(9999), None, "r".into(), vec![])
-                .await
-                .unwrap_err();
-            assert_eq!(e, WriteError::Refused("no tx 9999".into()));
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let c = canary();
+                let (n, _) = create(
+                    &h,
+                    agent(),
+                    task("task:a", "a plain title", "b1", json!({})),
+                )
+                .await;
+                let t = change(&h, agent(), n, body(format!("b2 {c}"))).await;
+                change(
+                    &h,
+                    agent(),
+                    n,
+                    Changes {
+                        status: Some(Some("done".into())),
+                        ..Default::default()
+                    },
+                )
+                .await;
+                let report = excise(&h, user(), Target::Tx(t), None, "secret".into(), vec![])
+                    .await
+                    .unwrap();
+                let m = marker(report.tx);
+                let rows = stored(&path, n);
+                let bodies: Vec<Option<String>> = rows.iter().map(|r| r.2.clone()).collect();
+                // ver 1 (b1) stays; ver 2 (written by t) and ver 3 (the status change, body still t's) are blanked.
+                assert_eq!(
+                    bodies,
+                    [Some("b1".into()), Some(m.clone()), Some(m.clone())]
+                );
+                assert!(rows.iter().all(|r| r.1.as_deref() == Some("a plain title")));
+                let status: String = ro(&path)
+                    .query_row("select status from entity where n = ?1", [n], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(status, "done", "a field the tx did not write stays");
+                assert_eq!((report.entities, report.versions), (1, 2));
+                assert!(
+                    report
+                        .needles
+                        .iter()
+                        .any(|x| x == format!("b2 {c}").as_bytes())
+                );
+                let e = excise(&h, user(), Target::Tx(9999), None, "r".into(), vec![])
+                    .await
+                    .unwrap_err();
+                assert_eq!(e, WriteError::Refused("no tx 9999".into()));
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     /// The FTS shadow tables' bytes (segments and their index).
@@ -836,89 +841,97 @@ mod tests {
 
     #[test]
     fn fts_has_no_token() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let c = canary();
-            let (n, _) = create(
-                &h,
-                agent(),
-                task("task:a", &c, &format!("x {c}"), json!({})),
-            )
-            .await;
-            change(&h, agent(), n, body(format!("y {c}"))).await;
-            create(
-                &h,
-                agent(),
-                task("task:b", "another one", "other words", json!({})),
-            )
-            .await;
-            assert!(
-                contains(&fts_bytes(&path), c.as_bytes()),
-                "the token is indexed"
-            );
-            assert_eq!(find_fts(&ro(&path), &c, 10).unwrap().len(), 1);
-            excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "r".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            assert!(find_fts(&ro(&path), &c, 10).unwrap().is_empty());
-            assert!(
-                !contains(&fts_bytes(&path), c.as_bytes()),
-                "no token left in the index"
-            );
-            // The marker is indexed in its place, and the other entity is still found.
-            let hits = find_fts(&ro(&path), "excised", 10).unwrap();
-            assert_eq!(hits.iter().map(|h| h.n).collect::<Vec<_>>(), [n]);
-            assert_eq!(find_fts(&ro(&path), "another", 10).unwrap().len(), 1);
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let c = canary();
+                let (n, _) = create(
+                    &h,
+                    agent(),
+                    task("task:a", &c, &format!("x {c}"), json!({})),
+                )
+                .await;
+                change(&h, agent(), n, body(format!("y {c}"))).await;
+                create(
+                    &h,
+                    agent(),
+                    task("task:b", "another one", "other words", json!({})),
+                )
+                .await;
+                assert!(
+                    contains(&fts_bytes(&path), c.as_bytes()),
+                    "the token is indexed"
+                );
+                assert_eq!(find_fts(&ro(&path), &c, 10).unwrap().len(), 1);
+                excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "r".into(),
+                    vec![],
+                )
+                .await
+                .unwrap();
+                assert!(find_fts(&ro(&path), &c, 10).unwrap().is_empty());
+                assert!(
+                    !contains(&fts_bytes(&path), c.as_bytes()),
+                    "no token left in the index"
+                );
+                // The marker is indexed in its place, and the other entity is still found.
+                let hits = find_fts(&ro(&path), "excised", 10).unwrap();
+                assert_eq!(hits.iter().map(|h| h.n).collect::<Vec<_>>(), [n]);
+                assert_eq!(find_fts(&ro(&path), "another", 10).unwrap().len(), 1);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn vec_row_gone() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let (n, _) = create(&h, agent(), task("task:a", "a title here", "b", json!({}))).await;
-            let (m, _) = create(&h, agent(), task("task:b", "b title here", "b", json!({}))).await;
-            h.write(user(), move |tx: &mut Tx<'_>| {
-                vec_put(tx, n, "m", &[0.5, -0.25])?;
-                vec_put(tx, m, "m", &[0.5, -0.25])
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let (n, _) =
+                    create(&h, agent(), task("task:a", "a title here", "b", json!({}))).await;
+                let (m, _) =
+                    create(&h, agent(), task("task:b", "b title here", "b", json!({}))).await;
+                h.write(user(), move |tx: &mut Tx<'_>| {
+                    vec_put(tx, n, "m", &[0.5, -0.25])?;
+                    vec_put(tx, m, "m", &[0.5, -0.25])
+                })
+                .await
+                .unwrap();
+                excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "r".into(),
+                    vec![],
+                )
+                .await
+                .unwrap();
+                let left: Vec<i64> = {
+                    let c = ro(&path);
+                    let mut st = c.prepare("select n from entity_vec order by n").unwrap();
+                    st.query_map([], |r| r.get(0))
+                        .unwrap()
+                        .map(|r| r.unwrap())
+                        .collect()
+                };
+                assert_eq!(
+                    left,
+                    [m],
+                    "the excised entity's vector is gone; the embedder makes it again"
+                );
+                stop(w).await;
             })
-            .await
-            .unwrap();
-            excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "r".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let left: Vec<i64> = {
-                let c = ro(&path);
-                let mut st = c.prepare("select n from entity_vec order by n").unwrap();
-                st.query_map([], |r| r.get(0))
-                    .unwrap()
-                    .map(|r| r.unwrap())
-                    .collect()
-            };
-            assert_eq!(
-                left,
-                [m],
-                "the excised entity's vector is gone; the embedder makes it again"
-            );
-            stop(w).await;
         })
+        .unwrap();
     }
 
     /// Records what it was told and writes one row into the tests' `t` table with the tx it ran in.
@@ -941,240 +954,254 @@ mod tests {
 
     #[test]
     fn blankers_run_in_the_same_tx() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let (n, t1) = create(&h, agent(), task("task:a", "a title here", "b", json!({}))).await;
-            let t2 = change(&h, agent(), n, body("b2".into())).await;
-            let probe = Arc::new(Probe {
-                seen: Default::default(),
-                fail: false,
-            });
-            let twice: Vec<Arc<dyn Blanker>> = vec![probe.clone(), probe.clone()];
-            let report = excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "r".into(),
-                twice,
-            )
-            .await
-            .unwrap();
-            assert_eq!(report.blanked, 4, "each blanker's count is summed");
-            let seen = saman::lock(&probe.seen).clone();
-            assert_eq!(
-                seen[0],
-                Excised {
-                    entities: vec![n],
-                    txs: vec![t1, t2],
-                    marker: marker(report.tx),
-                }
-            );
-            let txs: Vec<i64> = {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let (n, t1) =
+                    create(&h, agent(), task("task:a", "a title here", "b", json!({}))).await;
+                let t2 = change(&h, agent(), n, body("b2".into())).await;
+                let probe = Arc::new(Probe {
+                    seen: Default::default(),
+                    fail: false,
+                });
+                let twice: Vec<Arc<dyn Blanker>> = vec![probe.clone(), probe.clone()];
+                let report = excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "r".into(),
+                    twice,
+                )
+                .await
+                .unwrap();
+                assert_eq!(report.blanked, 4, "each blanker's count is summed");
+                let seen = saman::lock(&probe.seen).clone();
+                assert_eq!(
+                    seen[0],
+                    Excised {
+                        entities: vec![n],
+                        txs: vec![t1, t2],
+                        marker: marker(report.tx),
+                    }
+                );
+                let txs: Vec<i64> = {
+                    let c = ro(&path);
+                    let mut st = c.prepare("select tx from t").unwrap();
+                    st.query_map([], |r| r.get(0))
+                        .unwrap()
+                        .map(|r| r.unwrap())
+                        .collect()
+                };
+                assert_eq!(txs, [report.tx, report.tx], "in the excise's own tx");
+                // A failing blanker fails the whole excise: nothing is blanked, nothing logged.
+                let (m, _) = create(
+                    &h,
+                    agent(),
+                    task("task:b", "keep this title", "b", json!({})),
+                )
+                .await;
+                let failing: Arc<dyn Blanker> = Arc::new(Probe {
+                    seen: Default::default(),
+                    fail: true,
+                });
+                let e = excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:b".into()),
+                    None,
+                    "r".into(),
+                    vec![failing],
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(e, WriteError::Refused("the probe failed".into()));
                 let c = ro(&path);
-                let mut st = c.prepare("select tx from t").unwrap();
-                st.query_map([], |r| r.get(0))
-                    .unwrap()
-                    .map(|r| r.unwrap())
-                    .collect()
-            };
-            assert_eq!(txs, [report.tx, report.tx], "in the excise's own tx");
-            // A failing blanker fails the whole excise: nothing is blanked, nothing logged.
-            let (m, _) = create(
-                &h,
-                agent(),
-                task("task:b", "keep this title", "b", json!({})),
-            )
-            .await;
-            let failing: Arc<dyn Blanker> = Arc::new(Probe {
-                seen: Default::default(),
-                fail: true,
-            });
-            let e = excise(
-                &h,
-                user(),
-                Target::Entity("task:b".into()),
-                None,
-                "r".into(),
-                vec![failing],
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(e, WriteError::Refused("the probe failed".into()));
-            let c = ro(&path);
-            let title: String = c
-                .query_row("select title from entity where n = ?1", [m], |r| r.get(0))
-                .unwrap();
-            assert_eq!(title, "keep this title");
-            let logged: i64 = c
-                .query_row("select count(*) from excise_log", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(logged, 1, "only the first excise");
-            stop(w).await;
+                let title: String = c
+                    .query_row("select title from entity where n = ?1", [m], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(title, "keep this title");
+                let logged: i64 = c
+                    .query_row("select count(*) from excise_log", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(logged, 1, "only the first excise");
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn log_never_holds_content() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let c = canary();
-            create(&h, agent(), task("task:a", &c, &c, json!({ "k": c }))).await;
-            let report = excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "a token was pasted".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let row: (i64, String, String, String) = ro(&path)
-                .query_row(
-                    "select tx, target, fields, reason from excise_log",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let c = canary();
+                create(&h, agent(), task("task:a", &c, &c, json!({ "k": c }))).await;
+                let report = excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "a token was pasted".into(),
+                    vec![],
                 )
+                .await
                 .unwrap();
-            assert_eq!(
-                row,
-                (
-                    report.tx,
-                    "task:a".into(),
-                    r#"["title","body","data"]"#.into(),
-                    "a token was pasted".into()
-                )
-            );
-            // Neither the log nor the excise's own tx row nor its serialized report names the content.
-            let tx_row: String = ro(&path)
-                .query_row(
-                    "select json_array(actor, class, tool, note, answer) from tx where id = ?1",
-                    [report.tx],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            let shown = serde_json::to_string(&report).unwrap();
-            for text in [format!("{row:?}"), tx_row, shown] {
-                assert!(!text.contains(&c), "{text}");
-            }
-            assert!(
-                report.needles.iter().any(|x| x == c.as_bytes()),
-                "kept in memory only"
-            );
-            stop(w).await;
+                let row: (i64, String, String, String) = ro(&path)
+                    .query_row(
+                        "select tx, target, fields, reason from excise_log",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    row,
+                    (
+                        report.tx,
+                        "task:a".into(),
+                        r#"["title","body","data"]"#.into(),
+                        "a token was pasted".into()
+                    )
+                );
+                // Neither the log nor the excise's own tx row nor its serialized report names the content.
+                let tx_row: String = ro(&path)
+                    .query_row(
+                        "select json_array(actor, class, tool, note, answer) from tx where id = ?1",
+                        [report.tx],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let shown = serde_json::to_string(&report).unwrap();
+                for text in [format!("{row:?}"), tx_row, shown] {
+                    assert!(!text.contains(&c), "{text}");
+                }
+                assert!(
+                    report.needles.iter().any(|x| x == c.as_bytes()),
+                    "kept in memory only"
+                );
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn tx_answer_and_note_are_blanked() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let c = canary();
-            let title = format!("t {c}");
-            let new = task("task:a", &title, "b", json!({}));
-            let first = h
-                .write(keyed("agent:s1", "r-1"), move |tx: &mut Tx<'_>| {
-                    Ok(entity::create(tx, new)?.title)
-                })
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let c = canary();
+                let title = format!("t {c}");
+                let new = task("task:a", &title, "b", json!({}));
+                let first = h
+                    .write(keyed("agent:s1", "r-1"), move |tx: &mut Tx<'_>| {
+                        Ok(entity::create(tx, new)?.title)
+                    })
+                    .await
+                    .unwrap();
+                let n: i64 = ro(&path)
+                    .query_row("select n from entity where id = 'task:a'", [], |r| r.get(0))
+                    .unwrap();
+                let mut noted = agent();
+                noted.note = Some(format!("because {c}"));
+                let t2 = change(&h, noted, n, body("b2".into())).await;
+                let mut other = agent();
+                other.note = Some("an unrelated note".into());
+                create(&h, other, task("task:b", "b title here", "b", json!({}))).await;
+                let report = excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "r".into(),
+                    vec![],
+                )
                 .await
                 .unwrap();
-            let n: i64 = ro(&path)
-                .query_row("select n from entity where id = 'task:a'", [], |r| r.get(0))
-                .unwrap();
-            let mut noted = agent();
-            noted.note = Some(format!("because {c}"));
-            let t2 = change(&h, noted, n, body("b2".into())).await;
-            let mut other = agent();
-            other.note = Some("an unrelated note".into());
-            create(&h, other, task("task:b", "b title here", "b", json!({}))).await;
-            let report = excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "r".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let m = marker(report.tx);
-            assert_eq!(report.txs_blanked, 2);
-            let c2 = ro(&path);
-            let row = |id: i64| -> (Option<String>, Option<String>) {
-                c2.query_row("select answer, note from tx where id = ?1", [id], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .unwrap()
-            };
-            assert_eq!(
-                row(first.tx),
-                (Some(m.clone()), None),
-                "an unset note stays unset"
-            );
-            assert_eq!(row(t2), (None, Some(m.clone())));
-            let unrelated: String = c2
-                .query_row(
-                    "select note from tx where note like 'an unrelated%'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(unrelated, "an unrelated note");
-            assert!(
-                report
-                    .needles
-                    .iter()
-                    .any(|x| x == format!("because {c}").as_bytes())
-            );
-            stop(w).await;
+                let m = marker(report.tx);
+                assert_eq!(report.txs_blanked, 2);
+                let c2 = ro(&path);
+                let row = |id: i64| -> (Option<String>, Option<String>) {
+                    c2.query_row("select answer, note from tx where id = ?1", [id], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .unwrap()
+                };
+                assert_eq!(
+                    row(first.tx),
+                    (Some(m.clone()), None),
+                    "an unset note stays unset"
+                );
+                assert_eq!(row(t2), (None, Some(m.clone())));
+                let unrelated: String = c2
+                    .query_row(
+                        "select note from tx where note like 'an unrelated%'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(unrelated, "an unrelated note");
+                assert!(
+                    report
+                        .needles
+                        .iter()
+                        .any(|x| x == format!("because {c}").as_bytes())
+                );
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_replay_after_excise_is_refused() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let make = || {
-                let new = task("task:a", "a secret title", "b", json!({}));
-                move |tx: &mut Tx<'_>| Ok(entity::create(tx, new)?.title)
-            };
-            let first = h.write(keyed("agent:s1", "r-1"), make()).await.unwrap();
-            assert_eq!(first.value.as_deref(), Some("a secret title"));
-            excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "r".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let again = h.write(keyed("agent:s1", "r-1"), make()).await.unwrap_err();
-            assert_eq!(
-                again,
-                WriteError::Refused("this answer was excised; read the entity".into())
-            );
-            let entities: i64 = ro(&path)
-                .query_row("select count(*) from entity", [], |r| r.get(0))
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let make = || {
+                    let new = task("task:a", "a secret title", "b", json!({}));
+                    move |tx: &mut Tx<'_>| Ok(entity::create(tx, new)?.title)
+                };
+                let first = h.write(keyed("agent:s1", "r-1"), make()).await.unwrap();
+                assert_eq!(first.value.as_deref(), Some("a secret title"));
+                excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "r".into(),
+                    vec![],
+                )
+                .await
                 .unwrap();
-            assert_eq!(entities, 1, "the repeat ran nothing");
-            stop(w).await;
+                let again = h.write(keyed("agent:s1", "r-1"), make()).await.unwrap_err();
+                assert_eq!(
+                    again,
+                    WriteError::Refused("this answer was excised; read the entity".into())
+                );
+                let entities: i64 = ro(&path)
+                    .query_row("select count(*) from entity", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(entities, 1, "the repeat ran nothing");
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     /// A keyed write that wrote no version of the target still loses its answer when the answer quotes the target's
     /// text, or the write linked the target: its replay names nothing of it (call 3).
     #[test]
     fn an_answer_that_names_the_target_is_blanked() {
+        saman::entry(|b2| {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
+            let (w, h, path) = spawn(b2, &dir);
             let c = canary();
             let title = format!("t {c}");
             let (a, _) = create(&h, agent(), task("task:a", &title, "b", json!({}))).await;
@@ -1238,72 +1265,76 @@ mod tests {
             assert_eq!(report.entities, 1);
             stop(w).await;
         })
+    }).unwrap();
     }
 
     #[test]
     fn holding_lists_backups_and_exports() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let c = canary();
-            // A quote in the title: an export holds it JSON-escaped.
-            let title = format!("say \"{c}\"");
-            create(&h, agent(), task("task:a", &title, "b", json!({}))).await;
-            let report = excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "r".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let data = dir.path();
-            let backup = data.join("backup");
-            let export = data.join("export").join("e1");
-            fs::create_dir_all(&backup).unwrap();
-            fs::create_dir_all(&export).unwrap();
-            let mut held = title.clone().into_bytes();
-            held.splice(0..0, vec![0u8; CHUNK - 5]); // across a chunk boundary
-            eitri::replace_file_async(&backup.join("work-20261020.db"), &held)
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let c = canary();
+                // A quote in the title: an export holds it JSON-escaped.
+                let title = format!("say \"{c}\"");
+                create(&h, agent(), task("task:a", &title, "b", json!({}))).await;
+                let report = excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "r".into(),
+                    vec![],
+                )
                 .await
                 .unwrap();
-            eitri::replace_file_async(&backup.join("work-20261021.db"), b"nothing here")
+                let data = dir.path();
+                let backup = data.join("backup");
+                let export = data.join("export").join("e1");
+                eitri::fs::create_dir_all_async(&backup).await.unwrap();
+                eitri::fs::create_dir_all_async(&export).await.unwrap();
+                let mut held = title.clone().into_bytes();
+                held.splice(0..0, vec![0u8; CHUNK - 5]); // across a chunk boundary
+                eitri::replace_file_async(&backup.join("work-20261020.db"), &held)
+                    .await
+                    .unwrap();
+                eitri::replace_file_async(&backup.join("work-20261021.db"), b"nothing here")
+                    .await
+                    .unwrap();
+                let escaped = serde_json::to_string(&title).unwrap();
+                eitri::replace_file_async(
+                    &export.join("entities.jsonl"),
+                    format!("{{\"title\":{escaped}}}\n").as_bytes(),
+                )
                 .await
                 .unwrap();
-            let escaped = serde_json::to_string(&title).unwrap();
-            eitri::replace_file_async(
-                &export.join("entities.jsonl"),
-                format!("{{\"title\":{escaped}}}\n").as_bytes(),
-            )
-            .await
-            .unwrap();
-            eitri::replace_file_async(&export.join("links.jsonl"), b"")
-                .await
-                .unwrap();
-            let files = kept_copies(&path);
-            assert_eq!(
-                files,
-                [
-                    backup.join("work-20261020.db"),
-                    backup.join("work-20261021.db"),
-                    export.join("entities.jsonl"),
-                    export.join("links.jsonl"),
-                ]
-            );
-            let mut with_gone = files.clone();
-            with_gone.push(backup.join("gone.db"));
-            assert_eq!(
-                holding(&with_gone, &report.needles),
-                [
-                    backup.join("work-20261020.db"),
-                    export.join("entities.jsonl"),
-                ]
-            );
-            assert!(holding(&files, &[]).is_empty());
-            stop(w).await;
+                eitri::replace_file_async(&export.join("links.jsonl"), b"")
+                    .await
+                    .unwrap();
+                let files = kept_copies(b, &path);
+                assert_eq!(
+                    files,
+                    [
+                        backup.join("work-20261020.db"),
+                        backup.join("work-20261021.db"),
+                        export.join("entities.jsonl"),
+                        export.join("links.jsonl"),
+                    ]
+                );
+                let mut with_gone = files.clone();
+                with_gone.push(backup.join("gone.db"));
+                assert_eq!(
+                    holding(b, &with_gone, &report.needles),
+                    [
+                        backup.join("work-20261020.db"),
+                        export.join("entities.jsonl"),
+                    ]
+                );
+                assert!(holding(b, &files, &[]).is_empty());
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -1320,14 +1351,14 @@ mod tests {
                 format!("{line}{{\"text\":\"plain\"}}\n").as_bytes(),
             )
             .unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
             let mut needles = BTreeSet::new();
             push_needle(&title, &mut needles);
             let needles: Vec<Vec<u8>> = needles.into_iter().collect();
             assert!(redact(b, &file, &needles, "[excised 9]").unwrap());
             let text = eitri::read_string(b, &file, crate::graph::READ_CAP).unwrap();
             assert_eq!(text, "{\"text\":\"[excised 9]\"}\n{\"text\":\"plain\"}\n");
-            let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            let mode = eitri::fs::metadata(b, &file).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
             assert!(!tmp_of(&file).exists());
             assert!(
@@ -1340,105 +1371,111 @@ mod tests {
 
     #[test]
     fn no_trace_in_file_or_wal() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            let c = canary();
-            // A keyed write whose answer is the canary title.
-            let new = task(
-                "task:a",
-                &format!("t {c}"),
-                &format!("b1 {c}"),
-                json!({ "k": c }),
-            );
-            h.write(keyed("agent:s1", "r-1"), move |tx: &mut Tx<'_>| {
-                Ok(entity::create(tx, new)?.title)
-            })
-            .await
-            .unwrap();
-            let n: i64 = ro(&path)
-                .query_row("select n from entity where id = 'task:a'", [], |r| r.get(0))
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                let c = canary();
+                // A keyed write whose answer is the canary title.
+                let new = task(
+                    "task:a",
+                    &format!("t {c}"),
+                    &format!("b1 {c}"),
+                    json!({ "k": c }),
+                );
+                h.write(keyed("agent:s1", "r-1"), move |tx: &mut Tx<'_>| {
+                    Ok(entity::create(tx, new)?.title)
+                })
+                .await
                 .unwrap();
-            // The body edited twice (three versions); a tx note.
-            let mut noted = agent();
-            noted.note = Some(format!("why {c}"));
-            change(&h, noted, n, body(format!("b2 {c}"))).await;
-            change(&h, agent(), n, body(format!("b3 {c}"))).await;
-            let both = |path: &Path| [bytes(path), bytes(&wal(path))].concat();
-            assert!(
-                contains(&both(&path), c.as_bytes()),
-                "the canary is in the file first"
-            );
-            excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "r".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let report = scrub(&h).await.unwrap();
-            assert_eq!(
-                report,
-                ScrubReport {
-                    wal_truncated: true,
-                    blocked_by: None
-                }
-            );
-            assert!(
-                !contains(&bytes(&path), c.as_bytes()),
-                "work.db holds the canary"
-            );
-            assert!(
-                !contains(&bytes(&wal(&path)), c.as_bytes()),
-                "work.db-wal holds the canary"
-            );
-            stop(w).await;
+                let n: i64 = ro(&path)
+                    .query_row("select n from entity where id = 'task:a'", [], |r| r.get(0))
+                    .unwrap();
+                // The body edited twice (three versions); a tx note.
+                let mut noted = agent();
+                noted.note = Some(format!("why {c}"));
+                change(&h, noted, n, body(format!("b2 {c}"))).await;
+                change(&h, agent(), n, body(format!("b3 {c}"))).await;
+                let both = |path: &Path| [bytes(b, path), bytes(b, &wal(path))].concat();
+                assert!(
+                    contains(&both(&path), c.as_bytes()),
+                    "the canary is in the file first"
+                );
+                excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "r".into(),
+                    vec![],
+                )
+                .await
+                .unwrap();
+                let report = scrub(&h).await.unwrap();
+                assert_eq!(
+                    report,
+                    ScrubReport {
+                        wal_truncated: true,
+                        blocked_by: None
+                    }
+                );
+                assert!(
+                    !contains(&bytes(b, &path), c.as_bytes()),
+                    "work.db holds the canary"
+                );
+                assert!(
+                    !contains(&bytes(b, &wal(&path)), c.as_bytes()),
+                    "work.db-wal holds the canary"
+                );
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_reader_blocks_truncate_and_the_report_says_so() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn(&dir);
-            create(&h, agent(), task("task:a", "a title here", "b", json!({}))).await;
-            // A read transaction pins a snapshot in the WAL.
-            let reader = ro(&path);
-            reader.execute_batch("begin").unwrap();
-            let _: i64 = reader
-                .query_row("select count(*) from entity", [], |r| r.get(0))
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn(b, &dir);
+                create(&h, agent(), task("task:a", "a title here", "b", json!({}))).await;
+                // A read transaction pins a snapshot in the WAL.
+                let reader = ro(&path);
+                reader.execute_batch("begin").unwrap();
+                let _: i64 = reader
+                    .query_row("select count(*) from entity", [], |r| r.get(0))
+                    .unwrap();
+                excise(
+                    &h,
+                    user(),
+                    Target::Entity("task:a".into()),
+                    None,
+                    "r".into(),
+                    vec![],
+                )
+                .await
                 .unwrap();
-            excise(
-                &h,
-                user(),
-                Target::Entity("task:a".into()),
-                None,
-                "r".into(),
-                vec![],
-            )
-            .await
-            .unwrap();
-            let report = scrub(&h).await.unwrap();
-            assert!(!report.wal_truncated);
-            assert_eq!(
-                report.blocked_by,
-                Some(crate::graph::writer::Blocker::Readers)
-            );
-            let shown = serde_json::to_value(&report).unwrap();
-            assert_eq!(shown["wal_truncated"], json!(false));
-            assert_eq!(shown["blocked_by"], json!("readers"));
-            // Once the reader is gone, scrub on its own finishes the job.
-            reader.execute_batch("commit").unwrap();
-            drop(reader);
-            let again = scrub(&h).await.unwrap();
-            assert!(
-                again.wal_truncated && again.blocked_by.is_none(),
-                "{again:?}"
-            );
-            stop(w).await;
+                let report = scrub(&h).await.unwrap();
+                assert!(!report.wal_truncated);
+                assert_eq!(
+                    report.blocked_by,
+                    Some(crate::graph::writer::Blocker::Readers)
+                );
+                let shown = serde_json::to_value(&report).unwrap();
+                assert_eq!(shown["wal_truncated"], json!(false));
+                assert_eq!(shown["blocked_by"], json!("readers"));
+                // Once the reader is gone, scrub on its own finishes the job.
+                reader.execute_batch("commit").unwrap();
+                drop(reader);
+                let again = scrub(&h).await.unwrap();
+                assert!(
+                    again.wal_truncated && again.blocked_by.is_none(),
+                    "{again:?}"
+                );
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 }

@@ -1,5 +1,5 @@
-//! One ability, `probe`: opens a TCP connection through std, so the component imports `wasi:sockets`. The host
-//! does not link it, so this component must fail to load.
+//! One ability, `probe`: opens a TCP listener through std, so the component imports `wasi:sockets`. The host
+//! does not link it, so this component must fail to load. (A guest cannot call `eitri`: its token is a host thread's.)
 
 #![no_main]
 
@@ -9,8 +9,8 @@ struct C;
 
 impl ability::Guest for C {
     fn call(_tool: String, _args_json: String) -> Result<String, String> {
-        match std::net::TcpStream::connect("192.0.2.1:9") {
-            Ok(_) => Ok("connected".to_string()),
+        match std::net::TcpListener::bind("127.0.0.1:0") {
+            Ok(_) => Ok("listening".to_string()),
             Err(e) => Err(e.to_string()),
         }
     }

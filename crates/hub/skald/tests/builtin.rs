@@ -12,7 +12,7 @@ fn packs_dir() -> PathBuf {
 
 fn all(b2: &saman::Blocking) -> Vec<(String, Manifest)> {
     let mut out = Vec::new();
-    for e in std::fs::read_dir(packs_dir()).expect("packs/ exists") {
+    for e in eitri::fs::read_dir(b2, packs_dir()).expect("packs/ exists") {
         let e = e.unwrap();
         if !e.file_type().unwrap().is_dir() {
             continue;
@@ -210,7 +210,7 @@ fn the_php_pack_names_the_grammars_its_mode_needs_and_owns_only_its_own() {
 #[test]
 fn the_compiled_in_manifests_are_the_packs_folder() {
     saman::entry(|b| {
-        let mut folders: Vec<String> = std::fs::read_dir(packs_dir())
+        let mut folders: Vec<String> = eitri::fs::read_dir(b, packs_dir())
             .unwrap()
             .flatten()
             .filter(|e| e.file_type().unwrap().is_dir())

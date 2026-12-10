@@ -434,10 +434,10 @@ mod tests {
     use super::*;
     use crate::timeline::snapshot::{take, take_base};
 
-    fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    fn dirs(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all(b, &wt).unwrap();
         (d, root, wt)
     }
 
@@ -445,14 +445,14 @@ mod tests {
     #[test]
     fn hunks_of_one_file_against_the_base() {
         saman::entry(|b| {
-            let (_d, root, wt) = dirs();
+            let (_d, root, wt) = dirs(b);
             eitri::fs::write(b, wt.join("a.txt"), "one\ntwo\n").unwrap();
             eitri::fs::write(b, wt.join("b.txt"), "x\n").unwrap();
             let base = take_base(b, &root, &wt, "k").unwrap();
             eitri::fs::write(b, wt.join("a.txt"), "one\n2\n").unwrap();
             eitri::fs::write(b, wt.join("b.txt"), "y\n").unwrap();
             let t = take(b, &root, &wt, "s1", 1, &[]).unwrap();
-            std::fs::remove_dir_all(&wt).unwrap();
+            eitri::fs::remove_dir_all(b, &wt).unwrap();
             let d = snapshot::patch(b, &root, &wt, &base, &t, "a.txt").unwrap();
             assert!(d.contains("-two\n+2\n"), "{d}");
             assert!(!d.contains("b.txt"), "{d}");
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn file_at_a_step_is_the_snapshot_blob() {
         saman::entry(|b| {
-            let (_d, root, wt) = dirs();
+            let (_d, root, wt) = dirs(b);
             eitri::fs::write(b, wt.join("a.bin"), [0u8, 159, 146, 150, 10]).unwrap();
             let t1 = take(b, &root, &wt, "s1", 1, &[]).unwrap();
             eitri::fs::write(b, wt.join("a.bin"), "later\n").unwrap();

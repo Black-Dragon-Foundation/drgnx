@@ -194,7 +194,7 @@ fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
             .trim()
             .to_owned()
     };
-    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+    let Ok(tasks) = eitri::fs::read_dir(b, format!("/proc/{pid}/task")) else {
         return out;
     };
     let mut rows: Vec<String> = tasks
@@ -299,7 +299,7 @@ impl Runner<'_> {
         let mut out = String::new();
         for a in asks {
             let idx = self.hub_index(None).ok();
-            let json = self.subst(idx, &a["json"], true);
+            let json = self.subst(b, idx, &a["json"], true);
             let name = str_of(a, "conn").unwrap_or("c").to_string();
             let what = json
                 .get("method")
@@ -392,7 +392,7 @@ fn str_of<'a>(o: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
 
 /// PATH, or, when its last component has `*` or `?`, the first entry of its directory (in name order) that matches it;
 /// a pattern that matches nothing stays as it is (a file that does not exist).
-fn glob_file(path: &str) -> String {
+fn glob_file(b: &saman::Blocking, path: &str) -> String {
     let p = Path::new(path);
     let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
         return path.to_string();
@@ -400,7 +400,7 @@ fn glob_file(path: &str) -> String {
     if !name.contains(['*', '?']) {
         return path.to_string();
     }
-    let mut hits: Vec<String> = std::fs::read_dir(dir)
+    let mut hits: Vec<String> = eitri::fs::read_dir(b, dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -544,12 +544,12 @@ fn is_zombie(b: &saman::Blocking, pid: u32) -> bool {
 /// A process's argv (`environ` false) or the environment it started with, as the system shows them to the same
 /// user: `/proc/PID/cmdline` and `/proc/PID/environ` on Linux, `sysctl kern.procargs2` on macOS (no `/proc` there).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn proc_strings(pid: u32, environ: bool) -> R<Vec<String>> {
+fn proc_strings(b2: &saman::Blocking, pid: u32, environ: bool) -> R<Vec<String>> {
     let path = format!(
         "/proc/{pid}/{}",
         if environ { "environ" } else { "cmdline" }
     );
-    let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = eitri::fs::read(b2, &path).map_err(|e| format!("{path}: {e}"))?;
     Ok(bytes
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
@@ -635,7 +635,7 @@ fn environ_refused(b: &saman::Blocking, pid: u32) -> R {
             Err(std::io::Error::other(stderr.trim().to_string()))
         }
     } else {
-        std::fs::read(&path).map(drop)
+        eitri::fs::read(b, &path).map(drop)
     };
     match read {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
@@ -697,10 +697,10 @@ impl Runner<'_> {
         }
     }
 
-    fn vars_of(&self, hub: Option<usize>) -> BTreeMap<String, String> {
-        let from_hub = hub.and_then(|i| self.hubs.get(i)).map(Hub::vars);
+    fn vars_of(&self, b: &saman::Blocking, hub: Option<usize>) -> BTreeMap<String, String> {
+        let from_hub = hub.and_then(|i| self.hubs.get(i)).map(|h| h.vars(b));
         let mut m: BTreeMap<String, String> = from_hub
-            .or_else(|| self.active_root.as_deref().map(hub::root_vars))
+            .or_else(|| self.active_root.as_deref().map(|r| hub::root_vars(b, r)))
             .map(|v| v.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
             .unwrap_or_default();
         m.insert("HARNESS_PID".into(), std::process::id().to_string());
@@ -710,8 +710,8 @@ impl Runner<'_> {
         );
         // the hub under test (its test-hooks build's `debug-mock` is the mock debug adapter)
         // absolute: a helper started in another directory runs it too
-        let hub_bin =
-            std::fs::canonicalize(&self.cfg.hub_bin).unwrap_or_else(|_| self.cfg.hub_bin.clone());
+        let hub_bin = eitri::fs::canonicalize(b, &self.cfg.hub_bin)
+            .unwrap_or_else(|_| self.cfg.hub_bin.clone());
         m.insert("HUB_BIN".into(), hub_bin.to_string_lossy().into_owned());
         // ratatoskr-mock is built beside domr
         if let Some(dir) = std::env::current_exe()
@@ -732,8 +732,8 @@ impl Runner<'_> {
 
     /// Replace `$ROOT $HOME $RUN...` and `$PID(hub)` (and, with `captures`, `$NAME`) in a string.  A string that is
     /// just a pid, or just a capture, keeps its JSON type.
-    fn subst_str(&self, hub: Option<usize>, s: &str, captures: bool) -> Value {
-        let vars = self.vars_of(hub);
+    fn subst_str(&self, b: &saman::Blocking, hub: Option<usize>, s: &str, captures: bool) -> Value {
+        let vars = self.vars_of(b, hub);
         let pid_of = |name: &str| {
             self.hubs
                 .iter()
@@ -792,33 +792,39 @@ impl Runner<'_> {
         Value::String(out)
     }
 
-    fn subst(&self, hub: Option<usize>, v: &Value, captures: bool) -> Value {
+    fn subst(&self, b: &saman::Blocking, hub: Option<usize>, v: &Value, captures: bool) -> Value {
         match v {
-            Value::String(s) => self.subst_str(hub, s, captures),
+            Value::String(s) => self.subst_str(b, hub, s, captures),
             Value::Array(a) => {
-                Value::Array(a.iter().map(|x| self.subst(hub, x, captures)).collect())
+                Value::Array(a.iter().map(|x| self.subst(b, hub, x, captures)).collect())
             }
             Value::Object(o) => Value::Object(
                 o.iter()
-                    .map(|(k, x)| (k.clone(), self.subst(hub, x, captures)))
+                    .map(|(k, x)| (k.clone(), self.subst(b, hub, x, captures)))
                     .collect(),
             ),
             other => other.clone(),
         }
     }
 
-    fn text(&self, hub: Option<usize>, step: &Step, key: &str) -> R<String> {
+    fn text(&self, b: &saman::Blocking, hub: Option<usize>, step: &Step, key: &str) -> R<String> {
         let v = step
             .obj
             .get(key)
             .ok_or_else(|| format!("the step needs \"{key}\""))?;
-        match self.subst(hub, v, true) {
+        match self.subst(b, hub, v, true) {
             Value::String(s) => Ok(s),
             other => Ok(other.to_string()),
         }
     }
 
-    fn strings(&self, hub: Option<usize>, step: &Step, key: &str) -> R<Vec<String>> {
+    fn strings(
+        &self,
+        b: &saman::Blocking,
+        hub: Option<usize>,
+        step: &Step,
+        key: &str,
+    ) -> R<Vec<String>> {
         let Some(v) = step.obj.get(key) else {
             return Ok(vec![]);
         };
@@ -826,17 +832,22 @@ impl Runner<'_> {
             .as_array()
             .ok_or_else(|| format!("\"{key}\" is an array of strings"))?;
         Ok(a.iter()
-            .map(|x| Self::capture_text(&self.subst(hub, x, true)))
+            .map(|x| Self::capture_text(&self.subst(b, hub, x, true)))
             .collect())
     }
 
-    fn env_pairs(&self, hub: Option<usize>, step: &Step) -> R<Vec<(String, String)>> {
+    fn env_pairs(
+        &self,
+        b: &saman::Blocking,
+        hub: Option<usize>,
+        step: &Step,
+    ) -> R<Vec<(String, String)>> {
         let Some(v) = step.obj.get("env") else {
             return Ok(vec![]);
         };
         let o = v.as_object().ok_or("\"env\" is an object")?;
         Ok(o.iter()
-            .map(|(k, x)| (k.clone(), Self::capture_text(&self.subst(hub, x, true))))
+            .map(|(k, x)| (k.clone(), Self::capture_text(&self.subst(b, hub, x, true))))
             .collect())
     }
 
@@ -870,35 +881,36 @@ impl Runner<'_> {
     }
 
     /// `$VAR`s and `$ROOT`-style paths of the current root, for the file steps.
-    fn path_of(&self, step: &Step, key: &str) -> R<PathBuf> {
+    fn path_of(&self, b: &saman::Blocking, step: &Step, key: &str) -> R<PathBuf> {
         let idx = self.hub_index(None).ok();
-        Ok(PathBuf::from(self.text(idx, step, key)?))
+        Ok(PathBuf::from(self.text(b, idx, step, key)?))
     }
 
     fn rename(&mut self, b: &saman::Blocking, step: &Step) -> R {
-        let (from, to) = (self.path_of(step, "from")?, self.path_of(step, "to")?);
+        let (from, to) = (self.path_of(b, step, "from")?, self.path_of(b, step, "to")?);
         eitri::fs::rename(b, &from, &to)
             .map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))
     }
 
-    fn remove(&mut self, step: &Step) -> R {
-        let path = self.path_of(step, "path")?;
-        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+    fn remove(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let path = self.path_of(b, step, "path")?;
+        eitri::fs::remove_file(b, &path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Copy the hub under test to `to` (mode 0755): a binary that a scenario can replace on disk.
     fn install_bin(&mut self, b: &saman::Blocking, step: &Step) -> R {
-        let to = self.path_of(step, "to")?;
+        let to = self.path_of(b, step, "to")?;
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            eitri::fs::create_dir_all(b, parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // run by the scenario: copied through hlaup, never held open for writing by another thread's fork
         hlaup::copy(b, &self.cfg.hub_bin, &to).map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
+        eitri::fs::set_permissions(b, &to, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
         // the copy on the disk in this step: hundreds of MB left to write back made the row's next timed step (a
         // bridge's first fsync behind them) wait seconds under a full run's load
-        std::fs::File::open(&to)
+        eitri::fs::open(b, &to)
             .and_then(|f| f.sync_all())
             .map_err(|e| format!("{}: {e}", to.display()))
     }
@@ -957,11 +969,11 @@ impl Runner<'_> {
         match step.verb.as_str() {
             "start" => self.start(b, step),
             "root" => {
-                self.active_root = Some(Root::new()?);
+                self.active_root = Some(Root::new(b)?);
                 Ok(())
             }
             "rename" => self.rename(b, step),
-            "remove" => self.remove(step),
+            "remove" => self.remove(b, step),
             "install_bin" => self.install_bin(b, step),
             "run" => self.run(b, step),
             "spawn" => self.spawn(b, step),
@@ -982,10 +994,12 @@ impl Runner<'_> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 self.conn(step)?
-                    .expect_closed(ms(&step.obj, "within_ms", 5000), silent)
+                    .expect_closed(b, ms(&step.obj, "within_ms", 5000), silent)
             }
-            "expect_silent" => self.conn(step)?.expect_silent(ms(&step.obj, "for_ms", 300)),
-            "count_events" => self.count_events(step),
+            "expect_silent" => self
+                .conn(step)?
+                .expect_silent(b, ms(&step.obj, "for_ms", 300)),
+            "count_events" => self.count_events(b, step),
             "kill" => self.kill(b, step),
             "expect_exit" => self.expect_exit(b, step),
             "file" => self.file(b, step),
@@ -1000,21 +1014,21 @@ impl Runner<'_> {
             "bad_params" => self.bad_params(b, step),
             "measure" => self.measure(b, step),
             "spawn_conn" => self.spawn_conn(b, step),
-            "sql_expect" => self.sql_expect(step),
+            "sql_expect" => self.sql_expect(b, step),
             "capture_file" => self.capture_file(b, step),
-            "db_digest" => self.db_digest(step),
-            "http" => self.http(step),
-            "expect_http" => self.expect_http(step),
-            "file_grep" => self.file_grep(step),
-            "control" => self.control(step),
+            "db_digest" => self.db_digest(b, step),
+            "http" => self.http(b, step),
+            "expect_http" => self.expect_http(b, step),
+            "file_grep" => self.file_grep(b, step),
+            "control" => self.control(b, step),
             v => Err(format!("verb {v} has no executor")),
         }
     }
 
     /// `count_events`: the events the connection gets in `for_ms`, counted by name against `at_most` (name → N) and
     /// `none` (names that must not arrive); no line may hold the text `lacks`.
-    fn count_events(&mut self, step: &Step) -> R {
-        let lines = self.conn(step)?.drain_for(ms(&step.obj, "for_ms", 1000));
+    fn count_events(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let lines = self.conn(step)?.drain_for(b, ms(&step.obj, "for_ms", 1000));
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
         for l in &lines {
             if let Some(name) = serde_json::from_str::<Value>(l)
@@ -1034,7 +1048,7 @@ impl Runner<'_> {
                 }
             }
         }
-        for name in self.strings(None, step, "none")? {
+        for name in self.strings(b, None, step, "none")? {
             if let Some(got) = counts.get(&name) {
                 let first = lines
                     .iter()
@@ -1069,7 +1083,7 @@ impl Runner<'_> {
         let root = match (same, &self.active_root) {
             (Some(i), _) => Arc::clone(&self.hubs[i].root),
             (None, Some(r)) => Arc::clone(r),
-            (None, None) => Root::new()?,
+            (None, None) => Root::new(b)?,
         };
         let bin = self.bin(step, &root)?;
         // variables that exist before the hub does: the root's own directories
@@ -1094,12 +1108,12 @@ impl Runner<'_> {
             out
         };
         let args: Vec<String> = self
-            .strings(None, step, "args")?
+            .strings(b, None, step, "args")?
             .into_iter()
             .map(pre_sub)
             .collect();
         let env: Vec<(String, String)> = self
-            .env_pairs(None, step)?
+            .env_pairs(b, None, step)?
             .into_iter()
             .map(|(k, v)| (k, pre_sub(v)))
             .collect();
@@ -1248,10 +1262,10 @@ impl Runner<'_> {
         };
         let root = match self.current_root(hub_name)? {
             Some(r) => r,
-            None => Root::new()?,
+            None => Root::new(b)?,
         };
         let mut bin = self.bin(step, &root)?;
-        let mut args = self.strings(idx, step, "args")?;
+        let mut args = self.strings(b, idx, step, "args")?;
         if step.obj.get("drop_ptrace").and_then(Value::as_bool) == Some(true)
             && crate::scenario::ptrace_effective(b)
         {
@@ -1267,7 +1281,7 @@ impl Runner<'_> {
             "DRGNX_HUB_PARENT_PID".to_string(),
             std::process::id().to_string(),
         )];
-        extra.extend(self.env_pairs(idx, step)?);
+        extra.extend(self.env_pairs(b, idx, step)?);
         let env = root.base_env(b, extra);
         let copies = step
             .obj
@@ -1277,7 +1291,7 @@ impl Runner<'_> {
         let retry_until = Instant::now() + ms(&step.obj, "retry_ms", 0);
         loop {
             let outs = self.run_copies(b, &bin, &args, &env, &root, copies)?;
-            match self.check_run(idx, step, &outs) {
+            match self.check_run(b, idx, step, &outs) {
                 Ok(()) => return Ok(()),
                 Err(_) if Instant::now() < retry_until => {
                     stund::sleep_blocking(Duration::from_millis(100))
@@ -1290,6 +1304,7 @@ impl Runner<'_> {
     /// The `run` step's captures and expectations against the outputs of its copies (each one must hold).
     fn check_run(
         &mut self,
+        b: &saman::Blocking,
         idx: Option<usize>,
         step: &Step,
         outs: &[(Option<i32>, String, String)],
@@ -1316,7 +1331,7 @@ impl Runner<'_> {
                 ));
             }
             if let Some(want) = step.obj.get("expect_stdout") {
-                let want = self.subst(idx, want, true);
+                let want = self.subst(b, idx, want, true);
                 match &want {
                     Value::String(s) if !stdout.contains(s.as_str()) => {
                         return Err(format!("stdout lacks {s:?}: {}", stdout.trim()));
@@ -1335,7 +1350,7 @@ impl Runner<'_> {
     }
 
     fn spawn(&mut self, b: &saman::Blocking, step: &Step) -> R {
-        let argv = self.strings(None, step, "argv")?;
+        let argv = self.strings(b, None, step, "argv")?;
         let (prog, rest) = argv.split_first().ok_or("\"argv\" needs a program")?;
         // capture_stdout {regex, name}: the first stdout line that matches, within 5 s, becomes the capture `name`
         let grab = match step.obj.get("capture_stdout") {
@@ -1369,7 +1384,7 @@ impl Runner<'_> {
             .spawn(b, Io::Null, stdout, stderr)
             .map_err(|e| format!("cannot start {prog}: {e}"))?;
         if let (Some((regex, cap)), Some(out)) = (grab, child.stdout.take()) {
-            match crate::http::wait_capture(out, &regex, Duration::from_secs(5)) {
+            match crate::http::wait_capture(b, out, &regex, Duration::from_secs(5)) {
                 Ok(v) => {
                     let value = v.parse::<u64>().map_or(Value::String(v), |n| json!(n));
                     self.caps.0.insert(cap, value);
@@ -1395,6 +1410,7 @@ impl Runner<'_> {
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let hub = &self.hubs[idx];
         let socket = Self::capture_text(&self.subst(
+            b,
             Some(idx),
             &json!(str_of(&step.obj, "socket").unwrap_or("main")),
             true,
@@ -1411,7 +1427,7 @@ impl Runner<'_> {
         };
         let who = str_of(&step.obj, "as").unwrap_or("user");
         let mut conn = match who {
-            "user" | "service" | "raw" => Conn::open(&path, Duration::from_secs(2))?,
+            "user" | "service" | "raw" => Conn::open(b, &path, Duration::from_secs(2))?,
             "other-uid" => {
                 if !crate::scenario::sudo_available(b) {
                     return Err("\"other-uid\" needs root or passwordless sudo".into());
@@ -1455,7 +1471,7 @@ impl Runner<'_> {
             result: step
                 .obj
                 .get("expect_result")
-                .map(|p| self.subst(idx, p, false)),
+                .map(|p| self.subst(b, idx, p, false)),
         };
         let cap = idx.map(|i| self.hubs[i].cap()).unwrap_or_default();
         let capture = str_of(&step.obj, "capture").map(str::to_string);
@@ -1554,7 +1570,7 @@ impl Runner<'_> {
     /// process's (root does it itself; anyone else through passwordless `$SUDO chown`, so the row needs `sudo`).
     fn chmod(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub")).ok();
-        let path = self.text(idx, step, "path")?;
+        let path = self.text(b, idx, step, "path")?;
         let owner = str_of(&step.obj, "owner");
         let ids = match owner {
             None => None,
@@ -1570,7 +1586,7 @@ impl Runner<'_> {
         }
         if let Some(mode) = str_of(&step.obj, "mode") {
             let bits = u32::from_str_radix(mode, 8).map_err(|_| format!("bad mode {mode:?}"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits))
+            eitri::fs::set_permissions(b, &path, std::fs::Permissions::from_mode(bits))
                 .map_err(|e| format!("chmod {path}: {e}"))?;
         } else if owner.is_none() {
             return Err("chmod needs \"mode\" (an octal string) or \"owner\"".into());
@@ -1587,7 +1603,9 @@ impl Runner<'_> {
         let idx = self.hub_index(None).ok();
         let (data, newline): (Vec<u8>, bool) = if let Some(j) = step.obj.get("json") {
             (
-                repeat(&self.subst(idx, j, true))?.to_string().into_bytes(),
+                repeat(&self.subst(b, idx, j, true))?
+                    .to_string()
+                    .into_bytes(),
                 true,
             )
         } else if step.obj.contains_key("raw") {
@@ -1596,7 +1614,7 @@ impl Runner<'_> {
                 .get("no_newline")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            (self.text(idx, step, "raw")?.into_bytes(), nl)
+            (self.text(b, idx, step, "raw")?.into_bytes(), nl)
         } else if let Some(bytes) = step.obj.get("bytes").and_then(Value::as_object) {
             let fill = str_of(bytes, "fill").unwrap_or("a");
             let n = bytes
@@ -1650,6 +1668,7 @@ impl Runner<'_> {
     fn expect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let pattern = self.subst(
+            b,
             idx,
             step.obj.get("json").ok_or("expect needs \"json\"")?,
             false,
@@ -1663,7 +1682,7 @@ impl Runner<'_> {
         if step.verb == "expect" {
             conn.expect(b, &pattern, within, &mut self.caps)
         } else {
-            conn.expect_next(&pattern, within, &mut self.caps)
+            conn.expect_next(b, &pattern, within, &mut self.caps)
         }
         .map(|_| ())
     }
@@ -1675,6 +1694,7 @@ impl Runner<'_> {
     fn poll(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let request = self.subst(
+            b,
             idx,
             step.obj.get("json").ok_or("poll needs \"json\"")?,
             true,
@@ -1684,6 +1704,7 @@ impl Runner<'_> {
             .cloned()
             .ok_or("poll's request needs an \"id\"")?;
         let pattern = self.subst(
+            b,
             idx,
             step.obj.get("expect").ok_or("poll needs \"expect\"")?,
             false,
@@ -1732,7 +1753,7 @@ impl Runner<'_> {
     /// a connection says once, and a method whose classes leave out `user`, go on a fresh connection (no hello: the
     /// service class) each time.
     fn bad_params(&mut self, b: &saman::Blocking, step: &Step) -> R {
-        let file = self.text(None, step, "registry")?;
+        let file = self.text(b, None, step, "registry")?;
         let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
         let reg: Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let methods = reg
@@ -1775,7 +1796,7 @@ impl Runner<'_> {
                     .as_array()
                     .is_none_or(|c| c.iter().any(|x| x == "user"));
                 let answer = if name == "hello" || !user {
-                    let mut fresh = Conn::open(&socket, Duration::from_secs(2))?;
+                    let mut fresh = Conn::open(b, &socket, Duration::from_secs(2))?;
                     fresh.send_line(&line, true)?;
                     fresh.expect(b, &pattern, within, &mut self.caps)
                 } else {
@@ -1819,13 +1840,13 @@ impl Runner<'_> {
     /// `env`): one for the table, and for each method of `last` (default `restart`, `shutdown`: a user call runs them)
     /// a fresh one per class, so the matrix never ends a hub it still tests.
     fn class_matrix(&mut self, b: &saman::Blocking, step: &Step) -> R {
-        let file = self.text(None, step, "table")?;
+        let file = self.text(b, None, step, "table")?;
         let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
         let table: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let agent = str_of(&step.obj, "agent").map(str::to_string);
         let last: Vec<String> = match step.obj.get("last") {
-            Some(_) => self.strings(None, step, "last")?,
+            Some(_) => self.strings(b, None, step, "last")?,
             None => vec!["restart".into(), "shutdown".into()],
         };
         let within = ms(&step.obj, "within_ms", 5000);
@@ -1918,7 +1939,7 @@ impl Runner<'_> {
             let h = &self.hubs[hub];
             let conn = match class {
                 "user" => {
-                    let mut c = Conn::open(&h.socket, Duration::from_secs(2))?;
+                    let mut c = Conn::open(b, &h.socket, Duration::from_secs(2))?;
                     Self::do_hello(
                         b,
                         &mut c,
@@ -1930,10 +1951,11 @@ impl Runner<'_> {
                     c
                 }
                 "agent" => Conn::open(
+                    b,
                     &agent_socket(h, agent.unwrap_or_default())?,
                     Duration::from_secs(2),
                 )?,
-                _ => Conn::open(&h.socket, Duration::from_secs(2))?,
+                _ => Conn::open(b, &h.socket, Duration::from_secs(2))?,
             };
             conns.insert(class, conn);
         }
@@ -2039,19 +2061,19 @@ impl Runner<'_> {
 
     fn file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let pattern = self.text(idx, step, "path")?;
+        let pattern = self.text(b, idx, step, "path")?;
         let want = step
             .obj
             .get("exists")
             .and_then(Value::as_bool)
             .unwrap_or(true);
         if want && step.obj.contains_key("contains") {
-            let text = self.text(idx, step, "contains")?;
+            let text = self.text(b, idx, step, "contains")?;
             let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for it
-            while !eitri::fs::read_to_string(b, glob_file(&pattern))
+            while !eitri::fs::read_to_string(b, glob_file(b, &pattern))
                 .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
             {
                 if Instant::now() > deadline {
@@ -2061,7 +2083,7 @@ impl Runner<'_> {
             }
             // "at_most" N: and no more than N times (a line logged once)
             if let Some(most) = step.obj.get("at_most").and_then(Value::as_u64) {
-                let n = eitri::fs::read_to_string(b, glob_file(&pattern))
+                let n = eitri::fs::read_to_string(b, glob_file(b, &pattern))
                     .map_or(0, |t| t.matches(text.as_str()).count());
                 if n > most as usize {
                     return Err(format!(
@@ -2070,8 +2092,8 @@ impl Runner<'_> {
                 }
             }
         }
-        let path = glob_file(&pattern);
-        let meta = std::fs::metadata(&path);
+        let path = glob_file(b, &pattern);
+        let meta = eitri::fs::metadata(b, &path);
         if !want {
             return if meta.is_err() {
                 Ok(())
@@ -2084,7 +2106,7 @@ impl Runner<'_> {
         }
         let meta = meta.map_err(|e| format!("{path}: {e}"))?;
         if step.obj.contains_key("lacks") {
-            let text = self.text(idx, step, "lacks")?;
+            let text = self.text(b, idx, step, "lacks")?;
             if eitri::fs::read_to_string(b, &path).is_ok_and(|t| t.contains(&text)) {
                 return Err(format!("{path} contains {text:?}"));
             }
@@ -2113,7 +2135,7 @@ impl Runner<'_> {
             }
         }
         if let Some(pattern) = step.obj.get("json") {
-            let pattern = self.subst(idx, pattern, false);
+            let pattern = self.subst(b, idx, pattern, false);
             let text = eitri::fs::read_to_string(b, &path).map_err(|e| format!("{path}: {e}"))?;
             let got: Value =
                 serde_json::from_str(&text).map_err(|e| format!("{path} is not JSON: {e}"))?;
@@ -2128,7 +2150,7 @@ impl Runner<'_> {
     /// `environ`): the read is refused to a process of the same user without `CAP_SYS_PTRACE` (`environ_refused`).
     fn proc(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let pid_text = self.text(idx, step, "pid")?;
+        let pid_text = self.text(b, idx, step, "pid")?;
         let pid: u32 = pid_text
             .parse()
             .map_err(|_| format!("\"pid\" is not a pid: {pid_text:?}"))?;
@@ -2140,8 +2162,8 @@ impl Runner<'_> {
             return environ_refused(b, pid);
         }
         let (part, strings) = match part {
-            Some("argv") => ("argv", proc_strings(pid, false)?),
-            Some("environ") => ("environ", proc_strings(pid, true)?),
+            Some("argv") => ("argv", proc_strings(b, pid, false)?),
+            Some("environ") => ("environ", proc_strings(b, pid, true)?),
             Some("launch_env") => (
                 "launch_env",
                 self.hubs
@@ -2161,13 +2183,13 @@ impl Runner<'_> {
             return Err(format!("pid {pid} shows an empty {part}"));
         }
         if step.obj.contains_key("contains") {
-            let text = self.text(idx, step, "contains")?;
+            let text = self.text(b, idx, step, "contains")?;
             if !strings.iter().any(|s| s.contains(&text)) {
                 return Err(format!("the {part} of pid {pid} does not contain {text:?}"));
             }
         }
         if step.obj.contains_key("lacks") {
-            let text = self.text(idx, step, "lacks")?;
+            let text = self.text(b, idx, step, "lacks")?;
             let own = str_of(&step.obj, "except_var").map(|n| format!("{n}="));
             if strings
                 .iter()
@@ -2190,15 +2212,15 @@ impl Runner<'_> {
             .current_root(None)?
             .ok_or("runner_listen needs a `root` step first")?;
         let dir = root.path().join("link");
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        eitri::fs::create_dir_all(b, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let socket = dir.join(format!("{name}.sock"));
-        let listener = std::os::unix::net::UnixListener::bind(&socket)
+        let listener = eitri::socket::listen_unix(b, &socket)
             .map_err(|e| format!("{}: {e}", socket.display()))?;
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("{}: {e}", socket.display()))?;
         if let Some(record) = step.obj.get("record") {
-            let record = self.subst(None, record, true);
+            let record = self.subst(b, None, record, true);
             let path = dir.join(format!("{name}.record.json"));
             eitri::fs::write(b, &path, record.to_string())
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -2239,14 +2261,15 @@ impl Runner<'_> {
 
     fn write_file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let path = PathBuf::from(self.text(idx, step, "path")?);
+        let path = PathBuf::from(self.text(b, idx, step, "path")?);
         // "json" writes a JSON value (with `$repeat` expanded: a multi-megabyte answer without a multi-megabyte row)
         let text = match step.obj.get("json") {
-            Some(j) => repeat(&self.subst(idx, j, true))?.to_string(),
-            None => self.text(idx, step, "text")?,
+            Some(j) => repeat(&self.subst(b, idx, j, true))?.to_string(),
+            None => self.text(b, idx, step, "text")?,
         };
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            eitri::fs::create_dir_all(b, parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
         // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
@@ -2259,7 +2282,7 @@ impl Runner<'_> {
         if let Some(mode) = str_of(&step.obj, "mode") {
             let mode = u32::from_str_radix(mode, 8)
                 .map_err(|_| format!("\"mode\" is octal, not {mode:?}"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+            eitri::fs::set_permissions(b, &path, std::fs::Permissions::from_mode(mode))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(())
@@ -2273,8 +2296,8 @@ impl Runner<'_> {
     /// journal by itself; a later row polls for what it made of it.
     fn journal(&mut self, b2: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let root = self.text(idx, step, "root")?;
-        let path = self.text(idx, step, "path")?;
+        let root = self.text(b2, idx, step, "root")?;
+        let path = self.text(b2, idx, step, "path")?;
         let id = step
             .obj
             .get("id")
@@ -2432,20 +2455,20 @@ impl Runner<'_> {
         if let Some(last) = parents.first().copied().filter(|_| from_hub.is_none()) {
             self.editor.last.insert(doc.0, last);
         }
-        journal.sync().map_err(|e| e.to_string())
+        journal.sync(b2).map_err(|e| e.to_string())
     }
 
     /// One HTTP/1.1 request on connection `conn` (opened to `to`; without `to` the open one is used again).
-    fn http(&mut self, step: &Step) -> R {
+    fn http(&mut self, b2: &saman::Blocking, step: &Step) -> R {
         use crate::http::{Exchange, ReadMode};
         let idx = self.hub_index(None).ok();
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let mut ex = if step.obj.contains_key("to") {
-            let to = self.text(idx, step, "to")?;
+            let to = self.text(b2, idx, step, "to")?;
             if let Some(old) = self.http.remove(&name) {
                 old.close();
             }
-            Exchange::connect(&to)?
+            Exchange::connect(b2, &to)?
         } else {
             let mut ex = self
                 .http
@@ -2455,7 +2478,7 @@ impl Runner<'_> {
             ex
         };
         let method = str_of(&step.obj, "method").unwrap_or("GET");
-        let path = self.text(idx, step, "path")?;
+        let path = self.text(b2, idx, step, "path")?;
         let mut head = format!("{method} {path} HTTP/1.1\r\n");
         let (mut has_host, mut has_len) = (false, false);
         if let Some(h) = step.obj.get("headers") {
@@ -2463,7 +2486,7 @@ impl Runner<'_> {
             for (k, v) in h {
                 has_host |= k.eq_ignore_ascii_case("host");
                 has_len |= k.eq_ignore_ascii_case("content-length");
-                let v = Self::capture_text(&self.subst(idx, v, true));
+                let v = Self::capture_text(&self.subst(b2, idx, v, true));
                 head.push_str(&format!("{k}: {v}\r\n"));
             }
         }
@@ -2478,7 +2501,7 @@ impl Runner<'_> {
                 .ok_or("body_bytes needs \"n\"")? as usize;
             Some(str_of(b, "fill").unwrap_or("a").repeat(n).into_bytes())
         } else if step.obj.contains_key("body") {
-            Some(self.text(idx, step, "body")?.into_bytes())
+            Some(self.text(b2, idx, step, "body")?.into_bytes())
         } else {
             None
         };
@@ -2512,18 +2535,24 @@ impl Runner<'_> {
     }
 
     /// The response read so far on `conn` must match; more is read up to `within_ms`.
-    fn expect_http(&mut self, step: &Step) -> R {
+    fn expect_http(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let want = crate::http::Want {
             status: step.obj.get("status").and_then(Value::as_u64),
-            headers: step.obj.get("headers").map(|h| self.subst(idx, h, false)),
+            headers: step
+                .obj
+                .get("headers")
+                .map(|h| self.subst(b, idx, h, false)),
             body_contains: if step.obj.contains_key("body_contains") {
-                Some(self.text(idx, step, "body_contains")?)
+                Some(self.text(b, idx, step, "body_contains")?)
             } else {
                 None
             },
-            body_json: step.obj.get("body_json").map(|j| self.subst(idx, j, false)),
+            body_json: step
+                .obj
+                .get("body_json")
+                .map(|j| self.subst(b, idx, j, false)),
         };
         let mut ex = self
             .http
@@ -2540,33 +2569,34 @@ impl Runner<'_> {
     }
 
     /// No file matching `paths` contains `absent`.
-    fn file_grep(&mut self, step: &Step) -> R {
+    fn file_grep(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let paths = self.strings(idx, step, "paths")?;
-        let absent = self.text(idx, step, "absent")?;
-        crate::http::file_grep_absent(&paths, absent.as_bytes())
+        let paths = self.strings(b, idx, step, "paths")?;
+        let absent = self.text(b, idx, step, "absent")?;
+        crate::http::file_grep_absent(b, &paths, absent.as_bytes())
     }
 
     fn sqlite(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let path = PathBuf::from(self.text(idx, step, "path")?);
+        let path = PathBuf::from(self.text(b, idx, step, "path")?);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            eitri::fs::create_dir_all(b, parent).map_err(|e| e.to_string())?;
         }
         let db = urdr::open_fixture(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
         if step.obj.contains_key("sql_file") {
-            let file = self.text(idx, step, "sql_file")?;
+            let file = self.text(b, idx, step, "sql_file")?;
             let sql = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
             urdr::run_script(&db, &sql).map_err(|e| format!("{file}: {e}"))?;
         }
-        for sql in self.strings(idx, step, "sql")? {
+        for sql in self.strings(b, idx, step, "sql")? {
             urdr::run_script(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
         }
         if step.obj.contains_key("query") {
-            let sql = self.text(idx, step, "query")?;
+            let sql = self.text(b, idx, step, "query")?;
             let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
             let pattern = self.subst(
+                b,
                 idx,
                 step.obj.get("expect").ok_or("\"query\" needs \"expect\"")?,
                 false,
@@ -2580,13 +2610,15 @@ impl Runner<'_> {
     /// empty, never the harness's); its stderr goes to `spawn-conn-CONN.err` in the current root (the report reads it).
     fn spawn_conn(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let argv = self.strings(idx, step, "argv")?;
+        let argv = self.strings(b, idx, step, "argv")?;
         let (prog, rest) = argv.split_first().ok_or("\"argv\" needs a program")?;
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let mut cmd = Command::new(prog);
-        cmd.args(rest).env_clear().envs(self.env_pairs(idx, step)?);
+        cmd.args(rest)
+            .env_clear()
+            .envs(self.env_pairs(b, idx, step)?);
         if step.obj.contains_key("cwd") {
-            cmd.current_dir(self.text(idx, step, "cwd")?);
+            cmd.current_dir(self.text(b, idx, step, "cwd")?);
         }
         let stderr = match self.current_root(None)? {
             Some(root) => {
@@ -2606,18 +2638,18 @@ impl Runner<'_> {
 
     /// `control`: one request (`method`) on the hub's control socket, a line each way (the socket's own protocol, no
     /// hello); its whole answer must match the pattern `expect` (default: any object with a `result`).
-    fn control(&mut self, step: &Step) -> R {
+    fn control(&mut self, b: &saman::Blocking, step: &Step) -> R {
         use std::io::{BufRead, Write};
         let idx = self.hub_index(step.obj.get("hub").and_then(Value::as_str))?;
         let socket = self
-            .vars_of(Some(idx))
+            .vars_of(b, Some(idx))
             .get("SOCKET")
             .cloned()
             .ok_or("the hub has no $SOCKET")?;
         let ctl = runstav::paths::ctl_path(Path::new(&socket));
-        let method = self.text(Some(idx), step, "method")?;
-        let mut stream = std::os::unix::net::UnixStream::connect(&ctl)
-            .map_err(|e| format!("{}: {e}", ctl.display()))?;
+        let method = self.text(b, Some(idx), step, "method")?;
+        let mut stream =
+            eitri::socket::connect_unix(b, &ctl).map_err(|e| format!("{}: {e}", ctl.display()))?;
         let within = ms(&step.obj, "within_ms", 5000);
         stream
             .set_read_timeout(Some(within))
@@ -2633,6 +2665,7 @@ impl Runner<'_> {
         let got: Value =
             serde_json::from_str(&answer).map_err(|e| format!("{method}: {e}: {answer}"))?;
         let pattern = self.subst(
+            b,
             Some(idx),
             step.obj.get("expect").unwrap_or(&json!({"result": "$any"})),
             false,
@@ -2642,14 +2675,15 @@ impl Runner<'_> {
 
     /// `sql_expect`: a read-only query (`path`, default `$DATA/work.db`); its rows must match the pattern `rows`.
     /// `within_ms`: the state the rows name is awaited, the query asked again until they match or the bound passes.
-    fn sql_expect(&mut self, step: &Step) -> R {
+    fn sql_expect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(match step.obj.get("path") {
-            Some(_) => self.text(idx, step, "path")?,
-            None => Self::capture_text(&self.subst(idx, &json!("$DATA/work.db"), true)),
+            Some(_) => self.text(b, idx, step, "path")?,
+            None => Self::capture_text(&self.subst(b, idx, &json!("$DATA/work.db"), true)),
         });
-        let sql = self.text(idx, step, "sql")?;
+        let sql = self.text(b, idx, step, "sql")?;
         let pattern = self.subst(
+            b,
             idx,
             step.obj.get("rows").ok_or("sql_expect needs \"rows\"")?,
             false,
@@ -2677,12 +2711,12 @@ impl Runner<'_> {
     /// rows]}`, tables of `sqlite_master` without `sqlite_*` and without those in `except`.  With `capture` the
     /// digest is kept under that name; with `same_as` it must equal the digest kept under that name (a table that
     /// appeared, went, or changed fails, named).
-    fn db_digest(&mut self, step: &Step) -> R {
+    fn db_digest(&mut self, b2: &saman::Blocking, step: &Step) -> R {
         use sha2::{Digest, Sha256};
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(match step.obj.get("path") {
-            Some(_) => self.text(idx, step, "path")?,
-            None => Self::capture_text(&self.subst(idx, &json!("$DATA/work.db"), true)),
+            Some(_) => self.text(b2, idx, step, "path")?,
+            None => Self::capture_text(&self.subst(b2, idx, &json!("$DATA/work.db"), true)),
         });
         let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let except: Vec<String> = step
@@ -2746,7 +2780,7 @@ impl Runner<'_> {
     /// value at `json_path` (dot-separated keys and array indexes; absent or `$` is the whole file).
     fn capture_file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let path = self.text(idx, step, "path")?;
+        let path = self.text(b, idx, step, "path")?;
         let name = str_of(&step.obj, "capture")
             .ok_or("\"capture\" names the value")?
             .to_string();

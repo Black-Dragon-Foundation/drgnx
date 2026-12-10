@@ -134,7 +134,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = PresenceEv;
-    fn step(&mut self, ev: PresenceEv) -> Vec<PresenceEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: PresenceEv) -> Vec<PresenceEv> {
         let before: Vec<_> = FILES.iter().map(|f| seen_live(&self.p, f)).collect();
         let shown = format!("{ev:?}");
         let outs = self.p.apply(ev);
@@ -155,104 +155,107 @@ impl skuld::Core for Harness {
 /// changed. Edges: a session's end comes after its last step (the hub ends a session after its reader stops).
 #[test]
 fn every_order_same_now_set() {
-    let mut p = Partial::new();
-    p.source(
-        "a",
-        vec![
-            step(
-                "a",
-                1,
-                0.0,
-                vec![touch("/w/x.rs", Mode::Read, Some(10), Source::Acp)],
-            ),
-            step(
-                "a",
-                2,
-                100.0,
-                vec![touch("/w/y.rs", Mode::Edit, Some(5), Source::Edit)],
-            ),
-            step(
-                "a",
-                3,
-                200.0,
-                vec![touch("/w/x.rs", Mode::Read, Some(40), Source::Acp)],
-            ),
-        ],
-    );
-    let b = p.source(
-        "b",
-        vec![
-            step(
-                "b",
-                1,
-                150.0,
-                vec![touch("/w/x.rs", Mode::Read, Some(7), Source::Acp)],
-            ),
-            step(
-                "b",
-                2,
-                160.0,
-                vec![
-                    touch("/w/z.rs", Mode::Read, None, Source::Command),
-                    touch("/w/out.txt", Mode::Write, None, Source::Command),
-                ],
-            ),
-        ],
-    );
-    p.source(
-        "c",
-        vec![step(
+    saman::entry(|b2| {
+        let mut p = Partial::new();
+        p.source(
+            "a",
+            vec![
+                step(
+                    "a",
+                    1,
+                    0.0,
+                    vec![touch("/w/x.rs", Mode::Read, Some(10), Source::Acp)],
+                ),
+                step(
+                    "a",
+                    2,
+                    100.0,
+                    vec![touch("/w/y.rs", Mode::Edit, Some(5), Source::Edit)],
+                ),
+                step(
+                    "a",
+                    3,
+                    200.0,
+                    vec![touch("/w/x.rs", Mode::Read, Some(40), Source::Acp)],
+                ),
+            ],
+        );
+        let b = p.source(
+            "b",
+            vec![
+                step(
+                    "b",
+                    1,
+                    150.0,
+                    vec![touch("/w/x.rs", Mode::Read, Some(7), Source::Acp)],
+                ),
+                step(
+                    "b",
+                    2,
+                    160.0,
+                    vec![
+                        touch("/w/z.rs", Mode::Read, None, Source::Command),
+                        touch("/w/out.txt", Mode::Write, None, Source::Command),
+                    ],
+                ),
+            ],
+        );
+        p.source(
             "c",
-            1,
-            10.0,
-            vec![touch("/w/y.rs", Mode::Listed, None, Source::Command)],
-        )],
-    );
-    let gone = p.source("end", vec![end("b")]);
-    p.before((b, 1), (gone, 0));
-    // a call that ran in a file and was dropped, and a request whose entry was withdrawn, leave nothing there
-    p.source(
-        "d",
-        vec![
-            live(
-                "d",
-                "t",
-                "/w/out.txt",
-                Mode::Pending,
+            vec![step(
+                "c",
                 1,
-                CallStatus::Pending,
-                240.0,
-            ),
-            dropped("d", "t"),
-            live(
-                "d",
-                "p",
-                "/w/out.txt",
-                Mode::Pending,
-                2,
-                CallStatus::Pending,
-                241.0,
-            ),
-            withdrawn("d", "p"),
-        ],
-    );
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        if let Some(m) = &h.missed {
-            return Err(m.clone());
-        }
-        let got: Vec<_> = FILES.iter().map(|f| seen(&h.p, f)).collect();
-        let want = vec![
-            vec![("a".to_string(), Mode::Read, Some(40), 3)],
-            vec![("c".to_string(), Mode::Listed, None, 1)],
-            vec![],
-            vec![],
-        ];
-        if got != want {
-            return Err(format!("now {got:?}"));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 20, "{} orders", r.orders);
+                10.0,
+                vec![touch("/w/y.rs", Mode::Listed, None, Source::Command)],
+            )],
+        );
+        let gone = p.source("end", vec![end("b")]);
+        p.before((b, 1), (gone, 0));
+        // a call that ran in a file and was dropped, and a request whose entry was withdrawn, leave nothing there
+        p.source(
+            "d",
+            vec![
+                live(
+                    "d",
+                    "t",
+                    "/w/out.txt",
+                    Mode::Pending,
+                    1,
+                    CallStatus::Pending,
+                    240.0,
+                ),
+                dropped("d", "t"),
+                live(
+                    "d",
+                    "p",
+                    "/w/out.txt",
+                    Mode::Pending,
+                    2,
+                    CallStatus::Pending,
+                    241.0,
+                ),
+                withdrawn("d", "p"),
+            ],
+        );
+        let r = every_order(b2, &p, Bound::default(), Harness::default, |h, _| {
+            if let Some(m) = &h.missed {
+                return Err(m.clone());
+            }
+            let got: Vec<_> = FILES.iter().map(|f| seen(&h.p, f)).collect();
+            let want = vec![
+                vec![("a".to_string(), Mode::Read, Some(40), 3)],
+                vec![("c".to_string(), Mode::Listed, None, 1)],
+                vec![],
+                vec![],
+            ];
+            if got != want {
+                return Err(format!("now {got:?}"));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Pattern D. An entry is "now" for 120 s; after that only while it is its session's latest; never once the session
@@ -370,12 +373,12 @@ fn rebuild_equals_live() {
 fn a_file_is_found_by_a_name_through_a_link() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
-        std::fs::create_dir(&real).unwrap();
+        let real = eitri::fs::canonicalize(b, dir.path()).unwrap().join("real");
+        eitri::fs::create_dir(b, &real).unwrap();
         eitri::fs::write(b, real.join("a.txt"), "one\n").unwrap();
         let link = real.with_file_name("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let file = place(&link, "a.txt");
+        eitri::fs::symlink(b, &real, &link).unwrap();
+        let file = place(b, &link, "a.txt");
         assert_eq!(file, real.join("a.txt").to_string_lossy());
         let live = Arc::new(Live::default());
         live.apply(step(
@@ -390,11 +393,11 @@ fn a_file_is_found_by_a_name_through_a_link() {
         assert_eq!(got.entries.len(), 1, "{got:?}");
         let sub = Sub {
             roots: vec![],
-            files: [true_name(&asked)].into(),
+            files: [true_name(b, &asked)].into(),
         };
         assert!(sub.wants(&file));
         let root = Sub {
-            roots: vec![true_name(&link.to_string_lossy())],
+            roots: vec![true_name(b, &link.to_string_lossy())],
             files: BTreeSet::new(),
         };
         assert!(root.wants(&file));
@@ -407,20 +410,23 @@ fn a_file_is_found_by_a_name_through_a_link() {
 /// link (macOS's `/tmp/…`) still wants it, and asking for the file through the link finds it.
 #[test]
 fn a_missing_file_is_named_by_its_folders_true_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
-    std::fs::create_dir(&real).unwrap();
-    let link = real.with_file_name("link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    let file = place(&link, "src/../src/b.rs");
-    assert_eq!(file, real.join("src/b.rs").to_string_lossy());
-    let root = Sub {
-        roots: vec![true_name(&link.to_string_lossy())],
-        files: BTreeSet::new(),
-    };
-    assert!(root.wants(&file), "{file} under {:?}", root.roots);
-    let asked = link.join("src/b.rs").to_string_lossy().into_owned();
-    assert_eq!(true_name(&asked), file);
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let real = eitri::fs::canonicalize(b, dir.path()).unwrap().join("real");
+        eitri::fs::create_dir(b, &real).unwrap();
+        let link = real.with_file_name("link");
+        eitri::fs::symlink(b, &real, &link).unwrap();
+        let file = place(b, &link, "src/../src/b.rs");
+        assert_eq!(file, real.join("src/b.rs").to_string_lossy());
+        let root = Sub {
+            roots: vec![true_name(b, &link.to_string_lossy())],
+            files: BTreeSet::new(),
+        };
+        assert!(root.wants(&file), "{file} under {:?}", root.roots);
+        let asked = link.join("src/b.rs").to_string_lossy().into_owned();
+        assert_eq!(true_name(b, &asked), file);
+    })
+    .unwrap();
 }
 
 /// One entry as a check names it: (session, mode, line, step, live).
@@ -450,103 +456,106 @@ fn live_check(h: &Harness, want: &[(&str, Vec<Seen<'_>>)]) -> Result<(), String>
 /// step's, none of them live, and every change was told. Edges: a call's close comes after its first update.
 #[test]
 fn every_order_live_then_close_leaves_one_entry() {
-    let mut p = Partial::new();
-    let reader = p.source(
-        "reader-a",
-        vec![
-            live(
-                "a",
-                "t1",
-                "/w/x.rs",
-                Mode::Edit,
-                5,
-                CallStatus::InProgress,
-                200.0,
-            ),
-            live(
-                "a",
-                "t1",
-                "/w/x.rs",
-                Mode::Edit,
-                7,
-                CallStatus::Completed,
-                201.0,
-            ),
-            live(
-                "a",
-                "t2",
-                "/w/y.rs",
-                Mode::Read,
-                3,
-                CallStatus::Pending,
-                202.0,
-            ),
-        ],
-    );
-    let writer = p.source(
-        "writer-a",
-        vec![
-            closed("a", "t1", "/w/x.rs", Mode::Edit, 7, 3, 200.0),
-            closed("a", "t2", "/w/y.rs", Mode::Read, 3, 4, 202.0),
-        ],
-    );
-    let b = p.source(
-        "b",
-        vec![
-            live(
-                "b",
-                "r1",
-                "/w/x.rs",
-                Mode::Read,
-                10,
-                CallStatus::InProgress,
-                190.0,
-            ),
-            closed("b", "r1", "/w/x.rs", Mode::Read, 10, 1, 190.0),
-        ],
-    );
-    p.before((reader, 0), (writer, 0));
-    p.before((reader, 2), (writer, 1));
-    let _only_when_used_elsewhere = &b;
-    // a third session reads elsewhere, has a request's entry withdrawn there, and ends
-    p.source(
-        "c",
-        vec![
-            step(
-                "c",
-                9,
-                230.0,
-                vec![touch("/w/z.rs", Mode::Read, None, Source::Acp)],
-            ),
-            live(
-                "c",
-                "p",
-                "/w/z.rs",
-                Mode::Pending,
-                2,
-                CallStatus::Pending,
-                231.0,
-            ),
-            withdrawn("c", "p"),
-            end("c"),
-        ],
-    );
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        live_check(
-            h,
-            &[
-                (
+    saman::entry(|b2| {
+        let mut p = Partial::new();
+        let reader = p.source(
+            "reader-a",
+            vec![
+                live(
+                    "a",
+                    "t1",
                     "/w/x.rs",
-                    vec![
-                        ("a", Mode::Edit, Some(7), 3, false),
-                        ("b", Mode::Read, Some(10), 1, false),
-                    ],
+                    Mode::Edit,
+                    5,
+                    CallStatus::InProgress,
+                    200.0,
                 ),
-                ("/w/y.rs", vec![("a", Mode::Read, Some(3), 4, false)]),
+                live(
+                    "a",
+                    "t1",
+                    "/w/x.rs",
+                    Mode::Edit,
+                    7,
+                    CallStatus::Completed,
+                    201.0,
+                ),
+                live(
+                    "a",
+                    "t2",
+                    "/w/y.rs",
+                    Mode::Read,
+                    3,
+                    CallStatus::Pending,
+                    202.0,
+                ),
             ],
-        )
-    });
-    assert!(r.orders > 20, "{} orders", r.orders);
+        );
+        let writer = p.source(
+            "writer-a",
+            vec![
+                closed("a", "t1", "/w/x.rs", Mode::Edit, 7, 3, 200.0),
+                closed("a", "t2", "/w/y.rs", Mode::Read, 3, 4, 202.0),
+            ],
+        );
+        let b = p.source(
+            "b",
+            vec![
+                live(
+                    "b",
+                    "r1",
+                    "/w/x.rs",
+                    Mode::Read,
+                    10,
+                    CallStatus::InProgress,
+                    190.0,
+                ),
+                closed("b", "r1", "/w/x.rs", Mode::Read, 10, 1, 190.0),
+            ],
+        );
+        p.before((reader, 0), (writer, 0));
+        p.before((reader, 2), (writer, 1));
+        let _only_when_used_elsewhere = &b;
+        // a third session reads elsewhere, has a request's entry withdrawn there, and ends
+        p.source(
+            "c",
+            vec![
+                step(
+                    "c",
+                    9,
+                    230.0,
+                    vec![touch("/w/z.rs", Mode::Read, None, Source::Acp)],
+                ),
+                live(
+                    "c",
+                    "p",
+                    "/w/z.rs",
+                    Mode::Pending,
+                    2,
+                    CallStatus::Pending,
+                    231.0,
+                ),
+                withdrawn("c", "p"),
+                end("c"),
+            ],
+        );
+        let r = every_order(b2, &p, Bound::default(), Harness::default, |h, _| {
+            live_check(
+                h,
+                &[
+                    (
+                        "/w/x.rs",
+                        vec![
+                            ("a", Mode::Edit, Some(7), 3, false),
+                            ("b", Mode::Read, Some(10), 1, false),
+                        ],
+                    ),
+                    ("/w/y.rs", vec![("a", Mode::Read, Some(3), 4, false)]),
+                ],
+            )
+        });
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Pattern A. A's edit waits on a permission (pending) and is denied: the failed update and the step writer's drop
@@ -554,186 +563,192 @@ fn every_order_live_then_close_leaves_one_entry() {
 /// A's entry is its earlier read again. Edges: the denial and the drop follow the request.
 #[test]
 fn every_order_a_denied_pending_is_dropped() {
-    let mut p = Partial::new();
-    let steps = p.source(
-        "a-steps",
-        vec![step(
-            "a",
-            1,
-            200.0,
-            vec![touch("/w/x.rs", Mode::Read, Some(2), Source::Acp)],
-        )],
-    );
-    let ask = p.source(
-        "ask",
-        vec![live(
-            "a",
-            "p1",
-            "/w/x.rs",
-            Mode::Pending,
-            5,
-            CallStatus::Pending,
-            201.0,
-        )],
-    );
-    let deny = p.source(
-        "deny",
-        vec![live(
-            "a",
-            "p1",
-            "/w/x.rs",
-            Mode::Pending,
-            5,
-            CallStatus::Failed,
-            202.0,
-        )],
-    );
-    let writer = p.source("writer", vec![dropped("a", "p1")]);
-    p.source(
-        "b",
-        vec![step(
-            "b",
-            2,
-            210.0,
-            vec![touch("/w/x.rs", Mode::Read, Some(9), Source::Acp)],
-        )],
-    );
-    p.before((ask, 0), (deny, 0));
-    p.before((ask, 0), (writer, 0));
-    let _only_when_used_elsewhere = &steps;
-    // a third session that was pending elsewhere, and allowed, ends
-    p.source(
-        "c",
-        vec![
-            live(
-                "c",
-                "q1",
-                "/w/z.rs",
-                Mode::Pending,
-                3,
-                CallStatus::Pending,
-                205.0,
-            ),
-            // allowed: the request's own entry gives way to the call the agent reports
-            withdrawn("c", "q1"),
-            end("c"),
-        ],
-    );
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        live_check(
-            h,
-            &[(
-                "/w/x.rs",
-                vec![
-                    ("a", Mode::Read, Some(2), 1, false),
-                    ("b", Mode::Read, Some(9), 2, false),
-                ],
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let steps = p.source(
+            "a-steps",
+            vec![step(
+                "a",
+                1,
+                200.0,
+                vec![touch("/w/x.rs", Mode::Read, Some(2), Source::Acp)],
             )],
-        )
-    });
-    assert!(r.orders > 20, "{} orders", r.orders);
+        );
+        let ask = p.source(
+            "ask",
+            vec![live(
+                "a",
+                "p1",
+                "/w/x.rs",
+                Mode::Pending,
+                5,
+                CallStatus::Pending,
+                201.0,
+            )],
+        );
+        let deny = p.source(
+            "deny",
+            vec![live(
+                "a",
+                "p1",
+                "/w/x.rs",
+                Mode::Pending,
+                5,
+                CallStatus::Failed,
+                202.0,
+            )],
+        );
+        let writer = p.source("writer", vec![dropped("a", "p1")]);
+        p.source(
+            "b",
+            vec![step(
+                "b",
+                2,
+                210.0,
+                vec![touch("/w/x.rs", Mode::Read, Some(9), Source::Acp)],
+            )],
+        );
+        p.before((ask, 0), (deny, 0));
+        p.before((ask, 0), (writer, 0));
+        let _only_when_used_elsewhere = &steps;
+        // a third session that was pending elsewhere, and allowed, ends
+        p.source(
+            "c",
+            vec![
+                live(
+                    "c",
+                    "q1",
+                    "/w/z.rs",
+                    Mode::Pending,
+                    3,
+                    CallStatus::Pending,
+                    205.0,
+                ),
+                // allowed: the request's own entry gives way to the call the agent reports
+                withdrawn("c", "q1"),
+                end("c"),
+            ],
+        );
+        let r = every_order(b, &p, Bound::default(), Harness::default, |h, _| {
+            live_check(
+                h,
+                &[(
+                    "/w/x.rs",
+                    vec![
+                        ("a", Mode::Read, Some(2), 1, false),
+                        ("b", Mode::Read, Some(9), 2, false),
+                    ],
+                )],
+            )
+        });
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Pattern A. A edits and B reads one file at once, each call moving: in every order both are there, live, each at
 /// its own latest line.
 #[test]
 fn every_order_two_sessions_one_file_keep_both() {
-    let mut p = Partial::new();
-    p.source(
-        "a",
-        vec![
-            live(
-                "a",
-                "t1",
-                "/w/x.rs",
-                Mode::Edit,
-                5,
-                CallStatus::InProgress,
-                200.0,
-            ),
-            live(
-                "a",
-                "t1",
-                "/w/x.rs",
-                Mode::Edit,
-                8,
-                CallStatus::InProgress,
-                210.0,
-            ),
-        ],
-    );
-    p.source(
-        "b",
-        vec![
-            live(
-                "b",
-                "u1",
-                "/w/x.rs",
-                Mode::Read,
-                20,
-                CallStatus::Pending,
-                205.0,
-            ),
-            live(
-                "b",
-                "u1",
-                "/w/x.rs",
-                Mode::Read,
-                30,
-                CallStatus::InProgress,
-                215.0,
-            ),
-            live(
-                "b",
-                "u2",
-                "/w/z.rs",
-                Mode::Read,
-                1,
-                CallStatus::InProgress,
-                216.0,
-            ),
-        ],
-    );
-    // a third session read the file, ran a call there that was dropped, and ended: it is in no file
-    p.source(
-        "c",
-        vec![
-            step(
-                "c",
-                1,
-                220.0,
-                vec![touch("/w/x.rs", Mode::Read, Some(2), Source::Acp)],
-            ),
-            live(
-                "c",
-                "k",
-                "/w/x.rs",
-                Mode::Edit,
-                4,
-                CallStatus::Pending,
-                221.0,
-            ),
-            dropped("c", "k"),
-            withdrawn("c", "k"),
-            end("c"),
-        ],
-    );
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        live_check(
-            h,
-            &[
-                (
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "a",
+            vec![
+                live(
+                    "a",
+                    "t1",
                     "/w/x.rs",
-                    vec![
-                        ("a", Mode::Edit, Some(8), 0, true),
-                        ("b", Mode::Read, Some(30), 0, true),
-                    ],
+                    Mode::Edit,
+                    5,
+                    CallStatus::InProgress,
+                    200.0,
                 ),
-                ("/w/z.rs", vec![("b", Mode::Read, Some(1), 0, true)]),
+                live(
+                    "a",
+                    "t1",
+                    "/w/x.rs",
+                    Mode::Edit,
+                    8,
+                    CallStatus::InProgress,
+                    210.0,
+                ),
             ],
-        )
-    });
-    assert!(r.orders >= 10, "{} orders", r.orders);
+        );
+        p.source(
+            "b",
+            vec![
+                live(
+                    "b",
+                    "u1",
+                    "/w/x.rs",
+                    Mode::Read,
+                    20,
+                    CallStatus::Pending,
+                    205.0,
+                ),
+                live(
+                    "b",
+                    "u1",
+                    "/w/x.rs",
+                    Mode::Read,
+                    30,
+                    CallStatus::InProgress,
+                    215.0,
+                ),
+                live(
+                    "b",
+                    "u2",
+                    "/w/z.rs",
+                    Mode::Read,
+                    1,
+                    CallStatus::InProgress,
+                    216.0,
+                ),
+            ],
+        );
+        // a third session read the file, ran a call there that was dropped, and ended: it is in no file
+        p.source(
+            "c",
+            vec![
+                step(
+                    "c",
+                    1,
+                    220.0,
+                    vec![touch("/w/x.rs", Mode::Read, Some(2), Source::Acp)],
+                ),
+                live(
+                    "c",
+                    "k",
+                    "/w/x.rs",
+                    Mode::Edit,
+                    4,
+                    CallStatus::Pending,
+                    221.0,
+                ),
+                dropped("c", "k"),
+                withdrawn("c", "k"),
+                end("c"),
+            ],
+        );
+        let r = every_order(b, &p, Bound::default(), Harness::default, |h, _| {
+            live_check(
+                h,
+                &[
+                    (
+                        "/w/x.rs",
+                        vec![
+                            ("a", Mode::Edit, Some(8), 0, true),
+                            ("b", Mode::Read, Some(30), 0, true),
+                        ],
+                    ),
+                    ("/w/z.rs", vec![("b", Mode::Read, Some(1), 0, true)]),
+                ],
+            )
+        });
+        assert!(r.orders >= 10, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Pattern D. After a restart the model is rebuilt from the closed steps alone: the calls that were running are not
@@ -803,9 +818,9 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let main = root.join("main");
-        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::create_dir_all(b, main.join("src")).unwrap();
         eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
         git(b, &main, &["init", "-q", "-b", "main"]);
         git(b, &main, &["add", "-A"]);
@@ -849,9 +864,9 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
 fn a_moved_checkout_keeps_its_presence_and_file_keys() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let main = root.join("main");
-        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::create_dir_all(b, main.join("src")).unwrap();
         eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
         git(b, &main, &["init", "-q", "-b", "main"]);
         git(b, &main, &["add", "-A"]);
@@ -887,9 +902,9 @@ fn presence_get_never_joins_a_thread_on_a_worker() {
     saman::entry(|b| {
         use saman::blocking::GIT;
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let main = root.join("main");
-        std::fs::create_dir_all(main.join("src")).unwrap();
+        eitri::fs::create_dir_all(b, main.join("src")).unwrap();
         eitri::fs::write(b, main.join("src/a.rs"), "fn a() {}\n").unwrap();
         git(b, &main, &["init", "-q", "-b", "main"]);
         git(b, &main, &["add", "-A"]);

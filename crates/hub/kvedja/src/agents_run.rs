@@ -476,9 +476,9 @@ fn entry_seq(e: &Value) -> u64 {
 }
 
 /// The file of descriptor N opened as its pipe, after the checks: `/dev/fd/N` names the same file the descriptor does.
-fn keys_from_fd(_b: &saman::Blocking, n: i32) -> villa::Result<BTreeMap<String, Secret<String>>> {
+fn keys_from_fd(b: &saman::Blocking, n: i32) -> villa::Result<BTreeMap<String, Secret<String>>> {
     use std::io::IsTerminal;
-    let file = std::fs::File::open(format!("/dev/fd/{n}"))
+    let file = eitri::fs::open(b, format!("/dev/fd/{n}"))
         .map_err(|e| villa::Error::invalid(format!("--keys-fd {n} cannot be read: {e}")))?;
     let st = rustix::fs::fstat(&file)
         .map_err(|e| villa::Error::invalid(format!("--keys-fd {n}: {e}")))?;
@@ -502,7 +502,7 @@ pub fn run(b: &saman::Blocking, env: &Env, args: RunArgs) -> i32 {
 }
 
 fn run_inner(b: &saman::Blocking, env: &Env, args: &RunArgs) -> villa::Result<i32> {
-    let script_path = crate::agents_cli::absolute(&args.script);
+    let script_path = crate::agents_cli::absolute(b, &args.script);
     let text = eitri::fs::read_to_string(b, &script_path)?;
     let base = script_path
         .parent()
@@ -518,7 +518,7 @@ fn run_inner(b: &saman::Blocking, env: &Env, args: &RunArgs) -> villa::Result<i3
         })?;
     let keys = args.keys_fd.map(|fd| keys_from_fd(b, fd)).transpose()?;
     let hub_env = match &args.root {
-        Some(root) => runstav::paths::rooted(b, &crate::agents_cli::absolute(root), env)
+        Some(root) => runstav::paths::rooted(b, &crate::agents_cli::absolute(b, root), env)
             .map_err(|e| villa::Error::invalid(e.to_string()))?,
         None => env.clone(),
     };
@@ -526,7 +526,7 @@ fn run_inner(b: &saman::Blocking, env: &Env, args: &RunArgs) -> villa::Result<i3
     let out = play(&mut client, &script, &profile, keys.as_ref());
     if let Some(root) = &args.root
         && let Some(run) =
-            crate::recording_cli::run_of_root(b, &crate::agents_cli::absolute(root), env)
+            crate::recording_cli::run_of_root(b, &crate::agents_cli::absolute(b, root), env)
     {
         let name = script_path
             .file_name()

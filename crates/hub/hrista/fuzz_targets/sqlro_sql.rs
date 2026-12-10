@@ -28,9 +28,16 @@ struct World {
     _writer: Connection,
 }
 
+/// The bytes of the file P (a fuzz run is no runtime's thread: it takes a token of its own).
+fn read_file(p: &PathBuf) -> std::io::Result<Vec<u8>> {
+    saman::entry(|b| eitri::fs::read(b, p)).unwrap()
+}
+
 fn world() -> World {
     let dir = std::env::temp_dir().join(format!("drgnx-fuzz-sql-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    saman::entry(|b| eitri::fs::create_dir_all(b, &dir))
+        .unwrap()
+        .unwrap();
     let db = dir.join("work.db");
     let wal = dir.join("work.db-wal");
     let writer = Connection::open(&db).unwrap();
@@ -44,7 +51,7 @@ fn world() -> World {
              select i, 'note:' || i, 'note', 'recorded', 1, 1, 1 from c;",
         )
         .unwrap();
-    let read = |p: &PathBuf| std::fs::read(p).unwrap_or_default();
+    let read = |p: &PathBuf| read_file(p).unwrap_or_default();
     World {
         rt: saman::Executor::new(1).unwrap(),
         pool: ReadPool::open(&db, 1),
@@ -75,11 +82,11 @@ fuzz_target!(|data: &[u8]| {
         let took = start.elapsed();
         assert!(took <= DEADLINE + SLACK, "{took:?} for {sql:?}");
         assert!(
-            std::fs::read(&w.db).unwrap() == w.before.0,
+            read_file(&w.db).unwrap() == w.before.0,
             "the database file changed: {sql:?}"
         );
         assert!(
-            std::fs::read(&w.wal).unwrap_or_default() == w.before.1,
+            read_file(&w.wal).unwrap_or_default() == w.before.1,
             "the WAL changed: {sql:?}"
         );
     });

@@ -49,7 +49,7 @@ pub fn device_of(b: &saman::Blocking, sys: &Sys, path: &Path) -> Option<Device> 
     let node = Path::new(best?.1).file_name()?.to_str()?;
     let block = sys.sysfs.join("class/block").join(node);
     // a partition's disk is its parent directory; a disk is itself
-    let real = std::fs::canonicalize(&block).ok()?;
+    let real = eitri::fs::canonicalize(b, &block).ok()?;
     let disk = if real.join("partition").exists() {
         real.parent()?.to_path_buf()
     } else {
@@ -85,7 +85,7 @@ pub fn probe(b: &saman::Blocking, sys: &Sys, dev: &Device) -> IoControl {
         return IoControl::Cost;
     }
     // /sys/class/block/NAME is a link into the device tree, which a plain read does not follow
-    let sched = std::fs::canonicalize(sys.sysfs.join("class/block").join(&dev.name))
+    let sched = eitri::fs::canonicalize(b, sys.sysfs.join("class/block").join(&dev.name))
         .and_then(|d| {
             Ok(eitri::read_string(
                 b,
@@ -168,8 +168,6 @@ pub fn files(cgroup_dir: &Path) -> (PathBuf, PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::os::unix::fs::symlink;
 
     /// A folder holding what the reading needs: a disk `nvme0n1` (259:0) with partition `nvme0n1p3` (259:3), the
     /// scheduler line, and a cgroup root; `qos` is the text of `io.cost.qos`, `scheduler` the disk's.
@@ -177,9 +175,9 @@ mod tests {
         let sys = t.join("sys");
         let disk = sys.join("devices/pci/nvme0n1");
         let part = disk.join("nvme0n1p3");
-        fs::create_dir_all(part.clone()).unwrap();
-        fs::create_dir_all(disk.join("queue")).unwrap();
-        fs::create_dir_all(sys.join("class/block")).unwrap();
+        eitri::fs::create_dir_all(b, part.clone()).unwrap();
+        eitri::fs::create_dir_all(b, disk.join("queue")).unwrap();
+        eitri::fs::create_dir_all(b, sys.join("class/block")).unwrap();
         eitri::replace_file(b, std::path::Path::new(&disk.join("dev")), b"259:0\n").unwrap();
         eitri::replace_file(b, std::path::Path::new(&part.join("dev")), b"259:3\n").unwrap();
         eitri::replace_file(b, std::path::Path::new(&part.join("partition")), b"3\n").unwrap();
@@ -189,10 +187,10 @@ mod tests {
             AsRef::<[u8]>::as_ref(&scheduler),
         )
         .unwrap();
-        symlink(&disk, sys.join("class/block/nvme0n1")).unwrap();
-        symlink(&part, sys.join("class/block/nvme0n1p3")).unwrap();
+        eitri::fs::symlink(b, &disk, sys.join("class/block/nvme0n1")).unwrap();
+        eitri::fs::symlink(b, &part, sys.join("class/block/nvme0n1p3")).unwrap();
         let cg = t.join("cgroup");
-        fs::create_dir_all(&cg).unwrap();
+        eitri::fs::create_dir_all(b, &cg).unwrap();
         eitri::replace_file(
             b,
             std::path::Path::new(&cg.join("io.cost.qos")),

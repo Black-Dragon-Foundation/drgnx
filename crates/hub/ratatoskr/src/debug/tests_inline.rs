@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The set of the tests' lock and grammars.
-fn set() -> Arc<hrafn::chunk::ParserSet> {
-    Arc::new(crate::parse_worker::test_set())
+fn set(b: &saman::Blocking) -> Arc<hrafn::chunk::ParserSet> {
+    Arc::new(crate::parse_worker::test_set(b))
 }
 
 fn local(name: &str, value: &str) -> Var {
@@ -74,7 +74,7 @@ fn a_python_stop_shows_the_names_up_to_the_line_and_the_whole_loop_body() {
         ];
         // stopped at `total = add(total, i)` (line 15), inside the loop: `count` (line 16) and `limit` (17) ran on earlier
         // passes; `late` (18) has not run; `add` is called, not a value; each name on its last line up to the stop
-        let shown = Inline::new().lines(At::new(b, &set(), "prog.py", PY, 15), &vars, None);
+        let shown = Inline::new().lines(At::new(b, &set(b), "prog.py", PY, 15), &vars, None);
         assert_eq!(
             lines(&shown),
             [
@@ -94,7 +94,7 @@ fn only_the_innermost_function_is_read() {
     saman::entry(|b| {
     let text = "def outer():\n    x = 1\n    def inner(y):\n        z = y + 1\n        return z\n    return inner(x)\n";
     let vars = [local("y", "2"), local("z", "3"), local("x", "9")];
-    let shown = Inline::new().lines(At::new(b,&set(), "f.py", text, 4), &vars,None);
+    let shown = Inline::new().lines(At::new(b,&set(b), "f.py", text, 4), &vars,None);
     assert_eq!(lines(&shown), [(4, "z = 3  y = 2")]);
 }).unwrap();
 }
@@ -108,7 +108,7 @@ fn a_stop_outside_any_function_reads_the_top_level() {
             global("b", "2"),
             global("c", "<undefined>"),
         ];
-        let shown = Inline::new().lines(At::new(b, &set(), "t.py", text, 2), &vars, None);
+        let shown = Inline::new().lines(At::new(b, &set(b), "t.py", text, 2), &vars, None);
         assert_eq!(lines(&shown), [(2, "b = 2  a = 1")]);
     })
     .unwrap();
@@ -119,7 +119,7 @@ fn a_global_is_shown_only_when_no_local_shadows_it() {
     saman::entry(|b| {
         let text = "def f():\n    x = 1\n    return x + g\n";
         let vars = [local("x", "1"), global("x", "100"), global("g", "7")];
-        let shown = Inline::new().lines(At::new(b, &set(), "s.py", text, 3), &vars, None);
+        let shown = Inline::new().lines(At::new(b, &set(b), "s.py", text, 3), &vars, None);
         assert_eq!(lines(&shown), [(3, "x = 1  g = 7")]);
     })
     .unwrap();
@@ -136,7 +136,7 @@ fn at_most_three_values_a_line_each_cut_at_60_and_the_line_at_120() {
             local("c", "3"),
             local("d", "4"),
         ];
-        let shown = Inline::new().lines(At::new(b, &set(), "m.py", text, 2), &vars, None);
+        let shown = Inline::new().lines(At::new(b, &set(b), "m.py", text, 2), &vars, None);
         let line = at(&shown, 2).unwrap();
         let cut = format!("{}…", "y".repeat(59));
         assert!(line.starts_with(&format!("a = {cut}  b = ")), "{line}");
@@ -150,12 +150,12 @@ fn at_most_three_values_a_line_each_cut_at_60_and_the_line_at_120() {
             local("c", "3"),
             local("d", "4"),
         ];
-        let shown = Inline::new().lines(At::new(b, &set(), "m.py", text, 2), &vars, None);
+        let shown = Inline::new().lines(At::new(b, &set(b), "m.py", text, 2), &vars, None);
         assert_eq!(at(&shown, 2), Some("a = 1  b = 2  c = 3"));
         // a value of several lines is shown on one
         let vars = [local("a", "x\ny")];
         let shown = Inline::new().lines(
-            At::new(b, &set(), "m.py", "def f(a):\n    return a\n", 2),
+            At::new(b, &set(b), "m.py", "def f(a):\n    return a\n", 2),
             &vars,
             None,
         );
@@ -171,13 +171,13 @@ fn a_changed_value_is_marked() {
         let before: HashMap<String, String> =
             [("a".into(), "1".into()), ("b".into(), "1".into())].into();
         let vars = [local("a", "1"), local("b", "2")];
-        let shown = Inline::new().lines(At::new(b, &set(), "c.py", text, 4), &vars, Some(&before));
+        let shown = Inline::new().lines(At::new(b, &set(b), "c.py", text, 4), &vars, Some(&before));
         let last = shown.iter().find(|s| s.line == 4).unwrap();
         assert_eq!(last.text, "a = 1  b = 2");
         // `b = 2`, in characters
         assert_eq!(last.changed, [(7, 12)]);
         // no earlier stop: nothing is changed
-        let shown = Inline::new().lines(At::new(b, &set(), "c.py", text, 4), &vars, None);
+        let shown = Inline::new().lines(At::new(b, &set(b), "c.py", text, 4), &vars, None);
         assert!(shown.iter().all(|s| s.changed.is_empty()));
     })
     .unwrap();
@@ -189,12 +189,12 @@ fn a_file_is_parsed_once_per_digest() {
         let i = Inline::new();
         let vars = [local("a", "1")];
         let text = "def f():\n    a = 1\n    return a\n";
-        i.lines(At::new(b, &set(), "p.py", text, 3), &vars, None);
-        i.lines(At::new(b, &set(), "p.py", text, 3), &vars, None);
-        i.lines(At::new(b, &set(), "other.py", text, 2), &vars, None);
+        i.lines(At::new(b, &set(b), "p.py", text, 3), &vars, None);
+        i.lines(At::new(b, &set(b), "p.py", text, 3), &vars, None);
+        i.lines(At::new(b, &set(b), "other.py", text, 2), &vars, None);
         assert_eq!(i.parses(), 1);
         i.lines(
-            At::new(b, &set(), "p.py", &text.replace("a = 1", "a = 2"), 3),
+            At::new(b, &set(b), "p.py", &text.replace("a = 1", "a = 2"), 3),
             &vars,
             None,
         );
@@ -209,17 +209,17 @@ fn a_language_without_a_grammar_gets_none() {
         let vars = [local("a", "1")];
         assert!(
             Inline::new()
-                .lines(At::new(b, &set(), "notes.md", "a\n", 1), &vars, None)
+                .lines(At::new(b, &set(b), "notes.md", "a\n", 1), &vars, None)
                 .is_empty()
         );
         assert!(
             Inline::new()
-                .lines(At::new(b, &set(), "data.txt", "a = 1\n", 1), &vars, None)
+                .lines(At::new(b, &set(b), "data.txt", "a = 1\n", 1), &vars, None)
                 .is_empty()
         );
         assert!(
             Inline::new()
-                .lines(At::new(b, &set(), "x.kt", "val a = 1\n", 1), &vars, None)
+                .lines(At::new(b, &set(b), "x.kt", "val a = 1\n", 1), &vars, None)
                 .is_empty()
         );
     })
@@ -299,7 +299,7 @@ fn every_grammar_finds_the_function_and_its_names() {
         ),
     ];
     for (path, text, line, want) in cases {
-        let shown = Inline::new().lines(At::new(b,&set(), path, text, *line), &vars,None);
+        let shown = Inline::new().lines(At::new(b,&set(b), path, text, *line), &vars,None);
         assert_eq!(lines(&shown), *want, "{path}");
     }
 }).unwrap();
@@ -333,7 +333,7 @@ fn a_fetched_packs_function_shows_its_values_through_its_worker() {
 fn a_stop_gives_its_event_with_the_changes_since_the_last_stop() {
     saman::entry(|b| {
         let dir = std::env::temp_dir().join(format!("drgnx-inline-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         let path = dir.join("s.py");
         eitri::fs::write(b, &path, "def f():\n    a = 1\n    a = 2\n    return a\n").unwrap();
         let stop = |epoch: u64, line: i64, a: &str| Stop {
@@ -363,24 +363,24 @@ fn a_stop_gives_its_event_with_the_changes_since_the_last_stop() {
             hit: vec![],
         };
         let i = Inline::new();
-        let first = i.at_stop(b, &set(), "d1", &stop(1, 3, "1"));
+        let first = i.at_stop(b, &set(b), "d1", &stop(1, 3, "1"));
         assert_eq!(
             first,
             json!({"session": "d1", "epoch": 1, "path": path,
                "lines": [{"line": 3, "text": "a = 1", "changed": []}]})
         );
-        let next = i.at_stop(b, &set(), "d1", &stop(2, 4, "2"));
+        let next = i.at_stop(b, &set(b), "d1", &stop(2, 4, "2"));
         assert_eq!(
             next["lines"],
             json!([{"line": 4, "text": "a = 2", "changed": [[0, 5]]}])
         );
         // another session has its own past
-        let other = i.at_stop(b, &set(), "d2", &stop(1, 4, "2"));
+        let other = i.at_stop(b, &set(b), "d2", &stop(1, 4, "2"));
         assert_eq!(other["lines"][0]["changed"], json!([]));
         // a frame with no file, or a file gone: no lines (the editor clears its values)
-        std::fs::remove_file(&path).unwrap();
+        eitri::fs::remove_file(b, &path).unwrap();
         assert_eq!(
-            i.at_stop(b, &set(), "d1", &stop(3, 4, "2"))["lines"],
+            i.at_stop(b, &set(b), "d1", &stop(3, 4, "2"))["lines"],
             json!([])
         );
         i.forget("d1");

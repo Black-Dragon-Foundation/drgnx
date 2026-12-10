@@ -93,7 +93,7 @@ mod tests {
         saman::entry(|b2| {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("work");
-            std::fs::create_dir_all(&root).unwrap();
+            eitri::fs::create_dir_all(b2, &root).unwrap();
             let svc = crate::streams::Service::open(
                 b2,
                 &dir.path().join("streams"),

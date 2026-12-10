@@ -275,7 +275,7 @@ fn a_blocking_call_is_a_real_wait() {
         let l = log();
         let mine = l.clone();
         spawn("work:edits", async move {
-            annall::done(blocking(move |_b| held.recv()).await, "blocking");
+            annall::done(blocking(move |b| saman::recv(b, &held)).await, "blocking");
             saman::lock(&mine).push("done");
         });
         advance(Duration::ZERO).await;
@@ -297,7 +297,7 @@ fn a_saman_blocking_task_is_a_real_wait() {
         let mine = l.clone();
         spawn("predict:edited", async move {
             annall::done(
-                saman::spawn_blocking("project-observe", move |_b| held.recv()).await,
+                saman::spawn_blocking("project-observe", move |b| saman::recv(b, &held)).await,
                 "spawn_blocking",
             );
             saman::lock(&mine).push("done");
@@ -318,7 +318,7 @@ fn a_real_wait_left_at_the_settle_names_its_line_and_its_time() {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let (go, rx) = tokio::sync::oneshot::channel::<()>();
         spawn("work:edits", async move {
-            annall::done(blocking(move |_b| held.recv()).await, "blocking");
+            annall::done(blocking(move |b| saman::recv(b, &held)).await, "blocking");
         });
         let at_blocking = line!() - 2;
         spawn("job:watch", async move {
@@ -423,7 +423,8 @@ async fn block_a_worker() -> (std::sync::mpsc::Sender<()>, Spawned<()>) {
     let (began, begun) = tokio::sync::oneshot::channel::<()>();
     let blocker = spawn_untracked("test:blocker", async move {
         annall::done(began.send(()), "send");
-        annall::done(held.recv(), "recv");
+        // the worker is held in sync work on purpose: what the watchdog's tests need
+        annall::done(saman::recv_held(&held), "recv");
     });
     begun.await.unwrap();
     (hold, blocker)
@@ -435,37 +436,43 @@ async fn block_a_worker() -> (std::sync::mpsc::Sender<()>, Spawned<()>) {
 /// settle to its limit, then to the 12 s a barrier saw in a full run).
 #[test]
 fn a_settle_ends_at_once_while_an_untracked_task_holds_a_worker() {
-    on_virtual(async {
-        let (hold, _blocker) = block_a_worker().await;
-        let began = stund::real::instant();
-        let settle = spawn_untracked("test:settle", settle_real(Duration::from_secs(2), &[]));
-        let out = real_timeout(Duration::from_secs(4), settle).await;
-        hold.send(()).unwrap();
-        let settled = out.expect("the settle ends").unwrap();
-        assert!(settled.busy.is_empty(), "{settled:?}");
-        assert!(
-            stund::real::instant().saturating_duration_since(began) < Duration::from_secs(1),
-            "the settle waited for a worker that holds no tracked wake"
-        );
-    });
+    saman::entry(|_b| {
+        on_virtual(async {
+            let (hold, _blocker) = block_a_worker().await;
+            let began = stund::real::instant();
+            let settle = spawn_untracked("test:settle", settle_real(Duration::from_secs(2), &[]));
+            let out = real_timeout(Duration::from_secs(4), settle).await;
+            hold.send(()).unwrap();
+            let settled = out.expect("the settle ends").unwrap();
+            assert!(settled.busy.is_empty(), "{settled:?}");
+            assert!(
+                stund::real::instant().saturating_duration_since(began) < Duration::from_secs(1),
+                "the settle waited for a worker that holds no tracked wake"
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// The same for an advance: it ends at once, nothing named busy.
 #[test]
 fn an_advance_ends_at_once_while_an_untracked_task_holds_a_worker() {
-    on_virtual(async {
-        let (hold, _blocker) = block_a_worker().await;
-        let began = stund::real::instant();
-        let moved = spawn_untracked("test:advance", advance(Duration::ZERO));
-        let out = real_timeout(BUSY_AFTER * 2, moved).await;
-        hold.send(()).unwrap();
-        let advanced = out.expect("the advance ends").unwrap();
-        assert!(advanced.busy.is_empty(), "{advanced:?}");
-        assert!(
-            stund::real::instant().saturating_duration_since(began) < BUSY_AFTER,
-            "the advance waited for a worker that holds no tracked wake"
-        );
-    });
+    saman::entry(|_b| {
+        on_virtual(async {
+            let (hold, _blocker) = block_a_worker().await;
+            let began = stund::real::instant();
+            let moved = spawn_untracked("test:advance", advance(Duration::ZERO));
+            let out = real_timeout(BUSY_AFTER * 2, moved).await;
+            hold.send(()).unwrap();
+            let advanced = out.expect("the advance ends").unwrap();
+            assert!(advanced.busy.is_empty(), "{advanced:?}");
+            assert!(
+                stund::real::instant().saturating_duration_since(began) < BUSY_AFTER,
+                "the advance waited for a worker that holds no tracked wake"
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// A tracked task's `block_in_place` hands its worker's core to a new thread while it blocks, so its old thread may
@@ -476,9 +483,9 @@ fn a_settle_after_a_block_in_place_hand_off_ends_at_once() {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let (began, begun) = tokio::sync::oneshot::channel::<()>();
         let blocked = spawn("test:in-place", async move {
-            saman::block_in_place(|_b| {
+            saman::block_in_place(|b| {
                 annall::done(began.send(()), "send");
-                annall::done(held.recv(), "recv");
+                annall::done(saman::recv(b, &held), "recv");
             });
         });
         begun.await.unwrap();
@@ -536,45 +543,53 @@ static TABLE_T: urdr::Schema = urdr::Schema::once("a.db", || "create table t(x);
 
 #[test]
 fn a_store_threads_answer_is_a_real_wait() {
-    // Pattern C: a task waits on the store thread, which the test holds: the task is inside a real wait (named after
-    // the settle's limit); once the thread answers, the settle returns after what the task did with it
-    let dir = tempfile::tempdir().unwrap();
-    let (_store, db) = saman::entry(|b| {
-        urdr::Store::spawn(
-            b,
-            urdr::StoreSpec {
-                path: dir.path().join("a.db"),
-                mode: urdr::Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
+    saman::entry(|_b2| {
+        // Pattern C: a task waits on the store thread, which the test holds: the task is inside a real wait (named after
+        // the settle's limit); once the thread answers, the settle returns after what the task did with it
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, db) = saman::entry(|b| {
+            urdr::Store::spawn(
+                b,
+                urdr::StoreSpec {
+                    path: dir.path().join("a.db"),
+                    mode: urdr::Mode::ReadWrite {
+                        file_mode: 0o600,
+                        synchronous_full: false,
+                    },
+                    schema: Some(&TABLE_T),
                 },
-                schema: Some(&TABLE_T),
-            },
-        )
-    })
-    .unwrap()
-    .unwrap();
-    on_virtual(async move {
-        let (hold, held) = std::sync::mpsc::channel::<()>();
-        let l = log();
-        let mine = l.clone();
-        spawn("records:follow", async move {
-            annall::done(
-                db.read(move |_| {
-                    annall::done(held.recv(), "tests");
-                    Ok(())
-                })
-                .await,
-                "tests",
-            );
-            saman::lock(&mine).push("read");
+            )
+        })
+        .unwrap()
+        .unwrap();
+        on_virtual(async move {
+            let (hold, held) = std::sync::mpsc::channel::<()>();
+            let l = log();
+            let mine = l.clone();
+            spawn("records:follow", async move {
+                annall::done(
+                    db.read(move |_| {
+                        // the store thread is no runtime's: it takes its own token
+                        annall::done(
+                            saman::entry(|b| saman::recv(b, &held))
+                                .expect("the store thread takes the token"),
+                            "tests",
+                        );
+                        Ok(())
+                    })
+                    .await,
+                    "tests",
+                );
+                saman::lock(&mine).push("read");
+            });
+            advance(Duration::ZERO).await;
+            assert_eq!(waiting(ms(100), &[]).await, ["records:follow"]);
+            hold.send(()).unwrap();
+            assert!(waiting(Duration::from_secs(30), &[]).await.is_empty());
+            assert_eq!(seen(&l), ["read"]);
         });
-        advance(Duration::ZERO).await;
-        assert_eq!(waiting(ms(100), &[]).await, ["records:follow"]);
-        hold.send(()).unwrap();
-        assert!(waiting(Duration::from_secs(30), &[]).await.is_empty());
-        assert_eq!(seen(&l), ["read"]);
-    });
+    })
+    .unwrap();
 }
 
 #[test]

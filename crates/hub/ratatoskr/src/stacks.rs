@@ -210,7 +210,7 @@ fn threads_text(b: &saman::Blocking) -> String {
     if !cfg!(target_os = "linux") {
         return "the thread list is read from /proc: Linux only".into();
     }
-    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
+    let Ok(dir) = eitri::fs::read_dir(b, "/proc/self/task") else {
         return "/proc/self/task cannot be read".into();
     };
     let mut tids: Vec<i64> = dir
@@ -309,7 +309,7 @@ impl Drop for Running {
 
 /// PARTS run at once, each on a thread of its own; every one has WAIT from now, so the whole takes WAIT at most. The text:
 /// a header with the pid and the time, then each part under its title, in order. A part that did not answer says so.
-pub fn render(header: &str, parts: &[Part], wait: Duration) -> String {
+pub fn render(b2: &saman::Blocking, header: &str, parts: &[Part], wait: Duration) -> String {
     let started = crate::clock::real_now();
     let pending: Vec<_> = parts
         .iter()
@@ -342,7 +342,7 @@ pub fn render(header: &str, parts: &[Part], wait: Duration) -> String {
             Err(e) => format!("no thread to read it on: {e}"),
             Ok(rx) => {
                 let left = wait.saturating_sub(started.elapsed());
-                match rx.recv_timeout(left) {
+                match saman::recv_timeout(b2, &rx, left) {
                     Ok(text) => text,
                     Err(_) => format!(
                         "no answer within {} ms: this part is stuck (its thread is still in the thread list above)",
@@ -384,7 +384,7 @@ fn dump_at(
         std::process::id(),
         crate::version::COMMIT
     );
-    let text = render(&header, parts, wait);
+    let text = render(b, &header, parts, wait);
     let path = dump_path(dir, now);
     eitri::fs::write(b, &path, text.as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;

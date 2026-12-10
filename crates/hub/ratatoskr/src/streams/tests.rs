@@ -130,7 +130,7 @@ impl Editor {
             },
         );
         self.chars += text.chars().count();
-        self.journal.sync().unwrap();
+        self.journal.sync(b).unwrap();
     }
 }
 
@@ -226,7 +226,7 @@ fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
                 },
             }))
             .unwrap();
-            seg.sync().unwrap();
+            seg.sync(b2).unwrap();
             let got = svc.intake_once().await.unwrap();
             assert_eq!(got.added, 3, "both sides of the bad record: {got:?}");
             assert_eq!(saman::lock(&told).len(), 1, "the bad record is told once");
@@ -289,7 +289,7 @@ fn journal_events(b: &saman::Blocking, root: &Path, doc: u64, evs: &[Event]) {
     for e in evs {
         j.append(b, e).unwrap();
     }
-    j.sync().unwrap();
+    j.sync(b).unwrap();
 }
 
 /// What the test needs of the held-event scenes: a trunk, its journal folder, two writers and the parent `p` (a create of
@@ -405,7 +405,8 @@ fn a_bad_record_gives_a_row_a_bus_change_and_a_moved_position() {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            let end = std::fs::metadata(root.join(format!("{:016x}", 1)).join("0000.seg"))
+            let end = eitri::fs::metadata_async(root.join(format!("{:016x}", 1)).join("0000.seg"))
+                .await
                 .unwrap()
                 .len();
             assert_eq!(pos.offset, end, "the position is past the bad record");
@@ -461,9 +462,11 @@ fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            let end = std::fs::metadata(h.root.join(format!("{:016x}", 2)).join("0000.seg"))
-                .unwrap()
-                .len();
+            let end =
+                eitri::fs::metadata_async(h.root.join(format!("{:016x}", 2)).join("0000.seg"))
+                    .await
+                    .unwrap()
+                    .len();
             assert_eq!(
                 pos.offset, end,
                 "the position is past the quarantined event"
@@ -699,7 +702,7 @@ fn the_hub_never_writes_an_editor_journal() {
                     let mut out = Vec::new();
                     let mut stack = vec![dir];
                     while let Some(p) = stack.pop() {
-                        for ent in std::fs::read_dir(&p).unwrap() {
+                        for ent in eitri::fs::read_dir(b, &p).unwrap() {
                             let path = ent.unwrap().path();
                             if path.is_dir() {
                                 stack.push(path);
@@ -860,7 +863,9 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
             "fn a() {}\n",
             "the worktree is the stream's text"
         );
-        std::fs::create_dir_all(wt.join("docs")).unwrap();
+        eitri::fs::create_dir_all_async(wt.join("docs"))
+            .await
+            .unwrap();
         eitri::fs::write_async(wt.join("docs/x.md"), "stray\n")
             .await
             .unwrap();
@@ -891,7 +896,9 @@ fn a_direct_write_inside_declared_paths_is_attributed_to_the_agent() {
         let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
         let wt = svc.worktree(s, Need::Agent).await.unwrap();
         assert!(wt.starts_with(svc.dir()), "{}", wt.display());
-        std::fs::create_dir_all(wt.join("src")).unwrap();
+        eitri::fs::create_dir_all_async(wt.join("src"))
+            .await
+            .unwrap();
         eitri::fs::write_async(wt.join("src/b.rs"), "fn b() {}\n")
             .await
             .unwrap();
@@ -1077,7 +1084,7 @@ fn the_seal_key_is_made_only_when_there_is_none() {
 
         // a key that cannot be read for another reason (here: a folder in its place) is an error too, never a new key
         let other = tempfile::tempdir().unwrap();
-        std::fs::create_dir(other.path().join("seal.key")).unwrap();
+        eitri::fs::create_dir(b, other.path().join("seal.key")).unwrap();
         assert!(
             seal_key(b, other.path()).is_err(),
             "an unreadable key is not replaced by a new one"

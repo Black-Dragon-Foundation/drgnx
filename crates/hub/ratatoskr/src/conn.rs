@@ -196,12 +196,12 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || owner_gone::serve(&front, &out, &l).await
                 || advance::serve(&out, &l).await
                 || matrix_ask::serve(&front, &out, &l).await
-                || browser_endpoint::serve(&out, &l)
+                || browser_endpoint::serve(&out, &l).await
                 || real_wait::serve(&out, &l)
                 || block_workers::serve(&out, &l)
                 || dump_hold::serve(&out, &l)
                 || test_group::serve(&out, &l).await
-                || nofile::serve(&out, &l)
+                || nofile::serve(&out, &l).await
                 || buffer_views::serve(&front, &out, &l)
                 || projects_ended::serve(&front, &out, &l)
                 || barrier_refused(&out, &l)
@@ -275,7 +275,7 @@ async fn sequenced(
                             || owner_gone::serve(front, out, &l).await
                             || advance::serve(out, &l).await
                             || matrix_ask::serve(front, out, &l).await
-                            || browser_endpoint::serve(out, &l)
+                            || browser_endpoint::serve(out, &l).await
                             || real_wait::serve(out, &l)
                             || buffer_views::serve(front, out, &l))
                     {
@@ -614,17 +614,22 @@ mod browser_endpoint {
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_browser_endpoint` request (true), else leave it to the dispatcher.
-    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+    pub(super) async fn serve(out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
         if req.method != "__test_browser_endpoint" {
             return false;
         }
-        let socket = req.params["socket"].as_str().unwrap_or("");
-        let result = match crate::browser::broker::test_endpoint(std::path::Path::new(socket)) {
-            Ok(secret) => json!({"secret": secret}),
-            Err(e) => json!({"error": e.message()}),
+        let socket = std::path::PathBuf::from(req.params["socket"].as_str().unwrap_or(""));
+        let result = match crate::clock::blocking(move |b| {
+            crate::browser::broker::test_endpoint(b, &socket).map_err(|e| e.message().to_string())
+        })
+        .await
+        {
+            Ok(Ok(secret)) => json!({"secret": secret}),
+            Ok(Err(message)) => json!({"error": message}),
+            Err(e) => json!({"error": e.to_string()}),
         };
         if let Some(id) = req.id {
             let a = serde_json::to_string(&Answer {
@@ -769,24 +774,42 @@ mod nofile {
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_nofile` request (true), else leave it to the dispatcher.
-    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+    pub(super) async fn serve(out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
         if req.method != "__test_nofile" {
             return false;
         }
-        let result = if req.params["exhaust"].as_bool() == Some(true) {
+        let params = req.params.clone();
+        let result = crate::clock::blocking(move |b| limit(b, &params))
+            .await
+            .unwrap_or_else(|e| json!({"error": e.to_string()}));
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result,
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+
+    /// The limit lowered, or every descriptor taken, as PARAMS say (on a blocking thread: the files are process-wide).
+    fn limit(b: &saman::Blocking, params: &serde_json::Value) -> serde_json::Value {
+        if params["exhaust"].as_bool() == Some(true) {
             // every descriptor the limit allows is opened and kept: the hub has none left for a new client
             let mut taken = 0u64;
-            while let Ok(f) = std::fs::File::open("/dev/null") {
+            while let Ok(f) = eitri::fs::open(b, "/dev/null") {
                 std::mem::forget(f);
                 taken += 1;
             }
             json!({"exhausted": taken})
         } else {
-            let spare = req.params["spare"].as_u64().unwrap_or(8);
-            let open = std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count()) as u64;
+            let spare = params["spare"].as_u64().unwrap_or(8);
+            let open = eitri::fs::read_dir(b, "/proc/self/fd").map_or(0, |d| d.count()) as u64;
             let now = getrlimit(Resource::Nofile);
             let limit = open + spare;
             match setrlimit(
@@ -799,17 +822,7 @@ mod nofile {
                 Ok(()) => json!({"limit": limit}),
                 Err(e) => json!({"error": e.to_string()}),
             }
-        };
-        if let Some(id) = req.id {
-            let a = serde_json::to_string(&Answer {
-                id,
-                result,
-                ignored: vec![],
-            })
-            .expect("an answer serializes");
-            out.push(format!("{a}\n").into());
         }
-        true
     }
 }
 

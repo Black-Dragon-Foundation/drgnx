@@ -116,7 +116,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
         Arc::new(tidindi::Notices::new()),
     );
     g.wake();
-    if !g.wait_ready(Duration::from_secs(60)) {
+    if !g.wait_ready(tk, Duration::from_secs(60)) {
         b.bar("no_device", 1.0, 0.0);
         return b.finish(tk);
     }
@@ -132,7 +132,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
     let theme = Theme::builtin().remove(0);
     let scale = Scale::default();
     let warm = scene(4, &theme, &scale);
-    if g.raster(&warm, &mut target(&mut px)).is_err() {
+    if g.raster(tk, &warm, &mut target(&mut px)).is_err() {
         b.bar("gpu_failed", 1.0, 0.0);
         return b.finish(tk);
     }
@@ -143,7 +143,7 @@ fn run(tk: &saman::Blocking) -> ExitCode {
         let quads = scene(n, &theme, &scale);
         let unit = plan.decide(&change(&quads), FRAME);
         let (_, cpu) = ms(|| compose(&quads, &mut atlases, full, &mut target(&mut px)));
-        let (r, gpu) = ms(|| g.raster(&quads, &mut target(&mut px)));
+        let (r, gpu) = ms(|| g.raster(tk, &quads, &mut target(&mut px)));
         if r.is_err() {
             failed += 1;
             continue;

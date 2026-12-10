@@ -15,7 +15,7 @@ fn config(b: &saman::Blocking, text: &str) -> tempfile::TempDir {
 fn write(b: &saman::Blocking, dir: &Path, text: &str) {
     let file = dir.join("settings.toml");
     eitri::fs::write(b, &file, text).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 fn ids(l: &Loaded) -> Vec<&str> {
@@ -471,7 +471,7 @@ fn a_group_writable_file_is_refused() {
         let dir = config(b, "agents.allow-unsandboxed = true\n");
         let file = dir.path().join("settings.toml");
         for mode in [0o620, 0o602] {
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(mode)).unwrap();
             let l = Settings::load(b, dir.path(), &Kv::default());
             assert_eq!(l.file, FileState::Failed, "{mode:o}");
             assert!(!l.values.agents_allow_unsandboxed);
@@ -482,15 +482,15 @@ fn a_group_writable_file_is_refused() {
             );
         }
         // not a regular file, and too big
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir(&file).unwrap();
+        eitri::fs::remove_file(b, &file).unwrap();
+        eitri::fs::create_dir(b, &file).unwrap();
         let l = Settings::load(b, dir.path(), &Kv::default());
         assert!(
             l.problems[0].text.contains("not a regular file"),
             "{}",
             l.problems[0].text
         );
-        std::fs::remove_dir(&file).unwrap();
+        eitri::fs::remove_dir(b, &file).unwrap();
         eitri::fs::write(b, &file, vec![b' '; (load::MAX_BYTES + 1) as usize]).unwrap();
         let l = Settings::load(b, dir.path(), &Kv::default());
         assert!(
@@ -508,7 +508,8 @@ fn a_link_is_followed() {
         // a stow link: settings.toml in the config folder points into a dotfiles checkout
         let dots = config(b, "agents.default = \"linked\"\n");
         let conf = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(
+        eitri::fs::symlink(
+            b,
             dots.path().join("settings.toml"),
             conf.path().join("settings.toml"),
         )
@@ -517,7 +518,8 @@ fn a_link_is_followed() {
         assert_eq!(l.file, FileState::Ok);
         assert_eq!(l.values.agents_default.as_deref(), Some("linked"));
         // what it points at is checked
-        std::fs::set_permissions(
+        eitri::fs::set_permissions(
+            b,
             dots.path().join("settings.toml"),
             std::fs::Permissions::from_mode(0o666),
         )
@@ -528,7 +530,8 @@ fn a_link_is_followed() {
         );
         // a dangling link is no file
         let gone = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(
+        eitri::fs::symlink(
+            b,
             gone.path().join("nothing.toml"),
             gone.path().join("settings.toml"),
         )
@@ -548,12 +551,12 @@ fn the_machine_file_beats_the_user_file() {
         let dir = config(b, "agents.default = \"user\"\nagents.history-days = 10\n");
         let machine = dir.path().join("machine.toml");
         eitri::fs::write(b, &machine, "agents.default = \"machine\"\n").unwrap();
-        std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(b, &machine, std::fs::Permissions::from_mode(0o600)).unwrap();
         let l = Settings::load(b, dir.path(), &Kv::default());
         assert_eq!(l.problems, []);
         assert_eq!(l.values.agents_default.as_deref(), Some("machine"));
         assert_eq!(l.values.agents_history_days, 10);
-        std::fs::set_permissions(&machine, std::fs::Permissions::from_mode(0o666)).unwrap();
+        eitri::fs::set_permissions(b, &machine, std::fs::Permissions::from_mode(0o666)).unwrap();
         let l = Settings::load(b, dir.path(), &Kv::default());
         assert_eq!(l.values.agents_default.as_deref(), Some("user"));
         assert!(
@@ -808,14 +811,14 @@ fn an_edit_of_a_settings_file_shows_until_the_next_read() {
         let db_dir = tempfile::tempdir().unwrap();
         let (_store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
         let s = std::sync::Arc::new(Settings::new());
-        assert!(!s.files_changed(), "nothing is read before open");
+        assert!(!s.files_changed(b), "nothing is read before open");
         s.open(dir.path().to_path_buf(), db);
         refreshed(&s);
-        assert!(!s.files_changed(), "the file is the one just read");
+        assert!(!s.files_changed(b), "the file is the one just read");
         write(b, dir.path(), "agents.mcp = [\"bogus\", \"another\"]\n");
-        assert!(s.files_changed(), "the file is not the one that was read");
+        assert!(s.files_changed(b), "the file is not the one that was read");
         refreshed(&s);
-        assert!(!s.files_changed(), "read again");
+        assert!(!s.files_changed(b), "read again");
     })
     .unwrap();
 }

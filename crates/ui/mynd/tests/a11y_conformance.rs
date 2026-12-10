@@ -96,46 +96,52 @@ fn focused_row(
 
 #[test]
 fn meaning_costs_nothing_without_an_assistive_technology() {
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let (i, _, objs) = focused_row(&mut docs, &mut e, 120);
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    let mut quiet = greidi::Tree::detached(1, false);
-    for k in 0..100 {
-        e.write(Origin::User, |wr| {
-            objs[0].update(wr, |f| f.name = format!("file-{k}.rs").into());
-        });
-        frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-        docs.meaning(&mut e, &mut quiet);
-    }
-    assert_eq!(
-        docs.meaning_runs(),
-        0,
-        "the meaning ran with no assistive technology"
-    );
-    assert!(quiet.is_empty());
-    let mut heard = greidi::Tree::detached(1, true);
-    docs.meaning(&mut e, &mut heard);
-    assert!(docs.meaning_runs() > 0, "an active tree got no meaning");
-    assert!(!heard.is_empty());
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, _, objs) = focused_row(&mut docs, &mut e, 120);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let mut quiet = greidi::Tree::detached(1, false);
+        for k in 0..100 {
+            e.write(Origin::User, |wr| {
+                objs[0].update(wr, |f| f.name = format!("file-{k}.rs").into());
+            });
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            docs.meaning(&mut e, &mut quiet);
+        }
+        assert_eq!(
+            docs.meaning_runs(),
+            0,
+            "the meaning ran with no assistive technology"
+        );
+        assert!(quiet.is_empty());
+        let mut heard = greidi::Tree::detached(1, true);
+        docs.meaning(&mut e, &mut heard);
+        assert!(docs.meaning_runs() > 0, "an active tree got no meaning");
+        assert!(!heard.is_empty());
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_focused_row_carries_its_name_and_its_place_in_the_set() {
-    // what Orca reads for the focused File row: "file-2.rs, 3 of 120" (the AT-SPI row of Task 7b reads it in the GUI image)
-    let (_sb, mut e) = engine();
-    let mut w = win("dark");
-    let mut docs = Documents::new();
-    let (i, list, objs) = focused_row(&mut docs, &mut e, 120);
-    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
-    assert!(docs.set_focus(1, list), "the list takes no focus");
-    docs.select(list, objs[2].key());
-    let mut t = greidi::Tree::detached(1, true);
-    docs.meaning(&mut e, &mut t);
-    let n = t.focused_node();
-    assert!(n.is_some(), "no node has the focus");
-    let n = n.unwrap();
-    assert_eq!(n.label(), Some("file-2.rs"));
-    assert_eq!((n.position_in_set(), n.size_of_set()), (Some(3), Some(120)));
+    saman::entry(|b| {
+        // what Orca reads for the focused File row: "file-2.rs, 3 of 120" (the AT-SPI row of Task 7b reads it in the GUI image)
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, list, objs) = focused_row(&mut docs, &mut e, 120);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(docs.set_focus(1, list), "the list takes no focus");
+        docs.select(list, objs[2].key());
+        let mut t = greidi::Tree::detached(1, true);
+        docs.meaning(&mut e, &mut t);
+        let n = t.focused_node();
+        assert!(n.is_some(), "no node has the focus");
+        let n = n.unwrap();
+        assert_eq!(n.label(), Some("file-2.rs"));
+        assert_eq!((n.position_in_set(), n.size_of_set()), (Some(3), Some(120)));
+    })
+    .unwrap();
 }

@@ -14,8 +14,12 @@ use {
     support::{Client, FAILED_AFTER, mock_binary},
 };
 
-fn mode(p: &Path) -> u32 {
-    std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+fn mode(b: &saman::Blocking, p: &Path) -> u32 {
+    eitri::fs::symlink_metadata(b, p)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
 }
 
 #[test]
@@ -62,11 +66,11 @@ fn peer_uid_is_checked() {
 fn two_hubs_one_lock_second_exits_3() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut first = Hub::start(b, &root, 1);
         first.wait_ready(b, &socket);
         let mut second = Hub::start(b, &root, 2);
-        let status = second.wait_exit();
+        let status = second.wait_exit(b);
         assert_eq!(status.code(), Some(3), "{}", second.stderr_text(b));
         assert!(
             second.stderr_text(b).contains("another hub serves here"),
@@ -74,7 +78,7 @@ fn two_hubs_one_lock_second_exits_3() {
             second.stderr_text(b)
         );
         // the first one still serves, its socket untouched
-        assert!(ping(&socket));
+        assert!(ping(b, &socket));
         assert!(first.exited().is_none());
         first.end(b);
         second.end(b);
@@ -95,29 +99,29 @@ fn the_path_is_statted_not_proc_self_exe() {
         // `live` is a link to the system's sleep, never a file this process wrote: executing a file just written can fail
         // as busy (ETXTBSY) while another thread forks, and the link has nothing to wait for. The watch statts the path
         // (through the link); the replacement is a file of another inode.
-        std::os::unix::fs::symlink(sleep, &live).unwrap();
-        std::fs::copy(sleep, &other).unwrap();
+        eitri::fs::symlink(b, sleep, &live).unwrap();
+        eitri::fs::copy(b, sleep, &other).unwrap();
         // a running process whose image is what `live` points to
         // `spawn` can return before the exec, while /proc/PID/exe still names this test binary: wait for the exec
         let mut cmd = Command::new(&live);
         cmd.arg("60");
         let (mut child, exec) = support::ExecHandshake::spawn(b, &mut cmd).unwrap();
-        exec.wait();
-        let by_path = ExeWatch::new(&live).unwrap();
+        exec.wait(b);
+        let by_path = ExeWatch::new(b, &live).unwrap();
         #[cfg(target_os = "linux")]
-        let by_link = ExeWatch::new(Path::new(&format!("/proc/{}/exe", child.id()))).unwrap();
-        assert!(!by_path.changed());
+        let by_link = ExeWatch::new(b, Path::new(&format!("/proc/{}/exe", child.id()))).unwrap();
+        assert!(!by_path.changed(b));
         // the update: a rename-replace of the file at the path
         eitri::fs::rename(b, &other, &live).unwrap();
-        assert!(by_path.changed(), "the path now holds another file");
+        assert!(by_path.changed(b), "the path now holds another file");
         #[cfg(target_os = "linux")]
         assert!(
-            !by_link.changed(),
+            !by_link.changed(b),
             "/proc/PID/exe follows the running inode, which a rename leaves alone"
         );
         // a missing file has not changed (it is looked at again later)
-        std::fs::remove_file(&live).unwrap();
-        assert!(!by_path.changed());
+        eitri::fs::remove_file(b, &live).unwrap();
+        assert!(!by_path.changed(b));
         annall::done(child.kill(), "server");
         annall::done(child.wait(), "server");
     })
@@ -130,11 +134,11 @@ fn launchd_never_loops_on_exit_3() {
         // launchd restarts on every non-zero exit: under `--supervisor launchd` "another hub serves" ends 0, with the
         // real code and reason in the hub's log and on stderr; without it the same start ends 3 (the test above)
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut first = Hub::start(b, &root, 1);
         first.wait_ready(b, &socket);
         let mut second = Hub::start_with(b, &root, 2, &["--supervisor", "launchd"]);
-        let status = second.wait_exit();
+        let status = second.wait_exit(b);
         assert_eq!(status.code(), Some(0), "{}", second.stderr_text(b));
         assert!(
             second.stderr_text(b).contains("another hub serves here"),
@@ -146,7 +150,7 @@ fn launchd_never_loops_on_exit_3() {
             "{}",
             second.stderr_text(b)
         );
-        assert!(ping(&socket));
+        assert!(ping(b, &socket));
         first.end(b);
         second.end(b);
     })
@@ -157,7 +161,7 @@ fn launchd_never_loops_on_exit_3() {
 fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let stop = |extra: &[&str]| {
             ratatoskr::proc::Command::new(BIN)
                 .arg("stop")
@@ -172,7 +176,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
             .arg("60")
             .spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)
             .unwrap();
-        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, socket.parent().unwrap()).unwrap();
         // private, as a hub makes it (stop refuses a directory open to others)
         paths::private_dir(b, socket.parent().unwrap()).unwrap();
         eitri::fs::write(
@@ -200,7 +204,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
                 .contains(&format!("stopped Ratatoskr (pid {})", hub.pid())),
             "{out:?}"
         );
-        assert_eq!(hub.wait_exit().code(), Some(0));
+        assert_eq!(hub.wait_exit(b).code(), Some(0));
         hub.end(b);
     })
     .unwrap();
@@ -210,7 +214,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
 fn cap_is_64_hex_0600_and_gone_after_stop() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let cap = paths::cap_path(&socket);
         let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
@@ -220,11 +224,11 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
             text.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         );
-        assert_eq!(mode(&cap), 0o600);
-        assert_eq!(mode(&socket), 0o600);
-        assert_eq!(mode(socket.parent().unwrap()), 0o700);
+        assert_eq!(mode(b, &cap), 0o600);
+        assert_eq!(mode(b, &socket), 0o600);
+        assert_eq!(mode(b, socket.parent().unwrap()), 0o700);
         // no temporary file of the cap's is left beside it
-        let names: Vec<String> = std::fs::read_dir(socket.parent().unwrap())
+        let names: Vec<String> = eitri::fs::read_dir(b, socket.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
@@ -234,12 +238,12 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
             "socket, control socket, cap and lock only: {names:?}"
         );
         hub.term();
-        let status = hub.wait_exit();
+        let status = hub.wait_exit(b);
         assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
         assert!(!cap.exists(), "the cap is removed at stop");
         assert!(!socket.exists(), "the socket is removed at stop");
         // the log never holds the cap
-        for e in std::fs::read_dir(root.log_dir()).unwrap() {
+        for e in eitri::fs::read_dir(b, root.log_dir()).unwrap() {
             let log = eitri::fs::read_to_string(b, e.unwrap().path()).unwrap();
             assert!(!log.contains(&text), "the cap is in the log");
         }
@@ -252,11 +256,11 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
 fn the_lock_file_holds_pid_and_start_time() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let lock = paths::lock_path(&socket);
-        assert_eq!(mode(&lock), 0o600);
+        assert_eq!(mode(b, &lock), 0o600);
         let text = eitri::fs::read_to_string(b, &lock).unwrap();
         let fields: Vec<&str> = text
             .strip_suffix('\n')
@@ -291,18 +295,18 @@ fn a_stopped_reader_is_dropped_after_16_mib_while_another_keeps_reading() {
         const LINES: u64 = 512;
         const SIZE: u64 = 64 * 1024; // 32 MiB in all
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let flood =
             json!({"id": 1, "method": "__test_flood", "params": {"lines": LINES, "size": SIZE}});
 
         // the stopped reader: asks for the flood and reads nothing
-        let mut stopped = Client::open(&socket);
+        let mut stopped = Client::open(b, &socket);
         stopped.send(flood.clone());
 
         // the reader that keeps reading gets every line and then the answer
-        let mut reading = Client::open(&socket);
+        let mut reading = Client::open(b, &socket);
         reading.send(flood);
         let (answer, before) = reading.answer(1);
         assert_eq!(answer["result"]["queued"], json!(LINES), "{answer}");
@@ -332,14 +336,14 @@ fn a_stopped_reader_is_dropped_after_16_mib_while_another_keeps_reading() {
             "the dropped connection got the answer"
         );
         // the hub serves on, and says why it dropped the reader
-        assert!(ping(&socket));
+        assert!(ping(b, &socket));
         // the line is written by the hub, which says nothing when it has: the log is looked at again until it shows
         // (`FAILED_AFTER` only bounds a failure)
         skuld::wait_until(
             "the hub logs why it dropped the reader",
             FAILED_AFTER.as_secs(),
             || {
-                let log: String = std::fs::read_dir(root.log_dir())
+                let log: String = eitri::fs::read_dir(b, root.log_dir())
                     .unwrap()
                     .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
                     .collect();
@@ -358,9 +362,9 @@ fn test_clock_emits_on_advance_only() {
         // A session's update goes out at most every 50 ms, on the hub's clock: under `--test-clock` the start's update
         // waits for `__test_advance` to reach its deadline, however much real time passes.
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let config = root.dir.path().join("h/c");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(b, &config).unwrap();
         let settings = config.join("settings.toml");
         eitri::fs::write(
             b,
@@ -371,15 +375,15 @@ fn test_clock_emits_on_advance_only() {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(b, &settings, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut hub = Hub::start_with(b, &root, 1, &["--test-clock"]);
         hub.wait_ready(b, &socket);
-        let mut editor = Client::open(&socket);
-        editor.hello(&socket);
+        let mut editor = Client::open(b, &socket);
+        editor.hello(b, &socket);
         editor.send(json!({"id": 1, "method": "subscribe"}));
         assert_eq!(editor.answer(1).0["result"], json!(true));
-        let mut c = Client::open(&socket);
-        c.hello(&socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
         c.send(json!({"id": 1, "method": "agents/start",
         "params": {"profile": "mock", "cwd": root.dir.path().join("h")}}));
         let (started, _) = c.answer(1);
@@ -432,9 +436,9 @@ fn test_clock_emits_on_advance_only() {
 fn every_snapshot_the_hub_builds_passes_the_registry_check() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let config = root.dir.path().join("h/c");
-        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::create_dir_all(b, &config).unwrap();
         let settings = config.join("settings.toml");
         eitri::fs::write(
             b,
@@ -445,11 +449,11 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions(b, &settings, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
-        let mut c = Client::open(&socket);
-        c.hello(&socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
         let mut sids = Vec::new();
         for n in 1..=2u64 {
             c.send(json!({"id": n, "method": "agents/start",
@@ -488,18 +492,18 @@ fn the_lines_a_client_sent_before_it_left_are_served() {
         // answers it no longer reads).  The line is a refusal (a user method on a service connection), which `status`
         // counts.  The hub picks between a closed connection and its next line at random, so it is tried 20 times.
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start(b, &root, 1);
         hub.wait_ready(b, &socket);
         let refusals = |socket: &Path| {
-            let mut c = Client::open(socket);
+            let mut c = Client::open(b, socket);
             c.send(json!({"id": 1, "method": "status"}));
             c.answer(1).0["result"]["refusals"]["count"]
                 .as_u64()
                 .unwrap()
         };
         for i in 1..=20u64 {
-            let mut c = Client::open(&socket);
+            let mut c = Client::open(b, &socket);
             assert_eq!(c.line().unwrap()["event"], "challenge");
             c.send(
                 json!({"id": 1, "method": "__test_flood", "params": {"lines": 200, "size": 64}}),
@@ -541,7 +545,7 @@ fn read_listed(b: &saman::Blocking, mut files: Vec<std::path::PathBuf>) -> Strin
 fn log_text(b: &saman::Blocking, dir: impl AsRef<Path>) -> String {
     read_listed(
         b,
-        std::fs::read_dir(dir)
+        eitri::fs::read_dir(b, dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect(),
@@ -557,11 +561,11 @@ fn a_listed_log_file_that_is_gone_is_not_there() {
         let (a, b) = (dir.path().join("a.log"), dir.path().join("b.log.tmp"));
         eitri::fs::write(b2, &a, "kept\n").unwrap();
         eitri::fs::write(b2, &b, "renamed away\n").unwrap();
-        let listed: Vec<_> = std::fs::read_dir(dir.path())
+        let listed: Vec<_> = eitri::fs::read_dir(b2, dir.path())
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
-        std::fs::remove_file(&b).unwrap();
+        eitri::fs::remove_file(b2, &b).unwrap();
         assert_eq!(read_listed(b2, listed), "kept\n");
     })
     .unwrap();
@@ -577,15 +581,15 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
         use std::io::BufRead;
         let logs = |root: &Root| log_text(b, root.log_dir());
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-store"]);
         hub.wait_ready(b, &socket);
-        let mut editor = Client::open(&socket);
-        editor.hello(&socket);
+        let mut editor = Client::open(b, &socket);
+        editor.hello(b, &socket);
         editor.send(json!({"id": 1, "method": "subscribe"}));
         editor.answer(1);
-        let mut control = Client::open(&socket);
-        control.hello(&socket);
+        let mut control = Client::open(b, &socket);
+        control.hello(b, &socket);
         control.send(json!({"id": 1, "method": "shutdown"}));
         control.answer(1);
         for (name, c) in [("editor", &mut editor), ("control", &mut control)] {
@@ -637,7 +641,7 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
         );
         // released: the queued write is written, then the hub ends as asked
         unsafe { libc::kill(hub.pid() as i32, libc::SIGUSR1) };
-        let status = hub.wait_exit();
+        let status = hub.wait_exit(b);
         assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
         let db = urdr::open_readonly(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
         assert_eq!(
@@ -661,7 +665,7 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
         // queue it abandoned and exits without it
         let logs = |root: &Root| log_text(b, root.log_dir());
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-store"]);
         hub.wait_ready(b, &socket);
         unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
@@ -682,7 +686,7 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
             hub.stderr_text(b)
         );
         unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
-        let status = hub.wait_exit();
+        let status = hub.wait_exit(b);
         assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
         let log = logs(&root);
         assert!(
@@ -720,11 +724,11 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
         // none of the queue's, none of a store's
         let logs = |root: &Root| log_text(b, root.log_dir());
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start_with(b, &root, 1, &[]);
         hub.wait_ready(b, &socket);
         unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
-        let status = hub.wait_exit();
+        let status = hub.wait_exit(b);
         assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
         let log = logs(&root);
         let ended = |name: &str| {
@@ -814,7 +818,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
         // lock's release would never answer: its budget is `FAILED_AFTER`, which only bounds that failure, and the hub's
         // end is slowed past the old 2 s (`--test-slow-stop-ms`), which a loaded machine once took.
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let lock = paths::lock_path(&socket);
         let mut hub = Hub::start_with(
             b,
@@ -831,7 +835,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
                 .contains(&format!("stopped Ratatoskr (pid {})", hub.pid())),
             "{out:?}"
         );
-        assert!(!socket.exists() && !ping(&socket), "nothing serves");
+        assert!(!socket.exists() && !ping(b, &socket), "nothing serves");
         assert!(
             hub.exited().is_none(),
             "the hub ended with a write still queued: {}",
@@ -839,7 +843,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
         );
         // the hold is in place (its SIGUSR1 handler too) once the hub says the thread is still stopping
         let logs = |root: &Root| -> String {
-            std::fs::read_dir(root.log_dir())
+            eitri::fs::read_dir(b, root.log_dir())
                 .unwrap()
                 .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
                 .collect()
@@ -866,14 +870,14 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
                 .contains(&format!("a hub is ending here (pid {})", hub.pid())),
             "{out:?}"
         );
-        assert!(!ping(&socket), "no second hub started");
+        assert!(!ping(b, &socket), "no second hub started");
         assert_eq!(
             eitri::fs::read_to_string(b, &lock).unwrap(),
             text,
             "the lock is still the ending hub's"
         );
         unsafe { libc::kill(hub.pid() as i32, libc::SIGUSR1) };
-        assert_eq!(hub.wait_exit().code(), Some(0), "{}", hub.stderr_text(b));
+        assert_eq!(hub.wait_exit(b).code(), Some(0), "{}", hub.stderr_text(b));
         let logs = logs(&root);
         let closed = logs
             .find("stopping: the connections closed")
@@ -904,7 +908,7 @@ fn stop_signals_a_hub_that_ignores_shutdown() {
         // costs, and it is also the second wait's budget (the hub's end slowed past the old 2 s, as a loaded machine once
         // made it).
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let mut hub = Hub::start_with(
             b,
             &root,
@@ -922,8 +926,8 @@ fn stop_signals_a_hub_that_ignores_shutdown() {
             )),
             "{out:?}"
         );
-        assert_eq!(hub.wait_exit().code(), Some(0), "{}", hub.stderr_text(b));
-        assert!(!ping(&socket), "nothing serves");
+        assert_eq!(hub.wait_exit(b).code(), Some(0), "{}", hub.stderr_text(b));
+        assert!(!ping(b, &socket), "nothing serves");
         hub.end(b);
     })
     .unwrap();
@@ -939,7 +943,7 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
         // 2 s: how soon a hub stops is the row above's claim, and a loaded machine once took this row past it.  Its stop
         // is slowed past those 2 s (`--test-slow-stop-ms`), so the row holds however long the stop takes.
         let root = Root::new(b);
-        let socket = root.socket();
+        let socket = root.socket(b);
         let lock = paths::lock_path(&socket);
         let mut hub = Hub::start_with(
             b,
@@ -960,7 +964,7 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
             },
         );
         unsafe { libc::kill(hub.pid() as i32, libc::SIGKILL) };
-        hub.wait_exit();
+        hub.wait_exit(b);
         assert!(
             eitri::fs::read_to_string(b, paths::lock_path(&socket))
                 .unwrap()
@@ -973,7 +977,7 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
         let budget = FAILED_AFTER.as_secs().to_string();
         let out = cli(b, &root, &["ensure", "--timeout", &budget]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
-        assert!(ping(&socket), "a hub serves again");
+        assert!(ping(b, &socket), "a hub serves again");
         let out = cli(b, &root, &["stop", "--timeout", &budget]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         hub.end(b);
@@ -983,8 +987,8 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
 
 /// The image PID runs: `/proc/PID/exe` on Linux; macOS has no `/proc`, so `proc_pidpath`.
 #[cfg(target_os = "linux")]
-fn image_of(pid: u32) -> std::path::PathBuf {
-    std::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
+fn image_of(b: &saman::Blocking, pid: u32) -> std::path::PathBuf {
+    eitri::fs::read_link(b, format!("/proc/{pid}/exe")).unwrap()
 }
 
 #[cfg(target_os = "macos")]
@@ -1005,30 +1009,36 @@ fn image_of(pid: u32) -> std::path::PathBuf {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_child_is_its_image_once_the_exec_handshake_ends() {
-    use support::ExecHandshake;
-    // many spawns at once: `Command::spawn` can return before the exec, and the more threads fork, the likelier
-    let threads: Vec<_> = (0..8)
-        .map(|_| {
-            saman::spawn_thread("exec-handshake", |b| {
-                let mut early = 0;
-                for _ in 0..100 {
-                    let mut cmd = Command::new("/bin/sleep");
-                    cmd.arg("60");
-                    let (mut child, exec) = ExecHandshake::spawn(b, &mut cmd).unwrap();
-                    exec.wait();
-                    let exe = image_of(child.id());
-                    early += usize::from(exe.file_name().unwrap() != "sleep");
-                    annall::done(child.kill(), "server");
-                    annall::done(child.wait(), "server");
-                }
-                early
+    saman::entry(|b2| {
+        use support::ExecHandshake;
+        // many spawns at once: `Command::spawn` can return before the exec, and the more threads fork, the likelier
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                saman::spawn_thread("exec-handshake", |b| {
+                    let mut early = 0;
+                    for _ in 0..100 {
+                        let mut cmd = Command::new("/bin/sleep");
+                        cmd.arg("60");
+                        let (mut child, exec) = ExecHandshake::spawn(b, &mut cmd).unwrap();
+                        exec.wait(b);
+                        let exe = image_of(b, child.id());
+                        early += usize::from(exe.file_name().unwrap() != "sleep");
+                        annall::done(child.kill(), "server");
+                        annall::done(child.wait(), "server");
+                    }
+                    early
+                })
+                .unwrap()
             })
-            .unwrap()
-        })
-        .collect();
-    let early: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
-    assert_eq!(
-        early, 0,
-        "children still the test binary after the exec handshake"
-    );
+            .collect();
+        let early: usize = threads
+            .into_iter()
+            .map(|t| saman::join(b2, t).unwrap())
+            .sum();
+        assert_eq!(
+            early, 0,
+            "children still the test binary after the exec handshake"
+        );
+    })
+    .unwrap();
 }

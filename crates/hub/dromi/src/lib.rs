@@ -60,17 +60,17 @@ pub const ENV_DENY: &[&str] = &[
 /// out. `open_inside_closed` is [`runs_root`] (where workers' worktrees are; a job's own dir is phase 6's), the data
 /// dir's `browsers`, and the three hub-owned CLI homes (Kimi Code's, DeepSeek Harness's, a gateway Codex's) of
 /// `<state>/agents`.
-pub fn context(env: &Env) -> Context {
-    let exe = idle_exe();
-    context_for(env, exe.as_deref())
+pub fn context(b: &saman::Blocking, env: &Env) -> Context {
+    let exe = idle_exe(b);
+    context_for(b, env, exe.as_deref())
 }
 
-fn idle_exe() -> Option<PathBuf> {
-    stofn::exe::resolve_exe().ok().map(Path::to_path_buf)
+fn idle_exe(b: &saman::Blocking) -> Option<PathBuf> {
+    stofn::exe::resolve_exe(b).ok().map(Path::to_path_buf)
 }
 
 /// [`context`] for a helper at `helper` (`None`: none known; nothing more is closed).
-pub fn context_for(env: &Env, helper: Option<&Path>) -> Context {
+pub fn context_for(b: &saman::Blocking, env: &Env, helper: Option<&Path>) -> Context {
     let var = |name: &str| {
         env.vars
             .get(name)
@@ -84,7 +84,7 @@ pub fn context_for(env: &Env, helper: Option<&Path>) -> Context {
         .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     let uid = env.uid;
     let state = paths::state_dir(env);
-    let socket = paths::socket_path(env);
+    let socket = paths::socket_path(b, env);
     let socket_dir = socket.parent().unwrap_or(Path::new("/")).to_path_buf();
     let runtime = var(stig::SYSTEM_RUNTIME_VAR);
     let mut closed = vec![
@@ -113,21 +113,24 @@ pub fn context_for(env: &Env, helper: Option<&Path>) -> Context {
         .or_else(|| passwd_home(uid))
         .unwrap_or_else(|| PathBuf::from("/"));
     Context {
-        home: true_name(&home).unwrap_or_else(|| PathBuf::from("/")),
-        closed: true_names(closed),
+        home: true_name(b, &home).unwrap_or_else(|| PathBuf::from("/")),
+        closed: true_names(b, closed),
         // the runs' worktrees, and the browsers `drgnx browser install` put in the data dir (a session reads its own)
-        open_inside_closed: true_names([
-            runs_root(env),
-            paths::data_dir(env).join("browsers"),
-            // the hub-owned homes of Kimi Code, DeepSeek Harness and a gateway Codex: drgnx's own sessions of those
-            // CLIs, and nothing else of `<state>/agents` (their lock files are bound read-only over empty files in it)
-            hub_cli_home(env, las::KIMI_HOME),
-            hub_cli_home(env, las::DSH_HOME),
-            hub_cli_home(env, las::CODEX_HUB_HOME),
-        ]),
-        user_sockets: true_names(user_sockets),
-        run_parents: true_names(paths::session_parents(env, &socket)),
-        program_dirs: true_names(program_dirs),
+        open_inside_closed: true_names(
+            b,
+            [
+                runs_root(env),
+                paths::data_dir(env).join("browsers"),
+                // the hub-owned homes of Kimi Code, DeepSeek Harness and a gateway Codex: drgnx's own sessions of those
+                // CLIs, and nothing else of `<state>/agents` (their lock files are bound read-only over empty files in it)
+                hub_cli_home(env, las::KIMI_HOME),
+                hub_cli_home(env, las::DSH_HOME),
+                hub_cli_home(env, las::CODEX_HUB_HOME),
+            ],
+        ),
+        user_sockets: true_names(b, user_sockets),
+        run_parents: true_names(b, paths::session_parents(env, &socket)),
+        program_dirs: true_names(b, program_dirs),
         env_deny: ENV_DENY.iter().map(|s| s.to_string()).collect(),
     }
 }
@@ -137,8 +140,8 @@ fn hub_cli_home(env: &Env, name: &str) -> PathBuf {
     paths::state_dir(env).join("agents").join(name)
 }
 
-fn true_names(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = paths.into_iter().filter_map(|p| true_name(&p)).collect();
+fn true_names(b: &saman::Blocking, paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = paths.into_iter().filter_map(|p| true_name(b, &p)).collect();
     out.sort();
     out.dedup();
     out
@@ -147,7 +150,7 @@ fn true_names(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 /// `p`'s true name: absolute and UTF-8, each existing component resolved as the kernel would (a link to its
 /// target, `..` to the true parent), and the part that does not exist kept as written (`.` and `//` dropped, `..`
 /// taken lexically: a missing dir cannot be a link). `None` for a relative or non-UTF-8 path or a dangling link.
-pub fn true_name(p: &Path) -> Option<PathBuf> {
+pub fn true_name(b: &saman::Blocking, p: &Path) -> Option<PathBuf> {
     p.to_str()?;
     if !p.is_absolute() {
         return None;
@@ -163,8 +166,8 @@ pub fn true_name(p: &Path) -> Option<PathBuf> {
             Component::Normal(name) => {
                 out.push(name);
                 if !missing {
-                    match std::fs::symlink_metadata(&out) {
-                        Ok(_) => out = std::fs::canonicalize(&out).ok()?,
+                    match eitri::fs::symlink_metadata(b, &out) {
+                        Ok(_) => out = eitri::fs::canonicalize(b, &out).ok()?,
                         Err(_) => missing = true,
                     }
                 }
@@ -235,8 +238,8 @@ fn passwd_home(uid: u32) -> Option<PathBuf> {
 
 /// This binary as the inner helper: `sandbox-inner` inside, `relay` for the relay. The path is the one resolved at
 /// start (`idle::resolve_exe`), which a later update on disk does not change.
-pub fn helper() -> io::Result<InnerCommand> {
-    Ok(helper_at(stofn::exe::resolve_exe()?))
+pub fn helper(b: &saman::Blocking) -> io::Result<InnerCommand> {
+    Ok(helper_at(stofn::exe::resolve_exe(b)?))
 }
 
 /// [`helper`] for the binary at `exe`.
@@ -277,7 +280,7 @@ pub fn to_draugr(inv: Invocation) -> draugr::Spec {
 pub fn mac_context(b: &saman::Blocking) -> gleipnir::sbpl::MacContext {
     let developer_dir = draugr::git::developer_dir(b)
         .ok()
-        .and_then(|d| std::fs::canonicalize(d).ok());
+        .and_then(|d| eitri::fs::canonicalize(b, d).ok());
     gleipnir::sbpl::MacContext {
         developer_dir,
         ..Default::default()
@@ -354,14 +357,19 @@ pub async fn run_probe(prepared: Prepared, timeout: Duration) -> Ran {
 }
 
 /// The check for `tier` here, on a runtime of its own (the doctor and the command line have none), within `timeout`.
-pub fn check_blocking(tier: Tier, bwrap: Option<PathBuf>, timeout: Duration) -> Check {
-    let helper = match helper() {
+pub fn check_blocking(
+    b: &saman::Blocking,
+    tier: Tier,
+    bwrap: Option<PathBuf>,
+    timeout: Duration,
+) -> Check {
+    let helper = match helper(b) {
         Ok(h) => h,
         Err(e) => return Check::failed(format!("the helper's own path: {e}"), None),
     };
     let runtime = saman::Executor::new(1);
     match runtime {
-        Ok(rt) => rt.block_on(gleipnir::check::check(
+        Ok(rt) => rt.drive(gleipnir::check::check(
             helper, tier, bwrap, timeout, run_probe,
         )),
         Err(e) => Check::failed(format!("no async runtime: {e}"), None),
@@ -372,8 +380,8 @@ pub fn check_blocking(tier: Tier, bwrap: Option<PathBuf>, timeout: Duration) -> 
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `ratatoskr sandbox check`: the text form or `--json`; exit 0 when the sandbox starts here, else 1.
-pub fn check_command(args: SandboxCheckArgs) -> i32 {
-    let check = check_blocking(args.tier, args.bwrap, CHECK_TIMEOUT);
+pub fn check_command(b: &saman::Blocking, args: SandboxCheckArgs) -> i32 {
+    let check = check_blocking(b, args.tier, args.bwrap, CHECK_TIMEOUT);
     if args.json {
         annall::out_line(&(check_json(&check)).to_string());
     } else {
@@ -588,7 +596,7 @@ mod run {
         a: &SandboxRunArgs,
         mac: gleipnir::sbpl::MacContext,
     ) -> Result<(Prepared, Option<std::os::unix::net::UnixStream>), Refusal> {
-        let helper = helper().map_err(|e| setup(format!("the helper's own path: {e}")))?;
+        let helper = helper(b).map_err(|e| setup(format!("the helper's own path: {e}")))?;
         // MAC: the macOS facts [`mac_context`] read (none elsewhere)
         let sandbox = Sandbox::detect(b, a.tier, helper, a.bwrap.clone())?.with_mac(mac);
         let text = eitri::fs::read_to_string(b, &a.spec).map_err(|e| Refusal {
@@ -605,16 +613,16 @@ mod run {
             .target()
             .ok_or_else(|| setup("no sandbox backend here".into()))?;
         let env = Env::process();
-        let mut ctx = context(&env);
+        let mut ctx = context(b, &env);
         if a.settings_guards {
             // As phase 6's job spec builder will: your config files closed, the roots' settings files pinned.
             let config = paths::config_dir(&env);
             ctx.closed
-                .extend(crate::sandbox_settings::closed_config_targets(&config));
-            let pins = crate::sandbox_settings::settings_pins(&spec.write);
+                .extend(crate::sandbox_settings::closed_config_targets(b, &config));
+            let pins = crate::sandbox_settings::settings_pins(b, &spec.write);
             spec.binds.extend(pins);
         }
-        let valid = gleipnir::validate(spec, &ctx, target)?;
+        let valid = gleipnir::validate(b, spec, &ctx, target)?;
         let hooks = TestHooks {
             landlock_omit: a.landlock_omit.clone(),
             abi_cap: a.landlock_abi_cap,
@@ -632,7 +640,7 @@ mod run {
     }
 
     /// Say `opened` on `fifo`, then wait for one line back.
-    fn pause(_b: &saman::Blocking, fifo: &Path) -> io::Result<()> {
+    fn pause(b: &saman::Blocking, fifo: &Path) -> io::Result<()> {
         // a FIFO is not a regular file: eitri refuses it
         std::fs::File::from(rustix::fs::open(
             fifo,
@@ -641,7 +649,7 @@ mod run {
         )?)
         .write_all(b"opened\n")?;
         let mut line = String::new();
-        io::BufReader::new(std::fs::File::open(fifo)?).read_line(&mut line)?;
+        io::BufReader::new(eitri::fs::open(b, fifo)?).read_line(&mut line)?;
         Ok(())
     }
 }
@@ -697,7 +705,7 @@ fn pin_protected(
             let made = if is_file {
                 eitri::fs::write(b, &p, b"")
             } else {
-                std::fs::create_dir(&p)
+                eitri::fs::create_dir(b, &p)
             };
             made.map_err(|e| Refusal {
                 rule: Rule::Setup,
@@ -725,7 +733,7 @@ pub fn remove_stubs(b: &saman::Blocking, scratch: &Path, worktree: &Path) {
         return;
     };
     remove_listed(b, text.lines(), worktree);
-    annall::done(std::fs::remove_file(list), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b, list), "std::fs::remove_file");
 }
 
 /// How many stubs SCRATCH's list names now: a one-shot run in the session's tree (a commit) takes this mark before its
@@ -750,7 +758,7 @@ pub fn remove_stubs_since(b: &saman::Blocking, scratch: &Path, worktree: &Path, 
     let kept: String = lines[..mark].iter().map(|l| format!("{l}\n")).collect();
     annall::done(
         if kept.is_empty() {
-            std::fs::remove_file(&list)
+            eitri::fs::remove_file(b, &list)
         } else {
             eitri::fs::write(b, &list, kept)
         },
@@ -791,13 +799,13 @@ pub fn remove_made(b: &saman::Blocking, list: &Path) {
     if let Some(worktree) = lines.next() {
         remove_listed(b, lines, Path::new(worktree));
     }
-    annall::done(std::fs::remove_file(list), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b, list), "std::fs::remove_file");
 }
 
 /// The stubs LINES name in WORKTREE removed, when still empty and not in the git index.
 fn remove_listed<'a>(b: &saman::Blocking, lines: impl Iterator<Item = &'a str>, worktree: &Path) {
     let index = git_dirs(b, worktree)
-        .and_then(|g| std::fs::read(g.gitdir.join("index")).ok())
+        .and_then(|g| eitri::fs::read(b, g.gitdir.join("index")).ok())
         .unwrap_or_default();
     for line in lines {
         let p = Path::new(line);
@@ -816,9 +824,9 @@ fn remove_listed<'a>(b: &saman::Blocking, lines: impl Iterator<Item = &'a str>, 
         }
         annall::done(
             if m.is_file() && m.len() == 0 {
-                std::fs::remove_file(p)
+                eitri::fs::remove_file(b, p)
             } else if m.is_dir() {
-                std::fs::remove_dir(p)
+                eitri::fs::remove_dir(b, p)
             } else {
                 Ok(())
             },
@@ -841,7 +849,7 @@ pub fn git_dirs(b: &saman::Blocking, worktree: &Path) -> Option<GitDirs> {
     let dot = worktree.join(".git");
     let meta = dot.symlink_metadata().ok()?;
     if meta.is_dir() {
-        let d = std::fs::canonicalize(&dot).ok()?;
+        let d = eitri::fs::canonicalize(b, &dot).ok()?;
         return Some(GitDirs {
             gitdir: d.clone(),
             common: d,
@@ -849,9 +857,9 @@ pub fn git_dirs(b: &saman::Blocking, worktree: &Path) -> Option<GitDirs> {
     }
     let text = eitri::fs::read_to_string(b, &dot).ok()?;
     let path = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-    let gitdir = std::fs::canonicalize(worktree.join(path)).ok()?;
+    let gitdir = eitri::fs::canonicalize(b, worktree.join(path)).ok()?;
     let common = match eitri::fs::read_to_string(b, gitdir.join("commondir")) {
-        Ok(c) => std::fs::canonicalize(gitdir.join(c.trim())).ok()?,
+        Ok(c) => eitri::fs::canonicalize(b, gitdir.join(c.trim())).ok()?,
         Err(_) => gitdir.clone(),
     };
     Some(GitDirs { gitdir, common })
@@ -864,7 +872,7 @@ pub fn git_dirs(b: &saman::Blocking, worktree: &Path) -> Option<GitDirs> {
 /// of a linked worktree is the user's repository and is not given to a sandboxed agent at all (it could rewrite
 /// the user's branches), so nothing there is pinned or opened.  Every pin exists (a missing `hooks` folder is made).
 pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
-    let (Some(g), Ok(real)) = (git_dirs(b, worktree), std::fs::canonicalize(worktree)) else {
+    let (Some(g), Ok(real)) = (git_dirs(b, worktree), eitri::fs::canonicalize(b, worktree)) else {
         return vec![];
     };
     if !g.gitdir.starts_with(&real) || !g.common.starts_with(&real) {
@@ -879,7 +887,7 @@ pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
     // a repository always has a hooks folder; make it if it is gone, so a hook cannot be added later
     let hooks = g.common.join("hooks");
     if !hooks.exists() {
-        annall::done(std::fs::create_dir(&hooks), "std::fs::create_dir");
+        annall::done(eitri::fs::create_dir(b, &hooks), "std::fs::create_dir");
     }
     for dir in [&g.common, &g.gitdir] {
         for n in ["hooks", "config", "config.worktree"] {
@@ -890,7 +898,7 @@ pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
     for kind in ["worktrees", "modules"] {
         let mut todo = vec![(g.common.join(kind), 0usize)];
         while let Some((dir, depth)) = todo.pop() {
-            let Ok(rd) = std::fs::read_dir(&dir) else {
+            let Ok(rd) = eitri::fs::read_dir(b, &dir) else {
                 continue;
             };
             for e in rd.flatten() {
@@ -1041,6 +1049,14 @@ pub struct Toolchain {
     pub program: PathBuf,
 }
 
+/// What the sandbox of a session reaches: the paths its own reads and writes grant, its tier and its target.
+#[derive(Debug, Clone, Copy)]
+pub struct Reach<'a> {
+    pub granted: &'a [PathBuf],
+    pub tier: gleipnir::Tier,
+    pub target: gleipnir::Target,
+}
+
 /// The toolchain roots `path` (a `PATH` value) leads into under `ctx.home`, and where `program` (the profile's
 /// command: a name looked up on `path`, or an absolute path) is.  The program's own folder counts as a `PATH` entry, so a
 /// link there leads to its install (`~/.local/bin/claude` → `~/.local/share/claude/versions/V/`).  Each root passes
@@ -1049,15 +1065,19 @@ pub struct Toolchain {
 /// link's target, outside every root, every path in `granted` (the session's own reads and writes) and the system's
 /// trees.
 pub fn toolchain(
+    b: &saman::Blocking,
     env: &Env,
     ctx: &Context,
     path: &str,
     program: &OsStr,
-    granted: &[PathBuf],
-    tier: gleipnir::Tier,
-    target: gleipnir::Target,
+    reach: Reach<'_>,
 ) -> Result<Toolchain, Refusal> {
     use gleipnir::toolchain;
+    let Reach {
+        granted,
+        tier,
+        target,
+    } = reach;
     let refused = |p: &Path, why: &str| Refusal {
         rule: Rule::Setup,
         path: Some(p.to_path_buf()),
@@ -1081,15 +1101,16 @@ pub fn toolchain(
         path_dirs
             .iter()
             .map(|d| d.join(named))
-            .find(|p| is_executable(p))
+            .find(|p| is_executable(b, p))
             .ok_or_else(|| refused(named, "not found on PATH"))?
     };
     // the folder as its true name (a PATH entry that is a link is not there inside), the file name as it is
-    let program = match (hit.parent().and_then(true_name), hit.file_name()) {
+    let program = match (hit.parent().and_then(|d| true_name(b, d)), hit.file_name()) {
         (Some(dir), Some(name)) => dir.join(name),
         _ => return Err(refused(&hit, "its folder cannot be named")),
     };
-    let real = std::fs::canonicalize(&program).map_err(|e| refused(&program, &e.to_string()))?;
+    let real =
+        eitri::fs::canonicalize(b, &program).map_err(|e| refused(&program, &e.to_string()))?;
     let mut dirs = path_dirs;
     if let Some(dir) = program.parent().filter(|d| !dirs.iter().any(|p| p == d)) {
         dirs.push(dir.to_path_buf());
@@ -1112,9 +1133,9 @@ pub fn toolchain(
                 .filter(|v| v.starts_with('/'))
                 .map(|d| Path::new(d).join("mise"))
         });
-    let roots = toolchain::roots(&dirs, &ctx.home, mise.as_deref(), &exclude);
-    let mut roots = toolchain::readable(roots, ctx, target);
-    let mut hide = toolchain::hide_list(&roots);
+    let roots = toolchain::roots(b, &dirs, &ctx.home, mise.as_deref(), &exclude);
+    let mut roots = toolchain::readable(b, roots, ctx, target);
+    let mut hide = toolchain::hide_list(b, &roots);
     if tier == gleipnir::Tier::Reduced {
         // no mount namespace: a hide inside a granted root is refused, so a root holding a credential file stays out
         roots
@@ -1149,9 +1170,9 @@ pub fn toolchain(
 }
 
 /// An executable regular file (a link followed).
-fn is_executable(p: &Path) -> bool {
+fn is_executable(b: &saman::Blocking, p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    eitri::fs::metadata(b, p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// The system trees a sandbox of `target` shows read-only: bwrap's binds (`/usr`, its `SYSTEM_READS` and the
@@ -1320,7 +1341,7 @@ fn resume_grant(
                 && let Some(stem) = file.file_stem()
             {
                 let subs = file.with_file_name(stem).join("subagents");
-                if let Ok(rd) = std::fs::read_dir(&subs) {
+                if let Ok(rd) = eitri::fs::read_dir(b, &subs) {
                     let into = own.join(stem).join("subagents");
                     for e in rd.flatten() {
                         if e.file_type().is_ok_and(|t| t.is_file()) {
@@ -1450,7 +1471,7 @@ fn login_grants_base(
                     shared(p, gleipnir::Mode::Ro, &mut g);
                 }
             }
-            LoginUse::Read => read_login_entry(&p, target, &mut g),
+            LoginUse::Read => read_login_entry(b, &p, target, &mut g),
             LoginUse::File | LoginUse::Dir => {
                 if matches!(used, LoginUse::Dir) {
                     make_login_dir(&p)?;
@@ -1520,7 +1541,7 @@ fn login_grants_base(
 /// The login dir's entry P that the CLI loads, when it exists, made readable.  One that is a link (into your dotfiles)
 /// is read at its true name, and on the full tier that file is bound read-only at P, where the CLI looks for it
 /// (without a mount namespace P leads there itself); a link that leads nowhere gives nothing.
-fn read_login_entry(p: &Path, target: gleipnir::Target, g: &mut LoginGrants) {
+fn read_login_entry(b: &saman::Blocking, p: &Path, target: gleipnir::Target, g: &mut LoginGrants) {
     let Ok(meta) = p.symlink_metadata() else {
         return;
     };
@@ -1528,7 +1549,7 @@ fn read_login_entry(p: &Path, target: gleipnir::Target, g: &mut LoginGrants) {
         g.read.push(p.to_path_buf());
         return;
     }
-    let Ok(real) = std::fs::canonicalize(p) else {
+    let Ok(real) = eitri::fs::canonicalize(b, p) else {
         return;
     };
     g.read.push(real.clone());
@@ -1673,7 +1694,7 @@ pub fn session_spec(
         .first()
         .ok_or_else(|| malformed("the profile has no command".into()))?;
     // made here: a new session's id has no MCP session or agent socket yet, and `run`'s source must exist
-    let run = paths::make_session_dir(b3, env, &paths::socket_path(env), &shape.sid)
+    let run = paths::make_session_dir(b3, env, &paths::socket_path(b3, env), &shape.sid)
         .map_err(|e| malformed(format!("session dir: {e}")))?;
     let tmp = scratch.join("tmp");
     paths::private_dir(b3, &tmp).map_err(|e| malformed(format!("{}: {e}", tmp.display())))?;
@@ -1693,7 +1714,12 @@ pub fn session_spec(
         .cloned()
         .unwrap_or_else(|| DEFAULT_PATH.into());
     let granted: Vec<PathBuf> = read.iter().chain(&write).cloned().collect();
-    let tools = toolchain(env, ctx, &path, command, &granted, tier, target)?;
+    let reach = Reach {
+        granted: &granted,
+        tier,
+        target,
+    };
+    let tools = toolchain(b3, env, ctx, &path, command, reach)?;
     let (pinned, made_here) = pin_protected(b2, &shape.cwd, &plan.protected_ro)?;
     if !made_here.is_empty() {
         use std::io::Write;

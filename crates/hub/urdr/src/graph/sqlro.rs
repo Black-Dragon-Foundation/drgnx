@@ -252,7 +252,6 @@ fn to_json(v: ValueRef<'_>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::path::PathBuf;
 
     const SECONDS: Duration = Duration::from_secs(2);
@@ -286,8 +285,8 @@ mod tests {
         assert_eq!(r, Err(SqlRefusal::NotAllowed(action.to_string())));
     }
 
-    fn bytes(path: &Path) -> Vec<u8> {
-        fs::read(path).unwrap()
+    fn bytes(b: &saman::Blocking, path: &Path) -> Vec<u8> {
+        eitri::fs::read(b, path).unwrap()
     }
 
     #[test]
@@ -361,43 +360,46 @@ mod tests {
 
     #[test]
     fn insert_update_delete_create_drop_are_refused() {
-        saman::block_on_current(async {
-            let (_dir, pool) = fixture();
-            let file = pool.path().to_path_buf();
-            let before = bytes(&file);
-            refused(
-                sql(&pool, "insert into t(name) values ('c')").await,
-                "insert",
-            );
-            refused(
-                sql(&pool, "replace into t(id, name) values (1, 'c')").await,
-                "insert",
-            );
-            refused(sql(&pool, "update t set name = 'c'").await, "update");
-            refused(sql(&pool, "delete from t").await, "delete");
-            // DDL: SQLite asks for more than one action (the schema table's insert or delete, then the DDL's own code);
-            // the first refusal is reported.
-            for text in [
-                "create table z(x)",
-                "create temp table z(x)",
-                "create index ti on t(name)",
-                "create view v as select 1",
-                "create trigger tr after insert on t begin select 1; end",
-                "drop table t",
-                "drop index t_name",
-                "alter table t add column y",
-                "reindex",
-                "analyze",
-                // VACUUM has no action code of its own; it attaches a scratch database when it runs, which is refused.
-                "vacuum",
-            ] {
-                let r = sql(&pool, text).await;
-                assert!(matches!(r, Err(SqlRefusal::NotAllowed(_))), "{text}: {r:?}");
-            }
-            assert_eq!(bytes(&file), before);
-            let r = sql(&pool, "select count(*) from t").await.unwrap();
-            assert_eq!(r.rows, vec![vec![json!(2)]]);
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (_dir, pool) = fixture();
+                let file = pool.path().to_path_buf();
+                let before = bytes(b, &file);
+                refused(
+                    sql(&pool, "insert into t(name) values ('c')").await,
+                    "insert",
+                );
+                refused(
+                    sql(&pool, "replace into t(id, name) values (1, 'c')").await,
+                    "insert",
+                );
+                refused(sql(&pool, "update t set name = 'c'").await, "update");
+                refused(sql(&pool, "delete from t").await, "delete");
+                // DDL: SQLite asks for more than one action (the schema table's insert or delete, then the DDL's own code);
+                // the first refusal is reported.
+                for text in [
+                    "create table z(x)",
+                    "create temp table z(x)",
+                    "create index ti on t(name)",
+                    "create view v as select 1",
+                    "create trigger tr after insert on t begin select 1; end",
+                    "drop table t",
+                    "drop index t_name",
+                    "alter table t add column y",
+                    "reindex",
+                    "analyze",
+                    // VACUUM has no action code of its own; it attaches a scratch database when it runs, which is refused.
+                    "vacuum",
+                ] {
+                    let r = sql(&pool, text).await;
+                    assert!(matches!(r, Err(SqlRefusal::NotAllowed(_))), "{text}: {r:?}");
+                }
+                assert_eq!(bytes(b, &file), before);
+                let r = sql(&pool, "select count(*) from t").await.unwrap();
+                assert_eq!(r.rows, vec![vec![json!(2)]]);
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -538,28 +540,31 @@ mod tests {
 
     #[test]
     fn never_checkpoints() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("work.db");
-            let wal: PathBuf = dir.path().join("work.db-wal");
-            let w = Connection::open(&file).unwrap();
-            w.pragma_update(None, "journal_mode", "wal").unwrap();
-            w.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
-            w.execute_batch("create table t(x); insert into t values (1), (2);")
-                .unwrap();
-            // The writer closes first without checkpointing, so the runner is the last connection to close.
-            w.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-                .unwrap();
-            drop(w);
-            let main = bytes(&file);
-            let frames = fs::metadata(&wal).unwrap().len();
-            assert!(frames > 0);
-            let pool = ReadPool::open(file.clone(), 2);
-            let r = sql(&pool, "select count(*) from t").await.unwrap();
-            assert_eq!(r.rows, vec![vec![json!(2)]]);
-            assert_eq!(bytes(&file), main);
-            assert_eq!(fs::metadata(&wal).unwrap().len(), frames);
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("work.db");
+                let wal: PathBuf = dir.path().join("work.db-wal");
+                let w = Connection::open(&file).unwrap();
+                w.pragma_update(None, "journal_mode", "wal").unwrap();
+                w.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+                w.execute_batch("create table t(x); insert into t values (1), (2);")
+                    .unwrap();
+                // The writer closes first without checkpointing, so the runner is the last connection to close.
+                w.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+                    .unwrap();
+                drop(w);
+                let main = bytes(b, &file);
+                let frames = eitri::fs::metadata_async(&wal).await.unwrap().len();
+                assert!(frames > 0);
+                let pool = ReadPool::open(file.clone(), 2);
+                let r = sql(&pool, "select count(*) from t").await.unwrap();
+                assert_eq!(r.rows, vec![vec![json!(2)]]);
+                assert_eq!(bytes(b, &file), main);
+                assert_eq!(eitri::fs::metadata_async(&wal).await.unwrap().len(), frames);
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -581,51 +586,54 @@ mod tests {
 
     #[test]
     fn pragma_table_functions_are_refused_or_harmless() {
-        saman::block_on_current(async {
-            let (_dir, pool) = fixture();
-            let file = pool.path().to_path_buf();
-            let before = bytes(&file);
-            let mode = || -> String {
-                crate::open_readonly(&file)
-                    .unwrap()
-                    .query_row("pragma journal_mode", [], |r| r.get(0))
-                    .unwrap()
-            };
-            assert_eq!(mode(), "wal");
-            // A pragma's table-valued function prepares `PRAGMA [schema.]name[=arg]` on the same connection when it
-            // runs, and the authorizer refuses that (`NotAllowed("pragma")`). Where SQLite itself rejects the call first
-            // (`Sql(…)`), nothing ran either. Either way the file and its journal mode stay as they were.
-            for (text, want) in [
-                // Accepted with an argument (the table): the authorizer refuses the inner PRAGMA.
-                ("select * from pragma_table_info('t')", "pragma"),
-                // journal_mode's only hidden column is the schema: with a real one the authorizer refuses ...
-                ("select * from pragma_journal_mode('main')", "pragma"),
-                // ... and a mode in its place is read as a schema name, which SQLite refuses before preparing anything.
-                (
-                    "select * from pragma_journal_mode('delete')",
-                    "unknown database 'delete'",
-                ),
-                // wal_checkpoint has no table-valued function; query_only's takes no argument.
-                (
-                    "select * from pragma_wal_checkpoint('truncate')",
-                    "no such table",
-                ),
-                ("select * from pragma_query_only(0)", "too many arguments"),
-                ("select name from pragma_function_list", "pragma"),
-            ] {
-                match sql(&pool, text).await {
-                    Err(SqlRefusal::NotAllowed(a)) if want == "pragma" => {
-                        assert_eq!(a, want, "{text}")
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (_dir, pool) = fixture();
+                let file = pool.path().to_path_buf();
+                let before = bytes(b, &file);
+                let mode = || -> String {
+                    crate::open_readonly(&file)
+                        .unwrap()
+                        .query_row("pragma journal_mode", [], |r| r.get(0))
+                        .unwrap()
+                };
+                assert_eq!(mode(), "wal");
+                // A pragma's table-valued function prepares `PRAGMA [schema.]name[=arg]` on the same connection when it
+                // runs, and the authorizer refuses that (`NotAllowed("pragma")`). Where SQLite itself rejects the call first
+                // (`Sql(…)`), nothing ran either. Either way the file and its journal mode stay as they were.
+                for (text, want) in [
+                    // Accepted with an argument (the table): the authorizer refuses the inner PRAGMA.
+                    ("select * from pragma_table_info('t')", "pragma"),
+                    // journal_mode's only hidden column is the schema: with a real one the authorizer refuses ...
+                    ("select * from pragma_journal_mode('main')", "pragma"),
+                    // ... and a mode in its place is read as a schema name, which SQLite refuses before preparing anything.
+                    (
+                        "select * from pragma_journal_mode('delete')",
+                        "unknown database 'delete'",
+                    ),
+                    // wal_checkpoint has no table-valued function; query_only's takes no argument.
+                    (
+                        "select * from pragma_wal_checkpoint('truncate')",
+                        "no such table",
+                    ),
+                    ("select * from pragma_query_only(0)", "too many arguments"),
+                    ("select name from pragma_function_list", "pragma"),
+                ] {
+                    match sql(&pool, text).await {
+                        Err(SqlRefusal::NotAllowed(a)) if want == "pragma" => {
+                            assert_eq!(a, want, "{text}")
+                        }
+                        Err(SqlRefusal::Sql(t)) if want != "pragma" => {
+                            assert!(t.contains(want), "{text}: {t}")
+                        }
+                        other => panic!("{text}: {other:?}, expected {want}"),
                     }
-                    Err(SqlRefusal::Sql(t)) if want != "pragma" => {
-                        assert!(t.contains(want), "{text}: {t}")
-                    }
-                    other => panic!("{text}: {other:?}, expected {want}"),
+                    assert_eq!(bytes(b, &file), before, "{text}");
+                    assert_eq!(mode(), "wal", "{text}");
                 }
-                assert_eq!(bytes(&file), before, "{text}");
-                assert_eq!(mode(), "wal", "{text}");
-            }
+            })
         })
+        .unwrap();
     }
 
     #[test]

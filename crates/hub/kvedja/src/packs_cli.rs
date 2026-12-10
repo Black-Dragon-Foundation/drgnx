@@ -348,9 +348,9 @@ fn lisp_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn read_plan(path: &Path) -> villa::Result<Plan> {
-    let bytes =
-        std::fs::read(path).map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+fn read_plan(b: &saman::Blocking, path: &Path) -> villa::Result<Plan> {
+    let bytes = eitri::fs::read(b, path)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     let nodes = huginn::read::read_all(&bytes, huginn::read::Limits::default())
         .map_err(|e| villa::Error::io(format!("the plan: {e}")))?;
     let [node] = nodes.as_slice() else {
@@ -372,7 +372,7 @@ fn read_plan(path: &Path) -> villa::Result<Plan> {
 /// `packs sync --plan`: the answer is `(:ok t :staged …)` or `(:ok nil :error …)`.
 fn sync(b: &saman::Blocking, plan_path: &Path, out: Option<&Path>) -> i32 {
     let answer = (|| -> villa::Result<String> {
-        let plan = read_plan(plan_path)?;
+        let plan = read_plan(b, plan_path)?;
         let units: Vec<skald::job::Unit> = plan
             .units
             .into_iter()
@@ -526,13 +526,13 @@ fn build_builtin(
     let mut rows = Vec::new();
     for s in &staged {
         let dir = grammars.join(&s.name).join(&s.commit);
-        std::fs::create_dir_all(&dir)
+        eitri::fs::create_dir_all(b, &dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
         let name = s
             .lib
             .file_name()
             .ok_or_else(|| villa::Error::invalid("a library with no name"))?;
-        std::fs::copy(&s.lib, dir.join(name))
+        eitri::fs::copy(b, &s.lib, dir.join(name))
             .map_err(|e| villa::Error::io(format!("{}: {e}", s.lib.display())))?;
         rows.push((
             s.name.clone(),
@@ -544,7 +544,7 @@ fn build_builtin(
             ),
         ));
     }
-    annall::done(std::fs::remove_dir_all(staging), "remove_dir_all");
+    annall::done(eitri::fs::remove_dir_all(b, staging), "remove_dir_all");
     Ok(rows)
 }
 
@@ -558,7 +558,7 @@ fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) ->
         let grammars = runstav::paths::data_dir(env).join("grammars");
         let config = runstav::paths::config_dir(env);
         let lock_file = config.join("drgnx.lock.eld");
-        let old = match std::fs::read(&lock_file) {
+        let old = match eitri::fs::read(b2, &lock_file) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"(:version 1)".to_vec(),
             Err(e) => return Err(villa::Error::io(format!("{}: {e}", lock_file.display()))),
@@ -578,7 +578,7 @@ fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) ->
         let staging = grammars.join(format!(".staging-{}", std::process::id()));
         let rows = build_builtin(b2, &grammars, &staging, &names, None)?;
         let text = merged_lock(&old, &grammars, &rows, packs)?;
-        std::fs::create_dir_all(&config)
+        eitri::fs::create_dir_all(b2, &config)
             .map_err(|e| villa::Error::io(format!("{}: {e}", config.display())))?;
         eitri::fs::write(b2, &lock_file, text).map_err(|e| villa::Error::io(e.to_string()))?;
         Ok((rows.len(), lock_file))
@@ -854,7 +854,7 @@ mod tests {
     fn a_missing_pack_fails_and_a_good_one_passes() {
         saman::entry(|b| {
             let d = std::env::temp_dir().join(format!("packs-cli-{}", std::process::id()));
-            std::fs::create_dir_all(&d).unwrap();
+            eitri::fs::create_dir_all(b, &d).unwrap();
             let cmd = |dir: &std::path::Path| PacksCommand::Check {
                 dir: dir.into(),
                 builtin: false,
@@ -867,7 +867,7 @@ mod tests {
         )
         .unwrap();
             assert_eq!(run(b, cmd(&d)), 0);
-            std::fs::remove_dir_all(&d).unwrap();
+            eitri::fs::remove_dir_all(b, &d).unwrap();
         })
         .unwrap();
     }

@@ -17,7 +17,9 @@ pub(crate) const SMALL: &str = "# W\n\n### Task 1: a\n\n**Status:** review — b
 /// TEXT written at REL under the fixture's root, its folders made: its path.
 pub(crate) async fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
     let p = f.root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all_async(p.parent().unwrap())
+        .await
+        .unwrap();
     eitri::fs::write_async(&p, text.to_owned()).await.unwrap();
     p
 }
@@ -229,7 +231,7 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
             "{notes:?}"
         );
         // rendered from the records, the file stays what it was (deleted, it is rendered again)
-        std::fs::remove_file(&ledger).unwrap();
+        eitri::fs::remove_file_async(&ledger).await.unwrap();
         crate::records::mirror::file_seen(
             f.mirrors.lane(),
             &f.db,
@@ -455,14 +457,19 @@ fn a_store_made_again_gets_its_records_back_from_the_files() {
 /// Pattern D. A root the deny-list keeps out adopts nothing.
 #[test]
 fn a_denied_root_is_not_adopted_again() {
-    saman::block_on_current(async move {
-        let f = fixed().await;
-        let home = f._dir.path().join("home");
-        std::fs::create_dir_all(home.join("org")).unwrap();
-        let deny = DenyList::load(&home, &f._dir.path().join("config"));
-        let err = readopt(f.mirrors.lane(), &f.db, &home.join("org"), &deny)
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), villa::Kind::Refused);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let home = f._dir.path().join("home");
+            eitri::fs::create_dir_all_async(home.join("org"))
+                .await
+                .unwrap();
+            let deny = std::sync::Arc::new(DenyList::load(b, &home, &f._dir.path().join("config")));
+            let err = readopt(f.mirrors.lane(), &f.db, &home.join("org"), &deny)
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind(), villa::Kind::Refused);
+        })
     })
+    .unwrap();
 }

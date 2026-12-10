@@ -27,14 +27,14 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Fx {
+    fn new(b2: &saman::Blocking) -> Fx {
         let dir = tempfile::Builder::new()
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
         let b = dir.path().canonicalize().unwrap();
         for d in ["home", "w", "t", "outside"] {
-            std::fs::create_dir(b.join(d)).unwrap();
+            eitri::fs::create_dir(b2, b.join(d)).unwrap();
         }
         Fx { _dir: dir, b }
     }
@@ -66,7 +66,7 @@ impl Fx {
         cmd: &[&str],
     ) -> (Output, serde_json::Value) {
         let result = self.p("result.json");
-        annall::done(std::fs::remove_file(&result), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(b, &result), "std::fs::remove_file");
         let out = ratatoskr::proc::Command::new(RATATOSKR)
             .args(["sandbox", "run", "--tier", "reduced", "--spec"])
             .arg(spec)
@@ -97,7 +97,7 @@ fn a_reduced_run_through_sandbox_run() {
         if !abi_9("a_reduced_run_through_sandbox_run") {
             return;
         }
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let spec = fx.spec(b, &fx.p("w"));
         let script = format!(
             "echo hi; echo in > f; (echo x > {o}/f) 2>/dev/null || echo out-refused; \
@@ -138,7 +138,7 @@ fn a_signal_exit_and_a_bad_pause_fifo() {
         if !abi_9("a_signal_exit_and_a_bad_pause_fifo") {
             return;
         }
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let spec = fx.spec(b, &fx.p("w"));
         let (out, result) = fx.run(b, &spec, &[], &["/bin/sh", "-c", "kill -9 $$"]);
         assert_eq!(out.status.code(), Some(137), "{result}");
@@ -169,12 +169,12 @@ fn the_relay_carries_the_program_to_the_session_socket() {
     if !abi_9("the_relay_carries_the_program_to_the_session_socket") {
         return;
     }
-    let fx = Fx::new();
+    let fx = Fx::new(b);
     // The session dir: a direct child of the context's run parent, `<state>/hub/s` (no XDG_RUNTIME_DIR here).
     let s1 = fx.p("home/.local/state/drgnx/hub/s/S1");
-    std::fs::create_dir_all(&s1).unwrap();
+    eitri::fs::create_dir_all(b, &s1).unwrap();
     let sock = s1.join("proxy.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let listener = eitri::socket::listen_unix(b, &sock).unwrap();
     let server = saman::spawn_thread("sandbox-run-server", move |_b| {
         let (mut c, _) = listener.accept().unwrap();
         let mut line = String::new();
@@ -210,7 +210,7 @@ fn the_relay_carries_the_program_to_the_session_socket() {
         String::from_utf8_lossy(&out.stdout),
         "pong ping\nother-refused\n"
     );
-    server.join().unwrap();
+    saman::join(b, server).unwrap();
     // The program is gone, so the relay is too: its port is free again. The relay is not our child and says nothing
     // when it ends, so the port is tried until it binds; 30 s only bounds a failure.
     skuld::wait_until("the relay's port is free again", 30, || {
@@ -225,7 +225,7 @@ fn the_relay_carries_the_program_to_the_session_socket() {
 #[test]
 fn a_refused_spec_spawns_nothing() {
     saman::entry(|b| {
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let spec = fx.spec(b, &fx.p("home"));
         let marker = fx.p("w/marker");
         let (out, result) = fx.run(
@@ -246,7 +246,7 @@ fn a_refused_spec_spawns_nothing() {
 #[test]
 fn the_full_tier_without_bwrap_is_refused() {
     saman::entry(|b| {
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let spec = fx.spec(b, &fx.p("w"));
         let result = fx.p("result.json");
         let out = ratatoskr::proc::Command::new(RATATOSKR)
@@ -282,7 +282,7 @@ fn pause_before_spawn_waits_for_a_line() {
         if !abi_9("pause_before_spawn_waits_for_a_line") {
             return;
         }
-        let fx = Fx::new();
+        let fx = Fx::new(b);
         let spec = fx.spec(b, &fx.p("w"));
         let fifo = fx.p("fifo");
         let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
@@ -305,7 +305,7 @@ fn pause_before_spawn_waits_for_a_line() {
         let said = {
             use std::io::Read;
             let mut text = String::new();
-            std::fs::File::open(&fifo)
+            eitri::fs::open(b, &fifo)
                 .unwrap()
                 .read_to_string(&mut text)
                 .unwrap();

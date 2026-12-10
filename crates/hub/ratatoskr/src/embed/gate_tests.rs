@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use urdr::graph::search::{Embedder, vec_stale};
 
 struct Mock {
@@ -159,8 +160,14 @@ fn vecs(n: usize) -> String {
     json!(vec![[1.0, 0.0, 0.5, 0.25]; n]).to_string()
 }
 
-fn allow_all(dir: &Path) -> DenyList {
-    DenyList::load(&dir.join("home"), &dir.join("config"))
+/// The deny-list of DIR's `home` and `config`, loaded on a blocking thread.
+async fn allow_all(dir: &Path) -> Arc<DenyList> {
+    let dir = dir.to_owned();
+    crate::clock::blocking(move |b| {
+        Arc::new(DenyList::load(b, &dir.join("home"), &dir.join("config")))
+    })
+    .await
+    .unwrap()
 }
 
 #[test]
@@ -175,14 +182,18 @@ fn never_starts_the_provider() {
         let (gate, e, tree) = tei(dir.path(), port).await;
         let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:a", None, "alpha", json!({})).await;
-        let out = fill(&db, &e, &allow_all(dir.path())).await;
+        let out = fill(&db, &e, &allow_all(dir.path()).await).await;
         assert!(
             matches!(out, Outcome::Stopped { embedded: 0, .. }),
             "{out:?}"
         );
         assert_eq!(vectors(&db).await, 0);
         // nothing was started in its place
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(
+            eitri::socket::connect_tcp_async(("127.0.0.1", port))
+                .await
+                .is_err()
+        );
         tree.stop(&saman::Cancel::new()).await;
         drop(gate);
     })
@@ -193,7 +204,9 @@ fn a_denied_source_is_never_sent() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        std::fs::create_dir_all(home.join("org")).unwrap();
+        eitri::fs::create_dir_all_async(home.join("org"))
+            .await
+            .unwrap();
         // the canary is random bytes made here, never a real note
         let canary = runstav::proof::nonce().unwrap();
         let notes = home.join("org/notes.org");
@@ -234,7 +247,7 @@ fn a_denied_source_is_never_sent() {
         )
         .await;
         put(&db, "task:ok2", Some("commit"), "fine two", json!({})).await;
-        let deny = DenyList::load(&home, &dir.path().join("config"));
+        let deny = allow_all(dir.path()).await;
         let out = fill(&db, &e, &deny).await;
         assert_eq!(
             out,
@@ -276,7 +289,7 @@ fn fills_stale_vectors_in_batches() {
             )
             .await;
         }
-        let out = fill(&db, &e, &allow_all(dir.path())).await;
+        let out = fill(&db, &e, &allow_all(dir.path()).await).await;
         assert_eq!(
             out,
             Outcome::Filled {
@@ -296,7 +309,7 @@ fn fills_stale_vectors_in_batches() {
         assert!(stale.is_empty());
         // a second round has nothing to do and sends nothing
         assert_eq!(
-            fill(&db, &e, &allow_all(dir.path())).await,
+            fill(&db, &e, &allow_all(dir.path()).await).await,
             Outcome::Nothing
         );
         assert_eq!(mock.requests().await.len(), 3);
@@ -332,7 +345,7 @@ fn embed_idle_dead_provider() {
             )
             .await;
         }
-        let deny = allow_all(dir.path());
+        let deny = allow_all(dir.path()).await;
         let t0 = Instant::ORIGIN;
         let mut d = Driver::new(t0);
         let span = MIN * 10;

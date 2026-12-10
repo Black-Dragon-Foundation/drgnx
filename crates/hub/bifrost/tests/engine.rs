@@ -81,7 +81,7 @@ impl Mock {
         let keeper = saman::owner::ThreadEnd::start(
             "mock-child",
             move || drop(saman::lock(&stop).take()),
-            move |_b| {
+            move |b| {
                 let mut child = raun::proc::TestChild::start(
                     &mock_bin(),
                     &[
@@ -101,13 +101,13 @@ impl Mock {
                 let out = child.take_stdout().unwrap();
                 saman::delivered(ready.send((line, out)), "mock start");
                 // until the `Mock` drops its end: then the child and its group end
-                let gone = stopped.recv().is_err();
+                let gone = saman::recv(b, &stopped).is_err();
                 tracing::debug!(gone, "mock stopped");
                 drop(child);
             },
         )
         .unwrap();
-        let (line, out) = started.recv().unwrap();
+        let (line, out) = saman::recv(b2, &started).unwrap();
         let port = line
             .trim()
             .strip_prefix("MOCK-LLM-PORT ")
@@ -1057,9 +1057,9 @@ fn the_mock_child_ends_when_the_mock_drops() {
     saman::entry(|b| {
         let mock = Mock::start(b, json!([{"path": "/a/", "chunks": []}]));
         let port = mock.port;
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        assert!(eitri::socket::connect_tcp(b, ("127.0.0.1", port)).is_ok());
         mock.end();
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(eitri::socket::connect_tcp(b, ("127.0.0.1", port)).is_err());
     })
     .unwrap();
 }

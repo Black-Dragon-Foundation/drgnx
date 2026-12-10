@@ -272,7 +272,7 @@ mod tests {
     impl Core for Shell {
         type Event = Ev;
 
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
+        fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             match ev {
                 Ev::Send(t) => self.feed(TurnEvent::Send {
                     item: Queued {
@@ -367,20 +367,23 @@ mod tests {
     /// the agent has answered finds it held.
     #[test]
     fn every_order_take_during_a_tool_call_holds_after_it() {
-        let mut p = Partial::new();
-        let user = p.source(
-            "user",
-            vec![Ev::Send("a"), Ev::Take, Ev::Send("b"), Ev::Give],
-        );
-        let agent = p.source("agent", vec![Ev::ToolDone, Ev::Answer]);
-        let editor = p.source("editor", vec![Ev::Deliver]);
-        // the agent works on the first prompt's turn; the give comes last
-        p.before((user, 0), (agent, 0));
-        p.before((agent, 1), (user, 3));
-        p.before((editor, 0), (user, 3));
-        let r = every_order(&p, Bound::default(), Shell::new, check_take);
-        assert_eq!(r.mode, Mode::Exhaustive);
-        assert!(r.orders > 20, "{} orders", r.orders);
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let user = p.source(
+                "user",
+                vec![Ev::Send("a"), Ev::Take, Ev::Send("b"), Ev::Give],
+            );
+            let agent = p.source("agent", vec![Ev::ToolDone, Ev::Answer]);
+            let editor = p.source("editor", vec![Ev::Deliver]);
+            // the agent works on the first prompt's turn; the give comes last
+            p.before((user, 0), (agent, 0));
+            p.before((agent, 1), (user, 3));
+            p.before((editor, 0), (user, 3));
+            let r = every_order(b, &p, Bound::default(), Shell::new, check_take);
+            assert_eq!(r.mode, Mode::Exhaustive);
+            assert!(r.orders > 20, "{} orders", r.orders);
+        })
+        .unwrap();
     }
 
     fn check_give(s: &Shell, _: &[Ev]) -> Result<(), String> {
@@ -409,20 +412,23 @@ mod tests {
     /// the give's prompt first, then the queued one.
     #[test]
     fn every_order_give_before_held_is_refused() {
-        let mut p = Partial::new();
-        let user = p.source(
-            "user",
-            vec![Ev::Send("a"), Ev::Take, Ev::Send("b"), Ev::Give],
-        );
-        let agent = p.source("agent", vec![Ev::ToolDone, Ev::Answer]);
-        // a delivery of the held queue anywhere: it starts nothing while held
-        let _editor = p.source("editor", vec![Ev::Deliver]);
-        p.before((user, 0), (agent, 0));
-        // the take comes while the turn runs: before the agent answers
-        p.before((user, 1), (agent, 1));
-        let r = every_order(&p, Bound::default(), Shell::new, check_give);
-        assert_eq!(r.mode, Mode::Exhaustive);
-        assert!(r.orders > 5, "{} orders", r.orders);
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let user = p.source(
+                "user",
+                vec![Ev::Send("a"), Ev::Take, Ev::Send("b"), Ev::Give],
+            );
+            let agent = p.source("agent", vec![Ev::ToolDone, Ev::Answer]);
+            // a delivery of the held queue anywhere: it starts nothing while held
+            let _editor = p.source("editor", vec![Ev::Deliver]);
+            p.before((user, 0), (agent, 0));
+            // the take comes while the turn runs: before the agent answers
+            p.before((user, 1), (agent, 1));
+            let r = every_order(b, &p, Bound::default(), Shell::new, check_give);
+            assert_eq!(r.mode, Mode::Exhaustive);
+            assert!(r.orders > 5, "{} orders", r.orders);
+        })
+        .unwrap();
     }
 
     /// [D] Up to 200 lines the give's prompt carries the user's diff whole; above, only its files and hunk headers,
@@ -556,7 +562,7 @@ mod tests {
     impl Core for Hist {
         type Event = Bv;
 
-        fn step(&mut self, ev: Bv) -> Vec<Bv> {
+        fn step(&mut self, b2: &saman::Blocking, ev: Bv) -> Vec<Bv> {
             let held_before = self.s.held_sent;
             let ev = match ev {
                 Bv::Send(t) => Ev::Send(t),
@@ -582,7 +588,7 @@ mod tests {
                 }
                 Bv::Answer => Ev::Answer,
             };
-            self.s.step(ev);
+            self.s.step(b2, ev);
             if self.s.held_sent > held_before {
                 self.boundary = Some(self.records.len());
             }
@@ -595,37 +601,41 @@ mod tests {
     /// the user's edit, never the write of the tool call that was in flight at the take.
     #[test]
     fn every_order_boundary_is_recorded_when_held_not_when_asked() {
-        let mut p = Partial::new();
-        let user = p.source(
-            "user",
-            vec![Bv::Send("a"), Bv::Take, Bv::UserEdit, Bv::Give],
-        );
-        let agent = p.source("agent", vec![Bv::ToolDone, Bv::Answer]);
-        // the turn runs before the take may come; the user edits once the agent has stopped (held)
-        p.before((user, 0), (agent, 0));
-        p.before((agent, 1), (user, 2));
-        let r = every_order(
-            &p,
-            Bound::default(),
-            || Hist {
-                s: Shell::new(),
-                records: Vec::new(),
-                boundary: None,
-                given: None,
-            },
-            |h, _| {
-                settled(&h.s)?;
-                if h.given.as_deref() != Some(&["user"][..]) {
-                    return Err(format!(
-                        "the give sent {:?} (records {:?}, boundary {:?})",
-                        h.given, h.records, h.boundary
-                    ));
-                }
-                Ok(())
-            },
-        );
-        assert_eq!(r.mode, Mode::Exhaustive);
-        assert!(r.orders > 2, "{} orders", r.orders);
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let user = p.source(
+                "user",
+                vec![Bv::Send("a"), Bv::Take, Bv::UserEdit, Bv::Give],
+            );
+            let agent = p.source("agent", vec![Bv::ToolDone, Bv::Answer]);
+            // the turn runs before the take may come; the user edits once the agent has stopped (held)
+            p.before((user, 0), (agent, 0));
+            p.before((agent, 1), (user, 2));
+            let r = every_order(
+                b,
+                &p,
+                Bound::default(),
+                || Hist {
+                    s: Shell::new(),
+                    records: Vec::new(),
+                    boundary: None,
+                    given: None,
+                },
+                |h, _| {
+                    settled(&h.s)?;
+                    if h.given.as_deref() != Some(&["user"][..]) {
+                        return Err(format!(
+                            "the give sent {:?} (records {:?}, boundary {:?})",
+                            h.given, h.records, h.boundary
+                        ));
+                    }
+                    Ok(())
+                },
+            );
+            assert_eq!(r.mode, Mode::Exhaustive);
+            assert!(r.orders > 2, "{} orders", r.orders);
+        })
+        .unwrap();
     }
 
     /// [D] The boundary as kept beside the hold, and read back (a hold kept before it: the tree only); the snapshot's

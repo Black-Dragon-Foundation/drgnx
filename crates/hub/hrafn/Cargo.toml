@@ -56,6 +56,7 @@ notify = { workspace = true, optional = true }
 [dev-dependencies]
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
 skuld = { path = "../skuld", version = "0.1.0" }  # every order of the settle core
+saman = { workspace = true, features = ["test-util"] }  # `recv_held`: a test's store hook waits on a runtime worker
 tempfile.workspace = true
 proptest.workspace = true  # the index never excludes a file that matches (ngram)
 

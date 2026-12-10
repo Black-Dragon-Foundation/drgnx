@@ -36,13 +36,13 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 /// A repository with one commit on `main` and a branch `task/a` from it: its path.
 fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let r = dir.join("repo");
-    std::fs::create_dir_all(&r).unwrap();
+    eitri::fs::create_dir_all(b, &r).unwrap();
     git(b, &r, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, r.join("README"), "r").unwrap();
     git(b, &r, &["add", "."]);
     git(b, &r, &["commit", "-q", "-m", "first"]);
     git(b, &r, &["branch", "task/a"]);
-    std::fs::canonicalize(r).unwrap()
+    eitri::fs::canonicalize(b, r).unwrap()
 }
 
 /// [`on_branch_in`] from async code: one blocking hop.
@@ -57,7 +57,7 @@ async fn on_branch(r: &Path, file: &str) -> String {
 fn on_branch_in(b: &saman::Blocking, r: &Path, file: &str) -> String {
     git(b, r, &["switch", "-q", "task/a"]);
     let p = r.join(file);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::fs::write(b, &p, "changed").unwrap();
     git(b, r, &["add", "."]);
     git(b, r, &["commit", "-q", "-m", "a change"]);
@@ -83,10 +83,10 @@ async fn world() -> World {
 fn world_in(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
-    std::fs::create_dir_all(&hub).unwrap();
+    eitri::fs::create_dir_all(b, &hub).unwrap();
     let f = Arc::new(front_in(b, &hub));
     let config = dir.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
+    eitri::fs::create_dir_all(b, &config).unwrap();
     let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
     f.settings.open(config, runtime);
     let repo = repo(b, dir.path());
@@ -264,8 +264,10 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let w = world().await;
         let org = w._dir.path().join("org");
-        std::fs::create_dir_all(org.join("docs/plans/drgnx")).unwrap();
-        let org = std::fs::canonicalize(org).unwrap();
+        eitri::fs::create_dir_all_async(org.join("docs/plans/drgnx"))
+            .await
+            .unwrap();
+        let org = eitri::fs::canonicalize_async(org).await.unwrap();
         let plan = org.join("docs/plans/drgnx/w.md");
         eitri::fs::write_async(
             &plan,

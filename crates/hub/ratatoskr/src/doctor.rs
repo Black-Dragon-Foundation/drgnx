@@ -63,9 +63,9 @@ pub struct Running {
 }
 
 /// The socket directory's state.
-fn socket_dir(socket: &Path, uid: u32) -> Value {
+fn socket_dir(b: &saman::Blocking, socket: &Path, uid: u32) -> Value {
     let dir = socket.parent().unwrap_or(Path::new("/"));
-    match std::fs::symlink_metadata(dir) {
+    match eitri::fs::symlink_metadata(b, dir) {
         Ok(m) => {
             let mode = m.permissions().mode() & 0o777;
             json!({
@@ -218,14 +218,14 @@ pub fn report(
     running: Option<Running>,
     sandbox: &Check,
 ) -> Value {
-    let socket = paths::socket_path(env);
+    let socket = paths::socket_path(b, env);
     let mut v = json!({
         "binary": {
             "path": binary,
             "commit": crate::version::COMMIT,
             "test_hooks": cfg!(feature = "test-hooks"),
         },
-        "socket_dir": socket_dir(&socket, env.uid),
+        "socket_dir": socket_dir(b, &socket, env.uid),
         "sqlite": crate::version::sqlite(),
         "sqlite_wal_fixed": urdr::wal_reset_fixed(urdr::sqlite_version_number()),
         "job_agents": JOB_AGENTS,
@@ -312,7 +312,7 @@ pub fn report(
         v["gateway"]["port"]
             .as_u64()
             .and_then(|p| u16::try_from(p).ok()),
-        crate::browser::check::read(env),
+        crate::browser::check::read(b, env),
         crate::exec::unit::systemd_user(),
         now_secs(),
     );
@@ -476,7 +476,7 @@ use stund::parse_rfc3339;
 fn derived_nocow(b: &saman::Blocking, env: &Env) -> Vec<Value> {
     let mut out = Vec::new();
     for s in urdr::schema::all().filter(|s| s.class == urdr::schema::Class::Derived) {
-        for path in crate::update::plan::files_of(env, s) {
+        for path in crate::update::plan::files_of(b, env, s) {
             // a file that is not made yet has no flag to tell
             let Ok(flag) = eitri::nocow_of(b, &path) else {
                 continue;
@@ -506,7 +506,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     if v["store"].get("wal_bytes").is_none() {
         let mut wal = work.as_os_str().to_owned();
         wal.push("-wal");
-        if let Ok(m) = std::fs::metadata(&wal) {
+        if let Ok(m) = eitri::fs::metadata(b2, &wal) {
             v["store"]["wal_bytes"] = json!(m.len());
         }
     }
@@ -519,7 +519,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     }
     // the last backup: the hub's word, else the newest dated copy on disk
     let backup = data.join("backup");
-    let mut dated: Vec<(u64, String)> = std::fs::read_dir(&backup)
+    let mut dated: Vec<(u64, String)> = eitri::fs::read_dir(b2, &backup)
         .into_iter()
         .flatten()
         .flatten()
@@ -565,7 +565,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
         .get(stig::HOME_VAR)
         .filter(|h| Path::new(h).is_absolute())
     {
-        let deny = norn::deny::DenyList::load(Path::new(home), &paths::config_dir(env));
+        let deny = norn::deny::DenyList::load(b2, Path::new(home), &paths::config_dir(env));
         v["store"]["deny_list"] = json!({
             "opted_in": deny.opt_ins().len(),
             "warnings": deny.warnings(),
@@ -695,7 +695,7 @@ fn store_lines(store: &Value) -> String {
 
 /// `status`: the hub's `status` (with `"running": true`), or `{"running": false}` and exit 1 when none answers.
 pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
-    let socket = paths::socket_path(env);
+    let socket = paths::socket_path(b, env);
     if let Some(why) = client::refused(b, &socket) {
         if json_out {
             annall::out_line(&(json!({"running": false, "error": why})).to_string());
@@ -812,12 +812,15 @@ struct BoundedCheck {
     limit: Duration,
 }
 
-fn bounded(limit: Duration, f: impl FnOnce() -> Check + Send + 'static) -> BoundedCheck {
+fn bounded(
+    limit: Duration,
+    f: impl FnOnce(&saman::Blocking) -> Check + Send + 'static,
+) -> BoundedCheck {
     let (tx, rx) = std::sync::mpsc::channel();
     let started = crate::clock::real_now();
     annall::done(
-        saman::spawn_thread("ratatoskr:doctor", move |_b| {
-            annall::done(tx.send(f()), "tx send");
+        saman::spawn_thread("ratatoskr:doctor", move |b| {
+            annall::done(tx.send(f(b)), "tx send");
         }),
         "thread",
     );
@@ -825,9 +828,9 @@ fn bounded(limit: Duration, f: impl FnOnce() -> Check + Send + 'static) -> Bound
 }
 
 impl BoundedCheck {
-    fn wait(self) -> Check {
+    fn wait(self, b: &saman::Blocking) -> Check {
         let left = self.limit.saturating_sub(self.started.elapsed());
-        self.rx.recv_timeout(left).unwrap_or_else(|_| {
+        saman::recv_timeout(b, &self.rx, left).unwrap_or_else(|_| {
             Check::failed(
                 format!(
                     "the sandbox check did not answer within {} ms",
@@ -842,14 +845,14 @@ impl BoundedCheck {
 /// `doctor`: `--json` is the report; without it, a few lines of text. The sandbox check runs beside the hub ask, so
 /// the two together stay under the editor's 2 s.
 pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
-    let socket = paths::socket_path(env);
-    let binary = crate::idle::resolve_exe()
+    let socket = paths::socket_path(b, env);
+    let binary = crate::idle::resolve_exe(b)
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let deadline = crate::clock::real_now() + DOCTOR_ASK;
     let left = || deadline.saturating_duration_since(crate::clock::real_now());
-    let check = bounded(DOCTOR_CHECK, || {
-        sandbox::check_blocking(Tier::Full, None, DOCTOR_CHECK)
+    let check = bounded(DOCTOR_CHECK, |own| {
+        sandbox::check_blocking(own, Tier::Full, None, DOCTOR_CHECK)
     });
     let running = Client::user(b, env, left())
         .and_then(|mut c| c.call("status", json!({}), left()))
@@ -875,7 +878,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
                 pressure: None,
             })
         });
-    let sandbox = check.wait();
+    let sandbox = check.wait(b);
     let v = report(b, env, &binary, running, &sandbox);
     if json_out {
         annall::out_line(&v.to_string());
@@ -902,7 +905,7 @@ fn exe_mode_line(mode: &Value) -> String {
 /// removed?}]`. A pack that is not built reads as text until `drgnx packs sync` has built it; one you removed stays
 /// removed (`removed: true`).
 fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
-    let removed = std::fs::read(paths::config_dir(env).join("drgnx.lock.eld"))
+    let removed = eitri::fs::read(b2, paths::config_dir(env).join("drgnx.lock.eld"))
         .map(|b| skald::registry::removed_from_lock(&b))
         .unwrap_or_default();
     // the doctor loads the set itself, as the hub's next start would (the hub's own is its `search.packs`)
@@ -1099,7 +1102,7 @@ fn keys_refused_line(gateway: &Value) -> String {
 /// `restart`: ask the running hub to restart (it answers, then exits 75 or re-executes itself).
 pub fn restart(b: &saman::Blocking, env: &Env) -> i32 {
     // the control socket first: it answers while the hub's runtime is blocked, and ends the hub even then
-    let socket = paths::socket_path(env);
+    let socket = paths::socket_path(b, env);
     if crate::control::client::try_ask(b, &socket, "restart", Duration::from_secs(2)).is_some() {
         annall::out_line("restarting");
         return 0;
@@ -1125,20 +1128,23 @@ mod tests {
     /// the bound, with the check still running: no elapsed time is asserted.
     #[test]
     fn a_slow_check_is_a_failed_one_at_the_bound() {
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let slow = bounded(Duration::from_millis(20), move || {
-            annall::done(held.recv(), "doctor");
-            Check::failed("late".into(), None)
+        saman::entry(|b| {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let slow = bounded(Duration::from_millis(20), move |own| {
+                annall::done(saman::recv(own, &held), "doctor");
+                Check::failed("late".into(), None)
+            })
+            .wait(b);
+            assert!(!slow.ok);
+            assert!(slow.reason.unwrap().contains("did not answer within 20 ms"));
+            drop(release);
+            let fast = bounded(Duration::from_secs(5), |_own| {
+                Check::failed("quick".into(), None)
+            })
+            .wait(b);
+            assert_eq!(fast.reason.as_deref(), Some("quick"));
         })
-        .wait();
-        assert!(!slow.ok);
-        assert!(slow.reason.unwrap().contains("did not answer within 20 ms"));
-        drop(release);
-        let fast = bounded(Duration::from_secs(5), || {
-            Check::failed("quick".into(), None)
-        })
-        .wait();
-        assert_eq!(fast.reason.as_deref(), Some("quick"));
+        .unwrap();
     }
 
     #[test]
@@ -1162,8 +1168,8 @@ mod tests {
         saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("r");
-        std::fs::create_dir(&run).unwrap();
-        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::create_dir(b, &run).unwrap();
+        eitri::fs::set_permissions(b, &run, std::fs::Permissions::from_mode(0o700)).unwrap();
         let uid = rustix::process::geteuid().as_raw();
         let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
         let env = Env::new(
@@ -1175,9 +1181,9 @@ mod tests {
             ],
             uid,
         );
-        let sock_dir = paths::socket_path(&env).parent().unwrap().to_path_buf();
-        std::fs::create_dir_all(&sock_dir).unwrap();
-        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let sock_dir = paths::socket_path(b, &env).parent().unwrap().to_path_buf();
+        eitri::fs::create_dir_all(b, &sock_dir).unwrap();
+        eitri::fs::set_permissions(b, &sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let v = report(b, &env, Path::new("/opt/ratatoskr"), None, &working());
         assert_eq!(v["binary"]["path"], "/opt/ratatoskr");
         assert_eq!(v["binary"]["commit"], crate::version::COMMIT);
@@ -1200,7 +1206,7 @@ mod tests {
         assert!(!text(&v, &working()).contains("writing: ?"));
         assert!(v.get("running").is_none());
         // too open: not ok
-        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::set_permissions(b, &sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let open = report(b, &env, Path::new("/b"), None, &working());
         assert_eq!(open["socket_dir"]["ok"], false);
         assert_eq!(open["socket_dir"]["mode"], "0755");
@@ -1275,13 +1281,13 @@ mod tests {
                 rustix::process::geteuid().as_raw(),
             );
             let config = paths::config_dir(&env);
-            std::fs::create_dir_all(&config).unwrap();
+            eitri::fs::create_dir_all(b, &config).unwrap();
             let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
             let toml = "[work]\nonly-user-closes = true\n";
             eitri::replace_file(b, &config.join("settings.el"), el.as_bytes()).unwrap();
             eitri::replace_file(b, &config.join("settings.toml"), toml.as_bytes()).unwrap();
             let listing = || {
-                let mut names: Vec<String> = std::fs::read_dir(&config)
+                let mut names: Vec<String> = eitri::fs::read_dir(b, &config)
                     .unwrap()
                     .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                     .collect();
@@ -1316,9 +1322,9 @@ mod tests {
                 dir.path().join("h"),
                 dir.path().join("c"),
             );
-            std::fs::create_dir_all(data.join("backup")).unwrap();
-            std::fs::create_dir_all(home.join("org")).unwrap();
-            std::fs::create_dir_all(&config).unwrap();
+            eitri::fs::create_dir_all(b, data.join("backup")).unwrap();
+            eitri::fs::create_dir_all(b, home.join("org")).unwrap();
+            eitri::fs::create_dir_all(b, &config).unwrap();
             eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
             let wal = eitri::create_exclusive(b, &data.join("work.db-wal"), 0o666)
                 .map_err(std::io::Error::from)
@@ -1328,7 +1334,7 @@ mod tests {
             // an opt-in file anyone can write is refused with a warning
             let allow = config.join("personal-notes-allow.json");
             eitri::fs::write(b, &allow, "[]").unwrap();
-            std::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o666)).unwrap();
+            eitri::fs::set_permissions(b, &allow, std::fs::Permissions::from_mode(0o666)).unwrap();
             let path = |p: &Path| p.to_string_lossy().into_owned();
             let env = Env::new(
                 &[
@@ -1372,7 +1378,7 @@ mod tests {
             let dir = tempfile::tempdir_in(here.parent().unwrap()).unwrap();
             let path = |p: &Path| p.to_string_lossy().into_owned();
             let (data, state) = (dir.path().join("d"), dir.path().join("s"));
-            std::fs::create_dir_all(&data).unwrap();
+            eitri::fs::create_dir_all(b, &data).unwrap();
             let env = Env::new(
                 &[
                     ("DRGNX_DATA_DIR", &path(&data)),
@@ -1382,7 +1388,7 @@ mod tests {
             );
             eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
             let code = paths::state_dir(&env).join("code");
-            std::fs::create_dir_all(&code).unwrap();
+            eitri::fs::create_dir_all(b, &code).unwrap();
             let install = urdr::schema::Install {
                 commit: "c0",
                 backup_root: data.join("scratch-backup"),

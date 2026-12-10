@@ -50,8 +50,8 @@ pub struct PlanRow {
 }
 
 /// What opening the file at PATH under S would do, as `ratatoskr update` runs it. Opens read-only; migrates nothing.
-pub fn plan(s: &Schema, path: &Path) -> Result<PlanRow> {
-    let probe = policy::probe(s, path)?;
+pub fn plan(b: &saman::Blocking, s: &Schema, path: &Path) -> Result<PlanRow> {
+    let probe = policy::probe(b, s, path)?;
     let found = match &probe {
         Probe::Found { number, .. } => Some(*number),
         _ => None,
@@ -75,6 +75,6 @@ pub fn plan(s: &Schema, path: &Path) -> Result<PlanRow> {
         action,
         backup,
         refill: s.refill,
-        bytes: std::fs::metadata(path).map_or(0, |m| m.len()),
+        bytes: eitri::fs::metadata(b, path).map_or(0, |m| m.len()),
     })
 }

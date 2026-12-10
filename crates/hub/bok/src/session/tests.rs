@@ -23,9 +23,10 @@ async fn peer() -> Peer {
         .prefix("nb")
         .tempdir_in("/tmp")
         .unwrap();
-    let folder = private_folder(&dir.path().join("s")).unwrap();
+    let at = dir.path().join("s");
     let conn = saman::blocking::FS
         .run("bok-test-connection", move |b| {
+            let folder = private_folder(b, &at).unwrap();
             Connection::create(b, &folder, "t", "python3")
         })
         .await

@@ -27,7 +27,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// HOME/src/p: a repo of one file, committed.
 fn repo(b: &saman::Blocking, home: &Path) -> PathBuf {
     let root = home.join("src/p");
-    std::fs::create_dir_all(&root).unwrap();
+    eitri::fs::create_dir_all(b, &root).unwrap();
     git(b, &root, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, root.join("a.el"), "(defun a-run () \"Run a.\" 1)\n").unwrap();
     git(b, &root, &["add", "-A"]);
@@ -43,7 +43,7 @@ async fn open(b: &saman::Blocking, home: &Path, state: &Path, root: &Path) -> Pr
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(),
+        parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: home.join("power"),
@@ -123,10 +123,10 @@ fn hub_with_open_project(
     proj: &Path,
 ) -> (crate::support::Hub, crate::support::Client) {
     let mut hub = crate::support::Hub::start(b, root, 1);
-    let socket = root.socket();
+    let socket = root.socket(b);
     hub.wait_ready(b, &socket);
-    let mut c = crate::support::Client::open(&socket);
-    c.hello(&socket);
+    let mut c = crate::support::Client::open(b, &socket);
+    c.hello(b, &socket);
     c.send(serde_json::json!({"id": 1, "method": "search/index", "params": {"root": proj}}));
     let (a, _) = c.answer(1);
     assert_eq!(
@@ -134,7 +134,7 @@ fn hub_with_open_project(
         true,
         "{a}\nthe hub's stderr:\n{}\nits log:\n{}",
         hub.stderr_text(b),
-        std::fs::read_dir(root.dir.path().join("s/drgnx/hub/log"))
+        eitri::fs::read_dir(b, root.dir.path().join("s/drgnx/hub/log"))
             .into_iter()
             .flatten()
             .flatten()

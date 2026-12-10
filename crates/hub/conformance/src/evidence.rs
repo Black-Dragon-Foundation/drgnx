@@ -12,7 +12,7 @@ const FAILURE_EVIDENCE_CHARS: usize = 400;
 /// The last lines of the files a row's helpers write in its root: every `*.log` and `*.jsonl` of the root's top folder
 /// (a mock agent's `--log`, the mock LLM's request log) and the replayer's `tmp/replay/misses.jsonl`.
 pub(crate) fn kept_files(b: &saman::Blocking, root: &Path) -> String {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root)
+    let mut files: Vec<PathBuf> = eitri::fs::read_dir(b, root)
         .into_iter()
         .flatten()
         .flatten()
@@ -42,12 +42,12 @@ pub(crate) fn kept_files(b: &saman::Blocking, root: &Path) -> String {
 /// stdout and stderr `NAME-N.log`, `spawn-NAME.err` and `spawn-conn-NAME.err` of the processes the row spawned, the mock
 /// agents' and LLM's logs), and the hub's own log files and dumps (`state/drgnx/hub/log/*.jsonl` and `stacks-*.txt`, named
 /// `hub-log-FILE`).
-fn evidence_sources(root: &Path) -> Vec<(String, PathBuf)> {
+fn evidence_sources(b: &saman::Blocking, root: &Path) -> Vec<(String, PathBuf)> {
     let ours = |p: &Path, exts: &[&str]| {
         p.is_file() && p.extension().is_some_and(|x| exts.iter().any(|e| x == *e))
     };
     let list = |dir: &Path| -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(b, dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -79,12 +79,12 @@ fn evidence_sources(root: &Path) -> Vec<(String, PathBuf)> {
 /// failure shows: that folder, each file with its line count, and the last warnings and errors of each (a log's `WARN`
 /// and `ERROR` lines). The root goes with the row, the folder stays.
 pub(crate) fn keep_evidence(b: &saman::Blocking, root: &Path, name: &str, into: &Path) -> String {
-    let sources = evidence_sources(root);
+    let sources = evidence_sources(b, root);
     if sources.is_empty() {
         return String::new();
     }
     let dir = into.join(name.replace('/', "-"));
-    if let Err(e) = std::fs::create_dir_all(&dir) {
+    if let Err(e) = eitri::fs::create_dir_all(b, &dir) {
         return format!("\nevidence: cannot make {}: {e}", dir.display());
     }
     let mut out = format!("\nevidence of this row, whole files: {}", dir.display());

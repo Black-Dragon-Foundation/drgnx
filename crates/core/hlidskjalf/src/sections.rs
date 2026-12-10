@@ -127,43 +127,46 @@ mod tests {
 
     #[test]
     fn the_model_keeps_its_sections_through_builds_and_edits() {
-        use vefr::{Buffer, Edit, Stamp, WriterKey};
-        let text: &[u8] = b"a\n// MARK: One\nb\n";
-        let mut buf = Buffer::from_bytes(text);
-        let mut m = crate::Model::build(&buf, 8);
-        assert!(
-            m.sections(0, u64::MAX).is_empty(),
-            "no expression: none looked for"
-        );
-        assert!(m.set_section_regex(Some("(")).is_err());
-        m.set_section_regex(Some(DEFAULT)).unwrap();
-        m.rebuild(&buf);
-        assert_eq!(names(m.sections(0, u64::MAX)), [(2, "One")]);
-        let mut seq = 0;
-        let mut put = |buf: &mut Buffer, at: usize, del: usize, ins: &str| {
-            buf.apply(
-                Edit {
-                    at,
-                    del,
-                    ins: ins.into(),
-                },
-                Stamp {
-                    writer: WriterKey([1; 16]),
-                    seq,
-                },
-            )
-            .unwrap();
-            seq += 1;
-        };
-        // a line typed above shifts it
-        put(&mut buf, 0, 0, "x\n");
-        m.edit(0, 0, 2, &buf).unwrap();
-        assert_eq!(names(m.sections(0, u64::MAX)), [(4, "One")]);
-        // a section typed into the last line
-        let end = buf.len_chars() as u64;
-        put(&mut buf, end as usize, 0, "#region Two\n");
-        m.edit(end, end, end + 12, &buf).unwrap();
-        assert_eq!(names(m.sections(0, u64::MAX)), [(4, "One"), (19, "Two")]);
-        assert_eq!(names(m.sections(5, 20)), [(19, "Two")]);
+        saman::entry(|b| {
+            use vefr::{Buffer, Edit, Stamp, WriterKey};
+            let text: &[u8] = b"a\n// MARK: One\nb\n";
+            let mut buf = Buffer::from_bytes(text);
+            let mut m = crate::Model::build(&buf, 8);
+            assert!(
+                m.sections(b, 0, u64::MAX).is_empty(),
+                "no expression: none looked for"
+            );
+            assert!(m.set_section_regex(Some("(")).is_err());
+            m.set_section_regex(Some(DEFAULT)).unwrap();
+            m.rebuild(&buf);
+            assert_eq!(names(m.sections(b, 0, u64::MAX)), [(2, "One")]);
+            let mut seq = 0;
+            let mut put = |buf: &mut Buffer, at: usize, del: usize, ins: &str| {
+                buf.apply(
+                    Edit {
+                        at,
+                        del,
+                        ins: ins.into(),
+                    },
+                    Stamp {
+                        writer: WriterKey([1; 16]),
+                        seq,
+                    },
+                )
+                .unwrap();
+                seq += 1;
+            };
+            // a line typed above shifts it
+            put(&mut buf, 0, 0, "x\n");
+            m.edit(b, 0, 0, 2, &buf).unwrap();
+            assert_eq!(names(m.sections(b, 0, u64::MAX)), [(4, "One")]);
+            // a section typed into the last line
+            let end = buf.len_chars() as u64;
+            put(&mut buf, end as usize, 0, "#region Two\n");
+            m.edit(b, end, end, end + 12, &buf).unwrap();
+            assert_eq!(names(m.sections(b, 0, u64::MAX)), [(4, "One"), (19, "Two")]);
+            assert_eq!(names(m.sections(b, 5, 20)), [(19, "Two")]);
+        })
+        .unwrap();
     }
 }

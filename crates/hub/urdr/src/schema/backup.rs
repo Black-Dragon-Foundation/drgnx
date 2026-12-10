@@ -54,8 +54,8 @@ fn private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn fsync(path: &Path) -> Result<()> {
-    Ok(std::fs::File::open(path)?.sync_all()?)
+fn fsync(b: &saman::Blocking, path: &Path) -> Result<()> {
+    Ok(eitri::fs::open(b, path)?.sync_all()?)
 }
 
 /// Snapshot the file at PATH, read through CONN, into `<backup_root>/pre-<commit>/<path under the data or state root>`.
@@ -81,7 +81,7 @@ pub fn backup_at(
 ) -> Result<Backup> {
     let dest = snapshot_path(path, backup_root, commit);
     let from = super::policy::number_in(conn, s);
-    if let Ok(m) = std::fs::metadata(&dest) {
+    if let Ok(m) = eitri::fs::metadata(b, &dest) {
         return Ok(Backup {
             path: dest,
             bytes: m.len(),
@@ -93,7 +93,7 @@ pub fn backup_at(
         .ok_or_else(|| Error::Io(std::io::Error::other("a backup path has a folder")))?;
     private_dir(dir)?;
     let tmp = tmp_of(&dest);
-    remove_if_there(&tmp)?;
+    remove_if_there(b, &tmp)?;
     let made = (|| -> Result<()> {
         conn.execute("vacuum into ?1", [tmp.to_string_lossy().as_ref()])?;
         let copy = open_readonly(&tmp)?;
@@ -102,17 +102,17 @@ pub fn backup_at(
             return Err(Error::Refused(format!("the backup failed its check: {ok}")));
         }
         drop(copy);
-        fsync(&tmp)?;
+        fsync(b, &tmp)?;
         eitri::fs::rename(b, &tmp, &dest)?;
-        fsync(dir)?;
+        fsync(b, dir)?;
         Ok(())
     })();
     if let Err(e) = made {
-        remove_if_there(&tmp)?;
+        remove_if_there(b, &tmp)?;
         return Err(e);
     }
     Ok(Backup {
-        bytes: std::fs::metadata(&dest)?.len(),
+        bytes: eitri::fs::metadata(b, &dest)?.len(),
         path: dest,
         from,
     })
@@ -139,9 +139,9 @@ pub(super) fn move_aside(
         dest
     };
     eitri::fs::rename(b, path, &dest)?;
-    drop_wal(path)?;
+    drop_wal(b, path)?;
     Ok(Backup {
-        bytes: std::fs::metadata(&dest)?.len(),
+        bytes: eitri::fs::metadata(b, &dest)?.len(),
         path: dest,
         from,
     })
@@ -153,8 +153,8 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn remove_if_there(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
+fn remove_if_there(b: &saman::Blocking, path: &Path) -> Result<()> {
+    match eitri::fs::remove_file(b, path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
@@ -162,9 +162,9 @@ fn remove_if_there(path: &Path) -> Result<()> {
 }
 
 /// Delete PATH's `-wal` and `-shm`: they belong to the file that was there.
-pub(super) fn drop_wal(path: &Path) -> Result<()> {
-    remove_if_there(&sibling(path, "-wal"))?;
-    remove_if_there(&sibling(path, "-shm"))
+pub(super) fn drop_wal(b: &saman::Blocking, path: &Path) -> Result<()> {
+    remove_if_there(b, &sibling(path, "-wal"))?;
+    remove_if_there(b, &sibling(path, "-shm"))
 }
 
 /// Put the snapshot BACKUP in place of the live file LIVE. The caller holds the hub's lock (no hub runs). The live file's
@@ -179,16 +179,16 @@ pub fn restore(b: &saman::Blocking, backup: &Path, live: &Path) -> Result<()> {
         )));
     }
     let tmp = tmp_of(live);
-    remove_if_there(&tmp)?;
+    remove_if_there(b, &tmp)?;
     let copied = (|| -> Result<()> {
         source.execute("vacuum into ?1", [tmp.to_string_lossy().as_ref()])?;
-        fsync(&tmp)?;
-        drop_wal(live)?;
+        fsync(b, &tmp)?;
+        drop_wal(b, live)?;
         eitri::fs::rename(b, &tmp, live)?;
         Ok(())
     })();
     if let Err(e) = copied {
-        remove_if_there(&tmp)?;
+        remove_if_there(b, &tmp)?;
         return Err(e);
     }
     Ok(())
@@ -198,24 +198,24 @@ pub fn restore(b: &saman::Blocking, backup: &Path, live: &Path) -> Result<()> {
 /// the feature that fills it off). Only a [`Class::Derived`](super::Class) store goes: it is read again from its source
 /// when the feature is on again; a source or live store holds what nothing else can make again, and is refused. The
 /// caller holds the file's one writer (no connection to it stays open).
-pub fn remove_derived(s: &Schema, path: &Path) -> Result<()> {
+pub fn remove_derived(b: &saman::Blocking, s: &Schema, path: &Path) -> Result<()> {
     if !matches!(s.class, super::Class::Derived) {
         return Err(Error::Refused(format!(
             "{} is not a derived store: it is never deleted",
             s.file
         )));
     }
-    remove_if_there(path)?;
-    remove_if_there(&sibling(path, "-journal"))?;
-    drop_wal(path)
+    remove_if_there(b, path)?;
+    remove_if_there(b, &sibling(path, "-journal"))?;
+    drop_wal(b, path)
 }
 
 /// Delete the temporary files that an earlier run left under BACKUP_ROOT; how many.
-pub fn sweep(backup_root: &Path) -> Result<u32> {
+pub fn sweep(b: &saman::Blocking, backup_root: &Path) -> Result<u32> {
     let mut n = 0;
     let mut stack = vec![backup_root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let entries = match std::fs::read_dir(&dir) {
+        let entries = match eitri::fs::read_dir(b, &dir) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
@@ -225,7 +225,7 @@ pub fn sweep(backup_root: &Path) -> Result<u32> {
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(p);
             } else if p.extension().is_some_and(|x| x == "tmp") {
-                std::fs::remove_file(&p)?;
+                eitri::fs::remove_file(b, &p)?;
                 n += 1;
             }
         }

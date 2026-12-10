@@ -28,7 +28,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         return crate::scene::run(b, scene);
     }
     if args.self_check {
-        return Ok(crate::self_check::run());
+        return Ok(crate::self_check::run(b));
     }
     if let Some(p) = &args.profile {
         stig::use_profile(p)?;
@@ -36,20 +36,20 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // the GPU driver's shader cache goes in the editor's cache folder, never `~/.cache/mesa_shader_cache`
     // SAFETY: nothing has started a thread yet (the log, the pool and the shell come after).
     unsafe { stig::own_driver_cache() };
-    let _log = annall::init(annall::LogConfig::default())?;
+    let _log = annall::init(b, annall::LogConfig::default())?;
     trace(Trace::ProcessStart);
     let fill = mot::Theme::builtin()
         .first()
         .map(|t| t.colour(mot::Token::Gap))
         .ok_or_else(|| villa::Error::internal("The editor has no built-in theme."))?;
-    let shell = skel::wayland::WaylandShell::open(None)
+    let shell = skel::wayland::WaylandShell::open(b, None)
         .map_err(|e| skel::shell::error(e, "connect to the display"))?;
     let mut shell = Native::new(shell);
     // the hub link dials in the background: the first frame waits for nothing of it
     let pool = std::sync::Arc::new(saman::Executor::new(2)?);
     // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
     let env = stig::Env::process().with_profile(stig::profile());
-    let hub = erindi::Hub::open(&env, hub_opts(args.no_ensure), &pool.handle());
+    let hub = erindi::Hub::open(b, &env, hub_opts(args.no_ensure), &pool.handle());
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
     let mut app = App::open(b, &files, hub, pool.handle())?;
     // the chrome's parts: the shipped ones, and the user's overrides in the config folder (`--default-chrome`: no override)
@@ -68,7 +68,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     app.set_ask(spurn::Ask::headless(pool.clone()));
     if let Some(path) = &args.path {
         // opening is local: it waits for nothing of the hub
-        app.open_path(path)?;
+        app.open_path(b, path)?;
     }
     let id = shell.window(&WindowDesc {
         w: DEFAULT_SIZE.0,
@@ -122,7 +122,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
                 raster.set_gpu_mode(now);
                 mode = now;
             }
-            while let Some(frame) = app.commit() {
+            while let Some(frame) = app.commit(b) {
                 if let Some(size) = app.size_px(frame.window) {
                     raster.submit(frame, size);
                 }

@@ -14,21 +14,21 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn fixture(name: &str) -> Arc<Vec<u8>> {
+fn fixture(b: &saman::Blocking, name: &str) -> Arc<Vec<u8>> {
     let p = repo_root().join("test/fixtures/fonts").join(name);
-    Arc::new(std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
+    Arc::new(eitri::fs::read(b, &p).unwrap_or_else(|e| panic!("{}: {e}", p.display())))
 }
 
-fn inter(px: f32) -> Font {
-    Font::new(fixture("Inter-Regular.ttf"), 0, px, &[]).unwrap()
+fn inter(b: &saman::Blocking, px: f32) -> Font {
+    Font::new(fixture(b, "Inter-Regular.ttf"), 0, px, &[]).unwrap()
 }
 
-fn set(px: f32) -> FontSet {
+fn set(b: &saman::Blocking, px: f32) -> FontSet {
     let mut s = FontSet::new();
-    s.set_role("ui", Some(inter(px)), 7.0);
+    s.set_role("ui", Some(inter(b, px)), 7.0);
     s.set_role(
         "code",
-        Some(Font::new(fixture("JetBrainsMono-Regular.otf"), 0, px, &[]).unwrap()),
+        Some(Font::new(fixture(b, "JetBrainsMono-Regular.otf"), 0, px, &[]).unwrap()),
         7.0,
     );
     s
@@ -62,7 +62,7 @@ fn fit_sums() {
         ("JetBrains Mono", "JetBrainsMono-Regular.otf"),
     ] {
         for px in 11..=16 {
-            let f = Font::new(fixture(file), 0, px as f32, &[]).unwrap();
+            let f = Font::new(fixture(b, file), 0, px as f32, &[]).unwrap();
             for s in strings {
                 let adv: Vec<f32> = s.chars().map(|c| f.advance(c).unwrap()).collect();
                 let frac: f32 = adv.iter().sum();
@@ -90,34 +90,40 @@ fn fit_sums() {
 
 #[test]
 fn fits_within_width_minus_slack() {
-    let s = set(13.0);
-    for label in LABELS {
-        for w in [40.0, 80.0, 120.0, 200.0, 400.0] {
-            let f = fit::fit(&s, "ui", label, w);
-            assert!(
-                fit::width(&s, "ui", &f) <= w - SLACK,
-                "{label:?} at {w}: {f:?}"
-            );
-            if f != label {
-                // trimmed: one more char would not have fitted
-                let kept = f.chars().count() - 1;
-                let more: String = label.chars().take(kept + 1).chain([ELLIPSIS]).collect();
+    saman::entry(|b| {
+        let s = set(b, 13.0);
+        for label in LABELS {
+            for w in [40.0, 80.0, 120.0, 200.0, 400.0] {
+                let f = fit::fit(&s, "ui", label, w);
                 assert!(
-                    fit::width(&s, "ui", &more) > w - SLACK,
-                    "{label:?} at {w}: cut short: {f:?}"
+                    fit::width(&s, "ui", &f) <= w - SLACK,
+                    "{label:?} at {w}: {f:?}"
                 );
+                if f != label {
+                    // trimmed: one more char would not have fitted
+                    let kept = f.chars().count() - 1;
+                    let more: String = label.chars().take(kept + 1).chain([ELLIPSIS]).collect();
+                    assert!(
+                        fit::width(&s, "ui", &more) > w - SLACK,
+                        "{label:?} at {w}: cut short: {f:?}"
+                    );
+                }
             }
         }
-    }
+    })
+    .unwrap();
 }
 
 #[test]
 fn ellipsis_trims() {
-    let s = set(13.0);
-    let f = fit::fit(&s, "ui", LABELS[0], 100.0);
-    assert!(f.ends_with(ELLIPSIS), "{f:?}");
-    assert!(LABELS[0].starts_with(f.trim_end_matches(ELLIPSIS)));
-    assert_eq!(fit::fit(&s, "ui", "a", 100.0), "a");
+    saman::entry(|b| {
+        let s = set(b, 13.0);
+        let f = fit::fit(&s, "ui", LABELS[0], 100.0);
+        assert!(f.ends_with(ELLIPSIS), "{f:?}");
+        assert!(LABELS[0].starts_with(f.trim_end_matches(ELLIPSIS)));
+        assert_eq!(fit::fit(&s, "ui", "a", 100.0), "a");
+    })
+    .unwrap();
 }
 
 /// A TrueType collection of FONTS, built in the test: the header, then each font's table directory with its
@@ -159,70 +165,82 @@ fn ttc(fonts: &[&[u8]]) -> Vec<u8> {
 
 #[test]
 fn ttc_index_selects_face() {
-    let both = Arc::new(ttc(&[
-        &fixture("Inter-Regular.ttf"),
-        &fixture("JetBrainsMono-Regular.otf"),
-    ]));
-    let a = Font::new(both.clone(), 0, 13.0, &[]).unwrap();
-    let b = Font::new(both, 1, 13.0, &[]).unwrap();
-    // Inter is proportional, JetBrains Mono is not
-    assert_ne!(a.advance('i'), a.advance('W'));
-    assert_eq!(b.advance('i'), b.advance('W'));
-    assert_eq!(a.advance('W'), inter(13.0).advance('W'));
+    saman::entry(|b2| {
+        let both = Arc::new(ttc(&[
+            &fixture(b2, "Inter-Regular.ttf"),
+            &fixture(b2, "JetBrainsMono-Regular.otf"),
+        ]));
+        let a = Font::new(both.clone(), 0, 13.0, &[]).unwrap();
+        let b = Font::new(both, 1, 13.0, &[]).unwrap();
+        // Inter is proportional, JetBrains Mono is not
+        assert_ne!(a.advance('i'), a.advance('W'));
+        assert_eq!(b.advance('i'), b.advance('W'));
+        assert_eq!(a.advance('W'), inter(b2, 13.0).advance('W'));
+    })
+    .unwrap();
 }
 
 #[test]
 fn wght_location_changes_advances() {
-    let data = fixture("Vazirmatn-wght.ttf");
-    let thin = Font::new(data.clone(), 0, 16.0, &[("wght", 100.0)]).unwrap();
-    let black = Font::new(data, 0, 16.0, &[("wght", 900.0)]).unwrap();
-    let (t, b) = (thin.advance('a').unwrap(), black.advance('a').unwrap());
-    assert!(b > t, "wght 900 {b} is not wider than 100 {t}");
+    saman::entry(|b2| {
+        let data = fixture(b2, "Vazirmatn-wght.ttf");
+        let thin = Font::new(data.clone(), 0, 16.0, &[("wght", 100.0)]).unwrap();
+        let black = Font::new(data, 0, 16.0, &[("wght", 900.0)]).unwrap();
+        let (t, b) = (thin.advance('a').unwrap(), black.advance('a').unwrap());
+        assert!(b > t, "wght 900 {b} is not wider than 100 {t}");
+    })
+    .unwrap();
 }
 
 /// [D] Every char is asked of the editor once per (role, char), those the font has too: the editor's advance is the
 /// one it draws (hinted), and it wins over the file's.
 #[test]
 fn every_glyph_asks_once_per_font_char() {
-    let s = set(13.0);
-    // Inter has no Devanagari
-    fit::fit(&s, "ui", "ab कख", 400.0);
-    fit::fit(&s, "ui", "कख क", 400.0);
-    let asks = s.take_asks();
-    assert_eq!(
-        asks,
-        ['a', 'b', ' ', 'क', 'ख']
-            .iter()
-            .map(|c| ("ui".to_owned(), *c))
-            .collect::<Vec<_>>()
-    );
-    assert!(s.take_asks().is_empty());
-    // the editor draws `a` a pixel wider than the file says: its advance wins
-    let file = s.advance("ui", 'a').unwrap();
-    s.glyphs(&[("ui".into(), 'a', file + 1.0)]);
-    assert_eq!(s.advance("ui", 'a'), Some(file + 1.0));
-    // answered: the editor's advance is used, nothing is asked again
-    s.glyphs(&[("ui".into(), 'क', 11.0), ("ui".into(), 'ख', 12.0)]);
-    assert_eq!(s.advance("ui", 'क'), Some(11.0));
-    fit::fit(&s, "ui", "कख", 400.0);
-    assert!(s.take_asks().is_empty());
+    saman::entry(|b| {
+        let s = set(b, 13.0);
+        // Inter has no Devanagari
+        fit::fit(&s, "ui", "ab कख", 400.0);
+        fit::fit(&s, "ui", "कख क", 400.0);
+        let asks = s.take_asks();
+        assert_eq!(
+            asks,
+            ['a', 'b', ' ', 'क', 'ख']
+                .iter()
+                .map(|c| ("ui".to_owned(), *c))
+                .collect::<Vec<_>>()
+        );
+        assert!(s.take_asks().is_empty());
+        // the editor draws `a` a pixel wider than the file says: its advance wins
+        let file = s.advance("ui", 'a').unwrap();
+        s.glyphs(&[("ui".into(), 'a', file + 1.0)]);
+        assert_eq!(s.advance("ui", 'a'), Some(file + 1.0));
+        // answered: the editor's advance is used, nothing is asked again
+        s.glyphs(&[("ui".into(), 'क', 11.0), ("ui".into(), 'ख', 12.0)]);
+        assert_eq!(s.advance("ui", 'क'), Some(11.0));
+        fit::fit(&s, "ui", "कख", 400.0);
+        assert!(s.take_asks().is_empty());
+    })
+    .unwrap();
 }
 
 #[test]
 fn measured_width_cache_wins() {
-    let s = set(13.0);
-    let text = LABELS[0];
-    let sum = fit::width(&s, "ui", text);
-    s.measured("ui", text, sum + 50.0);
-    assert_eq!(fit::width(&s, "ui", text), sum + 50.0);
-    // the measurement makes it overflow a width the sum fitted
-    let w = sum + SLACK + 10.0;
-    assert_ne!(fit::fit(&s, "ui", text, w), text);
-    // bounded: the oldest goes first
-    for i in 0..fit::MEASURED_MAX {
-        s.measured("ui", &format!("s{i}"), 1.0);
-    }
-    assert_eq!(fit::width(&s, "ui", text), sum);
+    saman::entry(|b| {
+        let s = set(b, 13.0);
+        let text = LABELS[0];
+        let sum = fit::width(&s, "ui", text);
+        s.measured("ui", text, sum + 50.0);
+        assert_eq!(fit::width(&s, "ui", text), sum + 50.0);
+        // the measurement makes it overflow a width the sum fitted
+        let w = sum + SLACK + 10.0;
+        assert_ne!(fit::fit(&s, "ui", text, w), text);
+        // bounded: the oldest goes first
+        for i in 0..fit::MEASURED_MAX {
+            s.measured("ui", &format!("s{i}"), 1.0);
+        }
+        assert_eq!(fit::width(&s, "ui", text), sum);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -453,12 +471,15 @@ fn a_joined_cluster_is_measured_by_the_editor() {
 /// debug value `8` drawn as `…` in a narrow Locals row).
 #[test]
 fn a_text_no_wider_than_the_ellipsis_stays_whole() {
-    let s = set(14.0);
-    let ell = fit::width(&s, "code", &ELLIPSIS.to_string());
-    assert!(fit::width(&s, "code", "8") <= ell);
-    assert_eq!(fit::fit(&s, "code", "8", SLACK + ell / 2.0), "8");
-    // wider than the ellipsis: cut as before
-    assert_eq!(fit::fit(&s, "code", "88", SLACK + ell / 2.0), "…");
+    saman::entry(|b| {
+        let s = set(b, 14.0);
+        let ell = fit::width(&s, "code", &ELLIPSIS.to_string());
+        assert!(fit::width(&s, "code", "8") <= ell);
+        assert_eq!(fit::fit(&s, "code", "8", SLACK + ell / 2.0), "8");
+        // wider than the ellipsis: cut as before
+        assert_eq!(fit::fit(&s, "code", "88", SLACK + ell / 2.0), "…");
+    })
+    .unwrap();
 }
 
 fn fitted_with_tail(row: &mut rodd::Row, width_px: u32, tail: (u32, u32), m: &dyn Measure) -> bool {

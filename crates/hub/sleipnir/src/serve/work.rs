@@ -19,7 +19,6 @@ use crate::sync::outputs;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -120,7 +119,7 @@ impl Ctx {
             m,
             running,
             sampled_ms,
-            slots: slot::present(&self.cfg.root),
+            slots: slot::present(b, &self.cfg.root),
             pressure: self.platform.pressure(),
             candidates,
             units,
@@ -134,18 +133,20 @@ impl Ctx {
         held: &BTreeSet<AttemptKey>,
     ) -> Vec<attempts::Found> {
         let held = |r: &JobRef| held.contains(&(r.job.clone(), r.attempt));
-        attempts::scan_held(&self.cfg.root, &|u| self.platform.active(b, u), &held)
+        attempts::scan_held(b, &self.cfg.root, &|u| self.platform.active(b, u), &held)
             .into_iter()
             .filter(|f| f.meta.hub_id == self.cfg.hub_id)
             .collect()
     }
 
-    pub(super) fn unreserve(&self, r: &JobRef) {
+    pub(super) fn unreserve(&self, b: &saman::Blocking, r: &JobRef) {
         note(
             "reservation",
-            self.platform
-                .reservations()
-                .remove(&self.scheduler, &admit::reservation_job(&r.job, r.attempt)),
+            self.platform.reservations(b).remove(
+                b,
+                &self.scheduler,
+                &admit::reservation_job(&r.job, r.attempt),
+            ),
         );
     }
 
@@ -178,7 +179,7 @@ impl Ctx {
         let sync_err = |e: crate::sync::SyncError| format!("the checkout: {e}");
         let m = Mirror::ensure(b, root, &s.repo).map_err(sync_err)?;
         crate::sync::mirror::used(b, root, &s.repo);
-        let store = Store::open(root).map_err(|e| format!("the blob store: {e}"))?;
+        let store = Store::open(b, root).map_err(|e| format!("the blob store: {e}"))?;
         let overlay = Overlay {
             entries: &s.manifest,
             extras: &[],
@@ -241,7 +242,7 @@ impl Ctx {
     /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `folder-cap`).
     pub(super) fn pool(&self, b: &saman::Blocking) -> Option<outputs::Pool> {
         let (max, cap) = platform::pool_limits(&self.disk_policy(b));
-        match outputs::Pool::open(&self.cfg.root, max, cap) {
+        match outputs::Pool::open(b, &self.cfg.root, max, cap) {
             Ok(p) => Some(p),
             Err(e) => {
                 annall::eline!("sleipnir serve: the output pool: {e}");
@@ -268,7 +269,7 @@ impl Ctx {
             if d.point == forseti::Point::Mount && meta.spec.writes_tree {
                 note(
                     "an output's mountpoint",
-                    fs::create_dir_all(src.join(&d.path)),
+                    eitri::fs::create_dir_all(b, src.join(&d.path)),
                 );
             }
         }
@@ -363,7 +364,7 @@ impl Ctx {
             current_mib: 0,
             expires: now_s() + meta.spec.timeout_s + admit::RESERVATION_SLACK_S,
         };
-        if let Err(e) = self.platform.reservations().put(b, &r) {
+        if let Err(e) = self.platform.reservations(b).put(b, &r) {
             annall::eline!("sleipnir serve: the reservation of {}: {e}", meta.r.job);
         }
     }
@@ -445,11 +446,11 @@ impl Ctx {
         };
         let mut parts = Vec::new();
         if !spec.writes.is_empty() {
-            let c = returned::changes(&dir.join(BASE), &copy, &spec.writes)
+            let c = returned::changes(b, &dir.join(BASE), &copy, &spec.writes)
                 .map_or_else(unread, |c| (c.patch, c.left));
             parts.push(("patch", "returned.patch", PATCH_MAX, c));
         }
-        let o = returned::outputs(&copy, &spec.outputs).map_or_else(unread, |o| (o.tar, o.left));
+        let o = returned::outputs(b, &copy, &spec.outputs).map_or_else(unread, |o| (o.tar, o.left));
         parts.push(("outputs", "returned.tar", OUTPUTS_MAX, o));
         parts
             .into_iter()

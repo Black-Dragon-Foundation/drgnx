@@ -180,7 +180,7 @@ fn dbus_proxy(b: &saman::Blocking, args: &[String]) {
     let path = positional
         .get(1)
         .unwrap_or_else(|| die("dbus-proxy needs ADDRESS PATH"));
-    let _listener = std::os::unix::net::UnixListener::bind(path.as_str())
+    let _listener = eitri::socket::listen_unix(b, path.as_str())
         .unwrap_or_else(|e| die(&format!("cannot bind {path}: {e}")));
     log_line(&log, &json!({ "args": rest }));
     // SAFETY: N is the pipe's write end that the starter passed to this process, owned by nothing else here
@@ -714,7 +714,10 @@ fn replay_miss(b: &saman::Blocking, replay: &Replay, line: &Value) {
         return;
     };
     if let Some(parent) = path.parent() {
-        annall::done(std::fs::create_dir_all(parent), "make the misses folder");
+        annall::done(
+            eitri::fs::create_dir_all(b, parent),
+            "make the misses folder",
+        );
     }
     match append_to(b, &path.to_string_lossy()) {
         Ok(mut f) => {
@@ -853,7 +856,7 @@ fn read_head(c: &mut TcpStream) -> Option<String> {
     Some(String::from_utf8_lossy(&head).into_owned())
 }
 
-fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
+fn tunnel(b2: &saman::Blocking, mut client: TcpStream, log: &Option<Mutex<File>>) {
     let Some(head) = read_head(&mut client) else {
         return;
     };
@@ -870,7 +873,7 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
         return;
     }
     log_line(log, &json!({"connect": target}));
-    let Ok(upstream) = TcpStream::connect(target) else {
+    let Ok(upstream) = eitri::socket::connect_tcp(b2, target) else {
         annall::done(
             client.write_all(
                 b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -904,7 +907,7 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
         "copy to the client",
     );
     annall::done(client_w.shutdown(Shutdown::Write), "end the client");
-    annall::done(up.join(), "join the tunnel's other half");
+    annall::done(saman::join(b2, up), "join the tunnel's other half");
 }
 
 fn proxy(b: &saman::Blocking, args: &[String]) {
@@ -914,7 +917,7 @@ fn proxy(b: &saman::Blocking, args: &[String]) {
     announce("MOCK-PROXY-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let log = log.clone();
-        go(move |_| tunnel(sock, &log));
+        go(move |b| tunnel(b, sock, &log));
     }
 }
 
@@ -975,12 +978,12 @@ impl Host {
         );
     }
 
-    fn serve(&self, mut c: TcpStream) {
+    fn serve(&self, b: &saman::Blocking, mut c: TcpStream) {
         let Some((path, range)) = self.request(&mut c, "cdn") else {
             return;
         };
         let file = path.trim_start_matches('/').split('?').next().unwrap_or("");
-        let Ok(mut bytes) = std::fs::read(self.dir.join(file)) else {
+        let Ok(mut bytes) = eitri::fs::read(b, self.dir.join(file)) else {
             annall::done(
                 c.write_all(
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1456,7 +1459,7 @@ fn hf(b2: &saman::Blocking, args: &[String]) {
     go(move |_| {
         for sock in cdn.incoming().flatten() {
             let host = files.clone();
-            go(move |_| host.serve(sock));
+            go(move |b| host.serve(b, sock));
         }
     });
     for sock in front.incoming().flatten() {
@@ -1550,16 +1553,14 @@ impl Mcp {
     }
 
     /// A request and its answer (the result, or the error as `Err`).
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    fn call(&mut self, b: &saman::Blocking, method: &str, params: Value) -> Result<Value, String> {
         self.next += 1;
         let id = self.next;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         let end = stund::Instant::now() + CALL_WITHIN;
         loop {
             let left = end.saturating_duration_since(stund::Instant::now());
-            let v = self
-                .from
-                .recv_timeout(left)
+            let v = saman::recv_timeout(b, &self.from, left)
                 .map_err(|_| format!("no answer to {method} within {} s", CALL_WITHIN.as_secs()))?;
             if v["id"] == id {
                 return match v.get("error") {
@@ -1571,8 +1572,17 @@ impl Mcp {
     }
 
     /// A tool's text, or its error text as `Err`.
-    fn tool(&mut self, name: &str, arguments: Value) -> Result<String, String> {
-        let r = self.call("tools/call", json!({"name": name, "arguments": arguments}))?;
+    fn tool(
+        &mut self,
+        b: &saman::Blocking,
+        name: &str,
+        arguments: Value,
+    ) -> Result<String, String> {
+        let r = self.call(
+            b,
+            "tools/call",
+            json!({"name": name, "arguments": arguments}),
+        )?;
         let text = r["content"]
             .as_array()
             .into_iter()
@@ -1631,7 +1641,7 @@ fn cdp_drive(b: &saman::Blocking, urls: &[String]) {
     };
     let init = json!({"protocolVersion": "2025-06-18", "capabilities": {},
                       "clientInfo": {"name": "ratatoskr-mock cdp-drive", "version": "1"}});
-    if let Err(e) = mcp.call("initialize", init) {
+    if let Err(e) = mcp.call(b, "initialize", init) {
         annall::done(child.kill(), "end Playwright MCP");
         die(&format!("cdp-drive: initialize: {e}"));
     }
@@ -1639,9 +1649,9 @@ fn cdp_drive(b: &saman::Blocking, urls: &[String]) {
     let mut failed = false;
     for url in urls {
         let got = mcp
-            .tool("browser_navigate", json!({"url": url}))
+            .tool(b, "browser_navigate", json!({"url": url}))
             .and_then(|nav| {
-                let snap = mcp.tool("browser_snapshot", json!({}))?;
+                let snap = mcp.tool(b, "browser_snapshot", json!({}))?;
                 Ok(page_title(&snap)
                     .or_else(|| page_title(&nav))
                     .map(str::to_owned)
@@ -1671,6 +1681,6 @@ fn cdp_drive(b: &saman::Blocking, urls: &[String]) {
     // it has usually ended by now
     annall::done(child.kill(), "end Playwright MCP");
     annall::done(child.wait(), "reap Playwright MCP");
-    annall::done(std::fs::remove_dir_all(&snaps), "remove the snapshots");
+    annall::done(eitri::fs::remove_dir_all(b, &snaps), "remove the snapshots");
     std::process::exit(i32::from(failed));
 }

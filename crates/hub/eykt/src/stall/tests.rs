@@ -41,10 +41,10 @@ fn a_worker_held_in_sync_work_is_named_with_its_task() {
             Named::new(Cow::Borrowed("test:holder"), async move {
                 tx.send(()).unwrap();
                 // sync work on the worker, until the test frees it: what the watchdog is for
-                annall::done(freed.recv(), "tests");
+                annall::done(saman::recv_held(&freed), "tests");
             }),
         );
-        rx.recv().unwrap();
+        saman::recv(b, &rx).unwrap();
         // the kernel's view of the held thread once it waits: asleep in the wait's syscall (Linux reads /proc)
         skuld::wait_until("the holder asleep in its wait", 30, || {
             let held: Vec<_> = holders(Duration::ZERO)
@@ -114,32 +114,35 @@ fn parked_in_a_sync_wait(release: &std::sync::atomic::AtomicBool) {
 /// failure prints): the function that blocks the worker is in it, not only the kernel's wait channel.
 #[test]
 fn a_stall_line_names_the_frames_of_the_held_thread() {
-    let rt = saman::Executor::new(2).unwrap();
-    let release = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = std::sync::mpsc::channel();
-    let held = release.clone();
-    let _holder = rt.spawn(
-        "test:framed",
-        Named::new(Cow::Borrowed("test:framed"), async move {
-            tx.send(std::thread::current()).unwrap();
-            parked_in_a_sync_wait(&held);
-        }),
-    );
-    let worker = rx.recv().unwrap();
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    let dog =
-        rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), true) });
-    let line = skuld::wait_until("the stall line", 30, || {
-        lock(&seen).iter().find(|l| l.contains("stalled:")).cloned()
-    });
-    release.store(true, Ordering::Release);
-    worker.unpark();
-    dog.stop();
-    rt.shutdown_timeout(Duration::from_secs(2));
-    assert!(
-        line.contains("frames of") && line.contains("parked_in_a_sync_wait"),
-        "{line}"
-    );
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held = release.clone();
+        let _holder = rt.spawn(
+            "test:framed",
+            Named::new(Cow::Borrowed("test:framed"), async move {
+                tx.send(std::thread::current()).unwrap();
+                parked_in_a_sync_wait(&held);
+            }),
+        );
+        let worker = saman::recv(b, &rx).unwrap();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let dog = rt
+            .block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), true) });
+        let line = skuld::wait_until("the stall line", 30, || {
+            lock(&seen).iter().find(|l| l.contains("stalled:")).cloned()
+        });
+        release.store(true, Ordering::Release);
+        worker.unpark();
+        dog.stop();
+        rt.shutdown_timeout(Duration::from_secs(2));
+        assert!(
+            line.contains("frames of") && line.contains("parked_in_a_sync_wait"),
+            "{line}"
+        );
+    })
+    .unwrap();
 }
 
 /// The stall verdict never waits on this feature: a thread that blocks the signal gives the text that says so, at once
@@ -165,7 +168,7 @@ fn a_thread_that_blocks_the_signal_gives_no_frames_and_the_verdict_goes_on() {
             parked_in_a_sync_wait(&held);
         })
         .unwrap();
-        let (tid, thread) = rx.recv().unwrap();
+        let (tid, thread) = saman::recv(b, &rx).unwrap();
         let started = stund::real::instant();
         let said = frames::top(b, tid);
         let took = started.elapsed();
@@ -176,7 +179,7 @@ fn a_thread_that_blocks_the_signal_gives_no_frames_and_the_verdict_goes_on() {
         assert!(took < Duration::from_secs(5), "took {took:?}");
         release.store(true, Ordering::Release);
         thread.unpark();
-        blocker.join().unwrap();
+        saman::join(b, blocker).unwrap();
     })
     .unwrap();
 }
@@ -203,7 +206,7 @@ fn a_stopped_watchdog_reports_no_stall_when_the_runtime_ends() {
 
 /// The lines of a watchdog over a runtime with one worker held, while the hub's own work (`saman::stall::own`: its task
 /// dump) holds the runtime for BOUND: until a line that names the hold or a stall is written.
-fn held_worker_lines(bound: Duration) -> Vec<String> {
+fn held_worker_lines(b2: &saman::Blocking, bound: Duration) -> Vec<String> {
     let rt = saman::Executor::new(2).unwrap();
     let release = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -216,10 +219,10 @@ fn held_worker_lines(bound: Duration) -> Vec<String> {
             parked_in_a_sync_wait(&held);
         }),
     );
-    let worker = rx.recv().unwrap();
+    let worker = saman::recv(b2, &rx).unwrap();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let dog =
-        rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), false) });
+        rt.drive(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), false) });
     skuld::wait_until("a line about the held worker", 30, || {
         lock(&seen)
             .iter()
@@ -249,19 +252,25 @@ fn held_worker_lines(bound: Duration) -> Vec<String> {
 /// The hub's own work holds the runtime: the line names the hold and its cause, and is no stall.
 #[test]
 fn a_hold_by_the_hubs_own_work_is_named_and_is_no_stall() {
-    let lines = held_worker_lines(Duration::from_secs(60));
-    let first = lines.first().cloned().unwrap_or_default();
-    assert!(first.starts_with("own work: test:dump"), "{lines:?}");
-    assert!(lines.iter().all(|l| !l.contains("stalled:")), "{lines:?}");
+    saman::entry(|b| {
+        let lines = held_worker_lines(b, Duration::from_secs(60));
+        let first = lines.first().cloned().unwrap_or_default();
+        assert!(first.starts_with("own work: test:dump"), "{lines:?}");
+        assert!(lines.iter().all(|l| !l.contains("stalled:")), "{lines:?}");
+    })
+    .unwrap();
 }
 
 /// The same hold past its bound is a stall: the excuse never extends itself.
 #[test]
 fn a_hold_past_its_bound_is_a_stall() {
-    let lines = held_worker_lines(Duration::from_millis(100));
-    assert!(lines.iter().any(|l| l.contains("stalled:")), "{lines:?}");
-    assert!(
-        lines.iter().all(|l| !l.starts_with("own work:")),
-        "{lines:?}"
-    );
+    saman::entry(|b| {
+        let lines = held_worker_lines(b, Duration::from_millis(100));
+        assert!(lines.iter().any(|l| l.contains("stalled:")), "{lines:?}");
+        assert!(
+            lines.iter().all(|l| !l.starts_with("own work:")),
+            "{lines:?}"
+        );
+    })
+    .unwrap();
 }

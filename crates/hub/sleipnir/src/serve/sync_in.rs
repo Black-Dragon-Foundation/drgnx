@@ -11,7 +11,6 @@ use crate::sync::bundle::{BundleRef, Receiver};
 use crate::sync::capture::Entry;
 use crate::sync::mirror::{self, Mirror};
 use forseti::classify::infra;
-use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -29,7 +28,7 @@ fn need(
     s: &SyncIn,
 ) -> crate::sync::Result<(Vec<Sha256>, bool, Vec<String>)> {
     let m = Mirror::ensure(b, root, &s.repo)?;
-    let store = Store::open(root)?;
+    let store = Store::open(b, root)?;
     let shas: Vec<[u8; 32]> = s
         .manifest
         .iter()
@@ -38,7 +37,7 @@ fn need(
             Entry::Deleted { .. } => None,
         })
         .collect();
-    let blobs = store.missing(&shas).into_iter().map(Sha256).collect();
+    let blobs = store.missing(b, &shas).into_iter().map(Sha256).collect();
     Ok((blobs, !m.has_commit(b, &s.commit)?, m.ref_tips(b)?))
 }
 
@@ -52,7 +51,7 @@ fn put_blob(
     total: u64,
     bytes: &[u8],
 ) -> crate::sync::Result<()> {
-    let store = Store::open(root)?;
+    let store = Store::open(b, root)?;
     if total == 0 || (offset == 0 && bytes.len() as u64 == total) {
         return store.put(b, &sha.0, bytes);
     }
@@ -65,7 +64,7 @@ fn put_blob(
     let mut f = eitri::open_append(b, std::path::Path::new(&part), None)?;
     let end = offset + bytes.len() as u64;
     if f.metadata()?.len() != offset || end > total {
-        note("partial blob", fs::remove_file(&part));
+        note("partial blob", eitri::fs::remove_file(b, &part));
         return Err(crate::sync::refused(
             part.as_os_str().as_encoded_bytes(),
             "a blob's chunk out of order",
@@ -73,8 +72,8 @@ fn put_blob(
     }
     f.write_all(bytes)?;
     if end == total {
-        let whole = fs::read(&part);
-        note("partial blob", fs::remove_file(&part));
+        let whole = eitri::fs::read(b, &part);
+        note("partial blob", eitri::fs::remove_file(b, &part));
         store.put(b, &sha.0, &whole?)?;
     }
     Ok(())

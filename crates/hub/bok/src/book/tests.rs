@@ -137,7 +137,7 @@ fn saving_writes_the_runs_outputs_and_leaves_stale_ones_as_the_file_had_them() {
         b.show(&minted, &run(vec![result], Some(5)));
         b.save(b2).unwrap();
         let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            serde_json::from_slice(&eitri::fs::read(b2, &path).unwrap()).unwrap();
         let cells = saved["cells"].as_array().unwrap();
         assert_eq!(
             cells[1]["outputs"][0]["text"],
@@ -151,9 +151,9 @@ fn saving_writes_the_runs_outputs_and_leaves_stale_ones_as_the_file_had_them() {
         assert_eq!(cells[2]["id"], minted.as_str(), "the minted id is written");
         assert_eq!(saved["nbformat_minor"], 5);
         // a second save of an unchanged book writes the same bytes
-        let first = std::fs::read(&path).unwrap();
+        let first = eitri::fs::read(b2, &path).unwrap();
         b.save(b2).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), first);
+        assert_eq!(eitri::fs::read(b2, &path).unwrap(), first);
         // and the saved file opens again with the run's output (stale, from the file)
         let again = Book::open(&path, String::from_utf8(first).unwrap()).unwrap();
         assert_eq!(again.tail(&minted).unwrap().0.text, "2");

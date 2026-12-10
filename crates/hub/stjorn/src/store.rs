@@ -30,13 +30,15 @@ impl WorkDb {
     /// The thread for the `work.db` at PATH (which need not exist).  It ends when the last `WorkDb` is dropped.
     pub fn spawn(path: PathBuf) -> villa::Result<WorkDb> {
         let (tx, mut rx) = mpsc::channel::<Job>(64);
-        saman::spawn_thread("work-db", move |_b| {
+        saman::spawn_thread("work-db", move |b| {
             let mut conn: Option<urdr::Connection> = None;
             // `(dev, inode)` of the file the connection holds: a file put in its place (a restore while the hub runs,
             // as the writer's own tick sees it) is opened again, not read through the unlinked old one
             let mut held: Option<(u64, u64)> = None;
             while let Some(job) = rx.blocking_recv() {
-                let now = std::fs::metadata(&path).ok().map(|m| (m.dev(), m.ino()));
+                let now = eitri::fs::metadata(b, &path)
+                    .ok()
+                    .map(|m| (m.dev(), m.ino()));
                 if conn.is_some() && now != held {
                     conn = None;
                 }

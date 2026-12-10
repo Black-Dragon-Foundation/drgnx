@@ -244,7 +244,7 @@ fn edit_never_calls_the_hub() {
             1,
             "200 edits made no call on the port"
         );
-        d.sync_journal().expect("sync");
+        d.sync_journal(b).expect("sync");
         let (events, _) =
             skra::Journal::read_from(b, &port.root, d.id, skra::JournalPos::default())
                 .expect("the journal reads");

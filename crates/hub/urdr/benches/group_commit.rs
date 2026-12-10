@@ -38,12 +38,14 @@ fn rule(secure_delete: bool) -> OpenRule {
 
 async fn round(secure_delete: bool) {
     let dir = tempfile::tempdir().unwrap();
-    let (writer, handle) = Writer::spawn(
-        dir.path().join("work.db"),
-        WriterOpts::default(),
-        rule(secure_delete),
-    )
-    .unwrap();
+    let path = dir.path().join("work.db");
+    let (writer, handle) = saman::blocking::FS
+        .run("urdr-bench-spawn", move |b| {
+            Writer::spawn(b, path, WriterOpts::default(), rule(secure_delete))
+        })
+        .await
+        .unwrap()
+        .unwrap();
     let start = Instant::now();
     let mut jobs = Vec::new();
     for w in 0..WRITERS {

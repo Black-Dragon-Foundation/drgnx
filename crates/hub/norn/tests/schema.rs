@@ -39,7 +39,7 @@ fn an_older_work_db_is_refused_at_hub_start_and_left_as_it_was() {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("work.db");
         older_work_db(b, &file);
-        let before = std::fs::read(&file).unwrap();
+        let before = eitri::fs::read(b, &file).unwrap();
         let (conn, opened) = urdr::schema::open_with(
             b,
             &norn::schema::CHAIN,
@@ -63,7 +63,7 @@ fn an_older_work_db_is_refused_at_hub_start_and_left_as_it_was() {
             ),
             "{opened:?}"
         );
-        assert_eq!(std::fs::read(&file).unwrap(), before, "never written");
+        assert_eq!(eitri::fs::read(b, &file).unwrap(), before, "never written");
     })
     .unwrap();
 }

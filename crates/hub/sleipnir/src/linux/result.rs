@@ -107,8 +107,8 @@ impl ResultJson {
     }
 
     /// Reads DIR's.
-    pub fn read(dir: &Path) -> io::Result<ResultJson> {
-        serde_json::from_slice(&std::fs::read(dir.join(RESULT))?).map_err(io::Error::other)
+    pub fn read(b: &saman::Blocking, dir: &Path) -> io::Result<ResultJson> {
+        serde_json::from_slice(&eitri::fs::read(b, dir.join(RESULT))?).map_err(io::Error::other)
     }
 }
 
@@ -187,7 +187,7 @@ mod tests {
             assert_eq!(v["rows"][0]["verdict"], "fail");
             let d = tempfile::tempdir().unwrap();
             r.write(b, d.path()).unwrap();
-            assert_eq!(ResultJson::read(d.path()).unwrap(), r);
+            assert_eq!(ResultJson::read(b, d.path()).unwrap(), r);
             assert!(!d.path().join(".result.json.tmp").exists());
         })
         .unwrap();

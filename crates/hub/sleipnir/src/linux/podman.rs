@@ -1580,11 +1580,11 @@ mod tests {
     #[test]
     fn no_source_makes_or_mounts_a_key_socket() {
         saman::entry(|b| {
-            fn walk(d: &Path, out: &mut Vec<PathBuf>) {
-                for e in std::fs::read_dir(d).unwrap().flatten() {
+            fn walk(b: &saman::Blocking, d: &Path, out: &mut Vec<PathBuf>) {
+                for e in eitri::fs::read_dir(b, d).unwrap().flatten() {
                     let p = e.path();
                     if p.is_dir() {
-                        walk(&p, out);
+                        walk(b, &p, out);
                     } else if p.extension().is_some_and(|x| x == "rs") {
                         out.push(p);
                     }
@@ -1594,8 +1594,8 @@ mod tests {
             let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             let mut files = vec![];
             for c in ["sleipnir", "ratatoskr", "ferja", "gleipnir"] {
-                walk(&crates.join(c).join("src"), &mut files);
-                walk(&crates.join(c).join("tests"), &mut files);
+                walk(b, &crates.join(c).join("src"), &mut files);
+                walk(b, &crates.join(c).join("tests"), &mut files);
             }
             assert!(files.len() > 20, "the sources: {}", files.len());
             let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];

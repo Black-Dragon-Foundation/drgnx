@@ -743,7 +743,7 @@ mod linux {
                 .collect();
             let scope = crate::trace::Scope::Tree;
             if let crate::trace::Offered::Lost(why) =
-                crate::trace::offer(sock, scope, &words.join(" "))
+                crate::trace::offer(b2, sock, scope, &words.join(" "))
             {
                 return Err(format!("trace: {why}"));
             }
@@ -1295,7 +1295,7 @@ mod tests {
     fn a_second_thread_is_refused() {
         saman::entry(|b2| {
             let (tx, rx) = std::sync::mpsc::channel::<()>();
-            let t = saman::spawn_thread("second-thread", move |_b| rx.recv()).unwrap();
+            let t = saman::spawn_thread("second-thread", move |b| saman::recv(b, &rx)).unwrap();
             let e = single_thread(b2).unwrap_err();
             let n: u32 = e
                 .strip_prefix("the inner helper must be single-threaded; it has ")
@@ -1304,7 +1304,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{e}"));
             assert!(n >= 2, "{e}");
             tx.send(()).unwrap();
-            t.join().unwrap().unwrap();
+            saman::join(b2, t).unwrap().unwrap();
         })
         .unwrap();
     }

@@ -165,14 +165,14 @@ mod tests {
 
     impl skuld::Core for Harness {
         type Event = OriginEv;
-        fn step(&mut self, ev: OriginEv) -> Vec<OriginEv> {
+        fn step(&mut self, _b: &saman::Blocking, ev: OriginEv) -> Vec<OriginEv> {
             self.versions.extend(self.core.step(ev));
             Vec::new()
         }
     }
 
-    fn run(p: &Partial<OriginEv>, want: Vec<Version>, at_least: u64) {
-        let r = every_order(p, Bound::default(), Harness::default, |h, _| {
+    fn run(b2: &saman::Blocking, p: &Partial<OriginEv>, want: Vec<Version>, at_least: u64) {
+        let r = every_order(b2, p, Bound::default(), Harness::default, |h, _| {
             let mut got = h.versions.clone();
             got.sort_by(|a, b| a.hash.cmp(&b.hash));
             if got != want {
@@ -187,58 +187,70 @@ mod tests {
     /// in either order and after other paths' events, are the same version, and it is the hub's.
     #[test]
     fn every_order_a_hub_write_is_recorded_once() {
-        let mut p = Partial::new();
-        let hubs = p.source("hub", vec![hub("a", "h1")]);
-        let watcher = p.source("watch", vec![watch("a", "h1")]);
-        let rescans = p.source("rescan", vec![rescan("a", "h1")]);
-        p.source("other", vec![hub("b", "h9"), watch("b", "h9")]);
-        p.before((hubs, 0), (watcher, 0));
-        p.before((hubs, 0), (rescans, 0));
-        run(
-            &p,
-            vec![
-                version("a", "h1", Owner::Hub),
-                version("b", "h9", Owner::Hub),
-            ],
-            6,
-        );
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let hubs = p.source("hub", vec![hub("a", "h1")]);
+            let watcher = p.source("watch", vec![watch("a", "h1")]);
+            let rescans = p.source("rescan", vec![rescan("a", "h1")]);
+            p.source("other", vec![hub("b", "h9"), watch("b", "h9")]);
+            p.before((hubs, 0), (watcher, 0));
+            p.before((hubs, 0), (rescans, 0));
+            run(
+                b,
+                &p,
+                vec![
+                    version("a", "h1", Owner::Hub),
+                    version("b", "h9", Owner::Hub),
+                ],
+                6,
+            );
+        })
+        .unwrap();
     }
 
     /// Pattern A. A change another program made after the hub's write is its own version, whichever of the
     /// watcher's and the rescan's events about the hub's write arrive around it.
     #[test]
     fn every_order_an_outside_change_after_a_hub_write_is_its_own_version() {
-        let mut p = Partial::new();
-        let hubs = p.source("hub", vec![hub("a", "h1")]);
-        let disk = p.source("disk", vec![watch("a", "h1"), watch("a", "h2")]);
-        let rescans = p.source("rescan", vec![rescan("a", "h2")]);
-        p.before((hubs, 0), (disk, 0));
-        p.before((disk, 1), (rescans, 0));
-        run(
-            &p,
-            vec![
-                version("a", "h1", Owner::Hub),
-                version("a", "h2", Owner::Outside),
-            ],
-            1,
-        );
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let hubs = p.source("hub", vec![hub("a", "h1")]);
+            let disk = p.source("disk", vec![watch("a", "h1"), watch("a", "h2")]);
+            let rescans = p.source("rescan", vec![rescan("a", "h2")]);
+            p.before((hubs, 0), (disk, 0));
+            p.before((disk, 1), (rescans, 0));
+            run(
+                b,
+                &p,
+                vec![
+                    version("a", "h1", Owner::Hub),
+                    version("a", "h2", Owner::Outside),
+                ],
+                1,
+            );
+        })
+        .unwrap();
     }
 
     /// Pattern A. With no hub write, the watcher's event and the rescan about one change agree: one version.
     #[test]
     fn every_order_a_rescan_and_a_late_watch_event_agree() {
-        let mut p = Partial::new();
-        p.source("watch", vec![watch("a", "h1")]);
-        p.source("rescan", vec![rescan("a", "h1")]);
-        // another path the hub wrote, so every kind of event is in the run
-        p.source("hub", vec![hub("z", "hz")]);
-        run(
-            &p,
-            vec![
-                version("a", "h1", Owner::Outside),
-                version("z", "hz", Owner::Hub),
-            ],
-            2,
-        );
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            p.source("watch", vec![watch("a", "h1")]);
+            p.source("rescan", vec![rescan("a", "h1")]);
+            // another path the hub wrote, so every kind of event is in the run
+            p.source("hub", vec![hub("z", "hz")]);
+            run(
+                b,
+                &p,
+                vec![
+                    version("a", "h1", Owner::Outside),
+                    version("z", "hz", Owner::Hub),
+                ],
+                2,
+            );
+        })
+        .unwrap();
     }
 }

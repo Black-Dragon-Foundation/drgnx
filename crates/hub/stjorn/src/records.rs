@@ -144,14 +144,14 @@ struct Found {
     parse: &'static str,
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn walk(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
-            walk(&p, out);
+            walk(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "md") {
             out.push(p);
         }
@@ -196,12 +196,12 @@ impl Rules<'_> {
 
     /// Why the file P is skipped: over [`MAX_RECORD_BYTES`] (by its size, never read), or git-ignored (a file outside
     /// the root, a spec a plan names elsewhere, only by its size).
-    fn limit(&self, p: &Path) -> Option<SkipWhy> {
-        if std::fs::metadata(p).is_ok_and(|m| m.len() > MAX_RECORD_BYTES) {
+    fn limit(&self, b: &saman::Blocking, p: &Path) -> Option<SkipWhy> {
+        if eitri::fs::metadata(b, p).is_ok_and(|m| m.len() > MAX_RECORD_BYTES) {
             return Some(SkipWhy::TooBig);
         }
         p.strip_prefix(self.root)
-            .is_ok_and(|rel| self.git.ignored(rel, false))
+            .is_ok_and(|rel| self.git.ignored(b, rel, false))
             .then_some(SkipWhy::GitIgnored)
     }
 }
@@ -226,7 +226,7 @@ fn discover(
     let rules = Rules { root, ign, git };
     let mut out = Vec::new();
     let mut skips = Vec::new();
-    let mut take = |p: PathBuf, kind: RecordKind, out: &mut Vec<Found>| match rules.limit(&p) {
+    let mut take = |p: PathBuf, kind: RecordKind, out: &mut Vec<Found>| match rules.limit(b2, &p) {
         Some(why) => skips.push(skipped(&p, why)),
         None => out.push(found(p, kind)),
     };
@@ -237,7 +237,7 @@ fn discover(
         ("docs/adr", RecordKind::Decisions),
     ] {
         let mut md = Vec::new();
-        walk(&root.join(dir), &mut md);
+        walk(b2, &root.join(dir), &mut md);
         md.sort();
         for p in md.into_iter().filter(|p| !rules.ignored(p, false)) {
             let ledger = kind == RecordKind::Plans && p.to_string_lossy().ends_with(".ledger.md");
@@ -380,12 +380,12 @@ fn walk_scan(
     skips: &mut Vec<Skipped>,
 ) {
     let root = rules.root;
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+        let Ok(meta) = eitri::fs::symlink_metadata(b, &p) else {
             continue;
         };
         let name = e.file_name().to_string_lossy().into_owned();
@@ -396,13 +396,14 @@ fn walk_scan(
             let in_claude = dir.file_name().is_some_and(|n| n == ".claude");
             let ignored = rules.ignored(&p, true)
                 || p.strip_prefix(root)
-                    .is_ok_and(|rel| rules.git.ignored(rel, true));
+                    .is_ok_and(|rel| rules.git.ignored(b, rel, true));
             if depth > 0
                 && !ignored
                 && !SKIP.contains(&name.as_str())
                 && !(name == "tmp" && in_claude)
             {
-                let linked = std::fs::symlink_metadata(p.join(".git")).is_ok_and(|m| m.is_file());
+                let linked =
+                    eitri::fs::symlink_metadata(b, p.join(".git")).is_ok_and(|m| m.is_file());
                 walk_scan(b, rules, &p, depth - 1, ledgers_only || linked, out, skips);
             }
         } else if meta.is_file()
@@ -410,7 +411,7 @@ fn walk_scan(
             && let Some(cand) = candidate(&p, root)
             && (!ledgers_only || cand == RecordKind::Ledgers)
         {
-            if let Some(why) = rules.limit(&p) {
+            if let Some(why) = rules.limit(b, &p) {
                 skips.push(skipped(&p, why));
             } else if let Some(kind) = classify(b, &p, root) {
                 out.push((p, kind));
@@ -463,7 +464,13 @@ fn canonical_beyond(p: &Path) -> PathBuf {
 /// Copy every file in FOUND to a new `<hub>/records-backup/<date>[-n]/` (the path relative to ROOT kept; a file outside
 /// ROOT under `outside/` by its absolute path).  Every target is checked before anything is written: one that is not
 /// inside the backup folder, or is its own source (by its text or through links), stops the import with an error.
-fn backup(hub: &Path, root: &Path, found: &[Found], at: f64) -> Result<PathBuf, Error> {
+fn backup(
+    b: &saman::Blocking,
+    hub: &Path,
+    root: &Path,
+    found: &[Found],
+    at: f64,
+) -> Result<PathBuf, Error> {
     let base = hub.join("records-backup");
     let date = today(at);
     let mut dir = base.join(&date);
@@ -503,9 +510,10 @@ fn backup(hub: &Path, root: &Path, found: &[Found], at: f64) -> Result<PathBuf, 
     }
     for (from, to, rel) in copies {
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| err(format!("backup: {e}")))?;
+            eitri::fs::create_dir_all(b, parent).map_err(|e| err(format!("backup: {e}")))?;
         }
-        std::fs::copy(from, &to).map_err(|e| err(format!("backup of {}: {e}", rel.display())))?;
+        eitri::fs::copy(b, from, &to)
+            .map_err(|e| err(format!("backup of {}: {e}", rel.display())))?;
     }
     Ok(dir)
 }
@@ -895,7 +903,8 @@ async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
     let root = mirror::root_of(db, path)
         .await
         .map_err(structure::wire_of)?;
-    Ok(ignore::git_ignored(root.as_deref(), path))
+    let at = path.to_path_buf();
+    on_fs(move |b| ignore::git_ignored(b, root.as_deref(), &at)).await
 }
 
 impl Mirrors {
@@ -952,8 +961,8 @@ impl Mirrors {
 async fn read_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
     {
         let at = path.to_path_buf();
-        let too_big = crate::clock::blocking(move |_b| {
-            std::fs::metadata(&at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
+        let too_big = crate::clock::blocking(move |b| {
+            eitri::fs::metadata(b, &at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
         })
         .await
         .map_err(err)?;
@@ -1027,7 +1036,7 @@ fn sdd_plan_named_by(b: &saman::Blocking, ledger: &Path) -> Option<PathBuf> {
 /// The sdd ledger that names the plan PLAN: `.superpowers/sdd/*/progress.md` of the plan's folder or an ancestor.
 fn sdd_ledger_of(b: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
     for a in plan.parent()?.ancestors() {
-        let Ok(dirs) = std::fs::read_dir(a.join(".superpowers/sdd")) else {
+        let Ok(dirs) = eitri::fs::read_dir(b, a.join(".superpowers/sdd")) else {
             continue;
         };
         let mut found: Vec<PathBuf> = dirs
@@ -1714,8 +1723,9 @@ async fn ledger_branch(
             &dir,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?;
-        let same =
-            |a: &str, b: &str| std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok();
+        let same = |x: &str, y: &str| {
+            eitri::fs::canonicalize(b, x).ok() == eitri::fs::canonicalize(b, y).ok()
+        };
         if same(&git_dir, &common) {
             return None;
         }
@@ -2069,7 +2079,7 @@ pub async fn pass(front: &dyn Host) {
 /// A copy of the graph store (`work.db`) beside the backed-up files.
 async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
     let at = dir.to_path_buf();
-    crate::clock::blocking(move |_b| std::fs::create_dir_all(&at))
+    crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, &at))
         .await
         .map_err(err)?
         .map_err(|e| err(format!("backup: {e}")))?;
@@ -2092,7 +2102,7 @@ async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
 #[derive(Clone, Copy)]
 pub struct Ears<'a> {
     pub emit: &'a (dyn Fn(ViewEvent) + Send + Sync),
-    pub deny: &'a DenyList,
+    pub deny: &'a Arc<DenyList>,
 }
 
 /// Why a root inside `~/org` is refused.
@@ -2126,9 +2136,15 @@ pub async fn import_core(
     } = pick;
     // the user's personal notes (`~/org`) are never read: the hard tier, whatever the user opted in; the one
     // exception is exactly `~/org/board.org`, which the product reads (`only: board` names it, nothing else of the root)
-    let board_only =
-        only == Some(RecordKind::Board) && deny.check(&root.join("board.org")) == Verdict::Board;
-    if !board_only && let RootVerdict::Denied { .. } = deny.check_root(root) {
+    let (d, at) = (deny.clone(), root.to_path_buf());
+    let (board_only, denied) = on_fs(move |b| {
+        let board_only =
+            only == Some(RecordKind::Board) && d.check(b, &at.join("board.org")) == Verdict::Board;
+        let denied = !board_only && matches!(d.check_root(b, &at), RootVerdict::Denied { .. });
+        (board_only, denied)
+    })
+    .await?;
+    if denied {
         return Err(err(PERSONAL_NOTES_REFUSAL));
     }
     // "not for this project": a root (or a folder of one) whose `records.adopt` is off adopts nothing
@@ -2140,14 +2156,15 @@ pub async fn import_core(
     }
     // a file the hard tier denies (a spec a plan names inside `~/org`, even through a link) is never read; one the user
     // opted in (`personal-notes-allow.json`) is
-    let ign = Ignore::load(root).map_err(err)?;
-    let git = GitIgnore::load(root).map_err(err)?;
     let at = root.to_path_buf();
     let (ign, mut found, mut skips) = on_fs(move |b| {
+        let ign = Ignore::load(b, &at)?;
+        let git = GitIgnore::load(b, &at)?;
         let (found, skips) = discover(b, &at, only, &ign, &git);
-        (ign, found, skips)
+        Ok::<_, villa::Error>((ign, found, skips))
     })
-    .await?;
+    .await?
+    .map_err(err)?;
     // a folder below the root that was forgotten stays forgotten: nothing under it is adopted or listed as skipped
     let forgotten = forgotten_below(mirrors, root).await?;
     found.retain(|f| !forgotten.iter().any(|g| f.path.starts_with(g)));
@@ -2180,12 +2197,18 @@ pub async fn import_core(
             )));
         }
     }
-    found.retain(|f| {
-        let v = deny.check(&f.path);
-        v == Verdict::Allowed
-            || v == Verdict::OptedIn
-            || (board_only && f.kind == RecordKind::Board && v == Verdict::Board)
-    });
+    let (d, listed) = (deny.clone(), std::mem::take(&mut found));
+    found = on_fs(move |b| {
+        let mut listed = listed;
+        listed.retain(|f| {
+            let v = d.check(b, &f.path);
+            v == Verdict::Allowed
+                || v == Verdict::OptedIn
+                || (board_only && f.kind == RecordKind::Board && v == Verdict::Board)
+        });
+        listed
+    })
+    .await?;
     // a file the graph holds no records of yet is new: the import backs up and tells of it
     let mut fresh = Vec::new();
     for f in &found {
@@ -2197,7 +2220,19 @@ pub async fn import_core(
     let backup_dir = if dry || fresh.is_empty() {
         None
     } else {
-        let dir = backup(hub, root, &found, now())?;
+        let (hub_dir, root_dir, files) = (
+            hub.to_path_buf(),
+            root.to_path_buf(),
+            found
+                .iter()
+                .map(|f| Found {
+                    path: f.path.clone(),
+                    kind: f.kind,
+                    parse: f.parse,
+                })
+                .collect::<Vec<_>>(),
+        );
+        let dir = on_fs(move |b| backup(b, &hub_dir, &root_dir, &files, now())).await??;
         // the older backups go by urdr's one policy (the newest days and Sundays stay), never by the disk engine
         let base = hub.join("records-backup");
         let rotation =
@@ -2399,7 +2434,7 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
         .get()
         .ok_or_else(|| err("the graph store is not open"))?;
     let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move |_b| DenyList::load(&home, &config))
+    let deny = crate::clock::blocking(move |b| Arc::new(DenyList::load(b, &home, &config)))
         .await
         .map_err(|e| err(format!("deny-list: {e}")))?;
     let emit = |e: ViewEvent| {
@@ -2441,15 +2476,28 @@ pub async fn adopt_files(
         .get()
         .ok_or_else(|| err("the graph store is not open"))?;
     let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move |_b| DenyList::load(&home, &config))
-        .await
-        .map_err(|e| err(format!("deny-list: {e}")))?;
     let root = lexical(Path::new(p.root.as_str()));
+    let asked: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|a| lexical(Path::new(a.as_str())))
+        .collect();
+    let verdicts = crate::clock::blocking(move |b| {
+        let deny = DenyList::load(b, &home, &config);
+        asked
+            .into_iter()
+            .map(|path| {
+                let allowed = matches!(deny.check(b, &path), Verdict::Allowed | Verdict::OptedIn);
+                (path, allowed)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| err(format!("deny-list: {e}")))?;
     let mut problems = Vec::new();
     let mut paths = Vec::new();
-    for a in &p.paths {
-        let path = lexical(Path::new(a.as_str()));
-        if matches!(deny.check(&path), Verdict::Allowed | Verdict::OptedIn) {
+    for (path, allowed) in verdicts {
+        if allowed {
             paths.push(path);
         } else {
             problems.push(AdoptProblem {

@@ -722,12 +722,12 @@ impl VectorCache {
 
     /// Stop the cache's thread and close it (and its writer lock). Blocking: not for an async worker (it is safe in
     /// one, the thread is joined from another).
-    pub fn shutdown(self) {
+    pub fn shutdown(self, b2: &saman::Blocking) {
         let taken = saman::lock(&self.store).take();
         if let Some(store) = taken {
             match saman::spawn_thread("hrafn-cache-shutdown", move |_b| store.shutdown()) {
                 Ok(thread) => {
-                    if thread.join().is_err() {
+                    if saman::join(b2, thread).is_err() {
                         tracing::warn!("the cache's shutdown thread panicked");
                     }
                 }

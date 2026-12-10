@@ -678,9 +678,15 @@ impl Hub {
     /// The Search view ran SPEC in ROOT (`search/run`): a recent search once it stands for the typing pause. Nothing
     /// before the hub has its folders. The file is written on a thread of its own, never on the search's path (a
     /// write and its sync took a key's search past the next key).
-    pub fn offer_recent(&self, root: &std::path::Path, view: &str, spec: w::SearchSpec) {
+    pub fn offer_recent(
+        &self,
+        b2: &saman::Blocking,
+        root: &std::path::Path,
+        view: &str,
+        spec: w::SearchSpec,
+    ) {
         let Some(s) = self.saved.get() else { return };
-        if s.offer(root, view, spec, crate::clock::now()) {
+        if s.offer(b2, root, view, spec, crate::clock::now()) {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
             self.shots.spawn("search-recent", async move {
                 annall::done(
@@ -1289,7 +1295,7 @@ impl Hub {
         let found = crate::clock::blocking(move |b| {
             let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
             // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
-            let allow = |rel: &str| project.allowed_under(&root, rel);
+            let allow = |b: &saman::Blocking, rel: &str| project.allowed_under(b, &root, rel);
             match &pattern {
                 Some(pat) => hrafn::exact::scan_pattern(
                     b,
@@ -1716,10 +1722,13 @@ impl Hub {
         let base = Self::base_for(front, &real).await.map_err(unread)?;
         let base = base.unwrap_or(real);
         let config = self.config_for(front, &base).await.map_err(unread)?;
-        let deny = norn::deny::DenyList::load(&dirs.home, &dirs.config);
+        let (home, config_dir) = (dirs.home.clone(), dirs.config.clone());
         let (root, path) = (base.clone(), a.path.clone());
         let d = crate::clock::blocking(move |b| {
-            let allow = |p: &str| deny.check(&root.join(p)) == norn::deny::Verdict::Allowed;
+            let deny = norn::deny::DenyList::load(b, &home, &config_dir);
+            let allow = |b: &saman::Blocking, p: &str| {
+                deny.check(b, &root.join(p)) == norn::deny::Verdict::Allowed
+            };
             hrafn::files::why(b, &root, &hrafn::GitCli, &config, &allow, &path)
         })
         .await
@@ -2300,7 +2309,7 @@ impl Hub {
     pub(crate) async fn list(&self) -> Result<w::ListAnswer, Error> {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
-        let ids = dirs.caches.stores();
+        let ids = dirs.caches.stores_async().await.map_err(internal)?;
         let mut roots = Vec::new();
         for id in ids {
             if let Some(r) = self.root_info(&state, &id).await {
@@ -2313,11 +2322,10 @@ impl Hub {
     /// Store ID's row: its counts read-only, its state from the open project or from what the user set.
     async fn root_info(&self, state: &Path, id: &str) -> Option<w::RootInfo> {
         let path = hrafn::CodeStore::path_of(state, id);
-        let bytes: u64 = super::manage::store_files(state, id)
-            .iter()
-            .filter_map(|f| std::fs::metadata(f).ok())
-            .map(|m| m.len())
-            .sum();
+        let mut bytes = 0u64;
+        for f in super::manage::store_files(state, id) {
+            bytes += eitri::fs::metadata_async(f).await.map_or(0, |m| m.len());
+        }
         let p2 = path.clone();
         let (root, user, files, chunks) = crate::clock::blocking(move |_b| {
             let c = urdr::open_readonly(&p2).ok()?;
@@ -2375,7 +2383,7 @@ impl Hub {
                     .id()
                     .to_owned(),
             ],
-            None => dirs.caches.stores(),
+            None => dirs.caches.stores_async().await.map_err(internal)?,
         };
         let user = match verb {
             "pause" => super::manage::UserState::Paused,
@@ -2589,9 +2597,10 @@ async fn symbol_at(
     let path = Path::new(a.root.as_str()).join(rel);
     let set = set.clone();
     let name = crate::clock::blocking(move |b| {
-        let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
+        let small =
+            eitri::fs::metadata(b, &path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
-            std::fs::read(&path).ok()?
+            eitri::fs::read(b, &path).ok()?
         } else {
             return None;
         };

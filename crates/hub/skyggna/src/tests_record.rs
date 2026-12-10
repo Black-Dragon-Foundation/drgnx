@@ -148,7 +148,7 @@ fn the_run_file_writes_zstd_blocks_with_an_index() {
             }
         }
         f.flush(b2);
-        let r = Reader::open(&p, &k).unwrap();
+        let r = Reader::open(b2, &p, &k).unwrap();
         assert!(r.index.blocks.len() > 1, "{} blocks", r.index.blocks.len());
         // compressed: the file is much smaller than the frames
         let raw: u64 = r.index.blocks.iter().map(|b| u64::from(b.raw)).sum();
@@ -183,7 +183,7 @@ fn past_the_cap_the_oldest_hits_go_and_stops_stay() {
         }
         f.flush(b);
         assert!(f.size() <= cap, "{} > {cap}", f.size());
-        let r = Reader::open(&p, &k).unwrap();
+        let r = Reader::open(b, &p, &k).unwrap();
         let frames = r.frames();
         let stops = frames
             .iter()
@@ -236,7 +236,7 @@ fn stops_and_hits_share_one_counter() {
             );
         }
         f.flush(b);
-        let r = Reader::open(&p, &k).unwrap();
+        let r = Reader::open(b, &p, &k).unwrap();
         let hits: Vec<RunHit> = r
             .frames()
             .into_iter()
@@ -302,7 +302,7 @@ fn meta(id: &str, root: &str, ended_days_ago: Option<f64>, now: f64) -> RunMeta 
 }
 
 async fn put_run(dir: &Path, m: &RunMeta, bytes: usize) {
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all_async(dir).await.unwrap();
     eitri::fs::write_async(
         dir.join(format!("{}.json", m.id)),
         serde_json::to_string(m).unwrap(),
@@ -437,7 +437,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let project = d.path().join("proj");
-        std::fs::create_dir_all(&project).unwrap();
+        eitri::fs::create_dir_all_async(&project).await.unwrap();
         let file = project.join("stock.py");
         eitri::fs::write_async(&file, "shortfall = 16\nprint(shortfall)\nprint('done')\n")
             .await
@@ -652,7 +652,7 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
         let project = d.path().join("proj");
-        std::fs::create_dir_all(&project).unwrap();
+        eitri::fs::create_dir_all_async(&project).await.unwrap();
         let file = project.join("app.py");
         eitri::fs::write_async(&file, "a = 1\nb = 2\nc = 3\nd = 4\n")
             .await
