@@ -35,10 +35,7 @@ impl Peer {
     }
 }
 
-fn multi(
-    first_name_of_the_peer_to_read: &str,
-    second_name_of_the_peer_to_read: &str,
-) -> String {
+fn multi(first_name_of_the_peer_to_read: &str, second_name_of_the_peer_to_read: &str) -> String {
     proc_text(first_name_of_the_peer_to_read) + second_name_of_the_peer_to_read
 }
 

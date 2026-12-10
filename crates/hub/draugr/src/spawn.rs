@@ -165,6 +165,17 @@ pub async fn spawn(spec: Spec) -> io::Result<Child> {
     registered(start(spec)?, &Opts::default()).await
 }
 
+/// [`spawn`] for a caller that holds the [`saman::Blocking`] token and cannot await (the hub's start, which runs inside
+/// a runtime, in a setup message that the queue's owner runs at once): the child is registered on the caller's thread.
+pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
+    let child = start(spec)?;
+    let opts = Opts::default();
+    if !opts.inherit_group {
+        crate::groups::register(b, child.pid, opts.owner);
+    }
+    Ok(child)
+}
+
 /// [`spawn`] with OPTS: redirected streams, a controlling terminal, niceness, all of stderr.
 pub async fn spawn_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
     registered(start_with(spec, opts, |_| {})?, opts).await

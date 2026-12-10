@@ -115,14 +115,14 @@ struct Proc {
 /// stdout are the control channel, its stderr is kept as a tail. The bulk channels stay idle: the tree is already here.
 /// The spawn itself waits for nothing, so it runs to its end at once: the runner is registered at the hub's start, before
 /// the queue's restore, with a session that already has its process.
-fn spawn_child(cfg: &Config) -> villa::Result<Proc> {
+fn child_spec(cfg: &Config) -> villa::Result<draugr::Spec> {
     let exe = cfg
         .exe
         .clone()
         .ok_or_else(|| villa::Error::unavailable("the local runner has no installed sleipnir"))?;
     let mut args: Vec<std::ffi::OsString> = vec!["serve".into()];
     args.extend(cfg.to_args().into_iter().map(Into::into));
-    let spec = draugr::Spec {
+    Ok(draugr::Spec {
         program: exe,
         args,
         env: draugr::env::build(CHILD_ENV, &[], &[]),
@@ -130,12 +130,23 @@ fn spawn_child(cfg: &Config) -> villa::Result<Proc> {
         stdin_null: false,
         pass_fds: Vec::new(),
         new_session: false,
-    };
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    let mut spawning = std::pin::pin!(draugr::spawn(spec));
-    let std::task::Poll::Ready(started) = spawning.as_mut().poll(&mut cx) else {
-        return Err(villa::Error::internal("draugr::spawn waited for something"));
-    };
+    })
+}
+
+/// The runner process started for CFG at the hub's start (a setup message, which cannot await).
+fn spawn_child(b: &saman::Blocking, cfg: &Config) -> villa::Result<Proc> {
+    let started = draugr::spawn_now(b, child_spec(cfg)?);
+    proc_of(started)
+}
+
+/// The runner process started again for CFG by the supervisor.
+async fn spawn_child_again(cfg: &Config) -> villa::Result<Proc> {
+    let started = draugr::spawn(child_spec(cfg)?).await;
+    proc_of(started)
+}
+
+/// The pipes of the started runner process, as the link's channels.
+fn proc_of(started: std::io::Result<draugr::Child>) -> villa::Result<Proc> {
     let mut child =
         started.map_err(|e| villa::Error::io(format!("sleipnir serve did not start: {e}")))?;
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
@@ -181,7 +192,7 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
             return double::start(queue, cfg, platform, runner);
         }
     }
-    let first = spawn_child(&cfg)?;
+    let first = spawn_child(b, &cfg)?;
     let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
     queue.register_runner(runner, session);
     let mut first = Some(first.child);
@@ -239,7 +250,7 @@ async fn run_child(
             let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
                 return Ok(gone);
             };
-            let next = spawn_child(&cfg)?;
+            let next = spawn_child_again(&cfg).await?;
             let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
             annall::done(q.set_session(LOCAL, session).await, "the local runner");
             next.child

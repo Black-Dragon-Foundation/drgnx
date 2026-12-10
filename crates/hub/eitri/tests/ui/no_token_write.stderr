@@ -1,15 +1,15 @@
 error[E0061]: this function takes 3 arguments but 2 arguments were supplied
-   --> tests/ui/no_token_write.rs:5:26
-    |
-5   |     std::hint::black_box(eitri::replace_file(std::path::Path::new("/tmp/x"), b"x"));
-    |                          ^^^^^^^^^^^^^^^^^^^ ------------------------------ argument #1 of type `&saman::token::Blocking` is missing
-    |
+ --> tests/ui/no_token_write.rs:5:26
+  |
+5 |     std::hint::black_box(eitri::replace_file(std::path::Path::new("/tmp/x"), b"x"));
+  |                          ^^^^^^^^^^^^^^^^^^^ ------------------------------ argument #1 of type `&saman::token::Blocking` is missing
+  |
 note: function defined here
-   --> src/lib.rs
-    |
-    | pub fn replace_file(_b: &Blocking, abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
-    |        ^^^^^^^^^^^^
+ --> src/lib.rs
+  |
+  | pub fn replace_file(_b: &Blocking, abs: &Path, bytes: &[u8]) -> Result<(), FsError> {
+  |        ^^^^^^^^^^^^
 help: provide the argument
-    |
-5   |     std::hint::black_box(eitri::replace_file(/* &Blocking */, std::path::Path::new("/tmp/x"), b"x"));
-    |                                              ++++++++++++++++
+  |
+5 |     std::hint::black_box(eitri::replace_file(/* &Blocking */, std::path::Path::new("/tmp/x"), b"x"));
+  |                                              ++++++++++++++++
