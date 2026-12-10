@@ -1181,7 +1181,8 @@ fn t2_ev() -> impl proptest::strategy::Strategy<Value = T2Ev> {
 }
 
 /// Tier 2 has settled: the user's pause or stop holds it (it waits on the user), or it is idle, or it waits with its
-/// reason and a bound (a failure with its retry, no source answering until the next probe).
+/// reason and a bound (a failure with its retry, no source answering until the next probe, a store whose disk is slow:
+/// the wait ends when the reading of that disk goes stale, so a slow commit on a loaded machine is a settled state too).
 fn settled(p: &Project) -> bool {
     let t = p.status().borrow().tier2.clone();
     match p.state() {
@@ -1193,7 +1194,7 @@ fn settled(p: &Project) -> bool {
                     retry_at: Some(_),
                     ..
                 }
-                | Tier2::Waiting(Wait::NoSource(_))
+                | Tier2::Waiting(Wait::NoSource(_) | Wait::StoreSlow(_))
         ),
     }
 }
