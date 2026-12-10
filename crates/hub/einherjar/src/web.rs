@@ -100,7 +100,7 @@ impl Drop for WebProxy {
         }
         if std::thread::panicking() {
             let socket = self.close();
-            crate::net::remove_ours(&[socket]);
+            saman::unwinding(|b| crate::net::remove_ours(b, &[socket]));
             return;
         }
         panic!(

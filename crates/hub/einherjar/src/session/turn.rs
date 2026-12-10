@@ -378,14 +378,19 @@ impl Session {
             .await
             .unwrap_or((fallback, None))
         };
-        let t = crate::work::presence::touches_of_detail(&detail, &dir)
-            .into_iter()
-            .next()?;
+        let line_end = detail.line_end;
+        let t = crate::clock::blocking(move |b| {
+            crate::work::presence::touches_of_detail(b, &detail, &dir)
+                .into_iter()
+                .next()
+        })
+        .await
+        .ok()??;
         Some(crate::work::presence::LiveUpdate {
             path: t.file,
             mode: t.mode,
             line: t.line,
-            line_end: detail.line_end.and_then(|l| u32::try_from(l).ok()),
+            line_end: line_end.and_then(|l| u32::try_from(l).ok()),
             col: range.map(|r| r.col),
             status,
             source: t.source,

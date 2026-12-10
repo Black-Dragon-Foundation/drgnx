@@ -101,7 +101,7 @@ impl Session {
         if let Some(t) = self.take_gateway() {
             annall::done(front.unregister_gateway(&t).await, "session");
         }
-        asks_gone(&*front, &self.id);
+        asks_gone(&*front, &self.id).await;
     }
 
     /// What is bound to the session, gone: it ended for REASON (the cell's one list, [`SessionCell::end_bound`]).

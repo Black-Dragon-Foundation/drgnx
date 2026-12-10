@@ -73,9 +73,10 @@ pub async fn probe(
         .map_err(|r| internal(format!("scratch directory: {}", r.message)))?;
     let result = run(front, &profile, &sid, &cwd, wait).await;
     // the sandboxed launch made its session dir (and, on macOS, its profile file in it)
-    let session = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid).ok();
     annall::done(
         crate::clock::blocking(move |b| {
+            let session =
+                runstav::paths::session_dir(&env, &runstav::paths::socket_path(b, &env), &sid).ok();
             annall::done(
                 eitri::fs::remove_dir_all(b, &cwd),
                 "std::fs::remove_dir_all",

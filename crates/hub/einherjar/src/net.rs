@@ -443,7 +443,7 @@ impl Drop for SessionNet {
         }
         if std::thread::panicking() {
             let files = self.close();
-            remove_ours(&files);
+            saman::unwinding(|b| remove_ours(b, &files));
             return;
         }
         panic!(
@@ -649,7 +649,7 @@ impl Drop for SecretsBus {
         }
         if std::thread::panicking() {
             let socket = self.close();
-            remove_ours(&[socket]);
+            saman::unwinding(|b| remove_ours(b, &[socket]));
             return;
         }
         panic!(

@@ -47,7 +47,7 @@ use super::{Refusal, gate, read_gate};
 use crate::host::Host;
 use crate::settings::agents::Editors;
 use crate::work::edit_lines::{EditRange, of_diff};
-use crate::work::presence::{CallStatus, Entry, Live, LiveUpdate, true_name};
+use crate::work::presence::{CallStatus, Entry, Live, LiveUpdate, true_name_async};
 use runstav::methods::work::{PresenceMode, PresenceSource};
 
 /// How long a write may wait in the editor's queue, counted by the editor from its arrival.
@@ -526,6 +526,7 @@ impl Door {
             .served
             .contains_key(&(session.to_string(), real.clone()));
         let on_disk = if served { None } else { disk_text(&real).await };
+        let live_path = true_name_async(&real.to_string_lossy()).await;
         let (rx, id, range) = {
             let mut st = lock(&self.st);
             // the door may have closed since the checks above: decided again under the lock the close takes
@@ -592,7 +593,7 @@ impl Door {
                 session,
                 &presence_call(id),
                 LiveUpdate {
-                    path: true_name(&real.to_string_lossy()),
+                    path: live_path,
                     mode: PresenceMode::Pending,
                     line: range.map(|r| r.line),
                     line_end: range.map(|r| r.line_end),
@@ -610,7 +611,8 @@ impl Door {
             (rx, id, range)
         };
         let (outcome, answer) = rx.await.unwrap_or((Outcome::Lost, None));
-        self.landed(session, id, &real, range, outcome == Outcome::Applied);
+        self.landed(session, id, &real, range, outcome == Outcome::Applied)
+            .await;
         self.verdict(session, &real, outcome, answer)
     }
 
@@ -651,16 +653,15 @@ impl Door {
     }
 
     /// Write ID of SESSION to FILE ended: its pending entry goes; APPLIED, the session is in FILE on RANGE, editing.
-    fn landed(
+    async fn landed(
         &self,
-        b: &saman::Blocking,
         session: &str,
         id: WriteId,
         file: &Path,
         range: Option<EditRange>,
         applied: bool,
     ) {
-        let file = true_name(b, &file.to_string_lossy());
+        let file = true_name_async(&file.to_string_lossy()).await;
         let closed = applied.then(|| Entry {
             session: session.to_string(),
             step: self.presence.step_in(session, &file),
