@@ -1474,6 +1474,9 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().drive(async move {
                 let (f, mut p, trees) = with_trees(b, 2).await;
+                // the gate waits for every check it starts, whatever the machine's disk does (a bound that fails the test
+                // in minutes, never the 2 s of a query: a check on a loaded disk takes longer)
+                p.set_gate_wait(Duration::from_secs(300));
                 // held so that the double's channel stays open
                 let mut _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                 let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -1540,6 +1543,7 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                             ))
                             .await
                             .unwrap();
+                            p.set_gate_wait(Duration::from_secs(300));
                             _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                         }
                         _ => {}

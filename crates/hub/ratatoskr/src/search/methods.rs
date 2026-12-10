@@ -1493,9 +1493,23 @@ impl Hub {
         Ok((p, of))
     }
 
-    /// How current a structural answer from OF is.
-    async fn fresh(&self, p: &Project, of: &ViewOf) -> Result<w::Fresh, Error> {
+    /// How current a structural answer from OF is, once LIVE closed what it could: the owed files LIVE read are no lag
+    /// (their answer is of their bytes now); the ones it did not read are the `owed` lag (their rows are out of the answer).
+    async fn fresh(
+        &self,
+        p: &Project,
+        of: &ViewOf,
+        live: &hrafn::live::Live,
+    ) -> Result<w::Fresh, Error> {
         let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
+        let mut view_fresh = of.fresh.clone();
+        view_fresh.lags.retain(|l| l.why != hrafn::LagWhy::Owed);
+        if !live.unread.is_empty() {
+            view_fresh.lags.push(hrafn::Lagging::with_files(
+                hrafn::LagWhy::Owed,
+                live.unread.clone(),
+            ));
+        }
         Ok(w::Fresh {
             files_pending: lag.dirty_files,
             view: w::QueryView {
@@ -1507,7 +1521,7 @@ impl Hub {
                     .to_string(),
                 at: of.fresh.at.clone(),
                 base: of.fresh.base.clone(),
-                lags: wire_lags(&of.fresh),
+                lags: wire_lags(&view_fresh),
             },
         })
     }
@@ -1559,10 +1573,11 @@ impl Hub {
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
+        let live = p.live_of(&of).await.map_err(project_error)?;
         let mut groups = Vec::new();
         for name in asked {
             f.name = name.clone();
-            let found = hrafn::symbols::find(p.store(), of.view, &f)
+            let found = hrafn::symbols::find_in(p.store(), of.view, &f, &live)
                 .await
                 .map_err(symbols_error)?;
             groups.push(w::SymbolsOfName {
@@ -1571,7 +1586,7 @@ impl Hub {
                 symbols: found.hits.into_iter().map(wire_hit).collect(),
             });
         }
-        let fresh = self.fresh(&p, &of).await?;
+        let fresh = self.fresh(&p, &of, &live).await?;
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::SymbolsAnswer {
@@ -1599,7 +1614,8 @@ impl Hub {
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let o = hrafn::symbols::outline(p.store(), of.view, &a.path)
+        let live = p.live_of(&of).await.map_err(project_error)?;
+        let o = hrafn::symbols::outline_in(p.store(), of.view, &a.path, &live)
             .await
             .map_err(symbols_error)?;
         let docs = a.docs != Some(false);
@@ -1614,7 +1630,7 @@ impl Hub {
                     ..wire_entry(e)
                 })
                 .collect(),
-            fresh: self.fresh(&p, &of).await?,
+            fresh: self.fresh(&p, &of, &live).await?,
         })
     }
 
@@ -1724,7 +1740,8 @@ impl Hub {
                 .collect(),
             tokens: m.tokens as u32,
             files_total: m.files_total as u32,
-            fresh: self.fresh(&p, &of).await?,
+            // the map is the index's ranking: the owed files are the lag it says, none of them closed
+            fresh: self.fresh(&p, &of, &hrafn::live::Live::default()).await?,
         })
     }
 
@@ -1768,15 +1785,17 @@ impl Hub {
         } else {
             USAGES_READ_ALL
         };
+        let live = p.live_of(&of).await.map_err(project_error)?;
         let mut next = None;
         let mut groups = Vec::new();
         for name in asked {
-            let mut u = hrafn::map::usages(
+            let mut u = hrafn::map::usages_in(
                 p.store(),
                 of.view,
                 &name,
                 a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
                 read,
+                &live,
             )
             .await
             .map_err(symbols_error)?;
@@ -1807,7 +1826,7 @@ impl Hub {
                     .collect(),
             });
         }
-        let fresh = self.fresh(&p, &of).await?;
+        let fresh = self.fresh(&p, &of, &live).await?;
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::UsagesAnswer {

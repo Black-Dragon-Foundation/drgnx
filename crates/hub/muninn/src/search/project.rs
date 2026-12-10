@@ -1321,6 +1321,16 @@ impl Project {
         })
     }
 
+    /// What the view OF owes, read now: the owed files of the view (a save wrote their rows, their symbols and references
+    /// come with the next pass), parsed from their bytes under the view's root, within the budget of
+    /// [`hrafn::live`]. The hub's deny-list decides which paths are read at all. The structural answers (`outline`,
+    /// `symbols`, `find_usages`) close their gap with it.
+    pub async fn live_of(&self, of: &ViewOf) -> Result<hrafn::live::Live, ProjectError> {
+        let (me, under) = (self.inner.clone(), of.root.clone());
+        let allow = Arc::new(move |p: &str| me.deny.check(&under.join(p)) == Verdict::Allowed);
+        Ok(hrafn::live::read(&self.inner.store, of.view, &of.root, allow).await?)
+    }
+
     /// Every worktree overlay of the project.
     pub async fn tree_status(&self) -> Result<Vec<TreeLive>, ProjectError> {
         let rows = self.inner.store.trees().await?;
