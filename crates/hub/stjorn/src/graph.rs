@@ -917,19 +917,39 @@ async fn excise_of(
         a.backups_holding.push(show(&f));
     }
     if let Some(d) = dirs {
+        // the transcripts are searched and rewritten on a blocking thread of the runtime: each with whether it was redacted
         let marker = excise::marker(rep.tx);
-        let files = transcripts(&d.hub.join("sessions"));
-        for f in excise::holding(&files, &rep.needles) {
-            if p.transcripts == Some(true) {
-                match excise::redact(&f, &rep.needles, &marker) {
-                    Ok(_) => {
+        let (sessions, needles) = (d.hub.join("sessions"), rep.needles.clone());
+        let rewrite = p.transcripts == Some(true);
+        let found = crate::clock::blocking(move |b| {
+            let files = transcripts(&sessions);
+            excise::holding(&files, &needles)
+                .into_iter()
+                .map(|f| {
+                    let done = rewrite
+                        && match excise::redact(b, &f, &needles, &marker) {
+                            Ok(_) => true,
+                            Err(e) => {
+                                tracing::warn!("cannot redact {}: {e}", f.display());
+                                false
+                            }
+                        };
+                    (f, done)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        match found {
+            Ok(list) => {
+                for (f, done) in list {
+                    if done {
                         a.transcripts_redacted.push(show(&f));
-                        continue;
+                    } else {
+                        a.transcripts_holding.push(show(&f));
                     }
-                    Err(e) => tracing::warn!("cannot redact {}: {e}", f.display()),
                 }
             }
-            a.transcripts_holding.push(show(&f));
+            Err(e) => tracing::warn!("the transcripts were not searched: {e}"),
         }
     }
     Ok(json!(a))

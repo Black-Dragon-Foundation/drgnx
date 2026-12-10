@@ -58,7 +58,10 @@ pub(super) async fn rig(approved: &[&str]) -> Rig {
     let root = dir.path().join("data").join("plugins");
     plugins.open(root.clone(), db, kept, settings.clone());
     for name in approved {
-        let from = fixture(name);
+        let named = name.to_string();
+        let from = crate::clock::blocking(move |b| fixture(b, &named))
+            .await
+            .unwrap();
         let to = root.join(name);
         std::fs::create_dir_all(&to).unwrap();
         for f in ["plugin.json", "plugin.wasm"] {

@@ -267,7 +267,14 @@ async fn create_file(
     let file = paths::planning_path(root, rel, rk).map_err(invalid)?;
     actor.scope.allows_path(&file).map_err(fail)?;
     let (ops, data) = graph_of(&file, rk, super::parse_of(rk), text, false)?;
-    paths::create_new_file(root, &file, text).map_err(invalid)?;
+    let (r, f, t) = (root.to_path_buf(), file.clone(), text.to_string());
+    saman::blocking::FS
+        .run("stjorn-record-create", move |b| {
+            paths::create_new_file(b, &r, &f, &t)
+        })
+        .await
+        .map_err(|e| invalid(format!("the record file was not made: {e}")))?
+        .map_err(invalid)?;
     let at = file.clone();
     let made = mirror::create(
         lane,

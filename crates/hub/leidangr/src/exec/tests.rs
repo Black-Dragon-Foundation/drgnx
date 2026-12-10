@@ -11,13 +11,10 @@ mod log_push;
 mod rebuild;
 mod start_params;
 
-/// F with a blocking token, on a thread of its own: these rows run their sync helpers from inside their runtime, whose
-/// thread gets no token.
+/// F with a blocking token: these rows run their sync helpers from inside their runtime, whose thread gets no token
+/// ([`crate::blocking`], a step on a thread of its own).
 fn on_thread<T: Send + 'static>(f: impl FnOnce(&saman::Blocking) -> T + Send + 'static) -> T {
-    saman::spawn_thread("leidangr:test-token", f)
-        .expect("a test thread")
-        .join()
-        .expect("the test thread ended")
+    blocking(f)
 }
 
 /// A stand-in program at PATH with the text SCRIPT (hlaup's write, on a thread of its own).

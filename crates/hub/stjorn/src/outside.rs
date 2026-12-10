@@ -172,6 +172,15 @@ pub(crate) fn folder_check(b: &saman::Blocking, peer: i32, home: &Path) -> Resul
     }
 }
 
+/// [`folder_check`] from async code: the reads run on the FS class (a failed hand-off is a refusal that says so).
+async fn folder_check_async(peer: i32, home: &Path) -> Result<(), String> {
+    let home = home.to_path_buf();
+    saman::blocking::FS
+        .run("stjorn-folder-check", move |b| folder_check(b, peer, &home))
+        .await
+        .unwrap_or_else(|e| Err(format!("the folder check did not run: {e}")))
+}
+
 /// What `mcp/attach` hands the connection on with: the identity (its role as the binding says now) and its place in
 /// [`Bound`] for the connection's life.
 pub struct Attached {
@@ -203,7 +212,7 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
     let (Some(id), Some(kind), Some(home)) = (who.id(), who.outside_kind(), who.home()) else {
         return Attached::of(who, None);
     };
-    let in_folder = match folder_check(peer, home) {
+    let in_folder = match folder_check_async(peer, home).await {
         Ok(()) => true,
         Err(why) => {
             tracing::warn!(identity = id, "an outside agent's folder: {why}");
@@ -263,7 +272,7 @@ pub async fn actor_for(
     sid: &str,
 ) -> Result<(OutsideActor, norn::matrix::Role), Error> {
     let a = f.outside().get(sid).ok_or_else(|| refuse(NOT_BOUND))?;
-    folder_check(a.peer, &a.home).map_err(refuse)?;
+    folder_check_async(a.peer, &a.home).await.map_err(refuse)?;
     let role = role_now(f, &a.kind, &a.root)
         .await?
         .ok_or_else(|| refuse(NOT_BOUND))?;

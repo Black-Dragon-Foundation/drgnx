@@ -32,12 +32,11 @@ struct Run {
 
 impl Run {
     /// A queue whose one runner is NAME, a real `serve` on [`platform`].
-    fn on(b: &saman::Blocking, name: &str, dir: &std::path::Path) -> Run {
+    fn on(name: &str, dir: &std::path::Path) -> Run {
         let (q, rx) = test_queue(dir, None, true);
         prove(&q, name);
         if name == LOCAL {
-            here::start(
-                b,
+            start_here(
                 &q,
                 here::Spec {
                     root: dir.join("runner"),
@@ -206,7 +205,7 @@ fn the_local_runner_is_registered_when_start_returns() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(d.path(), None, true);
-        here::start(
+        start_here(
             &q,
             here::Spec {
                 root: d.path().join("runner"),
