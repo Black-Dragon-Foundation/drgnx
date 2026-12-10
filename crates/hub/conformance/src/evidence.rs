@@ -137,6 +137,7 @@ mod tests {
                  {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"mkdir -p $0/state/drgnx/hub/log\", \"$ROOT\"], \"expect_code\": 0}\n\
                  {\"do\": \"write_file\", \"path\": \"$ROOT/h-1.log\", \"text\": \"first line\\n WARN control: a stall\\nlast line\\n\"}\n\
                  {\"do\": \"write_file\", \"path\": \"$ROOT/state/drgnx/hub/log/hub-1.jsonl\", \"text\": \"{\\\"level\\\":\\\"ERROR\\\",\\\"fields\\\":{\\\"message\\\":\\\"the start failed\\\"}}\\nan old line\\n\"}\n\
+                 {\"do\": \"write_file\", \"path\": \"$ROOT/state/drgnx/hub/log/stacks-1.txt\", \"text\": \"== runtime workers ==\\n\"}\n\
                  {\"do\": \"spawn\", \"argv\": [\"/bin/sh\", \"-c\", \"echo helper-stderr >&2; echo ready\"], \"capture\": \"p\", \"capture_stdout\": {\"regex\": \"(\\\\w+)\", \"name\": \"r\"}}\n\
                  {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\"], \"expect_code\": 1}\n",
             )
@@ -154,6 +155,11 @@ mod tests {
                 "{e}"
             );
             assert!(kept("hub-log-hub-1.jsonl").contains("an old line"), "{e}");
+            // the hub's dumps (one a timed-out `run` asked for, one a stall made) are kept whole
+            assert!(
+                kept("hub-log-stacks-1.txt").contains("runtime workers"),
+                "{e}"
+            );
             assert!(kept("spawn-p.err").contains("helper-stderr"), "{e}");
             assert!(e.contains(" WARN control: a stall"), "{e}");
         })
