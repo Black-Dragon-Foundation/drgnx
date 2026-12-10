@@ -35,6 +35,12 @@ of Emacs Lisp that `huginn` keeps. The user's side is [docs/guide/settings.md](.
   good values and gives its notice, as at start. It is a timer on `eykt::clock::real_interval`, not a file watcher, so
   no served folder needs adding or removing as sessions come and go. Conformance:
   `settings/a-file-edit-applies-without-a-restart`.
+- **The disk keys.** `hattr::disk` defines every `disk.*` key (one decoder each, a role each: `Parent`, `Lowering`,
+  `Share`) and `hattr::disk::apply` sets one field of a `forseti::disk::policy::RawPolicy`. Its `rules()` deny every key
+  that is not `Lowering` at the `project` level (one notice per skipped key), and `norn::options::deny` has the prefix
+  `disk.`, so an agent's `settings_change` never sets one. The resolver is `leidangr::runners::disk_policy::policy_for`:
+  each parent key at its own level, then the `disk.machine` table of the runner's name, then each project's child values
+  (only a value whose level is `project` or `project-local`), clamped inside the parent's. The policy keeps its notices.
 
 ## The editor's settings (`app/src/settings.rs`)
 

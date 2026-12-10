@@ -15,7 +15,7 @@
 use std::sync::{Arc, OnceLock};
 
 use forseti::disk::ItemKind;
-use forseti::disk::policy::{Size, Style, class_of, parse_duration, parse_size};
+use forseti::disk::policy::{Check, RawPolicy, Size, Style, class_of, parse_duration, parse_size};
 use serde_json::Value;
 use skipan::{Kind, Merge, Options, Rule};
 
@@ -306,7 +306,84 @@ pub fn define(stack: &skipan::Settings) {
 /// The rules of the `project` level for the disk keys: every key a repository may not set is denied (a share, and each
 /// key of the parent policy).
 pub fn rules() -> Vec<Rule> {
-    Vec::new()
+    keys()
+        .iter()
+        .filter(|k| k.role != Role::Lowering)
+        .map(|k| Rule::Deny(k.name.clone()))
+        .collect()
+}
+
+/// The kind whose word in a key is WORD.
+pub fn kind_of_word(word: &str) -> Option<ItemKind> {
+    ItemKind::ALL.into_iter().find(|k| kind_word(*k) == word)
+}
+
+/// Sets the field of RAW that key NAME (the key without `disk.`: `stop-floor`, `kinds.output.max-age`) stands for to
+/// V, which its own decoder checks first. `null` is unset and changes nothing; a key that is no field of the policy
+/// (`share`, `machine`, `report-paths`) changes nothing either.
+pub fn apply(raw: &mut RawPolicy, name: &str, v: &Value) -> villa::Result<()> {
+    if v.is_null() {
+        return Ok(());
+    }
+    let key = format!("disk.{name}");
+    let setting = keys()
+        .iter()
+        .find(|k| k.name == key)
+        .ok_or_else(|| bad(&format!("`{key}` is not a disk setting")))?;
+    check(setting.shape, v)?;
+    let secs = |v: &Value| parse_duration(text(v)?);
+    let size = |v: &Value| parse_size(text(v)?);
+    let auto = |v: &Value| -> villa::Result<Option<Size>> {
+        match text(v)? {
+            "auto" => Ok(None),
+            s => parse_size(s).map(Some),
+        }
+    };
+    let parts: Vec<&str> = name.split('.').collect();
+    match parts.as_slice() {
+        ["stop-floor"] => raw.stop_floor = Some(size(v)?),
+        ["clean-below"] => raw.clean_below = Some(size(v)?),
+        ["clean-to"] => raw.clean_to = Some(size(v)?),
+        ["total"] => raw.total = auto(v)?,
+        ["reserve"] => raw.reserve = auto(v)?,
+        ["folder-cap"] => raw.folder_cap = Some(size(v)?),
+        ["max-removals"] => raw.max_removals = v.as_u64().and_then(|n| u32::try_from(n).ok()),
+        ["max-pass"] => raw.max_pass_s = Some(secs(v)?),
+        ["pace-io"] => raw.pace_io_pct = Some(pct_of(text(v)?)?),
+        ["pace-max"] => raw.pace_max_s = Some(secs(v)?),
+        ["idle-delay"] => raw.idle_delay_s = Some(secs(v)?),
+        ["keep-uncollected"] => raw.keep_uncollected_s = Some(secs(v)?),
+        ["unset-floor"] => raw.unset_floor = Some(pct_of(text(v)?)? / 100.0),
+        ["check"] => {
+            raw.check = Some(match text(v)? {
+                "auto" => Check::Auto,
+                "events" => Check::Events,
+                other => Check::Every(parse_duration(other)?),
+            })
+        }
+        ["kinds", word, field] => {
+            let kind = kind_of_word(word).ok_or_else(|| bad(&format!("`{word}` is no kind")))?;
+            if *field == "max-folders" {
+                raw.max_folders = v.as_u64().and_then(|n| u32::try_from(n).ok());
+                return Ok(());
+            }
+            let k = raw.kinds.entry(kind).or_default();
+            match *field {
+                "style" => k.style = Some(style_of(text(v)?)),
+                "max" => k.max = Some(size(v)?),
+                "max-age" => k.max_age_s = Some(secs(v)?),
+                "keep-newest" => k.keep_newest = v.as_u64().and_then(|n| u32::try_from(n).ok()),
+                "keep" => k.keep_s = Some(secs(v)?),
+                "min-age" => k.min_age_s = Some(secs(v)?),
+                "half-life" => k.half_life_s = Some(secs(v)?),
+                "cost-prior" => k.cost_prior = v.as_f64(),
+                "share" => k.share = Some(pct_of(text(v)?)? / 100.0),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn bad(what: &str) -> villa::Error {

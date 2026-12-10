@@ -273,8 +273,9 @@ pub mod deny {
         "work.only-user-closes",
     ];
 
-    /// Name prefixes of the same set; `:` is a keyword, never a variable.
-    pub const PREFIXES: &[&str] = &[":"];
+    /// Name prefixes of the same set; `:` is a keyword, never a variable; `disk.` is the user's disk budget (every
+    /// `disk.*` key: the repository's lowering keys are its own file's, never an agent's).
+    pub const PREFIXES: &[&str] = &[":", "disk."];
 
     /// The characters no variable's name holds, as the editor refuses them (with whitespace and control characters).
     pub const CHARACTERS: &str = "()\";'`,#[]\\";

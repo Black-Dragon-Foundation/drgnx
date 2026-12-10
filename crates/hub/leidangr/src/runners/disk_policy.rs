@@ -7,19 +7,250 @@
 //! Pure: it reads one settings snapshot and returns the policy and what it changed, as notices.
 
 use forseti::Profile;
-use forseti::disk::policy::{DiskPolicy, Notice, OwnerCaps};
+use forseti::disk::ItemKind;
+use forseti::disk::policy::{
+    ChildPolicy, DiskPolicy, Notice, OwnerCaps, RawPolicy, Size, clamp_child, class_of,
+    parse_duration, parse_size, resolve,
+};
+use hattr::disk::{Role, apply, keys, kind_word, style_of};
+use serde_json::Value;
+use skipan::{Level, Provenance, Scope, SettingsSnapshot};
 
 /// The policy of MACHINE (its disk is T bytes) under PROFILE and the owner's CAPS, from SNAP, with the child policy of
-/// each of PROJECTS (project ids) that sets one. Each key the resolver changed or ignored is one notice.
+/// each of PROJECTS (project ids) that sets one. Each key the resolver changed or ignored is one notice, and the policy
+/// keeps them (`runner disk why` shows them).
 pub fn policy_for(
-    _snap: &skipan::SettingsSnapshot,
-    _machine: &str,
-    _t: u64,
-    _profile: Profile,
-    _caps: OwnerCaps,
-    _projects: &[String],
+    snap: &SettingsSnapshot,
+    machine: &str,
+    t: u64,
+    profile: Profile,
+    caps: OwnerCaps,
+    projects: &[String],
 ) -> (DiskPolicy, Vec<Notice>) {
-    (DiskPolicy::default(), Vec::new())
+    let mut notices = Vec::new();
+    let raw = parent_raw(snap, machine, &mut notices);
+    let (mut policy, resolved) = resolve(t, profile, &raw, caps);
+    notices.extend(resolved);
+    for project in projects {
+        if let Some(child) = child_of(snap, project, &policy, &mut notices) {
+            policy.projects.insert(project.clone(), child);
+        }
+    }
+    policy.notices.clone_from(&notices);
+    policy.seal();
+    (policy, notices)
+}
+
+/// The parent policy as the settings give it, with no project scope: each key at its own level, then the table of
+/// MACHINE in `disk.machine` over them.
+fn parent_raw(snap: &SettingsSnapshot, machine: &str, notices: &mut Vec<Notice>) -> RawPolicy {
+    let scope = Scope::default();
+    let mut raw = RawPolicy::default();
+    for key in keys() {
+        if key.name == "disk.share" || key.name == "disk.machine" {
+            continue;
+        }
+        let Ok(prov) = snap.provenance_in(&key.name, &scope) else {
+            continue;
+        };
+        if prov.level == Level::BuiltIn {
+            continue;
+        }
+        let Ok(v) = snap.value_in(&key.name, &scope) else {
+            continue;
+        };
+        let name = key.name.trim_start_matches("disk.");
+        match apply(&mut raw, name, &v) {
+            Ok(()) => {
+                if !v.is_null() {
+                    raw.from.insert(key.name.clone(), prov.to_string());
+                }
+            }
+            Err(e) => notices.push(Notice {
+                key: key.name.clone(),
+                text: format!("{e} ({prov}); the built-in value stands"),
+            }),
+        }
+    }
+    machine_table(snap, machine, &mut raw, notices);
+    raw
+}
+
+/// The table `disk.machine.<MACHINE>` over RAW: the most specific scope.
+fn machine_table(
+    snap: &SettingsSnapshot,
+    machine: &str,
+    raw: &mut RawPolicy,
+    notices: &mut Vec<Notice>,
+) {
+    let scope = Scope::default();
+    let Ok(all) = snap.value_in("disk.machine", &scope) else {
+        return;
+    };
+    let Some(table) = all.get(machine).and_then(Value::as_object) else {
+        return;
+    };
+    let prov = snap
+        .provenance_in("disk.machine", &scope)
+        .map(|p| format!("{p}, machine {machine}"))
+        .unwrap_or_default();
+    let mut set = |name: String, v: &Value| match apply(raw, &name, v) {
+        Ok(()) => {
+            if !v.is_null() {
+                raw.from.insert(format!("disk.{name}"), prov.clone());
+            }
+        }
+        Err(e) => notices.push(Notice {
+            key: format!("disk.machine.{machine}.{name}"),
+            text: format!("{e} ({prov}); the other value stands"),
+        }),
+    };
+    for (name, v) in table {
+        if name == "kinds" {
+            for (word, fields) in v.as_object().into_iter().flatten() {
+                for (field, v) in fields.as_object().into_iter().flatten() {
+                    set(format!("kinds.{word}.{field}"), v);
+                }
+            }
+        } else {
+            set(name.clone(), v);
+        }
+    }
+}
+
+/// The child policy of PROJECT under PARENT: only the values whose level is `project` or `project-local` count; a key
+/// of the parent policy at those levels is ignored; the values that lower are clamped inside the parent's. None when
+/// the project sets no child value.
+fn child_of(
+    snap: &SettingsSnapshot,
+    project: &str,
+    parent: &DiskPolicy,
+    notices: &mut Vec<Notice>,
+) -> Option<ChildPolicy> {
+    let scope = Scope {
+        project: Some(project.to_string()),
+        ..Scope::default()
+    };
+    // the value and the provenance of KEY when a project level sets it
+    let at_project = |key: &str| -> Option<(Value, Provenance)> {
+        let prov = snap.provenance_in(key, &scope).ok()?;
+        if !matches!(prov.level, Level::Project | Level::ProjectLocal) {
+            return None;
+        }
+        let v = snap.value_in(key, &scope).ok()?;
+        (!v.is_null()).then_some((v, prov))
+    };
+    for key in keys().iter().filter(|k| k.role == Role::Parent) {
+        if let Some((_, prov)) = at_project(&key.name) {
+            notices.push(Notice {
+                key: key.name.clone(),
+                text: format!(
+                    "project {project} sets {} ({prov}): not a child key, ignored",
+                    key.name
+                ),
+            });
+        }
+    }
+    let mut child = ChildPolicy::default();
+    let rank = |p: &Provenance| u8::from(p.level == Level::ProjectLocal);
+    let share_of = |v: &Value| {
+        v.as_str()
+            .and_then(|s| parse_size(s).ok())
+            .and_then(|s| match s {
+                Size::Pct(p) => Some(p / 100.0),
+                _ => None,
+            })
+    };
+    for kind in ItemKind::ALL {
+        if class_of(kind) != kind || parent.kind(kind).share <= 0.0 {
+            continue;
+        }
+        let own = at_project(&format!("disk.kinds.{}.share", kind_word(kind)));
+        let all = at_project("disk.share");
+        // one level, two keys: the kind's own wins; two levels: the higher
+        let chosen = match (own, all) {
+            (Some(o), Some(a)) => Some(if rank(&a.1) > rank(&o.1) { a } else { o }),
+            (o, a) => o.or(a),
+        };
+        if let Some(share) = chosen.and_then(|(v, _)| share_of(&v)) {
+            child.share.insert(kind, share);
+        }
+    }
+    for kind in ItemKind::ALL {
+        let word = kind_word(kind);
+        let key = |f: &str| format!("disk.kinds.{word}.{f}");
+        let mut asked = parent.kind(kind);
+        let mut set = false;
+        let mut provs = Vec::new();
+        if let Some((v, p)) = at_project(&key("style")) {
+            asked.style = style_of(v.as_str().unwrap_or("value"));
+            set = true;
+            provs.push(("style", p));
+        }
+        if let Some((v, p)) = at_project(&key("max"))
+            && let Some(bytes) = v
+                .as_str()
+                .and_then(|s| parse_size(s).ok())
+                .and_then(|s| match s {
+                    Size::Bytes(b) => Some(b),
+                    Size::Pct(p) => Some((parent.total as f64 * p / 100.0) as u64),
+                    Size::PlusPct(_) => None,
+                })
+        {
+            asked.max = Some(bytes);
+            set = true;
+            provs.push(("max", p));
+        }
+        if let Some((v, p)) = at_project(&key("max-age"))
+            && let Some(s) = v.as_str().and_then(|s| parse_duration(s).ok())
+        {
+            asked.max_age_s = Some(s);
+            set = true;
+            provs.push(("max-age", p));
+        }
+        if let Some((v, p)) = at_project(&key("keep-newest"))
+            && let Some(n) = v.as_u64().and_then(|n| u32::try_from(n).ok())
+        {
+            asked.keep_newest = Some(n);
+            set = true;
+            provs.push(("keep-newest", p));
+        }
+        if !set {
+            continue;
+        }
+        let (kept, clamped) = clamp_child(&parent.kind(kind), &asked);
+        for c in clamped {
+            let prov = provs
+                .iter()
+                .find(|(f, _)| *f == c.key)
+                .map(|(_, p)| p.to_string())
+                .unwrap_or_default();
+            notices.push(Notice {
+                key: key(c.key),
+                text: format!(
+                    "project {project} asked {} ({prov}); {} stands",
+                    show(c.key, &c.asked),
+                    show(c.key, &c.used)
+                ),
+            });
+        }
+        child.kinds.insert(kind, kept);
+    }
+    (!child.share.is_empty() || !child.kinds.is_empty()).then_some(child)
+}
+
+/// A clamped value in words: seconds as days, hours or minutes, bytes as GB, a style in lower case.
+fn show(field: &str, v: &str) -> String {
+    let n = v.trim_end_matches('s').parse::<u64>().ok();
+    match (field, n) {
+        ("max-age", Some(s)) if s % 86_400 == 0 => format!("{}d", s / 86_400),
+        ("max-age", Some(s)) if s % 3_600 == 0 => format!("{}h", s / 3_600),
+        ("max-age", Some(s)) if s % 60 == 0 => format!("{}m", s / 60),
+        ("max-age", Some(s)) => format!("{s}s"),
+        ("max", Some(b)) => format!("{}GB", b as f64 / 1e9),
+        ("style", _) => v.to_lowercase(),
+        _ => v.to_string(),
+    }
 }
 
 #[cfg(test)]

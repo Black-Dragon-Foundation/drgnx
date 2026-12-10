@@ -85,7 +85,8 @@
     "work.only-user-closes"
   ],
   "prefixes": [
-    ":"
+    ":",
+    "disk."
   ],
   "suffixes": [
     "-args",
