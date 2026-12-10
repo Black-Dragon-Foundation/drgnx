@@ -1471,7 +1471,7 @@ impl Agent {
                 let tool = head[7..].to_owned();
                 let args = if rest.is_empty() { "{}" } else { rest }.to_owned();
                 let spec = self.sessions[sid].mcp.first().cloned();
-                crate::go(move || {
+                crate::go(move |_b| {
                     mcp_call(spec.as_ref(), &tool, &args);
                 });
                 self.say(sid, turn, "call: started, not waited for");
