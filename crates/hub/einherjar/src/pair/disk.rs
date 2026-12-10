@@ -171,7 +171,7 @@ fn folders(
 }
 
 /// The folders MADE removed again, deepest first.
-fn unmake(made: Vec<(OwnedFd, Vec<u8>)>) {
+fn unmake(_b: &saman::Blocking, made: Vec<(OwnedFd, Vec<u8>)>) {
     for (parent, name) in made.into_iter().rev() {
         annall::done(
             rustix::fs::unlinkat(parent.as_fd(), OsStr::from_bytes(&name), AtFlags::REMOVEDIR),
@@ -193,7 +193,7 @@ fn temp_name() -> String {
 /// up without or with another value (lost; not fatal). One that cannot be set but that TO already holds with FROM's
 /// value (a new file's SELinux context is its folder's default, usually the old file's, and a confined process may not
 /// set it) is not lost.
-fn copy_xattrs(from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Vec<String> {
+fn copy_xattrs(_b: &saman::Blocking, from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Vec<String> {
     // the kernel's bounds: a name list and a value hold at most 64 KiB
     let mut list = vec![0u8; 1 << 16];
     let Ok(n) = rustix::fs::flistxattr(from, &mut list[..]) else {

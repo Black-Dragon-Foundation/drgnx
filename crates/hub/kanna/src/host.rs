@@ -918,7 +918,7 @@ extern "C" fn child_main(arg: *mut libc::c_void) -> libc::c_int {
 /// exec'd or exited (CLONE_VFORK): nothing is read from a pipe to learn that, so a fork another thread makes between
 /// this one's pipes and its exec, holding copies of them until its own exec, holds nothing back. A failed exec is
 /// reported in `Child::errno`. The error is `(exit code, text)`: 127 not found, else 126.
-fn spawn(cfg: &HostCfg) -> Result<Spawned, (i32, String)> {
+fn spawn(_b: &saman::Blocking, cfg: &HostCfg) -> Result<Spawned, (i32, String)> {
     let setup = |e: String| (126, e);
     let argv = chromium_argv(cfg)
         .iter()

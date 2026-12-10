@@ -242,10 +242,10 @@ impl LocalRunner {
 
     /// Whether this machine is on mains power now, read from the power supplies without a probe (true when they can't
     /// be read, as on a desktop); the probe-less fallback applies the battery rule with it.
-    fn on_ac(&self, b: &saman::Blocking) -> bool {
+    fn on_ac(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
-            sleipnir::linux::probe::power_at(b, &self.sys_root).on_ac
+            sleipnir::linux::probe::power_at(&self.sys_root).on_ac
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -502,7 +502,7 @@ impl LocalRunner {
         // the count admits, but the laptop's own rules hold: light jobs only, the battery rule, its ceiling
         self.note_degraded();
         let mut m = counted(running, last, now);
-        m.on_ac = self.on_ac(b);
+        m.on_ac = self.on_ac();
         admit_on_with(job, eff, exp, &m, &self.fallback_limits(), basis)
     }
 

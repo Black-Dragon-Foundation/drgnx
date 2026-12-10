@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Whether this user may read and write P.
-fn usable(p: &Path) -> bool {
+fn usable(_b: &saman::Blocking, p: &Path) -> bool {
     rustix::fs::access(
         p,
         rustix::fs::Access::READ_OK | rustix::fs::Access::WRITE_OK,
@@ -142,7 +142,7 @@ impl Probe {
             disk_total_gb: disk.size_gb,
             disk_unused_gib: 0,
             disk_health: Default::default(),
-            on_ac: self.power(b).on_ac,
+            on_ac: self.power().on_ac,
             last_start: None,
             last_start_small: false,
             running: vec![],
@@ -283,8 +283,8 @@ impl Probe {
 
     /// The power supplies: whether one is a battery, and whether the machine is on mains power (true with no supply
     /// at all, as a desktop is).
-    pub fn power(&self, b: &saman::Blocking) -> Power {
-        power_at(b, &self.sys_root)
+    pub fn power(&self) -> Power {
+        power_at(&self.sys_root)
     }
 
     /// The CPUs online, as the kernel lists them (`0-7,16`).
@@ -310,7 +310,7 @@ impl Probe {
     }
 
     /// Free space of the runner folder's filesystem, in whole GB (10⁹ bytes), and its size.
-    pub fn disk(&self) -> io::Result<Disk> {
+    pub fn disk(&self, _b: &saman::Blocking) -> io::Result<Disk> {
         let s = rustix::fs::statvfs(&self.folder)?;
         let free = s.f_bavail.saturating_mul(s.f_frsize);
         let size = s.f_blocks.saturating_mul(s.f_frsize);
@@ -413,7 +413,7 @@ impl Probe {
             disk_free_gb: self.disk().map(|d| d.free_gb).unwrap_or(0),
             landlock_abi: landlock_abi(),
             graphical: self.graphical(),
-            battery: self.power(b).battery,
+            battery: self.power().battery,
             swap_max_settable: self.swap_max_settable(),
             others_present: self.others_present(b),
         }
@@ -730,7 +730,7 @@ pub struct Power {
 
 /// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
 /// (true with no supply at all, as a desktop is).
-pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
+pub fn power_at(sys_root: &std::path::Path) -> Power {
     let mut p = Power {
         battery: false,
         on_ac: true,
@@ -743,7 +743,6 @@ pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
         let read = |f: &str| {
             // `class/power_supply/NAME` is a link into the device tree
             eitri::read_under_string(
-                b,
                 std::path::Path::new(&sys_root),
                 std::path::Path::new(&e.path().join(f)),
                 eitri::SMALL_FILE,
@@ -1403,7 +1402,7 @@ mod tests {
         let desktop = d.path().join("sys-desktop");
         fs::create_dir_all(&desktop).unwrap();
         assert_eq!(
-            probe(&desktop).power(b),
+            probe(&desktop).power(),
             Power {
                 battery: false,
                 on_ac: true
@@ -1413,7 +1412,7 @@ mod tests {
         supply(&laptop, "BAT0", "Battery", None);
         supply(&laptop, "AC", "Mains", Some("0"));
         assert_eq!(
-            probe(&laptop).power(b),
+            probe(&laptop).power(),
             Power {
                 battery: true,
                 on_ac: false
@@ -1425,7 +1424,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            probe(&laptop).power(b),
+            probe(&laptop).power(),
             Power {
                 battery: true,
                 on_ac: true

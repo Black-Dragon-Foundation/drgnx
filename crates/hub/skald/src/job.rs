@@ -338,7 +338,13 @@ pub fn pin(
 }
 
 /// `parser.c` (and a scanner) of SRC into the shared library OUT.
-fn build(name: &str, src: &Path, work: &Path, out: &Path) -> Result<(), JobError> {
+fn build(
+    _b: &saman::Blocking,
+    name: &str,
+    src: &Path,
+    work: &Path,
+    out: &Path,
+) -> Result<(), JobError> {
     let b = |m: String| JobError::Build(m);
     let parser = src.join("parser.c");
     if !parser.is_file() {

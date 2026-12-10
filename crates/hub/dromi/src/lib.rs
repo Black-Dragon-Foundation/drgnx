@@ -627,7 +627,7 @@ mod run {
     }
 
     /// Say `opened` on `fifo`, then wait for one line back.
-    fn pause(fifo: &Path) -> io::Result<()> {
+    fn pause(_b: &saman::Blocking, fifo: &Path) -> io::Result<()> {
         // a FIFO is not a regular file: eitri refuses it
         std::fs::File::from(rustix::fs::open(
             fifo,

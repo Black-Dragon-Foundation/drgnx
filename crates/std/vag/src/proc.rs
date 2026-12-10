@@ -22,22 +22,22 @@ fn io_err(path: &Path, source: io::Error) -> Error {
 
 /// The text of PATH, a file under ROOT (`/proc`, or a test's stand-in tree): a kernel file, so its links are the
 /// kernel's own and are followed inside ROOT only (`eitri::read_under_string`).
-fn read_in(b: &saman::Blocking, root: &Path, path: &Path) -> io::Result<String> {
+fn read_in(root: &Path, path: &Path) -> io::Result<String> {
     eitri::read_under_string(root, path, READ_CAP).map_err(io::Error::from)
 }
 
-fn read(b: &saman::Blocking, root: &Path, path: &Path) -> Result<String, Error> {
-    read_in(b, root, path).map_err(|e| io_err(path, e))
+fn read(root: &Path, path: &Path) -> Result<String, Error> {
+    read_in(root, path).map_err(|e| io_err(path, e))
 }
 
 /// The proportional set size of `pid` and all its descendants, in KiB (`Pss:` of `/proc/PID/smaps_rollup`).
 /// A descendant that exits while we walk is skipped; `pid` itself must be readable.
-pub fn pss_kib(b: &saman::Blocking, pid: u32) -> Result<u64, Error> {
-    pss_kib_at(b, Path::new(PROC), pid)
+pub fn pss_kib(pid: u32) -> Result<u64, Error> {
+    pss_kib_at(Path::new(PROC), pid)
 }
 
 /// [`pss_kib`] against another `/proc` root (a fake tree in the tests).
-pub fn pss_kib_at(b: &saman::Blocking, root: &Path, pid: u32) -> Result<u64, Error> {
+pub fn pss_kib_at(root: &Path, pid: u32) -> Result<u64, Error> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for entry in fs::read_dir(root).map_err(|e| io_err(root, e))?.flatten() {
         let Some(child) = entry
@@ -47,7 +47,7 @@ pub fn pss_kib_at(b: &saman::Blocking, root: &Path, pid: u32) -> Result<u64, Err
         else {
             continue;
         };
-        if let Some(ppid) = read_in(b, root, &entry.path().join("stat"))
+        if let Some(ppid) = read_in(root, &entry.path().join("stat"))
             .ok()
             .as_deref()
             .and_then(parent_pid)
@@ -55,10 +55,10 @@ pub fn pss_kib_at(b: &saman::Blocking, root: &Path, pid: u32) -> Result<u64, Err
             children.entry(ppid).or_default().push(child);
         }
     }
-    let mut total = own_pss_kib(b, root, pid)?;
+    let mut total = own_pss_kib(root, pid)?;
     let mut queue = children.remove(&pid).unwrap_or_default();
     while let Some(next) = queue.pop() {
-        match own_pss_kib(b, root, next) {
+        match own_pss_kib(root, next) {
             Ok(kib) => total += kib,
             Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => continue,
             Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::PermissionDenied => {
@@ -71,9 +71,9 @@ pub fn pss_kib_at(b: &saman::Blocking, root: &Path, pid: u32) -> Result<u64, Err
     Ok(total)
 }
 
-fn own_pss_kib(b: &saman::Blocking, root: &Path, pid: u32) -> Result<u64, Error> {
+fn own_pss_kib(root: &Path, pid: u32) -> Result<u64, Error> {
     let path = root.join(pid.to_string()).join("smaps_rollup");
-    let text = read(b, root, &path)?;
+    let text = read(root, &path)?;
     text.lines()
         .find_map(|l| l.strip_prefix("Pss:"))
         .and_then(|rest| rest.trim().strip_suffix("kB"))
@@ -106,20 +106,15 @@ pub struct ThreadWakeups {
 /// Counts every thread of `pid`'s context switches over `window`: the deltas of
 /// `voluntary_ctxt_switches + nonvoluntary_ctxt_switches` in `/proc/PID/task/*/status`. A thread that starts inside
 /// the window counts all its switches; one that exits inside it is not listed.
-pub fn wakeups(b: &saman::Blocking, pid: u32, window: Duration) -> Result<ThreadWakeups, Error> {
-    wakeups_at(b, Path::new(PROC), pid, window)
+pub fn wakeups(pid: u32, window: Duration) -> Result<ThreadWakeups, Error> {
+    wakeups_at(Path::new(PROC), pid, window)
 }
 
 /// [`wakeups`] against another `/proc` root.
-pub fn wakeups_at(
-    b: &saman::Blocking,
-    root: &Path,
-    pid: u32,
-    window: Duration,
-) -> Result<ThreadWakeups, Error> {
-    let before = snapshot(b, root, pid)?;
+pub fn wakeups_at(root: &Path, pid: u32, window: Duration) -> Result<ThreadWakeups, Error> {
+    let before = snapshot(root, pid)?;
     stund::sleep_blocking(window);
-    let after = snapshot(b, root, pid)?;
+    let after = snapshot(root, pid)?;
     let per_thread: Vec<(String, u64)> = after
         .into_iter()
         .map(|(tid, (comm, now))| {
@@ -132,11 +127,7 @@ pub fn wakeups_at(
 }
 
 /// tid -> (comm, switches so far).
-fn snapshot(
-    b: &saman::Blocking,
-    root: &Path,
-    pid: u32,
-) -> Result<BTreeMap<u32, (String, u64)>, Error> {
+fn snapshot(root: &Path, pid: u32) -> Result<BTreeMap<u32, (String, u64)>, Error> {
     let tasks: PathBuf = root.join(pid.to_string()).join("task");
     let mut out = BTreeMap::new();
     for entry in fs::read_dir(&tasks)
@@ -151,7 +142,7 @@ fn snapshot(
             continue;
         };
         let path = entry.path().join("status");
-        let text = match read_in(b, root, &path) {
+        let text = match read_in(root, &path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue, // the thread just exited
             Err(e) => return Err(io_err(&path, e)),

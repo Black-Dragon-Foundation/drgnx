@@ -12,9 +12,9 @@ use vefr::{Buffer, Edit, Stamp, WriterKey};
 const GIB: usize = 1 << 30;
 const EDITS: usize = 10_000;
 
-fn pss_bytes(b: &saman::Blocking) -> f64 {
+fn pss_bytes() -> f64 {
     let rollup = format!("/proc/{}/smaps_rollup", std::process::id());
-    let s = eitri::read_under_string(b, Path::new("/proc"), Path::new(&rollup), 1 << 20)
+    let s = eitri::read_under_string(Path::new("/proc"), Path::new(&rollup), 1 << 20)
         .unwrap_or_default();
     s.lines()
         .find_map(|l| l.strip_prefix("Pss:"))

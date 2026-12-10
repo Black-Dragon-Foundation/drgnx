@@ -627,7 +627,7 @@ mod linux {
     }
 
     /// `path` as an `O_PATH` fd, with no link followed anywhere in it. `None`: missing or a link (skipped).
-    fn open_no_links(path: &Path) -> Result<Option<OwnedFd>, LandlockError> {
+    fn open_no_links(_b: &saman::Blocking, path: &Path) -> Result<Option<OwnedFd>, LandlockError> {
         match rustix::fs::openat2(
             rustix::fs::CWD,
             path,
@@ -646,7 +646,7 @@ mod linux {
 
     /// Apply `desc` to the calling thread with `CompatLevel::HardRequirement`: `desc` asks only for rights its ABI
     /// has, so on a correct kernel the compat level decides nothing; it is the backstop (review S3).
-    pub(super) fn apply(desc: &RulesetDesc) -> Result<(), LandlockError> {
+    pub(super) fn apply(_b: &saman::Blocking, desc: &RulesetDesc) -> Result<(), LandlockError> {
         let mut ruleset = Ruleset::default()
             .set_compatibility(CompatLevel::HardRequirement)
             .handle_access(fs_bits(&desc.handled_fs))

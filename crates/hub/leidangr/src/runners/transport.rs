@@ -533,7 +533,7 @@ mod openssh_impl {
     }
 
     /// `true` on HANDLE's master within [`ROUND_TRIP_DEADLINE`]: a real trip to the runner and back.
-    async fn noop(handle: &Arc<Session>) -> Result<Duration, LinkError> {
+    async fn noop(_b: &saman::Blocking, handle: &Arc<Session>) -> Result<Duration, LinkError> {
         let start = clock::real_now();
         let mut cmd = Session::to_command(handle.clone(), "true");
         cmd.stdin(Stdio::null())
@@ -558,6 +558,7 @@ mod openssh_impl {
 
     /// One session on HANDLE's master running ARGV, holding PERMIT until it is dropped. HEARD taps its stdout.
     async fn session(
+        _b: &saman::Blocking,
         handle: &Arc<Session>,
         argv: &[String],
         heard: Option<Arc<Heard>>,

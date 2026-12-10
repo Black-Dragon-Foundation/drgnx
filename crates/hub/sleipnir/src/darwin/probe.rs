@@ -262,7 +262,7 @@ const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// The machine read now: one call to each tool, in the runner account. ROOT is the runner folder (its volume's free
 /// space).
 #[cfg(all(target_os = "macos", feature = "runner"))]
-pub fn read(root: &std::path::Path) -> Raw {
+pub fn read(_b: &saman::Blocking, root: &std::path::Path) -> Raw {
     use crate::linux::run::limited;
     let out = |prog: &str, args: &[&str]| -> String {
         limited(std::path::Path::new(prog), args, &[], TOOL_LIMIT)

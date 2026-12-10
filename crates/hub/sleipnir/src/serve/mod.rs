@@ -880,7 +880,7 @@ impl<W: Write + 'static> Serve<W> {
             }
             Frame::UnitsPlan { r, argv, skip } => self.units_plan(&r, argv, skip),
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
-            Frame::Cancel { r } => self.cancel(b2, &r),
+            Frame::Cancel { r } => self.cancel(&r),
             Frame::Head { at, mem_mib, cpu } => {
                 self.head = (at > 0).then_some(admit::HeadHere {
                     need: forseti::Need { mem_mib, cpu },
@@ -1557,7 +1557,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The hub's cancel of attempt R: marked, then a started one killed (its end says `cancelled`), one not started
     /// ended `cancelled` here; on the control class, holding the attempt.
-    fn cancel(&mut self, b2: &saman::Blocking, r: &JobRef) -> Next {
+    fn cancel(&mut self, r: &JobRef) -> Next {
         let Some(l) = self.find(r) else {
             return Next::Go;
         };

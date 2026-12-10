@@ -893,7 +893,17 @@ impl<'ast> Visit<'ast> for State<'_> {
                 );
             }
             self.check_raw_graph(span, &segs);
-            if !self.tokens.iter().any(|t| *t)
+            // a `flock` waits only for a lock it may have to wait for: an unlock and a try-lock never wait
+            let no_wait = last == "flock"
+                && c.args.last().is_some_and(|a| {
+                    matches!(a, Expr::Path(p) if p.path.segments.last().is_some_and(|s| {
+                        s.ident == "Unlock"
+                            || s.ident == "NonBlockingLockExclusive"
+                            || s.ident == "NonBlockingLockShared"
+                    }))
+                });
+            if !no_wait
+                && !self.tokens.iter().any(|t| *t)
                 && let Some(id) = self.rule("blocking-without-token")
                 && let Some(full) = self
                     .aliases

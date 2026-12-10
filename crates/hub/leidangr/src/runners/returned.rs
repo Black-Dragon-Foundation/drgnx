@@ -702,7 +702,7 @@ fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal>
 }
 
 /// The folder PATH, opened (a link refused).
-fn open_dir(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+fn open_dir(_b: &saman::Blocking, path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::OFlags;
     Ok(rustix::fs::open(
         path,

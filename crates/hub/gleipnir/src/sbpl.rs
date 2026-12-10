@@ -420,7 +420,7 @@ pub fn quote(s: &str) -> Result<String, Refusal> {
 /// planted before is used: an existing name is never reused, another random suffix is tried), returned as its true
 /// name. `sid` is a plain name: letters, digits, `.`, `_`, `-`, not starting with `.` or `-`, at most 64 bytes.
 /// Removing it is the caller's job.
-pub fn session_tmpdir(parent: &Path, sid: &str) -> io::Result<PathBuf> {
+pub fn session_tmpdir(_b: &saman::Blocking, parent: &Path, sid: &str) -> io::Result<PathBuf> {
     use rustix::fs::{Mode as Perm, OFlags};
     use std::os::unix::fs::DirBuilderExt;
     let plain = !sid.is_empty()

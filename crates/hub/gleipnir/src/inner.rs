@@ -319,7 +319,7 @@ pub fn status_deadline(spec: &InnerSpec) -> Duration {
 /// F_SEAL_SEAL`), its offset at 0, close-on-exec (the spawn moves it to fd 3). At most [`SPEC_MAX`] bytes.
 // Linux only: the memfd and the helper. Android: no backend; fails closed.
 #[cfg(target_os = "linux")]
-pub fn spec_memfd(spec: &InnerSpec) -> io::Result<OwnedFd> {
+pub fn spec_memfd(_b: &saman::Blocking, spec: &InnerSpec) -> io::Result<OwnedFd> {
     use rustix::fs::{MemfdFlags, SealFlags, SeekFrom};
     let json = serde_json::to_vec(spec)?;
     if json.len() > SPEC_MAX {
@@ -772,7 +772,11 @@ mod linux {
     /// the ready pipe at fd 4, every fd from 5 closed, then Landlock (the plan's layer, floor
     /// [`crate::LANDLOCK_FLOOR_BROWSER`]) and the browser filter ([`seccomp::compile_browser`]). The parent closes its
     /// copy of the hub's end, so only the host holds it, and waits.
-    fn start_browser(b: &BrowserPlan, abi_cap: Option<u8>) -> Result<ChildGuard, String> {
+    fn start_browser(
+        _b: &saman::Blocking,
+        b: &BrowserPlan,
+        abi_cap: Option<u8>,
+    ) -> Result<ChildGuard, String> {
         if b.argv.first().is_none_or(|p| !p.starts_with('/')) {
             return Err("the browser host's program must be an absolute path".into());
         }
@@ -878,7 +882,7 @@ mod linux {
 
     /// The browser's own dir, made 0700 before its layer exists (a write root that does not exist is skipped). One
     /// that is there already must be a directory of this user's, not a link.
-    fn own_dir(dir: &std::path::Path) -> Result<(), String> {
+    fn own_dir(_b: &saman::Blocking, dir: &std::path::Path) -> Result<(), String> {
         use rustix::fs::{AtFlags, FileType, Mode};
         let shown = dir.display();
         match rustix::fs::mkdir(dir, Mode::RWXU) {
@@ -1047,7 +1051,7 @@ mod linux {
 
     /// The spec at `fd`: a memfd sealed against every change, at most [`SPEC_MAX`] bytes, read from offset 0.
     /// The fd is closed whatever happens.
-    fn read_spec(fd: i32) -> Result<InnerSpec, String> {
+    fn read_spec(_b: &saman::Blocking, fd: i32) -> Result<InnerSpec, String> {
         // SAFETY: F_GETFD only asks whether the number is an open descriptor.
         if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
             return Err(format!("no spec at fd {fd}"));
@@ -1099,7 +1103,7 @@ mod linux {
     /// write end at fd 3, every other fd above 2 closed, an empty environment. Its argv gets `--parent-pid` and this
     /// process's pid last: the relay refuses to start under any other parent, so one whose parent died before it
     /// ran ends at once (Gleipnir T11-1).
-    fn start_relay(r: &RelayPlan) -> Result<ChildGuard, String> {
+    fn start_relay(_b: &saman::Blocking, r: &RelayPlan) -> Result<ChildGuard, String> {
         if r.argv.first().is_none_or(|p| !p.starts_with('/')) {
             return Err("the relay's program must be an absolute path".into());
         }

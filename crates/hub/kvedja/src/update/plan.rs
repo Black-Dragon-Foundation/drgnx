@@ -165,7 +165,7 @@ pub fn files_of(env: &Env, s: &Schema) -> Vec<PathBuf> {
 }
 
 /// The free bytes of the file system that holds DIR (0 when it cannot be read).
-pub fn free_bytes(dir: &Path) -> u64 {
+pub fn free_bytes(_b: &saman::Blocking, dir: &Path) -> u64 {
     let mut at = dir;
     // a folder that is not made yet is as free as its nearest parent
     while !at.exists() {

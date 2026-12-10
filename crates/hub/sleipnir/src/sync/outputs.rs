@@ -145,7 +145,7 @@ fn write_meta(b: &saman::Blocking, dir: &Path, m: &Meta) -> villa::Result<()> {
 }
 
 /// A lock try: whether OP was taken (a lock someone holds is `false`).
-fn try_lock(f: &fs::File, op: FlockOperation) -> io::Result<bool> {
+fn try_lock(_b: &saman::Blocking, f: &fs::File, op: FlockOperation) -> io::Result<bool> {
     match flock(f, op) {
         Ok(()) => Ok(true),
         Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
@@ -175,6 +175,7 @@ fn number(dir: &Path) -> Option<u32> {
 /// Gives every file of the SOURCE tree that differs from MANIFEST (all of them when there is none and the folder has
 /// files) mtime now; returns how many.
 fn sync_mtimes(
+    _b: &saman::Blocking,
     src: &Path,
     tree: &[(String, String)],
     manifest: Option<&BTreeMap<String, String>>,

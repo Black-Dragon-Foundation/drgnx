@@ -34,7 +34,7 @@ use super::{Result, refused};
 pub const GB: u64 = 1_000_000_000;
 
 /// `statvfs` of `path`.
-pub fn df(path: &Path) -> io::Result<Df> {
+pub fn df(_b: &saman::Blocking, path: &Path) -> io::Result<Df> {
     let s = rustix::fs::statvfs(path)?;
     Ok(Df {
         total: s.f_blocks * s.f_frsize,

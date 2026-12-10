@@ -24,8 +24,8 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// The text of a `/proc` file (the kernel's own links are followed inside `/proc`).
-fn proc_text(b: &saman::Blocking, path: &Path) -> std::io::Result<String> {
-    eitri::read_under_string(b, Path::new("/proc"), path, 1 << 20).map_err(std::io::Error::from)
+fn proc_text(path: &Path) -> std::io::Result<String> {
+    eitri::read_under_string(Path::new("/proc"), path, 1 << 20).map_err(std::io::Error::from)
 }
 
 /// One fake process: `<root>/<pid>/stat` (with an awkward comm) and `<root>/<pid>/smaps_rollup`.
@@ -45,19 +45,18 @@ fn fake_proc(b: &saman::Blocking, root: &Path, pid: u32, ppid: u32, pss_kb: u64)
     .unwrap();
 }
 
-fn tid_of(b: &saman::Blocking, comm: &str) -> Option<u32> {
+fn tid_of(comm: &str) -> Option<u32> {
     for entry in fs::read_dir("/proc/self/task").unwrap().flatten() {
         let tid = entry.file_name().to_string_lossy().parse::<u32>().unwrap();
-        if proc_text(b, &entry.path().join("comm")).is_ok_and(|c| c.trim_end() == comm) {
+        if proc_text(&entry.path().join("comm")).is_ok_and(|c| c.trim_end() == comm) {
             return Some(tid);
         }
     }
     None
 }
 
-fn thread_state(b: &saman::Blocking, tid: u32) -> String {
-    let status =
-        proc_text(b, Path::new(&format!("/proc/self/task/{tid}/status"))).unwrap_or_default();
+fn thread_state(tid: u32) -> String {
+    let status = proc_text(Path::new(&format!("/proc/self/task/{tid}/status"))).unwrap_or_default();
     status
         .lines()
         .find_map(|l| l.strip_prefix("State:"))
@@ -77,7 +76,7 @@ fn entry(w: &vag::ThreadWakeups, comm: &str) -> u64 {
 #[test]
 fn pss_of_self_is_nonzero() {
     saman::entry(|b| {
-        assert!(pss_kib(b, std::process::id()).unwrap() > 0);
+        assert!(pss_kib(std::process::id()).unwrap() > 0);
     })
     .unwrap();
 }
@@ -91,8 +90,8 @@ fn pss_sums_process_tree() {
         fake_proc(b, &root, 102, 101, 300); // grandchild
         fake_proc(b, &root, 103, 1, 5000); // unrelated
         fake_proc(b, &root, 104, 100, 40); // second child
-        assert_eq!(pss_kib_at(b, &root, 100).unwrap(), 1540);
-        assert_eq!(pss_kib_at(b, &root, 101).unwrap(), 500);
+        assert_eq!(pss_kib_at(&root, 100).unwrap(), 1540);
+        assert_eq!(pss_kib_at(&root, 101).unwrap(), 500);
     })
     .unwrap();
 }
@@ -101,7 +100,7 @@ fn pss_sums_process_tree() {
 fn pss_of_missing_pid_is_error() {
     saman::entry(|b| {
         let root = scratch("missing");
-        assert!(matches!(pss_kib_at(b, &root, 4242), Err(Error::Io { .. })));
+        assert!(matches!(pss_kib_at(&root, 4242), Err(Error::Io { .. })));
     })
     .unwrap();
 }
@@ -132,9 +131,9 @@ fn idle_thread_has_zero_wakeups() {
                 g = cv.wait(g).unwrap();
             }
         }
-        let tid = tid_of(b2, "idle-parked").expect("the parked thread is listed");
+        let tid = tid_of("idle-parked").expect("the parked thread is listed");
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !thread_state(b2, tid).starts_with('S') {
+        while !thread_state(tid).starts_with('S') {
             assert!(
                 Instant::now() < deadline,
                 "the parked thread never went to sleep"
@@ -142,7 +141,7 @@ fn idle_thread_has_zero_wakeups() {
             thread::yield_now();
         }
 
-        let w = wakeups(b2, std::process::id(), Duration::from_secs(2)).unwrap();
+        let w = wakeups(std::process::id(), Duration::from_secs(2)).unwrap();
         assert_eq!(entry(&w, "idle-parked"), 0, "{:?}", w.per_thread);
 
         let (lock, cv) = &*pair;
@@ -168,7 +167,7 @@ fn busy_thread_counts() {
             })
             .unwrap()
         };
-        let w = wakeups(b2, std::process::id(), Duration::from_millis(500)).unwrap();
+        let w = wakeups(std::process::id(), Duration::from_millis(500)).unwrap();
         stop.store(true, Ordering::Relaxed);
         worker.join().unwrap();
         assert!(entry(&w, "busy-sleeper") >= 100, "{:?}", w.per_thread);

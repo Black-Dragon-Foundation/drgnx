@@ -493,7 +493,7 @@ fn now() -> f64 {
 
 /// PID's start time while it runs (a zombie has ended), else `None`.
 pub fn owner_start(b: &saman::Blocking, pid: i32) -> Option<u64> {
-    if pid <= 0 || !draugr::alive(pid) || peer::zombie(b, pid) {
+    if pid <= 0 || !draugr::alive(pid) || peer::zombie(pid) {
         return None;
     }
     draugr::start_time(b, pid).ok()
@@ -1631,11 +1631,11 @@ impl Sessions {
 
 /// `mcp/attach {kind}` on connection S: the identity of the agent that started the bridge (the peer's parent),
 /// `ext:KIND:PID-HASH`, its home the folder S's hello named.  Never from a claim.
-pub fn outside(b: &saman::Blocking, s: &Session, kind: &str) -> Result<Identity, Error> {
+pub fn outside(s: &Session, kind: &str) -> Result<Identity, Error> {
     let pid = s
         .peer_pid
         .ok_or_else(|| internal("the bridge's process cannot be read from its connection"))?;
-    let parent = peer::parent_of(b, pid)
+    let parent = peer::parent_of(pid)
         .map_err(|e| internal(format!("the bridge's parent process cannot be read: {e}")))?;
     if parent.pid <= 1 {
         return Err(error(
@@ -1902,7 +1902,7 @@ mod tests {
                 )
             };
             assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
-            assert!(peer::zombie(b, pid as i32), "ended, not reaped");
+            assert!(peer::zombie(pid as i32), "ended, not reaped");
             assert!(!owner_alive(&row(pid, start)), "a zombie is gone");
             child.wait().unwrap();
             assert!(!owner_alive(&row(pid, start)));

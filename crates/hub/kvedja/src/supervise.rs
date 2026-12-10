@@ -788,7 +788,7 @@ fn stop_ratatoskr(
         return 0;
     }
     // the target is the process listening on the socket, never what the lock's text or a command line names
-    let signalled = peer::listener_of(b, socket).and_then(|listener| {
+    let signalled = peer::listener_of(socket).and_then(|listener| {
         let p = lock::signal_target(pid, start, &listener, |p| start_time_of(b, p))?;
         listener
             .terminate()

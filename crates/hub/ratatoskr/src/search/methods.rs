@@ -623,7 +623,7 @@ impl Hub {
     }
 
     /// `status.watch`: the inotify budget and each open project's watches.
-    pub fn watch_status(&self, b: &saman::Blocking) -> runstav::methods::hub::WatchStatus {
+    pub fn watch_status(&self) -> runstav::methods::hub::WatchStatus {
         use runstav::methods::hub::{ProjectWatch, WatchStatus};
         let mut projects = Vec::new();
         {
@@ -642,7 +642,6 @@ impl Hub {
         WatchStatus {
             // a `/proc` read never waits on a disk (the concurrency standard): no token
             max_user_watches: eitri::read_under_string(
-                b,
                 Path::new("/proc"),
                 Path::new(MAX_USER_WATCHES),
                 64,

@@ -273,9 +273,9 @@ mod window {
             rec.control(r#"{"cmd":"present","advance_ns":16666667}"#);
             let pid = u32::try_from(ed.pid()).unwrap();
             // the first frame's callback and its log line settle first
-            vag::wakeups(b, pid, Duration::from_secs(1)).unwrap();
+            vag::wakeups(pid, Duration::from_secs(1)).unwrap();
             assert_eq!(stub.connections(), 1, "the link is ready before the count");
-            let w = vag::wakeups(b, pid, Duration::from_secs(10)).unwrap();
+            let w = vag::wakeups(pid, Duration::from_secs(10)).unwrap();
             assert_eq!(w.total, 0, "{:?}", w.per_thread);
             close(&rec, ed);
             drop(stub);

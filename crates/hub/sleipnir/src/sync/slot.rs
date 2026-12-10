@@ -606,7 +606,7 @@ fn copy_tree(b: &saman::Blocking, src: &Path, dst: &Path, plain: &mut bool) -> R
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn clone(to: &fs::File, from: &fs::File) -> bool {
+fn clone(_b: &saman::Blocking, to: &fs::File, from: &fs::File) -> bool {
     rustix::fs::ioctl_ficlone(to, from).is_ok()
 }
 

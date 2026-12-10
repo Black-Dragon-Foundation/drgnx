@@ -77,14 +77,13 @@ fn in_batches(ids: &[Vec<u32>], budget: usize) -> Vec<Vec<Vec<u32>>> {
     out
 }
 
-fn vram_mb(b: &saman::Blocking) -> u64 {
+fn vram_mb() -> u64 {
     let Ok(cards) = std::fs::read_dir("/sys/class/drm") else {
         return 0;
     };
     let used = cards.flatten().filter_map(|c| {
         // `class/drm/cardN/device` is a link the kernel owns
         eitri::read_under_string(
-            b,
             std::path::Path::new("/sys"),
             &c.path().join("device/mem_info_vram_used"),
             1 << 28,
@@ -108,11 +107,11 @@ fn peak_rss(b: &saman::Blocking) -> String {
 }
 
 fn row(b: &saman::Blocking, name: &str, budget: usize, tuning: Tuning) {
-    let before = vram_mb(b);
+    let before = vram_mb();
     let start = stund::real::instant();
     let mut model = load(tuning);
     let loaded = start.elapsed();
-    let after_load = vram_mb(b).saturating_sub(before);
+    let after_load = vram_mb().saturating_sub(before);
     let texts = corpus(b);
     let start = stund::real::instant();
     let ids: Vec<Vec<u32>> = texts.iter().map(|t| model.encode_doc(t)).collect();
@@ -124,7 +123,7 @@ fn row(b: &saman::Blocking, name: &str, budget: usize, tuning: Tuning) {
     let start = stund::real::instant();
     for batch in &batches {
         worst = worst.max(model.embed_ids(batch).unwrap().worst_submit);
-        peak = peak.max(vram_mb(b));
+        peak = peak.max(vram_mb());
     }
     let s = start.elapsed().as_secs_f64();
     annall::cli_out(&format!(
