@@ -1552,7 +1552,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn clean_keeps_current_previous_and_three_more_and_three_backup_sets() {
+fn clean_keeps_current_previous_the_newest_four_older_and_three_backup_sets() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
@@ -1570,12 +1570,12 @@ fn clean_keeps_current_previous_and_three_more_and_three_backup_sets() {
             said.push(l.to_string())
         })
         .unwrap();
-        // current v8, previous v7, and the three newest of the others: v6, v5, v4
+        // current v8, previous v7 (held), and of the older ones the newest four: v6, v5, v4, v3
         assert_eq!(
             names(&layout.versions()),
-            ["v4", "v5", "v6", "v7", "v8"].map(String::from)
+            ["v3", "v4", "v5", "v6", "v7", "v8"].map(String::from)
         );
-        assert_eq!(out.versions.len(), 3);
+        assert_eq!(out.versions.len(), 2);
         assert_eq!(
             names(&layout.backup_root()),
             ["pre-c6", "pre-c7", "pre-c8"].map(String::from)
