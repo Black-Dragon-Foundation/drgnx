@@ -139,6 +139,19 @@ impl Bus {
             .collect()
     }
 
+    /// STORE's newest change, as the owner published it (none: it published none since it registered, or its ring is empty).
+    /// For a store whose change is the whole fact (a [`crate::Delta::Pressure`]): the reader asks the bus, never the owner.
+    pub fn last(&self, store: &StoreId) -> Option<Change> {
+        let _stub = (store, &self.inner);
+        None
+    }
+
+    /// The newest change of every store whose name starts with PREFIX, in store order.
+    pub fn lasts_of(&self, prefix: &str) -> Vec<Change> {
+        let _stub = (prefix, &self.inner);
+        Vec::new()
+    }
+
     /// A subscription from CURSORS (one per store it follows; a [`Cursor::start`] for a store it has seen nothing of).
     pub fn subscribe(&self, cursors: impl IntoIterator<Item = Cursor>) -> Subscription {
         Subscription {

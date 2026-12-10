@@ -328,6 +328,11 @@ impl VectorCache {
         self.handle.pressure_watch()
     }
 
+    /// The cache thread's pressure is the fact `store-pressure/vectors/<file>` on BUS from now on.
+    pub fn publish_pressure(&self, bus: &straumr::Bus) {
+        self.handle.publish_pressure(bus);
+    }
+
     /// The store thread takes EVENT as a measurement of its own: a test's way to put the cache under pressure.
     #[cfg(feature = "test-hooks")]
     pub async fn observe_pressure(&self, event: urdr::pressure::Event) -> Result<(), StoreError> {

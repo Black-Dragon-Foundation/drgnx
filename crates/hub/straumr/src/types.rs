@@ -66,6 +66,20 @@ pub enum Delta {
     Snapshot,
     /// The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.
     Docs { ids: BTreeSet<String> },
+    /// A store thread's pressure moved (`urdr::pressure`): a fact of this run, not a record. The store thread is the
+    /// only publisher; the fact is the value itself (the thread keeps no other copy a reader could ask), so a reader takes
+    /// the ring's newest change ([`crate::Bus::last`]). Two of them join into the newer.
+    Pressure {
+        /// The store's file, with its folder (`code/ab12.db`).
+        store: String,
+        /// `normal`, `elevated` or `saturated`.
+        state: String,
+        /// The reason in words, with its number (none for `normal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        /// The time of day (milliseconds since the epoch) the state was entered.
+        at_ms: u64,
+    },
 }
 
 impl Delta {
@@ -87,7 +101,7 @@ impl Delta {
                 Some(names)
             }
             Delta::State { roots } => Some(roots),
-            Delta::Snapshot => None,
+            Delta::Snapshot | Delta::Pressure { .. } => None,
         };
         set.into_iter().chain(extra).flatten().map(String::as_str)
     }
@@ -144,6 +158,8 @@ impl Delta {
                 true
             }
             (Delta::Snapshot, Delta::Snapshot) => true,
+            // the stub of the red run: the newer pressure does not replace the older yet
+            (Delta::Pressure { .. }, Delta::Pressure { .. }) => false,
             _ => false,
         }
     }

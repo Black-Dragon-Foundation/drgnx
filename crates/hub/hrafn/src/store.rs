@@ -359,6 +359,8 @@ impl CodeStore {
             &self.instance_id().await?,
             self.epoch().await?,
         );
+        // the store thread's pressure is a fact on the same bus (`store-pressure/code/<id>.db`)
+        self.reader.0.publish_pressure(&bus);
         if self.bus.set((bus, store)).is_err() {
             tracing::warn!("{name}: the store publishes on a bus already");
         }

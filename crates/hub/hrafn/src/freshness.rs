@@ -23,6 +23,9 @@ pub enum LagWhy {
     Owed,
     /// Files changed since the rows were written, and not read at query time within the budget.
     Budget,
+    /// Tier 1 is behind (a pass is due, a save is owed) and the store thread says its disk is saturated
+    /// (`urdr::pressure`): the pass goes on, and the rows come when the disk can take them.
+    StoreBusy,
 }
 
 impl LagWhy {
@@ -36,6 +39,7 @@ impl LagWhy {
             LagWhy::BasePass => "base-pass",
             LagWhy::Owed => "owed",
             LagWhy::Budget => "budget",
+            LagWhy::StoreBusy => "store-busy",
         }
     }
 }

@@ -39,6 +39,13 @@ pub(super) fn recheck_in(readings: &[Reading], overriding: bool) -> Option<Durat
         .min()
 }
 
+/// Whether an answer says `store-busy`: tier 1 is BEHIND and the code store's thread says its disk is saturated (a fresh
+/// reading: a stale one is no evidence of the disk now).
+pub(super) fn store_busy(reading: &Reading, behind: bool) -> bool {
+    let _unjudged = (reading, behind);
+    false
+}
+
 /// The wire's entry for STORE's reading: the state, the reason in words, and the seconds since the thread measured.
 pub fn wire(store: &str, reading: &Reading) -> StorePressure {
     StorePressure {
@@ -46,6 +53,7 @@ pub fn wire(store: &str, reading: &Reading) -> StorePressure {
         state: reading.pressure.name().to_owned(),
         why: reading.pressure.why().map(|w| w.text()),
         seen_ago_s: reading.age().map(|a| a.as_secs()),
+        since_s: None,
     }
 }
 
@@ -138,6 +146,25 @@ mod tests {
             "a stale reading is no evidence"
         );
         assert_eq!(recheck_in(&[elevated], false), None);
+    }
+
+    /// An answer says `store-busy` only when tier 1 is behind and the thread's fresh reading is `saturated`.
+    #[test]
+    fn store_busy_needs_a_fresh_saturated_reading_and_tier_1_behind() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let at = Instant::ORIGIN;
+        let saturated = reading(jammed(at), at);
+        let elevated = reading(slow(at), at);
+        assert!(store_busy(&saturated, true));
+        assert!(!store_busy(&saturated, false), "tier 1 is not behind");
+        assert!(!store_busy(&elevated, true), "elevated is no stall");
+        assert!(!store_busy(&Reading::UNSEEN, true));
+        clock.advance(urdr::pressure::STALE);
+        assert!(
+            !store_busy(&saturated, true),
+            "a stale reading is no evidence"
+        );
     }
 
     /// The wire says the state, the words of the reason and how old the reading is.

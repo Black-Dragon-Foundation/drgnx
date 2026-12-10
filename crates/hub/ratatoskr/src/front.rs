@@ -494,7 +494,22 @@ impl Front {
             busy: self.core.agents.busy_ids(),
             recording: crate::recording::status(),
             watch: Some(self.search.watch_status()),
+            pressure: self.pressure_status(),
         }
+    }
+
+    /// `status.pressure`: the newest `store-pressure/*` fact of each store, as the bus holds it. The store threads publish
+    /// their own pressure (the one writer each); nothing here walks the stores or asks them.
+    fn pressure_status(&self) -> Vec<runstav::methods::hub::StorePressure> {
+        let now_ms = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        self.bus
+            .bus()
+            .lasts_of(runstav::methods::hub::PRESSURE_FACTS)
+            .iter()
+            .filter_map(|c| runstav::methods::hub::StorePressure::from_change(c, now_ms))
+            .collect()
     }
 
     /// The settings files read again when a stamp changed (at start, and when a session starts); the problems the last

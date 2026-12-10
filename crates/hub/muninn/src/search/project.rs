@@ -1057,6 +1057,8 @@ impl Project {
     pub async fn publish_to(&self, bus: straumr::Bus) -> Result<(), ProjectError> {
         let name = format!("hrafn/{}", self.inner.id);
         self.inner.store.publish_to(bus.clone(), &name).await?;
+        // the vector caches' pressure is a fact on the bus too (the state's, shared by every project)
+        self.inner.caches.publish_pressure_to(&bus);
         let state_name = format!("hrafn-state/{}", self.inner.id);
         let owner = straumr::Volatile::new(&bus, &state_name, urdr::new_instance());
         if self
