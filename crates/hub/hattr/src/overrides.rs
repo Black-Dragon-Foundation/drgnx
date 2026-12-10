@@ -306,11 +306,9 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "agents.remote-commands" => values.agents_remote_commands = de(v)?,
         "agents.hook-generators" => values.agents_hook_generators = de(v)?,
         "agents.hook-stop-decisions" => values.agents_hook_stop_decisions = de(v)?,
-        "ai.writing-style" => {
-            let s: String = de(v)?;
-            super::check_style(&s).map_err(|m| refused("", m.message()))?;
-            values.ai_writing_style = s;
-        }
+        // any name decodes: decoding is pure, and the styles folder is checked where the store blocks
+        // ([`super::check_style`]: the writes, and the load of a settings file)
+        "ai.writing-style" => values.ai_writing_style = de(v)?,
         "agents.browser-program" => {
             let p = de(v)?;
             super::check_browser_program(&p).map_err(|m| refused("", m.message()))?;

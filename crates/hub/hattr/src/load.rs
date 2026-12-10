@@ -10,6 +10,8 @@
 //! - A file that does not read (refused, or not well-formed): its level stays as it was, so every `strict` setting has
 //!   its shipped default and every other one its last good value from `kv` (else its default).  One problem says why.
 //! - An entry whose value does not fit falls back alone, by the same rule; its problem names the file and the line.
+//! - A writing style name that names no style (the shipped ones, the user's `styles` folder) is a problem of its file
+//!   at its line; the name stays, and the session that starts with it is refused.
 //! - Every other key is skipped (the editor's, a package's, an unknown name): never an error.
 
 use std::collections::BTreeMap;
@@ -22,7 +24,7 @@ use runstav::methods::gateway::ProviderConfig;
 use serde_json::Value;
 use skipan::{Kind, Level, Merge, Options, Scope, SettingsSnapshot};
 
-use super::{OnError, RUNTIME, RuntimeValues, defaults, overrides, providers};
+use super::{OnError, RUNTIME, RuntimeValues, STYLE_KEY, defaults, overrides, providers};
 
 /// The user's file, in the config folder.
 pub const FILE: &str = skipan::USER_FILE;
@@ -242,10 +244,40 @@ pub(crate) fn attach_config(stack: &skipan::Settings, config_dir: &Path) {
 pub fn load(b: &saman::Blocking, config_dir: &Path, kv: &Kv) -> Loaded {
     let stack = build_stack(kv);
     attach_config(&stack, config_dir);
-    let problems = stack
-        .reload(b)
-        .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
+    let problems = reload(b, &stack);
     assemble(&stack, Some(&config_dir.join(FILE)), problems)
+}
+
+/// STACK's files read again: skipan's problems, then the style problem ([`style_problem`]).
+pub(crate) fn reload(b: &saman::Blocking, stack: &skipan::Settings) -> Vec<String> {
+    let mut problems = match stack.reload(b) {
+        Ok(p) => p,
+        Err(e) => return vec![format!("the settings did not reload: {e}")],
+    };
+    problems.extend(style_problem(b, stack));
+    problems
+}
+
+/// The problem of the writing style a settings file names, when no style has that name (decoding takes any name, so
+/// the styles folder is checked here, at the load of the file).  A name from no file (the default, an override) is
+/// not this check's: an override is checked when it is sent.
+pub(crate) fn style_problem(b: &saman::Blocking, stack: &skipan::Settings) -> Option<String> {
+    let snap = stack.snapshot();
+    let scope = Scope::default();
+    let Ok(skipan::Provenance {
+        source: skipan::Source::File { path, line },
+        ..
+    }) = snap.provenance(STYLE_KEY)
+    else {
+        return None;
+    };
+    let name = snap.value_in(STYLE_KEY, &scope).ok()?;
+    let e = super::check_style(b, name.as_str().unwrap_or_default()).err()?;
+    Some(format!(
+        "{}:{line}: `{STYLE_KEY}`: {}",
+        path.display(),
+        e.message()
+    ))
 }
 
 /// The user's file at PATH (none: a front with no config folder), as the last read found it.

@@ -162,6 +162,38 @@ fn check_set(project: Option<&str>, list: &[Override]) -> Result<(), runstav::wi
     Ok(())
 }
 
+/// The style names of LIST checked against the styles folder (on the FS class): the first one that names no style
+/// is refused with its path, as [`check_set`] refuses a value.
+async fn check_set_styles(list: &[Override]) -> Result<(), runstav::wire::Error> {
+    let names: Vec<(usize, String)> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.name == super::STYLE_KEY)
+        .filter_map(|(i, o)| o.value.as_str().map(|s| (i, s.to_string())))
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let first_bad = saman::blocking::FS
+        .run("hattr-style-check", move |b| {
+            names.into_iter().find_map(|(i, name)| {
+                super::check_style(b, &name)
+                    .err()
+                    .map(|e| (i, e.message().to_string()))
+            })
+        })
+        .await
+        .map_err(|e| stofn::errors::internal(format!("the styles were not checked: {e}")))?;
+    match first_bad {
+        None => Ok(()),
+        Some((i, message)) => Err(runstav::wire::Error {
+            code: runstav::wire::ErrorCode::InvalidParams,
+            message,
+            path: Some(format!("overrides[{i}].value")),
+        }),
+    }
+}
+
 /// A project the hub serves: the worktree its `project` file is read from, the main checkout (the id's path, and
 /// the base of its project-local file's header) and where the project-local file is (none without a config folder).
 #[derive(Clone, Debug)]
@@ -422,10 +454,7 @@ impl Settings {
         saman::lock(&self.served).insert(id.clone(), served);
         self.served_moved.notify_one();
         let before = self.current().loaded.problems.clone();
-        let problems = self
-            .stack
-            .reload(b)
-            .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
+        let problems = load::reload(b, &self.stack);
         *saman::lock(&self.reload_problems) = problems;
         *saman::lock(&self.stamps) = self.file_stamps();
         self.recompute();
@@ -728,6 +757,11 @@ impl Settings {
                     })
                 },
             )?;
+            if key == super::STYLE_KEY {
+                let name = value.as_str().unwrap_or_default();
+                super::check_style(b, name)
+                    .map_err(|e| villa::Error::invalid(format!("{key}: {}", e.message())))?;
+            }
         } else if !self.stack.is_defined(key) {
             return Err(villa::Error::not_found(format!(
                 "There is no setting `{key}`."
@@ -988,6 +1022,7 @@ impl Settings {
         let key = self.project_key(project);
         let project = key.as_deref();
         check_set(project, &list)?;
+        check_set_styles(&list).await?;
         self.store_set(project, list).await
     }
 
@@ -1026,6 +1061,7 @@ impl Settings {
         let key = self.project_key(project);
         let project = key.as_deref();
         check_set(project, &list)?;
+        check_set_styles(&list).await?;
         let stored: Vec<Override> = saman::lock(&self.overrides)
             .scope(project)
             .map(<[_]>::to_vec)
@@ -1200,9 +1236,8 @@ impl Settings {
             return Vec::new();
         }
         let stack = self.stack.clone();
-        let problems = match eykt::clock::blocking(move |b| stack.reload(b)).await {
-            Ok(Ok(p)) => p,
-            Ok(Err(e)) => vec![format!("the settings did not reload: {e}")],
+        let problems = match eykt::clock::blocking(move |b| load::reload(b, &stack)).await {
+            Ok(p) => p,
             Err(e) => {
                 tracing::warn!("the settings files were not read: {e}");
                 return Vec::new();

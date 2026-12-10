@@ -759,10 +759,16 @@ pub(crate) fn check_browser_program(p: &Option<String>) -> villa::Result<()> {
     }
 }
 
+/// The writing style setting: its name is checked against the styles folder on a write and on the load of a file, not
+/// when it decodes ([`check_style`]).
+pub(crate) const STYLE_KEY: &str = "ai.writing-style";
+
 /// The writing style setting: empty (none), or the name of a style that exists (the shipped ones, and the files of the
-/// user's `styles` folder); another name is refused with the names that exist.
-pub(crate) fn check_style(name: &str) -> villa::Result<()> {
-    styles::of_setting(name).map(drop)
+/// user's `styles` folder); another name is refused with the names that exist.  It lists the folder, so it is not part
+/// of decoding (`overrides::from_json` takes any name): `settings/set`, `config/settings` and the load of a settings
+/// file call it.
+pub(crate) fn check_style(b: &saman::Blocking, name: &str) -> villa::Result<()> {
+    styles::of_setting(b, name).map(drop)
 }
 
 /// The local ports setting: each 1 to 65535 (a u16 already holds the upper bound).
