@@ -1055,10 +1055,9 @@ fn a_path_query_answers_that_file_first() {
     .unwrap();
 }
 
-/// Pattern C (h6 T1, T5). Every answer says its epoch and whether it is complete: while something lags (a worktree's diff
-/// is not yet applied and the base answers, or the base's first pass has not ended) the answer is not complete and the
-/// view names the lag, and once the view is exact it is complete. The first answer may already be live: the query-time
-/// gate seeds the tree and waits for it.
+/// Pattern C (h6 T1, T5). Every answer says its epoch and whether it is complete: it is complete exactly when its view
+/// names no lag (a worktree's diff not yet applied and the base answering, or the base's first pass not ended, is a lag).
+/// The first answer may already be exact: the query-time gate seeds the tree and waits for it.
 #[test]
 fn an_answer_over_a_pending_tree_diff_is_incomplete() {
     saman::entry(|b2| {
@@ -1067,11 +1066,12 @@ fn an_answer_over_a_pending_tree_diff_is_incomplete() {
         let (hub, mut c) = ready(b2, &root, 1);
         let first = query(&mut c, 1, &wt, json!({"mode": "text"}));
         let view = &first["result"]["view"];
-        assert!(
-            view["state"] == "seeding" || view["lags"].is_array(),
-            "an answer over a pending diff names why: {first}"
+        // complete exactly when nothing lags: the gate may have seeded the tree and built the base before it answered
+        assert_eq!(
+            first["result"]["complete"],
+            view["lags"].is_null(),
+            "{first}"
         );
-        assert_eq!(first["result"]["complete"], false, "{first}");
         assert!(first["result"]["epoch"].is_u64(), "{first}");
         let a = seeded_answer(&mut c, &wt);
         let b = query(&mut c, 2, &wt, json!({"mode": "text"}));
