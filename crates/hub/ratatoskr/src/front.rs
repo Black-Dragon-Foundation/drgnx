@@ -1670,6 +1670,32 @@ mod tests {
         })
     }
 
+    // the front's start brings every owner of turns of its parts up before a request can reach them (a request to a part
+    // whose owner never started is refused as unavailable), and the front's end ends each of them clean
+    #[test]
+    fn the_fronts_start_runs_the_owner_of_every_part_and_its_end_ends_them() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = front_on(dir.path()).await;
+            f.start_owners();
+            let ends = f.end(&saman::Cancel::new()).await;
+            for part in [
+                "gateway-registrations",
+                "sessions-turns",
+                "settings-turns",
+                "records-reads",
+                "records-mirrors",
+                "predict-checks",
+            ] {
+                let end = ends
+                    .iter()
+                    .find(|(name, _)| name.contains(part))
+                    .unwrap_or_else(|| panic!("no owner {part} in the front's tree"));
+                assert!(end.1.is_clean(), "{part}: {}", end.1);
+            }
+        })
+    }
+
     fn answers(out: &Outbox) -> Vec<Value> {
         out.take_lines()
             .iter()
