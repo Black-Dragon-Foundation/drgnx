@@ -790,7 +790,7 @@ fn base_refresh_reuses_tree_content() {
             refresh(
                 &f.store,
                 &listed,
-                &hrafn::read_with(move |_, p| {
+                &hrafn::read_with(move |b, p| {
                     saman::lock(&heard).push(p.to_string());
                     eitri::fs::read(b, main.join(p))
                 }),
