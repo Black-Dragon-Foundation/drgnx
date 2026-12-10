@@ -161,7 +161,7 @@ impl Sandbox {
         #[cfg(target_os = "macos")]
         {
             drop(bwrap_override);
-            let program = macos::find()?;
+            let program = macos::find(b)?;
             Ok(Sandbox {
                 kind: BackendKind::Seatbelt,
                 tier,

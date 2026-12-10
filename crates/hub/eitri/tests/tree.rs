@@ -130,7 +130,9 @@ proptest! {
             let parts: Vec<&str> = idx.iter().map(|i| PARTS[*i]).collect();
             let rel = parts.join("/");
             let want = oracle(&root, &parts);
-            let got = seen(open_beneath(fd.as_fd(), Path::new(&rel), Kind::Any));
+            let opened = saman::entry(|b| open_beneath(b, fd.as_fd(), Path::new(&rel), Kind::Any))
+                .expect("the test thread takes the token");
+            let got = seen(opened);
             prop_assert_eq!(&got, &want, "open_beneath {}", rel);
             if want != Expect::Escapes {
                 let opened = saman::entry(|b| open_path(b, &root.join(&rel), Kind::Any))

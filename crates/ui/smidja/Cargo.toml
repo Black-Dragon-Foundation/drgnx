@@ -16,6 +16,7 @@ kvardi.workspace = true
 
 [dev-dependencies]
 eitri.workspace = true  # the scans of `tests/read.rs` read the crate's own sources
+saman.workspace = true  # the blocking token those reads take
 
 [lints]
 workspace = true

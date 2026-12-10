@@ -288,7 +288,7 @@ pub async fn put_parsed(
     let (d, r) = (deny, req.clone());
     let dirs = g
         .pool
-        .with(move |conn| parsed::dirs(conn, &d, &r))
+        .with(move |_b, conn| parsed::dirs(conn, &d, &r))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(|e| internal(e.to_string()))?;
@@ -360,7 +360,7 @@ async fn settings_record(
     let changes = p.changes.clone();
     let project = g
         .pool
-        .with(move |conn| write_options::project_of(conn, &changes))
+        .with(move |_b, conn| write_options::project_of(conn, &changes))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(fail)?;

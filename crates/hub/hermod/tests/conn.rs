@@ -480,8 +480,9 @@ impl Mock {
     }
 
     /// The values of KEY in LOG, in order.
-    fn logged(&self, b: &saman::Blocking, log: &str, key: &str) -> Vec<Value> {
-        eitri::read_string(b, &self.dir.join(log), 1 << 24)
+    async fn logged(&self, log: &str, key: &str) -> Vec<Value> {
+        eitri::read_string_async(&self.dir.join(log), 1 << 24)
+            .await
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -512,7 +513,7 @@ fn fork_into_carries_cwd_mcp_and_lock_meta() {
         f.mcp = vec![mcp];
         f.meta = Some(json!({"claudeCode": {"options": {"permissionMode": "default"}}}));
         let forked = conn.fork_into(f).await.unwrap();
-        let line = &m.logged("a.log", "session/fork")[0];
+        let line = &m.logged("a.log", "session/fork").await[0];
         assert_eq!(line["sessionId"], json!(&*forked.0));
         assert_eq!(line["cwd"], "/elsewhere");
         assert_eq!(line["mcpServers"][0]["name"], "drgnx");
@@ -533,7 +534,7 @@ fn fork_into_keeps_the_lock_meta_beside_the_fork_point() {
         let mut f = fork_of(&sid, "/work", Some("a-1-1"));
         f.meta = Some(json!({"claudeCode": {"options": {"permissionMode": "default"}}}));
         conn.fork_into(f).await.unwrap();
-        let line = &m.logged("a.log", "session/fork")[0];
+        let line = &m.logged("a.log", "session/fork").await[0];
         assert_eq!(line["claude_options"]["permissionMode"], "default");
         assert_eq!(line["messageId"], "a-1-1");
         assert_eq!(line["kept"], 2, "the user's message and the first answer");
@@ -557,7 +558,7 @@ fn fork_into_works_on_a_connection_that_never_saw_the_session() {
             .await
             .expect("a fork on a fresh connection");
         assert_ne!(forked, sid);
-        let line = &m.logged("b.log", "session/fork")[0];
+        let line = &m.logged("b.log", "session/fork").await[0];
         assert_eq!(line["from"], json!(&*sid.0));
         assert_eq!(line["kept"], 3, "the whole history");
     })
@@ -575,7 +576,7 @@ fn fork_into_unknown_message_is_an_error() {
         say(&conn, &sid, "hello").await;
         let r = conn.fork_into(fork_of(&sid, "/work", Some("nope"))).await;
         assert!(matches!(r, Err(Error::Rpc { code: -32602, .. })), "{r:?}");
-        assert!(m.logged("a.log", "session/fork").is_empty());
+        assert!(m.logged("a.log", "session/fork").await.is_empty());
     })
 }
 
@@ -596,7 +597,7 @@ fn fork_from_a_second_process_reads_state() {
             .fork_into(fork_of(&sid, "/work", Some("a-1-2")))
             .await
             .unwrap();
-        let line = &m.logged("b.log", "session/fork")[0];
+        let line = &m.logged("b.log", "session/fork").await[0];
         assert_eq!(
             (line["kept"].as_u64(), line["turns"].as_u64()),
             (Some(3), Some(1)),
@@ -604,7 +605,7 @@ fn fork_from_a_second_process_reads_state() {
         );
         // the fork goes on from the cut: its next turn is the second
         say(&second, &forked, "three").await;
-        let prompts = m.logged("b.log", "prompt");
+        let prompts = m.logged("b.log", "prompt").await;
         assert_eq!(prompts[0]["turn"], 2);
         assert_eq!(prompts[0]["sessionId"], json!(&*forked.0));
     })

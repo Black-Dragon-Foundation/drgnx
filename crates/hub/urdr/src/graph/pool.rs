@@ -47,11 +47,11 @@ impl ReadPool {
 
     /// Run F with one connection, off the async workers, and give the connection back. `Err` when no connection
     /// could be opened. A connection F leaves inside a transaction (holding a snapshot that would block
-    /// checkpoints) is closed instead of given back.
+    /// checkpoints) is closed instead of given back. F gets the blocking thread's own token.
     pub async fn with<R, F>(&self, f: F) -> crate::Result<R>
     where
         R: Send + 'static,
-        F: FnOnce(&mut Connection) -> R + Send + 'static,
+        F: FnOnce(&saman::Blocking, &mut Connection) -> R + Send + 'static,
     {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
@@ -61,13 +61,13 @@ impl ReadPool {
             .map_err(|_| Error::Closed)?;
         let path = Arc::clone(&self.path);
         let idle = Arc::clone(&self.idle);
-        saman::spawn_blocking("urdr-read-pool", move |_b| {
+        saman::spawn_blocking("urdr-read-pool", move |b| {
             let _permit = permit;
             let mut conn = match saman::lock(&idle).pop() {
                 Some(conn) => conn,
                 None => open_readonly(&path)?,
             };
-            let out = f(&mut conn);
+            let out = f(b, &mut conn);
             if conn.is_autocommit() {
                 saman::lock(&idle).push(conn);
             }
@@ -105,7 +105,7 @@ mod tests {
         saman::block_on_current(async {
             let (_dir, pool) = fixture();
             let n: i64 = pool
-                .with(|c| c.query_row("select x from t", [], |r| r.get(0)).unwrap())
+                .with(|_b, c| c.query_row("select x from t", [], |r| r.get(0)).unwrap())
                 .await
                 .unwrap();
             assert_eq!(n, 1);
@@ -115,11 +115,11 @@ mod tests {
                 "delete from t",
                 "create table u(y)",
             ] {
-                let r = pool.with(move |c| c.execute(sql, [])).await.unwrap();
+                let r = pool.with(move |_b, c| c.execute(sql, [])).await.unwrap();
                 assert!(r.is_err(), "{sql} wrote through a pool connection");
             }
             let n: i64 = pool
-                .with(|c| {
+                .with(|_b, c| {
                     c.query_row("select count(*) from t", [], |r| r.get(0))
                         .unwrap()
                 })
@@ -135,7 +135,7 @@ mod tests {
             let (_dir, pool) = fixture();
             // A mark on the connection (a lowered limit) is still there on the next call: the same connection came back.
             let default = pool
-                .with(|c| {
+                .with(|_b, c| {
                     c.set_limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER, 77)
                         .unwrap()
                 })
@@ -143,7 +143,7 @@ mod tests {
                 .unwrap();
             assert_ne!(default, 77);
             let seen = pool
-                .with(|c| c.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER).unwrap())
+                .with(|_b, c| c.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER).unwrap())
                 .await
                 .unwrap();
             assert_eq!(seen, 77);
@@ -152,7 +152,7 @@ mod tests {
                 .map(|_| {
                     let pool = pool.clone();
                     saman::spawn("urdr-test", async move {
-                        pool.with(|c| c.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER).unwrap())
+                        pool.with(|_b, c| c.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER).unwrap())
                             .await
                             .unwrap()
                     })
@@ -162,11 +162,11 @@ mod tests {
                 assert_eq!(call.await.unwrap(), 77);
             }
             // A connection left inside a transaction is closed, not given back: the next call gets a fresh one.
-            pool.with(|c| c.execute_batch("begin; select x from t;").unwrap())
+            pool.with(|_b, c| c.execute_batch("begin; select x from t;").unwrap())
                 .await
                 .unwrap();
             let (fresh, autocommit) = pool
-                .with(|c| {
+                .with(|_b, c| {
                     (
                         c.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER).unwrap(),
                         c.is_autocommit(),
@@ -178,7 +178,7 @@ mod tests {
             assert!(autocommit);
             // A missing file is an error, not a panic.
             let gone = ReadPool::open(pool.path().with_file_name("missing.db"), 2);
-            assert!(gone.with(|_| ()).await.is_err());
+            assert!(gone.with(|_, _| ()).await.is_err());
         })
     }
 }

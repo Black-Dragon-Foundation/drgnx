@@ -343,7 +343,21 @@ where
     F: FnOnce(Prepared, Duration) -> Fut,
     Fut: Future<Output = Ran>,
 {
-    let f = facts_with(bwrap_override.as_deref());
+    // the facts read host files: on a blocking class, never on this worker. Without them only the explanation of a
+    // failure is poorer; the run itself still decides.
+    let only = bwrap_override.clone();
+    let f = match saman::blocking::FS
+        .run("gleipnir-check-facts", move |b| {
+            facts_with(b, only.as_deref())
+        })
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(error = %e, "the host's sandbox facts were not read");
+            HostFacts::default()
+        }
+    };
     check_with(f, helper, tier, bwrap_override, timeout, run).await
 }
 
@@ -385,9 +399,19 @@ where
             stderr: stderr.map(str::to_string),
         }
     };
-    let sandbox = match Sandbox::detect(tier, helper, bwrap_override) {
-        Ok(s) => s,
-        Err(r) => return fail(BackendKind::None, Some(&r.message), None),
+    // the detection finds and checks the programs on disk: on a blocking class, never on this worker
+    let detected = saman::blocking::FS
+        .run("gleipnir-check-detect", move |b| {
+            Sandbox::detect(b, tier, helper, bwrap_override)
+        })
+        .await;
+    let sandbox = match detected {
+        Ok(Ok(s)) => s,
+        Ok(Err(r)) => return fail(BackendKind::None, Some(&r.message), None),
+        Err(e) => {
+            let message = format!("cannot look for the sandbox: {e}");
+            return fail(BackendKind::None, Some(&message), None);
+        }
     };
     let kind = sandbox.kind();
     let ran = match start(&sandbox, tier, timeout, run).await {
@@ -456,8 +480,11 @@ where
     let target = sandbox
         .target()
         .ok_or_else(|| backend::none::refusal("no backend"))?;
-    let dir =
-        ProbeDir::new().map_err(|e| setup(format!("cannot make the probe's directory: {e}")))?;
+    let dir = saman::blocking::FS
+        .run("gleipnir-check-probe-dir", ProbeDir::new)
+        .await
+        .map_err(|e| setup(format!("cannot make the probe's directory: {e}")))?
+        .map_err(|e| setup(format!("cannot make the probe's directory: {e}")))?;
     let base = &dir.base;
     let linux = target != Target::Macos;
     let session = base.join("s/S1");

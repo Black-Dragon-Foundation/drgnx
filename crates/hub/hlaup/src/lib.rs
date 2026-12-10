@@ -307,7 +307,7 @@ mod tests {
     fn starts_while_other_threads_fork(
         b: &saman::Blocking,
         mode: Mode,
-        make: impl Fn(&Hlaup, &Path, &Path),
+        make: impl Fn(&saman::Blocking, &Hlaup, &Path, &Path),
     ) {
         starts_while_threads_fork(b, mode, make, true)
     }
@@ -317,7 +317,7 @@ mod tests {
     fn starts_while_threads_fork(
         b: &saman::Blocking,
         mode: Mode,
-        make: impl Fn(&Hlaup, &Path, &Path),
+        make: impl Fn(&saman::Blocking, &Hlaup, &Path, &Path),
         wrapped: bool,
     ) {
         let owner = Hlaup::new(mode);
@@ -341,7 +341,7 @@ mod tests {
             let mut busy = 0;
             for i in 0..300 {
                 let p = d.path().join(format!("x{i}"));
-                make(&owner, &src, &p);
+                make(b, &owner, &src, &p);
                 let started = if wrapped {
                     owner.spawn(|| std::process::Command::new(&p).spawn())
                 } else {

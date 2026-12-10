@@ -151,7 +151,7 @@ async fn vacuum_verified(
     let tmp = tmp_of(&dest);
     let copies = pool.copies().clone();
     let done = pool
-        .with(move |conn| -> Result<(), String> {
+        .with(move |b, conn| -> Result<(), String> {
             if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
                 private_dir(parent).map_err(|e| e.to_string())?;
             }
@@ -180,7 +180,7 @@ async fn vacuum_verified(
                         verify(Some(&copies), &tmp)
                     }
                 })
-                .and_then(|_| eitri::rename_file(&tmp, &target).map_err(|e| e.to_string()));
+                .and_then(|_| eitri::rename_file(b, &tmp, &target).map_err(|e| e.to_string()));
             if copied.is_err() {
                 discard(&tmp);
             }

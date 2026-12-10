@@ -649,7 +649,11 @@ mod linux {
     pub(super) fn main(args: Vec<OsString>) -> i32 {
         // SAFETY: getppid has no failure mode.
         let ppid = unsafe { libc::getppid() };
-        match setup(args, ppid) {
+        // the process's own thread: no runtime owns it, so it takes the blocking token
+        let ready = saman::entry(|b| setup(b, args, ppid))
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+        match ready {
             Ok(ready) => run(ready),
             Err(e) => {
                 annall::err_line(&format!("ratatoskr sandbox-inner: {e}"));

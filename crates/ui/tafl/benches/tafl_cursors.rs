@@ -87,5 +87,5 @@ fn main() -> ExitCode {
     b.bar("no_marking_pass", f64::from(u8::from(passes_min == 0)), 0.0);
     b.bar("ui_work_p99_ms", p99, 2.0);
     b.metric("ui_work_mean_ms", mean);
-    b.finish()
+    saman::entry(|t| b.finish(t)).expect("main takes the blocking token")
 }

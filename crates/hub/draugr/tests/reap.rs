@@ -84,14 +84,18 @@ impl Group {
         assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("ready"));
     }
 
-    /// The row the hub would have written for this child.
-    fn record(&self, b: &saman::Blocking) -> Record {
-        Record {
-            pid: Some(self.pgid),
-            start_time: Some(start_time(b, self.pgid).unwrap()),
-            pgid: Some(self.pgid),
-            boot_id: Some(boot_id(b).unwrap()),
-        }
+    /// The row the hub would have written for this child (its `/proc` reads on a blocking thread).
+    async fn record(&self) -> Record {
+        let pgid = self.pgid;
+        saman::blocking::FS
+            .run("reap-test-record", move |b| Record {
+                pid: Some(pgid),
+                start_time: Some(start_time(b, pgid).unwrap()),
+                pgid: Some(pgid),
+                boot_id: Some(boot_id(b).unwrap()),
+            })
+            .await
+            .unwrap()
     }
 
     fn exists(&self) -> bool {
@@ -130,7 +134,7 @@ fn recorded_live_group_is_killed() {
     saman::block_on_current(async {
         let mut g = Group::start("sleep 60 & sleep 60 & echo ready; wait").await;
         g.ready().await;
-        let recs = [g.record()];
+        let recs = [g.record().await];
         let spy = Spy::real();
         let (out, status) = tokio::join!(timeout(LIMIT, reap(&recs, &spy)), g.child.wait());
         assert_eq!(out.unwrap(), vec![ReapOutcome::Killed]);
@@ -144,7 +148,7 @@ fn recorded_live_group_is_killed() {
 fn a_reused_pid_is_left_alone() {
     saman::block_on_current(async {
         let g = Group::start("exec sleep 60").await;
-        let mut rec = g.record();
+        let mut rec = g.record().await;
         rec.start_time = rec.start_time.map(|t| t - 1);
         let spy = Spy::probes_only();
         assert_eq!(
@@ -161,7 +165,7 @@ fn a_term_ignoring_group_gets_kill_after_2s() {
     saman::block_on_current(async {
         let mut g = Group::start("trap '' TERM; sleep 60 & echo ready; wait").await;
         g.ready().await;
-        let recs = [g.record()];
+        let recs = [g.record().await];
         let spy = Spy::real();
         let (out, _) = tokio::join!(timeout(LIMIT, reap(&recs, &spy)), g.child.wait());
         assert_eq!(out.unwrap(), vec![ReapOutcome::Killed]);
@@ -181,7 +185,7 @@ fn a_term_ignoring_group_is_killed_only_after_the_grace() {
         let mut g = Group::start("trap '' TERM; sleep 60 & echo ready; wait").await;
         g.ready().await;
         let pgid = g.pgid;
-        let recs = vec![g.record()];
+        let recs = vec![g.record().await];
         let spy = std::sync::Arc::new(Spy::real());
         let clock = stund::Manual::default();
         let reaping = saman::spawn(
@@ -228,7 +232,7 @@ fn a_term_ignoring_group_is_killed_only_after_the_grace() {
 fn a_row_without_a_pid_kills_nothing() {
     saman::block_on_current(async {
         let g = Group::start("exec sleep 60").await;
-        let full = g.record();
+        let full = g.record().await;
         let mut sentinel = Sentinel(
             std::process::Command::new("sleep")
                 .arg("60")
@@ -285,7 +289,7 @@ fn a_row_without_a_pid_kills_nothing() {
 fn pgid_one_and_own_group_are_refused() {
     saman::block_on_current(async {
         let g = Group::start("exec sleep 60").await;
-        let full = g.record();
+        let full = g.record().await;
         let me = std::process::id() as i32;
         let rows = [
             Record {
@@ -302,7 +306,13 @@ fn pgid_one_and_own_group_are_refused() {
             },
             Record {
                 pid: Some(me),
-                start_time: Some(start_time(me).unwrap()),
+                start_time: Some(
+                    saman::blocking::FS
+                        .run("reap-test-own-start", move |b| start_time(b, me))
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                ),
                 ..full.clone()
             },
         ];
@@ -321,16 +331,19 @@ fn pgid_one_and_own_group_are_refused() {
 fn a_group_with_only_an_unreaped_zombie_leader_is_gone() {
     saman::block_on_current(async {
         let mut g = Group::start("exit 0").await;
-        let stat = format!("/proc/{}/stat", g.pgid);
-        skuld::wait_until("the leader is a zombie", 10, || {
-            eitri::read_string(std::path::Path::new(&stat), 1 << 16)
+        let stat = std::path::PathBuf::from(format!("/proc/{}/stat", g.pgid));
+        let stat = &stat;
+        skuld::wait_until_async("the leader is a zombie", 10, move || async move {
+            eitri::read_string_async(stat, 1 << 16)
+                .await
                 .ok()
                 .filter(|s| {
                     s.rsplit(')')
                         .next()
                         .is_some_and(|r| r.trim_start().starts_with('Z'))
                 })
-        });
+        })
+        .await;
         assert!(g.exists(), "the zombie still answers kill(-pgid, 0)");
         let out = timeout(
             LIMIT,
@@ -347,7 +360,7 @@ fn a_group_with_only_an_unreaped_zombie_leader_is_gone() {
 fn a_dead_leaders_live_group_is_killed() {
     saman::block_on_current(async {
         let mut g = Group::start("sleep 60 & read x; exit").await;
-        let rec = g.record();
+        let rec = g.record().await;
         drop(g.child.take_stdin());
         assert!(
             g.child.wait().await.unwrap().is_some(),
@@ -370,7 +383,7 @@ fn another_boots_row_is_left_alone() {
         let g = Group::start("exec sleep 60").await;
         let rec = Record {
             boot_id: Some("other".into()),
-            ..g.record()
+            ..g.record().await
         };
         let spy = Spy::probes_only();
         assert_eq!(

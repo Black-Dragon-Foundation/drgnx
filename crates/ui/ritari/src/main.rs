@@ -244,11 +244,7 @@ fn main() {
     .unwrap_or_else(|e| panic!("{e}"));
 }
 
-fn add_control_connection(
-    b2: &saman::Blocking,
-    handle: &calloop::LoopHandle<'static, State>,
-    stream: UnixStream,
-) {
+fn add_control_connection(handle: &calloop::LoopHandle<'static, State>, stream: UnixStream) {
     if let Err(e) = stream.set_nonblocking(true) {
         annall::cli_err(&format!("nh-recorder: control connection: {e}")).unwrap_or_default();
     }
@@ -274,8 +270,14 @@ fn add_control_connection(
                 if line.is_empty() {
                     continue;
                 }
-                if let Some(reply) = control::handle(b2, state, line, stream_ref) {
-                    control::write_reply(state, stream_ref, &reply);
+                // the event loop's own thread, which no runtime owns: each command takes the blocking token
+                match saman::entry(|b| control::handle(b, state, line, stream_ref)) {
+                    Ok(Some(reply)) => control::write_reply(state, stream_ref, &reply),
+                    Ok(None) => {}
+                    Err(e) => {
+                        annall::cli_err(&format!("nh-recorder: control command: {e}"))
+                            .unwrap_or_default();
+                    }
                 }
             }
             Ok(PostAction::Continue)

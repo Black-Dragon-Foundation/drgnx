@@ -123,7 +123,16 @@ impl Extras {
         }
     }
 
-    fn save(&self, b: &saman::Blocking) {
+    /// [`Extras::save`] from a Wayland request's handler: the compositor's own event-loop thread, which no runtime
+    /// owns, so it takes the blocking token there.
+    pub(crate) fn save_on_loop(&self) {
+        match saman::entry(|b| self.save(b)) {
+            Ok(()) => {}
+            Err(e) => annall::log_error(&e),
+        }
+    }
+
+    pub(crate) fn save(&self, b: &saman::Blocking) {
         if let Some(path) = &self.store_path {
             if let Ok(text) = serde_json::to_string(&self.store) {
                 if let Err(e) = eitri::replace_file(b, path, text.as_bytes()) {
@@ -294,12 +303,7 @@ impl State {
     }
 
     /// A commit of a toplevel with a buffer: its size is what a later instance restores.
-    pub fn session_commit(
-        &mut self,
-        b: &saman::Blocking,
-        surface: &WlSurface,
-        size: Option<[i32; 2]>,
-    ) {
+    pub fn session_commit(&mut self, surface: &WlSurface, size: Option<[i32; 2]>) {
         let Some(size) = size else {
             return;
         };
@@ -321,7 +325,7 @@ impl State {
             }
         }
         if changed {
-            self.extras.save(b);
+            self.extras.save_on_loop();
         }
     }
 }
@@ -408,7 +412,7 @@ impl Dispatch<XdgSessionManagerV1, ()> for State {
                 .store
                 .sessions
                 .insert(session_id.clone(), BTreeMap::new());
-            state.extras.save();
+            state.extras.save_on_loop();
             res.created(session_id.clone());
         }
         state.extras.live.push(Live {
@@ -433,7 +437,7 @@ impl Dispatch<XdgSessionV1, String> for State {
         match request {
             R::Remove => {
                 state.extras.store.sessions.remove(id);
-                state.extras.save();
+                state.extras.save_on_loop();
                 state.log_session("remove", Some(id), json!({}));
             }
             R::RemoveToplevel { name } => {
@@ -443,7 +447,7 @@ impl Dispatch<XdgSessionV1, String> for State {
                 if let Some(l) = state.extras.live.iter_mut().find(|l| l.res == *resource) {
                     l.names.retain(|n| n.name != name);
                 }
-                state.extras.save();
+                state.extras.save_on_loop();
                 state.log_session("remove", Some(id), json!({"name": name}));
             }
             R::AddToplevel {
@@ -472,7 +476,6 @@ impl Dispatch<XdgSessionV1, String> for State {
 
 #[allow(clippy::too_many_arguments)]
 fn session_toplevel(
-    b: &saman::Blocking,
     state: &mut State,
     resource: &XdgSessionV1,
     id: &str,
@@ -553,7 +556,7 @@ fn session_toplevel(
     if let Some(s) = state.extras.store.sessions.get_mut(id) {
         s.entry(name).or_insert(None);
     }
-    state.extras.save(b);
+    state.extras.save_on_loop();
 }
 
 impl Dispatch<XdgToplevelSessionV1, ()> for State {
@@ -578,7 +581,7 @@ impl Dispatch<XdgToplevelSessionV1, ()> for State {
                 n.name = name;
                 break;
             }
-            state.extras.save();
+            state.extras.save_on_loop();
         }
     }
 }

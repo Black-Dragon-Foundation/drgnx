@@ -19,6 +19,7 @@ stund = { path = "../stund", version = "0.1.0", default-features = false }  # th
 [dev-dependencies]
 skuld = { path = "../skuld", version = "0.1.0" }  # every order of the reruns' results
 eitri = { path = "../eitri", version = "0.1.0" }  # the agnosticism scan reads the product sources
+saman.workspace = true  # the blocking token those reads take
 
 [lints]
 workspace = true

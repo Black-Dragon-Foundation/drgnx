@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 villa.workspace = true
 eitri.workspace = true
+saman.workspace = true  # the blocking token that the original file's reads take
 stund.workspace = true
 heapless.workspace = true
 rayon.workspace = true
@@ -22,7 +23,6 @@ raun.workspace = true
 proptest.workspace = true
 annall.workspace = true
 vag = { path = "../../std/vag", version = "0.1.0" }
-saman.workspace = true  # the bench's thread takes the blocking token
 
 # The measured scene: open a 1 GiB file, make 10,000 edits; PSS and time go into a vag::Report (recorded, not a bar)
 [[bench]]

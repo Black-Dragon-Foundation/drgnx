@@ -629,7 +629,7 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             assert_eq!(jtasks(&db).await.len(), 0);
-            pool.with(|c| {
+            pool.with(|_b, c| {
                 c.query_row("select count(*) from entity", [], |r| r.get::<_, i64>(0))
                     .unwrap()
             })

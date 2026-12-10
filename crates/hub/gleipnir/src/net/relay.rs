@@ -728,7 +728,11 @@ echo $!; read x"#
             assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
             std::os::fd::OwnedFd::from_raw_fd(fd as i32)
         };
-        let alive = |pid: u32| matches!(state_of(pid), Some(c) if c != 'Z' && c != 'X');
+        let alive = |pid: u32| {
+            let state =
+                saman::entry(|b| state_of(b, pid)).expect("the test thread takes the token");
+            matches!(state, Some(c) if c != 'Z' && c != 'X')
+        };
         assert!(alive(pid), "relay up while the parent lives");
         // The one wait that is a window, not an event: nothing must happen. The relay looks at its parent once a
         // second (`parent_gone`), so a window of a poll and a half covers a check that would wrongly end it.
