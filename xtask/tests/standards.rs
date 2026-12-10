@@ -781,6 +781,54 @@ fn a_join_in_a_drop_is_refused() {
 }
 
 #[test]
+fn a_token_made_in_a_drop_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        // `saman::entry`, `Blocking::new`, `block_on_current` and an aliased `entry` in an `impl Drop`; not
+        // `saman::unwinding`, not `entry` outside a drop, not the owner's own
+        let hits = lines(
+            &out,
+            "crates/bad/src/token_in_drop.rs",
+            "[concurrency/no-token-in-drop]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["5", "11", "12", "18"], "{out}");
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("crates/villa/") && l.contains("no-token-in-drop")),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_lazy_open_is_refused() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        // a store, a connection and a socket opened in the closure of `get_or_init` or `LazyLock::new`; not a regex
+        // there, not the same open made by a plain function, not the owner's own
+        let hits = lines(
+            &out,
+            "crates/bad/src/lazy_open.rs",
+            "[concurrency/no-lazy-open]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["4", "6", "10"], "{out}");
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("crates/villa/") && l.contains("no-lazy-open")),
+            "{out}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn hand_written_luau_binding_fails() {
     saman::entry(|b| {
         let ws = fixture(b);
