@@ -127,16 +127,22 @@ pub async fn run<W, F>(
                 if drained.is_err() {
                     // a child that did not end in its share of the stop: SIGTERM to its group, SIGKILL after KILL_AFTER
                     // (one stop for every child at once), so the whole drain is TERM_AFTER + KILL_AFTER at most
-                    let pids: Vec<i32> = crate::clock::blocking(move |b| {
-                        draugr::groups::live_of(b, Owner::Hub)
+                    let (pids, still): (Vec<i32>, String) = crate::clock::blocking(move |b| {
+                        let pids: Vec<i32> = draugr::groups::live_of(b, Owner::Hub)
                             .iter()
                             .filter_map(|r| r.pid)
-                            .collect()
+                            .collect();
+                        let still = pids
+                            .iter()
+                            .map(|p| describe(b, *p))
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        (pids, still)
                     })
                     .await
                     .unwrap_or_default();
                     tracing::warn!(
-                        still = pids.iter().map(|p| describe(*p)).collect::<Vec<_>>().join("; "),
+                        still,
                         "a child of the hub still ran at its stop: its group is ended"
                     );
                     let ending: Vec<_> = pids
