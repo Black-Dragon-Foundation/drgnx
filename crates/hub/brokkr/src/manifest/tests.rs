@@ -1,8 +1,5 @@
 //! Pattern D (pure): every test parses bytes or reads a temporary folder; no clock, no thread, no network.
 
-use std::fs;
-use std::os::unix::fs::symlink;
-
 use serde_json::{Value, json};
 
 use super::*;

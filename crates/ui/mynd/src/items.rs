@@ -17,7 +17,7 @@ use stafr::{Fonts, LineCache, Role as TextRole};
 use crate::block::{BlockId, Kind, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::{Layout, LpRect, Placed};
+use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
 use crate::spatial::Geom;
 
 /// One placing walk: it fills the layout's places and gives the items.
@@ -85,7 +85,7 @@ impl Emit<'_> {
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
-            Placed {
+            LayoutPlaced {
                 rect,
                 baseline: baseline.map(|v| Lp(y + v)),
             },
