@@ -988,6 +988,8 @@ impl Hub {
                 base,
                 #[cfg(feature = "test-hooks")]
                 test_permits: None,
+                #[cfg(feature = "test-hooks")]
+                test_pressure: None,
             })
             .await
             .map_err(project_error)?,

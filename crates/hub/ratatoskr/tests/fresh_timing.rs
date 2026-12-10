@@ -215,6 +215,9 @@ fn edit_to_vector_and_engine_start() {
             base: None,
             #[cfg(feature = "test-hooks")]
             test_permits: None,
+            // a timing row: the store judges its own disk
+            #[cfg(feature = "test-hooks")]
+            test_pressure: None,
         })
         .await
         .unwrap();

@@ -266,6 +266,7 @@ async fn open_at(
         power_root: power_root.to_path_buf(),
         base: None,
         test_permits: Some(Arc::new(tokio::sync::Semaphore::new(permits))),
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     })
     .await
     .unwrap()

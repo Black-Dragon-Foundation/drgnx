@@ -973,6 +973,8 @@ async fn project(
         power_root: power.to_path_buf(),
         base: None,
         test_permits: Some(permits.clone()),
+        // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     })
     .await
     .unwrap();

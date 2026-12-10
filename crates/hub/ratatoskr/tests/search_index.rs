@@ -531,6 +531,8 @@ fn project_spec(
         power_root: power.to_path_buf(),
         base: None,
         test_permits: None,
+        // the tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     }
 }
 
@@ -701,6 +703,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             power_root: PathBuf::from("/nonexistent"),
             base: None,
             test_permits: None,
+            test_pressure: None,
         };
         match Project::open(spec_for(inside.clone())).await {
             Err(ProjectError::Denied(why)) => assert!(why.contains("personal notes"), "{why}"),
@@ -1289,6 +1292,13 @@ fn a_saturated_store_with_tier_1_behind_says_store_busy() {
                 "a calm store: {:?}",
                 v.fresh
             );
+            // this test puts the store under pressure by an event: the store judges by its own limits again
+            p.store()
+                .observe_pressure(urdr::pressure::Event::JudgeBy(
+                    urdr::pressure::Limits::DEFAULT,
+                ))
+                .await
+                .unwrap();
             p.store()
                 .observe_pressure(urdr::pressure::Event::Wal(80 << 20))
                 .await

@@ -1111,6 +1111,38 @@ mod pressure_tests {
         .unwrap();
     }
 
+    /// A test that waits for a store's work can take the disk's speed out of the judgement: a store told to judge by
+    /// limits no disk reaches stays `normal` through commits that its own limits would call slow.
+    #[test]
+    fn a_store_told_to_judge_by_other_limits_ignores_a_slow_commit() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let slow = Limits {
+                commit_slow: Duration::ZERO,
+                commit_stall: Duration::from_secs(3600),
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), slow).unwrap();
+            saman::block_on_current(async {
+                h.observe(Event::JudgeBy(Limits::never_moved()))
+                    .await
+                    .unwrap();
+                for _ in 0..4 {
+                    h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                        .await
+                        .unwrap();
+                }
+                // the thread has fed the earlier writes before it takes this request
+                h.read(|_| Ok(())).await.unwrap();
+                let reading = h.pressure();
+                assert!(reading.seen_at.is_some(), "the commits were measured");
+                assert_eq!(reading.pressure, Pressure::Normal, "{reading:?}");
+            });
+            store.shutdown();
+        })
+        .unwrap();
+    }
+
     /// A store the hub made a publisher gives each move of its pressure as one change on the bus, with the reason and
     /// the time; a commit that leaves the pressure where it is publishes nothing; before the first move there is no fact.
     #[test]

@@ -49,6 +49,7 @@ async fn open(b: &saman::Blocking, home: &Path, state: &Path, root: &Path) -> Pr
         power_root: home.join("power"),
         base: None,
         test_permits: Some(Arc::new(tokio::sync::Semaphore::new(1))),
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     })
     .await
     .unwrap()
