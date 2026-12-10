@@ -186,70 +186,75 @@ mod tests {
     /// `Gone` after them.
     #[test]
     fn every_order_open_close_and_writes_never_write_behind_an_open_file() {
-        let mut pt = Partial::new();
-        pt.source(
-            "editor 1",
-            vec![
-                open(1, "a"),
-                OpenEv::Open {
-                    conn: 1,
-                    file: p("big"),
-                    kind: FileKind::Large,
-                },
-                OpenEv::Closed {
-                    conn: 1,
-                    file: p("a"),
-                },
-                OpenEv::Gone { conn: 1 },
-            ],
-        );
-        pt.source("editor 2", vec![open(2, "a"), open(2, "b")]);
-        pt.source(
-            "editor 3",
-            vec![OpenEv::Set {
-                conn: 3,
-                files: vec![(p("d"), FileKind::Normal)],
-            }],
-        );
-        pt.source(
-            "writes",
-            vec![write("a"), write("b"), write("big"), write("c")],
-        );
-        every_order(&pt, Bound::default(), Probe::default, |probe, order| {
-            for (f, route, open) in &probe.routes {
-                match route {
-                    Route::Disk if *open => return Err(format!("{f:?} open, routed to disk")),
-                    Route::Editor(_) if !*open => {
-                        return Err(format!("{f:?} not open, routed to an editor"));
+        saman::entry(|b| {
+            let mut pt = Partial::new();
+            pt.source(
+                "editor 1",
+                vec![
+                    open(1, "a"),
+                    OpenEv::Open {
+                        conn: 1,
+                        file: p("big"),
+                        kind: FileKind::Large,
+                    },
+                    OpenEv::Closed {
+                        conn: 1,
+                        file: p("a"),
+                    },
+                    OpenEv::Gone { conn: 1 },
+                ],
+            );
+            pt.source("editor 2", vec![open(2, "a"), open(2, "b")]);
+            pt.source(
+                "editor 3",
+                vec![OpenEv::Set {
+                    conn: 3,
+                    files: vec![(p("d"), FileKind::Normal)],
+                }],
+            );
+            pt.source(
+                "writes",
+                vec![write("a"), write("b"), write("big"), write("c")],
+            );
+            every_order(b, &pt, Bound::default(), Probe::default, |probe, order| {
+                for (f, route, open) in &probe.routes {
+                    match route {
+                        Route::Disk if *open => return Err(format!("{f:?} open, routed to disk")),
+                        Route::Editor(_) if !*open => {
+                            return Err(format!("{f:?} not open, routed to an editor"));
+                        }
+                        Route::Refused(why)
+                            if *f == p("big") && *open && *why != LARGE_OR_REMOTE =>
+                        {
+                            return Err(format!("big: {why}"));
+                        }
+                        _ => {}
                     }
-                    Route::Refused(why) if *f == p("big") && *open && *why != LARGE_OR_REMOTE => {
-                        return Err(format!("big: {why}"));
+                    if *f == p("c") && *route != Route::Disk {
+                        return Err(format!("c: {route:?}"));
                     }
-                    _ => {}
                 }
-                if *f == p("c") && *route != Route::Disk {
-                    return Err(format!("c: {route:?}"));
+                // after editor 1 left, its large file is away, unless a full set came after (it says what is open);
+                // a stays with editor 2, d with editor 3
+                let at = |k: &str| order.iter().position(|e| skuld::Events::kind(e) == k);
+                let big = if at("Set") > at("Gone") {
+                    Route::Disk
+                } else {
+                    Route::Refused(super::super::door::EDITOR_AWAY)
+                };
+                for (f, want) in [
+                    ("big", big),
+                    ("a", Route::Editor(2)),
+                    ("d", Route::Editor(3)),
+                ] {
+                    if probe.set.route(&p(f)) != want {
+                        return Err(format!("{f} at the end: {:?}", probe.set.route(&p(f))));
+                    }
                 }
-            }
-            // after editor 1 left, its large file is away, unless a full set came after (it says what is open);
-            // a stays with editor 2, d with editor 3
-            let at = |k: &str| order.iter().position(|e| skuld::Events::kind(e) == k);
-            let big = if at("Set") > at("Gone") {
-                Route::Disk
-            } else {
-                Route::Refused(super::super::door::EDITOR_AWAY)
-            };
-            for (f, want) in [
-                ("big", big),
-                ("a", Route::Editor(2)),
-                ("d", Route::Editor(3)),
-            ] {
-                if probe.set.route(&p(f)) != want {
-                    return Err(format!("{f} at the end: {:?}", probe.set.route(&p(f))));
-                }
-            }
-            Ok(())
-        });
+                Ok(())
+            });
+        })
+        .unwrap();
     }
 
     /// [A] An editor reconnects (connection 1 gone, connection 3 sends its full set) while a second editor opens a
@@ -258,48 +263,51 @@ mod tests {
     /// connection is gone.
     #[test]
     fn every_order_an_open_set_replaces_the_old_one() {
-        let mut pt = Partial::new();
-        let old = pt.source(
-            "old connection",
-            vec![open(1, "a"), open(1, "b"), OpenEv::Gone { conn: 1 }],
-        );
-        let new = pt.source(
-            "reconnected",
-            vec![OpenEv::Set {
-                conn: 3,
-                files: vec![(p("b"), FileKind::Normal), (p("r"), FileKind::Remote)],
-            }],
-        );
-        // the other editor closes a file it never had: nothing changes
-        pt.source(
-            "other editor",
-            vec![
-                open(2, "c"),
-                open(2, "b"),
-                OpenEv::Closed {
-                    conn: 2,
-                    file: p("z"),
-                },
-            ],
-        );
-        pt.source("writes", vec![write("b")]);
-        pt.before((old, 2), (new, 0));
-        every_order(&pt, Bound::default(), Probe::default, |probe, _| {
-            let s = &probe.set;
-            let want_b = s.route(&p("b"));
-            if !matches!(want_b, Route::Editor(2 | 3)) {
-                return Err(format!("b: {want_b:?}"));
-            }
-            for (f, want) in [
-                ("a", Route::Disk),
-                ("c", Route::Editor(2)),
-                ("r", Route::Refused(LARGE_OR_REMOTE)),
-            ] {
-                if s.route(&p(f)) != want {
-                    return Err(format!("{f}: {:?}", s.route(&p(f))));
+        saman::entry(|b| {
+            let mut pt = Partial::new();
+            let old = pt.source(
+                "old connection",
+                vec![open(1, "a"), open(1, "b"), OpenEv::Gone { conn: 1 }],
+            );
+            let new = pt.source(
+                "reconnected",
+                vec![OpenEv::Set {
+                    conn: 3,
+                    files: vec![(p("b"), FileKind::Normal), (p("r"), FileKind::Remote)],
+                }],
+            );
+            // the other editor closes a file it never had: nothing changes
+            pt.source(
+                "other editor",
+                vec![
+                    open(2, "c"),
+                    open(2, "b"),
+                    OpenEv::Closed {
+                        conn: 2,
+                        file: p("z"),
+                    },
+                ],
+            );
+            pt.source("writes", vec![write("b")]);
+            pt.before((old, 2), (new, 0));
+            every_order(b, &pt, Bound::default(), Probe::default, |probe, _| {
+                let s = &probe.set;
+                let want_b = s.route(&p("b"));
+                if !matches!(want_b, Route::Editor(2 | 3)) {
+                    return Err(format!("b: {want_b:?}"));
                 }
-            }
-            Ok(())
-        });
+                for (f, want) in [
+                    ("a", Route::Disk),
+                    ("c", Route::Editor(2)),
+                    ("r", Route::Refused(LARGE_OR_REMOTE)),
+                ] {
+                    if s.route(&p(f)) != want {
+                        return Err(format!("{f}: {:?}", s.route(&p(f))));
+                    }
+                }
+                Ok(())
+            });
+        })
+        .unwrap();
     }
 }

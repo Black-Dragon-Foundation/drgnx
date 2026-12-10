@@ -271,13 +271,13 @@ impl Session {
 
     /// Whether the session's folder is one the user trusted (`trusted-folders.eld`, [`fylgja::trust`]): fail closed.  A
     /// problem with the file is said once per change to every editor.
-    pub(super) fn cwd_trusted(&self) -> bool {
+    pub(super) fn cwd_trusted(&self, b: &saman::Blocking) -> bool {
         let env = runstav::paths::Env::process();
         let Some(home) = env.vars.get(stig::HOME_VAR) else {
             return false;
         };
         let file = runstav::paths::state_dir(&env).join("trusted-folders.eld");
-        let answer = self.hub.trust.trusts(&file, Path::new(home), &self.cwd);
+        let answer = self.hub.trust.trusts(b, &file, Path::new(home), &self.cwd);
         if let (Some(problem), Some(front)) = (answer.problem, self.hub.get()) {
             tracing::warn!("{problem}");
             front.broadcast(

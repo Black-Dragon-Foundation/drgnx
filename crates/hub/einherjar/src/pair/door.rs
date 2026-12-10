@@ -653,13 +653,14 @@ impl Door {
     /// Write ID of SESSION to FILE ended: its pending entry goes; APPLIED, the session is in FILE on RANGE, editing.
     fn landed(
         &self,
+        b: &saman::Blocking,
         session: &str,
         id: WriteId,
         file: &Path,
         range: Option<EditRange>,
         applied: bool,
     ) {
-        let file = true_name(&file.to_string_lossy());
+        let file = true_name(b, &file.to_string_lossy());
         let closed = applied.then(|| Entry {
             session: session.to_string(),
             step: self.presence.step_in(session, &file),
@@ -952,8 +953,8 @@ fn lines_of(served: Option<&Served>, disk: Option<&str>, kind: &WriteKind) -> Op
 async fn disk_text(real: &Path) -> Option<String> {
     let real = real.to_path_buf();
     crate::clock::blocking(move |b| {
-        let small =
-            eitri::fs::metadata(&real).is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
+        let small = eitri::fs::metadata(b, &real)
+            .is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
         if !small {
             return None;
         }
@@ -1379,10 +1380,18 @@ mod tests {
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
             eitri::fs::write_async(&outside, "secret\n").await.unwrap();
-            eitri::fs::symlink(root.join("a.txt"), root.join("in.txt")).unwrap();
-            eitri::fs::symlink(&outside, root.join("out.txt")).unwrap();
-            eitri::fs::symlink(root.join("nothing"), root.join("dangling.txt")).unwrap();
-            eitri::fs::hard_link(root.join("a.txt"), root.join("hard.txt")).unwrap();
+            eitri::fs::symlink_async(root.join("a.txt"), root.join("in.txt"))
+                .await
+                .unwrap();
+            eitri::fs::symlink_async(&outside, root.join("out.txt"))
+                .await
+                .unwrap();
+            eitri::fs::symlink_async(root.join("nothing"), root.join("dangling.txt"))
+                .await
+                .unwrap();
+            eitri::fs::hard_link_async(root.join("a.txt"), root.join("hard.txt"))
+                .await
+                .unwrap();
             let link = root.join("in.txt").to_string_lossy().into_owned();
             door.read("s1", &root, &eff, &link).await.unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1447,7 +1456,7 @@ mod tests {
                 "secret\n"
             );
             assert!(!root.join("nothing").exists());
-            eitri::fs::remove_file(&outside).unwrap();
+            eitri::fs::remove_file_async(&outside).await.unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
         })
     }
@@ -1461,7 +1470,9 @@ mod tests {
             let (_d, root, door, _out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
-            eitri::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+            eitri::fs::set_permissions_async(&f, std::fs::Permissions::from_mode(0o640))
+                .await
+                .unwrap();
             let user =
                 rustix::fs::setxattr(&f, "user.drgnx", b"kept", rustix::fs::XattrFlags::empty());
             if let Err(e) = &user {

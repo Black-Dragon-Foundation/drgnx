@@ -622,26 +622,29 @@ fn check_stop(s: &Shell, _: &[StopEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_a_stop_ends_the_turn_once() {
-    let mut p = Partial::new();
-    let user = p.source(
-        "user",
-        vec![
-            StopEv::Send("a"),
-            StopEv::Send("b"),
-            StopEv::Stop,
-            StopEv::Deliver,
-        ],
-    );
-    // the refused waits stop a turn that runs (a wait is refused inside one)
-    let refusals = p.source("refusals", vec![StopEv::Stop]);
-    let agent = p.source("agent", vec![StopEv::Done, StopEv::Done]);
-    let timer = p.source("timer", vec![StopEv::Due(0), StopEv::Due(1)]);
-    p.before((user, 0), (refusals, 0));
-    p.before((user, 0), (agent, 0));
-    p.before((user, 2), (timer, 0));
-    let r = every_order(&p, Bound::default(), Shell::new, check_stop);
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders > 100, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source(
+            "user",
+            vec![
+                StopEv::Send("a"),
+                StopEv::Send("b"),
+                StopEv::Stop,
+                StopEv::Deliver,
+            ],
+        );
+        // the refused waits stop a turn that runs (a wait is refused inside one)
+        let refusals = p.source("refusals", vec![StopEv::Stop]);
+        let agent = p.source("agent", vec![StopEv::Done, StopEv::Done]);
+        let timer = p.source("timer", vec![StopEv::Due(0), StopEv::Due(1)]);
+        p.before((user, 0), (refusals, 0));
+        p.before((user, 0), (agent, 0));
+        p.before((user, 2), (timer, 0));
+        let r = every_order(b, &p, Bound::default(), Shell::new, check_stop);
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 // ---- a queued send runs after the turn ----
@@ -704,28 +707,31 @@ fn check_queue(q: &QueueShell, _: &[QueueEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_a_queued_send_runs_after_the_turn() {
-    let mut p = Partial::new();
-    let user = p.source(
-        "user",
-        vec![
-            QueueEv::Send("u1"),
-            QueueEv::Send("u2"),
-            QueueEv::Send("u3"),
-        ],
-    );
-    p.source("peer", vec![QueueEv::Peer("p1")]);
-    p.source("editor", vec![QueueEv::Unqueue, QueueEv::Deliver]);
-    p.source("agent", vec![QueueEv::Done, QueueEv::Done, QueueEv::Done]);
-    // the pause is the user's, after the first send
-    let pauser = p.source("pauser", vec![QueueEv::Pause]);
-    p.before((user, 0), (pauser, 0));
-    let bound = Bound {
-        exhaustive_max: 40_000,
-        ..Bound::default()
-    };
-    let r = every_order(&p, bound, || QueueShell(Shell::new()), check_queue);
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert_eq!(r.orders, 37_800);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source(
+            "user",
+            vec![
+                QueueEv::Send("u1"),
+                QueueEv::Send("u2"),
+                QueueEv::Send("u3"),
+            ],
+        );
+        p.source("peer", vec![QueueEv::Peer("p1")]);
+        p.source("editor", vec![QueueEv::Unqueue, QueueEv::Deliver]);
+        p.source("agent", vec![QueueEv::Done, QueueEv::Done, QueueEv::Done]);
+        // the pause is the user's, after the first send
+        let pauser = p.source("pauser", vec![QueueEv::Pause]);
+        p.before((user, 0), (pauser, 0));
+        let bound = Bound {
+            exhaustive_max: 40_000,
+            ..Bound::default()
+        };
+        let r = every_order(b, &p, bound, || QueueShell(Shell::new()), check_queue);
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 37_800);
+    })
+    .unwrap();
 }
 
 // ---- a send during a kill is refused or kept ----
@@ -800,7 +806,7 @@ fn check_kill(k: &KillShell, _: &[KillEv]) -> Result<(), String> {
     s.no_stall()
 }
 
-fn kill_orders(why: KillWhy) {
+fn kill_orders(b: &saman::Blocking, why: KillWhy) {
     let mut p = Partial::new();
     let user = p.source("user", vec![KillEv::Send("u1"), KillEv::Send("u2")]);
     p.source("delivery", vec![KillEv::Offer, KillEv::Give]);
@@ -809,6 +815,7 @@ fn kill_orders(why: KillWhy) {
     p.source("killer", vec![KillEv::Kill(why), KillEv::Exit]);
     p.before((user, 0), (agent, 0));
     let r = every_order(
+        b,
         &p,
         Bound::default(),
         || KillShell {
@@ -823,12 +830,18 @@ fn kill_orders(why: KillWhy) {
 
 #[test]
 fn every_order_a_send_after_the_users_kill_is_refused() {
-    kill_orders(KillWhy::User);
+    saman::entry(|b| {
+        kill_orders(b, KillWhy::User);
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_order_a_send_while_the_hub_ends_is_kept() {
-    kill_orders(KillWhy::HubEnding);
+    saman::entry(|b| {
+        kill_orders(b, KillWhy::HubEnding);
+    })
+    .unwrap();
 }
 
 // ---- the hub's end keeps a prompt that has not reached the agent ----
@@ -910,19 +923,23 @@ fn check_send(q: &SendShell, _: &[SendEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_the_hubs_end_keeps_a_prompt_that_has_not_reached_the_agent() {
-    let mut p = Partial::new();
-    p.source("user", vec![SendEv::Send("u1"), SendEv::Send("u2")]);
-    p.source("turn", vec![SendEv::Prompt, SendEv::Prompt]);
-    p.source("agent", vec![SendEv::Done, SendEv::Done]);
-    p.source("hub", vec![SendEv::HubEnds, SendEv::Exit]);
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || SendShell(Shell::with_gap()),
-        check_send,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert_eq!(r.orders, 2_520);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("user", vec![SendEv::Send("u1"), SendEv::Send("u2")]);
+        p.source("turn", vec![SendEv::Prompt, SendEv::Prompt]);
+        p.source("agent", vec![SendEv::Done, SendEv::Done]);
+        p.source("hub", vec![SendEv::HubEnds, SendEv::Exit]);
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || SendShell(Shell::with_gap()),
+            check_send,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 2_520);
+    })
+    .unwrap();
 }
 
 // ---- the queue on disk keeps a prompt until it reaches the agent ----
@@ -987,22 +1004,26 @@ fn check_die(d: &DieShell, _: &[DieEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_the_queue_on_disk_keeps_a_prompt_until_it_reaches_the_agent() {
-    let mut p = Partial::new();
-    p.source("user", vec![DieEv::Send("u1"), DieEv::Send("u2")]);
-    p.source("turn", vec![DieEv::Prompt, DieEv::Prompt]);
-    p.source("agent", vec![DieEv::Done, DieEv::Done]);
-    p.source("hub", vec![DieEv::Dies]);
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || DieShell {
-            s: Shell::with_gap(),
-            dead: false,
-        },
-        check_die,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert_eq!(r.orders, 630);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("user", vec![DieEv::Send("u1"), DieEv::Send("u2")]);
+        p.source("turn", vec![DieEv::Prompt, DieEv::Prompt]);
+        p.source("agent", vec![DieEv::Done, DieEv::Done]);
+        p.source("hub", vec![DieEv::Dies]);
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || DieShell {
+                s: Shell::with_gap(),
+                dead: false,
+            },
+            check_die,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 630);
+    })
+    .unwrap();
 }
 
 // ---- an exit before the send keeps the prompt for the next start ----
@@ -1099,25 +1120,29 @@ fn check_exit(e: &ExitShell, _: &[ExitEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_an_exit_before_the_send_keeps_the_prompt_for_the_next_start() {
-    let mut p = Partial::new();
-    let user = p.source("user", vec![ExitEv::Send("u1")]);
-    let turn = p.source("turn", vec![ExitEv::Prompt]);
-    p.source("gate", vec![ExitEv::Edit]);
-    let process = p.source("process", vec![ExitEv::Exit, ExitEv::Resume]);
-    // the turn's task sends only a turn that started; the process exits once the session works on something
-    p.before((user, 0), (turn, 0));
-    p.before((user, 0), (process, 0));
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || ExitShell {
-            s: Shell::with_gap(),
-            resumed: Vec::new(),
-        },
-        check_exit,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert_eq!(r.orders, 15);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source("user", vec![ExitEv::Send("u1")]);
+        let turn = p.source("turn", vec![ExitEv::Prompt]);
+        p.source("gate", vec![ExitEv::Edit]);
+        let process = p.source("process", vec![ExitEv::Exit, ExitEv::Resume]);
+        // the turn's task sends only a turn that started; the process exits once the session works on something
+        p.before((user, 0), (turn, 0));
+        p.before((user, 0), (process, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || ExitShell {
+                s: Shell::with_gap(),
+                resumed: Vec::new(),
+            },
+            check_exit,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 15);
+    })
+    .unwrap();
 }
 
 // ---- a Stop before the send wins ----
@@ -1179,77 +1204,85 @@ fn check_gap_stop(g: &GapStopShell, _: &[GapStopEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_a_stop_before_the_send_keeps_the_prompt_from_the_agent() {
-    let mut p = Partial::new();
-    let user = p.source(
-        "user",
-        vec![
-            GapStopEv::Send("a"),
-            GapStopEv::Send("b"),
-            GapStopEv::Stop,
-            GapStopEv::Deliver,
-        ],
-    );
-    // (this shell writes the line with `Prompt`: its `Write` steps change nothing)
-    let turn = p.source(
-        "turn",
-        vec![
-            GapStopEv::Prompt,
-            GapStopEv::Write,
-            GapStopEv::Prompt,
-            GapStopEv::Write,
-        ],
-    );
-    let agent = p.source("agent", vec![GapStopEv::Done, GapStopEv::Done]);
-    let timer = p.source("timer", vec![GapStopEv::Due(0)]);
-    p.before((user, 0), (turn, 0));
-    p.before((user, 0), (agent, 0));
-    p.before((user, 2), (timer, 0));
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || GapStopShell(Shell::with_gap()),
-        check_gap_stop,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders > 100, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source(
+            "user",
+            vec![
+                GapStopEv::Send("a"),
+                GapStopEv::Send("b"),
+                GapStopEv::Stop,
+                GapStopEv::Deliver,
+            ],
+        );
+        // (this shell writes the line with `Prompt`: its `Write` steps change nothing)
+        let turn = p.source(
+            "turn",
+            vec![
+                GapStopEv::Prompt,
+                GapStopEv::Write,
+                GapStopEv::Prompt,
+                GapStopEv::Write,
+            ],
+        );
+        let agent = p.source("agent", vec![GapStopEv::Done, GapStopEv::Done]);
+        let timer = p.source("timer", vec![GapStopEv::Due(0)]);
+        p.before((user, 0), (turn, 0));
+        p.before((user, 0), (agent, 0));
+        p.before((user, 2), (timer, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || GapStopShell(Shell::with_gap()),
+            check_gap_stop,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// The shell awaits between `Sending` and writing the prompt's line (the tree's snapshot): a Stop in between sends
 /// its cancel after the line, and its deadline runs from there (`agents/stop-is-the-only-cancel` on a slow disk).
 #[test]
 fn every_order_a_stop_before_the_prompts_line_cancels_after_it() {
-    let mut p = Partial::new();
-    let user = p.source(
-        "user",
-        vec![
-            GapStopEv::Send("a"),
-            GapStopEv::Send("b"),
-            GapStopEv::Stop,
-            GapStopEv::Deliver,
-        ],
-    );
-    let turn = p.source(
-        "turn",
-        vec![
-            GapStopEv::Prompt,
-            GapStopEv::Write,
-            GapStopEv::Prompt,
-            GapStopEv::Write,
-        ],
-    );
-    let agent = p.source("agent", vec![GapStopEv::Done, GapStopEv::Done]);
-    let timer = p.source("timer", vec![GapStopEv::Due(0)]);
-    p.before((user, 0), (turn, 0));
-    p.before((user, 0), (agent, 0));
-    p.before((user, 2), (timer, 0));
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || GapStopShell(Shell::with_write_gap()),
-        check_gap_stop,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders > 100, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source(
+            "user",
+            vec![
+                GapStopEv::Send("a"),
+                GapStopEv::Send("b"),
+                GapStopEv::Stop,
+                GapStopEv::Deliver,
+            ],
+        );
+        let turn = p.source(
+            "turn",
+            vec![
+                GapStopEv::Prompt,
+                GapStopEv::Write,
+                GapStopEv::Prompt,
+                GapStopEv::Write,
+            ],
+        );
+        let agent = p.source("agent", vec![GapStopEv::Done, GapStopEv::Done]);
+        let timer = p.source("timer", vec![GapStopEv::Due(0)]);
+        p.before((user, 0), (turn, 0));
+        p.before((user, 0), (agent, 0));
+        p.before((user, 2), (timer, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || GapStopShell(Shell::with_write_gap()),
+            check_gap_stop,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 // ---- a delivered peer message a user's kill discards goes back to the store's queue ----
@@ -1364,27 +1397,31 @@ fn check_deliver(d: &DeliverShell, _: &[DeliverEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_a_delivered_message_a_kill_discards_is_queued_again() {
-    let mut p = Partial::new();
-    let user = p.source("user", vec![DeliverEv::Send("u1")]);
-    p.source(
-        "delivery",
-        vec![DeliverEv::Offer, DeliverEv::Give, DeliverEv::Mark],
-    );
-    let agent = p.source("agent", vec![DeliverEv::Done, DeliverEv::Done]);
-    p.source("killer", vec![DeliverEv::Kill, DeliverEv::Exit]);
-    p.before((user, 0), (agent, 0));
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || DeliverShell {
-            s: Shell::new(),
-            msg: Msg::Queued,
-            given: false,
-        },
-        check_deliver,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert_eq!(r.orders, 560);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source("user", vec![DeliverEv::Send("u1")]);
+        p.source(
+            "delivery",
+            vec![DeliverEv::Offer, DeliverEv::Give, DeliverEv::Mark],
+        );
+        let agent = p.source("agent", vec![DeliverEv::Done, DeliverEv::Done]);
+        p.source("killer", vec![DeliverEv::Kill, DeliverEv::Exit]);
+        p.before((user, 0), (agent, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || DeliverShell {
+                s: Shell::new(),
+                msg: Msg::Queued,
+                given: false,
+            },
+            check_deliver,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 560);
+    })
+    .unwrap();
 }
 
 // ---- a held permission is answered or cancelled once ----
@@ -1473,27 +1510,36 @@ fn check_perm(p: &PermShell, _: &[PermEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_a_held_permission_is_answered_or_cancelled_once() {
-    let mut p = Partial::new();
-    let user = p.source(
-        "user",
-        vec![
-            PermEv::Send,
-            PermEv::Answer(1),
-            PermEv::Answer(2),
-            PermEv::Stop,
-        ],
-    );
-    let matrix = p.source("matrix", vec![PermEv::Ask(1), PermEv::Ask(2)]);
-    let agent = p.source("agent", vec![PermEv::ToolCompleted, PermEv::Done]);
-    let pauser = p.source("pauser", vec![PermEv::Pause]);
-    p.source("cockpit", vec![PermEv::Answer(1)]);
-    // the agent asks and works only in a turn, and the pause is the user's, after the send
-    p.before((user, 0), (matrix, 0));
-    p.before((user, 0), (agent, 0));
-    p.before((user, 0), (pauser, 0));
-    let r = every_order(&p, Bound::default(), || PermShell(Shell::new()), check_perm);
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders > 100, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source(
+            "user",
+            vec![
+                PermEv::Send,
+                PermEv::Answer(1),
+                PermEv::Answer(2),
+                PermEv::Stop,
+            ],
+        );
+        let matrix = p.source("matrix", vec![PermEv::Ask(1), PermEv::Ask(2)]);
+        let agent = p.source("agent", vec![PermEv::ToolCompleted, PermEv::Done]);
+        let pauser = p.source("pauser", vec![PermEv::Pause]);
+        p.source("cockpit", vec![PermEv::Answer(1)]);
+        // the agent asks and works only in a turn, and the pause is the user's, after the send
+        p.before((user, 0), (matrix, 0));
+        p.before((user, 0), (agent, 0));
+        p.before((user, 0), (pauser, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || PermShell(Shell::new()),
+            check_perm,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 // ---- a matrix card nobody will answer is withdrawn ----
@@ -1618,29 +1664,33 @@ fn check_cards(c: &CardShell, _: &[CardEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_a_card_nobody_will_answer_is_withdrawn() {
-    let mut p = Partial::new();
-    let user = p.source("user", vec![CardEv::Send, CardEv::Stop]);
-    let agent = p.source(
-        "agent",
-        vec![CardEv::Request(1), CardEv::Request(2), CardEv::Done],
-    );
-    let matrix = p.source("matrix", vec![CardEv::Decide(1), CardEv::Decide(2)]);
-    p.source("cockpit", vec![CardEv::Settle]);
-    // the agent works only once something was sent; the matrix decides on what the reader received
-    p.before((user, 0), (agent, 0));
-    p.before((agent, 0), (matrix, 0));
-    p.before((agent, 1), (matrix, 1));
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || CardShell {
-            s: Shell::new(),
-            cards: BTreeMap::new(),
-        },
-        check_cards,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders > 100, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let user = p.source("user", vec![CardEv::Send, CardEv::Stop]);
+        let agent = p.source(
+            "agent",
+            vec![CardEv::Request(1), CardEv::Request(2), CardEv::Done],
+        );
+        let matrix = p.source("matrix", vec![CardEv::Decide(1), CardEv::Decide(2)]);
+        p.source("cockpit", vec![CardEv::Settle]);
+        // the agent works only once something was sent; the matrix decides on what the reader received
+        p.before((user, 0), (agent, 0));
+        p.before((agent, 0), (matrix, 0));
+        p.before((agent, 1), (matrix, 1));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || CardShell {
+                s: Shell::new(),
+                cards: BTreeMap::new(),
+            },
+            check_cards,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 100, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 // ---- a kill or an exit cancels what is held ----
@@ -1731,7 +1781,7 @@ fn check_end(e: &EndShell, _: &[EndEv]) -> Result<(), String> {
     Ok(())
 }
 
-fn end_orders(how: Ending) -> u64 {
+fn end_orders(b: &saman::Blocking, how: Ending) -> u64 {
     let mut p = Partial::new();
     let user = p.source(
         "user",
@@ -1753,24 +1803,39 @@ fn end_orders(how: Ending) -> u64 {
     p.before((user, 1), (agent, 2));
     p.before((agent, 0), (matrix, 0));
     p.before((agent, 2), (matrix, 1));
-    let r = every_order(&p, Bound::default(), || EndShell(Shell::new()), check_end);
+    let r = every_order(
+        b,
+        &p,
+        Bound::default(),
+        || EndShell(Shell::new()),
+        check_end,
+    );
     assert_eq!(r.mode, Mode::Exhaustive);
     r.orders
 }
 
 #[test]
 fn every_order_the_users_kill_cancels_what_is_held() {
-    assert_eq!(end_orders(Ending::Kill(KillWhy::User)), 2_295);
+    saman::entry(|b| {
+        assert_eq!(end_orders(b, Ending::Kill(KillWhy::User)), 2_295);
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_order_the_hubs_end_cancels_what_is_held() {
-    assert_eq!(end_orders(Ending::Kill(KillWhy::HubEnding)), 2_295);
+    saman::entry(|b| {
+        assert_eq!(end_orders(b, Ending::Kill(KillWhy::HubEnding)), 2_295);
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_order_an_exit_cancels_what_is_held() {
-    assert_eq!(end_orders(Ending::Crash), 459);
+    saman::entry(|b| {
+        assert_eq!(end_orders(b, Ending::Crash), 459);
+    })
+    .unwrap();
 }
 
 // ---- single cases the shell relies on ----
@@ -2168,20 +2233,24 @@ fn check_keep_queue(k: &Order<KeepEv>, _: &[KeepEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_detach_and_reattach_keep_the_queue() {
-    let mut p = Partial::new();
-    p.source("user", vec![KeepEv::Send]);
-    let swap = p.source("swap", vec![KeepEv::Detach, KeepEv::Reattach]);
-    // the old conversation answers its turn once told to cancel it
-    let old = p.source("old", vec![KeepEv::OldDone]);
-    p.before((swap, 0), (old, 0));
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || Order::of(SwapShell::running_a(false)),
-        check_keep_queue,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders >= 6, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("user", vec![KeepEv::Send]);
+        let swap = p.source("swap", vec![KeepEv::Detach, KeepEv::Reattach]);
+        // the old conversation answers its turn once told to cancel it
+        let old = p.source("old", vec![KeepEv::OldDone]);
+        p.before((swap, 0), (old, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || Order::of(SwapShell::running_a(false)),
+            check_keep_queue,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders >= 6, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 #[derive(Clone, Debug)]
@@ -2229,17 +2298,21 @@ fn check_unsent(o: &Order<UnsentEv>, _: &[UnsentEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_an_unsent_item_survives_a_detach() {
-    let mut p = Partial::new();
-    p.source("shell", vec![UnsentEv::Sending, UnsentEv::Sending]);
-    p.source("swap", vec![UnsentEv::Detach, UnsentEv::Reattach]);
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || Order::of(SwapShell::running_a(true)),
-        check_unsent,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders >= 6, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("shell", vec![UnsentEv::Sending, UnsentEv::Sending]);
+        p.source("swap", vec![UnsentEv::Detach, UnsentEv::Reattach]);
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || Order::of(SwapShell::running_a(true)),
+            check_unsent,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders >= 6, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 #[derive(Clone, Debug)]
@@ -2282,21 +2355,25 @@ fn check_stop_detached(o: &Order<StopEv2>, _: &[StopEv2]) -> Result<(), String> 
 
 #[test]
 fn every_order_a_stop_while_detached_starts_nothing() {
-    let mut p = Partial::new();
-    p.source("user", vec![StopEv2::Stop]);
-    p.source("swap", vec![StopEv2::Detach, StopEv2::Reattach]);
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || {
-            let mut s = SwapShell::running_a(false);
-            s.feed(send("q"));
-            Order::of(s)
-        },
-        check_stop_detached,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert_eq!(r.orders, 3);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source("user", vec![StopEv2::Stop]);
+        p.source("swap", vec![StopEv2::Detach, StopEv2::Reattach]);
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || {
+                let mut s = SwapShell::running_a(false);
+                s.feed(send("q"));
+                Order::of(s)
+            },
+            check_stop_detached,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert_eq!(r.orders, 3);
+    })
+    .unwrap();
 }
 
 #[derive(Clone, Debug)]
@@ -2343,23 +2420,27 @@ fn check_stale(o: &Order<StaleEv>, _: &[StaleEv]) -> Result<(), String> {
 
 #[test]
 fn every_order_a_stale_prompt_done_changes_nothing() {
-    let mut p = Partial::new();
-    let swap = p.source("swap", vec![StaleEv::Detach, StaleEv::Reattach]);
-    let old = p.source("old", vec![StaleEv::OldDone]);
-    let user = p.source("user", vec![StaleEv::Send]);
-    let new = p.source("new", vec![StaleEv::NewDone]);
-    p.before((swap, 0), (old, 0));
-    // x is sent to the new conversation, which answers it
-    p.before((swap, 1), (user, 0));
-    p.before((user, 0), (new, 0));
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || Order::of(SwapShell::running_a(false)),
-        check_stale,
-    );
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders >= 3, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let swap = p.source("swap", vec![StaleEv::Detach, StaleEv::Reattach]);
+        let old = p.source("old", vec![StaleEv::OldDone]);
+        let user = p.source("user", vec![StaleEv::Send]);
+        let new = p.source("new", vec![StaleEv::NewDone]);
+        p.before((swap, 0), (old, 0));
+        // x is sent to the new conversation, which answers it
+        p.before((swap, 1), (user, 0));
+        p.before((user, 0), (new, 0));
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || Order::of(SwapShell::running_a(false)),
+            check_stale,
+        );
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders >= 3, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 #[test]

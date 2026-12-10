@@ -274,45 +274,48 @@ mod tests {
     /// submitted it (the shell sends it no sooner), and a timer fires only for a write submitted.
     #[test]
     fn every_order_writes_to_one_file_apply_in_order() {
-        let mut p = Partial::new();
-        let hub = p.source("hub", vec![submit(1, "a"), submit(2, "b"), submit(3, "a")]);
-        let ed = p.source(
-            "editor",
-            vec![
-                answer(1, Outcome::Applied),
-                answer(2, Outcome::Refused("the user is editing lines 3-4".into())),
-                answer(3, Outcome::Applied),
-            ],
-        );
-        let clock = p.source("clock", vec![Ev::Expired { id: 1 }]);
-        // a third chat's door closes: none of these writes is its own
-        p.source(
-            "user",
-            vec![Ev::Close {
-                session: "c".into(),
-                why: "pair mode was turned off by the user".into(),
-            }],
-        );
-        for i in 0..3 {
-            p.before((hub, i), (ed, i));
-        }
-        p.before((hub, 0), (clock, 0));
-        let r = every_order(&p, Bound::default(), FileQueue::default, |q, _| {
-            if q.sent != [1, 2, 3] {
-                return Err(format!("sent {:?}", q.sent));
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let hub = p.source("hub", vec![submit(1, "a"), submit(2, "b"), submit(3, "a")]);
+            let ed = p.source(
+                "editor",
+                vec![
+                    answer(1, Outcome::Applied),
+                    answer(2, Outcome::Refused("the user is editing lines 3-4".into())),
+                    answer(3, Outcome::Applied),
+                ],
+            );
+            let clock = p.source("clock", vec![Ev::Expired { id: 1 }]);
+            // a third chat's door closes: none of these writes is its own
+            p.source(
+                "user",
+                vec![Ev::Close {
+                    session: "c".into(),
+                    why: "pair mode was turned off by the user".into(),
+                }],
+            );
+            for i in 0..3 {
+                p.before((hub, i), (ed, i));
             }
-            let want = vec![
-                (1, Outcome::Applied),
-                (2, Outcome::Refused("the user is editing lines 3-4".into())),
-                (3, Outcome::Applied),
-            ];
-            if q.verdicts != want {
-                return Err(format!("verdicts {:?}", q.verdicts));
-            }
-            q.idle().then_some(()).ok_or("not idle".into())
-        });
-        assert!(r.orders > 1, "{r:?}");
-        assert!(r.kinds_seen.contains("Reconcile"), "{r:?}");
+            p.before((hub, 0), (clock, 0));
+            let r = every_order(b, &p, Bound::default(), FileQueue::default, |q, _| {
+                if q.sent != [1, 2, 3] {
+                    return Err(format!("sent {:?}", q.sent));
+                }
+                let want = vec![
+                    (1, Outcome::Applied),
+                    (2, Outcome::Refused("the user is editing lines 3-4".into())),
+                    (3, Outcome::Applied),
+                ];
+                if q.verdicts != want {
+                    return Err(format!("verdicts {:?}", q.verdicts));
+                }
+                q.idle().then_some(()).ok_or("not idle".into())
+            });
+            assert!(r.orders > 1, "{r:?}");
+            assert!(r.kinds_seen.contains("Reconcile"), "{r:?}");
+        })
+        .unwrap();
     }
 
     /// [A] The editor started an apply just before its deadline: its `applied` answer arrives after the hub's timer
@@ -321,41 +324,44 @@ mod tests {
     /// only after it.  A write the door closed before it was sent is refused and never sent.
     #[test]
     fn every_order_a_late_applied_answer_is_still_applied() {
-        let mut p = Partial::new();
-        let hub = p.source("hub", vec![submit(1, "a"), submit(2, "a")]);
-        let clock = p.source("clock", vec![Ev::Expired { id: 1 }]);
-        let ed = p.source(
-            "editor",
-            vec![answer(1, Outcome::Applied), answer(1, Outcome::Applied)],
-        );
-        let user = p.source(
-            "user",
-            vec![Ev::Close {
-                session: "a".into(),
-                why: "pair mode was turned off by the user".into(),
-            }],
-        );
-        p.before((hub, 0), (clock, 0));
-        p.before((hub, 0), (ed, 0));
-        p.before((hub, 1), (user, 0));
-        every_order(&p, Bound::default(), FileQueue::default, |q, order| {
-            let one = q.verdicts.iter().find(|(id, _)| *id == 1).cloned();
-            if one != Some((1, Outcome::Applied)) {
-                return Err(format!("write 1: {one:?}"));
-            }
-            if q.verdicts.iter().filter(|(id, _)| *id == 1).count() != 1 {
-                return Err(format!("write 1 twice: {:?}", q.verdicts));
-            }
-            // write 2 was sent only if the editor's answer to 1 came before the door closed; else refused, unsent
-            let closed_first = order.iter().position(|e| matches!(e, Ev::Close { .. }))
-                < order.iter().position(|e| matches!(e, Ev::Answer { .. }));
-            let two = q.verdicts.iter().find(|(id, _)| *id == 2).cloned();
-            match (closed_first, two, q.sent.contains(&2)) {
-                (true, Some((2, Outcome::Refused(_))), false) => Ok(()),
-                (false, None, true) => Ok(()),
-                (c, t, s) => Err(format!("closed first {c}, write 2 {t:?}, sent {s}")),
-            }
-        });
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let hub = p.source("hub", vec![submit(1, "a"), submit(2, "a")]);
+            let clock = p.source("clock", vec![Ev::Expired { id: 1 }]);
+            let ed = p.source(
+                "editor",
+                vec![answer(1, Outcome::Applied), answer(1, Outcome::Applied)],
+            );
+            let user = p.source(
+                "user",
+                vec![Ev::Close {
+                    session: "a".into(),
+                    why: "pair mode was turned off by the user".into(),
+                }],
+            );
+            p.before((hub, 0), (clock, 0));
+            p.before((hub, 0), (ed, 0));
+            p.before((hub, 1), (user, 0));
+            every_order(b, &p, Bound::default(), FileQueue::default, |q, order| {
+                let one = q.verdicts.iter().find(|(id, _)| *id == 1).cloned();
+                if one != Some((1, Outcome::Applied)) {
+                    return Err(format!("write 1: {one:?}"));
+                }
+                if q.verdicts.iter().filter(|(id, _)| *id == 1).count() != 1 {
+                    return Err(format!("write 1 twice: {:?}", q.verdicts));
+                }
+                // write 2 was sent only if the editor's answer to 1 came before the door closed; else refused, unsent
+                let closed_first = order.iter().position(|e| matches!(e, Ev::Close { .. }))
+                    < order.iter().position(|e| matches!(e, Ev::Answer { .. }));
+                let two = q.verdicts.iter().find(|(id, _)| *id == 2).cloned();
+                match (closed_first, two, q.sent.contains(&2)) {
+                    (true, Some((2, Outcome::Refused(_))), false) => Ok(()),
+                    (false, None, true) => Ok(()),
+                    (c, t, s) => Err(format!("closed first {c}, write 2 {t:?}, sent {s}")),
+                }
+            });
+        })
+        .unwrap();
     }
 
     /// [D] A whole-file write of an existing file is diffed against the read the hub served, at its version: only the

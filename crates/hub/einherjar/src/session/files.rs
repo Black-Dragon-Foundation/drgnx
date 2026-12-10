@@ -612,7 +612,7 @@ pub(super) async fn write_whole(real: PathBuf, content: String) -> std::io::Resu
         let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
             return Err(std::io::Error::other("the path names no file"));
         };
-        let dir = eitri::fs::open(parent)?;
+        let dir = eitri::fs::open(b, parent)?;
         let name = Path::new(name);
         let mode = eitri::open_beneath(b, std::os::fd::AsFd::as_fd(&dir), name, eitri::Kind::File)
             .ok()
@@ -650,8 +650,10 @@ mod write_tests {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("b.txt");
             eitri::fs::write_async(&f, "one\n").await.unwrap();
-            eitri::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
-            let mut reader = eitri::fs::open(&f).unwrap();
+            eitri::fs::set_permissions_async(&f, std::fs::Permissions::from_mode(0o640))
+                .await
+                .unwrap();
+            let mut reader = eitri::fs::open_async(&f).await.unwrap();
             write_whole(f.clone(), "one\ntwo\n".to_owned())
                 .await
                 .unwrap();
@@ -666,10 +668,18 @@ mod write_tests {
                 "one\ntwo\n"
             );
             assert_eq!(
-                eitri::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata_async(&f)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
                 0o640
             );
-            assert_eq!(eitri::fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert_eq!(
+                eitri::fs::read_dir_async(dir.path()).await.unwrap().count(),
+                1
+            );
         })
     }
 

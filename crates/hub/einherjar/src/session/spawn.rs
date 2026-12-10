@@ -144,7 +144,7 @@ pub(super) async fn spawn_spec(
     crate::clock::blocking(move |b| -> Result<(), String> {
         for (path, bytes) in files {
             if let Some(d) = path.parent() {
-                annall::done(eitri::fs::create_dir_all(d), "std::fs::create_dir_all");
+                annall::done(eitri::fs::create_dir_all(b, d), "std::fs::create_dir_all");
             }
             eitri::fs::write(b, &path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         }
@@ -165,7 +165,12 @@ pub(super) async fn spawn_spec(
         let env = runstav::paths::Env::process();
         let made_for = sid.to_string();
         let run = crate::clock::blocking(move |b| {
-            runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+            runstav::paths::make_session_dir(
+                b,
+                &env,
+                &runstav::paths::socket_path(b, &env),
+                &made_for,
+            )
         })
         .await
         .map_err(|e| internal(format!("session dir: {e}")))?
@@ -173,9 +178,9 @@ pub(super) async fn spawn_spec(
         let link = run.join(gleipnir::trace::WRAPPER_NAME);
         let exe = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
         let at = link.clone();
-        crate::clock::blocking(move |_b| -> Result<(), String> {
-            annall::done(eitri::fs::remove_file(&at), "std::fs::remove_file");
-            eitri::fs::symlink(&exe, &at).map_err(|e| format!("{}: {e}", at.display()))
+        crate::clock::blocking(move |b| -> Result<(), String> {
+            annall::done(eitri::fs::remove_file(b, &at), "std::fs::remove_file");
+            eitri::fs::symlink(b, &exe, &at).map_err(|e| format!("{}: {e}", at.display()))
         })
         .await
         .map_err(|e| internal(e.to_string()))?
@@ -489,7 +494,7 @@ pub(crate) async fn prepare(
     let env = runstav::paths::Env::process();
     let made_for = sid.to_string();
     let run = crate::clock::blocking(move |b| {
-        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), &made_for)
     })
     .await
     .map_err(|e| internal(format!("session dir: {e}")))?
@@ -1154,7 +1159,7 @@ pub(super) async fn launch_steps(
     let env = runstav::paths::Env::process();
     let made_for = sid.to_string();
     let run = crate::clock::blocking(move |b| {
-        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &made_for)
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), &made_for)
     })
     .await
     .map_err(|e| internal(format!("session dir: {e}")))?

@@ -151,7 +151,7 @@ pub async fn start_session(
     let env = front.shell_env().paths_env();
     let at = sid.to_owned();
     let dir = crate::clock::blocking(move |b| {
-        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(&env), &at)
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), &at)
     })
     .await
     .map_err(io::Error::other)??;
@@ -262,7 +262,7 @@ pub async fn start_browser_with(
     let cdp = dir.join(runstav::paths::SESSION_CDP_SOCKET);
     let listener = stofn::socket::bind_socket_async(&cdp).await?;
     let at = cdp.clone();
-    let m = crate::clock::blocking(move |_b| eitri::fs::symlink_metadata(&at))
+    let m = crate::clock::blocking(move |b| eitri::fs::symlink_metadata(b, &at))
         .await
         .map_err(io::Error::other)??;
     b.hub.set_nonblocking(true)?;
@@ -371,7 +371,7 @@ impl SessionNet {
         let provider = bind_provider(dir, allow, pinned, tx).await?;
         let socket = dir.join(runstav::paths::SESSION_PROXY_SOCKET);
         let at = socket.clone();
-        let m = crate::clock::blocking(move |_b| eitri::fs::symlink_metadata(&at))
+        let m = crate::clock::blocking(move |b| eitri::fs::symlink_metadata(b, &at))
             .await
             .map_err(io::Error::other)??;
         let mut tasks = JoinSet::new();
@@ -394,7 +394,7 @@ impl SessionNet {
     pub async fn end(mut self) {
         let files = self.close();
         annall::done(
-            crate::clock::blocking(move |_b| remove_ours(&files)).await,
+            crate::clock::blocking(move |b| remove_ours(b, &files)).await,
             "the session network's sockets",
         );
     }
@@ -455,10 +455,10 @@ impl Drop for SessionNet {
 
 /// Each socket of FILES that is still the one bound there (its (dev, inode)) removed: never a later session's on the
 /// same path. Blocking: a blocking thread's.
-pub(crate) fn remove_ours(files: &[(PathBuf, (u64, u64))]) {
+pub(crate) fn remove_ours(b: &saman::Blocking, files: &[(PathBuf, (u64, u64))]) {
     for (p, bound) in files {
-        if eitri::fs::symlink_metadata(p).is_ok_and(|m| (m.dev(), m.ino()) == *bound) {
-            annall::done(eitri::fs::remove_file(p), "std::fs::remove_file");
+        if eitri::fs::symlink_metadata(b, p).is_ok_and(|m| (m.dev(), m.ino()) == *bound) {
+            annall::done(eitri::fs::remove_file(b, p), "std::fs::remove_file");
         }
     }
 }
@@ -520,7 +520,7 @@ impl SecretsBus {
         const READY_FD: i32 = 3;
         let socket = dir.join(runstav::paths::SESSION_SECRETS_SOCKET);
         let stale = socket.clone();
-        crate::clock::blocking(move |_b| match eitri::fs::remove_file(&stale) {
+        crate::clock::blocking(move |b| match eitri::fs::remove_file(b, &stale) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         })
@@ -586,7 +586,7 @@ impl SecretsBus {
             )));
         }
         let made = socket.clone();
-        let m = crate::clock::blocking(move |_b| eitri::fs::symlink_metadata(&made))
+        let m = crate::clock::blocking(move |b| eitri::fs::symlink_metadata(b, &made))
             .await
             .map_err(|e| io::Error::other(e.to_string()))??;
         Ok(SecretsBus {
@@ -620,7 +620,7 @@ impl SecretsBus {
             .ok_or_else(|| io::Error::other("the keychain bus has no process"))?;
         let waited = stund::real::timeout(SECRETS_READY, child.wait()).await;
         annall::done(
-            crate::clock::blocking(move |_b| remove_ours(&[socket])).await,
+            crate::clock::blocking(move |b| remove_ours(b, &[socket])).await,
             "the keychain bus's socket",
         );
         match waited {
@@ -668,13 +668,16 @@ pub fn on_path(path: Option<std::ffi::OsString>, name: &str) -> Option<PathBuf> 
 
 /// The address of the user's session bus a keychain bus proxies: `DBUS_SESSION_BUS_ADDRESS` of the hub's shell
 /// environment (VARS), else `unix:path=$XDG_RUNTIME_DIR/bus` when that socket is there; none: the error says so.
-pub fn session_bus(vars: impl Fn(&str) -> Option<String>) -> io::Result<String> {
+pub fn session_bus(
+    b: &saman::Blocking,
+    vars: impl Fn(&str) -> Option<String>,
+) -> io::Result<String> {
     if let Some(a) = vars("DBUS_SESSION_BUS_ADDRESS").filter(|a| !a.is_empty()) {
         return Ok(a);
     }
     let run = vars(stig::Xdg::Runtime.var()).filter(|r| !r.is_empty());
     match run.map(|r| PathBuf::from(r).join("bus")) {
-        Some(bus) if eitri::fs::symlink_metadata(&bus).is_ok() => {
+        Some(bus) if eitri::fs::symlink_metadata(b, &bus).is_ok() => {
             Ok(format!("unix:path={}", bus.display()))
         }
         _ => Err(io::Error::other(

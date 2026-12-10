@@ -555,23 +555,26 @@ mod tests {
     /// two moves reach the view within 200 ms, each one sent is the latest at its time, and the last one arrives.
     #[test]
     fn every_order_moves_are_throttled_to_200_ms() {
-        let mut p = Partial::new();
-        let agent = p.source(
-            "agent",
-            (1..=5)
-                .map(|n| Ev2::Move(mv(Some("/w/a.rs"), n, FollowMode::Edit, "Edit a.rs")))
-                .collect(),
-        );
-        let clock = p.source(
-            "clock",
-            vec![Ev2::Advance(120), Ev2::Advance(120), Ev2::End],
-        );
-        let timer = p.source("timer", vec![Ev2::Fire, Ev2::Fire]);
-        p.before((agent, 4), (clock, 2));
-        p.before((timer, 1), (clock, 2));
-        let r = every_order(&p, Bound::default(), Shell::new, check_throttle);
-        assert!(matches!(r.mode, Mode::Exhaustive | Mode::DelayBounded(_)));
-        assert!(r.orders > 100, "{} orders", r.orders);
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let agent = p.source(
+                "agent",
+                (1..=5)
+                    .map(|n| Ev2::Move(mv(Some("/w/a.rs"), n, FollowMode::Edit, "Edit a.rs")))
+                    .collect(),
+            );
+            let clock = p.source(
+                "clock",
+                vec![Ev2::Advance(120), Ev2::Advance(120), Ev2::End],
+            );
+            let timer = p.source("timer", vec![Ev2::Fire, Ev2::Fire]);
+            p.before((agent, 4), (clock, 2));
+            p.before((timer, 1), (clock, 2));
+            let r = every_order(b, &p, Bound::default(), Shell::new, check_throttle);
+            assert!(matches!(r.mode, Mode::Exhaustive | Mode::DelayBounded(_)));
+            assert!(r.orders > 100, "{} orders", r.orders);
+        })
+        .unwrap();
     }
 
     fn check_dwell(s: &Shell, _: &[Ev2]) -> Result<(), String> {
@@ -600,30 +603,33 @@ mod tests {
     /// stays on a.rs until the agent has been in b.rs for 500 ms, then switches, and ends there.
     #[test]
     fn every_order_a_read_switch_waits_for_the_dwell() {
-        let mut p = Partial::new();
-        let agent = p.source(
-            "agent",
-            vec![
-                Ev2::Move(mv(Some("/w/a.rs"), 1, FollowMode::Read, "Read a.rs")),
-                Ev2::Move(mv(Some("/w/b.rs"), 1, FollowMode::Read, "Read b.rs")),
-                Ev2::Move(mv(Some("/w/b.rs"), 40, FollowMode::Read, "Read b.rs")),
-            ],
-        );
-        let clock = p.source(
-            "clock",
-            vec![
-                Ev2::Advance(200),
-                Ev2::Advance(200),
-                Ev2::Advance(200),
-                Ev2::End,
-            ],
-        );
-        let timer = p.source("timer", vec![Ev2::Fire, Ev2::Fire]);
-        p.before((agent, 2), (clock, 3));
-        p.before((timer, 1), (clock, 3));
-        let r = every_order(&p, Bound::default(), Shell::new, check_dwell);
-        assert!(matches!(r.mode, Mode::Exhaustive | Mode::DelayBounded(_)));
-        assert!(r.orders > 100, "{} orders", r.orders);
+        saman::entry(|b| {
+            let mut p = Partial::new();
+            let agent = p.source(
+                "agent",
+                vec![
+                    Ev2::Move(mv(Some("/w/a.rs"), 1, FollowMode::Read, "Read a.rs")),
+                    Ev2::Move(mv(Some("/w/b.rs"), 1, FollowMode::Read, "Read b.rs")),
+                    Ev2::Move(mv(Some("/w/b.rs"), 40, FollowMode::Read, "Read b.rs")),
+                ],
+            );
+            let clock = p.source(
+                "clock",
+                vec![
+                    Ev2::Advance(200),
+                    Ev2::Advance(200),
+                    Ev2::Advance(200),
+                    Ev2::End,
+                ],
+            );
+            let timer = p.source("timer", vec![Ev2::Fire, Ev2::Fire]);
+            p.before((agent, 2), (clock, 3));
+            p.before((timer, 1), (clock, 3));
+            let r = every_order(b, &p, Bound::default(), Shell::new, check_dwell);
+            assert!(matches!(r.mode, Mode::Exhaustive | Mode::DelayBounded(_)));
+            assert!(r.orders > 100, "{} orders", r.orders);
+        })
+        .unwrap();
     }
 
     /// [D] A search (and a glob) after a read keeps the window on the file read: its query is the line, and no

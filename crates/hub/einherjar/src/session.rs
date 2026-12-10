@@ -2182,7 +2182,7 @@ pub async fn kill(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
 
 /// Session SID's process is gone: it has no current ask any more (the workers it started keep theirs), and it is in no
 /// file now.
-fn asks_gone(f: &dyn Host, sid: &str) {
+fn asks_gone(b: &saman::Blocking, f: &dyn Host, sid: &str) {
     f.asks()
         .handle()
         .send(crate::work::asks::AskEv::SessionGone {
@@ -2192,7 +2192,7 @@ fn asks_gone(f: &dyn Host, sid: &str) {
         .apply(crate::work::presence::PresenceEv::SessionEnd {
             session: sid.to_string(),
         });
-    f.traces().end(sid);
+    f.traces().end(b, sid);
 }
 
 /// The sessions the hub recorded, with their folders (the presence model's rebuild at start).

@@ -75,10 +75,13 @@ pub async fn probe(
     // the sandboxed launch made its session dir (and, on macOS, its profile file in it)
     let session = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid).ok();
     annall::done(
-        crate::clock::blocking(move |_b| {
-            annall::done(eitri::fs::remove_dir_all(&cwd), "std::fs::remove_dir_all");
+        crate::clock::blocking(move |b| {
+            annall::done(
+                eitri::fs::remove_dir_all(b, &cwd),
+                "std::fs::remove_dir_all",
+            );
             if let Some(dir) = session {
-                annall::done(eitri::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
+                annall::done(eitri::fs::remove_dir_all(b, dir), "std::fs::remove_dir_all");
             }
         })
         .await,

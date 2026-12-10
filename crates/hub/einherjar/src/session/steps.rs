@@ -283,12 +283,12 @@ pub async fn write_steps(
             {
                 use crate::work::presence::{self as presence, CallStatus};
                 let (d, cmd, dir) = (c.detail.clone(), c.command.clone(), ctx.cwd.clone());
-                let (mine, mut files) = crate::clock::blocking(move |_b| {
+                let (mine, mut files) = crate::clock::blocking(move |b| {
                     (
                         d.as_ref()
-                            .map(|d| presence::touches_of_detail(d, &dir))
+                            .map(|d| presence::touches_of_detail(b, d, &dir))
                             .unwrap_or_default(),
-                        presence::touches_of_step(None, cmd.as_deref(), &dir),
+                        presence::touches_of_step(b, None, cmd.as_deref(), &dir),
                     )
                 })
                 .await
