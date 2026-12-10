@@ -758,8 +758,9 @@ fn the_agent_survives_its_callers_thread() {
         b.thread_keep_alive(Duration::from_millis(100))
             .on_thread_stop(move || {
                 // this thread's own /proc entry: "PID/task/TID"
+                let tid = rustix::thread::gettid().as_raw_pid();
                 saman::delivered(
-                    stopped_tx.send(eitri::fs::read_link(b, "/proc/thread-self").ok()),
+                    stopped_tx.send(PathBuf::from(format!("{}/task/{tid}", std::process::id()))),
                     "stopped_tx receiver",
                 );
             });
@@ -784,7 +785,6 @@ fn the_agent_survives_its_callers_thread() {
         let task = stund::real::timeout(Duration::from_secs(30), stopped.recv())
             .await
             .expect("the blocking thread retired within 30 s")
-            .flatten()
             .expect("its /proc entry");
         let entry = Path::new("/proc").join(task);
         stund::real::timeout(Duration::from_secs(30), async {
