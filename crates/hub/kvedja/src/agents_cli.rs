@@ -735,7 +735,7 @@ pub(crate) fn record_payload(
     let folder = dir.join(word(kind));
     std::fs::create_dir_all(&folder)?;
     let mut n = 1u32;
-    while !eitri::create_new(&folder.join(format!(".{n:06}")), 0o600)
+    while !eitri::create_new(b, &folder.join(format!(".{n:06}")), 0o600)
         .map_err(|e| villa::Error::invalid(e.to_string()))?
     {
         n += 1;
@@ -1147,7 +1147,7 @@ mod tests {
             assert!(!text.contains("hunter2"), "{text}");
             let v: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(v["tool_input"]["env"]["PATH"], "/usr/bin");
-            let found = runstav::recording::lint_run(dir.path()).unwrap();
+            let found = runstav::recording::lint_run(b, dir.path()).unwrap();
             assert!(found.is_empty(), "{found:?}");
         })
         .unwrap();

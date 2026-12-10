@@ -196,7 +196,7 @@ pub fn write_private(b: &saman::Blocking, file: &Path, text: &str) -> io::Result
     let tmp = PathBuf::from(name);
     annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let written = (|| {
-        let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
+        let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         eitri::fs::rename(b, &tmp, file)
@@ -726,14 +726,14 @@ fn term(pid: u32) {
     }
 }
 
-fn start_time_of(pid: u32) -> Option<u64> {
+fn start_time_of(b: &saman::Blocking, pid: u32) -> Option<u64> {
     i32::try_from(pid)
         .ok()
-        .and_then(|p| draugr::start_time(p).ok())
+        .and_then(|p| draugr::start_time(b, p).ok())
 }
 
 /// `stop`: the exit code (0 stopped or not running, 1 it would not stop).
-pub fn stop(env: &Env, timeout: Duration) -> i32 {
+pub fn stop(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
     let socket = paths::socket_path(env);
     let lock_path = paths::lock_path(&socket);
     match lock::holder(&lock_path, &lock::System) {
@@ -756,7 +756,7 @@ pub fn stop(env: &Env, timeout: Duration) -> i32 {
         }
         Ok(Holder::Lisp { pid }) => stop_lisp(&socket, &lock_path, pid, timeout),
         Ok(Holder::Ratatoskr { pid, start, .. }) => {
-            stop_ratatoskr(&socket, &lock_path, pid, start, timeout)
+            stop_ratatoskr(b, &socket, &lock_path, pid, start, timeout)
         }
     }
 }
@@ -766,6 +766,7 @@ fn named(pid: Option<u32>) -> String {
 }
 
 fn stop_ratatoskr(
+    b: &saman::Blocking,
     socket: &Path,
     lock_path: &Path,
     pid: Option<u32>,
@@ -787,7 +788,7 @@ fn stop_ratatoskr(
         return 0;
     }
     // the target is the process listening on the socket, never what the lock's text or a command line names
-    let signalled = peer::listener_of(socket).and_then(|listener| {
+    let signalled = peer::listener_of(b, socket).and_then(|listener| {
         let p = lock::signal_target(pid, start, &listener, start_time_of)?;
         listener
             .terminate()

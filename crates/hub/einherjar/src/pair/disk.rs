@@ -140,6 +140,7 @@ fn io(what: &str, e: impl std::fmt::Display) -> Refusal {
 /// The folder beneath ROOT_FD at the names NAMES, made where missing when MAKE (each one made pushed on MADE with its
 /// parent's fd); none when a folder is missing and not MAKE.
 fn folders(
+    b: &saman::Blocking,
     root: BorrowedFd<'_>,
     names: &[&OsStr],
     make: bool,
@@ -147,7 +148,7 @@ fn folders(
 ) -> Result<Option<OwnedFd>, Refusal> {
     let mut cur = rustix::io::fcntl_dupfd_cloexec(root, 0).map_err(|e| io("the checkout", e))?;
     for n in names {
-        let next = match eitri::open_beneath(cur.as_fd(), Path::new(n), eitri::Kind::Dir) {
+        let next = match eitri::open_beneath(b, cur.as_fd(), Path::new(n), eitri::Kind::Dir) {
             Ok(p) => p.fd,
             Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 if !make {
@@ -155,7 +156,7 @@ fn folders(
                 }
                 rustix::fs::mkdirat(cur.as_fd(), *n, Mode::from_raw_mode(0o777))
                     .map_err(|e| io("a folder", e))?;
-                let fd = eitri::open_beneath(cur.as_fd(), Path::new(n), eitri::Kind::Dir)
+                let fd = eitri::open_beneath(b, cur.as_fd(), Path::new(n), eitri::Kind::Dir)
                     .map_err(|e| io("a folder", e))?
                     .fd;
                 made.push((cur, n.as_bytes().to_vec()));
@@ -303,7 +304,7 @@ pub fn replace(
         eitri::open_path(b2, &root, eitri::Kind::Dir).map_err(|e| io("the checkout", e))?;
     // every check before anything is made: the parent as it is, the file, its text and the plan
     let mut none = Vec::new();
-    let parent = folders(root_fd.fd.as_fd(), &names, false, &mut none)?;
+    let parent = folders(b2, root_fd.fd.as_fd(), &names, false, &mut none)?;
     let old = match &parent {
         None => None,
         Some(p) => match rustix::fs::openat(
@@ -345,7 +346,7 @@ pub fn replace(
     let done = (|| -> Result<Vec<String>, Refusal> {
         let parent = match parent {
             Some(p) => p,
-            None => folders(root_fd.fd.as_fd(), &names, true, &mut made)?
+            None => folders(b2, root_fd.fd.as_fd(), &names, true, &mut made)?
                 .ok_or_else(|| Refusal("a folder could not be made".into()))?,
         };
         let mode = st.as_ref().map_or(0o666, |s| s.st_mode & 0o7777);

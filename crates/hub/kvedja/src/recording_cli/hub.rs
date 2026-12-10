@@ -67,7 +67,7 @@ pub(super) fn finish_manifest(
             "the hub still runs: the manifest is left to it",
         ));
     }
-    let mut m = runstav::recording::read_manifest(run)?;
+    let mut m = runstav::recording::read_manifest(b, run)?;
     m["status"] = json!(status);
     m["ended"] = json!(ended);
     m["lint"] = json!(lint);
@@ -234,10 +234,10 @@ pub(super) fn stop(b: &saman::Blocking, env: &Env, name: &str) -> i32 {
         })
         .flatten()
         .and_then(|v| v["cost"].as_f64());
-    let stopped = crate::supervise::stop(&hub_env, Duration::from_secs(30));
+    let stopped = crate::supervise::stop(b, &hub_env, Duration::from_secs(30));
     let runs = read_runs(b, &run);
     let status = status_of(answered && stopped == 0, &runs);
-    let lint: Vec<String> = match runstav::recording::lint_run(&run) {
+    let lint: Vec<String> = match runstav::recording::lint_run(b, &run) {
         Ok(f) => f.iter().map(ToString::to_string).collect(),
         Err(e) => return fail("stop", e),
     };

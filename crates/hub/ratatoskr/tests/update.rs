@@ -319,13 +319,13 @@ impl Host for Fake {
         true
     }
 
-    fn hold_lock(&self) -> villa::Result<()> {
+    fn hold_lock(&self, _b: &saman::Blocking) -> villa::Result<()> {
         self.note("hold-lock");
         self.holding.set(true);
         Ok(())
     }
 
-    fn stop(&self) -> villa::Result<()> {
+    fn stop(&self, _b: &saman::Blocking) -> villa::Result<()> {
         self.note("stop");
         self.running.set(false);
         self.lock_held.set(self.lock_after_stop.get());

@@ -45,9 +45,9 @@ pub fn run_client(
             ExitCode::SUCCESS
         }
         Command::Ensure { timeout } => code(supervise::ensure(b2, &env(), timeout)),
-        Command::Stop { timeout } => code(supervise::stop(&env(), timeout)),
+        Command::Stop { timeout } => code(supervise::stop(b2, &env(), timeout)),
         // No runtime, and never the hub's socket: a signal to the hub the lock names, then the file it writes.
-        Command::DebugStacks => code(stacks_cli::run(&env())),
+        Command::DebugStacks => code(stacks_cli::run(b2, &env())),
         // No runtime: threads per started Chromium. It refuses to run outside the browser layer.
         Command::BrowserHost { args } => code(kanna::host_main(b2, args)),
         // Its own single-threaded runtime; it reads no environment variable but, outside, the data dir's.

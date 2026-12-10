@@ -99,7 +99,7 @@ async fn stacks(ctl: &Path) -> Value {
     for _ in 0..looks {
         let p = path.clone();
         if let Ok(Ok(dump)) =
-            eykt::clock::blocking(move |_b| eitri::read_string(&p, DUMP_CAP)).await
+            eykt::clock::blocking(move |b| eitri::read_string(b, &p, DUMP_CAP)).await
         {
             return text(format!("{}\n\n{dump}", path.display()), false);
         }

@@ -254,7 +254,7 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
     };
     let mut claims = Claims::default();
     for o in &others {
-        let r = check_dir(o, Source::Builtin, &Claims::default());
+        let r = check_dir(b, o, Source::Builtin, &Claims::default());
         match r.manifest {
             Some(m) => claims.add_pack(&m),
             None => {
@@ -263,7 +263,7 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
             }
         }
     }
-    let report = check_dir(&dir, source, &claims);
+    let report = check_dir(b, &dir, source, &claims);
     for q in &report.problems {
         annall::err_line(&format!("{}: {:?}: {}", q.path, q.kind, q.message));
     }

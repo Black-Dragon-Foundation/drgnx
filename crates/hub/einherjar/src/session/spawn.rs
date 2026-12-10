@@ -405,6 +405,7 @@ pub(super) fn kept_env(front: &dyn Host, sid: &str, meta: &Value) -> Vec<(String
 /// The writing style of a session: OVER (the session's own choice: a style's name, `""` for none) else the setting
 /// `ai.writing-style` in effect for PROJECT.  A name that no style has is refused and names the styles that exist.
 pub(super) fn resolve_style(
+    b: &saman::Blocking,
     front: &dyn Host,
     project: Option<&str>,
     over: Option<&str>,
@@ -417,7 +418,7 @@ pub(super) fn resolve_style(
             .and_then(|(v, _)| v.as_str().map(str::to_string))
             .unwrap_or_default(),
     };
-    hattr::styles::of_setting(&name).map_err(|e| invalid("style", e.message()))
+    hattr::styles::of_setting(b, &name).map_err(|e| invalid("style", e.message()))
 }
 
 /// What a session's start kept of its style: the session's own choice (`style` of `agents/start`), in its notes.

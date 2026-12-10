@@ -202,9 +202,9 @@ impl Host for RealHost<'_> {
         serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("store apply: {e}")))
     }
 
-    fn hold_lock(&self) -> villa::Result<()> {
+    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()> {
         let path = paths::lock_path(&paths::socket_path(self.env));
-        let lock = crate::lock::acquire(&path, &crate::lock::System)
+        let lock = crate::lock::acquire(b, &path, &crate::lock::System)
             .map_err(|e| villa::Error::invalid(format!("the hub's lock cannot be taken: {e:?}")))?;
         *saman::lock(&self.held) = Some(lock);
         Ok(())
@@ -222,8 +222,8 @@ impl Host for RealHost<'_> {
         )
     }
 
-    fn stop(&self) -> villa::Result<()> {
-        match crate::supervise::stop(self.env, crate::supervise::STOP_TIMEOUT) {
+    fn stop(&self, b: &saman::Blocking) -> villa::Result<()> {
+        match crate::supervise::stop(b, self.env, crate::supervise::STOP_TIMEOUT) {
             0 => Ok(()),
             n => Err(villa::Error::invalid(format!("stop exited {n}"))),
         }
