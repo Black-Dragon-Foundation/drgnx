@@ -335,6 +335,27 @@ pub struct Hub {
     exit: Option<std::process::ExitStatus>,
 }
 
+/// The variable that names where a hub finds the runner bundle its own runner is installed from.
+const BUNDLES_VAR: &str = "DRGNX_RUNNER_BUNDLES";
+
+/// The runner bundle of the hub BIN: the `sleipnir` built beside it (one workspace build, so one commit), linked as
+/// `<root>/bundle/<arch>/sleipnir`. A hub that looked in `target/bundle` instead found whatever an earlier run left in a
+/// target folder of the build machine: a runner older than the hub, which refused the hub's flags and stayed down
+/// (a job placed on the local runner never ran). None when the build has no `sleipnir` beside the hub.
+fn own_bundle(root: &Path, bin: &Path) -> Option<PathBuf> {
+    let sleipnir = std::fs::canonicalize(bin.parent()?.join("sleipnir")).ok()?;
+    let dir = root.join("bundle");
+    let arch = dir.join(std::env::consts::ARCH);
+    std::fs::create_dir_all(&arch).ok()?;
+    // a second hub of the root (a restart row) finds the link made
+    match std::os::unix::fs::symlink(&sleipnir, arch.join("sleipnir")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+    Some(dir)
+}
+
 pub struct StartSpec<'a> {
     pub name: &'a str,
     pub root: Arc<Root>,
@@ -348,7 +369,13 @@ pub struct StartSpec<'a> {
 impl Hub {
     pub(crate) fn start(b: &saman::Blocking, spec: StartSpec) -> Result<Hub, String> {
         let r = spec.root.path();
-        let vars = spec.root.base_env(b, spec.env);
+        let mut extra = spec.env;
+        if !extra.iter().any(|(k, _)| k == BUNDLES_VAR)
+            && let Some(dir) = own_bundle(r, spec.bin)
+        {
+            extra.push((BUNDLES_VAR.into(), dir.to_string_lossy().into_owned()));
+        }
+        let vars = spec.root.base_env(b, extra);
         let env = Env {
             vars: vars.clone(),
             uid: unsafe { libc::geteuid() },
