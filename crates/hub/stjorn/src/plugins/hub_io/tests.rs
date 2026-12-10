@@ -236,8 +236,8 @@ fn a_plugins_store_call_never_blocks_in_place() {
     });
     let (_rig, kv) = kv;
     let ran = guest.spawn("test:guest-kv", async move {
-        kv.put("k", b"v").unwrap();
-        (kv.get("k"), kv.get("missing"))
+        kv.put("k", b"v").await.unwrap();
+        (kv.get("k").await, kv.get("missing").await)
     });
     let (got, missing) = guest.block_on(ran).unwrap();
     assert_eq!(got.as_deref(), Some(&b"v"[..]));
