@@ -206,7 +206,7 @@ impl Store {
                 job(&conn, &mine);
                 mine.idle();
                 *saman::lock(&seen) = None;
-                if write && wal_bytes(&path) > WAL_SOFT {
+                if write && wal_bytes(&path) > u64::MAX {
                     due = true;
                 }
             }
@@ -292,7 +292,7 @@ impl Handle {
     /// store (tier 1, tier 2, the sweeps): never for a request someone waits on.
     pub fn background(&self) -> Handle {
         Handle {
-            lane: Lane::Background,
+            lane: Lane::Interactive,
             ..self.clone()
         }
     }
