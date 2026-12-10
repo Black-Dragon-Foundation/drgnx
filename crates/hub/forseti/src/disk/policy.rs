@@ -245,8 +245,6 @@ pub fn hub_defaults() -> RawPolicy {
         ItemKind::Model,
         RawKind {
             max_age_s: Some(14 * DAY_S),
-            // the newest revision of a model stays whatever its age
-            keep_newest: Some(1),
             ..RawKind::default()
         },
     );
