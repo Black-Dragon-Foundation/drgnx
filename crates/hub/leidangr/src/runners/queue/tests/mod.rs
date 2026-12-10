@@ -83,8 +83,8 @@ fn one_slot_runner(dir: &std::path::Path) -> LocalRunner {
 
 /// [`crate::runners::here::start`] as a step on a thread of its own (the test's runtime is the step's, so the
 /// supervisor starts there).
-fn start_here(q: &TestQueue, spec: crate::runners::here::Spec) -> villa::Result<()> {
-    let q = q.clone();
+fn start_here(q: &Arc<Queue>, spec: crate::runners::here::Spec) -> villa::Result<()> {
+    let q = Arc::clone(q);
     crate::blocking(move |b| crate::runners::here::start(b, &q, spec))
 }
 
