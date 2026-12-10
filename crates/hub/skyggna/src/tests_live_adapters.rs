@@ -690,7 +690,14 @@ async fn scenario(b2: &saman::Blocking, s: Scn) -> Value {
     report
 }
 
-/// Attach to PROGRAM (already running) with CONFIG (its pid filled in), stop at FILE:LINE, Stop: the program runs on.
+/// A place in a source file: its FILE and LINE.
+#[derive(Clone, Copy)]
+struct Spot<'a> {
+    file: &'a Path,
+    line: u32,
+}
+
+/// Attach to PROGRAM (already running) with CONFIG (its pid filled in), stop at SPOT, Stop: the program runs on.
 async fn attach(
     b: &saman::Blocking,
     id: &'static str,
@@ -698,8 +705,7 @@ async fn attach(
     dir: &Path,
     mut prog: std::process::Child,
     config: Value,
-    file: &Path,
-    line: u32,
+    Spot { file, line }: Spot<'_>,
 ) {
     let pid = prog.id();
     let ev = Arc::new(Events::default());
@@ -833,7 +839,8 @@ fn debugpy_attaches_to_a_pid_and_stop_leaves_it_running() {
     crate::clock::sleep(Duration::from_millis(500)).await;
     let config = json!({"type": "debugpy", "request": "attach", "name": "pya", "processId": prog.id(),
                         "justMyCode": true});
-    attach(b, "debugpy", python(), &dir, prog, config, &file, 4).await;
+    let spot = Spot { file: &file, line: 4 };
+    attach(b, "debugpy", python(), &dir, prog, config, spot).await;
 })
 }).unwrap();
 }
@@ -998,16 +1005,8 @@ fn lldb_dap_attaches_to_a_pid_and_stop_leaves_it_running() {
     crate::clock::sleep(Duration::from_millis(300)).await;
     let config = json!({"type": "lldb-dap", "request": "attach", "name": "ca", "pid": prog.id(),
                         "program": dir.join("loop")});
-    attach(b,
-        "lldb-dap",
-        on_path(b, "lldb-dap"),
-        &dir,
-        prog,
-        config,
-        &file,
-        5,
-    )
-    .await;
+    let spot = Spot { file: &file, line: 5 };
+    attach(b, "lldb-dap", on_path(b, "lldb-dap"), &dir, prog, config, spot).await;
 })
 }).unwrap();
 }

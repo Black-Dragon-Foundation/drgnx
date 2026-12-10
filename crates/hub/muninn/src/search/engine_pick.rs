@@ -977,7 +977,6 @@ pub fn assets_to_install(picks: &[VendorPick], cfg: &Config) -> Vec<&'static Eng
 #[cfg(test)]
 mod sysfs_tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     /// A stand-in sysfs the way the kernel lays it out: `class/drm/cardN` is a link into `devices`, and its `device` is a
     /// link to the PCI device's folder, which holds the files.

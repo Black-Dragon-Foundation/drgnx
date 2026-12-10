@@ -1197,7 +1197,6 @@ mod tests {
     #[test]
     fn head_of_refuses_a_link_and_a_fifo() {
         saman::entry(|b| {
-            use std::os::unix::fs::symlink;
             let d = tempfile::tempdir().unwrap();
             let good = d.path().join("good");
             let one = repo_with_a_commit(b, &good);

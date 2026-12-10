@@ -834,9 +834,7 @@ fn apply(
 mod tests {
     use super::*;
     use sleipnir::proto::Nonce;
-    use std::fs;
     use std::os::fd::{AsFd, OwnedFd};
-    use std::os::unix::fs::symlink;
 
     fn refused(r: Result<PathBuf, Refusal>) -> bool {
         r.is_err()

@@ -1683,21 +1683,8 @@ async fn listed_plan(
     err: Option<&str>,
     mark: u64,
 ) -> (JobRef, Value) {
-    listed_plan_as(b, q, heard, id, forseti::Role::Author, text, err, mark).await
-}
-
-/// [`listed_plan`] for a job in ROLE.
-async fn listed_plan_as(
-    b: &saman::Blocking,
-    q: &Queue,
-    heard: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
-    id: &str,
-    role: forseti::Role,
-    text: &str,
-    err: Option<&str>,
-    mark: u64,
-) -> (JobRef, Value) {
-    listed_plan_of(b, q, heard, unit_job_as(id, role), text, err, mark).await
+    let s = unit_job_as(id, forseti::Role::Author);
+    listed_plan_of(b, q, heard, s, text, err, mark).await
 }
 
 /// [`listed_plan`] for the job S.
@@ -1710,7 +1697,15 @@ async fn listed_plan_of(
     err: Option<&str>,
     mark: u64,
 ) -> (JobRef, Value) {
-    listed_plan_on(b, q, heard, "r1", s, text, err, mark).await
+    let units = Listing { text, err };
+    listed_plan_on(b, q, heard, "r1", s, units, mark).await
+}
+
+/// What a runner's `units` frame says of a listing: its TEXT, or its ERR.
+#[derive(Clone, Copy)]
+struct Listing<'a> {
+    text: &'a str,
+    err: Option<&'a str>,
 }
 
 /// [`listed_plan_of`] on runner RUNNER, which the job is placed on.
@@ -1720,8 +1715,7 @@ async fn listed_plan_on(
     heard: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
     runner: &str,
     s: Submit,
-    text: &str,
-    err: Option<&str>,
+    Listing { text, err }: Listing<'_>,
     mark: u64,
 ) -> (JobRef, Value) {
     let id = s.id.clone();
@@ -1785,8 +1779,8 @@ fn a_gate_runs_pass_is_in_the_store_and_green_reads_it() {
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
             let text = "u1 u1\nu2 u2\n";
-            let (r, _) =
-                listed_plan_as(b, &q, &mut heard, "x1", forseti::Role::Gate, text, None, 1).await;
+            let s = unit_job_as("x1", forseti::Role::Gate);
+            let (r, _) = listed_plan_of(b, &q, &mut heard, s, text, None, 1).await;
             assert_eq!(
                 missing(&q, forseti::Role::Gate, 110),
                 Some(vec!["u1".to_string(), "u2".to_string()]),
@@ -1817,17 +1811,8 @@ fn a_second_gate_check_at_the_same_tree_reuses_the_first_gates_passes() {
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
             let gate = unit_stage(forseti::Role::Gate);
-            let (r, _) = listed_plan_as(
-                b,
-                &q,
-                &mut heard,
-                "x1",
-                forseti::Role::Gate,
-                "u1 u1\nu2 u2\n",
-                None,
-                1,
-            )
-            .await;
+            let s = unit_job_as("x1", forseti::Role::Gate);
+            let (r, _) = listed_plan_of(b, &q, &mut heard, s, "u1 u1\nu2 u2\n", None, 1).await;
             assert_eq!(
                 q.reusable_on_owner(&gate, "t1", &unit_files(), false, false),
                 None,
@@ -1871,17 +1856,7 @@ fn an_authors_pass_is_not_reused_by_a_gate_check() {
                 unit_stage(forseti::Role::Gate),
             );
             let text = "u1 u1\nu2 u2\n";
-            let (a, _) = listed_plan_as(
-                b,
-                &q,
-                &mut heard,
-                "x1",
-                forseti::Role::Author,
-                text,
-                None,
-                1,
-            )
-            .await;
+            let (a, _) = listed_plan(b, &q, &mut heard, "x1", text, None, 1).await;
             passed(&q, &a, &["u1::t", "u2::t"]);
             let job = |hit: Option<(String, u64)>| hit.map(|(j, _)| j);
             assert_eq!(
@@ -1894,8 +1869,8 @@ fn an_authors_pass_is_not_reused_by_a_gate_check() {
                 None,
                 "the author's pass is no gate's"
             );
-            let (g, _) =
-                listed_plan_as(b, &q, &mut heard, "x2", forseti::Role::Gate, text, None, 2).await;
+            let s = unit_job_as("x2", forseti::Role::Gate);
+            let (g, _) = listed_plan_of(b, &q, &mut heard, s, text, None, 2).await;
             passed(&q, &g, &["u1::t", "u2::t"]);
             assert_eq!(
                 job(q.reusable_on_owner(&gate, "t1", &unit_files(), false, false)),
@@ -1929,8 +1904,10 @@ fn a_local_gate_run_turns_green() {
                 &mut heard,
                 LOCAL,
                 unit_job_as("x1", forseti::Role::Gate),
-                "u1 u1\nu2 u2\n",
-                None,
+                Listing {
+                    text: "u1 u1\nu2 u2\n",
+                    err: None,
+                },
                 1,
             )
             .await;
@@ -1964,8 +1941,8 @@ fn the_same_job_run_here_and_on_a_runner_ends_the_same() {
             let (mut heard, _answer) = add_heard(&qr, "r1");
             hello(&qr, "r1", true, 100);
             ready(&qr, "r1", 8000, &[], &[], 100);
-            let (r, _) =
-                listed_plan_as(b, &qr, &mut heard, "x1", forseti::Role::Gate, text, None, 1).await;
+            let s = unit_job_as("x1", forseti::Role::Gate);
+            let (r, _) = listed_plan_of(b, &qr, &mut heard, s, text, None, 1).await;
             passed(&qr, &r, &["u1::t", "u2::t"]);
             // on this machine's own runner
             let dir_l = tempfile::tempdir().unwrap();
@@ -1979,8 +1956,7 @@ fn the_same_job_run_here_and_on_a_runner_ends_the_same() {
                 &mut heard,
                 LOCAL,
                 unit_job_as("x1", forseti::Role::Gate),
-                text,
-                None,
+                Listing { text, err: None },
                 1,
             )
             .await;
