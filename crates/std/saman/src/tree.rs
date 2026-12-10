@@ -328,15 +328,10 @@ impl Tree {
     /// the owner's bound is [`End::Stuck`] and is left: it is never joined, so no runtime waits for it.
     pub fn thread(&self, spec: Spec, mut thread: ThreadEnd) {
         self.add(spec, move || {
-            let joined = crate::spawn_blocking("tree:stop", move |_b| {
-                thread.ask();
-                thread.end(WITHIN)
-            });
+            thread.ask();
             Box::pin(async move {
-                match joined.await {
-                    Ok(end) => end,
-                    Err(e) => of_error(e),
-                }
+                thread.wait_ended().await;
+                thread.collect()
             })
         });
     }
@@ -347,11 +342,20 @@ impl Tree {
     /// stuck thread is left and `live_threads` names it.
     pub fn blocking(&self, spec: Spec, stop: impl FnOnce() + Send + 'static) {
         self.add(spec, move || {
-            let joined = crate::spawn_blocking("tree:stop", move |_b| stop());
+            let (done, ended) = tokio::sync::oneshot::channel::<()>();
+            let started = crate::spawn_thread("tree:stop", move |_b| {
+                stop();
+                // a receiver that is gone is a stop that was given up on: nothing to tell
+                crate::delivered(done.send(()), "a blocking owner's end");
+            });
             Box::pin(async move {
-                match joined.await {
+                if let Err(e) = started {
+                    return of_error(e);
+                }
+                // the sender is dropped without a send when STOP panics
+                match ended.await {
                     Ok(()) => End::Stopped,
-                    Err(e) => of_error(e),
+                    Err(_) => End::Panicked,
                 }
             })
         });

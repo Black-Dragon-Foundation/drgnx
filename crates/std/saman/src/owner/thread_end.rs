@@ -129,26 +129,76 @@ impl ThreadEnd {
     }
 
     /// Wait, on a task, until the thread's body has ended. Takes no thread of any pool.
-    pub async fn wait_ended(&self) {}
+    pub async fn wait_ended(&self) {
+        let shared = &self.stopper.shared;
+        let notified = shared.notify.notified();
+        tokio::pin!(notified);
+        // registered before the look, so an end between the look and the wait wakes this wait
+        notified.as_mut().enable();
+        if shared.is_ended() {
+            return;
+        }
+        notified.await;
+    }
 
     /// The thread has ended: join it (immediate) and say how it ended.
     pub fn collect(&mut self) -> End {
-        End::Finished
+        if let Some(end) = &self.ended {
+            return end.clone();
+        }
+        let Some(handle) = self.handle.take() else {
+            return End::Finished;
+        };
+        let end = match handle.join() {
+            Err(_) => End::Panicked,
+            Ok(()) if self.stopper.shared.asked.load(Ordering::SeqCst) => End::Stopped,
+            Ok(()) => End::Finished,
+        };
+        self.ended = Some(end.clone());
+        end
     }
 
     /// Ask the thread and wait for its end signal at most BOUND (real time), then join. It blocks: never on a runtime's
     /// thread. A thread that does not end within BOUND is [`End::Stuck`] and is left; no join waits for it. A second call
     /// after an end gives the same end.
-    pub fn end(&mut self, _bound: Duration) -> End {
+    pub fn end(&mut self, bound: Duration) -> End {
+        if let Some(end) = &self.ended {
+            return end.clone();
+        }
         self.ask();
-        End::Finished
+        let shared = &self.stopper.shared;
+        let (ended, _) = shared
+            .wake
+            .wait_timeout_while(lock(&shared.ended), bound, |ended| !*ended)
+            .unwrap_or_else(|p| p.into_inner());
+        let gone = *ended;
+        drop(ended);
+        if gone {
+            return self.collect();
+        }
+        tracing::error!(thread = %self.name, ?bound, "a thread did not end: it is left, not joined");
+        // left on purpose: the report of the drop is this line
+        self.handle = None;
+        End::Stuck {
+            after: bound,
+            call: format!("thread {}", self.name),
+        }
     }
 }
 
 impl Drop for ThreadEnd {
     fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            drop(handle.join());
+        if self.ended.is_some() || self.handle.is_none() {
+            return;
         }
+        if self.stopper.ended() {
+            // the body ended on its own: nothing runs; the handle is dropped (a finished thread has nothing to join for)
+            return;
+        }
+        tracing::error!(
+            thread = %self.name,
+            "a thread's owner was dropped without its end: the thread is asked to end and not joined"
+        );
+        self.ask();
     }
 }

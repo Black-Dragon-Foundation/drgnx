@@ -90,7 +90,9 @@ fn a_drop_without_an_end_asks_and_does_not_join() {
 fn a_drop_asks_the_thread_to_end() {
     let (t, _release) = thread("thread-end-drop-asks", true);
     let stopper = t.stopper();
-    drop(t);
+    // a drop that joined without asking would never come back
+    let dropped = within(move || drop(t));
+    assert!(dropped.is_some(), "the drop waited for the thread");
     // the ask came from the drop: the thread ends by its own signal
     let ended = within(move || {
         while !stopper.ended() {
