@@ -103,7 +103,7 @@ fn an_accepted_loss_backs_the_work_db_up_and_makes_it_again() {
         assert_eq!(n, 1, "the backup holds the old rows");
         assert_eq!(
             kv(&file, "schema").as_deref(),
-            Some(norn::schema::CHAIN.base.to_string().as_str())
+            Some(norn::schema::SCHEMA.to_string().as_str())
         );
         assert!(kv(&file, "rebuilt").is_some_and(|r| r.contains("\"from\":19")));
         assert!(kv(&file, "instance").is_some_and(|i| i != "fixture"));
