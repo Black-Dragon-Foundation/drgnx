@@ -70,7 +70,72 @@ pub async fn read(
     root: &Path,
     allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 ) -> Result<Live, StoreError> {
-    // the red stub: nothing is read yet
-    let _stub = (store, view, root, allow);
-    Ok(Live::default())
+    let v = view.tree();
+    // the view's owed rows: its own row of a path, else the base's (a tombstone has no blob and is owed nothing)
+    let owed: Vec<(String, String)> = store
+        .handle()
+        .read(move |c| {
+            Ok(c.prepare(
+                "select f.path, f.class from file f
+                 where f.owed = 1 and f.blob is not null
+                   and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)
+                 order by f.path",
+            )?
+            .query_map([v], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+        })
+        .await?;
+    let owed: Vec<(String, String)> = owed.into_iter().filter(|(p, _)| allow(p)).collect();
+    if owed.is_empty() {
+        return Ok(Live::default());
+    }
+    let (set, root) = (store.parsers().current(), root.to_path_buf());
+    let live = saman::blocking::GIT
+        .run("hrafn-live", move |b| parse_owed(b, &set, &root, owed))
+        .await
+        .map_err(|e| StoreError::Io(std::io::Error::other(e.to_string())))?;
+    Ok(live)
+}
+
+/// The owed files OWED (path and class, in path order) read under ROOT and parsed with SET, up to the budget.
+fn parse_owed(
+    b: &saman::Blocking,
+    set: &crate::chunk::ParserSet,
+    root: &Path,
+    owed: Vec<(String, String)>,
+) -> Live {
+    use std::os::fd::AsFd;
+    let mut live = Live::default();
+    let started = stund::Instant::now();
+    let Ok(root_fd) = eitri::open_path(b, root, eitri::Kind::Dir) else {
+        live.unread = owed.into_iter().map(|(p, _)| p).collect();
+        return live;
+    };
+    for (path, class) in owed {
+        if live.files.len() >= OWED_MAX || started.elapsed() >= OWED_BUDGET {
+            live.unread.push(path);
+            continue;
+        }
+        let Ok((bytes, _, _)) = eitri::read_regular_meta(
+            root_fd.fd.as_fd(),
+            Path::new(&path),
+            crate::files::MAX_FILE_BYTES,
+        ) else {
+            live.unread.push(path);
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let (lang, _) = crate::files::classify(&path, &bytes);
+        let (_, symbols, refs) =
+            crate::chunk::chunk_file_refs(b, set, &path, lang, false, &text, crate::chunk::BUDGET);
+        live.files.push(LiveFile {
+            blob: crate::exact::blob_id(&bytes),
+            path,
+            class,
+            lang,
+            symbols,
+            refs,
+        });
+    }
+    live
 }
