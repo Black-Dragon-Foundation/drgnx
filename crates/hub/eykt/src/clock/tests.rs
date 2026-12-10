@@ -689,12 +689,10 @@ fn random_sleepers_and_advances_lose_no_wake_and_every_task_ends() {
 }
 
 /// A future with a 16 KiB state: the pad lives across its await.
-fn big() -> impl Future<Output = usize> {
-    async {
-        let pad = [0u8; 16 * 1024];
-        std::future::ready(()).await;
-        std::hint::black_box(&pad).len()
-    }
+async fn big() -> usize {
+    let pad = [0u8; 16 * 1024];
+    std::future::ready(()).await;
+    std::hint::black_box(&pad).len()
 }
 
 /// The hub's timeout keeps its future once: its state never holds it again for each clock it may run on.  A debug build

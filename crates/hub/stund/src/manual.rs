@@ -313,12 +313,10 @@ mod tests {
     }
 
     /// A future with a 16 KiB state: the pad lives across its await.
-    fn big() -> impl Future<Output = usize> {
-        async {
-            let pad = [0u8; 16 * 1024];
-            std::future::ready(()).await;
-            std::hint::black_box(&pad).len()
-        }
+    async fn big() -> usize {
+        let pad = [0u8; 16 * 1024];
+        std::future::ready(()).await;
+        std::hint::black_box(&pad).len()
     }
 
     /// A timeout and a scope keep their future once, on the heap or in place: their own state never holds it twice.  A
