@@ -108,8 +108,10 @@ fn a_canary_held_late_by_the_hubs_own_work_makes_no_dump_and_no_hang() {
     };
     assert_eq!(count(&acts, bad), 0, "{acts:?}");
     assert!(!w.stalled());
-    // the hold ends: the canary is as late as before, and now it is the stall
+    // the hold ends and the canary ticks once after it (until then it is still late from the hold): late as before
+    // after that tick, it is now the stall
     drop(hold);
+    canary.tick();
     let acts = looks(&mut w, stund::real::instant(), 10, |_| vec![late()]);
     assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
     assert_eq!(count(&acts, |a| *a == Act::CountHang), 1, "{acts:?}");

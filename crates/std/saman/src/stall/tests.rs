@@ -84,6 +84,116 @@ fn the_guard_reads_in_the_book_of_the_process_and_a_panic_ends_it() {
     assert!(own_counts().contains(&("test:panic", 1)));
 }
 
+/// A canary that has not ticked since a hold ended is still late from that hold, until its next tick or the hold's
+/// bound from its start; a tick after the end, or a hold still live, is read as before.
+#[test]
+fn a_canary_not_ticked_since_a_hold_ended_is_late_from_that_hold() {
+    let t0 = stund::real::instant();
+    let mut book = OwnBook::default();
+    let id = book.enter("task dump", 3 * S, t0);
+    // the canary's last tick came while the hold was live
+    let at_tick = book.ends();
+    book.leave(id);
+    assert_eq!(book.ends(), at_tick + 1, "an end is counted");
+    assert_eq!(book.now(t0 + S), None, "the hold itself has ended");
+    assert_eq!(
+        book.tail(t0 + S, at_tick),
+        Some(Own {
+            cause: "task dump",
+            age: S
+        })
+    );
+    // a tick after the end: its lateness is its own
+    assert_eq!(book.tail(t0 + S, book.ends()), None);
+    // the hold's bound from its start ends the tail too
+    assert_eq!(book.tail(t0 + 3 * S, at_tick), None);
+    // a hold past its bound that ends later leaves no tail: its excuse was over
+    let mut book = OwnBook::default();
+    let id = book.enter("task dump", S, t0);
+    let at_tick = book.ends();
+    book.leave(id);
+    assert_eq!(book.tail(t0 + 2 * S, at_tick), None);
+}
+
+fn thread(tid: i64, run_wait_ms: u64) -> ThreadNow {
+    ThreadNow {
+        thread: format!("saman-worker-{tid}"),
+        tid,
+        state: "S (sleeping)".into(),
+        wchan: "ep_poll".into(),
+        run_wait: Duration::from_millis(run_wait_ms),
+    }
+}
+
+fn look(at: Instant, waits: &[(i64, u64)]) -> RunWaits {
+    RunWaits {
+        at,
+        waits: waits
+            .iter()
+            .map(|(t, ms)| (*t, Duration::from_millis(*ms)))
+            .collect(),
+    }
+}
+
+/// A lateness in which a thread of the runtime waited on a run queue for half of it or more is the machine's: the
+/// waits are read from the look at or before the lateness began.
+#[test]
+fn a_thread_that_waited_to_run_for_the_lateness_is_the_machines_hold() {
+    let t0 = stund::real::instant();
+    let ms = Duration::from_millis;
+    let looks = [
+        look(t0, &[(7, 1000), (8, 50)]),
+        look(t0 + ms(200), &[(7, 1100), (8, 60)]),
+    ];
+    let now = t0 + ms(400);
+    // worker 7 waited 300 ms of the 400 to run: the machine's
+    let got = machine_held_with(ms(400), now, &looks, &[thread(7, 1300), thread(8, 70)])
+        .expect("the machine's hold");
+    assert_eq!(
+        got,
+        vec![
+            MachineWait {
+                thread: "saman-worker-7".into(),
+                waited_ms: 300,
+                state: "S (sleeping)".into()
+            },
+            MachineWait {
+                thread: "saman-worker-8".into(),
+                waited_ms: 20,
+                state: "S (sleeping)".into()
+            }
+        ]
+    );
+    // the threads ran when they were due: the lateness is no one's but the hub's
+    assert_eq!(
+        machine_held_with(ms(400), now, &looks, &[thread(7, 1020), thread(8, 70)]),
+        None
+    );
+    // the bound: a lateness that long is a stall, whatever the run queue says
+    let late = MACHINE_BOUND;
+    assert_eq!(
+        machine_held_with(late, t0 + late, &looks, &[thread(7, 99_000)]),
+        None
+    );
+    // no look to compare with, or no thread: no hold
+    assert_eq!(
+        machine_held_with(ms(400), now, &[], &[thread(7, 1300)]),
+        None
+    );
+    assert_eq!(machine_held_with(ms(400), now, &looks, &[]), None);
+}
+
+/// The stall line names every thread with its kernel state and its wait to run.
+#[test]
+fn the_threads_line_names_each_threads_state_and_wait_to_run() {
+    let line = threads_line(&[thread(7, 1300), thread(8, 70)]);
+    assert_eq!(
+        line,
+        "saman-worker-7 (state S (sleeping), wchan ep_poll, waited 1300 ms to run); \
+         saman-worker-8 (state S (sleeping), wchan ep_poll, waited 70 ms to run)"
+    );
+}
+
 const D: &str = "D (disk sleep)";
 
 #[test]

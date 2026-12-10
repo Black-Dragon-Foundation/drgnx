@@ -137,6 +137,8 @@ pub struct OwnBook {
     holds: Vec<Hold>,
     next: u64,
     counts: Vec<(&'static str, u64)>,
+    /// The hold that ended last (by its guard), and the count of ends when it did ([`OwnBook::ends`]).
+    ended: Option<(u64, Hold)>,
 }
 
 impl OwnBook {
@@ -159,7 +161,26 @@ impl OwnBook {
 
     /// The hold ID ends.
     pub fn leave(&mut self, id: u64) {
-        self.holds.retain(|h| h.id != id);
+        if let Some(i) = self.holds.iter().position(|h| h.id == id) {
+            let hold = self.holds.remove(i);
+            self.ended = Some((self.ends() + 1, hold));
+        }
+    }
+
+    /// How many holds have ended by their guards: a canary notes it at each tick ([`own_ends`]).
+    pub fn ends(&self) -> u64 {
+        self.ended.as_ref().map_or(0, |(n, _)| *n)
+    }
+
+    /// The tail of the hold that ended last, for a canary whose last tick saw ENDS ends: the canary has not ticked since
+    /// that hold ended, so its lateness is still that work's, while NOW is under the hold's bound from its start.
+    pub fn tail(&self, now: Instant, ends: u64) -> Option<Own> {
+        let (n, h) = self.ended.as_ref()?;
+        let age = now.saturating_duration_since(h.since);
+        (*n > ends && age < h.bound).then_some(Own {
+            cause: h.cause,
+            age,
+        })
     }
 
     /// The oldest hold still under its bound at NOW, if any.
@@ -191,9 +212,15 @@ pub struct OwnWork(u64);
 
 impl Drop for OwnWork {
     fn drop(&mut self) {
-        crate::lock(book()).leave(self.0);
+        let mut book = crate::lock(book());
+        book.leave(self.0);
+        // written by the book's one writer, under its lock: a beat reads it with no lock
+        OWN_ENDS.store(book.ends(), Ordering::Relaxed);
     }
 }
+
+/// The process book's count of ended holds ([`OwnBook::ends`]), for the beats' writes.
+static OWN_ENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The hub starts its own expensive work on the runtime (CAUSE: a task dump): the stall check reads the late canaries it
 /// makes as this work, not as a stall, for BOUND at most. Hold the guard for as long as the work runs.
@@ -210,6 +237,18 @@ pub fn own_now(now: Instant) -> Option<Own> {
 /// How many holds each cause made since the process started (`hub_status`, `debug stacks`).
 pub fn own_counts() -> Vec<(&'static str, u64)> {
     crate::lock(book()).counts().to_vec()
+}
+
+/// How many holds of the process have ended by their guards (a beat notes it at each write, with no lock).
+pub fn own_ends() -> u64 {
+    OWN_ENDS.load(Ordering::Relaxed)
+}
+
+/// The hold a canary that last wrote when ENDS holds had ended is still late from: a live one, or the tail of the one
+/// that ended since ([`OwnBook::tail`]).
+pub fn own_for(now: Instant, ends: u64) -> Option<Own> {
+    let book = crate::lock(book());
+    book.now(now).or_else(|| book.tail(now, ends))
 }
 
 /// What each thread polls now, held longer than HELD: (thread, tid, task, ms in the poll).
@@ -297,23 +336,25 @@ pub fn disk_held_with(
 /// The kernel's view of thread TID: its `State:` value and wait channel (`/proc/self/task/TID`); none off Linux or when
 /// the thread has ended.
 fn kernel_wait(tid: i64) -> Option<(String, String)> {
+    let state = proc_read(tid, "status")?
+        .lines()
+        .find_map(|l| l.strip_prefix("State:").map(|s| s.trim().to_owned()))?;
+    Some((state, proc_read(tid, "wchan")?.trim().to_owned()))
+}
+
+/// The kernel's file F of thread TID (`/proc/self/task/TID/F`); none off Linux or when the thread has ended.
+fn proc_read(tid: i64, f: &str) -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
     // procfs, not a disk: a file of the kernel's, read through the handle (saman is below eitri, which owns file reads)
-    let read = |f: &str| {
-        use std::io::Read;
-        let mut text = String::new();
-        std::fs::File::open(format!("/proc/self/task/{tid}/{f}"))
-            .ok()?
-            .read_to_string(&mut text)
-            .ok()?;
-        Some(text)
-    };
-    let state = read("status")?
-        .lines()
-        .find_map(|l| l.strip_prefix("State:").map(|s| s.trim().to_owned()))?;
-    Some((state, read("wchan")?.trim().to_owned()))
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(format!("/proc/self/task/{tid}/{f}"))
+        .ok()?
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
 }
 
 /// The workers held longer than HELD by a poll, as the disk's hold when every one of them waits for the disk (see
@@ -334,6 +375,165 @@ pub fn note_disk_episode() {
 }
 
 static DISK_EPISODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// ---- the machine's holds ----
+
+/// How long a lateness reads as the machine's (its threads not run). Longer is a stall as before.
+pub const MACHINE_BOUND: Duration = Duration::from_secs(5);
+
+/// One thread of the runtime as the kernel shows it now: its state, its wait channel, and how long it has waited on a
+/// run queue in all (`/proc/self/task/TID/schedstat`, the second field).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadNow {
+    pub thread: String,
+    pub tid: i64,
+    pub state: String,
+    pub wchan: String,
+    pub run_wait: Duration,
+}
+
+/// The run-queue waits of the runtime's threads at one look: (tid, wait so far).
+#[derive(Clone, Debug)]
+pub struct RunWaits {
+    pub at: Instant,
+    pub waits: Vec<(i64, Duration)>,
+}
+
+/// One thread the machine did not run: how long it waited on a run queue in the late time, and its state now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineWait {
+    pub thread: String,
+    pub waited_ms: u128,
+    pub state: String,
+}
+
+/// The lateness LATE at NOW as the machine's hold, when it is one: LATE is under [`MACHINE_BOUND`], and a thread of
+/// THREADS waited on a run queue for at least half of LATE since the look of LOOKS taken at or before NOW - LATE (the
+/// oldest look when none is that old). The machine's waits, longest first.
+pub fn machine_held_with(
+    late: Duration,
+    now: Instant,
+    looks: &[RunWaits],
+    threads: &[ThreadNow],
+) -> Option<Vec<MachineWait>> {
+    if late >= MACHINE_BOUND || threads.is_empty() {
+        return None;
+    }
+    // the look at or before the lateness began
+    let base = looks
+        .iter()
+        .rev()
+        .find(|l| now.saturating_duration_since(l.at) >= late)
+        .or_else(|| looks.first())?;
+    let mut waits: Vec<MachineWait> = threads
+        .iter()
+        .map(|t| {
+            let before = base
+                .waits
+                .iter()
+                .find(|(tid, _)| *tid == t.tid)
+                .map_or(Duration::ZERO, |(_, w)| *w);
+            MachineWait {
+                thread: t.thread.clone(),
+                waited_ms: t.run_wait.saturating_sub(before).as_millis(),
+                state: t.state.clone(),
+            }
+        })
+        .collect();
+    waits.sort_by_key(|w| std::cmp::Reverse(w.waited_ms));
+    (waits[0].waited_ms * 2 >= late.as_millis()).then_some(waits)
+}
+
+/// The kernel's run-queue wait of thread TID so far (`schedstat`'s second field, in ns); none off Linux or when the
+/// thread has ended.
+fn run_wait(tid: i64) -> Option<Duration> {
+    let text = proc_read(tid, "schedstat")?;
+    let ns: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
+    Some(Duration::from_nanos(ns))
+}
+
+/// Every thread that polled a [`Named`] task (the runtime's workers), as the kernel shows it now; none off Linux.
+pub fn threads_now() -> Vec<ThreadNow> {
+    let slots: Vec<(String, i64)> = crate::lock(slots())
+        .iter()
+        .map(|s| (s.thread.clone(), s.tid))
+        .collect();
+    slots
+        .into_iter()
+        .filter_map(|(thread, tid)| {
+            let (state, wchan) = kernel_wait(tid)?;
+            Some(ThreadNow {
+                thread,
+                tid,
+                state,
+                wchan,
+                run_wait: run_wait(tid)?,
+            })
+        })
+        .collect()
+}
+
+/// THREADS as one line for a stall: each thread's state, wait channel and run-queue wait so far.
+pub fn threads_line(threads: &[ThreadNow]) -> String {
+    threads
+        .iter()
+        .map(|t| {
+            format!(
+                "{} (state {}, wchan {}, waited {} ms to run)",
+                t.thread,
+                t.state,
+                t.wchan,
+                t.run_wait.as_millis()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The looks of the stall check: the threads' run-queue waits, oldest first, as long back as [`MACHINE_BOUND`].
+fn looks() -> &'static Mutex<std::collections::VecDeque<RunWaits>> {
+    static LOOKS: OnceLock<Mutex<std::collections::VecDeque<RunWaits>>> = OnceLock::new();
+    LOOKS.get_or_init(Mutex::default)
+}
+
+/// The stall check's look at THREADS (its one writer, at each look): kept for [`machine_held`].
+pub fn note_run_waits(threads: &[ThreadNow]) {
+    let now = stund::real::instant();
+    let mut looks = crate::lock(looks());
+    looks.push_back(RunWaits {
+        at: now,
+        waits: threads.iter().map(|t| (t.tid, t.run_wait)).collect(),
+    });
+    while looks.front().is_some_and(|l| {
+        now.saturating_duration_since(l.at) > MACHINE_BOUND + Duration::from_secs(1)
+    }) {
+        looks.pop_front();
+    }
+}
+
+/// A lateness LATE of the runtime as the machine's hold, read now: no worker is held by a poll past HELD (a held poll is
+/// the hub's own work, judged as before), and a thread waited to run for half of LATE or more ([`machine_held_with`]).
+/// The stall check and the runtime-bound beats ask it, as they ask [`disk_held`].
+pub fn machine_held(held: Duration, late: Duration) -> Option<Vec<MachineWait>> {
+    if !holders(held).is_empty() {
+        return None;
+    }
+    let threads = threads_now();
+    let looks: Vec<RunWaits> = crate::lock(looks()).iter().cloned().collect();
+    machine_held_with(late, stund::real::instant(), &looks, &threads)
+}
+
+/// How many times a hold of the machine was named since the process started.
+pub fn machine_episodes() -> u64 {
+    MACHINE_EPISODES.load(Ordering::Relaxed)
+}
+
+/// The watchdog names one hold of the machine: counted once per hold.
+pub fn note_machine_episode() {
+    MACHINE_EPISODES.fetch_add(1, Ordering::Relaxed);
+}
+
+static MACHINE_EPISODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests;
