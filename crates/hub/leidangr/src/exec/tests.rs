@@ -1728,17 +1728,37 @@ fn a_graceful_stop_ends_networked_jobs() {
             ..net_hooks(d.path(), &info_net("5.4.2", true))
         };
         let r = open_with(d.path(), hooks);
-        let networked = r.start(net_spec(d.path())).await.unwrap();
         // the networked launch is held once the job store has answered its launch (the meta names the sidecar): its
-        // stop handle is there already. Only the runner's own table is read while the launch is held.
+        // stop handle is there already. The start's answer may come after the launch (the machine's probe was in before
+        // the start), so the hold is awaited with the start, never after it; only the runner's own table is read while
+        // the launch is held.
+        let start = r.start(net_spec(d.path()));
+        tokio::pin!(start);
+        let mut answered = None;
         let held = stund::real::timeout(Duration::from_secs(30), async {
-            while reached.recv().await.as_deref() != Some(networked.as_str()) {}
+            loop {
+                tokio::select! {
+                    s = &mut start, if answered.is_none() => answered = Some(s),
+                    id = reached.recv() => return id,
+                }
+            }
         })
         .await
-        .is_ok();
-        let handle = saman::lock(&r.inner.get().unwrap().nets).contains_key(&networked);
+        .ok()
+        .flatten();
+        let handle = held
+            .as_ref()
+            .is_some_and(|id| saman::lock(&r.inner.get().unwrap().nets).contains_key(id));
         saman::delivered(go_tx.send(true), "test: the launches go on");
-        assert!(held, "the networked job's launch was never held");
+        let networked = match answered {
+            Some(s) => s.unwrap(),
+            None => start.await.unwrap(),
+        };
+        assert_eq!(
+            held.as_deref(),
+            Some(networked.as_str()),
+            "the networked job's launch was never held"
+        );
         assert!(
             handle,
             "the sidecar is named in the job store before its stop handle is registered"
